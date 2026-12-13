@@ -301,6 +301,17 @@ impl Workspaces {
         quit_pending: impl FnOnce() -> bool,
     ) -> Result<AuthorizationSession, String> {
         let candidate = self.current_session(window, expected, mobile)?;
+        self.authorize_candidate(window, expected, mobile, candidate, quit_pending)
+    }
+
+    fn authorize_candidate(
+        &self,
+        window: &str,
+        expected: &str,
+        mobile: bool,
+        candidate: Session,
+        quit_pending: impl FnOnce() -> bool,
+    ) -> Result<AuthorizationSession, String> {
         if candidate.window != window {
             return Err("native.workspace.session.inactive".into());
         }
@@ -1772,6 +1783,33 @@ pub(crate) fn authorization_session<R: tauri::Runtime>(
         })
 }
 
+// Capture the generation before queuing. Waiting for the lease on a runtime worker
+// can prevent the running shell from receiving the stop that releases storage.
+pub(crate) async fn authorization_session_async<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    scope: &str,
+) -> Result<AuthorizationSession, String> {
+    let candidate = app
+        .state::<Workspaces>()
+        .current_session(window, scope, cfg!(mobile))?;
+    let (app, window, scope) = (app.clone(), window.to_owned(), scope.to_owned());
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Workspaces>().authorize_candidate(
+            &window,
+            &scope,
+            cfg!(mobile),
+            candidate,
+            || {
+                crate::lifecycle::quit_pending(&app)
+                    || crate::recovery::admission_held(&app, Some(&scope))
+            },
+        )
+    })
+    .await
+    .map_err(|_| "native.workspace.operations.unavailable".to_owned())?
+}
+
 /// Continues native-held authorization after a workspace switch, but never after its session closes.
 /// The callback holds the originating operation lease and must not acquire another session lease.
 pub(crate) fn with_authorization_session<T>(
@@ -2981,6 +3019,42 @@ mod scope_tests {
                 .collect::<Vec<_>>(),
             ["two"]
         );
+    }
+
+    #[tokio::test]
+    async fn queued_admission_yields_to_control_and_rejects_a_reopened_session() {
+        let (_root, state) = workspaces();
+        let app = tauri::test::mock_builder()
+            .manage(Arc::into_inner(state).unwrap())
+            .manage(crate::lifecycle::Quit::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<Workspaces>();
+        let operations = state.inner.lock().unwrap().sessions[0].operations.clone();
+        let (ready, held) = std::sync::mpsc::channel();
+        let (release, stop) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _lease = operations.lock().unwrap();
+            ready.send(()).unwrap();
+            stop.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        });
+        held.recv().unwrap();
+        let admission = authorization_session_async(app.handle(), "workspace-1", "one");
+        tokio::pin!(admission);
+        tokio::select! {
+            biased;
+            _ = &mut admission => panic!("admission must wait for the lease"),
+            _ = std::future::ready(()) => {}
+        }
+        control_authorization_session(app.handle(), "workspace-1", "one").unwrap();
+        state.inner.lock().unwrap().sessions[0].operations = Arc::new(Mutex::new(()));
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(admission.await.is_err());
+        authorization_session_async(app.handle(), "workspace-1", "one")
+            .await
+            .unwrap();
     }
 
     #[test]

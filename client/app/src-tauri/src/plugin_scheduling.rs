@@ -591,10 +591,17 @@ async fn scan(context: Context, opened: Arc<AtomicI64>) -> Result<()> {
     let before = tauri_plugin_executor_platform::scheduling_window(&context.app)
         .await
         .ok_or(UNAVAILABLE)?;
-    let device = local_device(&context.app)?;
-    location(&context, false, |root| {
-        store::register_device(root, &device)
-    })?;
+    // A shell may hold coordinated access until the async runtime processes its stop.
+    let registration = context.clone();
+    let device = tauri::async_runtime::spawn_blocking(move || {
+        let device = local_device(&registration.app)?;
+        location(&registration, false, |root| {
+            store::register_device(root, &device)
+        })?;
+        Ok::<_, String>(device)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE.to_owned())??;
     let tools = ai_executor::capture(&context, CancellationToken::new()).await?;
     #[cfg(target_os = "ios")]
     let through = {

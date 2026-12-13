@@ -92,12 +92,12 @@ window.mobileOnboardingSmoke = (() => {
   const about = 'textarea[id$="-context"]';
 
   const connect = async (info, stage) => {
-    stage("onboarding-connect");
+    await stage("onboarding-connect");
     await click("OpenAI");
     await click("API key");
     await fill('input[id^="ai-key--"]', info.onboardingToken);
     await click("Save AI access");
-    stage("onboarding-check");
+    await stage("onboarding-check");
     await click("Check and continue");
   };
 
@@ -145,8 +145,9 @@ window.mobileOnboardingSmoke = (() => {
 
   const exercise = async (info, stage) => {
     if (info.phase === "guided") {
-      stage("onboarding-reopen");
+      await stage("onboarding-reopen");
       await firstChat(info);
+      await stage("onboarding-working-method");
       query('[data-first-step="workingMethod"]').click();
       await click("Show me");
       await wait(
@@ -155,6 +156,7 @@ window.mobileOnboardingSmoke = (() => {
           query(".workspace-document-body")?.textContent.includes(context),
         "onboarding-workspace-context",
       );
+      await stage("onboarding-draft");
       await click("Open chat draft");
       await wait(
         () =>
@@ -166,7 +168,7 @@ window.mobileOnboardingSmoke = (() => {
       return guided(info, stage);
     }
     if (info.phase === "onboarding") {
-      stage("onboarding-create");
+      await stage("onboarding-create");
       await click("Create a workspace");
       await wait(
         () => query("#workspace-parent")?.value,
@@ -176,7 +178,7 @@ window.mobileOnboardingSmoke = (() => {
       await fill("#workspace-name", info.onboardingWorkspace);
       await click("Create workspace");
     }
-    stage("onboarding-access");
+    await stage("onboarding-access");
     const { id: scope } = await currentWorkspace(info.onboardingWorkspace);
     const workspace = await snapshot();
     const saved = await firstDay(scope);
@@ -210,18 +212,18 @@ window.mobileOnboardingSmoke = (() => {
     assert(rejection === "onboarding.modelCheckFailed", "unverified-access");
 
     if (info.phase === "resume") {
-      stage("onboarding-resume");
+      await stage("onboarding-resume");
       await click("Check and continue");
       const field = await wait(() => editable(query(about)), "about-resumed");
       assert(field.value === context, "onboarding-context-lost");
       await click("Open workspace");
-      stage("onboarding-chat");
+      await stage("onboarding-chat");
       await firstChat(info);
       return scope;
     }
 
     await connect(info, stage);
-    stage("onboarding-overview");
+    await stage("onboarding-overview");
     await wait(
       () =>
         query(".setup-steps .active")?.textContent.includes(
@@ -238,7 +240,7 @@ window.mobileOnboardingSmoke = (() => {
       "onboarding-plugins",
     );
     await click("Continue");
-    stage("onboarding-about");
+    await stage("onboarding-about");
     await fill(about, context);
     assert(
       query(".setup-steps .active")?.textContent.includes("About you"),
@@ -256,7 +258,7 @@ window.mobileOnboardingSmoke = (() => {
   };
 
   const guided = async (info, stage) => {
-    stage("onboarding-guided");
+    await stage("onboarding-guided");
     const parent = await invoke("smoke_parent");
     await invoke("smoke_create_fixture", {
       parent: parent.id,
@@ -275,7 +277,7 @@ window.mobileOnboardingSmoke = (() => {
       () => editable(query('input[id$="-fresh"]')),
       "onboarding-access-check-completed",
     );
-    stage("onboarding-method");
+    await stage("onboarding-method");
     fresh.click();
     assert(fresh.checked, "onboarding-start-fresh");
     await fill(
@@ -283,10 +285,10 @@ window.mobileOnboardingSmoke = (() => {
       "[e2e:onboarding-method] Review tasks each Friday.",
     );
     await click("Start setting up my workspace");
-    stage("onboarding-confirm");
+    await stage("onboarding-confirm");
     await click("Adopt working method");
 
-    stage("onboarding-finish");
+    await stage("onboarding-finish");
     await click("Finish setup");
     await wait(() => {
       const finale = button("Go to workspace");

@@ -446,11 +446,12 @@ fn scheduled_agent_status(
 
 impl Context {
     fn validate(&self) -> Result<(), String> {
-        crate::workspaces::with_retained_session(
+        // Validation checks ownership only. Storage operations take their own lease.
+        crate::workspaces::with_retained_control(
             &self.app,
             &self.window,
             &self.authorization,
-            |_| Ok(()),
+            || Ok(()),
         )
     }
 }
@@ -2586,7 +2587,7 @@ pub async fn plugin_executor(
         if context.window != window {
             return Err(UNAVAILABLE.into());
         }
-        crate::workspaces::with_retained_control(&app, &window, &context.authorization, || Ok(()))?;
+        context.validate()?;
         context
     } else {
         if matches!(request, Request::RetryPersistence { .. }) {
@@ -2600,11 +2601,6 @@ pub async fn plugin_executor(
             authorization,
         }
     };
-    // Control authorization above checks the session without taking the storage lease.
-    // A read can hold that lease until workspace cancellation stops a running shell.
-    if !request.is_control() {
-        context.validate()?;
-    }
     if let Request::Ai {
         plugin_id,
         generation,

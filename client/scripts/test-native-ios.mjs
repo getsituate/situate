@@ -982,6 +982,8 @@ export function nativeFailureStage(stage) {
     "onboarding-confirm",
     "onboarding-finish",
     "onboarding-reopen",
+    "onboarding-working-method",
+    "onboarding-draft",
     "workspace-parent",
     "workspace-create",
     "workspace-open",
@@ -1008,6 +1010,11 @@ export function nativeFailureStage(stage) {
     "native-result",
     "native-tools",
     "schedule-discovery",
+    "schedule-interval-version",
+    "schedule-device",
+    "schedule-weekly-version",
+    "schedule-weekly-zone",
+    "schedule-weekly-next",
     "schedule-automatic",
     "schedule-background-selection",
     "schedule-background-checkpoint",
@@ -1336,12 +1343,12 @@ export async function launchPhase(
   } finally {
     phaseEnded.abort();
     await Promise.allSettled([reportTask, controls]);
-    if (phase === "exercise" && (onTiming || phaseError?.nativeFailure)) {
+    if (phase !== "cleanup" && (onTiming || phaseError?.nativeFailure)) {
       const checkpoints = appCheckpoints(container, launchId);
       if (phaseError?.nativeFailure) {
         if (checkpoints.length)
           phaseError.nativeFailure.appStage = checkpoints.at(-1).stage;
-        if (!phaseError.nativeFailure.ipcTrace) {
+        if (phase === "exercise" && !phaseError.nativeFailure.ipcTrace) {
           try {
             const path = join(container, `.native-ios-smoke-ipc-${launchId}`);
             const ipcTrace = sanitizeIpcTrace(

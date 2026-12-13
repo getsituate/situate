@@ -624,6 +624,8 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "onboarding-confirm"
             | "onboarding-finish"
             | "onboarding-reopen"
+            | "onboarding-working-method"
+            | "onboarding-draft"
             | "workspace-parent"
             | "workspace-create"
             | "workspace-open"
@@ -650,6 +652,11 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "native-result"
             | "native-tools"
             | "schedule-discovery"
+            | "schedule-interval-version"
+            | "schedule-device"
+            | "schedule-weekly-version"
+            | "schedule-weekly-zone"
+            | "schedule-weekly-next"
             | "schedule-automatic"
             | "schedule-background-selection"
             | "schedule-background-checkpoint"
@@ -673,7 +680,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
 #[tauri::command]
 pub(crate) async fn mobile_smoke_progress(checkpoints: Vec<(String, u64)>) -> Result<(), String> {
     let run = run()?;
-    if run.phase != "exercise"
+    if run.phase == "cleanup"
         || checkpoints.is_empty()
         || checkpoints.len() > 64
         || checkpoints

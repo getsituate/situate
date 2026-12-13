@@ -1259,13 +1259,14 @@ test("an onboarding failure is reported before any seeded workspace can open", a
         async invoke(command, args) {
           calls.push([command, args]);
           if (command === "mobile_smoke_info") return { phase: "onboarding" };
+          if (command === "mobile_smoke_progress") return;
           if (command !== "mobile_smoke_finish") assert.fail(command);
         },
       },
       nativeSmokeWait: {},
       mobileOnboardingSmoke: {
         async exercise(_info, stage) {
-          stage("onboarding-connect");
+          await stage("onboarding-connect");
           throw new Error("Synthetic setup failure");
         },
       },
@@ -1273,8 +1274,9 @@ test("an onboarding failure is reported before any seeded workspace can open", a
   });
   assert.deepEqual(
     calls.map(([command]) => command),
-    ["mobile_smoke_info", "mobile_smoke_finish"],
+    ["mobile_smoke_info", "mobile_smoke_progress", "mobile_smoke_finish"],
   );
+  assert.equal(calls[1][1].checkpoints[0][0], "onboarding-connect");
   assert.equal(calls.at(-1)[1].failure, "onboarding-connect");
   assert.equal(nativeFailureStage("onboarding-connect"), "onboarding-connect");
 });
@@ -1705,6 +1707,55 @@ test("a missing app report identifies its launch phase without logging the cause
     },
   );
   assert.deepEqual(calls, ["launch", "stop_app_sim"]);
+});
+
+test("an interrupted guided launch reports only its last recognized checkpoint", async (t) => {
+  const container = directory(t);
+  const runId = randomUUID();
+  claimContainer(container, runId);
+  const apple = {
+    async launchSmokeApp(_simulator, environment) {
+      const id = environment.SITUATE_NATIVE_IOS_LAUNCH_ID;
+      writeFileSync(
+        join(container, `.native-ios-smoke-progress-${id}`),
+        JSON.stringify([
+          ["onboarding-working-method", 1000],
+          ["onboarding-draft", 2000],
+          ["private content", 3000],
+        ]),
+      );
+    },
+    async call() {},
+  };
+  const provider = {
+    async report() {
+      throw new DOMException("Private path", "TimeoutError");
+    },
+  };
+  await assert.rejects(
+    launchPhase(
+      apple,
+      provider,
+      {
+        container,
+        runId,
+        simulatorId: randomUUID(),
+        supervisor: "a".repeat(64),
+        phase: "guided",
+      },
+      AbortSignal.timeout(1000),
+    ),
+    (error) => {
+      assert.deepEqual(error.nativeFailure, {
+        phase: "guided",
+        stage: "app-report",
+        runId,
+        timedOut: true,
+        appStage: "onboarding-draft",
+      });
+      return true;
+    },
+  );
 });
 
 test("a missing report retains the current app checkpoint and pending close IPC", async (t) => {

@@ -26,10 +26,8 @@
     const checkpoints = [];
     const progress = async (value) => {
       stage = value;
-      if (info.phase === "exercise") {
-        checkpoints.push([stage, Date.now()]);
-        await invoke("mobile_smoke_progress", { checkpoints });
-      }
+      checkpoints.push([stage, Date.now()]);
+      await invoke("mobile_smoke_progress", { checkpoints });
     };
     const assert = (condition, message) => {
       if (!condition) throw new Error(message);
@@ -39,12 +37,8 @@
       Object.keys(actual).length === Object.keys(expected).length &&
       Object.keys(expected).every((key) => actual[key] === expected[key]);
     if (["onboarding", "resume", "guided"].includes(info.phase)) {
-      const scope = await window.mobileOnboardingSmoke.exercise(
-        info,
-        (value) => {
-          stage = value;
-        },
-      );
+      const scope = await window.mobileOnboardingSmoke.exercise(info, progress);
+      await progress("verify");
       await invoke("mobile_smoke_finish", { scope, failure: null });
       return;
     }
@@ -118,16 +112,18 @@
       if (info.phase === "exercise") {
         await progress("schedule-discovery");
         await wait(async () => {
+          stage = "schedule-discovery";
           const snapshot = await listSchedules();
           const recurring = rowById(snapshot);
           const weekly = rowById(snapshot, "weekly");
-          return (
-            recurring?.runVersion &&
-            recurring.devices.includes(snapshot.currentDevice) &&
-            weekly?.runVersion &&
-            weekly.rule.timeZone &&
-            weekly.next > Date.now()
-          );
+          if (!recurring?.runVersion) stage = "schedule-interval-version";
+          else if (!recurring.devices.includes(snapshot.currentDevice))
+            stage = "schedule-device";
+          else if (!weekly?.runVersion) stage = "schedule-weekly-version";
+          else if (!weekly.rule.timeZone) stage = "schedule-weekly-zone";
+          else if (weekly.next > Date.now()) return true;
+          else stage = "schedule-weekly-next";
+          return false;
         }, "activities-discovered");
         await progress("schedule-automatic");
         await wait(
