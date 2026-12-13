@@ -357,17 +357,16 @@ export function finalArtifactJourneys({
         await click(button("Check and continue"));
       });
       await step("complete_onboarding", async () => {
-        await click({
-          role: "AXCheckBox",
-          name: "Start without bringing existing content",
-        });
-        await fill(
-          area("Anything else Situate should know?"),
-          "[e2e:onboarding-method] Review tasks each Friday.",
+        await click(button("Continue", window));
+        await click(button("Continue", window));
+        await expect(area("A little about you and how you work", window));
+        await click(button("Open workspace", window));
+        await expect(button("Teach Situate how you work", window));
+        await expect(button("Import existing notes", window));
+        await send(
+          "[e2e:final-artifact-method] Save my working method: review tasks each Friday.",
+          "Saved the working method.",
         );
-        await click(button("Start setting up my workspace"));
-        await click(button("Adopt working method"));
-        await click(button("Finish setup"));
       });
       await step("edit_note", async () => {
         await seed(name, "seed.md", "# Synthetic seed\n");

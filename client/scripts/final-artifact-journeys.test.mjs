@@ -7,6 +7,7 @@ import {
   completionTurn,
   defaultFinalArtifactConfiguration,
   finalArtifactJourneys,
+  finalMethod,
   startFinalArtifactProvider,
 } from "./final-artifact-journeys.mjs";
 
@@ -154,6 +155,69 @@ test("a retained plugin read requires the actual enabled production capability",
   );
   input.at(-1).output = JSON.stringify({ version: "v2" });
   assert.throws(() => fixtureTurn({ input }), /tool_changed/);
+});
+
+test("a fresh installation reaches the first chat and saves the working method through its file tool", async () => {
+  const actions = [];
+  const journey = finalArtifactJourneys({
+    phase: "candidate",
+    actions: async (steps) => actions.push(...steps),
+    seed: async () => {},
+    verifyFiles: async () => {},
+  });
+  await journey.exercise();
+  const start = actions.findIndex(
+    (step) => step.click?.name === "Check and continue",
+  );
+  const end = actions.findIndex((step) => step.click?.name === "New chat");
+  assert.ok(start >= 0 && end > start);
+  const setup = actions.slice(start + 1, end);
+  assert.deepEqual(
+    setup.flatMap(({ click }) => (click ? [click.name] : [])),
+    ["Continue", "Continue", "Open workspace", "Send message"],
+  );
+  const window = "Qualification candidate — Situate";
+  for (const [role, name] of [
+    ["AXTextArea", "A little about you and how you work"],
+    ["AXButton", "Teach Situate how you work"],
+    ["AXButton", "Import existing notes"],
+  ]) {
+    assert.ok(
+      setup.some(
+        ({ assert: target }) =>
+          target?.window === window &&
+          target.role === role &&
+          target.name === name,
+      ),
+      name,
+    );
+  }
+  const prompt = setup.findLast((step) => step.type)?.type;
+  const messages = [{ role: "user", content: prompt }];
+  assert.throws(() => completionTurn(body(messages)), /write_tool_missing/);
+  const tools = [{ type: "function", function: { name: "write" } }];
+  const reply = completionTurn(body(messages, tools));
+  const call = reply.tool_calls[0];
+  assert.equal(call.function.name, "write");
+  assert.deepEqual(JSON.parse(call.function.arguments), {
+    path: ".situate/working-method.md",
+    text: finalMethod,
+    expectedRevision: null,
+  });
+  messages.push(reply, {
+    role: "tool",
+    tool_call_id: call.id,
+    content: '{"isError":true}',
+  });
+  assert.throws(
+    () => completionTurn(body(messages, tools)),
+    /fixture_tool_failed/,
+  );
+  messages.at(-1).content = '{"isError":false,"historyRevision":"saved"}';
+  assert.equal(
+    completionTurn(body(messages, tools)).content,
+    "Saved the working method.",
+  );
 });
 
 test("default journeys retain saved state across restart and keep chat drafts in the live session", async () => {
