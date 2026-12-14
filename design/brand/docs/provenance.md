@@ -117,6 +117,24 @@ The wordmark is vector artwork, not typeset text converted from a third-party fo
 
 No downloaded photographs, stock illustrations, remote icon sets, or third-party character assets are required by this package. If adding outside material, verify its license and attribution requirements before including it, and record its actual source here. Do not treat the absence of a watermark or the ability to view an asset publicly as permission to reuse it.
 
+## Sound recordings
+
+The [sonic logo](../sonic-logo/README.md) pairs an original, AI-assisted four-note recording with the [ink](../assets/wordmark.svg) and [light](../assets/wordmark-light.svg) wordmarks by Situate contributors ([CC BY 4.0](../../../LICENSES/CC-BY-4.0.txt)). The letters fade in and rise slightly. The dot follows four arcs with a fading dashed trail. The [motion specification](../sonic-logo/README.md#rebuilding-the-motion) uses the original paths. The two PNG posters in the [sound reference](../reference/sound/index.html#sonic-logo) show the final hold.
+
+The [audio master](../sonic-logo/situate.wav) combines synthesized Lens, mallet, octave and electric piano parts with [VSCO 2 Community Edition harp](https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Harp) by Versilian Studios ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)). The harp samples were trimmed, tuned, filtered and mixed with the synthesized parts. The transparent MOVs contain the same PCM audio. The MP4s use AAC copies.
+
+The [sound studies](../reference/sound/index.html) are excerpts from original, AI-assisted Situate compositions and sound design. The listening copies are stereo FLAC at 48 kHz, 16 bit. They illustrate the [sonic identity](sonic-identity.md); they are not a stock music library.
+
+- `lens.flac` and `reply.flac` use custom synthesis only.
+- `opening.flac` and `orchestration.flac` compare the same phrase with different lead instruments. `exchange.flac`, `return.flac` and `layers.flac` compare arrangements of the following bars. These five clips combine synthesized parts with sampled piano and strings. The contrast also includes sampled clarinet.
+
+Retain the applicable credits when sharing excerpts:
+
+- [Salamander Grand Piano V3](https://sfzinstruments.github.io/pianos/salamander/) by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The 48 kHz, 24-bit samples were played from MIDI, filtered, mixed with reverb and excerpted.
+- Viola, cello and clarinet from [Versilian Studios Chamber Orchestra 2, Community Edition](https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e) by Versilian Studios, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The samples were mapped to SFZ, played from MIDI and mixed with the other parts.
+
+The sample terms cover the respective source recordings. The software and artwork licenses below do not specify reuse terms for the musical compositions or finished mixes. Confirm those rights separately before redistributing a recording, including as part of a film.
+
 ## Synthetic content and demonstration scope
 
 The reading lists, notes, book titles, and personal projects in the brand reference, and the albums, artists, tracks, and notes in the Listening room, are synthetic examples. They are not customer records, interview excerpts, or research participants' content. An example about a reading circle represents one person's notes and tasks, not a jointly managed Situate space.

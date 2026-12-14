@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sonic identity · Situate</title>
+    <link rel="stylesheet" href="../../tokens.css" />
+    <style>
+      body {
+        margin: 0 auto;
+        max-width: 46rem;
+        padding: 2rem 1rem;
+        color: var(--situate-ink);
+        background: var(--situate-paper);
+        font: var(--situate-text-body) / var(--situate-leading-body)
+          var(--situate-font-body);
+      }
+      h1 {
+        margin: 0.3em 0;
+        font: var(--situate-weight-display) var(--situate-text-section) /
+          var(--situate-leading-display) var(--situate-font-display);
+        letter-spacing: var(--situate-tracking-section);
+      }
+      h2 {
+        margin: 1.5em 0 0;
+        font-size: var(--situate-text-heading);
+      }
+      header,
+      a {
+        color: var(--situate-violet-deep);
+      }
+      figure {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+        margin: 0.5rem 0;
+        padding: 1rem;
+        border-radius: 1.25rem;
+        background: var(--situate-surface);
+      }
+      figcaption {
+        flex: 1 1 16rem;
+      }
+      strong {
+        display: block;
+      }
+      audio {
+        width: min(100%, 19rem);
+      }
+      .films {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+        gap: 1rem;
+      }
+      .films figure {
+        display: block;
+        padding: 0;
+        overflow: hidden;
+      }
+      video {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+      }
+      .films figcaption {
+        padding: 0.75rem 1rem;
+      }
+      footer {
+        margin-top: 2rem;
+      }
+    </style>
+  </head>
+  <body>
+    <header>Situate · Brand handbook</header>
+    <main>
+      <h1>Sonic identity</h1>
+      <h2 id="sonic-logo">Sonic logo</h2>
+      <p>
+        Four notes follow the dot across the wordmark: D5 on the e, A4 on the a,
+        B4 on the u and G4 as it settles on the i. The two films share the same
+        recording.
+      </p>
+      <div class="films">
+        <figure>
+          <video
+            controls
+            playsinline
+            preload="none"
+            poster="on-light.png"
+            aria-labelledby="on-light"
+            src="../../sonic-logo/on-light.mp4"
+          ></video>
+          <figcaption>
+            <strong id="on-light">On light backgrounds</strong>
+            <a href="../../sonic-logo/on-light.mp4" download>End card (MP4)</a>
+            ·
+            <a href="../../sonic-logo/on-light.mov" download
+              >Transparent (MOV)</a
+            >
+          </figcaption>
+        </figure>
+        <figure>
+          <video
+            controls
+            playsinline
+            preload="none"
+            poster="on-dark.png"
+            aria-labelledby="on-dark"
+            src="../../sonic-logo/on-dark.mp4"
+          ></video>
+          <figcaption>
+            <strong id="on-dark">On dark backgrounds</strong>
+            <a href="../../sonic-logo/on-dark.mp4" download>End card (MP4)</a> ·
+            <a href="../../sonic-logo/on-dark.mov" download
+              >Transparent (MOV)</a
+            >
+          </figcaption>
+        </figure>
+      </div>
+      <figure>
+        <figcaption id="master">
+          <strong>Audio master · 3.4 seconds</strong>
+          <a href="../../sonic-logo/situate.wav" download>Download WAV</a> ·
+          <a href="../../sonic-logo/README.md#synchronization">Timing</a>
+        </figcaption>
+        <audio
+          controls
+          preload="none"
+          aria-labelledby="master"
+          src="../../sonic-logo/situate.wav"
+        ></audio>
+      </figure>
+      <h2 id="studies">Sound studies</h2>
+      <p>
+        Start with the opening. Listen for what stays familiar when the
+        instrument changes, then when the notes change.
+      </p>
+      <h3>One rhythm, two voices</h3>
+      <figure>
+        <figcaption id="opening">
+          <strong>Opening</strong>Lens poses a short question. Electric piano
+          answers.
+        </figcaption>
+        <audio
+          controls
+          preload="none"
+          aria-labelledby="opening"
+          src="opening.flac"
+        ></audio>
+      </figure>
+      <figure>
+        <figcaption id="contrast">
+          <strong>Contrast</strong>Clarinet and a hollow tap give the same steps
+          a storybook quality.
+        </figcaption>
+        <audio
+          controls
+          preload="none"
+          aria-labelledby="contrast"
+          src="orchestration.flac"
+        ></audio>
+      </figure>
+      <figure>
+        <figcaption id="lens">
+          <strong>Lens on its own</strong>Hear the pitch settle just after the
+          attack, followed by a softer echo.
+        </figcaption>
+        <audio
+          controls
+          preload="none"
+          aria-labelledby="lens"
+          src="lens.flac"
+        ></audio>
+      </figure>
+      <h3>Three ways to carry a phrase</h3>
+      <figure>
+        <figcaption id="exchange">
+          <strong>Exchange</strong>The lead leaves space for the keys to take a
+          turn.
+        </figcaption>
+        <audio
+          controls
+          preload="none"
+          aria-labelledby="exchange"
+          src="exchange.flac"
+        ></audio>
+      </figure>
+      <figure>
+        <figcaption id="return">
+          <strong>Return</strong>The opening rhythm comes back on new notes.
+        </figcaption>
+        <audio
+          controls
+          preload="none"
+          aria-labelledby="return"
+          src="return.flac"
+        ></audio>
+      </figure>
+      <figure>
+        <figcaption id="layers">
+          <strong>Layers</strong>The bass moves and a plucked line fills the
+          gaps without speeding up.
+        </figcaption>
+        <audio
+          controls
+          preload="none"
+          aria-labelledby="layers"
+          src="layers.flac"
+        ></audio>
+      </figure>
+      <h3>A small signal</h3>
+      <figure>
+        <figcaption id="reply">
+          <strong>Reply ready</strong>Two close attacks rise and fade in just
+          over half a second.
+        </figcaption>
+        <audio
+          controls
+          preload="none"
+          aria-labelledby="reply"
+          src="reply.flac"
+        ></audio>
+      </figure>
+    </main>
+    <footer>
+      <a href="../../docs/sonic-identity.md">Composition guide</a> ·
+      <a href="../../docs/provenance.md#sound-recordings"
+        >Recording credits and terms</a
+      >
+    </footer>
+    <script>
+      document.addEventListener(
+        "play",
+        (event) => {
+          for (const clip of document.querySelectorAll("audio, video")) {
+            if (clip !== event.target) clip.pause();
+          }
+        },
+        true,
+      );
+    </script>
+  </body>
+</html>

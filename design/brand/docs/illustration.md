@@ -20,6 +20,8 @@ Use [wordmark.svg](../assets/wordmark.svg) on light grounds and [wordmark-light.
 - Give a linked logo the accessible name “Situate” or “Situate, home,” according to its destination. Hide its child SVG from assistive technology when the link already has the name.
 - If SVG cannot be used, plain text “Situate” remains understandable. It is a fallback, not an instruction to reconstruct the logo with a system font.
 
+For a film ending, use the [animated wordmark](../sonic-logo/README.md). Leave room above the letters for the dot and its trail.
+
 ## Bend's identity
 
 ![Bend with a welcome expression and a raised waving arm](../bend/svg/wave-welcome.svg)
