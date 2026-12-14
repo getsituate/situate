@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use situate_agent::{Progress, ProgressSink, ToolOutcome, ToolRequest, ToolResult};
 use situate_core::plugins::action_store::{Record as ActionRecord, Status as ActionStatus, Store};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -146,9 +146,11 @@ struct Invocation {
     changed: Notify,
 }
 impl Invocation {
-    fn stop_transports(&self) {
+    fn stop_transports(&self, state: &mut InvocationState) {
         self.network.stop();
-        self.protocols.stop();
+        if self.protocols.stop() {
+            state.observe(json!({"operation":"protocol","uncertain":true,"error":"native.plugins.httpUncertain"}));
+        }
     }
 
     fn admit_host(&self, request_id: &str, request: &Value) -> Result<(), String> {
@@ -159,6 +161,8 @@ impl Invocation {
                 serde_json::from_value(request.clone())
         {
             self.network.interrupt(&socket_id);
+        } else if request["operation"] == "protocol" {
+            self.protocols.interrupt(request);
         }
         Ok(())
     }
@@ -182,18 +186,28 @@ impl Drop for PendingDispatch {
 #[derive(Default)]
 struct InvocationState {
     terminal: Option<Terminal>,
-    requests: HashSet<String>,
+    requests: BTreeSet<u64>,
+    retired_through: u64,
     pending: usize,
     observations: Vec<Value>,
 }
 impl InvocationState {
     fn admit(&mut self, request_id: &str, cancelled: bool) -> Result<(), String> {
+        // Worker IDs increase across all invocations. Native callbacks can arrive
+        // out of order, so retain a window rather than just the highest ID.
+        const WINDOW: usize = 128;
+        let id = request_id.parse::<u64>().map_err(|_| INVALID)?;
         if self.terminal.is_some()
             || cancelled
-            || self.requests.len() >= 128
-            || !self.requests.insert(request_id.into())
+            || self.pending >= WINDOW
+            || id <= self.retired_through
+            || request_id != id.to_string()
+            || !self.requests.insert(id)
         {
             return Err(INVALID.into());
+        }
+        if self.requests.len() > WINDOW {
+            self.retired_through = self.requests.pop_first().ok_or(INVALID)?;
         }
         self.pending += 1;
         Ok(())
@@ -212,6 +226,36 @@ impl InvocationState {
             self.terminal = Some(Terminal::Disconnected);
         }
     }
+    fn observe(&mut self, receipt: Value) {
+        // Keep the first evidence used by each failure rule and the recent
+        // history. A long tail of successful reads cannot clear a failed write.
+        if self.observations.len() >= 128 {
+            let mut retained = HashSet::new();
+            let mut prefix = Vec::new();
+            for item in self.observations.drain(..64) {
+                let op = item["operation"].as_str();
+                let error = &item["error"];
+                if op == Some("toolResult")
+                    || (!error.is_null()
+                        && retained.insert((
+                            item["uncertain"] == true,
+                            error == "native.plugins.smtpUncertain",
+                            effectful(op),
+                            matches!(op, Some("gmailInvoke" | "dependenciesInvoke"))
+                                && gmail_error(error).is_some(),
+                            matches!(op, Some("protocol" | "dependenciesInvoke"))
+                                && protocol_error(error).is_some(),
+                        )))
+                {
+                    prefix.push(item);
+                }
+            }
+            prefix.insert(0, json!({"operation":"earlierObservationsOmitted"}));
+            self.observations.splice(..0, prefix);
+        }
+        self.observations.push(receipt);
+    }
+
     fn observed_gmail_error(&self) -> Option<String> {
         self.observations
             .iter()
@@ -539,10 +583,9 @@ impl Generation {
         if let Ok(invocations) = self.invocations.lock() {
             for invocation in invocations.values() {
                 invocation.cancel.cancel();
-                invocation.stop_transports();
-                if let Ok(mut state) = invocation.state.lock() {
-                    state.disconnect();
-                }
+                let mut state = invocation.state.lock().unwrap_or_else(|e| e.into_inner());
+                invocation.stop_transports(&mut state);
+                state.disconnect();
                 invocation.changed.notify_waiters();
             }
         }
@@ -857,13 +900,28 @@ impl Workspace {
                         worker_error(&message["error"])
                     })
                 })?;
-                invocation.stop_transports();
+                invocation.stop_transports(&mut state);
                 invocation.changed.notify_waiters();
             }
             "host" => {
                 let request_id = message["requestId"].as_str().ok_or(INVALID)?.to_owned();
                 crate::plugin_host::identifier(&request_id)?;
-                invocation.admit_host(&request_id, &message["request"])?;
+                if let Err(error) = invocation.admit_host(&request_id, &message["request"]) {
+                    // A stale or duplicated ID cannot safely receive a reply:
+                    // another request may own it. Never leave a worker waiting.
+                    {
+                        let mut state = lock(&invocation.state)?;
+                        if state.terminal.is_some() || invocation.cancel.is_cancelled() {
+                            return Err(error);
+                        }
+                        invocation.cancel.cancel();
+                        invocation.stop_transports(&mut state);
+                        state.disconnect();
+                    }
+                    invocation.changed.notify_waiters();
+                    let _ = self.send(json!({"type":"abort","generation":generation.id,"invocationId":invocation.id})).await;
+                    return Err(error);
+                }
                 let workspace = self.clone();
                 tauri::async_runtime::spawn(async move {
                     let request = message["request"].clone();
@@ -881,19 +939,14 @@ impl Workspace {
                         Err(UNAVAILABLE.into())
                     });
                     let receipt = ledger_receipt(&request, &outcome);
-                    let native_request = uuid::Uuid::new_v4().to_string();
-                    if let Err(error) = save_manual(&invocation, move |record| {
-                        record.observe(&native_request, receipt)
-                    })
-                    .await
+                    if let Err(error) =
+                        save_manual(&invocation, move |record| record.observe_host(receipt)).await
                     {
                         workspace.revoke(&generation);
                         outcome = Err(error);
                     }
                     if let Ok(mut state) = invocation.state.lock() {
-                        state
-                            .observations
-                            .push(observation(&request_id, &request, &outcome));
+                        state.observe(observation(&request_id, &request, &outcome));
                         state.pending -= 1;
                     }
                     invocation.changed.notify_waiters();
@@ -1139,6 +1192,8 @@ fn protocol_error(value: &Value) -> Option<String> {
     matches!(
         code,
         "native.plugins.smtpUncertain"
+            | "native.plugins.spoolUnavailable"
+            | "native.plugins.httpUncertain"
             | "native.plugins.smtpFailed"
             | "native.plugins.oauthInvalid"
             | "native.plugins.oauthFailed"
@@ -1441,10 +1496,18 @@ fn observation(request_id: &str, request: &Value, outcome: &Result<Value, String
 // read error must not invalidate an otherwise successful invocation.
 fn observed_operation<'a>(request: &'a Value, outcome: &Result<Value, String>) -> Option<&'a str> {
     let operation = request["operation"].as_str();
-    if matches!(outcome,Err(error) if error=="native.plugins.oauthRefreshUncertain") {
+    if matches!(outcome,Err(error) if matches!(error.as_str(), "native.plugins.oauthRefreshUncertain" | "native.plugins.httpUncertain"))
+    {
         return operation;
     }
     let call = &request["request"];
+    if operation == Some("protocol")
+        && request["protocol"] == "outbox"
+        && call["action"] == "finishSendStream"
+        && matches!(outcome,Err(error) if matches!(error.as_str(), "native.plugins.mimeInvalid" | "ipc_invalid_arguments" | "native.plugins.spoolUnavailable"))
+    {
+        return Some("protocolRead");
+    }
     if operation == Some("protocol")
         && matches!(request["protocol"].as_str(), Some("http" | "oauth"))
         && matches!(
@@ -1465,7 +1528,16 @@ fn observed_operation<'a>(request: &'a Value, outcome: &Result<Value, String>) -
                 request["request"]["action"].as_str()
             ),
             (Some("formats" | "imap"), _)
-                | (Some("outbox"), Some("parse" | "compose"))
+                | (
+                    Some("outbox"),
+                    Some(
+                        "parse"
+                            | "compose"
+                            | "openSendStream"
+                            | "writeSendStream"
+                            | "abortSendStream"
+                    )
+                )
                 | (
                     Some("http"),
                     Some("read" | "abort" | "openUpload" | "write")
@@ -1793,7 +1865,7 @@ impl CapturedPlugin {
                 _ = cancel.cancelled(), if !generation.revoked.load(Ordering::Acquire) => { self.workspace.revoke(generation); }
                 _ = async { if let Some(token) = &read_cancel { token.cancelled().await; } }, if read_cancel.is_some() && !invocation.cancel.is_cancelled() => {
                     invocation.cancel.cancel();
-                    invocation.stop_transports();
+                    invocation.stop_transports(&mut invocation.state.lock().unwrap_or_else(|e| e.into_inner()));
                     let _ = self.workspace.send(json!({"type":"abort","generation":generation.id,"invocationId":invocation.id})).await;
                 }
             }

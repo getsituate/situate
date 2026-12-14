@@ -1,6 +1,6 @@
 use super::{
     AUTH, Auth, CHANGED, Connection, FAILED, LIMIT, MAX_RAW, Result, STANDARD, Security,
-    ServerName, TLS, quoted,
+    ServerName, TLS, bounded, quoted,
 };
 use base64::Engine as _;
 use imap_codec::{
@@ -16,14 +16,14 @@ use tokio::{
 };
 use tokio_rustls::{
     TlsConnector,
-    client::TlsStream,
     rustls::{ClientConfig, crypto::aws_lc_rs},
 };
 
-pub(super) async fn connect(
-    connection: &Connection,
-    secret: &str,
-) -> Result<Session<TlsStream<TcpStream>>> {
+pub(super) trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
+pub(super) type Stream = Box<dyn Transport>;
+
+pub(super) async fn connect(connection: &Connection, secret: &str) -> Result<Session<Stream>> {
     let name = ServerName::try_from(connection.host.clone()).map_err(|_| TLS)?;
     let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
@@ -31,23 +31,27 @@ pub(super) async fn connect(
         .with_platform_verifier()
         .map_err(|_| TLS)?
         .with_no_client_auth();
-    let tcp = TcpStream::connect((connection.host.as_str(), connection.port.get()))
-        .await
-        .map_err(|_| "native.plugins.networkFailed")?;
+    let tcp = bounded(TcpStream::connect((
+        connection.host.as_str(),
+        connection.port.get(),
+    )))
+    .await?
+    .map_err(|_| "native.plugins.networkFailed")?;
     let tcp = match connection.security {
-        Security::StartTls => Session::new(tcp).upgrade().await.map_err(|_| TLS)?,
+        Security::StartTls => bounded(Session::new(tcp).upgrade())
+            .await?
+            .map_err(|_| TLS)?,
         Security::Tls => tcp,
     };
     // Never carry pre-upgrade capabilities or buffered plaintext into the TLS session.
-    let stream = TlsConnector::from(Arc::new(config))
-        .connect(name, tcp)
-        .await
+    let stream = bounded(TlsConnector::from(Arc::new(config)).connect(name, tcp))
+        .await?
         .map_err(|_| TLS)?;
-    let mut session = Session::new(stream);
+    let mut session = Session::new(Box::new(stream) as Stream);
     if matches!(connection.security, Security::Tls) {
-        session.greeting().await?;
+        bounded(session.greeting()).await??;
     }
-    session.authenticate(connection, secret).await?;
+    bounded(session.authenticate(connection, secret)).await??;
     Ok(session)
 }
 
@@ -91,7 +95,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             }
             match fragment {
                 None => {
-                    let n = self.io.read(&mut buf).await.map_err(|_| FAILED)?;
+                    let n = bounded(self.io.read(&mut buf)).await?.map_err(|_| FAILED)?;
                     if n == 0 {
                         return Err(FAILED.into());
                     }
@@ -125,12 +129,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
     }
 
     async fn send(&mut self, line: &str) -> Result<()> {
-        self.io
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|_| FAILED)?;
-        self.io.write_all(b"\r\n").await.map_err(|_| FAILED)?;
-        self.io.flush().await.map_err(|_| FAILED.into())
+        for mut bytes in [line.as_bytes(), b"\r\n"] {
+            while !bytes.is_empty() {
+                let n = bounded(self.io.write(bytes)).await?.map_err(|_| FAILED)?;
+                if n == 0 {
+                    return Err(FAILED.into());
+                }
+                bytes = &bytes[n..];
+            }
+        }
+        bounded(self.io.flush()).await?.map_err(|_| FAILED.into())
+    }
+
+    pub(super) fn reset_budget(&mut self) {
+        self.remaining = 2 * MAX_RAW;
+        self.responses = 0;
     }
 
     pub(super) async fn command(
@@ -261,9 +274,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
     }
 
     pub(super) async fn examine(&mut self, mailbox: &str) -> Result<NonZeroU32> {
+        self.examine_count(mailbox)
+            .await
+            .map(|(validity, _)| validity)
+    }
+
+    pub(super) async fn examine_count(
+        &mut self,
+        mailbox: &str,
+    ) -> Result<(NonZeroU32, Option<u32>)> {
         self.validity = None;
-        self.command(&format!("E EXAMINE {}", quoted(mailbox)?), |_| Ok(()))
-            .await?;
-        self.validity.ok_or_else(|| CHANGED.into())
+        let mut count = None;
+        self.command(&format!("E EXAMINE {}", quoted(mailbox)?), |data| {
+            if let Data::Exists(n) = data {
+                count = Some(n);
+            }
+            Ok(())
+        })
+        .await?;
+        Ok((self.validity.ok_or(CHANGED)?, count))
     }
 }

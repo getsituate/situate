@@ -12,6 +12,8 @@ fixtures may supply files/config/data/credentials maps of flat paths/names to sy
 
 For `host.http`, `host.oauth`, `host.imap`, `host.smtp` and `host.websocket`, look up the matching `context.*` group in `sdk-service` for its fixture format. For example, `host.http.request` uses `HTTP GET https://example.invalid/items` with `{status:200,body:JSON.stringify({headers:{etag:['"v1"']},bodyBase64:'b2s='})}` for the text "ok". XML, calendar, contact and MIME conversions run locally on the supplied data.
 
+For large inputs, test the streaming path with small synthetic blocks. Split a header or encoded attachment across blocks, stop iteration early and check cleanup. Use `imap.streamRaw` with `mime.parseStream` for incoming messages and `mime.composeStream` with `smtp.sendStream` for outgoing mail. For HTTP, distinguish a deferred upload that sends at `finish` from `streamUpload`, which can send before its source finishes. Never fall back to another write after an interrupted submission.
+
 For `host.network.requestBytes`, use an exact responses key such as `BYTES POST https://example.invalid/items` with `{status:201,body:"AP8="}`. Use the actual method (default GET). For sockets, use `TCP host:port` or `TLS host:port` with status 200 and a JSON string of ordered steps, for example:
 
 ```json

@@ -10,10 +10,12 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod transport;
+mod upload;
 use transport::{Download, Target};
+use upload::{Deferred, Destination, Direct};
 
 const LIMIT: usize = 1 << 20;
-const TRANSFER_LIMIT: usize = 32 * LIMIT;
+pub(super) const SLOTS: usize = 8;
 const FAILED: &str = "native.plugins.networkFailed";
 const INVALID: &str = "ipc_invalid_arguments";
 const TOO_LARGE: &str = "native.plugins.networkLimit";
@@ -55,7 +57,15 @@ enum Action {
         method: String,
         #[serde(default)]
         headers: BTreeMap<String, String>,
-        size: usize,
+        size: u64,
+    },
+    OpenStream(Destination),
+    WriteStream {
+        id: Uuid,
+        chunk: String,
+    },
+    FinishStream {
+        id: Uuid,
     },
     Write {
         id: Uuid,
@@ -74,30 +84,72 @@ enum Action {
 
 enum Transfer {
     Download(Download),
-    Upload {
-        target: Target,
-        size: usize,
-        bytes: Vec<u8>,
-    },
+    Upload(Deferred),
+    Stream(Direct),
 }
 
-struct Active {
-    id: Uuid,
+struct Slot {
     check: bool,
-    transfer: Transfer,
+    cancel: CancellationToken,
+    transfer: Option<Transfer>,
+}
+
+struct Lease<'a> {
+    state: &'a State,
+    id: Uuid,
+    cancel: CancellationToken,
+    retained: bool,
+}
+
+impl Lease<'_> {
+    fn store(mut self, transfer: Transfer) -> Result<(), String> {
+        let mut active = self.state.active.lock().map_err(|_| FAILED)?;
+        let slot = active.get_mut(&self.id).ok_or(CANCELLED)?;
+        if self.cancel.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        slot.transfer = Some(transfer);
+        self.retained = true;
+        Ok(())
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        // A pre-gate abort still needs to consume the cancelled slot.
+        if !self.retained
+            && !self.cancel.is_cancelled()
+            && let Ok(mut active) = self.state.active.lock()
+        {
+            active.remove(&self.id);
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct State {
-    active: Mutex<Option<Active>>,
+    active: Mutex<HashMap<Uuid, Slot>>,
     stopped: CancellationToken,
 }
 
 impl State {
-    pub(super) fn stop(&self) {
+    pub(super) fn stop(&self) -> bool {
         self.stopped.cancel();
-        if let Ok(mut active) = self.active.lock() {
-            active.take();
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let interrupted = active
+            .values()
+            .any(|slot| matches!(slot.transfer, Some(Transfer::Stream(Direct::Live(_)))));
+        active.clear();
+        interrupted
+    }
+
+    pub(super) fn interrupt(&self, request: &Value) {
+        if request["action"] == "abort"
+            && let Ok(Action::Abort { id }) = serde_json::from_value(request.clone())
+            && let Ok(active) = self.active.lock()
+            && let Some(slot) = active.get(&id)
+        {
+            slot.cancel.cancel();
         }
     }
 
@@ -109,25 +161,48 @@ impl State {
         self.run(request, access.responses).await
     }
 
-    fn store(&self, transfer: Active) -> Result<(), String> {
+    fn reserve(&self, check: bool) -> Result<Lease<'_>, String> {
         let mut active = self.active.lock().map_err(|_| FAILED)?;
         if self.stopped.is_cancelled() {
             return Err(CANCELLED.into());
         }
-        if active.is_some() {
+        if active.len() >= SLOTS {
             return Err(TOO_LARGE.into());
         }
-        *active = Some(transfer);
-        Ok(())
+        let id = Uuid::new_v4();
+        let cancel = self.stopped.child_token();
+        active.insert(
+            id,
+            Slot {
+                check,
+                cancel: cancel.clone(),
+                transfer: None,
+            },
+        );
+        Ok(Lease {
+            state: self,
+            id,
+            cancel,
+            retained: false,
+        })
     }
 
-    fn take(&self, id: Uuid, check: bool) -> Result<Transfer, String> {
-        self.active
-            .lock()
-            .map_err(|_| FAILED)?
-            .take_if(|active| active.id == id && active.check == check)
-            .map(|active| active.transfer)
-            .ok_or_else(|| INVALID.into())
+    fn take(&self, id: Uuid, check: bool) -> Result<(Lease<'_>, Transfer), String> {
+        let mut active = self.active.lock().map_err(|_| FAILED)?;
+        let slot = active
+            .get_mut(&id)
+            .filter(|slot| slot.check == check)
+            .ok_or(INVALID)?;
+        let transfer = slot.transfer.take().ok_or(INVALID)?;
+        Ok((
+            Lease {
+                state: self,
+                id,
+                cancel: slot.cancel.clone(),
+                retained: false,
+            },
+            transfer,
+        ))
     }
 
     async fn run(&self, request: Value, responses: Option<&Responses>) -> Result<Value, String> {
@@ -168,33 +243,12 @@ impl State {
                 if !streaming {
                     return target.send(bytes, responses).await?.collect(binary).await;
                 }
-                if self.active.lock().map_err(|_| FAILED)?.is_some() {
-                    return Err(TOO_LARGE.into());
-                }
+                let lease = self.reserve(check)?;
                 let download = target.send(bytes, responses).await?;
-                let id = Uuid::new_v4();
                 let result =
-                    json!({"id": id, "status": download.status, "headers": download.headers});
-                self.store(Active {
-                    id,
-                    check,
-                    transfer: Transfer::Download(download),
-                })?;
+                    json!({"id":lease.id,"status":download.status,"headers":download.headers});
+                lease.store(Transfer::Download(download))?;
                 Ok(result)
-            }
-            Action::Read { id } => {
-                let Transfer::Download(mut download) = self.take(id, check)? else {
-                    return Err(INVALID.into());
-                };
-                let Some(bytes) = download.read(TRANSFER_LIMIT).await? else {
-                    return Ok(Value::Null);
-                };
-                self.store(Active {
-                    id,
-                    check,
-                    transfer: Transfer::Download(download),
-                })?;
-                Ok(Value::String(STANDARD.encode(bytes)))
             }
             Action::OpenUpload {
                 url,
@@ -202,71 +256,94 @@ impl State {
                 headers,
                 size,
             } => {
-                if size > TRANSFER_LIMIT {
-                    return Err(TOO_LARGE.into());
-                }
-                let target = Target::new(url, method, headers, false)?;
-                if !target.is_write() {
+                if size > (1_u64 << 53) - 1 {
                     return Err(INVALID.into());
                 }
-                let id = Uuid::new_v4();
-                self.store(Active {
-                    id,
-                    check,
-                    transfer: Transfer::Upload {
-                        target,
-                        size,
-                        bytes: Vec::new(),
-                    },
-                })?;
+                let target = Destination {
+                    url,
+                    method,
+                    headers,
+                }
+                .target()?;
+                let lease = self.reserve(check)?;
+                let id = lease.id;
+                lease.store(Transfer::Upload(Deferred::open(target, size, check).await?))?;
                 Ok(json!(id))
             }
-            Action::Write { id, chunk } => {
-                let Transfer::Upload {
-                    target,
-                    size,
-                    mut bytes,
-                } = self.take(id, check)?
-                else {
-                    return Err(INVALID.into());
-                };
-                let chunk = decode(&chunk)?;
-                if chunk.is_empty() || bytes.len() + chunk.len() > size {
-                    return Err(INVALID.into());
-                }
-                bytes.extend_from_slice(&chunk);
-                self.store(Active {
-                    id,
-                    check,
-                    transfer: Transfer::Upload {
-                        target,
-                        size,
-                        bytes,
-                    },
-                })?;
-                Ok(Value::Null)
-            }
-            Action::Finish { id } => {
-                // Consume before sending: even an ambiguous network failure is terminal.
-                let Transfer::Upload {
-                    target,
-                    size,
-                    bytes,
-                } = self.take(id, check)?
-                else {
-                    return Err(INVALID.into());
-                };
-                if bytes.len() != size {
-                    return Err(INVALID.into());
-                }
-                target.send(bytes, responses).await?.collect(true).await
+            Action::OpenStream(input) => {
+                let target = input.target()?;
+                let lease = self.reserve(check)?;
+                let id = lease.id;
+                lease.store(Transfer::Stream(Direct::open(target, check)))?;
+                Ok(json!(id))
             }
             Action::Abort { id } => {
-                self.take(id, check)?;
+                let mut active = self.active.lock().map_err(|_| FAILED)?;
+                let slot = active
+                    .get(&id)
+                    .filter(|slot| slot.check == check)
+                    .ok_or(INVALID)?;
+                slot.cancel.cancel();
+                let closed = active.remove(&id).and_then(|slot| slot.transfer);
+                if matches!(closed, Some(Transfer::Stream(Direct::Live(_)))) {
+                    return Err("native.plugins.httpUncertain".into());
+                }
                 Ok(Value::Null)
+            }
+            Action::Read { id }
+            | Action::Write { id, .. }
+            | Action::Finish { id }
+            | Action::WriteStream { id, .. }
+            | Action::FinishStream { id } => {
+                let (lease, transfer) = self.take(id, check)?;
+                let cancel = lease.cancel.clone();
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(CANCELLED.into()),
+                    result = advance(lease, transfer, action, responses) => result,
+                }
             }
         }
     }
+}
+
+async fn advance(
+    lease: Lease<'_>,
+    transfer: Transfer,
+    action: Action,
+    responses: Option<&Responses>,
+) -> Result<Value, String> {
+    match (transfer, action) {
+        (Transfer::Download(mut download), Action::Read { .. }) => {
+            let Some(bytes) = download.read(None).await? else {
+                return Ok(Value::Null);
+            };
+            lease.store(Transfer::Download(download))?;
+            Ok(Value::String(STANDARD.encode(bytes)))
+        }
+        (Transfer::Upload(mut upload), Action::Write { chunk, .. }) => {
+            upload.write(nonempty(&chunk)?).await?;
+            lease.store(Transfer::Upload(upload))?;
+            Ok(Value::Null)
+        }
+        (Transfer::Stream(mut stream), Action::WriteStream { chunk, .. }) => {
+            if let Some(response) = stream.write(&nonempty(&chunk)?).await? {
+                return Ok(response);
+            }
+            lease.store(Transfer::Stream(stream))?;
+            Ok(Value::Null)
+        }
+        (Transfer::Upload(upload), Action::Finish { .. }) => upload.finish(responses).await,
+        (Transfer::Stream(stream), Action::FinishStream { .. }) => stream.finish(responses).await,
+        _ => Err(INVALID.into()),
+    }
+}
+
+fn nonempty(chunk: &str) -> Result<Vec<u8>, String> {
+    if chunk.is_empty() {
+        return Err(INVALID.into());
+    }
+    decode(chunk)
 }
 
 fn decode(value: &str) -> Result<Vec<u8>, String> {

@@ -1,7 +1,7 @@
 use super::{BLOCKED, FAILED, INVALID, LIMIT, Responses, STANDARD, TOO_LARGE};
 use base64::Engine as _;
 use reqwest::{
-    Client, Method, Url,
+    Method, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
 use serde::Deserialize;
@@ -10,6 +10,56 @@ use std::{
     collections::{BTreeMap, VecDeque},
     time::Duration,
 };
+
+pub(super) const IDLE: Duration = Duration::from_secs(30);
+
+pub(super) async fn idle<T, E>(operation: impl Future<Output = Result<T, E>>) -> Result<T, String> {
+    tokio::time::timeout(IDLE, operation)
+        .await
+        .map_err(|_| FAILED)?
+        .map_err(|_| FAILED.into())
+}
+
+// Drive exactly one HTTP/1.1 request per connection. The socket meter sees
+// partial TLS records and header bytes that a body iterator cannot observe.
+struct Driver(tokio::task::JoinHandle<Result<(), hyper::Error>>);
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn exchange(
+    method: &Method,
+    url: &Url,
+    headers: &HeaderMap,
+    body: reqwest::Body,
+    size: Option<u64>,
+) -> Result<Download, String> {
+    use url::Position;
+    let mut request = hyper::Request::builder()
+        .method(method)
+        .uri(&url[Position::BeforePath..])
+        .header(
+            reqwest::header::HOST,
+            &url[Position::BeforeHost..Position::AfterPort],
+        );
+    if let Some(size) = size {
+        request = request.header(reqwest::header::CONTENT_LENGTH, size);
+    }
+    let mut request = request.body(body).map_err(|_| INVALID)?;
+    request.headers_mut().extend(headers.clone());
+    let (stream, progress) = crate::plugin_host::network::connect_http(url).await?;
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .map_err(|_| FAILED)?;
+    let driver = Driver(tokio::spawn(connection));
+    let response = progress
+        .until_idle(sender.send_request(request), FAILED)
+        .await?;
+    Download::live(response.map(reqwest::Body::wrap).into(), driver, progress)
+}
 
 const MAX_REDIRECTS: usize = 5;
 type Headers = BTreeMap<String, Vec<String>>;
@@ -122,6 +172,14 @@ impl Target {
         )
     }
 
+    pub(super) async fn upload(
+        self,
+        body: reqwest::Body,
+        size: Option<u64>,
+    ) -> Result<Download, String> {
+        exchange(&self.method, &self.url, &self.headers, body, size).await
+    }
+
     pub(super) async fn send(
         self,
         bytes: Vec<u8>,
@@ -130,19 +188,6 @@ impl Target {
         if !bytes.is_empty() && matches!(self.method, Method::GET | Method::HEAD) {
             return Err(INVALID.into());
         }
-        let client = if responses.is_none() {
-            Some(
-                Client::builder()
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .retry(reqwest::retry::never())
-                    .timeout(Duration::from_secs(30))
-                    .build()
-                    .map_err(|_| FAILED)?,
-            )
-        } else {
-            None
-        };
         let mut url = self.url;
         let mut key = self.original;
         let mut body = Some(bytes);
@@ -150,15 +195,8 @@ impl Target {
             let download = if let Some(fixtures) = responses {
                 Download::fixture(fixtures, &self.method, &key)?
             } else {
-                let mut request = client
-                    .as_ref()
-                    .ok_or(FAILED)?
-                    .request(self.method.clone(), url.clone())
-                    .headers(self.headers.clone());
-                if let Some(bytes) = body.take().filter(|bytes| !bytes.is_empty()) {
-                    request = request.body(bytes);
-                }
-                Download::live(request.send().await.map_err(|_| FAILED)?)?
+                let bytes = body.take().unwrap_or_default();
+                exchange(&self.method, &url, &self.headers, bytes.into(), None).await?
             };
             if !self.follow || !matches!(download.status, 301 | 302 | 303 | 307 | 308) {
                 return Ok(download);
@@ -192,13 +230,20 @@ struct Fixture {
 pub(super) struct Download {
     pub(super) status: u16,
     pub(super) headers: Headers,
-    response: Option<reqwest::Response>,
+    response: Option<(
+        reqwest::Response,
+        Driver,
+        crate::plugin_host::network::Progress,
+    )>,
     pending: VecDeque<u8>,
-    received: usize,
 }
 
 impl Download {
-    fn live(response: reqwest::Response) -> Result<Self, String> {
+    fn live(
+        response: reqwest::Response,
+        driver: Driver,
+        progress: crate::plugin_host::network::Progress,
+    ) -> Result<Self, String> {
         let mut headers = Headers::new();
         let mut size = 0;
         for (name, value) in response.headers() {
@@ -215,9 +260,8 @@ impl Download {
         Ok(Self {
             status: response.status().as_u16(),
             headers,
-            response: Some(response),
+            response: Some((response, driver, progress)),
             pending: VecDeque::new(),
-            received: 0,
         })
     }
 
@@ -247,29 +291,39 @@ impl Download {
             status: fixture.status,
             headers,
             response: None,
-            received: pending.len(),
             pending: pending.into(),
         })
     }
 
-    pub(super) async fn read(&mut self, limit: usize) -> Result<Option<Vec<u8>>, String> {
-        // Each SDK read consumes a host call, regardless of network fragmentation.
-        while self.pending.len() < LIMIT {
-            let Some(response) = &mut self.response else {
+    pub(super) async fn read(&mut self, limit: Option<usize>) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            if limit.is_some_and(|max| self.pending.len() > max) {
+                return Err(TOO_LARGE.into());
+            }
+            if self.pending.len() >= LIMIT {
+                break;
+            }
+            let Some((response, _, progress)) = &mut self.response else {
                 break;
             };
-            let Some(chunk) = response.chunk().await.map_err(|_| FAILED)? else {
+            let Some(chunk) = progress
+                .until_idle(
+                    async {
+                        loop {
+                            match response.chunk().await? {
+                                Some(chunk) if chunk.is_empty() => continue,
+                                chunk => return Ok::<_, reqwest::Error>(chunk),
+                            }
+                        }
+                    },
+                    FAILED,
+                )
+                .await?
+            else {
                 self.response = None;
                 break;
             };
-            self.received += chunk.len();
-            if self.received > limit {
-                return Err(TOO_LARGE.into());
-            }
             self.pending.extend(chunk);
-        }
-        if self.received > limit {
-            return Err(TOO_LARGE.into());
         }
         if self.pending.is_empty() {
             return Ok(None);
@@ -283,7 +337,7 @@ impl Download {
 
     pub(super) async fn collect(mut self, binary: bool) -> Result<Value, String> {
         let mut bytes = Vec::new();
-        while let Some(chunk) = self.read(LIMIT).await? {
+        while let Some(chunk) = self.read(Some(LIMIT - bytes.len())).await? {
             bytes.extend(chunk);
         }
         let body = if binary {

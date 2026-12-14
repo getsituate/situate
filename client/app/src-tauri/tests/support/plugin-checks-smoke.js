@@ -234,6 +234,10 @@ window.runPluginChecksSmoke = async () => {
       assert.equal((await host.network.request({url:'https://example.invalid/items',method:'POST',body:'synthetic'})).body, 'synthetic reply');
       const payload = await host.network.requestBytes({url:'https://example.invalid/bytes'});
       assert.equal(Array.from(payload.body), [0, 255]);
+      const upload = {url:'https://example.invalid/upload',method:'PUT'};
+      const staged = await host.http.openUpload({...upload,size:260});
+      for (let i=0; i<130; i++) await host.http.write(staged,payload.body);
+      assert.equal((await host.http.finish(staged)).status,201);
       const dav = await host.http.request({method:'PROPFIND',url:'https://example.invalid/calendar/'});
       assert.equal(dav.status, 207);
       assert.equal(dav.headers.etag, ['"v1"']);
@@ -263,6 +267,18 @@ window.runPluginChecksSmoke = async () => {
       const authenticated = await host.oauth.request({client,url:'https://api.invalid/status'});
       assert.equal(Array.from(authenticated.body),[111,107]);
       const mail = {host:'mail.invalid',security:'tls',username:'sample',auth:'oauth',credential:'smoke'};
+      const source = () => host.imap.streamRaw({...mail,port:993},{mailbox:'INBOX',uid:42,uidValidity:7});
+      assert.equal((await host.http.streamUpload(upload,source())).status,201);
+      const draft = () => host.mime.composeStream({
+        from:{address:'from@example.invalid'},to:[{address:'to@example.invalid'}],
+        subject:'Stream',text:source()
+      });
+      const decoded = [];
+      for await (const part of host.mime.parseStream(draft())) {
+        if (part.type === 'data') decoded.push(...part.bytes);
+      }
+      assert.equal(decoded,[97,98,99]);
+      await host.smtp.sendStream({...mail,port:465,envelope:{from:'from@example.invalid',to:['to@example.invalid']}},draft());
       const mailboxes = await host.imap.listMailboxes({...mail,port:993});
       assert.equal(mailboxes[0].name, 'INBOX');
       await host.smtp.send({...mail,port:465,raw,envelope:{from:'from@example.invalid',to:['to@example.invalid']}});
@@ -319,6 +335,14 @@ window.runPluginChecksSmoke = async () => {
         body: "synthetic reply",
       },
       "BYTES GET https://example.invalid/bytes": { status: 200, body: "AP8=" },
+      "HTTP PUT https://example.invalid/upload": {
+        status: 201,
+        body: JSON.stringify({ bodyBase64: "" }),
+      },
+      "imap.streamRaw": {
+        status: 200,
+        body: "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\nE OK [READ-ONLY] done\r\n* 1 FETCH (UID 42 RFC822.SIZE 3 BODY[]<0> {3}\r\nabc)\r\nF OK done\r\n",
+      },
       "HTTP PROPFIND https://example.invalid/calendar/": {
         status: 207,
         body: JSON.stringify({
@@ -326,18 +350,35 @@ window.runPluginChecksSmoke = async () => {
           bodyBase64: "PGQ6bXVsdGlzdGF0dXMgeG1sbnM6ZD0iREFWOiIvPg==",
         }),
       },
-      "imap.listMailboxes": {status:200,body:"* LIST () NIL INBOX\r\nL OK done\r\n"},
-      "smtps://mail.invalid:465": {status:250,body:""},
+      "imap.listMailboxes": {
+        status: 200,
+        body: "* LIST () NIL INBOX\r\nL OK done\r\n",
+      },
+      "smtps://mail.invalid:465": { status: 250, body: "" },
       "https://sign.invalid/device": {
-        status:200,body:JSON.stringify({device_code:"synthetic",user_code:"ABCD",verification_uri:"https://sign.invalid/verify",expires_in:120})
+        status: 200,
+        body: JSON.stringify({
+          device_code: "synthetic",
+          user_code: "ABCD",
+          verification_uri: "https://sign.invalid/verify",
+          expires_in: 120,
+        }),
       },
       "https://sign.invalid/token": {
-        status:200,body:JSON.stringify({access_token:"synthetic",token_type:"Bearer",expires_in:3600})
+        status: 200,
+        body: JSON.stringify({
+          access_token: "synthetic",
+          token_type: "Bearer",
+          expires_in: 3600,
+        }),
       },
-      "https://api.invalid/status": {status:200,body:"ok"},
+      "https://api.invalid/status": { status: 200, body: "ok" },
       "wss://stream.invalid/events": {
         status: 101,
-        body: JSON.stringify([{ send: { text: "hello" } }, { receive: { dataBase64: "AP8=" } }]),
+        body: JSON.stringify([
+          { send: { text: "hello" } },
+          { receive: { dataBase64: "AP8=" } },
+        ]),
       },
       "TLS stream.invalid:443": {
         status: 200,

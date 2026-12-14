@@ -198,7 +198,7 @@ Read an original during a Library document-source invocation.
 
 ## `context.http`
 
-HTTP(S) and DAV. Use a URL without credentials or fragment (8192 bytes max), up to 32 request headers (16 KiB total), and HTTPS for secrets. Do not set host, framing, proxy, upgrade or method override headers. Response headers use lowercase names and arrays of values (64 KiB total). Inspect status, including 3xx and errors. Only GET and HEAD support followSameOrigin: true (up to five redirects; off by default). No retries. If a write fails, verify the remote state before trying again. Checks never go live: use responses['HTTP METHOD URL'] = {status: 200, body: JSON.stringify({headers: {'ETag': ['v1']}, bodyBase64: 'b2s='})}. Use the exact input URL, uppercase method and standard padded Base64 for all bodies (empty: ''). Headers are optional. Provide each redirect target at its resolved URL.
+HTTP(S) and DAV. Use a URL without credentials or fragment (8192 bytes max), up to 32 request headers (16 KiB total), and HTTPS for secrets. Do not set host, framing, proxy, upgrade or method override headers. Response headers use lowercase names and arrays of values (64 KiB total). Inspect status, including 3xx and errors. Only GET and HEAD support followSameOrigin: true (up to five redirects; off by default). Up to eight open transfers per invocation. Live requests allow 30 seconds to connect and 30 seconds without progress during I/O. No retries. If a write fails, verify the remote state before trying again. Checks never go live: use responses['HTTP METHOD URL'] = {status: 200, body: JSON.stringify({headers: {'ETag': ['v1']}, bodyBase64: 'b2s='})}. Use the exact input URL, uppercase method and standard padded Base64 for all bodies (empty: ''). Headers are optional. Provide each redirect target at its resolved URL.
 
 - `context.http.request`
 
@@ -222,7 +222,7 @@ HTTP(S) and DAV. Use a URL without credentials or fragment (8192 bytes max), up 
   (input: HttpOptions & { body?: string; }) => Promise<HttpMetadata & { id: string; }>
   ```
 
-  Send a request with an optional UTF-8 body (1 MiB max). Read the response by id, up to 32 MiB. Only one download or upload can be open per invocation. Live requests time out after 30 seconds, including response reads.
+  Send a request with an optional UTF-8 body (1 MiB max). Read the response by id without a total size limit.
 
 - `context.http.read`
 
@@ -238,7 +238,15 @@ HTTP(S) and DAV. Use a URL without credentials or fragment (8192 bytes max), up 
   (input: { url: string; method: HttpWriteMethod; headers?: Record<string, string>; size: number; }) => Promise<string>
   ```
 
-  Reserve an upload of exactly size bytes (up to 32 MiB). Returns an id for this invocation. Nothing is sent until finish.
+  Reserve an upload of exactly size bytes (a nonnegative safe integer). Returns an id for this invocation. Writes use temporary disk space. Nothing is sent until finish.
+
+- `context.http.streamUpload`
+
+  ```text
+  (input: { url: string; method: HttpWriteMethod; headers?: Record<string, string>; }, source: AsyncIterable<Uint8Array>) => Promise<HttpMetadata & { body: Uint8Array; }>
+  ```
+
+  Start sending immediately without a known length. Supply an async iterable of nonempty Uint8Array chunks. The host waits for capacity before pulling more data. If a source read stalls for 30 seconds, the SDK aborts the upload and reports native.plugins.httpUncertain. Check the remote state before retrying. Inspect the returned status, including early rejections. The response body is limited to 1 MiB. Interruption or a source error cannot undo bytes already accepted. Use openUpload instead if the server requires Content-Length or you need to defer sending.
 
 - `context.http.write`
 
@@ -246,7 +254,7 @@ HTTP(S) and DAV. Use a URL without credentials or fragment (8192 bytes max), up 
   (id: string, chunk: Uint8Array) => Promise<void>
   ```
 
-  Append a nonempty chunk of up to 1 MiB to the in-memory upload. Await each write in order.
+  Append a nonempty chunk of up to 1 MiB to a deferred upload. Await each write in order.
 
 - `context.http.finish`
 
@@ -326,7 +334,7 @@ Register a public native OAuth 2.0 client with the provider. Supply its clientId
 
 ## `context.imap`
 
-Read IMAP mail over verified TLS or mandatory STARTTLS. Use a host name and port, username and device-local plugin credential key, never the secret. Use a password by default or xoauth2 for a separately managed bearer token. For auth: 'oauth', credential is the connection name from context.oauth. Include this exact IMAP server in mailServers when signing in. Each call opens one session without retries. Checks with auth: 'oauth' also require a synthetic sign-in for this server. Use responses["imap.<method>"] = {status: 200, body: "<post-authentication IMAP replies>"} with CRLF endings. Other statuses fail. For search and fetch, begin with "* OK [UIDVALIDITY 7] valid\r\nE OK [READ-ONLY] done\r\n". Use printable ASCII for mailbox names and search strings (1–1024 bytes each). Limits per protocol phase: 2 MiB and 2048 responses, at most 1088 KiB per response.
+Read IMAP mail over verified TLS or mandatory STARTTLS. Use a host name and port, username and device-local plugin credential key, never the secret. Use a password by default or xoauth2 for a separately managed bearer token. For auth: 'oauth', credential is the connection name from context.oauth. Include this exact IMAP server in mailServers when signing in. Each call or iterator uses one session without retries. Up to two iterators can remain open at once. Request the next block or page within 60 seconds. Each setup step and each wait for I/O has a 60-second timeout. There is no total time limit on an iterator. Use for await...of to close them on early exit. Checks with auth: 'oauth' also require a synthetic sign-in for this server. Use responses["imap.<method>"] = {status: 200, body: "<post-authentication IMAP replies>"} with CRLF endings. Other statuses fail. For search and fetch, begin with "* 4 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\nE OK [READ-ONLY] done\r\n". Use printable ASCII for mailbox names and search strings (1–1024 bytes each). Limits per protocol phase: 2 MiB and 2048 responses, at most 1088 KiB per response.
 
 - `context.imap.listMailboxes`
 
@@ -343,6 +351,22 @@ Read IMAP mail over verified TLS or mandatory STARTTLS. Use a host name and port
   ```
 
   Search one mailbox with optional unseen, subject and from filters combined by AND. Set limit to 1–100. Returns highest matching UIDs first, truncated if more matched. Keep uidValidity with the mailbox and UIDs for this account. Check: append "* SEARCH 42\r\nS OK done\r\n".
+
+- `context.imap.searchPages`
+
+  ```text
+  (connection: ImapConnection, query: ImapFilters) => AsyncIterable<ImapPage>
+  ```
+
+  Iterate over matching UIDs, highest first, with the same filters as search but no limit. Each page covers up to 4096 mailbox positions at a time and may be empty. Keep uidValidity with each UID. New arrivals after opening the mailbox are excluded. An expunge during traversal invalidates the search. Check: append one "* SEARCH 42\r\nS OK done\r\n" per window.
+
+- `context.imap.streamRaw`
+
+  ```text
+  (connection: ImapConnection, message: ImapMessage) => AsyncIterable<Uint8Array>
+  ```
+
+  Iterate over the complete MIME message in blocks of up to 512 KiB without marking it read. Use the same mailbox, UID and UIDVALIDITY as for metadata. Discard partial data if iteration fails. Check: append "* 1 FETCH (UID 42 RFC822.SIZE 3 BODY[]<0> {3}\r\nabc)\r\nF OK done\r\n". Repeat with the next byte offset for each block.
 
 - `context.imap.fetchMetadata`
 
@@ -362,7 +386,7 @@ Read IMAP mail over verified TLS or mandatory STARTTLS. Use a host name and port
 
 ## `context.mime`
 
-Compose and parse EML bytes locally, including during checks. Raw messages are limited to 1 MiB, top-level headers to 64 KiB and attachments to 32 per message.
+Create and read EML messages locally, including during checks. Use composeStream or parseStream for large messages. The one-shot methods accept messages up to 1 MiB with up to 64 KiB of top-level headers. Use at most 32 attachments with compose.
 
 - `context.mime.compose`
 
@@ -380,6 +404,22 @@ Compose and parse EML bytes locally, including during checks. Raw messages are l
 
   Decode EML from a Uint8Array into mailboxes, subject, text, html and binary attachments. Missing body formats and subject are null; unnamed files have an empty filename. Treat all output as untrusted data: do not render HTML or use filenames as paths. Limits: 128 parts, 12 nesting levels, 1024 headers, 100 mailboxes per returned address list. Damaged MIME structure or decoding errors can reject the message.
 
+- `context.mime.composeStream`
+
+  ```text
+  (draft: MimeStreamDraft) => AsyncIterable<Uint8Array>
+  ```
+
+  Stream a multipart/mixed EML message into smtp.sendStream. Use the same mailbox and subject fields as compose. Supply text as UTF-8 byte chunks and optional attachments as an array or async iterable. Each attachment needs a simple filename, a media type without parameters (not multipart or message), and an async iterable of raw bytes. The message includes Date and Message-ID. Bodies use Base64. Consume once; stop iteration to close the active source.
+
+- `context.mime.parseStream`
+
+  ```text
+  (raw: AsyncIterable<Uint8Array>) => AsyncIterable<MimeStreamEvent>
+  ```
+
+  Read CRLF-delimited EML bytes from imap.streamRaw or another async iterable. Each part starts with headers (depth 0 for the message) and ends with end at the same depth. For multipart messages, the parser emits nested parts and skips preambles and epilogues. For each leaf, it decodes Base64 and quoted-printable and preserves 7bit, 8bit and binary data. Quoted-printable lines may contain up to 998 encoded bytes. Other transfer encodings fail. Header names are lowercase; values are unfolded UTF-8 without encoded-word or parameter decoding. Treat headers, filenames and bodies as untrusted. Limits per header block: 64 KiB, 1024 fields, 998 bytes per line. Supports 12 multipart levels. Only successful completion confirms the full stream parsed; stopping early closes the source.
+
 ## `context.smtp`
 
 Submit one message to an authenticated SMTP server using verified implicit TLS (tls) or required STARTTLS (starttls). Use a bare host and explicit port. credential names a device-local plugin credential: a password by default or a bearer token for auth: 'xoauth2'. For auth: 'oauth', set credential to the context.oauth connection name and include this exact SMTP server in mailServers at sign-in. Never pass a secret directly.
@@ -391,6 +431,14 @@ Submit one message to an authenticated SMTP server using verified implicit TLS (
   ```
 
   Supply raw EML bytes (up to 1 MiB, CRLF lines up to 998 bytes, no NUL or Bcc headers) and a separate envelope with bare ASCII from and 1–100 to addresses. Include all recipients in the envelope, including blind copies. Resolves on server acceptance, not delivery. smtpFailed means submission failed; smtpUncertain means acceptance is unknown. Never retry automatically after uncertainty, interruption or timeout. Checks with auth: 'oauth' require a synthetic sign-in for the same server. Other checks skip credentials. Use only responses['smtps://host:port'] for tls or responses['smtp+starttls://host:port'] for starttls, matching the supplied host and port exactly. Use {status:250,body:''} for acceptance, 400–599 for rejection, or 354 for a lost final reply. The body is ignored. Missing fixtures fail without connecting.
+
+- `context.smtp.sendStream`
+
+  ```text
+  (submission: Omit<SmtpSubmission, "raw">, chunks: AsyncIterable<Uint8Array>) => Promise<void>
+  ```
+
+  Use the same settings, envelope, checks and acceptance rules as send, but omit raw. Yield EML bytes as Uint8Array chunks of any size. Use CRLF, lines up to 998 bytes and top-level headers up to 64 KiB. Omit NUL, Bcc and Resent-Bcc. Situate stages the message in a private temporary file before contacting the server. An iterator error discards it. Keep at most four streams open per invocation. Staging expires after 60 seconds without a nonempty chunk. There is no total message size limit in the SDK; available disk space and server limits still apply. Never retry automatically after uncertainty, interruption or timeout.
 
 ## `context.xml`
 
@@ -454,15 +502,15 @@ Read and write one VCARD with VERSION:3.0 or VERSION:4.0 locally, including duri
 
 ## `context.websocket`
 
-Await each operation before starting the next. One socket can be open at a time, with up to 8 open attempts per invocation and 128 sends and receives combined per socket. Each operation has a 15-second limit. A timeout or transport failure drops the socket; a send may already have reached the peer. No redirects, retries or background reconnects. Checks use responses keyed by the exact URL, never live connections. Use status 101 and a body string of at most 262144 UTF-8 bytes containing a JSON array such as [{"send":{"text":"hi"}},{"receive":{"dataBase64":"AP8="}}]. Each step requires exactly one text or dataBase64 field (standard padded Base64). Steps run in order; a mismatch fails the operation. Other statuses simulate connection failure.
+Await each operation before starting the next. Keep up to 8 sockets open per invocation. Closing a socket frees its slot. Allow 15 seconds to open a connection and 15 seconds without progress while sending or receiving. A timeout or transport failure drops the socket; a send may already have reached the peer. No redirects, retries or background reconnects. Checks use responses keyed by the exact URL, never live connections. Use status 101 and a body string of at most 262144 UTF-8 bytes containing a JSON array such as [{"send":{"text":"hi"}},{"receive":{"dataBase64":"AP8="}}]. Each step requires exactly one text or dataBase64 field (standard padded Base64). Steps run in order; a mismatch fails the operation. Other statuses simulate connection failure.
 
 - `context.websocket.open`
 
   ```text
-  (url: string) => Promise<number>
+  (url: string, options?: { maxMessageBytes: number; }) => Promise<number>
   ```
 
-  Open a wss:// URL (or ws:// with a literal loopback IP) and keep the returned socket ID only for this invocation. URLs are limited to 2048 bytes and must omit credentials and fragments.
+  Open a wss:// URL (or ws:// with a literal loopback IP) and keep the returned socket ID only for this invocation. URLs are limited to 2048 bytes and must omit credentials and fragments. Set options.maxMessageBytes to limit sent and received messages to 1–1048576 bytes (default 65536).
 
 - `context.websocket.send`
 
@@ -470,7 +518,7 @@ Await each operation before starting the next. One socket can be open at a time,
   (socketId: number, message: string | Uint8Array) => Promise<void>
   ```
 
-  Send one text or binary message of at most 65536 bytes (UTF-8 for text). Completion does not confirm delivery.
+  Send one text or binary message within the socket's byte limit (UTF-8 for text). Completion does not confirm delivery.
 
 - `context.websocket.receive`
 
@@ -478,7 +526,7 @@ Await each operation before starting the next. One socket can be open at a time,
   (socketId: number) => Promise<string | Uint8Array | null>
   ```
 
-  Read one text or binary message. Returns null when the peer closes or the check script ends. Frames and assembled messages are limited to 65536 bytes. Receive handles up to 16 ping or pong frames before a message.
+  Read one text or binary message. Returns null when the peer closes or the check script ends. The socket's byte limit applies to assembled messages, including fragmented ones. Receive handles up to 16 ping or pong frames before a message.
 
 - `context.websocket.close`
 
@@ -490,7 +538,7 @@ Await each operation before starting the next. One socket can be open at a time,
 
 ## `context.network`
 
-Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each binary body, read or write is limited to 1 MiB. Await each operation before starting the next. Network I/O times out after 30 seconds per operation. Discard the socket after a failed write. Never automatically retry an uncertain write.
+Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each binary body, read or write is limited to 1 MiB. Await each operation before starting the next. Allow 30 seconds to connect and 30 seconds without progress during socket I/O. Discard the socket after a failed write. Never automatically retry an uncertain write.
 
 - `context.network.request`
 
@@ -727,18 +775,26 @@ interface ImapMailbox {
   attributes: string[];
 }
 
-interface ImapQuery {
-  mailbox: string;
+interface ImapQuery extends ImapFilters {
   limit: number;
-  unseen?: boolean;
-  subject?: string;
-  from?: string;
 }
 
 interface ImapMatches {
   uidValidity: number;
   uids: number[];
   truncated: boolean;
+}
+
+interface ImapFilters {
+  mailbox: string;
+  unseen?: boolean;
+  subject?: string;
+  from?: string;
+}
+
+interface ImapPage {
+  uidValidity: number;
+  uids: number[];
 }
 
 interface ImapMessage {
@@ -774,6 +830,30 @@ interface MimeMessage {
   readonly html: string | null;
   readonly attachments: readonly MimeAttachment[];
 }
+
+interface MimeStreamDraft {
+  readonly from: MimeMailbox;
+  readonly to: readonly MimeMailbox[];
+  readonly cc?: readonly MimeMailbox[];
+  readonly replyTo?: MimeMailbox;
+  readonly subject: string;
+  readonly text: AsyncIterable<Uint8Array>;
+  readonly attachments?:
+    readonly MimeStreamAttachment[] | AsyncIterable<MimeStreamAttachment>;
+}
+
+type MimeStreamEvent =
+  | {
+      readonly type: "headers";
+      readonly depth: number;
+      readonly headers: readonly MimeStreamHeader[];
+    }
+  | {
+      readonly type: "data";
+      readonly depth: number;
+      readonly bytes: Uint8Array;
+    }
+  | { readonly type: "end"; readonly depth: number };
 
 interface SmtpSubmission {
   readonly host: string;
@@ -842,6 +922,17 @@ interface MimeAttachment {
   readonly filename: string;
   readonly contentType: string;
   readonly bytes: Uint8Array;
+}
+
+interface MimeStreamAttachment {
+  readonly filename: string;
+  readonly contentType: string;
+  readonly bytes: AsyncIterable<Uint8Array>;
+}
+
+interface MimeStreamHeader {
+  readonly name: string;
+  readonly value: string;
 }
 
 interface XmlAttribute {

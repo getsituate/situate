@@ -27,6 +27,7 @@ const contracts = [
   "src/plugins/protocols/oauth.ts",
   "src/plugins/protocols/imap.ts",
   "src/plugins/protocols/outbox.ts",
+  "src/plugins/protocols/mime-stream.ts",
   "src/plugins/protocols/formats.ts",
   "src/plugins/protocols/websocket.ts",
   "src/plugins/layout-actions.ts",

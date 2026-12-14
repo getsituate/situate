@@ -2,6 +2,7 @@ import components from "../ai/plugin-design/components.json" with { type: "json"
 import httpApi from "./protocols/http.json" with { type: "json" };
 import oauthApi from "./protocols/oauth.json" with { type: "json" };
 import imapApi from "./protocols/imap.json" with { type: "json" };
+import mimeStreams from "./protocols/mime-stream.json" with { type: "json" };
 import outboxApi from "./protocols/outbox.json" with { type: "json" };
 import formatsApi from "./protocols/formats.json" with { type: "json" };
 import websocketApi from "./protocols/websocket.json" with { type: "json" };
@@ -218,11 +219,15 @@ export const invocationApi = {
   ...oauthApi,
   ...imapApi,
   ...outboxApi,
+  mime: {
+    ...outboxApi.mime,
+    members: { ...outboxApi.mime.members, ...mimeStreams },
+  },
   ...formatsApi,
   ...websocketApi,
   network: {
     summary:
-      "Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each binary body, read or write is limited to 1 MiB. Await each operation before starting the next. Network I/O times out after 30 seconds per operation. Discard the socket after a failed write. Never automatically retry an uncertain write.",
+      "Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each binary body, read or write is limited to 1 MiB. Await each operation before starting the next. Allow 30 seconds to connect and 30 seconds without progress during socket I/O. Discard the socket after a failed write. Never automatically retry an uncertain write.",
     members: {
       request: "Return the status and bounded text body of an HTTP request.",
       requestBytes:

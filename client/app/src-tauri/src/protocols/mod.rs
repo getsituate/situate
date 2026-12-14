@@ -4,6 +4,7 @@ mod imap;
 mod oauth;
 pub(super) use oauth::invalidate_scope;
 mod outbox;
+mod spool;
 mod websocket;
 
 use super::{CANCELLED, Context, Generation, INVALID, native_host_request};
@@ -140,11 +141,20 @@ impl Protocols {
         }
     }
 
-    pub(super) fn stop(&self) {
+    pub(super) fn interrupt(&self, message: &Value) {
+        if message["protocol"] == "http" {
+            self.http.interrupt(&message["request"]);
+        }
+    }
+
+    pub(super) fn stop(&self) -> bool {
         self.stopped.cancel();
-        self.http.stop();
+        let interrupted_upload = self.http.stop();
         self.oauth.stop();
+        self.imap.stop();
+        self.outbox.stop();
         self.websocket.stop();
+        interrupted_upload
     }
 
     pub(super) async fn execute(
@@ -168,6 +178,15 @@ impl Protocols {
             storage: Arc::default(),
             refreshing: false.into(),
         };
+        // Streaming transports own their idle deadlines. A fixed outer deadline
+        // would cancel even a transfer making continuous progress.
+        let idle_managed = matches!(protocol, Protocol::Http | Protocol::Websocket)
+            || (matches!(protocol, Protocol::Imap)
+                && matches!(
+                    request["action"].as_str(),
+                    Some("streamRaw" | "searchPages" | "next")
+                ))
+            || (matches!(protocol, Protocol::Outbox) && request["action"] == "finishSendStream");
         let duration = Duration::from_secs(if matches!(protocol, Protocol::Oauth) {
             600
         } else {
@@ -177,7 +196,7 @@ impl Protocols {
             biased;
             _ = cancel.cancelled() => Err(CANCELLED.into()),
             _ = self.stopped.cancelled() => Err(CANCELLED.into()),
-            _ = tokio::time::sleep(duration) => Err("native.plugins.protocolTimeout".into()),
+            _ = tokio::time::sleep(duration), if !idle_managed => Err("native.plugins.protocolTimeout".into()),
             result = self.dispatch(protocol,request,&access) => result,
         };
         token.cancel();

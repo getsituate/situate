@@ -42,6 +42,39 @@ function worker() {
   return { receive, check, send };
 }
 
+it("reuses pending slots after replies without capping sequential work", async () => {
+  const { receive, check, send } = worker();
+  const invocationId = "stream";
+  check(
+    invocationId,
+    `
+    const pending = Array.from({length: 128}, () => host.credentials.get("token"));
+    let code;
+    try { await host.credentials.get("token"); } catch (e) { code = e.message; }
+    assert.equal(code, "native.plugins.networkLimit");
+    await Promise.all(pending);
+    assert.equal(await host.credentials.get("token"), "ok");
+  `,
+  );
+  expect(send).toHaveBeenCalledTimes(128);
+  const reply = (id: number) =>
+    receive({
+      type: "hostReply",
+      generation: 1,
+      invocationId,
+      requestId: String(id),
+      result: "ok",
+    });
+  for (let id = 128; id > 0; id--) reply(id);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(129));
+  reply(129);
+  await vi.waitFor(() =>
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "result", invocationId }),
+    ),
+  );
+});
+
 it("routes check sockets through the invocation host without falling back to plaintext", async () => {
   const { receive, check, send } = worker();
   check(

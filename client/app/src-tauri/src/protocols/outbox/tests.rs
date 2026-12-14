@@ -133,3 +133,144 @@ async fn checks_validate_envelopes_and_never_request_credentials_or_connect() {
         INVALID
     );
 }
+
+fn settings() -> smtp::Settings {
+    let mut input = submission();
+    input.as_object_mut().unwrap().remove("rawBase64");
+    serde_json::from_value(input).unwrap()
+}
+
+fn open(state: &State) -> Uuid {
+    serde_json::from_value(state.open(settings(), true).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn streamed_checks_use_only_their_fixture_and_consume_the_handle_once() {
+    let state = State::default();
+    let responses = HashMap::from([(
+        "smtps://127.0.0.1:465".into(),
+        HttpFixture {
+            status: 250,
+            body: "ignored".into(),
+        },
+    )]);
+    for fixtures in [&responses, &HashMap::new()] {
+        let id = open(&state);
+        assert!(state.write(id, false, "QQ==").is_err());
+        let raw = format!("Subject: hello\r\n\r\n{}", ".abc\r\n".repeat(180000));
+        for chunk in raw.as_bytes().chunks(MAX_BYTES) {
+            state.write(id, true, &STANDARD.encode(chunk)).unwrap();
+        }
+        let result = state
+            .take(id, true)
+            .unwrap()
+            .finish(Some(fixtures), async |_| {
+                panic!("unexpected credential lookup")
+            })
+            .await;
+        assert_eq!(
+            result.err().as_deref(),
+            fixtures
+                .is_empty()
+                .then_some("native.plugins.testNetworkBlocked")
+        );
+        assert!(state.take(id, true).is_err());
+    }
+    let id = open(&state);
+    assert!(state.take(id, false).is_err());
+
+    let mut oauth = submission();
+    oauth.as_object_mut().unwrap().remove("rawBase64");
+    oauth["auth"] = "oauth".into();
+    let id = serde_json::from_value(
+        state
+            .open(serde_json::from_value(oauth).unwrap(), true)
+            .unwrap(),
+    )
+    .unwrap();
+    state
+        .write(id, true, &STANDARD.encode("Subject: hi\r\n\r\n"))
+        .unwrap();
+    let error = state
+        .take(id, true)
+        .unwrap()
+        .finish(Some(&responses), async |_| {
+            Err("native.plugins.credentialMissing".into())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error, "native.plugins.credentialMissing");
+}
+
+#[tokio::test]
+async fn invalid_chunks_discard_the_spool_before_credentials_or_smtp() {
+    let state = State::default();
+    for (first, last, expected) in [
+        ("Subject: hi\r\nB".to_owned(), "cC:x\r\n\r\n", MALFORMED),
+        ("ReSent-B".into(), "cC:x\r\n\r\n", MALFORMED),
+        ("Subject: x\r".into(), ".\r\n", MALFORMED),
+        ("Subject: x\r\n\r".into(), "\n\0", MALFORMED),
+        ("Subject: x\r\n\r\n".into(), "\n", MALFORMED),
+        (
+            format!("Subject: x\r\n\r\n{}", "x".repeat(998)),
+            "x",
+            MALFORMED,
+        ),
+        ("X: value\r\n".repeat(6553), "X: long\r\n\r\n", LIMIT),
+    ] {
+        let id = open(&state);
+        state.write(id, true, &STANDARD.encode(first)).unwrap();
+        assert_eq!(
+            state.write(id, true, &STANDARD.encode(last)).unwrap_err(),
+            expected
+        );
+        assert!(state.take(id, true).is_err());
+    }
+    for raw in ["", "Subject: x\r\n", "Subject: x\r\n\r\nx\r"] {
+        let id = open(&state);
+        state.write(id, true, &STANDARD.encode(raw)).unwrap();
+        assert_eq!(
+            state
+                .take(id, true)
+                .unwrap()
+                .finish(None, async |_| panic!("unexpected credential lookup"))
+                .await
+                .unwrap_err(),
+            MALFORMED
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_slots_expire_on_inactivity_and_release_on_abort_stop_or_drop() {
+    let state = State::default();
+    let active = open(&state);
+    let expired = open(&state);
+    let aborted = open(&state);
+    let other = open(&state);
+    assert_eq!(state.open(settings(), true).unwrap_err(), LIMIT);
+    drop(state.take(aborted, true).unwrap());
+    assert!(state.take(aborted, true).is_err());
+    let _replacement = open(&state);
+    tokio::task::yield_now().await;
+    tokio::time::advance(smtp::IDLE / 2).await;
+    state
+        .write(active, true, &STANDARD.encode("Subject: x\r"))
+        .unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(smtp::IDLE / 2 + std::time::Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(state.take(expired, true).is_err());
+    assert!(state.take(other, true).is_err());
+    state
+        .write(active, true, &STANDARD.encode("\n\r\n"))
+        .unwrap();
+    state.stop();
+    assert!(state.take(active, true).is_err());
+    assert!(state.open(settings(), true).is_err());
+    let state = State::default();
+    let slots = state.slots.clone();
+    open(&state);
+    drop(state);
+    assert_eq!(slots.available_permits(), 4);
+}

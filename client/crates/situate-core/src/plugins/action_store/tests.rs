@@ -31,6 +31,47 @@ fn stale_observation_revisions_cannot_replace_a_saved_receipt() {
 }
 
 #[test]
+fn long_actions_keep_recent_receipts_and_summarize_earlier_uncertainty() {
+    let (root, store, mut record) = setup();
+    for index in 0..(2 * MAX_ITEMS + 1) {
+        let updated = record
+            .observe_host(json!({"success":index != 2, "uncertain":index == 2}))
+            .unwrap();
+        assert_eq!(updated.revision(), record.revision() + 1);
+        assert!(updated.observations().len() <= MAX_ITEMS);
+        if index == MAX_ITEMS - 1 {
+            // Save a full v2 record and reopen before crossing the boundary.
+            store
+                .write(&store.directory(false).unwrap(), &updated, false)
+                .unwrap();
+            record = store.load(ID).unwrap();
+        } else {
+            if index == MAX_ITEMS {
+                store.save(&updated).unwrap();
+                assert_eq!(
+                    Store::new(root.path().join("plugin-actions"))
+                        .load(ID)
+                        .unwrap(),
+                    updated
+                );
+            }
+            record = updated;
+        }
+    }
+    let items = record.observations();
+    let first = &items[0].receipt;
+    assert_eq!(
+        first["count"].as_u64().unwrap() as usize + items.len() - 1,
+        2 * MAX_ITEMS + 1
+    );
+    assert_eq!(first["success"], false);
+    assert_eq!(first["uncertain"], true);
+    assert_eq!(items.last().unwrap().receipt["success"], true);
+    let terminal = record.terminal(Status::Failed, true).unwrap();
+    assert!(terminal.observe_host(json!({"success":true})).is_err());
+}
+
+#[test]
 fn observations_terminal_states_and_reopening_are_passive() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Store>();

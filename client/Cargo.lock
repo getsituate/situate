@@ -4784,6 +4784,8 @@ dependencies = [
  "dom_smoothie",
  "encoding_rs",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "ical_vcard",
  "imap-codec",
  "jsonwebtoken",

@@ -4,11 +4,19 @@ use super::{
 };
 use base64::Engine as _;
 use rustls_platform_verifier::BuilderVerifierExt;
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::TcpStream,
     sync::Mutex as AsyncMutex,
+    time::{Instant, timeout, timeout_at},
 };
 use tokio_rustls::{
     TlsConnector,
@@ -136,7 +144,7 @@ impl Network {
         let result = tokio::select! { biased;
             _ = cancel.cancelled() => Err(CANCELLED.into()),
             _ = self.stopped.cancelled() => Err(CANCELLED.into()),
-            result = tokio::time::timeout(TIMEOUT, self.dispatch(request,responses)) => result.unwrap_or_else(|_|Err(ERROR.into())),
+            result = self.dispatch(request,responses) => result,
         };
         // A failed write can leave a partial frame on the wire.
         if result.is_err()
@@ -204,7 +212,10 @@ impl Network {
                         Io::Fixture(Mutex::new(Script::parse(&response.body)?))
                     }
                     None => {
-                        connect(&host, port, name, tls.then(tls_connector).transpose()?).await?
+                        let (stream, progress) =
+                            connect(&host, port, name, tls.then(tls_connector).transpose()?)
+                                .await?;
+                        Io::Live(AsyncMutex::new(stream), progress)
                     }
                 };
                 let id = uuid::Uuid::new_v4().to_string();
@@ -241,7 +252,7 @@ impl Network {
                 let socket = self.socket(&socket_id)?;
                 let bytes = tokio::select! {biased;
                     _ = socket.closed.cancelled() => return Err(CANCELLED.into()),
-                    result = socket.io.read(max_bytes) => result?,
+                    result = socket.io.read(max_bytes, responses.is_some()) => result?,
                 };
                 Ok(json!({"dataBase64":bytes.map(|bytes|STANDARD.encode(bytes))}))
             }
@@ -253,7 +264,7 @@ impl Network {
                 let bytes = decode(&data_base64)?;
                 tokio::select! {biased;
                     _ = socket.closed.cancelled() => return Err(CANCELLED.into()),
-                    result = socket.io.write(&bytes) => result?,
+                    result = socket.io.write(&bytes, responses.is_some()) => result?,
                 }
                 Ok(Value::Null)
             }
@@ -285,12 +296,102 @@ struct Socket {
     io: Io,
     closed: CancellationToken,
 }
-trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+pub(crate) trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 type Transport = Box<dyn Stream>;
 enum Io {
-    Live(AsyncMutex<Transport>),
+    Live(AsyncMutex<Transport>, Progress),
     Fixture(Mutex<Script>),
+}
+
+// TLS may transfer part of a record without completing a plaintext read or flush.
+#[derive(Clone)]
+pub(crate) struct Progress(Arc<Mutex<Instant>>);
+
+impl Progress {
+    fn mark(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    pub(crate) async fn until_idle<T, E>(
+        &self,
+        operation: impl Future<Output = Result<T, E>>,
+        failure: &'static str,
+    ) -> Result<T, String> {
+        self.with_idle(TIMEOUT, operation)
+            .await
+            .ok_or(ERROR)?
+            .map_err(|_| failure.into())
+    }
+
+    pub(crate) async fn with_idle<T>(
+        &self,
+        wait: Duration,
+        operation: impl Future<Output = T>,
+    ) -> Option<T> {
+        let mut operation = std::pin::pin!(operation);
+        let mut deadline = Instant::now() + wait;
+        loop {
+            if let Ok(result) = timeout_at(deadline, &mut operation).await {
+                return Some(result);
+            }
+            deadline = *self.0.lock().ok()? + wait;
+            if deadline <= Instant::now() {
+                return None;
+            }
+        }
+    }
+}
+
+pub(crate) struct Metered<T> {
+    stream: T,
+    pub(crate) progress: Progress,
+}
+
+impl<T> Metered<T> {
+    pub(crate) fn new(stream: T) -> Self {
+        Self {
+            stream,
+            progress: Progress(Arc::new(Mutex::new(Instant::now()))),
+        }
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Metered<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.stream).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.progress.mark();
+        }
+        result
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Metered<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.stream).poll_write(cx, buf);
+        if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
+            self.progress.mark();
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
 }
 
 fn tls_connector() -> Result<TlsConnector, String> {
@@ -303,42 +404,72 @@ fn tls_connector() -> Result<TlsConnector, String> {
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
+pub(crate) async fn connect_http(url: &url::Url) -> Result<(Transport, Progress), String> {
+    let host = url
+        .host_str()
+        .ok_or(ERROR)?
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let port = url.port_or_known_default().ok_or(ERROR)?;
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| ERROR)?;
+    let tls = (url.scheme() == "https").then(tls_connector).transpose()?;
+    connect(host, port, name, tls).await
+}
+
 async fn connect(
     host: &str,
     port: u16,
     name: ServerName<'static>,
     tls: Option<TlsConnector>,
-) -> Result<Io, String> {
-    let tcp = TcpStream::connect((host, port)).await.map_err(|_| ERROR)?;
+) -> Result<(Transport, Progress), String> {
+    let tcp = Metered::new(
+        timeout(TIMEOUT, TcpStream::connect((host, port)))
+            .await
+            .map_err(|_| ERROR)?
+            .map_err(|_| ERROR)?,
+    );
+    let progress = tcp.progress.clone();
     let stream: Transport = if let Some(connector) = tls {
-        Box::new(connector.connect(name, tcp).await.map_err(|_| TLS_ERROR)?)
+        Box::new(
+            progress
+                .until_idle(connector.connect(name, tcp), TLS_ERROR)
+                .await?,
+        )
     } else {
         Box::new(tcp)
     };
-    Ok(Io::Live(AsyncMutex::new(stream)))
+    Ok((stream, progress))
 }
 
 impl Io {
-    async fn read(&self, max: usize) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, max: usize, fixture: bool) -> Result<Option<Vec<u8>>, String> {
         match self {
-            Self::Live(reader) => {
+            Self::Live(reader, progress) if !fixture => {
                 let mut reader = reader.lock().await;
                 let mut bytes = vec![0; max];
-                let len = reader.read(&mut bytes).await.map_err(|_| ERROR)?;
+                let len = progress.until_idle(reader.read(&mut bytes), ERROR).await?;
                 bytes.truncate(len);
                 Ok((len > 0).then_some(bytes))
             }
-            Self::Fixture(script) => script.lock().map_err(|_| ERROR)?.read(max),
+            Self::Fixture(script) if fixture => script.lock().map_err(|_| ERROR)?.read(max),
+            _ => Err(BLOCKED.into()),
         }
     }
-    async fn write(&self, bytes: &[u8]) -> Result<(), String> {
+    async fn write(&self, bytes: &[u8], fixture: bool) -> Result<(), String> {
         match self {
-            Self::Live(writer) => {
+            Self::Live(writer, progress) if !fixture => {
                 let mut writer = writer.lock().await;
-                writer.write_all(bytes).await.map_err(|_| ERROR)?;
-                writer.flush().await.map_err(|_| ERROR)?;
+                progress
+                    .until_idle(
+                        async {
+                            writer.write_all(bytes).await?;
+                            writer.flush().await
+                        },
+                        ERROR,
+                    )
+                    .await?;
             }
-            Self::Fixture(script) => {
+            Self::Fixture(script) if fixture => {
                 let mut script = script.lock().map_err(|_| ERROR)?;
                 if !matches!(script.steps.front(),Some(Step::Write(expected)) if expected == bytes)
                 {
@@ -346,6 +477,7 @@ impl Io {
                 }
                 script.steps.pop_front();
             }
+            _ => return Err(BLOCKED.into()),
         }
         Ok(())
     }

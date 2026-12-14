@@ -12,7 +12,7 @@
           "title": "Connect plugins to mailboxes, calendars and other services",
           "paragraphs": [
             "Plugins can read mail over IMAP, send it over SMTP and handle attachments. They can also work with WebDAV files, calendars and contacts, and sign in to compatible services using OAuth 2.0.",
-            "For custom connections, plugins can use TCP, TLS or WebSockets and transfer larger files over HTTP in chunks."
+            "Plugins can transfer large files over HTTP and process email attachments in chunks, without loading the entire file into memory. Custom connections can also use TCP, TLS or WebSockets."
           ]
         }
       ]
@@ -27,7 +27,7 @@
           "title": "Plugins mit Postfächern, Kalendern und weiteren Diensten verbinden",
           "paragraphs": [
             "Plugins können E-Mails über IMAP lesen, über SMTP senden und Anhänge verarbeiten. Sie können auch auf WebDAV-Dateien, Kalender und Kontakte zugreifen und sich bei kompatiblen Diensten per OAuth 2.0 anmelden.",
-            "Für eigene Verbindungen können Plugins TCP, TLS oder WebSockets nutzen und größere Dateien über HTTP in Teilen übertragen."
+            "Plugins können große Dateien über HTTP übertragen und E-Mail-Anhänge stückweise verarbeiten, ohne die ganze Datei in den Arbeitsspeicher zu laden. Für eigene Verbindungen stehen auch TCP, TLS und WebSockets zur Verfügung."
           ]
         }
       ]

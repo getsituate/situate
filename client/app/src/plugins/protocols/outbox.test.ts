@@ -91,3 +91,95 @@ it("bounds outgoing bytes before IPC and refuses malformed Base64 replies", asyn
     "native.plugins.mimeInvalid",
   );
 });
+
+it("waits for each write, splits large views and never replays finish", async () => {
+  const block = 1024 * 1024;
+  const bytes = new Uint8Array(block + 4).fill(65);
+  bytes.set([255, 13], block + 1);
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  let advanced = false;
+  async function* chunks() {
+    yield bytes.subarray(1, block + 3);
+    advanced = true;
+    yield new Uint8Array();
+    yield Uint8Array.of(10);
+  }
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce("handle")
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(new Error("native.plugins.smtpUncertain"));
+  const extra = { ...submission, password: "private" };
+  const sending = create(call).smtp.sendStream(extra, chunks());
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+  expect(advanced).toBe(false);
+  resume();
+  await expect(sending).rejects.toThrow("native.plugins.smtpUncertain");
+  const { host, port, security, username, auth, credential, envelope } =
+    submission;
+  const settings = {
+    host,
+    port,
+    security,
+    username,
+    auth,
+    credential,
+    envelope,
+  };
+  const id = "handle";
+  expect(call.mock.calls).toEqual([
+    ["openSendStream", settings],
+    ["writeSendStream", { id, chunk: btoa("A".repeat(block)) }],
+    ["writeSendStream", { id, chunk: "/w0=" }],
+    ["writeSendStream", { id, chunk: "Cg==" }],
+    ["finishSendStream", { id }],
+  ]);
+});
+
+it("discards a staged message when its source fails, even if cleanup fails", async () => {
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce("handle")
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(new Error("cleanup"));
+  async function* chunks() {
+    yield Uint8Array.of(65);
+    throw new Error("source failed");
+  }
+  await expect(
+    create(call).smtp.sendStream(submission, chunks()),
+  ).rejects.toThrow("source failed");
+  expect(call.mock.calls).toEqual([
+    ["openSendStream", expect.any(Object)],
+    ["writeSendStream", { id: "handle", chunk: "QQ==" }],
+    ["abortSendStream", { id: "handle" }],
+  ]);
+});
+
+it("closes the producer and aborts on a rejected write", async () => {
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce("handle")
+    .mockRejectedValueOnce(new Error("native.plugins.mimeInvalid"))
+    .mockResolvedValueOnce(null);
+  let closed = false;
+  async function* chunks() {
+    try {
+      yield Uint8Array.of(0);
+      throw new Error("unexpected read");
+    } finally {
+      closed = true;
+    }
+  }
+  await expect(
+    create(call).smtp.sendStream(submission, chunks()),
+  ).rejects.toThrow("native.plugins.mimeInvalid");
+  expect(closed).toBe(true);
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(call).toHaveBeenLastCalledWith("abortSendStream", { id: "handle" });
+});

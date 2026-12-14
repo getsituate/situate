@@ -46,6 +46,14 @@ export interface Services {
       headers?: Record<string, string>;
       size: number;
     }): Promise<string>;
+    streamUpload(
+      input: {
+        url: string;
+        method: HttpWriteMethod;
+        headers?: Record<string, string>;
+      },
+      source: AsyncIterable<Uint8Array>,
+    ): Promise<HttpMetadata & { body: Uint8Array }>;
     write(id: string, chunk: Uint8Array): Promise<void>;
     finish(id: string): Promise<HttpMetadata & { body: Uint8Array }>;
     abort(id: string): Promise<void>;
@@ -79,12 +87,32 @@ function decode(value: string): Uint8Array {
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
+async function nextBlock(iterator: AsyncIterator<Uint8Array>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      iterator.next(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("native.plugins.httpUncertain")),
+          30_000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type BinaryResponse = HttpMetadata & { body: string };
+
+function decoded({ status, headers, body }: BinaryResponse) {
+  return { status, headers, body: decode(body) };
+}
+
 export function create(call: ProtocolCall): Services {
   async function binary(action: string, input: unknown) {
-    const { status, headers, body } = await call<
-      HttpMetadata & { body: string }
-    >(action, input);
-    return { status, headers, body: decode(body) };
+    return decoded(await call<BinaryResponse>(action, input));
   }
   return {
     http: {
@@ -101,6 +129,46 @@ export function create(call: ProtocolCall): Services {
         return chunk === null ? null : decode(chunk);
       },
       openUpload: (input) => call("openUpload", input),
+      async streamUpload(input, source) {
+        if (typeof source?.[Symbol.asyncIterator] !== "function")
+          throw new TypeError("ipc_invalid_arguments");
+        const id = await call<string>("openStream", input);
+        let iterator: AsyncIterator<Uint8Array> | undefined;
+        try {
+          iterator = source[Symbol.asyncIterator]();
+          while (true) {
+            const step = await nextBlock(iterator);
+            if (step.done) {
+              iterator = undefined;
+              break;
+            }
+            const bytes = step.value;
+            if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0)
+              throw new TypeError("ipc_invalid_arguments");
+            for (let offset = 0; offset < bytes.length; offset += limit) {
+              const chunk = encode(bytes.subarray(offset, offset + limit));
+              const response = await call<BinaryResponse | null>(
+                "writeStream",
+                {
+                  id,
+                  chunk,
+                },
+              );
+              if (response !== null) return decoded(response);
+            }
+          }
+        } catch (error) {
+          await call("abort", { id }).catch(() => undefined);
+          throw error;
+        } finally {
+          // A generator queues return() behind an outstanding next().
+          if (iterator)
+            void Promise.resolve()
+              .then(() => iterator?.return?.())
+              .catch(() => undefined);
+        }
+        return binary("finishStream", { id });
+      },
       async write(id, chunk) {
         await call("write", { id, chunk: encode(chunk) });
       },

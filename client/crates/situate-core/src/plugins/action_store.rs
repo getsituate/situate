@@ -91,6 +91,35 @@ impl Record {
         Ok(next)
     }
 
+    /// Only for newly admitted operations. The broker rejects duplicate worker
+    /// IDs before dispatch; these local receipt IDs never authorize execution.
+    pub fn observe_host(&self, receipt: Value) -> Result<Self> {
+        let id = uuid::Uuid::new_v4().to_string();
+        if self.observations.len() < MAX_ITEMS {
+            return self.observe(&id, receipt);
+        }
+        let mut compact = self.clone();
+        let mut count = 0u64;
+        let mut success = true;
+        let mut uncertain = false;
+        for old in compact.observations.drain(..MAX_ITEMS / 2) {
+            let item = old.receipt;
+            let n = if item["outcome"] == "summary" {
+                item["count"].as_u64().ok_or(INVALID)?
+            } else {
+                1
+            };
+            count = count.checked_add(n).ok_or(INVALID)?;
+            success &= item["success"] == true;
+            uncertain |= item["uncertain"] == true;
+        }
+        compact.observations.insert(0, Observation {
+            request_id: self.observations[0].request_id.clone(),
+            receipt: serde_json::json!({"outcome":"summary","count":count,"success":success,"uncertain":uncertain}),
+        });
+        compact.observe(&id, receipt)
+    }
+
     pub fn terminal(&self, status: Status, uncertain: bool) -> Result<Self> {
         if self.status.is_terminal()
             || !status.is_terminal()

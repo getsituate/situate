@@ -49,7 +49,7 @@ Queries accept up to 32 roots and 16 extensions. Listing and search inspect at m
 
 ## Network and process access
 
-Call a service from the view instead of using browser networking or storage. Await host operations one at a time. Each invocation can make up to 128 host calls, including reads, writes and cleanup. After a timeout or interrupted write, check the remote state before trying again.
+Call a service from the view instead of using browser networking or storage. Await host operations one at a time. Completed calls do not count against a quota. Keep at most 128 requests pending per invocation. After a timeout or interrupted write, check the remote state before trying again.
 
 Choose the [service SDK](reference/service.md) methods that fit your integration. On older app versions, check for a method before offering the action that needs it.
 
@@ -58,6 +58,41 @@ Choose the [service SDK](reference/service.md) methods that fit your integration
 - Use `context.imap` to read mail, `context.mime` to parse or compose messages and `context.smtp` to submit them. IMAP and SMTP require verified TLS, either immediately or through STARTTLS. Set `auth: "oauth"` and pass the OAuth connection name as `credential` for a server listed in `mailServers` at sign-in. Otherwise use a device-local credential name for a password or a separately managed bearer token (`auth: "xoauth2"`).
 - `context.oauth` handles public-client sign-in and authenticated HTTPS requests to one trusted API origin. The provider must support the chosen flow and may require client registration. Start sign-in from a view action in the plugin that owns the connection. For device authorization, display the returned code and verification URL, then finish the attempt in a second service call. Never include tokens in plugin results, logs or chat.
 - Use `context.websocket` to exchange messages during one invocation. Close the connection in `finally`. No connection survives the invocation.
+
+For a large download, call `openDownload`, check the status, then await each `read` until it returns `null`. Process each block before reading another. If you stop early, call `abort`. Do not collect blocks in an array or return a large body to a view.
+
+For example, to copy a file between two services that accept streaming transfers:
+
+```js
+async function* download(http, url) {
+  const { id, status } = await http.openDownload({ url });
+  let complete = false;
+  try {
+    if (status !== 200) throw new Error(`Download: HTTP ${status}`);
+    while (true) {
+      const chunk = await http.read(id);
+      if (chunk === null) {
+        complete = true;
+        return;
+      }
+      yield chunk;
+    }
+  } finally {
+    if (!complete) await http.abort(id).catch(() => {});
+  }
+}
+
+const { http } = context;
+const response = await http.streamUpload(
+  { url: destination, method: "PUT" },
+  download(http, source),
+);
+return { status: response.status };
+```
+
+`streamUpload` starts the destination request before it reads the source. Use it only when the server accepts an unknown length and a partial upload is acceptable. For a known size, `openUpload` and `write` stage data in a temporary file. Only `finish` sends it. Both methods return a bounded response; inspect the status even if the call resolves. Neither method automatically retries a request.
+
+For large mailboxes, iterate over `imap.searchPages` and retain the mailbox, UID and UIDVALIDITY together. Feed `imap.streamRaw` directly into `mime.parseStream` to process attachments in blocks. For outgoing mail, pass the result of `mime.composeStream` to `smtp.sendStream`. SMTP validates the message in a temporary file before submission. Staging needs free disk space. Keep the inputs and iterators within one invocation, and treat any partial result as incomplete.
 
 You can also implement a protocol directly over HTTP, TCP or TLS.
 
@@ -75,7 +110,7 @@ try {
 }
 ```
 
-Keep sockets within the invocation that opened them. Each invocation can hold up to eight sockets. Await each host operation before starting the next. Reads and writes cannot run concurrently. Network I/O times out after 30 seconds per operation. If a write fails, discard the socket: the peer may have received some bytes. Closing a socket more than once is safe. For synthetic responses, see [checking plugins](../ai/plugin-authoring/checks.md).
+Keep sockets within the invocation that opened them. Each invocation can hold up to eight sockets. Await each host operation before starting the next. Reads and writes cannot run concurrently. Connecting times out after 30 seconds. During socket I/O, each successful transfer of bytes resets the 30-second inactivity timer. If a write fails, discard the socket: the peer may have received some bytes. Closing a socket more than once is safe. For synthetic responses, see [checking plugins](../ai/plugin-authoring/checks.md).
 
 Within a [Library original-reading invocation](../ai/document-sources/reference.md#library-profile-version-2), `context.documents.fromFile(path)` reads an absolute regular-file path using desktop permissions. It is available to path-backed workspaces with local process access; reject paths outside the source's agreed folder before invoking it. `context.documents.fromHttp({url,headers?})` performs a GET without redirects and returns `{status,original?}`. Only HTTP 200 yields an original; a different status returns without a handle. Both operations can return `{error}` with `unsupported`, `permission`, `not-found`, `unavailable`, `cancelled` or `too-large`. Originals are limited to 32 MiB and a single successful handle per invocation. HTTP check fixtures encode the body as base64; checks don't access live URLs or the local folder.
 

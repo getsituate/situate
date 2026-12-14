@@ -552,6 +552,8 @@
   "native.plugins.hostCancelled": "The plugin operation was stopped.",
   "native.plugins.testNetworkBlocked": "Network access is unavailable during plugin checks.",
   "native.plugins.networkLimit": "The plugin exceeded the limit on open connections or the size of a single transfer.",
+  "native.plugins.spoolUnavailable": "Situate couldn’t save the temporary data. Check the available disk space on this device.",
+  "native.plugins.httpUncertain": "The server may have received data. Check the remote state before uploading again.",
   "native.plugins.networkFailed": "The plugin couldn’t open the connection or complete the transfer.",
   "native.plugins.tlsFailed": "The plugin couldn’t establish a secure connection. Check the server name and certificate.",
   "native.plugins.oauthRefreshUncertain": "The plugin couldn’t confirm the sign-in renewal. Disconnect the account and sign in again.",

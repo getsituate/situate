@@ -1,23 +1,38 @@
 use super::{INVALID, MAX_RECIPIENTS, address, decode, field, mime};
 use crate::plugin_checks::HttpFixture;
+#[path = "smtp_spool.rs"]
+mod spool;
+#[path = "smtp_transport.rs"]
+mod transport;
 use lettre::{
     Address,
     transport::smtp::{
         authentication::{Credentials, Mechanism},
-        client::{AsyncSmtpConnection, TlsParameters},
+        client::AsyncSmtpConnection,
         commands::{Data, Mail, Rcpt},
         extension::{ClientId, Extension, MailBodyParameter, MailParameter},
     },
 };
 use serde::Deserialize;
-use std::{collections::HashMap, time::Duration};
+pub(super) use spool::Spool;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::time::timeout;
 use tokio_rustls::rustls::pki_types::ServerName;
+use transport::{Encryption, Guarded};
 
 #[cfg(test)]
 #[path = "smtp_tests.rs"]
 mod tests;
 
-const FAILED: &str = "native.plugins.smtpFailed";
+pub(super) const IDLE: Duration = Duration::from_secs(60);
+pub(super) const FAILED: &str = "native.plugins.smtpFailed";
 const UNCERTAIN: &str = "native.plugins.smtpUncertain";
 
 #[derive(Deserialize)]
@@ -39,6 +54,14 @@ struct Envelope {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Submission {
+    #[serde(flatten)]
+    pub(super) settings: Settings,
+    raw_base64: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Settings {
     host: String,
     port: u16,
     security: Security,
@@ -47,10 +70,41 @@ pub(super) struct Submission {
     #[serde(default)]
     auth: Auth,
     envelope: Envelope,
-    raw_base64: String,
+}
+
+struct Message<I> {
+    chunks: I,
+    eight_bit: bool,
+    utf8_headers: bool,
+    failed: Arc<AtomicBool>,
 }
 
 impl Submission {
+    pub(super) async fn send<F: Future<Output = Result<String, String>>>(
+        &self,
+        responses: Option<&HashMap<String, HttpFixture>>,
+        credential: impl FnOnce() -> F,
+    ) -> Result<(), String> {
+        let envelope = self.settings.validate()?;
+        let raw = decode(&self.raw_base64)?;
+        mime::validate(&raw, true)?;
+        let end = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or(super::MALFORMED)?;
+        let message = Message {
+            eight_bit: !raw.is_ascii(),
+            utf8_headers: !raw[..end].is_ascii(),
+            chunks: std::iter::once(raw),
+            failed: Arc::default(),
+        };
+        self.settings
+            .send(responses, credential, envelope, message)
+            .await
+    }
+}
+
+impl Settings {
     pub(super) async fn secret(&self, access: &super::super::Access<'_>) -> Result<String, String> {
         let security = match self.security {
             Security::Tls => "tls",
@@ -68,11 +122,7 @@ impl Submission {
             .await
     }
 
-    pub(super) async fn send<F: Future<Output = Result<String, String>>>(
-        &self,
-        responses: Option<&HashMap<String, HttpFixture>>,
-        credential: impl FnOnce() -> F,
-    ) -> Result<(), String> {
+    fn validate(&self) -> Result<(Address, Vec<Address>), String> {
         field(&self.username, 512)?;
         field(&self.credential, 256)?;
         if self.port == 0
@@ -91,8 +141,17 @@ impl Submission {
             .iter()
             .map(|to| address(to))
             .collect::<Result<Vec<_>, _>>()?;
-        let raw = decode(&self.raw_base64)?;
-        mime::validate(&raw, true)?;
+        Ok((sender, recipients))
+    }
+
+    async fn send<F: Future<Output = Result<String, String>>>(
+        &self,
+        responses: Option<&HashMap<String, HttpFixture>>,
+        credential: impl FnOnce() -> F,
+        (sender, recipients): (Address, Vec<Address>),
+        message: Message<impl Iterator<Item = Vec<u8>>>,
+    ) -> Result<(), String> {
+        let credential = || async { timeout(IDLE, credential()).await.map_err(|_| FAILED)? };
         if let Some(responses) = responses {
             let scheme = match self.security {
                 Security::Tls => "smtps",
@@ -116,17 +175,20 @@ impl Submission {
         if secret.is_empty() || secret.len() > 16384 || secret.chars().any(char::is_control) {
             return Err(FAILED.into());
         }
-        let parameters = TlsParameters::new(self.host.clone()).map_err(|_| FAILED)?;
-        let mut connection = self.authenticate(parameters, secret).await?;
-        submit(&mut connection, sender, recipients, &raw).await
+        let encryption = Encryption::new(&self.security, &self.host)?;
+        let mut connection = self
+            .authenticate(encryption, secret, message.failed.clone())
+            .await?;
+        submit(&mut connection, sender, recipients, message).await
     }
 
     async fn authenticate(
         &self,
-        parameters: TlsParameters,
+        encryption: Encryption,
         secret: String,
+        failed: Arc<AtomicBool>,
     ) -> Result<AsyncSmtpConnection, String> {
-        let mut connection = self.connect(parameters).await?;
+        let mut connection = self.connect(encryption, failed).await?;
         let mechanisms: &[Mechanism] = match self.auth {
             Auth::Password => &[Mechanism::Plain, Mechanism::Login],
             Auth::Xoauth2 | Auth::Oauth => &[Mechanism::Xoauth2],
@@ -142,27 +204,48 @@ impl Submission {
         Ok(connection)
     }
 
-    async fn connect(&self, parameters: TlsParameters) -> Result<AsyncSmtpConnection, String> {
+    async fn connect(
+        &self,
+        encryption: Encryption,
+        failed: Arc<AtomicBool>,
+    ) -> Result<AsyncSmtpConnection, String> {
         let hello = ClientId::default();
-        let (implicit, tls) = match self.security {
-            Security::Tls => (Some(parameters), None),
-            Security::Starttls => (None, Some(parameters)),
-        };
-        let mut connection = AsyncSmtpConnection::connect_tokio1(
-            (self.host.as_str(), self.port),
-            Some(Duration::from_secs(10)),
-            &hello,
-            implicit,
-            None,
+        let tcp = timeout(
+            Duration::from_secs(10),
+            tokio::net::TcpStream::connect((self.host.as_str(), self.port)),
         )
         .await
+        .map_err(|_| FAILED)?
         .map_err(|_| FAILED)?;
-        if let Some(parameters) = tls {
-            connection
-                .starttls(parameters, &hello)
+        tcp.set_nodelay(true).map_err(|_| FAILED)?;
+        let peer = tcp.peer_addr().map_err(|_| FAILED)?;
+        let tcp = Guarded::new(tcp, peer, failed.clone());
+        let connection = match encryption {
+            Encryption::Implicit(config) => {
+                let name = ServerName::try_from(self.host.clone()).map_err(|_| FAILED)?;
+                let tls = tokio_rustls::TlsConnector::from(config)
+                    .connect(name, tcp)
+                    .await
+                    .map_err(|_| FAILED)?;
+                return AsyncSmtpConnection::connect_with_transport(
+                    Box::new(Guarded::over_tls(tls, peer, failed)),
+                    &hello,
+                )
                 .await
-                .map_err(|_| FAILED)?;
-        }
+                .map_err(|_| FAILED.into());
+            }
+            Encryption::StartTls(parameters) => {
+                let mut connection =
+                    AsyncSmtpConnection::connect_with_transport(Box::new(tcp), &hello)
+                        .await
+                        .map_err(|_| FAILED)?;
+                connection
+                    .starttls(parameters, &hello)
+                    .await
+                    .map_err(|_| FAILED)?;
+                connection
+            }
+        };
         if !connection.is_encrypted() {
             return Err(FAILED.into());
         }
@@ -174,10 +257,10 @@ async fn submit(
     connection: &mut AsyncSmtpConnection,
     sender: Address,
     recipients: Vec<Address>,
-    raw: &[u8],
+    message: Message<impl Iterator<Item = Vec<u8>>>,
 ) -> Result<(), String> {
     let mut options = vec![];
-    if !raw.is_ascii() {
+    if message.eight_bit {
         if !connection
             .server_info()
             .supports_feature(Extension::EightBitMime)
@@ -185,9 +268,7 @@ async fn submit(
             return Err(FAILED.into());
         }
         options.push(MailParameter::Body(MailBodyParameter::EightBitMime));
-        if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-            && !raw[..end].is_ascii()
-        {
+        if message.utf8_headers {
             if !connection
                 .server_info()
                 .supports_feature(Extension::SmtpUtfEight)
@@ -221,8 +302,17 @@ async fn submit(
     {
         return Err(FAILED.into());
     }
-    // After DATA, a lost reply cannot distinguish acceptance from a failed transfer.
-    match connection.message(raw).await {
+    // Only the terminator can commit DATA. A disconnect before EOF is a definite failure.
+    let mut eof = false;
+    let chunks = message.chunks.chain(std::iter::from_fn(|| {
+        eof = true;
+        None
+    }));
+    let result = connection.message_iter(chunks).await;
+    if !eof || message.failed.load(Ordering::Relaxed) {
+        return Err(FAILED.into());
+    }
+    match result {
         Ok(reply) if reply.has_code(250) => Ok(()),
         Err(error) if error.is_transient() || error.is_permanent() => Err(FAILED.into()),
         _ => Err(UNCERTAIN.into()),

@@ -39,6 +39,7 @@ export function startExecutorWorker(port: {
     const { invocationId } = command;
     if (!definitions || invocations.has(invocationId)) return;
     const controller = new AbortController();
+    let pending = 0;
     invocations.set(invocationId, controller);
     const context = createInvocationContext(
       invocationId,
@@ -46,8 +47,11 @@ export function startExecutorWorker(port: {
       (request) => {
         if (!invocations.has(invocationId))
           return Promise.reject(new Error("native.plugins.unavailable"));
+        if (pending >= 128)
+          return Promise.reject(new Error("native.plugins.networkLimit"));
+        pending++;
         const requestId = String(++sequence);
-        return new Promise((resolve, reject) => {
+        return new Promise<unknown>((resolve, reject) => {
           replies.set(requestId, { invocationId, resolve, reject });
           send({
             type: "host",
@@ -56,6 +60,9 @@ export function startExecutorWorker(port: {
             requestId,
             request,
           });
+        }).finally(() => {
+          pending--;
+          replies.delete(requestId);
         });
       },
       (value) => {

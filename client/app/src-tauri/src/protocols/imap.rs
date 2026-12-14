@@ -1,4 +1,5 @@
 mod session;
+mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -10,8 +11,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use session::Session;
 use std::num::NonZeroU32;
+use stream::Cursor;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::rustls::pki_types::ServerName;
+use uuid::Uuid;
 
 const FAILED: &str = "native.plugins.imapFailed";
 const CHANGED: &str = "native.plugins.imapIdentityChanged";
@@ -19,10 +22,20 @@ const AUTH: &str = "native.plugins.imapAuthFailed";
 const TLS: &str = "native.plugins.tlsFailed";
 const LIMIT: &str = "native.plugins.networkLimit";
 const MAX_RAW: usize = 1_048_576;
+const TIMEOUT: &str = "native.plugins.protocolTimeout";
+const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 type Result<T> = std::result::Result<T, String>;
 
+async fn bounded<T>(operation: impl Future<Output = T>) -> Result<T> {
+    tokio::time::timeout(IDLE, operation)
+        .await
+        .map_err(|_| TIMEOUT.into())
+}
+
 #[derive(Default)]
-pub(super) struct State;
+pub(super) struct State {
+    streams: stream::Streams,
+}
 
 #[derive(Deserialize)]
 #[serde(
@@ -38,6 +51,20 @@ enum Request {
     Search {
         connection: Connection,
         query: Query,
+    },
+    SearchPages {
+        connection: Connection,
+        query: Filters,
+    },
+    StreamRaw {
+        connection: Connection,
+        message: Message,
+    },
+    Next {
+        id: Uuid,
+    },
+    Close {
+        id: Uuid,
     },
     FetchMetadata {
         connection: Connection,
@@ -73,8 +100,15 @@ use super::MailAuth as Auth;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Query {
-    mailbox: String,
     limit: usize,
+    #[serde(flatten)]
+    filters: Filters,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Filters {
+    mailbox: String,
     #[serde(default)]
     unseen: bool,
     subject: Option<String>,
@@ -103,6 +137,55 @@ fn quoted(value: &str) -> Result<String> {
     ))
 }
 
+impl Filters {
+    fn validate(&self) -> Result<()> {
+        quoted(&self.mailbox)?;
+        for field in [&self.subject, &self.from].into_iter().flatten() {
+            quoted(field)?;
+        }
+        Ok(())
+    }
+
+    async fn search<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        session: &mut Session<S>,
+        window: Option<(u32, u32)>,
+    ) -> Result<Vec<NonZeroU32>> {
+        let mut command = match window {
+            Some((low, high)) => format!("S UID SEARCH {low}:{high}"),
+            None => String::from("S UID SEARCH ALL"),
+        };
+        if self.unseen {
+            command.push_str(" UNSEEN");
+        }
+        for (key, value) in [(" SUBJECT ", &self.subject), (" FROM ", &self.from)] {
+            if let Some(value) = value {
+                command.push_str(key);
+                command.push_str(&quoted(value)?);
+            }
+        }
+        let mut matches = None;
+        session
+            .command(&command, |data| {
+                if window.is_some() && matches!(data, Data::Expunge(_)) {
+                    return Err(CHANGED.into());
+                }
+                if let Data::Search(uids) = data
+                    && matches.replace(uids).is_some()
+                {
+                    return Err(FAILED.into());
+                }
+                Ok(())
+            })
+            .await?;
+        let mut uids = matches.ok_or(FAILED)?;
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.dedup();
+
+        Ok(uids)
+    }
+}
+
 impl Request {
     fn validate(&self) -> Result<(&Connection, &'static str)> {
         let (connection, key) = match self {
@@ -111,12 +194,21 @@ impl Request {
                 if !(1..=100).contains(&query.limit) {
                     return Err(LIMIT.into());
                 }
-                quoted(&query.mailbox)?;
-                for field in [&query.subject, &query.from].into_iter().flatten() {
-                    quoted(field)?;
-                }
+                query.filters.validate()?;
                 (connection, "imap.search")
             }
+            Self::SearchPages { connection, query } => {
+                query.validate()?;
+                (connection, "imap.searchPages")
+            }
+            Self::StreamRaw {
+                connection,
+                message,
+            } => {
+                quoted(&message.mailbox)?;
+                (connection, "imap.streamRaw")
+            }
+            Self::Next { .. } | Self::Close { .. } => return Err(FAILED.into()),
             Self::FetchMetadata {
                 connection,
                 message,
@@ -145,9 +237,13 @@ impl Request {
 
     async fn read<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
-        mut session: Session<S>,
+        session: &mut Session<S>,
     ) -> Result<Value> {
         match self {
+            Self::Next { .. }
+            | Self::Close { .. }
+            | Self::SearchPages { .. }
+            | Self::StreamRaw { .. } => Err(FAILED.into()),
             Self::ListMailboxes { .. } => {
                 let mut mailboxes = Vec::new();
                 session
@@ -173,31 +269,8 @@ impl Request {
                 Ok(Value::Array(mailboxes))
             }
             Self::Search { query, .. } => {
-                let validity = session.examine(&query.mailbox).await?;
-                let mut command = String::from("S UID SEARCH ALL");
-                if query.unseen {
-                    command.push_str(" UNSEEN");
-                }
-                for (key, value) in [(" SUBJECT ", &query.subject), (" FROM ", &query.from)] {
-                    if let Some(value) = value {
-                        command.push_str(key);
-                        command.push_str(&quoted(value)?);
-                    }
-                }
-                let mut matches = None;
-                session
-                    .command(&command, |data| {
-                        if let Data::Search(uids) = data
-                            && matches.replace(uids).is_some()
-                        {
-                            return Err(FAILED.into());
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                let mut uids = matches.ok_or(FAILED)?;
-                uids.sort_unstable_by(|a, b| b.cmp(a));
-                uids.dedup();
+                let validity = session.examine(&query.filters.mailbox).await?;
+                let mut uids = query.filters.search(session, None).await?;
                 let truncated = uids.len() > query.limit;
                 uids.truncate(query.limit);
                 Ok(json!({"uidValidity":validity,"uids":uids,"truncated":truncated}))
@@ -286,13 +359,46 @@ fn fetch<'a>(
 }
 
 impl State {
+    pub(super) fn stop(&self) {
+        self.streams.stop();
+    }
+
+    async fn start(
+        &self,
+        request: Request,
+        mut session: Session<session::Stream>,
+        check: bool,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<Value> {
+        let cursor = match request {
+            Request::StreamRaw { message, .. } => Cursor::raw(&mut session, message).await?,
+            Request::SearchPages { query, .. } => Cursor::search(&mut session, query).await?,
+            _ => return request.read(&mut session).await,
+        };
+        self.streams
+            .page(session, cursor, check, permit.ok_or(LIMIT)?)
+            .await
+    }
+
     pub(super) async fn execute(
         &self,
         request: Value,
         access: &super::Access<'_>,
     ) -> Result<Value> {
         let request: Request = serde_json::from_value(request).map_err(|_| FAILED)?;
+        let check = access.responses.is_some();
+        match request {
+            Request::Next { id } => return self.streams.next(id, check).await,
+            Request::Close { id } => return self.streams.close(id, check),
+            _ => (),
+        }
         let (connection, key) = request.validate()?;
+        let permit = match request {
+            Request::StreamRaw { .. } | Request::SearchPages { .. } => {
+                Some(self.streams.reserve()?)
+            }
+            _ => None,
+        };
         let security = match connection.security {
             Security::Tls => "tls",
             Security::StartTls => "starttls",
@@ -316,17 +422,18 @@ impl State {
                 return Err(FAILED.into());
             }
             if matches!(connection.auth, Auth::Oauth) {
-                credential().await?;
+                bounded(credential()).await??;
             }
-            return request
-                .read(Session::new(tokio::io::join(
-                    response.body.as_bytes(),
-                    tokio::io::sink(),
-                )))
+            let io = tokio::io::join(
+                std::io::Cursor::new(response.body.clone().into_bytes()),
+                tokio::io::sink(),
+            );
+            return self
+                .start(request, Session::new(Box::new(io)), true, permit)
                 .await;
         }
-        let secret = credential().await?;
+        let secret = bounded(credential()).await??;
         let session = session::connect(connection, &secret).await?;
-        request.read(session).await
+        self.start(request, session, false, permit).await
     }
 }

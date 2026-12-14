@@ -118,36 +118,90 @@ async fn rejects_unsafe_urls_unknown_fields_and_oversized_messages() {
         assert_eq!(check.run(request).await, Err(INVALID));
     }
     check.run(open(URL)).await.unwrap();
-    assert_eq!(check.run(open(URL)).await, Err(LIMIT));
     assert_eq!(
-        check.run(send(json!({"text":"é".repeat(SIZE/2+1)}))).await,
+        check.run(send(json!({"text":"é".repeat(32769)}))).await,
         Err(LIMIT)
     );
     assert_eq!(
         check
-            .run(send(json!({"dataBase64":STANDARD.encode(vec![0;SIZE+1])})))
+            .run(send(json!({"dataBase64":STANDARD.encode(vec![0;65537])})))
             .await,
         Err(LIMIT)
     );
 }
 
 #[tokio::test]
-async fn bounds_messages_and_open_attempts() {
-    let mut check = Check::new(json!(vec![json!({"receive":{"text":"x"}}); MESSAGES]));
-    check.run(open(URL)).await.unwrap();
-    for _ in 0..MESSAGES {
-        check.run(receive()).await.unwrap();
+async fn each_handle_has_its_own_script_and_no_message_quota() {
+    let mut steps = vec![];
+    for i in 0..150 {
+        steps.push(json!({"send":{"text":i.to_string()}}));
+        steps.push(json!({"receive":{"text":i.to_string()}}));
     }
-    assert_eq!(check.run(receive()).await, Err(LIMIT));
-    check.responses.get_mut(URL).unwrap().body = "[]".into();
-    for id in 2..=OPENS {
+    let check = Check::new(json!(steps));
+    for id in 1..=2 {
         assert_eq!(check.run(open(URL)).await.unwrap(), id);
+    }
+    for i in 0..150 {
+        let message = json!({"text": i.to_string()});
+        for id in 1..=2 {
+            let mut request = send(message.clone());
+            request["input"]["socketId"] = json!(id);
+            check.run(request).await.unwrap();
+            let mut request = receive();
+            request["input"]["socketId"] = json!(id);
+            assert_eq!(check.run(request).await.unwrap(), message);
+        }
+    }
+    check.run(close()).await.unwrap();
+    assert_eq!(
+        check
+            .run(json!({"action":"receive","input":{"socketId":2}}))
+            .await
+            .unwrap(),
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn only_live_sockets_count_towards_capacity() {
+    let check = Check::new(json!([]));
+    for _ in 0..20 {
+        assert_eq!(check.run(open("wss://missing.test")).await, Err(BLOCKED));
+    }
+    for _ in 0..8 {
+        check.run(open(URL)).await.unwrap();
+    }
+    assert_eq!(check.run(open(URL)).await, Err(LIMIT));
+    for id in 21..=170 {
         check
             .run(json!({"action":"close","input":{"socketId":id}}))
             .await
             .unwrap();
+        assert_eq!(check.run(open(URL)).await.unwrap(), id + 8);
     }
-    assert_eq!(check.run(open(URL)).await, Err(LIMIT));
+}
+
+fn configured(url: &str, limit: usize) -> Value {
+    json!({"action":"open","input":{"url":url,"maxMessageBytes":limit}})
+}
+
+#[tokio::test]
+async fn checks_enforce_each_sockets_message_size() {
+    let check = Check::new(json!([{"receive":{"text":"é"}}]));
+    for limit in [0, 1048577] {
+        assert_eq!(check.run(configured(URL, limit)).await, Err(LIMIT));
+    }
+    check.run(configured(URL, 1)).await.unwrap();
+    check.run(open(URL)).await.unwrap();
+    assert_eq!(check.run(receive()).await, Err(LIMIT));
+    assert_eq!(check.run(receive()).await, Err(FAILED));
+    assert_eq!(
+        check
+            .run(json!({"action":"receive","input":{"socketId":2}}))
+            .await
+            .unwrap(),
+        json!({"text":"é"})
+    );
 }
 
 impl State {
@@ -157,11 +211,15 @@ impl State {
 }
 
 async fn pair() -> (State, WebSocketStream<TcpStream>) {
+    pair_with(open).await
+}
+
+async fn pair_with(request: impl FnOnce(&str) -> Value) -> (State, WebSocketStream<TcpStream>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = State::default();
     let url = format!("ws://{}/events?room=1", listener.local_addr().unwrap());
     let (id, peer) = timeout(WAIT, async {
-        tokio::join!(state.live(open(&url)), async {
+        tokio::join!(state.live(request(&url)), async {
             accept_async(listener.accept().await.unwrap().0)
                 .await
                 .unwrap()
@@ -171,6 +229,45 @@ async fn pair() -> (State, WebSocketStream<TcpStream>) {
     .unwrap();
     assert_eq!(id.unwrap(), 1);
     (state, peer)
+}
+
+#[tokio::test]
+async fn loopback_supports_one_mib_in_both_directions() {
+    let (state, mut peer) = pair_with(|url| configured(url, 1048576)).await;
+    let bytes = vec![255; 1048576];
+    let payload = json!({"dataBase64": STANDARD.encode(&bytes)});
+    let (sent, received) = tokio::join!(
+        state.live(send(payload.clone())),
+        timeout(WAIT, peer.next())
+    );
+    sent.unwrap();
+    assert_eq!(
+        received.unwrap().unwrap().unwrap(),
+        Message::binary(bytes.clone())
+    );
+    let (result, sent) = tokio::join!(
+        state.live(receive()),
+        timeout(WAIT, peer.send(Message::binary(bytes)))
+    );
+    sent.unwrap().unwrap();
+    assert_eq!(result.unwrap(), payload);
+}
+
+#[tokio::test]
+async fn large_escaped_text_remains_a_text_frame() {
+    let (state, mut peer) = pair_with(|url| configured(url, MAX_BYTES)).await;
+    let text = "\0".repeat(MAX_BYTES);
+    let payload = json!({"textBase64":STANDARD.encode(&text)});
+    let (sent, received) = tokio::join!(
+        state.live(send(payload.clone())),
+        timeout(WAIT, peer.next())
+    );
+    sent.unwrap();
+    let frame = received.unwrap().unwrap().unwrap();
+    assert_eq!(frame, Message::text(text));
+    let (result, sent) = tokio::join!(state.live(receive()), timeout(WAIT, peer.send(frame)));
+    sent.unwrap().unwrap();
+    assert_eq!(result.unwrap(), payload);
 }
 
 #[tokio::test]
@@ -224,15 +321,15 @@ async fn local_close_sends_once_without_waiting_for_a_reply() {
 #[tokio::test]
 async fn rejects_oversized_frames_fragmented_messages_and_control_floods() {
     for frames in [
-        vec![Message::binary(vec![1; SIZE + 1])],
+        vec![Message::binary(vec![1; 65537])],
         vec![
             Message::Frame(Frame::message(
-                vec![1; SIZE / 2],
+                vec![1; 32768],
                 OpCode::Data(Data::Binary),
                 false,
             )),
             Message::Frame(Frame::message(
-                vec![1; SIZE / 2 + 1],
+                vec![1; 32769],
                 OpCode::Data(Data::Continue),
                 true,
             )),
@@ -280,6 +377,32 @@ async fn cancellation_and_stop_interrupt_pending_reads_and_release_transport() {
             Err(if stop { CANCELLED } else { FAILED })
         );
     }
+}
+
+#[tokio::test]
+async fn fragments_renew_the_message_deadline() {
+    let (state, mut peer) = pair().await;
+    let (result, ()) = tokio::join!(state.live(receive()), async {
+        for index in 0..4 {
+            tokio::time::pause();
+            tokio::time::advance(WAIT / 2).await;
+            tokio::time::resume();
+            let kind = if index == 0 {
+                Data::Text
+            } else {
+                Data::Continue
+            };
+            peer.send(Message::Frame(Frame::message(
+                vec![b'x'],
+                OpCode::Data(kind),
+                index == 3,
+            )))
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    assert_eq!(result.unwrap(), json!({"text":"xxxx"}));
 }
 
 #[tokio::test]

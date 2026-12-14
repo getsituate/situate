@@ -1,3 +1,4 @@
+import { createMimeStreams, type MimeStreams } from "./mime-stream";
 import type { ProtocolCall } from "./transport";
 
 export interface MimeMailbox {
@@ -45,12 +46,16 @@ export interface SmtpSubmission {
 }
 
 export interface Services {
-  readonly mime: {
+  readonly mime: MimeStreams & {
     compose(draft: MimeDraft): Promise<Uint8Array>;
     parse(raw: Uint8Array): Promise<MimeMessage>;
   };
   readonly smtp: {
     send(submission: SmtpSubmission): Promise<void>;
+    sendStream(
+      submission: Omit<SmtpSubmission, "raw">,
+      chunks: AsyncIterable<Uint8Array>,
+    ): Promise<void>;
   };
 }
 
@@ -81,25 +86,46 @@ function decode(value: string): Uint8Array {
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
+function settings({
+  host,
+  port,
+  security,
+  username,
+  credential,
+  auth,
+  envelope,
+}: Omit<SmtpSubmission, "raw">) {
+  return {
+    host,
+    port,
+    security,
+    username,
+    credential,
+    auth,
+    envelope: { from: envelope.from, to: envelope.to },
+  };
+}
+
 export function create(call: ProtocolCall): Services {
+  const compose = async ({ attachments = [], ...draft }: MimeDraft) => {
+    let remaining = limit;
+    if (attachments.length > 32)
+      throw new RangeError("native.plugins.networkLimit");
+    const parts = attachments.map(({ filename, contentType, bytes }) => {
+      remaining -= bytes.byteLength;
+      if (remaining < 0) throw new RangeError("native.plugins.networkLimit");
+      return { filename, contentType, dataBase64: encode(bytes) };
+    });
+    const result = await call<string>("compose", {
+      ...draft,
+      attachments: parts,
+    });
+    return decode(result);
+  };
   return {
     mime: {
-      async compose({ attachments = [], ...draft }) {
-        let remaining = limit;
-        if (attachments.length > 32)
-          throw new RangeError("native.plugins.networkLimit");
-        const parts = attachments.map(({ filename, contentType, bytes }) => {
-          remaining -= bytes.byteLength;
-          if (remaining < 0)
-            throw new RangeError("native.plugins.networkLimit");
-          return { filename, contentType, dataBase64: encode(bytes) };
-        });
-        const result = await call<string>("compose", {
-          ...draft,
-          attachments: parts,
-        });
-        return decode(result);
-      },
+      compose,
+      ...createMimeStreams(compose),
       async parse(raw) {
         const { attachments, ...message } = await call<
           Omit<MimeMessage, "attachments"> & {
@@ -123,26 +149,30 @@ export function create(call: ProtocolCall): Services {
       },
     },
     smtp: {
-      async send({
-        host,
-        port,
-        security,
-        username,
-        credential,
-        auth,
-        envelope,
-        raw,
-      }) {
+      async send(submission) {
         await call<null>("send", {
-          host,
-          port,
-          security,
-          username,
-          credential,
-          auth,
-          envelope: { from: envelope.from, to: envelope.to },
-          rawBase64: encode(raw),
+          ...settings(submission),
+          rawBase64: encode(submission.raw),
         });
+      },
+      async sendStream(submission, chunks) {
+        const id = await call<string>("openSendStream", settings(submission));
+        try {
+          for await (const chunk of chunks) {
+            if (!(chunk instanceof Uint8Array))
+              throw new TypeError("ipc_invalid_arguments");
+            for (let i = 0; i < chunk.length; i += limit) {
+              await call<null>("writeSendStream", {
+                id,
+                chunk: encode(chunk.subarray(i, i + limit)),
+              });
+            }
+          }
+        } catch (error) {
+          await call("abortSendStream", { id }).catch(() => undefined);
+          throw error;
+        }
+        await call<null>("finishSendStream", { id });
       },
     },
   };

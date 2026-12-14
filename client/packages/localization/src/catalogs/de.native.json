@@ -552,6 +552,8 @@
   "native.plugins.hostCancelled": "Die Plugin-Aktion wurde gestoppt.",
   "native.plugins.testNetworkBlocked": "Netzwerkzugriff ist während Plugin-Prüfungen nicht verfügbar.",
   "native.plugins.networkLimit": "Das Plugin hat zu viele Verbindungen geöffnet oder zu viele Daten auf einmal übertragen.",
+  "native.plugins.spoolUnavailable": "Situate konnte die Daten nicht zwischenspeichern. Prüfe den freien Speicherplatz auf dem Gerät.",
+  "native.plugins.httpUncertain": "Der Server hat möglicherweise Daten empfangen. Prüfe den Stand auf dem Server, bevor du den Upload wiederholst.",
   "native.plugins.networkFailed": "Das Plugin konnte die Verbindung nicht öffnen oder die Übertragung nicht abschließen.",
   "native.plugins.tlsFailed": "Das Plugin konnte keine sichere Verbindung herstellen. Prüfe den Servernamen und das Zertifikat.",
   "native.plugins.oauthRefreshUncertain": "Die Erneuerung der Anmeldung konnte nicht bestätigt werden. Trenne die Verbindung und melde dich erneut an.",

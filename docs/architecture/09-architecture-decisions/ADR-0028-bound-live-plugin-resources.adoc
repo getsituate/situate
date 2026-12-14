@@ -1,0 +1,55 @@
+[[adr-0028]]
+= ADR-0028: Bound live resources in plugin services
+:lang: en
+
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+Status:: accepted
+Date:: 2026-12-14
+
+== Context
+
+A download can fit in a small buffer even when the file is larger than the device's memory.
+A limit on total bytes, elapsed time or the number of completed host calls stops that download even if it is making progress and using no additional memory.
+Removing the limits alone is unsafe: a deferred upload that collects every block in memory can exhaust the process, and even a sequence of small requests can grow the host's bookkeeping without bound.
+
+Plugins run as trusted code on the user's device.
+They can still contain mistakes or encounter a stalled peer, a malformed message or a full disk.
+Existing plugins also depend on when an operation becomes visible to a remote service.
+For example, a plugin may discard a staged upload before calling `finish` and expect that the server received nothing.
+
+== Decision
+
+Bound the resources a plugin service holds at once.
+Do not use a fixed number of completed operations, a total byte allowance or a wall-clock deadline as a substitute for controlling a stream's working set.
+
+* Use bounded blocks, backpressure and pages for large inputs and outputs. A consumer requests the next block when it can process it. Keep limits on individual IPC messages, materialized values, parser state, outstanding requests and simultaneous handles.
+* Apply connection and inactivity deadlines to streaming I/O. Track progress at the transport, including partial reads and writes. Keep separate deadlines for operations such as sign-in, synthetic checks and process execution.
+* Preserve existing one-shot methods. Offer streaming through additional methods when the result type, failure behavior or time of the external effect differs. A direct upload can transmit bytes before its source finishes. A deferred HTTP upload or a mail submission that requires validation uses a private temporary file, with space checks before writes.
+* Bind handles, temporary storage and in-flight work to the invocation. Release them on completion, cancellation or loss of the owner. Never automatically repeat an interrupted write. A completed local write does not prove remote acceptance.
+* Reject duplicate and retired request IDs before dispatch. Summarize older internal receipts while retaining uncertainty and the evidence needed to report failures. A later successful read cannot turn an unconfirmed write into a success.
+
+Apply the same test to file, document and import APIs: check the whole path from producer to consumer before describing it as streaming.
+A reader that assembles the entire file still needs a size bound, even if the transfer uses small blocks.
+This decision grants no additional file access and does not change versioned workspace writes.
+
+== Alternatives
+
+Raising fixed limits postpones the same failure and can increase peak memory use.
+Removing all safeguards makes a stalled connection or an unbounded allocation the user's problem.
+Changing the existing upload method to send immediately would save disk space but break cancellation before `finish`.
+
+== Consequences and verification
+
+Deferred transfers can exhaust available temporary storage. A free-space check cannot reserve space against other writers; a failed write must stop the transfer.
+A plugin that retains every block can still exhaust its own memory. Server limits, device capacity and platform suspension still apply.
+Long-running invocations can delay plugin activation. Users must be able to stop them without replaying their effects.
+
+Exercise fragmented transfers larger than the previous limits, slow progress and stalled peers separately.
+Check that cancellation frees slots, a failed source cannot finish a partial submission, and late or duplicate callbacks cannot repeat an effect.
+Reopen compacted manual receipts and verify that an earlier uncertain outcome survives subsequent operations.
+Use synthetic fixtures or local peers; a fixture does not establish compatibility with a provider.
+
+See link:{architecture-repository-root}/requirements/data/requirements/REQ-0005-record-process-history.md[process history], link:{architecture-repository-root}/requirements/data/requirements/REQ-0033-stage-and-activate-plugin-changes.md[plugin lifecycle], link:{architecture-repository-root}/requirements/data/requirements/REQ-0070-preserve-plugin-api-compatibility.md[plugin API compatibility] and the link:{architecture-repository-root}/client/app/src/plugins/host-api.md#network-and-process-access[service API].
