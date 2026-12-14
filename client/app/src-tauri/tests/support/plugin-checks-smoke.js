@@ -234,6 +234,50 @@ window.runPluginChecksSmoke = async () => {
       assert.equal((await host.network.request({url:'https://example.invalid/items',method:'POST',body:'synthetic'})).body, 'synthetic reply');
       const payload = await host.network.requestBytes({url:'https://example.invalid/bytes'});
       assert.equal(Array.from(payload.body), [0, 255]);
+      const dav = await host.http.request({method:'PROPFIND',url:'https://example.invalid/calendar/'});
+      assert.equal(dav.status, 207);
+      assert.equal(dav.headers.etag, ['"v1"']);
+      const root = await host.xml.parse(dav.body);
+      assert.equal(root.namespace, "DAV:");
+      assert.equal(root.name, "multistatus");
+      const raw = await host.mime.compose({
+        from: {address:'from@example.invalid'}, to:[{address:'to@example.invalid'}],
+        subject:'Example', text:'Test',
+        attachments:[{filename:'bytes.bin',contentType:'application/octet-stream',bytes:payload.body}]
+      });
+      const parsed = await host.mime.parse(raw);
+      assert.equal(parsed.subject, 'Example');
+      assert.equal(Array.from(parsed.attachments[0].bytes), [0,255]);
+      const client = {
+        connection:'smoke',clientId:'sample',scopes:['read'],
+        mailServers:[
+          {host:'mail.invalid',protocol:'imap',security:'tls',port:993},
+          {host:'mail.invalid',protocol:'smtp',security:'tls',port:465}
+        ],
+        resourceOrigin:'https://api.invalid',tokenUrl:'https://sign.invalid/token',
+        deviceUrl:'https://sign.invalid/device'
+      };
+      const prompt = await host.oauth.beginDevice(client);
+      assert.equal(prompt.userCode,'ABCD');
+      assert.equal(await host.oauth.finishDevice(prompt.attempt),true);
+      const authenticated = await host.oauth.request({client,url:'https://api.invalid/status'});
+      assert.equal(Array.from(authenticated.body),[111,107]);
+      const mail = {host:'mail.invalid',security:'tls',username:'sample',auth:'oauth',credential:'smoke'};
+      const mailboxes = await host.imap.listMailboxes({...mail,port:993});
+      assert.equal(mailboxes[0].name, 'INBOX');
+      await host.smtp.send({...mail,port:465,raw,envelope:{from:'from@example.invalid',to:['to@example.invalid']}});
+      let unbound = false;
+      try { await host.imap.listMailboxes({...mail,host:'other.invalid',port:993}); }
+      catch (error) { unbound = error.message === 'native.plugins.oauthInvalid'; }
+      assert.equal(unbound, true);
+      assert.equal(await host.oauth.remove(client),true);
+      const channel = await host.websocket.open('wss://stream.invalid/events');
+      try {
+        await host.websocket.send(channel, 'hello');
+        assert.equal(Array.from(await host.websocket.receive(channel)), [0,255]);
+      } finally {
+        await host.websocket.close(channel);
+      }
       const socket = await host.network.connectTls({host:'stream.invalid', port:443});
       try {
         await socket.write(payload.body);
@@ -275,6 +319,26 @@ window.runPluginChecksSmoke = async () => {
         body: "synthetic reply",
       },
       "BYTES GET https://example.invalid/bytes": { status: 200, body: "AP8=" },
+      "HTTP PROPFIND https://example.invalid/calendar/": {
+        status: 207,
+        body: JSON.stringify({
+          headers: { ETag: ['"v1"'] },
+          bodyBase64: "PGQ6bXVsdGlzdGF0dXMgeG1sbnM6ZD0iREFWOiIvPg==",
+        }),
+      },
+      "imap.listMailboxes": {status:200,body:"* LIST () NIL INBOX\r\nL OK done\r\n"},
+      "smtps://mail.invalid:465": {status:250,body:""},
+      "https://sign.invalid/device": {
+        status:200,body:JSON.stringify({device_code:"synthetic",user_code:"ABCD",verification_uri:"https://sign.invalid/verify",expires_in:120})
+      },
+      "https://sign.invalid/token": {
+        status:200,body:JSON.stringify({access_token:"synthetic",token_type:"Bearer",expires_in:3600})
+      },
+      "https://api.invalid/status": {status:200,body:"ok"},
+      "wss://stream.invalid/events": {
+        status: 101,
+        body: JSON.stringify([{ send: { text: "hello" } }, { receive: { dataBase64: "AP8=" } }]),
+      },
       "TLS stream.invalid:443": {
         status: 200,
         body: JSON.stringify([{ write: "AP8=" }, { read: "gAA=" }]),

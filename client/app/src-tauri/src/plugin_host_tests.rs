@@ -58,6 +58,57 @@ fn get() -> Request {
     }
 }
 #[test]
+fn oauth_secrets_are_not_addressable_as_plugin_credentials() {
+    let root = credential_root();
+    let keys = Keys::default();
+    let apply = |request| credentials(root.path(), "one", "demo", request, &keys);
+    let name = "oauth.v1.example".to_string();
+    let private = format!(":{name}");
+    apply(Request::CredentialSet {
+        name: name.clone(),
+        value: "ordinary".into(),
+    })
+    .unwrap();
+    apply(Request::OAuthSet {
+        name: name.clone(),
+        value: "protected".into(),
+    })
+    .unwrap();
+    for request in [
+        Request::CredentialGet {
+            name: private.clone(),
+        },
+        Request::CredentialSet {
+            name: private.clone(),
+            value: "replace".into(),
+        },
+        Request::CredentialRemove { name: private },
+    ] {
+        assert!(apply(request).is_err());
+    }
+    for operation in [
+        "oAuthGet",
+        "oAuthSet",
+        "oAuthRemove",
+        "oauthGet",
+        "oauthSet",
+        "oauthRemove",
+    ] {
+        let mut message = json!({"operation":operation,"name":name});
+        if operation.ends_with("Set") {
+            message["value"] = json!("replace");
+        }
+        assert!(serde_json::from_value::<Request>(message).is_err());
+    }
+    assert_eq!(
+        apply(Request::OAuthGet { name: name.clone() }).unwrap(),
+        "protected"
+    );
+    apply(Request::OAuthRemove { name: name.clone() }).unwrap();
+    assert_eq!(apply(Request::CredentialGet { name }).unwrap(), "ordinary");
+}
+
+#[test]
 fn credentials_are_encrypted_isolated_bounded_and_fail_closed() {
     let root = credential_root();
     let keys = Keys::default();

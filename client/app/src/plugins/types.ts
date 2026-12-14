@@ -271,7 +271,21 @@ export interface PluginAi {
   startChat(prompt: string): Promise<PluginChatStart>;
   prompt(prompt: string, options?: PluginPromptOptions): Promise<string>;
 }
-export interface PluginHostServices {
+type HttpServices = import("./protocols/http").Services;
+type OauthServices = import("./protocols/oauth").Services;
+type ImapServices = import("./protocols/imap").Services;
+type OutboxServices = import("./protocols/outbox").Services;
+type FormatsServices = import("./protocols/formats").Services;
+type WebsocketServices = import("./protocols/websocket").Services;
+
+export interface PluginHostServices
+  extends
+    HttpServices,
+    OauthServices,
+    ImapServices,
+    OutboxServices,
+    FormatsServices,
+    WebsocketServices {
   readonly ai: PluginAi;
   readonly dependencies: {
     invoke(

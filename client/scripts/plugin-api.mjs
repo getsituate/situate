@@ -23,6 +23,12 @@ const publicApi = "src/plugins/public-api.ts";
 const contracts = [
   pluginTypes,
   publicApi,
+  "src/plugins/protocols/http.ts",
+  "src/plugins/protocols/oauth.ts",
+  "src/plugins/protocols/imap.ts",
+  "src/plugins/protocols/outbox.ts",
+  "src/plugins/protocols/formats.ts",
+  "src/plugins/protocols/websocket.ts",
   "src/plugins/layout-actions.ts",
   "src/layout/agent-layout.ts",
   "src/layout/navigation.ts",

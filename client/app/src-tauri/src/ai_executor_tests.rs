@@ -193,6 +193,148 @@ fn a_native_gmail_dependency_failure_surfaces_its_localized_code() {
 }
 
 #[test]
+fn a_later_smtp_rejection_does_not_hide_unconfirmed_writes_or_token_rotation() {
+    let rejected = observation(
+        "2",
+        &json!({"operation":"protocol","protocol":"outbox","request":{"action":"send"}}),
+        &Err("native.plugins.smtpFailed".into()),
+    );
+    for operation in ["http", "httpBytes", "socketWrite"] {
+        let prior = observation(
+            "1",
+            &json!({"operation":operation,"method":"POST"}),
+            &Err("native.plugins.networkFailed".into()),
+        );
+        let mut state = InvocationState {
+            observations: vec![prior, rejected.clone()],
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let code = state.host_error_preventing_result(None).unwrap();
+            assert_eq!(code, "native.plugins.networkFailed");
+            assert!(uncertain(
+                &json!({"operation":"dependenciesInvoke","pluginId":"client"}),
+                &Err(code)
+            ));
+            state.observations.reverse();
+        }
+    }
+    for (group, action, method, code) in [
+        ("outbox", "send", "", "native.plugins.protocolTimeout"),
+        ("http", "request", "PUT", "native.plugins.networkFailed"),
+        (
+            "oauth",
+            "request",
+            "GET",
+            "native.plugins.oauthRefreshUncertain",
+        ),
+        (
+            "imap",
+            "fetchRaw",
+            "",
+            "native.plugins.oauthRefreshUncertain",
+        ),
+    ] {
+        let request = json!({"operation":"protocol","protocol":group,"request":{"action":action,"input":{"method":method}}});
+        let first = observation("1", &request, &Err(code.to_owned()));
+        assert_eq!(first["uncertain"], true);
+        let mut state = InvocationState {
+            observations: vec![first],
+            ..Default::default()
+        };
+        assert_eq!(
+            state.host_error_preventing_result(None).as_deref(),
+            Some(code)
+        );
+        state.observations.push(rejected.clone());
+        let propagated = invocation_error(ToolOutcome::Completed(
+            state.failed_result(&state.host_error_preventing_result(None).unwrap()),
+        ));
+        assert_eq!(propagated, code);
+        assert!(uncertain(
+            &json!({"operation":"dependenciesInvoke","pluginId":"client"}),
+            &Err(propagated)
+        ));
+    }
+}
+
+#[test]
+fn delivery_errors_reach_views_and_consumers_even_if_a_service_catches_them() {
+    for code in ["native.plugins.smtpUncertain", "native.plugins.smtpFailed"] {
+        let mut failure = code.to_owned();
+        for request in [
+            json!({"operation":"protocol","protocol":"outbox","request":{"action":"send"}}),
+            json!({"operation":"dependenciesInvoke","pluginId":"mail"}),
+        ] {
+            let state = InvocationState {
+                observations: vec![observation("send", &request, &Err(failure))],
+                ..Default::default()
+            };
+            let caught = state.host_error_preventing_result(None).unwrap();
+            assert_eq!(caught, code);
+            assert_eq!(state.observed_failure().as_deref(), Some(code));
+            failure = invocation_error(ToolOutcome::Completed(state.failed_result(&caught)));
+            assert_eq!(failure, code);
+        }
+    }
+    assert_eq!(
+        invocation_error(ToolOutcome::Completed(
+            InvocationState::default().failed_result("private-synthetic")
+        )),
+        UNAVAILABLE
+    );
+}
+
+#[test]
+fn a_service_can_recover_from_a_failed_http_read_but_not_hide_an_uncertain_write() {
+    let mut state = InvocationState::default();
+    for method in ["GET", "REPORT", "PUT"] {
+        let request = json!({"operation":"protocol","protocol":"http","request":{"action":"request","input":{"method":method}}});
+        state.observations.push(observation(
+            "http",
+            &request,
+            &Err("native.plugins.networkFailed".into()),
+        ));
+        assert_eq!(
+            state.host_error_preventing_result(None).is_some(),
+            method == "PUT"
+        );
+    }
+}
+
+#[test]
+fn protocol_receipts_exclude_payloads_and_distinguish_rejected_from_uncertain_delivery() {
+    let request = |protocol: &str, action: &str| json!({"operation":"protocol","protocol":protocol,"request":{"action":action,"input":"private-synthetic"}});
+    let mut state = InvocationState::default();
+    for (group, action) in [
+        ("formats", "parseXml"),
+        ("outbox", "parse"),
+        ("imap", "fetchRaw"),
+    ] {
+        let read = request(group, action);
+        let receipt = observation("read", &read, &Err("native.plugins.hostFailed".into()));
+        assert_eq!(receipt["uncertain"], false);
+        assert!(!receipt.to_string().contains("private-synthetic"));
+        state.observations.push(receipt);
+    }
+    assert_eq!(state.host_error_preventing_result(None), None);
+    let send = request("outbox", "send");
+    for (code, unknown) in [
+        ("native.plugins.smtpFailed", false),
+        ("native.plugins.smtpUncertain", true),
+        (CANCELLED, true),
+    ] {
+        let error = Err(code.to_owned());
+        let receipt = observation("send", &send, &error);
+        assert_eq!(receipt["uncertain"], unknown);
+        assert_eq!(ledger_receipt(&send, &error)["uncertain"], unknown);
+        assert!(!receipt.to_string().contains("private-synthetic"));
+        state.observations.push(receipt);
+        assert!(state.host_error_preventing_result(None).is_some());
+    }
+}
+
+#[test]
 fn a_caught_host_read_error_does_not_override_a_production_result() {
     let state = InvocationState {
         observations: vec![
@@ -434,6 +576,7 @@ fn invocation() -> Invocation {
         caller: None,
         interactive: false,
         check_owner: "demo".into(),
+        protocols: protocols::Protocols::new(false),
         network: network::Network::default(),
         operation_gate: tokio::sync::Mutex::new(()),
         ledger: tokio::sync::Mutex::new(None),
@@ -600,6 +743,7 @@ fn manual_invocation() -> (tempfile::TempDir, Invocation) {
         caller: None,
         interactive: false,
         check_owner: "demo".into(),
+        protocols: protocols::Protocols::new(false),
         network: network::Network::default(),
         operation_gate: tokio::sync::Mutex::new(()),
         ledger: tokio::sync::Mutex::new(Some(ManualLedger {
@@ -1172,6 +1316,7 @@ fn executor_controls_remain_authorized_while_lifecycle_admission_is_held() {
                 args: Value::Null,
                 generation: 1,
                 dependency: None,
+                user_activated: false,
                 read_id: None,
             },
             Request::PendingPersistences,

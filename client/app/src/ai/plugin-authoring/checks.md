@@ -10,7 +10,9 @@ Failed script results retain the successful assertions count and, for a comparis
 
 fixtures may supply files/config/data/credentials maps of flat paths/names to synthetic strings. responses maps exact 'METHOD URL' to {status,body}; unmatched requests fail without real network. processes is at most 128 exact {executable,args?,exitCode,stdout,stderr} fixtures; omitted args means [], unmatched processes never spawn. Attach fixtures to the checks item for the dependency that performs the operation, not merely its consumer. Include meaningful errors and consumer behavior, not just import success. Fixtures/scripts are temporary and never activated. Recovery permits checks and checked activation while unrelated installed plugins remain paused.
 
-For binary HTTP, use an exact responses key such as `BYTES POST https://example.invalid/items` with `{status:201,body:"AP8="}`. Use the actual method (default GET). For sockets, use `TCP host:port` or `TLS host:port` with status 200 and a JSON string of ordered steps, for example:
+For `host.http`, `host.oauth`, `host.imap`, `host.smtp` and `host.websocket`, look up the matching `context.*` group in `sdk-service` for its fixture format. For example, `host.http.request` uses `HTTP GET https://example.invalid/items` with `{status:200,body:JSON.stringify({headers:{etag:['"v1"']},bodyBase64:'b2s='})}` for the text "ok". XML, calendar, contact and MIME conversions run locally on the supplied data.
+
+For `host.network.requestBytes`, use an exact responses key such as `BYTES POST https://example.invalid/items` with `{status:201,body:"AP8="}`. Use the actual method (default GET). For sockets, use `TCP host:port` or `TLS host:port` with status 200 and a JSON string of ordered steps, for example:
 
 ```json
 {

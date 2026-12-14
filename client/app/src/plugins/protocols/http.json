@@ -1,0 +1,15 @@
+{
+  "http": {
+    "summary": "HTTP(S) and DAV. Use a URL without credentials or fragment (8192 bytes max), up to 32 request headers (16 KiB total), and HTTPS for secrets. Do not set host, framing, proxy, upgrade or method override headers. Response headers use lowercase names and arrays of values (64 KiB total). Inspect status, including 3xx and errors. Only GET and HEAD support followSameOrigin: true (up to five redirects; off by default). No retries. If a write fails, verify the remote state before trying again. Checks never go live: use responses['HTTP METHOD URL'] = {status: 200, body: JSON.stringify({headers: {'ETag': ['v1']}, bodyBase64: 'b2s='})}. Use the exact input URL, uppercase method and standard padded Base64 for all bodies (empty: ''). Headers are optional. Provide each redirect target at its resolved URL.",
+    "members": {
+      "request": "Send and receive UTF-8 text (1 MiB each). GET is the default; omit the body for GET and HEAD. Set Content-Type when needed.",
+      "requestBytes": "Send and receive Uint8Array bodies (1 MiB each). GET is the default; omit the body for GET and HEAD.",
+      "openDownload": "Send a request with an optional UTF-8 body (1 MiB max). Read the response by id, up to 32 MiB. Only one download or upload can be open per invocation. Live requests time out after 30 seconds, including response reads.",
+      "read": "Each read waits for 1 MiB or the end of the response. Read until null closes the download. Abort if you stop early.",
+      "openUpload": "Reserve an upload of exactly size bytes (up to 32 MiB). Returns an id for this invocation. Nothing is sent until finish.",
+      "write": "Append a nonempty chunk of up to 1 MiB to the in-memory upload. Await each write in order.",
+      "finish": "Consume the upload id and send once. The response body is a Uint8Array (1 MiB max). A failed finish cannot be repeated.",
+      "abort": "Discard an open transfer by id. Does not undo a request already sent. Invocation end closes remaining transfers."
+    }
+  }
+}

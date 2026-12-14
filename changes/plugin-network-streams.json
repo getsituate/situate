@@ -9,9 +9,10 @@
           "id": "plugin-network-streams",
           "type": "new",
           "platforms": ["macos"],
-          "title": "Connect plugins to services that use TCP or TLS",
+          "title": "Connect plugins to mailboxes, calendars and other services",
           "paragraphs": [
-            "Plugins can now open outgoing TCP and TLS connections. They can also send and receive binary data over HTTP, such as images or PDF files."
+            "Plugins can read mail over IMAP, send it over SMTP and handle attachments. They can also work with WebDAV files, calendars and contacts, and sign in to compatible services using OAuth 2.0.",
+            "For custom connections, plugins can use TCP, TLS or WebSockets and transfer larger files over HTTP in chunks."
           ]
         }
       ]
@@ -23,9 +24,10 @@
           "id": "plugin-network-streams",
           "type": "new",
           "platforms": ["macos"],
-          "title": "Plugins mit Diensten über TCP oder TLS verbinden",
+          "title": "Plugins mit Postfächern, Kalendern und weiteren Diensten verbinden",
           "paragraphs": [
-            "Plugins können jetzt ausgehende TCP- und TLS-Verbindungen öffnen. Über HTTP können sie auch Binärdaten wie Bilder oder PDF-Dateien senden und empfangen."
+            "Plugins können E-Mails über IMAP lesen, über SMTP senden und Anhänge verarbeiten. Sie können auch auf WebDAV-Dateien, Kalender und Kontakte zugreifen und sich bei kompatiblen Diensten per OAuth 2.0 anmelden.",
+            "Für eigene Verbindungen können Plugins TCP, TLS oder WebSockets nutzen und größere Dateien über HTTP in Teilen übertragen."
           ]
         }
       ]

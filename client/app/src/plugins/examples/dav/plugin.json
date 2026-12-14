@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 3,
+  "kind": "connection",
+  "id": "sample-dav",
+  "name": "DAV collections",
+  "description": "List WebDAV files, query events and contacts, and read or conditionally save text resources.",
+  "serviceEntry": "service.js",
+  "exports": ["list", "events", "contacts", "read", "write"]
+}

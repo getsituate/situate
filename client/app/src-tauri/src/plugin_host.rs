@@ -313,6 +313,19 @@ pub enum Request {
     CredentialRemove {
         name: String,
     },
+    #[serde(skip)]
+    OAuthGet {
+        name: String,
+    },
+    #[serde(skip)]
+    OAuthSet {
+        name: String,
+        value: String,
+    },
+    #[serde(skip)]
+    OAuthRemove {
+        name: String,
+    },
     ProcessCapability {},
     Process {
         executable: String,
@@ -1044,7 +1057,10 @@ fn dispatch(
                     &base,
                 )
             } else {
-                let revoked = matches!(request, Request::CredentialRemove { .. });
+                let revoked = matches!(
+                    request,
+                    Request::CredentialRemove { .. } | Request::OAuthRemove { .. }
+                );
                 let result = credentials(
                     root,
                     &host.scope,
@@ -1328,13 +1344,22 @@ fn credentials(
     keys: &impl KeyStore,
     master_base: &Path,
 ) -> Result<Value, String> {
+    let internal = matches!(
+        request,
+        Request::OAuthGet { .. } | Request::OAuthSet { .. } | Request::OAuthRemove { .. }
+    );
     let (name, value, remove) = match request {
-        Request::CredentialGet { name } => (name, None, false),
-        Request::CredentialSet { name, value } => (name, Some(value), false),
-        Request::CredentialRemove { name } => (name, None, true),
+        Request::CredentialGet { name } | Request::OAuthGet { name } => (name, None, false),
+        Request::CredentialSet { name, value } | Request::OAuthSet { name, value } => {
+            (name, Some(value), false)
+        }
+        Request::CredentialRemove { name } | Request::OAuthRemove { name } => (name, None, true),
         _ => return Err(ERROR.into()),
     };
     identifier(&name)?;
+    // Public credential identifiers cannot contain a colon. Never repurpose an
+    // existing plugin key, even if its name matches a connection identifier.
+    let name = if internal { format!(":{name}") } else { name };
     if value.as_ref().is_some_and(|v| v.len() > 16_384) {
         return Err("native.plugins.tooLarge".into());
     }

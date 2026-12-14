@@ -1,9 +1,46 @@
-use super::{Context, Generation, native_host_request};
+mod formats;
+mod http;
+mod imap;
+mod oauth;
+pub(super) use oauth::invalidate_scope;
+mod outbox;
+mod websocket;
+
+use super::{CANCELLED, Context, Generation, INVALID, native_host_request};
 use crate::plugin_checks::HttpFixture;
 use crate::plugin_host::Request;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MailAuth {
+    #[default]
+    Password,
+    Xoauth2,
+    Oauth,
+}
+
+impl MailAuth {
+    async fn secret(
+        &self,
+        access: &Access<'_>,
+        name: &str,
+        protocol: &str,
+        host: &str,
+        port: u16,
+        security: &str,
+    ) -> Result<String, String> {
+        match self {
+            Self::Oauth => oauth::mail_token(access, name, protocol, host, port, security).await,
+            Self::Password | Self::Xoauth2 => access.password(name).await,
+        }
+    }
+}
 
 pub(super) struct Access<'a> {
     pub context: &'a Context,
@@ -11,23 +48,39 @@ pub(super) struct Access<'a> {
     pub responses: Option<&'a HashMap<String, HttpFixture>>,
     pub interactive: bool,
     pub cancel: &'a CancellationToken,
-    generation: &'a Generation,
+    generation: &'a Arc<Generation>,
+    storage: Arc<Mutex<()>>,
+    refreshing: std::sync::atomic::AtomicBool,
 }
 
 impl Access<'_> {
     async fn secret_request(&self, request: Request) -> Result<Value, String> {
-        native_host_request(
-            self.context,
-            self.generation,
-            request,
-            self.cancel.clone(),
-            None,
-        )
+        // A timeout may drop the protocol future. Drain admitted keychain work before
+        // releasing the invocation lease, including cleanup of its temporary host.
+        let guard = self.storage.clone().lock_owned().await;
+        let context = self.context.clone();
+        let generation = self.generation.clone();
+        let cancel = self.cancel.clone();
+        tauri::async_runtime::spawn(async move {
+            let _guard = guard;
+            native_host_request(&context, &generation, request, cancel, None).await
+        })
         .await
+        .map_err(|_| super::UNAVAILABLE)?
+    }
+
+    pub async fn password(&self, name: &str) -> Result<String, String> {
+        self.read_secret(Request::CredentialGet { name: name.into() })
+            .await
     }
 
     pub async fn credential(&self, name: &str) -> Result<String, String> {
-        self.secret_request(Request::CredentialGet { name: name.into() })
+        self.read_secret(Request::OAuthGet { name: name.into() })
+            .await
+    }
+
+    async fn read_secret(&self, request: Request) -> Result<String, String> {
+        self.secret_request(request)
             .await?
             .as_str()
             .map(str::to_owned)
@@ -35,7 +88,7 @@ impl Access<'_> {
     }
 
     pub async fn save_credential(&self, name: &str, value: &str) -> Result<(), String> {
-        self.secret_request(Request::CredentialSet {
+        self.secret_request(Request::OAuthSet {
             name: name.into(),
             value: value.into(),
         })
@@ -44,8 +97,112 @@ impl Access<'_> {
     }
 
     pub async fn remove_credential(&self, name: &str) -> Result<(), String> {
-        self.secret_request(Request::CredentialRemove { name: name.into() })
+        self.secret_request(Request::OAuthRemove { name: name.into() })
             .await
             .map(|_| ())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
+enum RequestEnvelope {
+    Protocol { protocol: Protocol, request: Value },
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Protocol {
+    Http,
+    Oauth,
+    Imap,
+    Outbox,
+    Formats,
+    Websocket,
+}
+
+#[derive(Default)]
+pub(super) struct Protocols {
+    interactive: bool,
+    stopped: CancellationToken,
+    http: http::State,
+    oauth: oauth::State,
+    imap: imap::State,
+    outbox: outbox::State,
+    formats: formats::State,
+    websocket: websocket::State,
+}
+
+impl Protocols {
+    pub(super) fn new(interactive: bool) -> Self {
+        Self {
+            interactive,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn stop(&self) {
+        self.stopped.cancel();
+        self.http.stop();
+        self.oauth.stop();
+        self.websocket.stop();
+    }
+
+    pub(super) async fn execute(
+        &self,
+        context: &Context,
+        generation: &Arc<Generation>,
+        message: Value,
+        responses: Option<&HashMap<String, HttpFixture>>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        let RequestEnvelope::Protocol { protocol, request } =
+            serde_json::from_value(message).map_err(|_| INVALID)?;
+        let token = cancel.child_token();
+        let access = Access {
+            context,
+            plugin: &generation.plugin_id,
+            responses,
+            interactive: self.interactive && responses.is_none(),
+            cancel: &token,
+            generation,
+            storage: Arc::default(),
+            refreshing: false.into(),
+        };
+        let duration = Duration::from_secs(if matches!(protocol, Protocol::Oauth) {
+            600
+        } else {
+            60
+        });
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(CANCELLED.into()),
+            _ = self.stopped.cancelled() => Err(CANCELLED.into()),
+            _ = tokio::time::sleep(duration) => Err("native.plugins.protocolTimeout".into()),
+            result = self.dispatch(protocol,request,&access) => result,
+        };
+        token.cancel();
+        let _drained = access.storage.lock().await;
+        // A read can rotate a refresh token. The provider may have consumed
+        // the previous token even if cancellation dropped the response.
+        if access.refreshing.into_inner() {
+            return Err("native.plugins.oauthRefreshUncertain".into());
+        }
+        result
+    }
+
+    async fn dispatch(
+        &self,
+        protocol: Protocol,
+        request: Value,
+        access: &Access<'_>,
+    ) -> Result<Value, String> {
+        match protocol {
+            Protocol::Http => self.http.execute(request, access).await,
+            Protocol::Oauth => self.oauth.execute(request, access).await,
+            Protocol::Imap => self.imap.execute(request, access).await,
+            Protocol::Outbox => self.outbox.execute(request, access).await,
+            Protocol::Formats => self.formats.execute(request, access).await,
+            Protocol::Websocket => self.websocket.execute(request, access).await,
+        }
     }
 }

@@ -1,0 +1,11 @@
+{
+  "imap": {
+    "summary": "Read IMAP mail over verified TLS or mandatory STARTTLS. Use a host name and port, username and device-local plugin credential key, never the secret. Use a password by default or xoauth2 for a separately managed bearer token. For auth: 'oauth', credential is the connection name from context.oauth. Include this exact IMAP server in mailServers when signing in. Each call opens one session without retries. Checks with auth: 'oauth' also require a synthetic sign-in for this server. Use responses[\"imap.<method>\"] = {status: 200, body: \"<post-authentication IMAP replies>\"} with CRLF endings. Other statuses fail. For search and fetch, begin with \"* OK [UIDVALIDITY 7] valid\\r\\nE OK [READ-ONLY] done\\r\\n\". Use printable ASCII for mailbox names and search strings (1–1024 bytes each). Limits per protocol phase: 2 MiB and 2048 responses, at most 1088 KiB per response.",
+    "members": {
+      "listMailboxes": "List up to 512 mailboxes with server attributes. Pass names unchanged (IMAP modified UTF-7). Check body: \"* LIST () NIL INBOX\\r\\nL OK done\\r\\n\".",
+      "search": "Search one mailbox with optional unseen, subject and from filters combined by AND. Set limit to 1–100. Returns highest matching UIDs first, truncated if more matched. Keep uidValidity with the mailbox and UIDs for this account. Check: append \"* SEARCH 42\\r\\nS OK done\\r\\n\".",
+      "fetchMetadata": "Read flags, byte size and RFC 3339 internal date without marking the message read. Fetches reject stale UIDVALIDITY; search again instead of reusing UIDs. Check: append \"* 1 FETCH (UID 42 FLAGS () RFC822.SIZE 3 INTERNALDATE \\\"17-Jul-2025 15:10:22 +0200\\\")\\r\\nF OK done\\r\\n\".",
+      "fetchRaw": "Read the complete MIME message without marking it read (maximum 1 MiB). Use the same mailbox, UID and UIDVALIDITY as for metadata. Check: append \"* 1 FETCH (UID 42 BODY[] {3}\\r\\nabc)\\r\\nF OK done\\r\\n\". Literal lengths count UTF-8 bytes."
+    }
+  }
+}

@@ -18,6 +18,7 @@ import {
   resumePlugins,
 } from "../recovery";
 import { gmailRequestError } from "./gmail-errors";
+import { protocolErrors } from "./check-errors";
 import { requiredVersionFromError } from "./version-requirement";
 import { createPluginAi } from "./host";
 import { expose, viewApi } from "./public-api";
@@ -76,8 +77,9 @@ interface LoadedPlugin {
   retired: boolean;
   close: () => void;
 }
-const nativeErrors = new Set(
-  [
+const nativeErrors = new Set([
+  ...protocolErrors,
+  ...[
     "stateInvalid",
     "stateConflict",
     "stateBusy",
@@ -91,7 +93,7 @@ const nativeErrors = new Set(
     "invalidManifest",
     "tooLarge",
   ].map((key) => `native.plugins.${key}`),
-);
+]);
 function safeError(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : error;
   return typeof message === "string" &&
@@ -626,6 +628,10 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                     args,
                     generation: definition.generation,
                     ...(id === plugin.id ? {} : { dependency: id }),
+                    ...(id === plugin.id &&
+                      navigator.userActivation?.isActive && {
+                        userActivated: true,
+                      }),
                   },
                 });
                 return persistence.unwrap(reply, id);

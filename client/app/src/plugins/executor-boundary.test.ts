@@ -106,19 +106,31 @@ async function dispatch(page: Page, command: unknown) {
     command,
   );
 }
-async function event(page: Page, type: string, invocationId?: string) {
+async function event(
+  page: Page,
+  type: string,
+  invocationId?: string,
+  requestId?: string,
+) {
   const handle = await page.waitForFunction(
-    ({ type, invocationId }) =>
+    ({ type, invocationId, requestId }) =>
       (
         globalThis as unknown as {
-          events: { type: string; invocationId?: string; error?: string }[];
+          events: {
+            type: string;
+            invocationId?: string;
+            requestId?: string;
+            error?: string;
+          }[];
         }
       ).events.find(
         (value) =>
-          (value.type === type || value.type === "error") &&
+          ((value.type === type &&
+            (!requestId || requestId === value.requestId)) ||
+            value.type === "error") &&
           (invocationId === undefined || value.invocationId === invocationId),
       ),
-    { type, invocationId },
+    { type, invocationId, requestId },
   );
   const value = await handle.jsonValue();
   await handle.dispose();
@@ -385,6 +397,70 @@ it("reports successful assertions and preserves caught assertion failure in the 
     });
     expect(await event(page, "result", "exception")).toMatchObject({
       result: { passed: false, assertions: 1, error: "plugins.checkTypeError" },
+    });
+  } finally {
+    await page.close();
+  }
+});
+
+it("runs a schema 3 service using the original text HTTP contract without opting into protocol helpers", async () => {
+  const page = await setup();
+  try {
+    await dispatch(
+      page,
+      load(`
+      export default () => ({
+        exports: {
+          load: async ({url}, {network, credentials}) => {
+            const token = await credentials.get("account");
+            const response = await network.request({url, headers: {Authorization: token}});
+            return {fields: Object.keys(response).sort(), count: JSON.parse(response.body).length, status: response.status};
+          }
+        }
+      });
+    `),
+    );
+    await event(page, "ready");
+    const invocationId = "legacy";
+    const url = "https://example.invalid/items";
+    await dispatch(page, {
+      type: "invoke",
+      generation: 1,
+      invocationId,
+      kind: "export",
+      name: "load",
+      args: { url },
+    });
+    const credential = await event(page, "host", invocationId);
+    expect(credential).toMatchObject({
+      request: { operation: "credentialGet", name: "account" },
+    });
+    await dispatch(page, {
+      type: "hostReply",
+      generation: 1,
+      invocationId,
+      requestId: "1",
+      result: "synthetic",
+    });
+    const second = await event(page, "host", invocationId, "2");
+    expect(second).toMatchObject({
+      requestId: "2",
+      request: {
+        operation: "http",
+        method: "GET",
+        url,
+        headers: { Authorization: "synthetic" },
+      },
+    });
+    await dispatch(page, {
+      type: "hostReply",
+      generation: 1,
+      invocationId,
+      requestId: "2",
+      result: { status: 200, body: "[1,2]" },
+    });
+    expect(await event(page, "result", invocationId)).toMatchObject({
+      result: { fields: ["body", "status"], count: 2, status: 200 },
     });
   } finally {
     await page.close();

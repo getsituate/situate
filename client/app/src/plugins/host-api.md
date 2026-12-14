@@ -49,7 +49,17 @@ Queries accept up to 32 roots and 16 extensions. Listing and search inspect at m
 
 ## Network and process access
 
-UI interactions use admitted service calls rather than direct browser network or durable storage operations. HTTP requests have no ambient proxy or redirects and use bounded time and response size. Do not retry an uncertain write automatically.
+Call a service from the view instead of using browser networking or storage. Await host operations one at a time. Each invocation can make up to 128 host calls, including reads, writes and cleanup. After a timeout or interrupted write, check the remote state before trying again.
+
+Choose the [service SDK](reference/service.md) methods that fit your integration. On older app versions, check for a method before offering the action that needs it.
+
+- `context.network.request` returns the status and text body without following redirects. Use `context.http` for response headers, DAV methods, optional same-origin redirects on GET or HEAD, or transfers in chunks. The [DAV example](examples/dav/README.md) shows conditional writes and calendar and address book queries.
+- `context.xml`, `context.icalendar` and `context.vcard` parse and serialize data locally. Keep unknown properties when editing a resource. Calendar parsing does not expand recurring events.
+- Use `context.imap` to read mail, `context.mime` to parse or compose messages and `context.smtp` to submit them. IMAP and SMTP require verified TLS, either immediately or through STARTTLS. Set `auth: "oauth"` and pass the OAuth connection name as `credential` for a server listed in `mailServers` at sign-in. Otherwise use a device-local credential name for a password or a separately managed bearer token (`auth: "xoauth2"`).
+- `context.oauth` handles public-client sign-in and authenticated HTTPS requests to one trusted API origin. The provider must support the chosen flow and may require client registration. Start sign-in from a view action in the plugin that owns the connection. For device authorization, display the returned code and verification URL, then finish the attempt in a second service call. Never include tokens in plugin results, logs or chat.
+- Use `context.websocket` to exchange messages during one invocation. Close the connection in `finally`. No connection survives the invocation.
+
+You can also implement a protocol directly over HTTP, TCP or TLS.
 
 In a service invocation, use `context.network.requestBytes({url,method,headers,body})` for binary HTTP. The optional request body and returned body are Uint8Array values. Use `connectTls({host,port})` for a verified TLS connection or `connectTcp({host,port})` for plaintext. TLS starts at connection time; there is no upgrade from plaintext. Each binary body, read or write is limited to 1 MiB.
 

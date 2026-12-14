@@ -1,0 +1,23 @@
+{
+  "xml": {
+    "summary": "Read and write one XML element locally, including during checks. Limit: 1 MiB UTF-8, 24 levels, 128 attributes per element. Expanded names and document size are bounded separately.",
+    "members": {
+      "parse": "Pass XML text, for example an HTTP response body. Names are local names; namespace is the URI, not a prefix. Children preserve text and element order. CDATA becomes text; comments and processing instructions are omitted. DTDs and external entities are rejected.",
+      "stringify": "Pass a root such as {name: 'propfind', namespace: 'DAV:'}. Supply namespace URIs on each qualified element and attribute, not xmlns attributes. Prefixes are generated and text is escaped. Names are limited to 1024 bytes and attribute values to 8192 bytes."
+    }
+  },
+  "icalendar": {
+    "summary": "Read and write one VCALENDAR with VERSION:2.0 locally, including during checks. Limit: 1 MiB UTF-8, 16,384 unfolded lines, 256 parameter values per line and 24 component levels. Checks structure, not event semantics.",
+    "members": {
+      "parse": "Pass iCalendar text. Each component has a name and optional properties and components. Names are uppercase. Parameters are ordered {name, values} entries. VTIMEZONE, TZID and recurrence rules remain data; occurrences are not expanded.",
+      "stringify": "Pass the component tree, including VERSION. Use plain text for SUMMARY, DESCRIPTION, LOCATION, COMMENT, CONTACT and TZNAME. Keep dates, RRULE, lists, structured and unknown values in wire syntax. X- properties with VALUE=TEXT use plain text. Output uses CRLF and folds at 75 bytes."
+    }
+  },
+  "vcard": {
+    "summary": "Read and write one VCARD with VERSION:3.0 or VERSION:4.0 locally, including during checks. Limit: 1 MiB UTF-8, 16,384 unfolded lines and 256 parameter values per line. Checks structure, not contact semantics.",
+    "members": {
+      "parse": "Pass vCard text. Properties retain order, repetitions, optional group and parameters as {name, values} entries. Names and groups are uppercase. Folded lines are joined before decoding.",
+      "stringify": "Pass {name: 'VCARD', properties: [...]} including VERSION. Use plain text for FN, NOTE, TITLE and ROLE. Keep structured fields such as N and ADR, lists and unknown values in wire syntax. X- properties with VALUE=TEXT use plain text. Output uses CRLF and folds at 75 bytes."
+    }
+  }
+}
