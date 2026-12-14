@@ -46,9 +46,26 @@ const SERVICE: &str = r#"export default ({scheduling}) => ({
       return true;
     },
     async readEffect(_args,host) { return (await host.files.read('ios-worker-effect.txt')).text; },
-    hang(_args,host) {
-      host.files.write('ios-worker-running.txt','Synthetic Worker entered\n',null).catch(()=>{});
-      for(;;){}
+    async signIn(_args,host) {
+      try {
+        await host.oauth.authorize({
+          connection:'mobile',clientId:'fixture',scopes:['read'],
+          resourceOrigin:'https://api.invalid',tokenUrl:'https://sign.invalid/token',
+          deviceUrl:'https://sign.invalid/device'
+        });
+      } catch (error) {
+        return error.message;
+      }
+      return null;
+    },
+    async hang(_args,host) {
+      async function* body() {
+        yield Uint8Array.of(0,128,255);
+        // The next pull means the host staged the block. Never finish the upload.
+        await host.files.write('ios-worker-running.txt','Synthetic Worker entered\n',null);
+        for(;;){}
+      }
+      await host.http.request({method:'PUT',url:'http://127.0.0.1:0/',uploadMode:'staged',body:body()});
     },
     hangClose(_args,host) {
       host.files.write('ios-worker-closing.txt','Synthetic closing Worker entered\n',null).catch(()=>{});
@@ -536,7 +553,7 @@ pub(crate) async fn mobile_smoke_prepare(
                 #[cfg(ios_shell_worker)]
                 hold_shell_fifo(&root)?;
                 sources::create(&root, PLUGIN)?;
-                for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["recordRun","readEffect","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
+                for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["recordRun","readEffect","signIn","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
                     match sources::write(&root, PLUGIN, path, &text, None)? {
                         situate_core::content::SaveOutcome::Saved { .. } => {},
                         _ => return Err("Native iOS fixture source was not saved".into()),
@@ -666,6 +683,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "schedule-background-ran"
             | "schedule-manual"
             | "schedule-retained"
+            | "worker-sign-in"
             | "worker-enter"
             | "worker-stop"
             | "worker-outcome"

@@ -49,6 +49,14 @@ pub(super) fn before_write<T>(_: &T, bytes: usize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_volume_reports_space_for_a_block_but_not_an_impossible_write() {
+        let file = tempfile::tempfile().unwrap();
+        before_write(&file, 1024 * 1024).unwrap();
+        assert_eq!(before_write(&file, usize::MAX).unwrap_err(), UNAVAILABLE);
+    }
+
     #[test]
     fn headroom_depends_on_available_space_not_bytes_already_sent() {
         assert!(check(0, 1).is_err());

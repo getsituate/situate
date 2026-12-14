@@ -1564,6 +1564,7 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
       "native-terminal-timeout",
       "native-result",
       "native-tools",
+      "worker-sign-in",
       "worker-enter",
       "worker-outcome",
       "worker-idle",

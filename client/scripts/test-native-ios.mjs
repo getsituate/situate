@@ -1024,6 +1024,7 @@ export function nativeFailureStage(stage) {
     "schedule-background-ran",
     "schedule-manual",
     "schedule-retained",
+    "worker-sign-in",
     "worker-enter",
     "worker-stop",
     "worker-outcome",
