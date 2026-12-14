@@ -49,7 +49,83 @@ Queries accept up to 32 roots and 16 extensions. Listing and search inspect at m
 
 ## Network and process access
 
-UI interactions use admitted service calls rather than direct browser network or durable storage operations. HTTP requests have no ambient proxy or redirects and use bounded time and response size. Do not retry an uncertain write automatically.
+Call a service from the view instead of using browser networking or storage. Await host operations one at a time. Completed calls do not count against a quota. Keep at most 128 requests pending per invocation. After a timeout or interrupted write, check the remote state before trying again.
+
+Choose the [service SDK](reference/service.md) methods that fit your integration. On older app versions, check for a method before offering the action that needs it.
+
+- `context.network.request` returns the status and text body without following redirects. Use `context.http` for response headers, DAV methods, optional same-origin redirects on GET or HEAD, or transfers in chunks. The [DAV example](examples/dav/README.md) shows conditional writes and calendar and address book queries.
+- `context.xml`, `context.icalendar` and `context.vcard` parse and serialize data locally. Keep unknown properties when editing a resource. Calendar parsing does not expand recurring events.
+- Use `context.imap` to read mail, `context.mime` to parse or compose messages and `context.smtp` to submit them. IMAP and SMTP require verified TLS, either immediately or through STARTTLS. Set `auth: "oauth"` and pass the OAuth connection name as `credential` for a server listed in `mailServers` at sign-in. Otherwise use a device-local credential name for a password or a separately managed bearer token (`auth: "xoauth2"`).
+- `context.oauth` handles public-client sign-in. Use `context.http.request` with the connection name to access the trusted HTTPS origin. The provider must support the chosen flow and may require client registration. Start sign-in from a view action in the plugin that owns the connection. For device authorization, display the returned code and verification URL, then finish the attempt in a second service call. Never include tokens in plugin results, logs or chat.
+- Use `context.websocket.connect(url)` to exchange messages during one invocation. Close the connection in `finally`. No connection survives the invocation.
+
+Use `http.request` for text, JSON and binary data. Inspect `status` or `ok` even if the request resolves. Read the response once: `text()`, `json()` and `bytes()` materialize up to 1 MiB. For larger transfers, pass `body` directly to a consumer or process one block at a time with `for await`. Close unused responses in `finally`.
+
+For example, to send a protected file as an attachment, authorize the file origin and SMTP server at sign-in. Here `account` is the connection name and `smtp` supplies the mail host, port, security mode and username.
+
+```js
+const file = await context.http.request({
+  url,
+  auth: { type: "oauth", connection: account },
+});
+try {
+  if (!file.ok) return { status: file.status };
+  const raw = context.mime.compose({
+    from: { address: sender },
+    to: [{ address: recipient }],
+    subject: "Monthly report",
+    text: "The report is attached.",
+    attachments: [
+      {
+        filename: "report.pdf",
+        contentType: "application/pdf",
+        bytes: file.body,
+      },
+    ],
+  });
+  await context.smtp.send({
+    ...smtp,
+    auth: "oauth",
+    credential: account,
+    envelope: { from: sender, to: [recipient] },
+    raw,
+  });
+} finally {
+  await file.close();
+}
+```
+
+SMTP stages and validates the message on temporary disk before contacting the server. Success means server acceptance, not delivery. For HTTP uploads, set `body` to a string, a `Uint8Array` or an async iterable of nonempty byte blocks. A direct upload can start before its source finishes. Set `uploadMode: "staged"` to finish reading first or supply a content length. Keep streams in the same invocation; return only small results to views.
+
+For incoming mail, open a session with `await context.imap.connect(settings)`. Iterate over `session.search({ mailbox: "INBOX" })` with `for await`. Pass each result, including mailbox, UID and UIDVALIDITY, to `session.fetchMetadata(message)` or `context.mime.parseStream(session.fetchRaw(message))`. The session fetches pages as needed. Await `session.close()` in `finally`.
+
+### Handling service failures
+
+On errors from the protocol helpers and sockets, inspect `error.outcome` before deciding what to do. It describes the failed operation only. A failed response read does not undo a successful upload.
+
+- `"none"`: no write is in doubt. Handle a failed read or correct the input.
+- `"failed"`: the attempted operation failed definitively, for example when an SMTP server rejects a message.
+- `"unknown"`: a write, token renewal or revocation may have taken effect. Check the provider before another attempt. Never automatically repeat it.
+
+Use `error.code` to distinguish `invalid`, `limit`, `authorization`, `identityChanged`, `conflict`, `cancelled`, `timeout`, `tls`, `delivery`, `tokenRefresh`, `revocation`, `network` and `failed`. Do not match the display text. A plugin's own iterator can throw its own errors. A later successful operation cannot clear an earlier uncertain write.
+
+### TCP and TLS
+
+Use `context.network.connectTls({host,port})` for verified TLS or `connectTcp({host,port})` for plaintext. TLS starts at connection time; there is no upgrade from plaintext. Each read or write is limited to 1 MiB.
+
+```js
+const socket = await context.network.connectTls({ host, port });
+try {
+  await socket.write(new Uint8Array([1, 2]));
+  const chunk = await socket.read(4096);
+  // Only null signals EOF. A protocol message may span several reads.
+  if (chunk !== null) consume(chunk);
+} finally {
+  await socket.close();
+}
+```
+
+Keep sockets within the invocation that opened them. Each invocation can hold up to eight sockets. Await each host operation before starting the next. Reads and writes cannot run concurrently. Connecting times out after 30 seconds. During socket I/O, each successful transfer of bytes resets the 30-second inactivity timer. If a write fails, discard the socket: the peer may have received some bytes. Closing a socket more than once is safe. For synthetic responses, see [checking plugins](../ai/plugin-authoring/checks.md).
 
 Within a [Library original-reading invocation](../ai/document-sources/reference.md#library-profile-version-2), `context.documents.fromFile(path)` reads an absolute regular-file path using desktop permissions. It is available to path-backed workspaces with local process access; reject paths outside the source's agreed folder before invoking it. `context.documents.fromHttp({url,headers?})` performs a GET without redirects and returns `{status,original?}`. Only HTTP 200 yields an original; a different status returns without a handle. Both operations can return `{error}` with `unsupported`, `permission`, `not-found`, `unavailable`, `cancelled` or `too-large`. Originals are limited to 32 MiB and a single successful handle per invocation. HTTP check fixtures encode the body as base64; checks don't access live URLs or the local folder.
 

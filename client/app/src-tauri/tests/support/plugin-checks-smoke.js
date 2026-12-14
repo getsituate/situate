@@ -232,6 +232,93 @@ window.runPluginChecksSmoke = async () => {
       try { await host.network.request({url:'https://example.invalid/unmatched'}); } catch { denied = true; }
       assert.ok(denied);
       assert.equal((await host.network.request({url:'https://example.invalid/items',method:'POST',body:'synthetic'})).body, 'synthetic reply');
+      const payload = await (await host.http.request({url:'https://example.invalid/bytes'})).bytes();
+      assert.equal(Array.from(payload), [0, 255]);
+      const upload = {url:'https://example.invalid/upload',method:'PUT'};
+      async function* chunks() { for (let i=0; i<130; i++) yield payload; }
+      const staged = await host.http.request({...upload, uploadMode:'staged', body:chunks()});
+      assert.equal(staged.status,201);
+      await staged.close();
+      const dav = await host.http.request({method:'PROPFIND',url:'https://example.invalid/calendar/'});
+      assert.equal(dav.status, 207);
+      assert.equal(dav.headers.etag, ['"v1"']);
+      const root = await host.xml.parse(await dav.text());
+      assert.equal(root.namespace, "DAV:");
+      assert.equal(root.name, "multistatus");
+      const raw = host.mime.compose({
+        from: {address:'from@example.invalid'}, to:[{address:'to@example.invalid'}],
+        subject:'Example', text:'Test',
+        attachments:[{filename:'bytes.bin',contentType:'application/octet-stream',bytes:payload}]
+      });
+      const parsed = await host.mime.parse(raw);
+      assert.equal(parsed.subject, 'Example');
+      assert.equal(Array.from(parsed.attachments[0].bytes), [0,255]);
+      const client = {
+        connection:'smoke',clientId:'sample',scopes:['read'],
+        mailServers:[
+          {host:'mail.invalid',protocol:'imap',security:'tls',port:993},
+          {host:'mail.invalid',protocol:'smtp',security:'tls',port:465}
+        ],
+        resourceOrigin:'https://api.invalid',tokenUrl:'https://sign.invalid/token',
+        deviceUrl:'https://sign.invalid/device'
+      };
+      const prompt = await host.oauth.beginDevice(client);
+      assert.equal(prompt.userCode,'ABCD');
+      assert.equal(await host.oauth.finishDevice(prompt.attempt),true);
+      const auth = {type:'oauth',connection:'smoke'};
+      const download = () => host.http.request({auth,url:'https://api.invalid/status'});
+      const authenticated = await download();
+      assert.equal(await authenticated.text(),'ok');
+      const mail = {host:'mail.invalid',security:'tls',username:'sample',auth:'oauth',credential:'smoke'};
+      const inbox = await host.imap.connect({...mail,port:993});
+      try {
+        assert.equal((await inbox.listMailboxes())[0].name, 'INBOX');
+        const found = [];
+        for await (const message of inbox.search({mailbox:'INBOX'})) {
+          found.push(message.uid);
+          const sent = await host.http.request({...upload, body:inbox.fetchRaw(message)});
+          assert.equal(sent.status,201);
+          await sent.close();
+        }
+        assert.equal(found,[42]);
+      } finally { await inbox.close(); }
+      const envelope = {from:'from@example.invalid',to:['to@example.invalid']};
+      const draft = bytes => host.mime.compose({
+        from:{address:envelope.from},to:[{address:envelope.to[0]}],
+        subject:'Stream',text:'Report',html:'<p>Report</p>',
+        attachments:[{filename:'report.txt',contentType:'text/plain',bytes}]
+      });
+      const decoded = [];
+      for await (const part of host.mime.parseStream(draft(payload))) {
+        if (part.type === 'data') decoded.push(...part.bytes);
+      }
+      assert.equal(decoded.slice(-2),[0,255]);
+      const report = await download();
+      try {
+        assert.ok(report.ok);
+        await host.smtp.send({...mail,port:465,envelope,raw:draft(report.body)});
+      } finally { await report.close(); }
+      let unbound = false;
+      try { await host.imap.connect({...mail,host:'other.invalid',port:993}); }
+      catch (error) { unbound = error.code === 'invalid' && error.outcome === 'none'; }
+      assert.equal(unbound, true);
+      assert.equal(await host.oauth.remove(client),true);
+      const channel = await host.websocket.connect('wss://stream.invalid/events');
+      try {
+        await channel.send('hello');
+        assert.equal(Array.from(await channel.receive()), [0,255]);
+      } finally {
+        await channel.close();
+      }
+      const socket = await host.network.connectTls({host:'stream.invalid', port:443});
+      try {
+        await socket.write(payload);
+        assert.equal(Array.from(await socket.read(1)), [128]);
+        assert.equal(Array.from(await socket.read(8)), [0]);
+        assert.equal(await socket.read(8), null);
+      } finally {
+        await socket.close();
+      }
       assert.equal((await plugin.invokeTool('count',{})).content[0].text, '0');
       await preview.open({viewId:'native-check:counter'});
       let initial;
@@ -262,6 +349,58 @@ window.runPluginChecksSmoke = async () => {
       "POST https://example.invalid/items": {
         status: 201,
         body: "synthetic reply",
+      },
+      "HTTP GET https://example.invalid/bytes": {
+        status: 200,
+        body: JSON.stringify({ bodyBase64: "AP8=" }),
+      },
+      "HTTP PUT https://example.invalid/upload": {
+        status: 201,
+        body: JSON.stringify({ bodyBase64: "" }),
+      },
+      "imap.connect": {
+        status: 200,
+        body: "* LIST () NIL INBOX\r\nL OK done\r\n* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\nE OK [READ-ONLY] done\r\n* SEARCH 42\r\nS OK done\r\n* 1 FETCH (UID 42 RFC822.SIZE 3 BODY[]<0> {3}\r\nabc)\r\nF OK done\r\n",
+      },
+      "HTTP PROPFIND https://example.invalid/calendar/": {
+        status: 207,
+        body: JSON.stringify({
+          headers: { ETag: ['"v1"'] },
+          bodyBase64: "PGQ6bXVsdGlzdGF0dXMgeG1sbnM6ZD0iREFWOiIvPg==",
+        }),
+      },
+      "smtps://mail.invalid:465": { status: 250, body: "" },
+      "https://sign.invalid/device": {
+        status: 200,
+        body: JSON.stringify({
+          device_code: "synthetic",
+          user_code: "ABCD",
+          verification_uri: "https://sign.invalid/verify",
+          expires_in: 120,
+        }),
+      },
+      "https://sign.invalid/token": {
+        status: 200,
+        body: JSON.stringify({
+          access_token: "synthetic",
+          token_type: "Bearer",
+          expires_in: 3600,
+        }),
+      },
+      "HTTP GET https://api.invalid/status": {
+        status: 200,
+        body: JSON.stringify({ bodyBase64: "b2s=" }),
+      },
+      "wss://stream.invalid/events": {
+        status: 101,
+        body: JSON.stringify([
+          { send: { text: "hello" } },
+          { receive: { dataBase64: "AP8=" } },
+        ]),
+      },
+      "TLS stream.invalid:443": {
+        status: 200,
+        body: JSON.stringify([{ write: "AP8=" }, { read: "gAA=" }]),
       },
     },
     timeoutMs: 30000,

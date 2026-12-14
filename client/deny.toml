@@ -81,6 +81,11 @@ name = "selectors"
 version = "=0.41.0"
 allow = ["MPL-2.0"]
 
+[[licenses.exceptions]]
+name = "quoted_printable"
+version = "=0.5.2"
+allow = ["0BSD"]
+
 [licenses.private]
 ignore = true
 

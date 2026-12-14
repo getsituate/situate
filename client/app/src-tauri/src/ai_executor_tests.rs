@@ -193,6 +193,195 @@ fn a_native_gmail_dependency_failure_surfaces_its_localized_code() {
 }
 
 #[test]
+fn a_later_smtp_rejection_does_not_hide_unconfirmed_writes_or_token_rotation() {
+    let rejected = observation(
+        "2",
+        &json!({"operation":"protocol","protocol":"outbox","request":{"action":"send"}}),
+        &Err("native.plugins.smtpFailed".into()),
+    );
+    for operation in ["http", "socketWrite"] {
+        let prior = observation(
+            "1",
+            &json!({"operation":operation,"method":"POST"}),
+            &Err("native.plugins.networkFailed".into()),
+        );
+        let mut state = InvocationState {
+            observations: vec![prior, rejected.clone()],
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let code = state.host_error_preventing_result(None).unwrap();
+            assert_eq!(code, "native.plugins.networkFailed");
+            assert!(uncertain(
+                &json!({"operation":"dependenciesInvoke","pluginId":"client"}),
+                &Err(code)
+            ));
+            state.observations.reverse();
+        }
+    }
+    for (group, action, method, code) in [
+        (
+            "outbox",
+            "finishSendStream",
+            "",
+            "native.plugins.protocolTimeout",
+        ),
+        (
+            "http",
+            "openDownload",
+            "PUT",
+            "native.plugins.httpUncertain",
+        ),
+        (
+            "http",
+            "openDownload",
+            "GET",
+            "native.plugins.oauthRefreshUncertain",
+        ),
+        (
+            "imap",
+            "fetchRaw",
+            "",
+            "native.plugins.oauthRefreshUncertain",
+        ),
+    ] {
+        let request = json!({"operation":"protocol","protocol":group,"request":{"action":action,"input":{"method":method}}});
+        let first = observation("1", &request, &Err(code.to_owned()));
+        assert_eq!(first["uncertain"], true);
+        let mut state = InvocationState {
+            observations: vec![first],
+            ..Default::default()
+        };
+        assert_eq!(
+            state.host_error_preventing_result(None).as_deref(),
+            Some(code)
+        );
+        state.observations.push(rejected.clone());
+        let propagated = invocation_error(ToolOutcome::Completed(
+            state.failed_result(&state.host_error_preventing_result(None).unwrap()),
+        ));
+        assert_eq!(propagated, code);
+        assert!(uncertain(
+            &json!({"operation":"dependenciesInvoke","pluginId":"client"}),
+            &Err(propagated)
+        ));
+    }
+}
+
+#[test]
+fn delivery_errors_reach_views_and_consumers_even_if_a_service_catches_them() {
+    for code in ["native.plugins.smtpUncertain", "native.plugins.smtpFailed"] {
+        let mut failure = code.to_owned();
+        for request in [
+            json!({"operation":"protocol","protocol":"outbox","request":{"action":"send"}}),
+            json!({"operation":"dependenciesInvoke","pluginId":"mail"}),
+        ] {
+            let state = InvocationState {
+                observations: vec![observation("send", &request, &Err(failure))],
+                ..Default::default()
+            };
+            let caught = state.host_error_preventing_result(None).unwrap();
+            assert_eq!(caught, code);
+            assert_eq!(state.observed_failure().as_deref(), Some(code));
+            failure = invocation_error(ToolOutcome::Completed(state.failed_result(&caught)));
+            assert_eq!(failure, code);
+        }
+    }
+    assert_eq!(
+        invocation_error(ToolOutcome::Completed(
+            InvocationState::default().failed_result("private-synthetic")
+        )),
+        UNAVAILABLE
+    );
+}
+
+#[test]
+fn a_service_can_recover_from_a_failed_http_read_but_not_hide_an_uncertain_write() {
+    let mut state = InvocationState::default();
+    for method in ["GET", "REPORT", "PUT"] {
+        let request = json!({"operation":"protocol","protocol":"http","request":{"action":"openDownload","input":{"method":method}}});
+        state.observations.push(observation(
+            "http",
+            &request,
+            &Err(if method == "PUT" {
+                "native.plugins.httpUncertain"
+            } else {
+                "native.plugins.networkFailed"
+            }
+            .into()),
+        ));
+        assert_eq!(
+            state.host_error_preventing_result(None).is_some(),
+            method == "PUT"
+        );
+    }
+}
+
+#[test]
+fn read_failures_are_recoverable_without_erasing_uncertain_effects() {
+    let mut state = InvocationState::default();
+    for request in [
+        json!({"operation":"socketRead"}),
+        json!({"operation":"protocol","protocol":"websocket","request":{"action":"receive"}}),
+        json!({"operation":"protocol","protocol":"http","request":{"action":"openDownload","input":{"method":"GET"}}}),
+        json!({"operation":"protocol","protocol":"http","request":{"action":"read"}}),
+        json!({"operation":"protocol","protocol":"http","request":{"action":"openDownload","input":{"method":"POST"}}}),
+    ] {
+        let error = Err("native.plugins.networkFailed".into());
+        assert_eq!(ledger_receipt(&request, &error)["uncertain"], false);
+        state.observe(observation("read", &request, &error));
+    }
+    assert_eq!(state.host_error_preventing_result(None), None);
+    let send = json!({"operation":"protocol","protocol":"websocket","request":{"action":"send"}});
+    state.observe(observation(
+        "send",
+        &send,
+        &Err("native.plugins.networkFailed".into()),
+    ));
+    state.observe(observation(
+        "read",
+        &json!({"operation":"socketRead"}),
+        &Err(CANCELLED.into()),
+    ));
+    assert_eq!(
+        state.host_error_preventing_result(None).as_deref(),
+        Some("native.plugins.networkFailed")
+    );
+}
+
+#[test]
+fn protocol_receipts_exclude_payloads_and_distinguish_rejected_from_uncertain_delivery() {
+    let request = |protocol: &str, action: &str| json!({"operation":"protocol","protocol":protocol,"request":{"action":action,"input":"private-synthetic"}});
+    let mut state = InvocationState::default();
+    for (group, action) in [
+        ("formats", "parseXml"),
+        ("outbox", "parse"),
+        ("imap", "fetchRaw"),
+    ] {
+        let read = request(group, action);
+        let receipt = observation("read", &read, &Err("native.plugins.hostFailed".into()));
+        assert_eq!(receipt["uncertain"], false);
+        assert!(!receipt.to_string().contains("private-synthetic"));
+        state.observations.push(receipt);
+    }
+    assert_eq!(state.host_error_preventing_result(None), None);
+    let send = request("outbox", "finishSendStream");
+    for (code, unknown) in [
+        ("native.plugins.smtpFailed", false),
+        ("native.plugins.smtpUncertain", true),
+        (CANCELLED, true),
+    ] {
+        let error = Err(code.to_owned());
+        let receipt = observation("send", &send, &error);
+        assert_eq!(receipt["uncertain"], unknown);
+        assert_eq!(ledger_receipt(&send, &error)["uncertain"], unknown);
+        assert!(!receipt.to_string().contains("private-synthetic"));
+        state.observations.push(receipt);
+        assert!(state.host_error_preventing_result(None).is_some());
+    }
+}
+
+#[test]
 fn a_caught_host_read_error_does_not_override_a_production_result() {
     let state = InvocationState {
         observations: vec![
@@ -271,10 +460,101 @@ fn factory_failure_retains_its_sanitized_cause_before_generic_revocation() {
 }
 
 #[test]
+fn long_invocations_bound_replay_tracking_and_retain_uncertain_effects() {
+    let mut state = InvocationState::default();
+    let write = json!({"operation":"write"});
+    state.observe(observation("1", &write, &Err(UNAVAILABLE.into())));
+    state.admit("2", false).unwrap();
+    state.admit("1", false).unwrap();
+    state.pending -= 2;
+    for id in 3..=4096 {
+        let id = id.to_string();
+        state.admit(&id, false).unwrap();
+        state.observe(observation(
+            &id,
+            &json!({"operation":"read"}),
+            &Ok(Value::Null),
+        ));
+        state.pending -= 1;
+    }
+    assert!(state.requests.len() <= 128);
+    assert!(state.observations.len() <= 128);
+    assert_eq!(state.observations.last().unwrap()["requestId"], "4096");
+    assert_eq!(
+        state.host_error_preventing_result(None).as_deref(),
+        Some(UNAVAILABLE)
+    );
+    assert!(state.observations.iter().any(|r| r["uncertain"] == true));
+    for id in ["1", "4096", "+4097", "04097", "0", "not-a-number"] {
+        assert!(state.admit(id, false).is_err());
+    }
+    for id in 4097..4225 {
+        state.admit(&id.to_string(), false).unwrap();
+    }
+    assert!(state.admit("4225", false).is_err());
+    state.pending -= 1;
+    state.admit("4225", false).unwrap();
+}
+
+#[test]
+fn failed_staging_is_recoverable_but_interrupted_streaming_is_not() {
+    for (protocol, action, error, expected) in [
+        (
+            "outbox",
+            "writeSendStream",
+            "native.plugins.mimeInvalid",
+            false,
+        ),
+        (
+            "outbox",
+            "finishSendStream",
+            "native.plugins.mimeInvalid",
+            false,
+        ),
+        ("outbox", "finishSendStream", "ipc_invalid_arguments", false),
+        (
+            "outbox",
+            "finishSendStream",
+            "native.plugins.smtpUncertain",
+            true,
+        ),
+        ("http", "writeStream", "native.plugins.networkFailed", false),
+        (
+            "http",
+            "finishStream",
+            "native.plugins.networkFailed",
+            false,
+        ),
+        (
+            "oauth",
+            "revoke",
+            "native.plugins.oauthRevokeUncertain",
+            true,
+        ),
+        ("http", "abort", "native.plugins.httpUncertain", true),
+        ("http", "abort", "native.plugins.hostCancelled", false),
+    ] {
+        let request =
+            json!({"operation":"protocol","protocol":protocol,"request":{"action":action}});
+        let mut state = InvocationState::default();
+        let failure = Err(error.to_owned());
+        assert_eq!(uncertain(&request, &failure), expected);
+        state.observe(observation("1", &request, &failure));
+        for n in 2..500 {
+            state.observe(json!({"requestId":n,"operation":"protocolRead","error":"native.plugins.networkFailed","uncertain":false}));
+        }
+        assert_eq!(
+            state.host_error_preventing_result(None).as_deref(),
+            expected.then_some(error)
+        );
+    }
+}
+
+#[test]
 fn duplicate_requests_and_terminal_callbacks_cannot_readmit_effects() {
     let mut state = InvocationState::default();
-    state.admit("request-1", false).unwrap();
-    assert!(state.admit("request-1", false).is_err());
+    state.admit("1", false).unwrap();
+    assert!(state.admit("1", false).is_err());
     assert_eq!(state.pending, 1);
     state
         .complete(Terminal::Result(json!({"value":7})))
@@ -284,16 +564,16 @@ fn duplicate_requests_and_terminal_callbacks_cannot_readmit_effects() {
             .complete(Terminal::Result(json!({"value":8})))
             .is_err()
     );
-    assert!(state.admit("request-2", false).is_err());
+    assert!(state.admit("2", false).is_err());
     assert_eq!(state.pending, 1);
 }
 
 #[test]
 fn revocation_denies_admission_without_discarding_observed_operations() {
     let mut state = InvocationState::default();
-    state.admit("native-write", false).unwrap();
+    state.admit("1", false).unwrap();
     state.complete(Terminal::Disconnected).unwrap();
-    assert!(state.admit("late-effect", false).is_err());
+    assert!(state.admit("2", false).is_err());
     state.observations.push(observation(
         "native-write",
         &json!({"operation":"write"}),
@@ -311,7 +591,7 @@ fn revocation_denies_admission_without_discarding_observed_operations() {
 #[test]
 fn generation_loss_retains_observed_reply_but_interrupts_pending_effects() {
     let mut state = InvocationState::default();
-    state.admit("native-effect", false).unwrap();
+    state.admit("1", false).unwrap();
     state
         .complete(Terminal::Result(
             json!({"content":[{"type":"text","text":"observed"}]}),
@@ -324,7 +604,7 @@ fn generation_loss_retains_observed_reply_but_interrupts_pending_effects() {
         "observed"
     );
     assert_eq!(state.pending, 1);
-    assert!(state.admit("late-request", false).is_err());
+    assert!(state.admit("2", false).is_err());
 }
 
 #[test]
@@ -341,7 +621,7 @@ fn a_settled_observed_result_is_not_reclassified_when_another_invocation_is_lost
 #[test]
 fn cancellation_before_admission_does_not_consume_a_request_identity() {
     let mut state = InvocationState::default();
-    assert!(state.admit("never-dispatched", true).is_err());
+    assert!(state.admit("1", true).is_err());
     assert!(state.requests.is_empty());
     assert_eq!(state.pending, 0);
 }
@@ -434,6 +714,8 @@ fn invocation() -> Invocation {
         caller: None,
         interactive: false,
         check_owner: "demo".into(),
+        protocols: protocols::Protocols::new(false),
+        network: network::Network::default(),
         operation_gate: tokio::sync::Mutex::new(()),
         ledger: tokio::sync::Mutex::new(None),
         action: Mutex::new(None),
@@ -499,12 +781,7 @@ async fn registered_invocation_waits_for_dispatch_and_owned_host_operation_after
     let invocation = Arc::new(invocation());
     let dispatch = PendingDispatch::begin(invocation.clone()).unwrap();
     assert!(generation.register(invocation.clone()).unwrap());
-    invocation
-        .state
-        .lock()
-        .unwrap()
-        .admit("native-request", false)
-        .unwrap();
+    invocation.state.lock().unwrap().admit("1", false).unwrap();
     assert!(generation.revoke());
     let observed = generation
         .invocations
@@ -599,6 +876,8 @@ fn manual_invocation() -> (tempfile::TempDir, Invocation) {
         caller: None,
         interactive: false,
         check_owner: "demo".into(),
+        protocols: protocols::Protocols::new(false),
+        network: network::Network::default(),
         operation_gate: tokio::sync::Mutex::new(()),
         ledger: tokio::sync::Mutex::new(Some(ManualLedger {
             store,
@@ -1170,6 +1449,7 @@ fn executor_controls_remain_authorized_while_lifecycle_admission_is_held() {
                 args: Value::Null,
                 generation: 1,
                 dependency: None,
+                user_activated: false,
                 read_id: None,
             },
             Request::PendingPersistences,
@@ -1203,6 +1483,58 @@ fn executor_controls_remain_authorized_while_lifecycle_admission_is_held() {
             .is_err()
         );
     }
+}
+
+#[tokio::test]
+async fn plugin_host_socket_close_interrupts_a_serialized_read_and_revocation_drops_idle_sockets() {
+    use tokio::io::AsyncReadExt;
+    let generation = generation();
+    let owner = Arc::new(invocation());
+    assert!(generation.register(owner.clone()).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connect = json!({"operation":"socketConnect","host":"127.0.0.1","port":listener.local_addr().unwrap().port(),"tls":false});
+    let open = || {
+        owner.network.execute(
+            serde_json::from_value(connect.clone()).unwrap(),
+            None,
+            &owner.cancel,
+        )
+    };
+    let id = open().await.unwrap()["socketId"].clone();
+    let (_peer, _) = listener.accept().await.unwrap();
+    let read = json!({"operation":"socketRead","socketId":id,"maxBytes":1});
+    owner.admit_host("1", &read).unwrap();
+    let gate = owner.operation_gate.lock().await;
+    let mut pending = Box::pin(owner.network.execute(
+        serde_json::from_value(read).unwrap(),
+        None,
+        &owner.cancel,
+    ));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let close = json!({"operation":"socketClose","socketId":id});
+    assert!(owner.admit_host("1", &close).is_err());
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    owner.admit_host("2", &close).unwrap();
+    assert!(matches!(
+        futures_util::poll!(&mut pending),
+        std::task::Poll::Ready(Err(_))
+    ));
+    drop(gate);
+    owner
+        .network
+        .execute(serde_json::from_value(close).unwrap(), None, &owner.cancel)
+        .await
+        .unwrap();
+    open().await.unwrap();
+    let (mut idle, _) = listener.accept().await.unwrap();
+    generation.revoke();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), idle.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
 }
 
 #[test]

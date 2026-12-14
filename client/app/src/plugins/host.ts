@@ -5,6 +5,14 @@ import type {
   PluginHttpRequest,
   PluginProcessRequest,
 } from "./types";
+import { binaryNetwork } from "./network";
+import { protocolCall } from "./protocols/transport";
+import { create as httpServices } from "./protocols/http";
+import { create as oauthServices } from "./protocols/oauth";
+import { create as imapServices } from "./protocols/imap";
+import { create as outboxServices } from "./protocols/outbox";
+import { create as formatsServices } from "./protocols/formats";
+import { create as websocketServices } from "./protocols/websocket";
 import { expose, invocationApi, type InvocationHost } from "./public-api";
 
 export type PluginHostRequest = (
@@ -96,7 +104,14 @@ export function createInvocationContext(
           headers: input.headers ?? {},
         }),
     },
+    ...httpServices(protocolCall("http", call)),
+    ...oauthServices(protocolCall("oauth", call)),
+    ...imapServices(protocolCall("imap", call)),
+    ...outboxServices(protocolCall("outbox", call)),
+    ...formatsServices(protocolCall("formats", call)),
+    ...websocketServices(protocolCall("websocket", call)),
     network: {
+      ...binaryNetwork(call, signal),
       request: (input: PluginHttpRequest) =>
         call({
           operation: "http",

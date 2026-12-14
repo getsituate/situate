@@ -309,6 +309,16 @@ fn sdk_index_lists_topics_and_exact_lookup_returns_their_contract() {
     for (resource, topic) in [
         ("sdk-view", "host.chat.openDraft"),
         ("sdk-service", "context.files.readMany"),
+        ("sdk-service", "context.network.request"),
+        ("sdk-service", "context.http.request"),
+        ("sdk-service", "context.oauth.authorize"),
+        ("sdk-service", "context.imap.connect"),
+        ("sdk-service", "context.mime.parse"),
+        ("sdk-service", "context.smtp.send"),
+        ("sdk-service", "context.websocket.connect"),
+        ("sdk-service", "context.xml.parse"),
+        ("sdk-service", "context.icalendar.stringify"),
+        ("sdk-service", "context.vcard.parse"),
         ("sdk-check", "assert.ok"),
     ] {
         assert!(index.contains(resource));

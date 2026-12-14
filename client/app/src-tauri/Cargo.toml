@@ -36,10 +36,20 @@ serde = { version = "1", features = ["derive"] }
 tauri-plugin-workspace-access = { path = "../../crates/tauri-plugin-workspace-access" }
 tauri-plugin-provider-platform = { path = "../../crates/tauri-plugin-provider-platform" }
 tauri-plugin-executor-platform = { path = "../../crates/tauri-plugin-executor-platform" }
+hyper = { version = "=1.11.1", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "stream", "form"] }
-tokio = { version = "1", features = ["sync", "time", "macros", "net", "io-util", "process"] }
-tokio-util = "=0.7.19"
-futures-util = "0.3"
+tokio = { version = "1", features = ["sync", "time", "macros", "net", "io-util", "process", "fs"] }
+tokio-util = { version = "=0.7.19", features = ["io"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+rustls-platform-verifier = "=0.7.1"
+imap-codec = { version = "=2.0.0-alpha.10", default-features = false, features = ["starttls", "quirk_trailing_space_capability", "quirk_missing_text", "quirk_empty_continue_req", "quirk_trailing_space_search"] }
+lettre = { version = "=0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
+mail-parser = { version = "=1.0.5", features = ["full_encoding"] }
+xml = "=1.4.0"
+ical_vcard = "=0.5.1"
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 dom_smoothie = "=0.19.0"
 dom_query = { version = "=0.29.0", features = ["mini_selector"] }
 encoding_rs = "0.8"
@@ -84,6 +94,7 @@ semver = "1"
 rfd = "0.17"
 
 [dev-dependencies]
+rcgen = { version = "=0.13.2", default-features = false, features = ["ring"] }
 situate-fixtures = { path = "../../crates/situate-fixtures" }
 tauri = { version = "=2.12.3", features = ["test"] }
 tokio = { version = "1", features = ["test-util"] }

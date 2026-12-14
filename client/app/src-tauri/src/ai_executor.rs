@@ -1,10 +1,14 @@
+#[path = "protocols/mod.rs"]
+mod protocols;
+
 use crate::document_original::{Original, OriginalSlot};
+use crate::plugin_host::network;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use situate_agent::{Progress, ProgressSink, ToolOutcome, ToolRequest, ToolResult};
 use situate_core::plugins::action_store::{Record as ActionRecord, Status as ActionStatus, Store};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -131,6 +135,8 @@ struct Invocation {
     caller: Option<(String, String)>,
     interactive: bool,
     check_owner: String,
+    network: network::Network,
+    protocols: protocols::Protocols,
     operation_gate: tokio::sync::Mutex<()>,
     ledger: tokio::sync::Mutex<Option<ManualLedger>>,
     action: Mutex<Option<crate::plugin_actions::ActionLease>>,
@@ -138,6 +144,28 @@ struct Invocation {
     require_view_icons: bool,
     state: Mutex<InvocationState>,
     changed: Notify,
+}
+impl Invocation {
+    fn stop_transports(&self, state: &mut InvocationState) {
+        self.network.stop();
+        if self.protocols.stop() {
+            state.observe(json!({"operation":"protocol","uncertain":true,"error":"native.plugins.httpUncertain"}));
+        }
+    }
+
+    fn admit_host(&self, request_id: &str, request: &Value) -> Result<(), String> {
+        lock(&self.state)?.admit(request_id, self.cancel.is_cancelled())?;
+        // Signal a pending read before the close itself queues behind the operation gate.
+        if request["operation"] == "socketClose"
+            && let Ok(network::Request::Close { socket_id }) =
+                serde_json::from_value(request.clone())
+        {
+            self.network.interrupt(&socket_id);
+        } else if request["operation"] == "protocol" {
+            self.protocols.interrupt(request);
+        }
+        Ok(())
+    }
 }
 struct PendingDispatch(Arc<Invocation>);
 impl PendingDispatch {
@@ -158,18 +186,28 @@ impl Drop for PendingDispatch {
 #[derive(Default)]
 struct InvocationState {
     terminal: Option<Terminal>,
-    requests: HashSet<String>,
+    requests: BTreeSet<u64>,
+    retired_through: u64,
     pending: usize,
     observations: Vec<Value>,
 }
 impl InvocationState {
     fn admit(&mut self, request_id: &str, cancelled: bool) -> Result<(), String> {
+        // Worker IDs increase across all invocations. Native callbacks can arrive
+        // out of order, so retain a window rather than just the highest ID.
+        const WINDOW: usize = 128;
+        let id = request_id.parse::<u64>().map_err(|_| INVALID)?;
         if self.terminal.is_some()
             || cancelled
-            || self.requests.len() >= 128
-            || !self.requests.insert(request_id.into())
+            || self.pending >= WINDOW
+            || id <= self.retired_through
+            || request_id != id.to_string()
+            || !self.requests.insert(id)
         {
             return Err(INVALID.into());
+        }
+        if self.requests.len() > WINDOW {
+            self.retired_through = self.requests.pop_first().ok_or(INVALID)?;
         }
         self.pending += 1;
         Ok(())
@@ -188,6 +226,36 @@ impl InvocationState {
             self.terminal = Some(Terminal::Disconnected);
         }
     }
+    fn observe(&mut self, receipt: Value) {
+        // Keep the first evidence used by each failure rule and the recent
+        // history. A long tail of successful reads cannot clear a failed write.
+        if self.observations.len() >= 128 {
+            let mut retained = HashSet::new();
+            let mut prefix = Vec::new();
+            for item in self.observations.drain(..64) {
+                let op = item["operation"].as_str();
+                let error = &item["error"];
+                if op == Some("toolResult")
+                    || (!error.is_null()
+                        && retained.insert((
+                            item["uncertain"] == true,
+                            error == "native.plugins.smtpUncertain",
+                            effectful(op),
+                            matches!(op, Some("gmailInvoke" | "dependenciesInvoke"))
+                                && gmail_error(error).is_some(),
+                            matches!(op, Some("protocol" | "dependenciesInvoke"))
+                                && protocol_error(error).is_some(),
+                        )))
+                {
+                    prefix.push(item);
+                }
+            }
+            prefix.insert(0, json!({"operation":"earlierObservationsOmitted"}));
+            self.observations.splice(..0, prefix);
+        }
+        self.observations.push(receipt);
+    }
+
     fn observed_gmail_error(&self) -> Option<String> {
         self.observations
             .iter()
@@ -195,6 +263,34 @@ impl InvocationState {
                 Some("gmailInvoke" | "dependenciesInvoke") => gmail_error(&receipt["error"]),
                 _ => None,
             })
+    }
+    fn observed_failure(&self) -> Option<String> {
+        // A later rejection says nothing about an earlier unconfirmed write.
+        let mut fallback = None;
+        let mut uncertain = None;
+        for receipt in &self.observations {
+            let error = &receipt["error"];
+            if error == "native.plugins.smtpUncertain" {
+                return Some("native.plugins.smtpUncertain".into());
+            }
+            if receipt["uncertain"] == true {
+                uncertain.get_or_insert_with(|| {
+                    protocol_error(error)
+                        .or_else(|| gmail_error(error))
+                        .unwrap_or_else(|| UNAVAILABLE.into())
+                });
+            } else if fallback.is_none()
+                && matches!(
+                    receipt["operation"].as_str(),
+                    Some("protocol" | "dependenciesInvoke")
+                )
+            {
+                fallback = protocol_error(error);
+            }
+        }
+        uncertain
+            .or_else(|| self.observed_gmail_error())
+            .or(fallback)
     }
     fn has_failed_host_effect(&self) -> bool {
         self.observations
@@ -206,7 +302,7 @@ impl InvocationState {
             return None;
         }
         Some(
-            self.observed_gmail_error()
+            self.observed_failure()
                 .unwrap_or_else(|| UNAVAILABLE.into()),
         )
     }
@@ -358,7 +454,7 @@ impl ScheduledAction {
                         None,
                         cancel,
                         None,
-                        true,
+                        InvocationOrigin::Scheduled,
                         &plugin.generation.plugin_id,
                     )
                     .await
@@ -487,9 +583,9 @@ impl Generation {
         if let Ok(invocations) = self.invocations.lock() {
             for invocation in invocations.values() {
                 invocation.cancel.cancel();
-                if let Ok(mut state) = invocation.state.lock() {
-                    state.disconnect();
-                }
+                let mut state = invocation.state.lock().unwrap_or_else(|e| e.into_inner());
+                invocation.stop_transports(&mut state);
+                state.disconnect();
                 invocation.changed.notify_waiters();
             }
         }
@@ -804,14 +900,27 @@ impl Workspace {
                         worker_error(&message["error"])
                     })
                 })?;
+                invocation.stop_transports(&mut state);
                 invocation.changed.notify_waiters();
             }
             "host" => {
                 let request_id = message["requestId"].as_str().ok_or(INVALID)?.to_owned();
                 crate::plugin_host::identifier(&request_id)?;
-                {
-                    let mut state = lock(&invocation.state)?;
-                    state.admit(&request_id, invocation.cancel.is_cancelled())?;
+                if let Err(error) = invocation.admit_host(&request_id, &message["request"]) {
+                    // A stale or duplicated ID cannot safely receive a reply:
+                    // another request may own it. Never leave a worker waiting.
+                    {
+                        let mut state = lock(&invocation.state)?;
+                        if state.terminal.is_some() || invocation.cancel.is_cancelled() {
+                            return Err(error);
+                        }
+                        invocation.cancel.cancel();
+                        invocation.stop_transports(&mut state);
+                        state.disconnect();
+                    }
+                    invocation.changed.notify_waiters();
+                    let _ = self.send(json!({"type":"abort","generation":generation.id,"invocationId":invocation.id})).await;
+                    return Err(error);
                 }
                 let workspace = self.clone();
                 tauri::async_runtime::spawn(async move {
@@ -830,25 +939,20 @@ impl Workspace {
                         Err(UNAVAILABLE.into())
                     });
                     let receipt = ledger_receipt(&request, &outcome);
-                    let native_request = uuid::Uuid::new_v4().to_string();
-                    if let Err(error) = save_manual(&invocation, move |record| {
-                        record.observe(&native_request, receipt)
-                    })
-                    .await
+                    if let Err(error) =
+                        save_manual(&invocation, move |record| record.observe_host(receipt)).await
                     {
                         workspace.revoke(&generation);
                         outcome = Err(error);
                     }
                     if let Ok(mut state) = invocation.state.lock() {
-                        state
-                            .observations
-                            .push(observation(&request_id, &request, &outcome));
+                        state.observe(observation(&request_id, &request, &outcome));
                         state.pending -= 1;
                     }
                     invocation.changed.notify_waiters();
                     let _ = workspace.send(match outcome {
                         Ok(result) => json!({"type":"hostReply","generation":generation.id,"invocationId":invocation.id,"requestId":request_id,"result":result}),
-                        Err(error) => json!({"type":"hostReply","generation":generation.id,"invocationId":invocation.id,"requestId":request_id,"error":error}),
+                        Err(error) => json!({"type":"hostReply","generation":generation.id,"invocationId":invocation.id,"requestId":request_id,"error":error,"outcome":service_failure(&request,&error)}),
                     }).await;
                 });
             }
@@ -919,7 +1023,7 @@ impl Workspace {
                 invocation.progress.clone(),
                 invocation.cancel.child_token(),
                 Some((&generation.plugin_id, &generation.incarnation)),
-                false,
+                InvocationOrigin::Background,
                 &invocation.check_owner,
             ))
             .await
@@ -978,6 +1082,45 @@ impl Workspace {
         if operation.starts_with("preview") {
             return preview_request(self, generation, invocation, request).await;
         }
+        if matches!(
+            operation,
+            "socketConnect" | "socketRead" | "socketWrite" | "socketClose" | "protocol"
+        ) {
+            let is_protocol = operation == "protocol";
+            let context = self.context.clone();
+            let owner = generation.clone();
+            let admission = tauri::async_runtime::spawn_blocking(move || {
+                network::admit(
+                    &context,
+                    &owner.plugin_id,
+                    owner.test_id.as_deref(),
+                    &owner.revisions,
+                    &owner.incarnations,
+                )
+            })
+            .await
+            .map_err(|_| UNAVAILABLE)??;
+            let result = if is_protocol {
+                invocation
+                    .protocols
+                    .execute(
+                        &self.context,
+                        generation,
+                        request,
+                        admission.responses.as_ref(),
+                        &invocation.cancel,
+                    )
+                    .await
+            } else {
+                let request = serde_json::from_value(request).map_err(|_| INVALID)?;
+                invocation
+                    .network
+                    .execute(request, admission.responses.as_ref(), &invocation.cancel)
+                    .await
+            };
+            self.context.validate()?;
+            return result;
+        }
         let parsed: crate::plugin_host::Request =
             serde_json::from_value(request).map_err(|_| INVALID)?;
         use crate::plugin_host::{AiRequest, Request};
@@ -1032,11 +1175,42 @@ fn declares_dependency(generation: &Generation, target: &str) -> bool {
 fn invocation_error(outcome: ToolOutcome) -> String {
     match outcome {
         ToolOutcome::Failed(error) => error,
-        ToolOutcome::Completed(result) if result.is_error => {
-            gmail_error(&result.details["error"]).unwrap_or_else(|| UNAVAILABLE.into())
-        }
+        ToolOutcome::Completed(result) if result.is_error => gmail_error(&result.details["error"])
+            .or_else(|| protocol_error(&result.details["error"]))
+            .unwrap_or_else(|| UNAVAILABLE.into()),
         _ => UNAVAILABLE.into(),
     }
+}
+
+fn protocol_error(value: &Value) -> Option<String> {
+    let code = value.as_str()?;
+    matches!(
+        code,
+        "native.plugins.smtpUncertain"
+            | "native.plugins.spoolUnavailable"
+            | "native.plugins.httpUncertain"
+            | "native.plugins.smtpFailed"
+            | "native.plugins.oauthInvalid"
+            | "native.plugins.oauthFailed"
+            | "native.plugins.oauthInteractive"
+            | "native.plugins.oauthConflict"
+            | "native.plugins.oauthDeviceRequired"
+            | "native.plugins.oauthExpired"
+            | "native.plugins.imapFailed"
+            | "native.plugins.imapAuthFailed"
+            | "native.plugins.imapIdentityChanged"
+            | "native.plugins.mimeInvalid"
+            | "native.plugins.formatLimit"
+            | "native.plugins.formatInvalid"
+            | "native.plugins.protocolTimeout"
+            | "native.plugins.oauthRefreshUncertain"
+            | "native.plugins.oauthRevokeUncertain"
+            | "native.plugins.networkLimit"
+            | "native.plugins.networkFailed"
+            | "native.plugins.tlsFailed"
+            | "native.plugins.credentialMissing"
+    )
+    .then(|| code.to_owned())
 }
 
 fn gmail_error(value: &Value) -> Option<String> {
@@ -1311,7 +1485,100 @@ fn observation(request_id: &str, request: &Value, outcome: &Result<Value, String
         }
         summary
     });
-    json!({"requestId":request_id,"operation":request["operation"],"result":observed,"error":outcome.as_ref().err(),"uncertain":uncertain(request, outcome)})
+    json!({"requestId":request_id,"operation":observed_operation(request,outcome),"result":observed,"error":outcome.as_ref().err(),"uncertain":uncertain(request, outcome)})
+}
+// The host, not plugin code, decides whether a failed call could have committed
+// an effect. In particular a read may have rotated a credential.
+#[derive(Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum FailureOutcome {
+    None,
+    Failed,
+    Unknown,
+}
+
+fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
+    let operation = request["operation"].as_str()?;
+    match operation {
+        "dependenciesInvoke" if protocol_error(&json!(error)).is_some() => {
+            return Some(if error == "native.plugins.smtpFailed" {
+                FailureOutcome::Failed
+            } else {
+                FailureOutcome::Unknown
+            });
+        }
+        "socketRead" | "socketConnect" | "socketClose" => return Some(FailureOutcome::None),
+        "socketWrite" => {
+            return Some(match error {
+                "ipc_invalid_arguments" | "native.plugins.networkLimit" => FailureOutcome::None,
+                _ => FailureOutcome::Unknown,
+            });
+        }
+        "protocol" => {}
+        _ => return None,
+    }
+    let call = &request["request"];
+    let protocol = request["protocol"].as_str();
+    let action = call["action"].as_str();
+    Some(match error {
+        "native.plugins.oauthRefreshUncertain"
+        | "native.plugins.oauthRevokeUncertain"
+        | "native.plugins.httpUncertain"
+        | "native.plugins.smtpUncertain" => FailureOutcome::Unknown,
+        "native.plugins.smtpFailed" => FailureOutcome::Failed,
+        "ipc_invalid_arguments"
+        | "native.plugins.checkInvalid"
+        | "native.plugins.mimeInvalid"
+        | "native.plugins.spoolUnavailable"
+        | "native.plugins.credentialMissing"
+        | "native.plugins.oauthInvalid"
+        | "native.plugins.oauthInteractive"
+        | "native.plugins.oauthConflict"
+        | "native.plugins.oauthExpired"
+        | "native.plugins.oauthDeviceRequired"
+        | "native.plugins.networkLimit"
+        | "native.plugins.testNetworkBlocked" => FailureOutcome::None,
+        _ => match (protocol, action) {
+            (Some("formats" | "imap"), _) => FailureOutcome::None,
+            (Some("websocket"), Some("send")) => FailureOutcome::Unknown,
+            (Some("websocket"), _) => FailureOutcome::None,
+            (Some("outbox"), Some("finishSendStream")) => FailureOutcome::Unknown,
+            (Some("outbox"), _) => FailureOutcome::None,
+            (Some("http"), Some("openDownload"))
+                if matches!(
+                    call["input"]["method"].as_str(),
+                    None | Some("GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT")
+                ) =>
+            {
+                FailureOutcome::None
+            }
+            (Some("http"), Some("abort" | "read" | "openUpload" | "write")) => FailureOutcome::None,
+            (Some("http"), _)
+                if matches!(
+                    error,
+                    "native.plugins.networkFailed"
+                        | "native.plugins.tlsFailed"
+                        | "native.plugins.oauthFailed"
+                ) =>
+            {
+                FailureOutcome::None
+            }
+            (Some("oauth"), Some("revoke")) if error == "native.plugins.oauthFailed" => {
+                FailureOutcome::Failed
+            }
+            (Some("oauth"), Some("beginDevice" | "cancelDevice")) => FailureOutcome::None,
+            _ => FailureOutcome::Unknown,
+        },
+    })
+}
+
+fn observed_operation<'a>(request: &'a Value, outcome: &Result<Value, String>) -> Option<&'a str> {
+    match outcome {
+        Err(error) if service_failure(request, error) == Some(FailureOutcome::None) => {
+            Some("protocolRead")
+        }
+        _ => request["operation"].as_str(),
+    }
 }
 
 fn uncertain(request: &Value, outcome: &Result<Value, String>) -> bool {
@@ -1326,7 +1593,12 @@ fn uncertain(request: &Value, outcome: &Result<Value, String>) -> bool {
         return matches!(outcome, Err(error) if matches!(error.as_str(), "native.gmail.outcomeUnknown" | "native.google.outcomeUnknown")
             || Failure::decode(error).is_some_and(|failure| matches!(failure.key, Kind::ApiOutcomeUnknown | Kind::GoogleApiOutcomeUnknown)));
     }
-    outcome.is_err() && effectful(request["operation"].as_str())
+    outcome.as_ref().is_err_and(|error| {
+        service_failure(request, error).map_or_else(
+            || effectful(request["operation"].as_str()),
+            |effect| effect == FailureOutcome::Unknown,
+        )
+    })
 }
 
 fn effectful(operation: Option<&str>) -> bool {
@@ -1341,6 +1613,7 @@ fn effectful(operation: Option<&str>) -> bool {
                 | "documentFromHttp"
                 | "documentFromFile"
                 | "processCapability"
+                | "protocolRead"
         )
     )
 }
@@ -1399,6 +1672,12 @@ fn validate_definitions(definitions: &Definitions) -> Result<(), String> {
     Ok(())
 }
 
+enum InvocationOrigin {
+    Background,
+    Scheduled,
+    View { user_activated: bool },
+}
+
 impl CapturedPlugin {
     async fn execute(
         &self,
@@ -1411,7 +1690,7 @@ impl CapturedPlugin {
             progress,
             cancel,
             None,
-            false,
+            InvocationOrigin::Background,
             &self.generation.plugin_id,
         )
         .await
@@ -1423,7 +1702,7 @@ impl CapturedPlugin {
         progress: Option<ProgressSink>,
         cancel: CancellationToken,
         caller: Option<(&str, &str)>,
-        interactive: bool,
+        origin: InvocationOrigin,
         check_owner: &str,
     ) -> Result<Value, ToolOutcome> {
         let InvocationRequest {
@@ -1458,7 +1737,7 @@ impl CapturedPlugin {
             id: uuid::Uuid::new_v4().to_string(),
             run_id: run_id.into(),
             cancel: cancel.child_token(),
-            interactive,
+            interactive: !matches!(origin, InvocationOrigin::Background),
             caller: caller.map(|(id, incarnation)| (id.into(), incarnation.into())),
             check_owner: check_owner.into(),
             original: slot.or_else(|| {
@@ -1470,6 +1749,16 @@ impl CapturedPlugin {
                 })
             }),
             progress,
+            network: network::Network::default(),
+            protocols: protocols::Protocols::new(
+                matches!(
+                    origin,
+                    InvocationOrigin::View {
+                        user_activated: true
+                    }
+                ) && caller.is_none()
+                    && read_cancel.is_none(),
+            ),
             operation_gate: tokio::sync::Mutex::new(()),
             ledger: tokio::sync::Mutex::new(None),
             action: Mutex::new(None),
@@ -1592,9 +1881,7 @@ impl CapturedPlugin {
                             }
                         }
                         Terminal::Error(error) => {
-                            let error = state
-                                .observed_gmail_error()
-                                .unwrap_or_else(|| error.clone());
+                            let error = state.observed_failure().unwrap_or_else(|| error.clone());
                             Err(ToolOutcome::Completed(state.failed_result(&error)))
                         }
                         Terminal::Disconnected => {
@@ -1608,6 +1895,7 @@ impl CapturedPlugin {
                 _ = cancel.cancelled(), if !generation.revoked.load(Ordering::Acquire) => { self.workspace.revoke(generation); }
                 _ = async { if let Some(token) = &read_cancel { token.cancelled().await; } }, if read_cancel.is_some() && !invocation.cancel.is_cancelled() => {
                     invocation.cancel.cancel();
+                    invocation.stop_transports(&mut invocation.state.lock().unwrap_or_else(|e| e.into_inner()));
                     let _ = self.workspace.send(json!({"type":"abort","generation":generation.id,"invocationId":invocation.id})).await;
                 }
             }
@@ -2537,6 +2825,8 @@ pub enum Request {
         args: Value,
         generation: u64,
         dependency: Option<String>,
+        #[serde(default, rename = "userActivated")]
+        user_activated: bool,
         #[serde(rename = "readId")]
         read_id: Option<String>,
     },
@@ -2769,6 +3059,7 @@ pub async fn plugin_executor(
             args,
             generation,
             dependency,
+            user_activated,
             ..
         } => {
             let origin = tools
@@ -2832,7 +3123,9 @@ pub async fn plugin_executor(
                             origin.generation.incarnation.as_str(),
                         )
                     }),
-                    true,
+                    InvocationOrigin::View {
+                        user_activated: *user_activated,
+                    },
                     &origin.generation.plugin_id,
                 )
                 .await;
@@ -3205,6 +3498,7 @@ pub(crate) async fn abort_all(app: &tauri::AppHandle, scope: &str) -> Result<(),
 }
 
 pub(crate) fn invalidate_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>, scope: &str) {
+    protocols::invalidate_scope(scope);
     if let Some(executors) = app.try_state::<Executors>()
         && let Ok(mut reads) = executors.reads.lock()
     {

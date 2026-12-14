@@ -22,6 +22,17 @@ The entry point, project selection, categories, commands, and execution policy l
 
 Secret scanning excludes the Git-ignored repository-root `.env`, installed dependencies and generated output. Application source, `.env.example`, `.env.local` and nested `.env` files remain scanned. Keep the root `.env` untracked.
 
+## Choosing a test level
+
+Start with the failure you need to detect. Keep shared cases in one suite, even when CI runs that suite on several hosts. Add a native check only for behavior that can differ on the target platform. See [ADR-0029](../architecture/09-architecture-decisions/ADR-0029-test-platform-differences-natively.adoc).
+
+- **Shared logic:** Exercise parser edge cases, slow streams and retry decisions with fixtures or local peers.
+- **Native library:** Use the real OS interface for temporary files, available space or certificate trust. These checks do not need an app window.
+- **Native application:** For a WebView, IPC or lifecycle risk, add a focused assertion to an existing journey. Start another app only if the behavior requires it, such as reopening persisted state.
+- **Release qualification:** Verify the actual installer, signed build, device or provider when the claim depends on it. For example, check the desktop OAuth browser callback on Windows before qualifying sign-in, and check suspension during a transfer on a physical iOS device. Keep live accounts out of synthetic plugin checks.
+
+These choices guide test design. They do not waive required CI or release checks.
+
 ## Profiles and change selection
 
 ```sh

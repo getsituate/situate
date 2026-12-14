@@ -35,6 +35,9 @@ Engineering checks are listed separately from product outcomes.
 
 ==== Verification policy
 
+<<adr-0029,ADR-0029>> separates shared behavior from platform-specific checks and release qualification.
+A native check should identify a failure that a shared test cannot detect.
+
 The repository uses one link:{architecture-repository-root}/tools/test.mjs[test runner] for unit, integration, browser, native and static checks.
 Quick checks provide local feedback; the default MVP suite covers additional boundaries and dependencies on its selected host.
 Expensive extended checks and deferred product platforms are not implied by an MVP pass.

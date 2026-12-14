@@ -123,6 +123,15 @@ export interface PluginHttpRequest {
   headers?: Record<string, string>;
   body?: string;
 }
+export interface PluginSocketAddress {
+  host: string;
+  port: number;
+}
+export interface PluginSocket {
+  read(maxBytes: number): Promise<Uint8Array | null>;
+  write(bytes: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+}
 export interface PluginProcessRequest {
   executable: string;
   args?: string[];
@@ -259,7 +268,21 @@ export interface PluginAi {
   startChat(prompt: string): Promise<PluginChatStart>;
   prompt(prompt: string, options?: PluginPromptOptions): Promise<string>;
 }
-export interface PluginHostServices {
+type HttpServices = import("./protocols/http").Services;
+type OauthServices = import("./protocols/oauth").Services;
+type ImapServices = import("./protocols/imap").Services;
+type OutboxServices = import("./protocols/outbox").Services;
+type FormatsServices = import("./protocols/formats").Services;
+type WebsocketServices = import("./protocols/websocket").Services;
+
+export interface PluginHostServices
+  extends
+    HttpServices,
+    OauthServices,
+    ImapServices,
+    OutboxServices,
+    FormatsServices,
+    WebsocketServices {
   readonly ai: PluginAi;
   readonly dependencies: {
     invoke(
@@ -290,6 +313,8 @@ export interface PluginHostServices {
     request(
       request: PluginHttpRequest,
     ): Promise<{ status: number; body: string }>;
+    connectTcp(address: PluginSocketAddress): Promise<PluginSocket>;
+    connectTls(address: PluginSocketAddress): Promise<PluginSocket>;
   };
 }
 export type PluginDocumentOriginal = {

@@ -18,6 +18,9 @@ use std::{
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
 
+#[path = "plugin_host_network.rs"]
+pub(crate) mod network;
+
 const ERROR: &str = "native.plugins.hostFailed";
 const INVALID: &str = "native.plugins.invalidPath";
 const CANCELLED: &str = "native.plugins.hostCancelled";
@@ -308,6 +311,19 @@ pub enum Request {
         value: String,
     },
     CredentialRemove {
+        name: String,
+    },
+    #[serde(skip)]
+    OAuthGet {
+        name: String,
+    },
+    #[serde(skip)]
+    OAuthSet {
+        name: String,
+        value: String,
+    },
+    #[serde(skip)]
+    OAuthRemove {
         name: String,
     },
     ProcessCapability {},
@@ -1041,7 +1057,10 @@ fn dispatch(
                     &base,
                 )
             } else {
-                let revoked = matches!(request, Request::CredentialRemove { .. });
+                let revoked = matches!(
+                    request,
+                    Request::CredentialRemove { .. } | Request::OAuthRemove { .. }
+                );
                 let result = credentials(
                     root,
                     &host.scope,
@@ -1325,13 +1344,22 @@ fn credentials(
     keys: &impl KeyStore,
     master_base: &Path,
 ) -> Result<Value, String> {
+    let internal = matches!(
+        request,
+        Request::OAuthGet { .. } | Request::OAuthSet { .. } | Request::OAuthRemove { .. }
+    );
     let (name, value, remove) = match request {
-        Request::CredentialGet { name } => (name, None, false),
-        Request::CredentialSet { name, value } => (name, Some(value), false),
-        Request::CredentialRemove { name } => (name, None, true),
+        Request::CredentialGet { name } | Request::OAuthGet { name } => (name, None, false),
+        Request::CredentialSet { name, value } | Request::OAuthSet { name, value } => {
+            (name, Some(value), false)
+        }
+        Request::CredentialRemove { name } | Request::OAuthRemove { name } => (name, None, true),
         _ => return Err(ERROR.into()),
     };
     identifier(&name)?;
+    // Public credential identifiers cannot contain a colon. Never repurpose an
+    // existing plugin key, even if its name matches a connection identifier.
+    let name = if internal { format!(":{name}") } else { name };
     if value.as_ref().is_some_and(|v| v.len() > 16_384) {
         return Err("native.plugins.tooLarge".into());
     }
@@ -1378,21 +1406,32 @@ async fn http(
     token: &CancellationToken,
 ) -> Result<Value, String> {
     let operation = async {
-        let response = send_http(url, method, headers, body).await?;
-        let status = response.status().as_u16();
-        let mut stream = response.bytes_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ERROR)?;
-            if bytes.len() + chunk.len() > LIMIT {
-                return Err("native.plugins.tooLarge".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let (status, bytes) =
+            http_bytes(url, method, headers, body.map(String::into_bytes)).await?;
         let body = String::from_utf8(bytes).map_err(|_| ERROR)?;
         Ok(json!({"status":status,"body":body}))
     };
     tokio::select! {biased; _=token.cancelled()=>Err(CANCELLED.into()),result=operation=>result}
+}
+
+async fn http_bytes(
+    url: String,
+    method: Option<String>,
+    headers: BTreeMap<String, String>,
+    body: Option<Vec<u8>>,
+) -> Result<(u16, Vec<u8>), String> {
+    let response = send_http(url, method, headers, body).await?;
+    let status = response.status().as_u16();
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| ERROR)?;
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err("native.plugins.tooLarge".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((status, bytes))
 }
 
 async fn http_original(
@@ -1424,38 +1463,18 @@ async fn send_http(
     url: String,
     method: Option<String>,
     headers: BTreeMap<String, String>,
-    body: Option<String>,
+    body: Option<Vec<u8>>,
 ) -> Result<reqwest::Response, String> {
-    if url.len() > 8192 {
+    let (url, method) = validate_http(&url, method.as_deref(), &headers)?;
+    if body.as_ref().is_some_and(|v| v.len() > LIMIT) {
         return Err(ERROR.into());
     }
-    let url = reqwest::Url::parse(&url).map_err(|_| ERROR)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(ERROR.into());
-    }
-    let method = method.as_deref().unwrap_or("GET");
-    if !matches!(method, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
-        || headers.len() > 32
-        || headers
-            .iter()
-            .map(|(k, v)| k.len() + v.len())
-            .sum::<usize>()
-            > 16_384
-        || body.as_ref().is_some_and(|v| v.len() > LIMIT)
-    {
-        return Err(ERROR.into());
-    }
-    let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| ERROR)?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| ERROR)?;
     let mut request = client.request(method, url);
@@ -1466,6 +1485,38 @@ async fn send_http(
         request = request.body(body);
     }
     request.send().await.map_err(|_| ERROR.into())
+}
+
+fn validate_http(
+    url: &str,
+    method: Option<&str>,
+    headers: &BTreeMap<String, String>,
+) -> Result<(reqwest::Url, reqwest::Method), String> {
+    if url.len() > 8192 {
+        return Err(ERROR.into());
+    }
+    let url = reqwest::Url::parse(url).map_err(|_| ERROR)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ERROR.into());
+    }
+    let method = method.unwrap_or("GET");
+    if !matches!(method, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
+        || headers.len() > 32
+        || headers
+            .iter()
+            .map(|(k, v)| k.len() + v.len())
+            .sum::<usize>()
+            > 16_384
+    {
+        return Err(ERROR.into());
+    }
+    let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| ERROR)?;
+    Ok((url, method))
 }
 
 #[cfg(test)]

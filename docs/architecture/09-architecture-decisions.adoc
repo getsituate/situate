@@ -68,6 +68,12 @@
 |link:09-architecture-decisions/ADR-0027-discover-production-hosting-in-hetzner.adoc[ADR-0027]
 |Discover the production host, volume and apex DNS in Hetzner without a separate infrastructure state backend.
 |Accepted; direct API cutover pending
+|link:09-architecture-decisions/ADR-0028-bound-live-plugin-resources.adoc[ADR-0028]
+|Bound live buffers, handles and outstanding requests instead of limiting total plugin work.
+|Accepted
+|link:09-architecture-decisions/ADR-0029-test-platform-differences-natively.adoc[ADR-0029]
+|Keep shared cases in one suite and test platform differences at the lowest level that can expose them.
+|Accepted
 |===
 
 :architecture-repository-root: ../..
@@ -116,6 +122,10 @@ include::09-architecture-decisions/ADR-0025-run-macos-delivery-as-fresh-attempts
 include::09-architecture-decisions/ADR-0026-standardize-local-secret-encryption.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0027-discover-production-hosting-in-hetzner.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0028-bound-live-plugin-resources.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0029-test-platform-differences-natively.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

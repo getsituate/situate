@@ -336,6 +336,21 @@
       return { outcome, service };
     }
     if (info.phase === "exercise") {
+      await progress("worker-sign-in");
+      const worker = await descriptor();
+      const signIn = await executor({
+        operation: "invoke",
+        pluginId: worker.pluginId,
+        generation: worker.generation,
+        exportName: "signIn",
+        args: {},
+        userActivated: true,
+      });
+      assert(
+        signIn.outcome === "completed" &&
+          signIn.value === "native.plugins.oauthDeviceRequired",
+        "worker-sign-in",
+      );
       await progress("worker-enter");
       const { outcome } = await startWorker(
         "hang",

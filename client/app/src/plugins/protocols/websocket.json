@@ -1,0 +1,8 @@
+{
+  "websocket": {
+    "summary": "Await each operation before starting the next. Keep up to 8 sockets open per invocation. Closing a socket frees its slot. Allow 15 seconds to open a connection and 15 seconds without progress while sending or receiving. A timeout or transport failure drops the socket; a send may already have reached the peer. No redirects, retries or background reconnects. Checks use responses keyed by the exact URL, never live connections. Use status 101 and a body string of at most 262144 UTF-8 bytes containing a JSON array such as [{\"send\":{\"text\":\"hi\"}},{\"receive\":{\"dataBase64\":\"AP8=\"}}]. Each step requires exactly one text or dataBase64 field (standard padded Base64). Steps run in order; a mismatch fails the operation. Other statuses simulate connection failure.",
+    "members": {
+      "connect": "Connect to a wss:// URL (or ws:// with a literal loopback IP). URLs are limited to 2048 bytes and must omit credentials and fragments. The socket lasts only for this invocation. Set options.maxMessageBytes to limit sent and assembled incoming messages to 1–1048576 bytes (default 65536, UTF-8 for text). Use await socket.send(message) for a string or Uint8Array. Completion does not confirm delivery. Await socket.receive() for one string or Uint8Array, or null when the peer closes or the check script ends. Each receive handles up to 16 ping or pong frames before a message. You can also use for await (const message of socket); breaking the loop closes the socket. Await socket.close() to send a close frame and release the socket without waiting for the peer. Repeated calls share the result. In checks, closing with unused steps fails."
+    }
+  }
+}

@@ -1,4 +1,11 @@
 import components from "../ai/plugin-design/components.json" with { type: "json" };
+import httpApi from "./protocols/http.json" with { type: "json" };
+import oauthApi from "./protocols/oauth.json" with { type: "json" };
+import imapApi from "./protocols/imap.json" with { type: "json" };
+import mimeStreams from "./protocols/mime-stream.json" with { type: "json" };
+import outboxApi from "./protocols/outbox.json" with { type: "json" };
+import formatsApi from "./protocols/formats.json" with { type: "json" };
+import websocketApi from "./protocols/websocket.json" with { type: "json" };
 import type {
   PluginInvocationContext,
   PluginToolDescriptor,
@@ -208,12 +215,25 @@ export const invocationApi = {
       fromHttp: "Read an original from an HTTP URL with supplied headers.",
     },
   },
+  ...httpApi,
+  ...oauthApi,
+  ...imapApi,
+  ...outboxApi,
+  mime: {
+    ...outboxApi.mime,
+    members: { ...outboxApi.mime.members, ...mimeStreams },
+  },
+  ...formatsApi,
+  ...websocketApi,
   network: {
     summary:
-      "Send admitted HTTP requests. Checks use exact synthetic responses.",
+      "Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each socket read or write is limited to 1 MiB. Await each operation before starting the next. Allow 30 seconds to connect and 30 seconds without progress during socket I/O. Discard the socket after a failed write. Never automatically retry an uncertain write.",
     members: {
-      request:
-        "Return the status and bounded body of a request. Do not retry an uncertain write automatically.",
+      request: "Return the status and bounded text body of an HTTP request.",
+      connectTcp:
+        "Open a plaintext TCP stream. Use connectTls for encrypted connections. Read up to a positive integer number of bytes; a short read is not EOF. Only null means EOF. Await writes and close in finally. Repeated closes are safe.",
+      connectTls:
+        "Open a TLS stream with certificate and host verification from the start. Read up to a positive integer number of bytes; only null means EOF. Await writes and close in finally. Repeated closes are safe.",
     },
   },
   dependencies: {

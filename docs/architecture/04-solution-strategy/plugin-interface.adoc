@@ -25,6 +25,9 @@ Local plugin development requires app-local UI interaction, screenshots and diff
 The <<strategy-plugin-updates,development lifecycle>> requires synthetic automated tests and forbids incidental real external writes during agentic trials; it is not a technical sandbox.
 These capabilities still need qualification inside installed mobile apps.
 
+Plugin services can process large inputs in blocks without keeping a complete copy in memory.
+The host limits concurrent resources and detects stalled transfers rather than counting completed calls or bytes (<<adr-0028,ADR-0028>>).
+
 === Component exports and compatibility
 
 A plugin can define Vue components for its own views and explicitly export reusable components through declared plugin dependencies.

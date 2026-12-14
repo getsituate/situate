@@ -797,6 +797,32 @@ describe("plugin UI runtime", () => {
     ).rejects.toThrow("native.plugins.unavailable");
   });
 
+  it("marks a direct service call made during a user gesture and preserves mail uncertainty", async () => {
+    const { runtime } = setup();
+    await runtime.ready;
+    vi.stubGlobal("navigator", { userActivation: { isActive: true } });
+    try {
+      mocks.invoke.mockRejectedValueOnce("native.plugins.smtpUncertain");
+      await expect(
+        hosts.get("demo")!.service.invoke("run", {}),
+      ).rejects.toThrow("native.plugins.smtpUncertain");
+      expect(mocks.invoke).toHaveBeenLastCalledWith(
+        "plugin_executor",
+        expect.objectContaining({
+          request: expect.objectContaining({ userActivated: true }),
+        }),
+      );
+      mocks.invoke.mockRejectedValueOnce(
+        "native.plugins.smtpUncertain: synthetic detail",
+      );
+      await expect(
+        hosts.get("demo")!.service.invoke("run", {}),
+      ).rejects.toThrow("plugins.executionFailed");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("admits plugin AI actions for the live UI generation and returns native results", async () => {
     const { runtime, coordinator } = setup();
     await runtime.ready;
