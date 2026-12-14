@@ -232,22 +232,23 @@ window.runPluginChecksSmoke = async () => {
       try { await host.network.request({url:'https://example.invalid/unmatched'}); } catch { denied = true; }
       assert.ok(denied);
       assert.equal((await host.network.request({url:'https://example.invalid/items',method:'POST',body:'synthetic'})).body, 'synthetic reply');
-      const payload = await host.network.requestBytes({url:'https://example.invalid/bytes'});
-      assert.equal(Array.from(payload.body), [0, 255]);
+      const payload = await (await host.http.request({url:'https://example.invalid/bytes'})).bytes();
+      assert.equal(Array.from(payload), [0, 255]);
       const upload = {url:'https://example.invalid/upload',method:'PUT'};
-      const staged = await host.http.openUpload({...upload,size:260});
-      for (let i=0; i<130; i++) await host.http.write(staged,payload.body);
-      assert.equal((await host.http.finish(staged)).status,201);
+      async function* chunks() { for (let i=0; i<130; i++) yield payload; }
+      const staged = await host.http.request({...upload, uploadMode:'staged', body:chunks()});
+      assert.equal(staged.status,201);
+      await staged.close();
       const dav = await host.http.request({method:'PROPFIND',url:'https://example.invalid/calendar/'});
       assert.equal(dav.status, 207);
       assert.equal(dav.headers.etag, ['"v1"']);
-      const root = await host.xml.parse(dav.body);
+      const root = await host.xml.parse(await dav.text());
       assert.equal(root.namespace, "DAV:");
       assert.equal(root.name, "multistatus");
-      const raw = await host.mime.compose({
+      const raw = host.mime.compose({
         from: {address:'from@example.invalid'}, to:[{address:'to@example.invalid'}],
         subject:'Example', text:'Test',
-        attachments:[{filename:'bytes.bin',contentType:'application/octet-stream',bytes:payload.body}]
+        attachments:[{filename:'bytes.bin',contentType:'application/octet-stream',bytes:payload}]
       });
       const parsed = await host.mime.parse(raw);
       assert.equal(parsed.subject, 'Example');
@@ -264,39 +265,54 @@ window.runPluginChecksSmoke = async () => {
       const prompt = await host.oauth.beginDevice(client);
       assert.equal(prompt.userCode,'ABCD');
       assert.equal(await host.oauth.finishDevice(prompt.attempt),true);
-      const authenticated = await host.oauth.request({client,url:'https://api.invalid/status'});
-      assert.equal(Array.from(authenticated.body),[111,107]);
+      const auth = {type:'oauth',connection:'smoke'};
+      const download = () => host.http.request({auth,url:'https://api.invalid/status'});
+      const authenticated = await download();
+      assert.equal(await authenticated.text(),'ok');
       const mail = {host:'mail.invalid',security:'tls',username:'sample',auth:'oauth',credential:'smoke'};
-      const source = () => host.imap.streamRaw({...mail,port:993},{mailbox:'INBOX',uid:42,uidValidity:7});
-      assert.equal((await host.http.streamUpload(upload,source())).status,201);
-      const draft = () => host.mime.composeStream({
-        from:{address:'from@example.invalid'},to:[{address:'to@example.invalid'}],
-        subject:'Stream',text:source()
+      const inbox = await host.imap.connect({...mail,port:993});
+      try {
+        assert.equal((await inbox.listMailboxes())[0].name, 'INBOX');
+        const found = [];
+        for await (const message of inbox.search({mailbox:'INBOX'})) {
+          found.push(message.uid);
+          const sent = await host.http.request({...upload, body:inbox.fetchRaw(message)});
+          assert.equal(sent.status,201);
+          await sent.close();
+        }
+        assert.equal(found,[42]);
+      } finally { await inbox.close(); }
+      const envelope = {from:'from@example.invalid',to:['to@example.invalid']};
+      const draft = bytes => host.mime.compose({
+        from:{address:envelope.from},to:[{address:envelope.to[0]}],
+        subject:'Stream',text:'Report',html:'<p>Report</p>',
+        attachments:[{filename:'report.txt',contentType:'text/plain',bytes}]
       });
       const decoded = [];
-      for await (const part of host.mime.parseStream(draft())) {
+      for await (const part of host.mime.parseStream(draft(payload))) {
         if (part.type === 'data') decoded.push(...part.bytes);
       }
-      assert.equal(decoded,[97,98,99]);
-      await host.smtp.sendStream({...mail,port:465,envelope:{from:'from@example.invalid',to:['to@example.invalid']}},draft());
-      const mailboxes = await host.imap.listMailboxes({...mail,port:993});
-      assert.equal(mailboxes[0].name, 'INBOX');
-      await host.smtp.send({...mail,port:465,raw,envelope:{from:'from@example.invalid',to:['to@example.invalid']}});
+      assert.equal(decoded.slice(-2),[0,255]);
+      const report = await download();
+      try {
+        assert.ok(report.ok);
+        await host.smtp.send({...mail,port:465,envelope,raw:draft(report.body)});
+      } finally { await report.close(); }
       let unbound = false;
-      try { await host.imap.listMailboxes({...mail,host:'other.invalid',port:993}); }
-      catch (error) { unbound = error.message === 'native.plugins.oauthInvalid'; }
+      try { await host.imap.connect({...mail,host:'other.invalid',port:993}); }
+      catch (error) { unbound = error.code === 'invalid' && error.outcome === 'none'; }
       assert.equal(unbound, true);
       assert.equal(await host.oauth.remove(client),true);
-      const channel = await host.websocket.open('wss://stream.invalid/events');
+      const channel = await host.websocket.connect('wss://stream.invalid/events');
       try {
-        await host.websocket.send(channel, 'hello');
-        assert.equal(Array.from(await host.websocket.receive(channel)), [0,255]);
+        await channel.send('hello');
+        assert.equal(Array.from(await channel.receive()), [0,255]);
       } finally {
-        await host.websocket.close(channel);
+        await channel.close();
       }
       const socket = await host.network.connectTls({host:'stream.invalid', port:443});
       try {
-        await socket.write(payload.body);
+        await socket.write(payload);
         assert.equal(Array.from(await socket.read(1)), [128]);
         assert.equal(Array.from(await socket.read(8)), [0]);
         assert.equal(await socket.read(8), null);
@@ -334,14 +350,17 @@ window.runPluginChecksSmoke = async () => {
         status: 201,
         body: "synthetic reply",
       },
-      "BYTES GET https://example.invalid/bytes": { status: 200, body: "AP8=" },
+      "HTTP GET https://example.invalid/bytes": {
+        status: 200,
+        body: JSON.stringify({ bodyBase64: "AP8=" }),
+      },
       "HTTP PUT https://example.invalid/upload": {
         status: 201,
         body: JSON.stringify({ bodyBase64: "" }),
       },
-      "imap.streamRaw": {
+      "imap.connect": {
         status: 200,
-        body: "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\nE OK [READ-ONLY] done\r\n* 1 FETCH (UID 42 RFC822.SIZE 3 BODY[]<0> {3}\r\nabc)\r\nF OK done\r\n",
+        body: "* LIST () NIL INBOX\r\nL OK done\r\n* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\nE OK [READ-ONLY] done\r\n* SEARCH 42\r\nS OK done\r\n* 1 FETCH (UID 42 RFC822.SIZE 3 BODY[]<0> {3}\r\nabc)\r\nF OK done\r\n",
       },
       "HTTP PROPFIND https://example.invalid/calendar/": {
         status: 207,
@@ -349,10 +368,6 @@ window.runPluginChecksSmoke = async () => {
           headers: { ETag: ['"v1"'] },
           bodyBase64: "PGQ6bXVsdGlzdGF0dXMgeG1sbnM6ZD0iREFWOiIvPg==",
         }),
-      },
-      "imap.listMailboxes": {
-        status: 200,
-        body: "* LIST () NIL INBOX\r\nL OK done\r\n",
       },
       "smtps://mail.invalid:465": { status: 250, body: "" },
       "https://sign.invalid/device": {
@@ -372,7 +387,10 @@ window.runPluginChecksSmoke = async () => {
           expires_in: 3600,
         }),
       },
-      "https://api.invalid/status": { status: 200, body: "ok" },
+      "HTTP GET https://api.invalid/status": {
+        status: 200,
+        body: JSON.stringify({ bodyBase64: "b2s=" }),
+      },
       "wss://stream.invalid/events": {
         status: 101,
         body: JSON.stringify([

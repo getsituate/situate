@@ -157,7 +157,7 @@ impl Invocation {
         lock(&self.state)?.admit(request_id, self.cancel.is_cancelled())?;
         // Signal a pending read before the close itself queues behind the operation gate.
         if request["operation"] == "socketClose"
-            && let Ok(network::Request::SocketClose { socket_id }) =
+            && let Ok(network::Request::Close { socket_id }) =
                 serde_json::from_value(request.clone())
         {
             self.network.interrupt(&socket_id);
@@ -952,7 +952,7 @@ impl Workspace {
                     invocation.changed.notify_waiters();
                     let _ = workspace.send(match outcome {
                         Ok(result) => json!({"type":"hostReply","generation":generation.id,"invocationId":invocation.id,"requestId":request_id,"result":result}),
-                        Err(error) => json!({"type":"hostReply","generation":generation.id,"invocationId":invocation.id,"requestId":request_id,"error":error}),
+                        Err(error) => json!({"type":"hostReply","generation":generation.id,"invocationId":invocation.id,"requestId":request_id,"error":error,"outcome":service_failure(&request,&error)}),
                     }).await;
                 });
             }
@@ -1084,12 +1084,7 @@ impl Workspace {
         }
         if matches!(
             operation,
-            "httpBytes"
-                | "socketConnect"
-                | "socketRead"
-                | "socketWrite"
-                | "socketClose"
-                | "protocol"
+            "socketConnect" | "socketRead" | "socketWrite" | "socketClose" | "protocol"
         ) {
             let is_protocol = operation == "protocol";
             let context = self.context.clone();
@@ -1209,6 +1204,7 @@ fn protocol_error(value: &Value) -> Option<String> {
             | "native.plugins.formatInvalid"
             | "native.plugins.protocolTimeout"
             | "native.plugins.oauthRefreshUncertain"
+            | "native.plugins.oauthRevokeUncertain"
             | "native.plugins.networkLimit"
             | "native.plugins.networkFailed"
             | "native.plugins.tlsFailed"
@@ -1491,62 +1487,98 @@ fn observation(request_id: &str, request: &Value, outcome: &Result<Value, String
     });
     json!({"requestId":request_id,"operation":observed_operation(request,outcome),"result":observed,"error":outcome.as_ref().err(),"uncertain":uncertain(request, outcome)})
 }
+// The host, not plugin code, decides whether a failed call could have committed
+// an effect. In particular a read may have rotated a credential.
+#[derive(Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum FailureOutcome {
+    None,
+    Failed,
+    Unknown,
+}
 
-// Keep inputs and provider data out of receipts. A caught parsing or mailbox
-// read error must not invalidate an otherwise successful invocation.
-fn observed_operation<'a>(request: &'a Value, outcome: &Result<Value, String>) -> Option<&'a str> {
-    let operation = request["operation"].as_str();
-    if matches!(outcome,Err(error) if matches!(error.as_str(), "native.plugins.oauthRefreshUncertain" | "native.plugins.httpUncertain"))
-    {
-        return operation;
+fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
+    let operation = request["operation"].as_str()?;
+    match operation {
+        "dependenciesInvoke" if protocol_error(&json!(error)).is_some() => {
+            return Some(if error == "native.plugins.smtpFailed" {
+                FailureOutcome::Failed
+            } else {
+                FailureOutcome::Unknown
+            });
+        }
+        "socketRead" | "socketConnect" | "socketClose" => return Some(FailureOutcome::None),
+        "socketWrite" => {
+            return Some(match error {
+                "ipc_invalid_arguments" | "native.plugins.networkLimit" => FailureOutcome::None,
+                _ => FailureOutcome::Unknown,
+            });
+        }
+        "protocol" => {}
+        _ => return None,
     }
     let call = &request["request"];
-    if operation == Some("protocol")
-        && request["protocol"] == "outbox"
-        && call["action"] == "finishSendStream"
-        && matches!(outcome,Err(error) if matches!(error.as_str(), "native.plugins.mimeInvalid" | "ipc_invalid_arguments" | "native.plugins.spoolUnavailable"))
-    {
-        return Some("protocolRead");
+    let protocol = request["protocol"].as_str();
+    let action = call["action"].as_str();
+    Some(match error {
+        "native.plugins.oauthRefreshUncertain"
+        | "native.plugins.oauthRevokeUncertain"
+        | "native.plugins.httpUncertain"
+        | "native.plugins.smtpUncertain" => FailureOutcome::Unknown,
+        "native.plugins.smtpFailed" => FailureOutcome::Failed,
+        "ipc_invalid_arguments"
+        | "native.plugins.checkInvalid"
+        | "native.plugins.mimeInvalid"
+        | "native.plugins.spoolUnavailable"
+        | "native.plugins.credentialMissing"
+        | "native.plugins.oauthInvalid"
+        | "native.plugins.oauthInteractive"
+        | "native.plugins.oauthConflict"
+        | "native.plugins.oauthExpired"
+        | "native.plugins.oauthDeviceRequired"
+        | "native.plugins.networkLimit"
+        | "native.plugins.testNetworkBlocked" => FailureOutcome::None,
+        _ => match (protocol, action) {
+            (Some("formats" | "imap"), _) => FailureOutcome::None,
+            (Some("websocket"), Some("send")) => FailureOutcome::Unknown,
+            (Some("websocket"), _) => FailureOutcome::None,
+            (Some("outbox"), Some("finishSendStream")) => FailureOutcome::Unknown,
+            (Some("outbox"), _) => FailureOutcome::None,
+            (Some("http"), Some("openDownload"))
+                if matches!(
+                    call["input"]["method"].as_str(),
+                    None | Some("GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT")
+                ) =>
+            {
+                FailureOutcome::None
+            }
+            (Some("http"), Some("abort" | "read" | "openUpload" | "write")) => FailureOutcome::None,
+            (Some("http"), _)
+                if matches!(
+                    error,
+                    "native.plugins.networkFailed"
+                        | "native.plugins.tlsFailed"
+                        | "native.plugins.oauthFailed"
+                ) =>
+            {
+                FailureOutcome::None
+            }
+            (Some("oauth"), Some("revoke")) if error == "native.plugins.oauthFailed" => {
+                FailureOutcome::Failed
+            }
+            (Some("oauth"), Some("beginDevice" | "cancelDevice")) => FailureOutcome::None,
+            _ => FailureOutcome::Unknown,
+        },
+    })
+}
+
+fn observed_operation<'a>(request: &'a Value, outcome: &Result<Value, String>) -> Option<&'a str> {
+    match outcome {
+        Err(error) if service_failure(request, error) == Some(FailureOutcome::None) => {
+            Some("protocolRead")
+        }
+        _ => request["operation"].as_str(),
     }
-    if operation == Some("protocol")
-        && matches!(request["protocol"].as_str(), Some("http" | "oauth"))
-        && matches!(
-            call["action"].as_str(),
-            Some("request" | "requestBytes" | "openDownload")
-        )
-        && matches!(
-            call["input"]["method"].as_str(),
-            None | Some("GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT")
-        )
-    {
-        return Some("protocolRead");
-    }
-    if operation == Some("protocol")
-        && matches!(
-            (
-                request["protocol"].as_str(),
-                request["request"]["action"].as_str()
-            ),
-            (Some("formats" | "imap"), _)
-                | (
-                    Some("outbox"),
-                    Some(
-                        "parse"
-                            | "compose"
-                            | "openSendStream"
-                            | "writeSendStream"
-                            | "abortSendStream"
-                    )
-                )
-                | (
-                    Some("http"),
-                    Some("read" | "abort" | "openUpload" | "write")
-                )
-        )
-    {
-        return Some("protocolRead");
-    }
-    operation
 }
 
 fn uncertain(request: &Value, outcome: &Result<Value, String>) -> bool {
@@ -1561,14 +1593,12 @@ fn uncertain(request: &Value, outcome: &Result<Value, String>) -> bool {
         return matches!(outcome, Err(error) if matches!(error.as_str(), "native.gmail.outcomeUnknown" | "native.google.outcomeUnknown")
             || Failure::decode(error).is_some_and(|failure| matches!(failure.key, Kind::ApiOutcomeUnknown | Kind::GoogleApiOutcomeUnknown)));
     }
-    if matches!(
-        request["operation"].as_str(),
-        Some("protocol" | "dependenciesInvoke")
-    ) && matches!(outcome,Err(error) if error == "native.plugins.smtpFailed")
-    {
-        return false;
-    }
-    outcome.is_err() && effectful(observed_operation(request, outcome))
+    outcome.as_ref().is_err_and(|error| {
+        service_failure(request, error).map_or_else(
+            || effectful(request["operation"].as_str()),
+            |effect| effect == FailureOutcome::Unknown,
+        )
+    })
 }
 
 fn effectful(operation: Option<&str>) -> bool {

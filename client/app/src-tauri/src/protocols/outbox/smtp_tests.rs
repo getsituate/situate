@@ -14,21 +14,18 @@ use tokio_rustls::{
     },
 };
 
-fn input(port: u16, security: Security, auth: Auth) -> Submission {
-    Submission {
-        settings: Settings {
-            host: "127.0.0.1".into(),
-            port,
-            security,
-            auth,
-            credential: "mail".into(),
-            username: "user".into(),
-            envelope: Envelope {
-                from: "sender@example.test".into(),
-                to: vec!["recipient@example.test".into()],
-            },
+fn input(port: u16, security: Security, auth: Auth) -> Settings {
+    Settings {
+        host: "127.0.0.1".into(),
+        port,
+        security,
+        auth,
+        credential: "mail".into(),
+        username: "user".into(),
+        envelope: Envelope {
+            from: "sender@example.test".into(),
+            to: vec!["recipient@example.test".into()],
         },
-        raw_base64: STANDARD.encode("Subject: hello\r\n\r\n.\r\n"),
     }
 }
 
@@ -61,10 +58,14 @@ async fn missing_starttls_never_sends_plaintext_credentials() {
         assert_eq!(line(&mut stream).await, "");
     };
     let (result, ()) = tokio::join!(
-        submission.send(None, || async { Ok("secret".into()) }),
+        submission.authenticate(
+            Encryption::new(&submission.security, &submission.host).unwrap(),
+            "secret".into(),
+            Arc::default(),
+        ),
         server
     );
-    assert_eq!(result.unwrap_err(), FAILED);
+    assert_eq!(result.err().as_deref(), Some(FAILED));
 }
 
 async fn exchange(starttls: bool, final_reply: &[u8], truncate: bool) -> Result<(), String> {
@@ -175,8 +176,7 @@ async fn exchange(starttls: bool, final_reply: &[u8], truncate: bool) -> Result<
     let client = async {
         let mut file = tempfile::tempfile().unwrap();
         let mut validation = spool::Validation::default();
-        let header = decode(&submission.raw_base64)?;
-        for chunk in std::iter::once(header.as_slice())
+        for chunk in std::iter::once(b"Subject: hello\r\n\r\n.\r\n".as_slice())
             .chain(std::iter::repeat_n(body.as_bytes(), 1100))
             .chain(std::iter::once(b".tail".as_slice()))
         {
@@ -191,10 +191,9 @@ async fn exchange(starttls: bool, final_reply: &[u8], truncate: bool) -> Result<
         }
         let message = validation.message(file, length)?;
         let mut connection = submission
-            .settings
             .authenticate(encryption, "secret".into(), message.failed.clone())
             .await?;
-        let (sender, recipients) = submission.settings.validate()?;
+        let (sender, recipients) = submission.validate()?;
         submit(&mut connection, sender, recipients, message).await
     };
     tokio::time::timeout(Duration::from_secs(10), async {

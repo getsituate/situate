@@ -28,6 +28,7 @@ export type ExecutorCommand =
       generation: number;
       invocationId: string;
       requestId: string;
+      outcome?: import("./protocols/errors").FailureOutcome | null;
       result?: unknown;
       error?: string;
     };

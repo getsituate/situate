@@ -1,6 +1,5 @@
 use super::{
-    BTreeMap, CANCELLED, CancellationToken, Deserialize, HashMap, LIMIT, Mutex, STANDARD, Value,
-    http_bytes, json, validate_http,
+    CANCELLED, CancellationToken, Deserialize, HashMap, LIMIT, Mutex, STANDARD, Value, json,
 };
 use base64::Engine as _;
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -86,29 +85,17 @@ pub(crate) fn admit(
     deny_unknown_fields
 )]
 pub(crate) enum Request {
-    HttpBytes {
-        url: String,
-        method: Option<String>,
-        #[serde(default)]
-        headers: BTreeMap<String, String>,
-        body_base64: Option<String>,
-    },
-    SocketConnect {
-        host: String,
-        port: u16,
-        tls: bool,
-    },
-    SocketRead {
-        socket_id: String,
-        max_bytes: usize,
-    },
-    SocketWrite {
+    #[serde(rename = "socketConnect")]
+    Connect { host: String, port: u16, tls: bool },
+    #[serde(rename = "socketRead")]
+    Read { socket_id: String, max_bytes: usize },
+    #[serde(rename = "socketWrite")]
+    Write {
         socket_id: String,
         data_base64: String,
     },
-    SocketClose {
-        socket_id: String,
-    },
+    #[serde(rename = "socketClose")]
+    Close { socket_id: String },
 }
 
 #[derive(Default)]
@@ -138,7 +125,7 @@ impl Network {
         cancel: &CancellationToken,
     ) -> Result<Value, String> {
         let writing = match &request {
-            Request::SocketWrite { socket_id, .. } => Some(socket_id.clone()),
+            Request::Write { socket_id, .. } => Some(socket_id.clone()),
             _ => None,
         };
         let result = tokio::select! { biased;
@@ -168,33 +155,7 @@ impl Network {
         responses: Option<&Responses>,
     ) -> Result<Value, String> {
         match request {
-            Request::HttpBytes {
-                url,
-                method,
-                headers,
-                body_base64,
-            } => {
-                let body = body_base64.as_deref().map(decode).transpose()?;
-                if let Some(responses) = responses {
-                    let (_, method) =
-                        validate_http(&url, method.as_deref(), &headers).map_err(|_| ERROR)?;
-                    let response = responses
-                        .get(&format!("BYTES {method} {url}"))
-                        .ok_or(BLOCKED)?;
-                    decode(&response.body)?;
-                    return Ok(json!({"status":response.status,"bodyBase64":response.body}));
-                }
-                let (status, bytes) =
-                    http_bytes(url, method, headers, body).await.map_err(|e| {
-                        if e == "native.plugins.tooLarge" {
-                            TOO_LARGE
-                        } else {
-                            ERROR
-                        }
-                    })?;
-                Ok(json!({"status":status,"bodyBase64":STANDARD.encode(bytes)}))
-            }
-            Request::SocketConnect { host, port, tls } => {
+            Request::Connect { host, port, tls } => {
                 if port == 0 || host.len() > 253 {
                     return Err(ERROR.into());
                 }
@@ -235,11 +196,11 @@ impl Network {
                 );
                 Ok(json!({"socketId":id}))
             }
-            Request::SocketClose { socket_id } => {
+            Request::Close { socket_id } => {
                 self.close(&socket_id)?;
                 Ok(Value::Null)
             }
-            Request::SocketRead {
+            Request::Read {
                 socket_id,
                 max_bytes,
             } => {
@@ -256,7 +217,7 @@ impl Network {
                 };
                 Ok(json!({"dataBase64":bytes.map(|bytes|STANDARD.encode(bytes))}))
             }
-            Request::SocketWrite {
+            Request::Write {
                 socket_id,
                 data_base64,
             } => {

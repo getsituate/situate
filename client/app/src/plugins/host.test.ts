@@ -20,6 +20,94 @@ it("exposes only the registered view and check members, including nested groups"
   expect(service).not.toHaveProperty("chat");
 });
 
+it("streams a slow OAuth download through MIME into a single SMTP submission", async () => {
+  vi.useFakeTimers();
+  try {
+    const auth = { type: "oauth" as const, connection: "account" };
+    const block = btoa("x".repeat(256 * 1024));
+    let reads = 0;
+    let staged = 0;
+    let submissions = 0;
+    const host = createInvocationContext(
+      "mail",
+      new AbortController().signal,
+      async ({ request }) => {
+        const { action, input } = request as {
+          action: string;
+          input: { auth?: unknown; chunk: string };
+        };
+        switch (action) {
+          case "openDownload":
+            expect(input.auth).toEqual(auth);
+            return { id: "download", status: 200, headers: {} };
+          case "read":
+            if (++reads === 2) {
+              expect(staged).toBeGreaterThan(256 * 1024);
+              await new Promise((resolve) => {
+                setTimeout(resolve, 64_000);
+              });
+            }
+            return reads <= 8 ? block : null;
+          case "composeHeaders":
+            return "From: sender@example.invalid\r\nTo: to@example.invalid\r\nSubject: Report\r\nMIME-Version: 1.0\r\n";
+          case "openSendStream":
+            return "message";
+          case "writeSendStream": {
+            const length = atob(input.chunk).length;
+            expect(length).toBeLessThanOrEqual(1024 * 1024);
+            staged += length;
+            return null;
+          }
+          case "finishSendStream":
+            expect(reads).toBe(9);
+            submissions++;
+            return null;
+          default:
+            throw new Error(action);
+        }
+      },
+      vi.fn(),
+    );
+    const response = await host.http.request({
+      url: "https://example.invalid/report",
+      auth,
+    });
+    const from = "sender@example.invalid";
+    const to = "to@example.invalid";
+    const raw = host.mime.compose({
+      from: { address: from },
+      to: [{ address: to }],
+      subject: "Report",
+      text: "Attached",
+      html: "<p>Attached</p>",
+      attachments: [
+        {
+          filename: "data.bin",
+          contentType: "application/octet-stream",
+          bytes: response.body,
+        },
+      ],
+    });
+    const send = host.smtp.send({
+      host: "mail.invalid",
+      security: "tls",
+      port: 465,
+      auth: "oauth",
+      credential: "account",
+      username: from,
+      envelope: { from, to: [to] },
+      raw,
+    });
+    await vi.advanceTimersByTimeAsync(64_000);
+    await send;
+    expect(staged).toBeGreaterThan(2 * 1024 * 1024);
+    expect(submissions).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps overlapping invocation authority in distinct immutable closures", async () => {
   const firstRequest = vi.fn(async () => "first");
   const secondRequest = vi.fn(async () => "second");

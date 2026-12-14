@@ -556,6 +556,7 @@
   "native.plugins.httpUncertain": "Der Server hat möglicherweise Daten empfangen. Prüfe den Stand auf dem Server, bevor du den Upload wiederholst.",
   "native.plugins.networkFailed": "Das Plugin konnte die Verbindung nicht öffnen oder die Übertragung nicht abschließen.",
   "native.plugins.tlsFailed": "Das Plugin konnte keine sichere Verbindung herstellen. Prüfe den Servernamen und das Zertifikat.",
+  "native.plugins.oauthRevokeUncertain": "Es ist unklar, ob der Anbieter den Zugriff widerrufen hat. Prüfe die verbundenen Apps in deinem Konto.",
   "native.plugins.oauthRefreshUncertain": "Die Erneuerung der Anmeldung konnte nicht bestätigt werden. Trenne die Verbindung und melde dich erneut an.",
   "native.plugins.protocolTimeout": "Das Zeitlimit für den Plugin-Aufruf ist abgelaufen. Prüfe vor einem neuen Versuch, ob der Dienst Änderungen übernommen hat.",
   "native.plugins.formatInvalid": "Das Plugin konnte die XML-, Kalender- oder Kontaktdaten nicht lesen oder schreiben.",

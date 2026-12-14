@@ -556,6 +556,7 @@
   "native.plugins.httpUncertain": "The server may have received data. Check the remote state before uploading again.",
   "native.plugins.networkFailed": "The plugin couldn’t open the connection or complete the transfer.",
   "native.plugins.tlsFailed": "The plugin couldn’t establish a secure connection. Check the server name and certificate.",
+  "native.plugins.oauthRevokeUncertain": "The provider may have revoked access. Check the connected apps in your account.",
   "native.plugins.oauthRefreshUncertain": "The plugin couldn’t confirm the sign-in renewal. Disconnect the account and sign in again.",
   "native.plugins.protocolTimeout": "The plugin operation timed out. Check whether the service applied any changes before trying again.",
   "native.plugins.formatInvalid": "The plugin couldn’t read or write this XML, calendar or contact data.",

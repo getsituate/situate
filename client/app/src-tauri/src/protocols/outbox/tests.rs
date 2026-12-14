@@ -3,36 +3,49 @@ use crate::plugin_checks::HttpFixture;
 use serde_json::json;
 use std::collections::HashMap;
 
-fn compose(input: Value) -> Result<Vec<u8>, String> {
+fn headers(input: Value) -> Result<String, String> {
     let draft = serde_json::from_value(input).map_err(|_| INVALID)?;
-    decode(mime::compose(draft)?.as_str().unwrap())
+    Ok(mime::compose_headers(draft)?.as_str().unwrap().to_owned())
 }
 
 fn draft() -> Value {
     json!({
         "from":{"name":"Zoë", "address":"zoe@example.test"},
         "to":[{"address":"a@example.test"}], "cc":[{"address":"b@example.test"}],
-        "replyTo":{"address":"desk@example.test"}, "subject":"Résumé ☀",
-        "text":"Café", "html":"<b>Café</b>",
-        "attachments":[{"filename":"notes.bin","contentType":"application/octet-stream","dataBase64":"AP8="}]
+        "replyTo":{"address":"desk@example.test"}, "subject":"Résumé ☀"
     })
 }
 
 #[test]
-fn mixed_alternatives_preserve_encoded_headers_and_binary_content() {
-    let raw = compose(draft()).unwrap();
-    let eml = std::str::from_utf8(&raw).unwrap();
-    assert!(eml.contains("multipart/mixed"));
-    assert!(eml.contains("multipart/alternative"));
-    let parsed = mime::parse(&raw).unwrap();
-    let expected = draft();
-    for key in ["subject", "to", "cc", "attachments"] {
+fn encoded_headers_round_trip_with_mixed_alternatives_and_binary_content() {
+    let mut expected = draft();
+    expected["subject"] = "Résumé ☀".repeat(20).into();
+    let mut raw = headers(expected.clone()).unwrap();
+    assert!(raw.contains("\r\nDate: "));
+    assert!(raw.contains("\r\nMessage-ID: <"));
+    assert!(raw.contains("\r\nMIME-Version: 1.0\r\n"));
+    assert!(raw.contains("\r\n "));
+    assert!(!raw.contains("\r\nContent-"));
+    raw.push_str(concat!(
+        "Content-Type: multipart/mixed; boundary=m\r\n\r\n",
+        "--m\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n",
+        "--a\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nQ2Fmw6k=\r\n",
+        "--a\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nPGI+Q2Fmw6k8L2I+\r\n",
+        "--a--\r\n--m\r\nContent-Type: application/octet-stream\r\n",
+        "Content-Disposition: attachment; filename=\"notes.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAP8=\r\n--m--\r\n"
+    ));
+    let parsed = mime::parse(raw.as_bytes()).unwrap();
+    for key in ["subject", "to", "cc"] {
         assert_eq!(parsed[key], expected[key], "{key}");
     }
     assert_eq!(parsed["from"][0], expected["from"]);
     assert_eq!(parsed["replyTo"][0], expected["replyTo"]);
-    assert_eq!(parsed["text"].as_str().unwrap().trim_end(), "Café");
-    assert_eq!(parsed["html"].as_str().unwrap().trim_end(), "<b>Café</b>");
+    assert_eq!(parsed["text"], "Café");
+    assert_eq!(parsed["html"], "<b>Café</b>");
+    assert_eq!(
+        parsed["attachments"],
+        json!([{"filename":"notes.bin","contentType":"application/octet-stream","dataBase64":"AP8="}])
+    );
 }
 
 #[test]
@@ -45,16 +58,10 @@ fn decodes_external_eml_without_generating_a_second_body() {
 
 #[test]
 fn rejects_injection_malformed_transfer_and_excessive_inputs() {
-    for path in [
-        "/from/name",
-        "/to/0/address",
-        "/subject",
-        "/attachments/0/filename",
-        "/attachments/0/contentType",
-    ] {
+    for path in ["/from/name", "/to/0/address", "/subject"] {
         let mut input = draft();
         *input.pointer_mut(path).unwrap() = "a@example.test\r\nBcc: other@example.test".into();
-        assert_eq!(compose(input).unwrap_err(), INVALID);
+        assert_eq!(headers(input).unwrap_err(), INVALID);
     }
     assert!(mime::parse(b"not a message").is_err());
     assert!(mime::parse(b"Content-Transfer-Encoding: base64\r\n\r\n@@@").is_err());
@@ -63,8 +70,8 @@ fn rejects_injection_malformed_transfer_and_excessive_inputs() {
         LIMIT
     );
     let mut input = draft();
-    input["text"] = "x".repeat(MAX_BYTES).into();
-    assert_eq!(compose(input).unwrap_err(), LIMIT);
+    input["subject"] = "é".repeat(257).into();
+    assert_eq!(headers(input).unwrap_err(), INVALID);
     for raw in [
         "Subject: x\n\n.\n",
         "Subject: x\r\n\r\n.\rMAIL",
@@ -76,8 +83,7 @@ fn rejects_injection_malformed_transfer_and_excessive_inputs() {
 
 fn submission() -> Value {
     json!({"host":"127.0.0.1", "port":465, "security":"tls", "credential":"mail", "username":"test",
-        "envelope":{"from":"sender@example.test", "to":["target@example.test"]},
-        "rawBase64":STANDARD.encode("Subject: hello\r\n\r\n.\r\n")})
+        "envelope":{"from":"sender@example.test", "to":["target@example.test"]}})
 }
 
 #[test]
@@ -90,7 +96,10 @@ fn rejects_unknown_fields_and_unencrypted_modes() {
     ] {
         let mut input = submission();
         input.pointer_mut(path).unwrap()[key] = value.into();
-        assert!(serde_json::from_value::<Request>(json!({"action":"send","input":input})).is_err());
+        assert!(
+            serde_json::from_value::<Request>(json!({"action":"openSendStream","input":input}))
+                .is_err()
+        );
     }
     assert!(
         serde_json::from_value::<Request>(
@@ -102,12 +111,7 @@ fn rejects_unknown_fields_and_unencrypted_modes() {
 
 #[tokio::test]
 async fn checks_validate_envelopes_and_never_request_credentials_or_connect() {
-    let input: smtp::Submission = serde_json::from_value(submission()).unwrap();
-    let secret = || async { panic!("checks must not read secrets") };
-    assert_eq!(
-        input.send(Some(&HashMap::new()), secret).await.unwrap_err(),
-        "native.plugins.testNetworkBlocked"
-    );
+    let state = State::default();
     for (status, error) in [
         (250, None),
         (550, Some("native.plugins.smtpFailed")),
@@ -120,24 +124,32 @@ async fn checks_validate_envelopes_and_never_request_credentials_or_connect() {
                 body: "private reply".into(),
             },
         )]);
-        assert_eq!(
-            input.send(Some(&responses), secret).await.err().as_deref(),
-            error
-        );
+        let id = open(&state);
+        state
+            .write(id, true, &STANDARD.encode("Subject: hello\r\n\r\n.\r\n"))
+            .unwrap();
+        let result = state
+            .take(id, true)
+            .unwrap()
+            .finish(Some(&responses), async |_| {
+                panic!("unexpected credential lookup")
+            })
+            .await;
+        assert_eq!(result.err().as_deref(), error);
+        assert!(state.take(id, true).is_err());
     }
     let mut invalid = submission();
     invalid["envelope"]["to"][0] = "target@example.test\r\nDATA".into();
-    let input: smtp::Submission = serde_json::from_value(invalid).unwrap();
     assert_eq!(
-        input.send(Some(&HashMap::new()), secret).await.unwrap_err(),
+        state
+            .open(serde_json::from_value(invalid).unwrap(), true)
+            .unwrap_err(),
         INVALID
     );
 }
 
 fn settings() -> smtp::Settings {
-    let mut input = submission();
-    input.as_object_mut().unwrap().remove("rawBase64");
-    serde_json::from_value(input).unwrap()
+    serde_json::from_value(submission()).unwrap()
 }
 
 fn open(state: &State) -> Uuid {
@@ -180,7 +192,6 @@ async fn streamed_checks_use_only_their_fixture_and_consume_the_handle_once() {
     assert!(state.take(id, false).is_err());
 
     let mut oauth = submission();
-    oauth.as_object_mut().unwrap().remove("rawBase64");
     oauth["auth"] = "oauth".into();
     let id = serde_json::from_value(
         state
@@ -239,6 +250,36 @@ async fn invalid_chunks_discard_the_spool_before_credentials_or_smtp() {
             MALFORMED
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn staging_survives_an_upstream_read_that_owns_the_invocation_gate() {
+    let state = State::default();
+    let id = open(&state);
+    let read = state.source.begin();
+    tokio::task::yield_now().await;
+    tokio::time::advance(smtp::IDLE * 2).await;
+    tokio::task::yield_now().await;
+    drop(read);
+    state.write(id, true, "YQ==").unwrap();
+    assert!(state.take(id, true).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn staging_expires_only_after_nonempty_writes_stop() {
+    let state = State::default();
+    let id = open(&state);
+    for byte in b"Subject: hi\r\n\r\n" {
+        tokio::task::yield_now().await;
+        tokio::time::advance(smtp::IDLE / 2).await;
+        state.write(id, true, &STANDARD.encode([*byte])).unwrap();
+    }
+    tokio::task::yield_now().await;
+    tokio::time::advance(smtp::IDLE / 2).await;
+    state.write(id, true, "").unwrap();
+    tokio::time::advance(smtp::IDLE / 2 + std::time::Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(state.take(id, true).is_err());
 }
 
 #[tokio::test(start_paused = true)]

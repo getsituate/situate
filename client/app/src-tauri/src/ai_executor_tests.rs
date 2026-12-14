@@ -199,7 +199,7 @@ fn a_later_smtp_rejection_does_not_hide_unconfirmed_writes_or_token_rotation() {
         &json!({"operation":"protocol","protocol":"outbox","request":{"action":"send"}}),
         &Err("native.plugins.smtpFailed".into()),
     );
-    for operation in ["http", "httpBytes", "socketWrite"] {
+    for operation in ["http", "socketWrite"] {
         let prior = observation(
             "1",
             &json!({"operation":operation,"method":"POST"}),
@@ -220,11 +220,21 @@ fn a_later_smtp_rejection_does_not_hide_unconfirmed_writes_or_token_rotation() {
         }
     }
     for (group, action, method, code) in [
-        ("outbox", "send", "", "native.plugins.protocolTimeout"),
-        ("http", "request", "PUT", "native.plugins.networkFailed"),
         (
-            "oauth",
-            "request",
+            "outbox",
+            "finishSendStream",
+            "",
+            "native.plugins.protocolTimeout",
+        ),
+        (
+            "http",
+            "openDownload",
+            "PUT",
+            "native.plugins.httpUncertain",
+        ),
+        (
+            "http",
+            "openDownload",
             "GET",
             "native.plugins.oauthRefreshUncertain",
         ),
@@ -289,17 +299,54 @@ fn delivery_errors_reach_views_and_consumers_even_if_a_service_catches_them() {
 fn a_service_can_recover_from_a_failed_http_read_but_not_hide_an_uncertain_write() {
     let mut state = InvocationState::default();
     for method in ["GET", "REPORT", "PUT"] {
-        let request = json!({"operation":"protocol","protocol":"http","request":{"action":"request","input":{"method":method}}});
+        let request = json!({"operation":"protocol","protocol":"http","request":{"action":"openDownload","input":{"method":method}}});
         state.observations.push(observation(
             "http",
             &request,
-            &Err("native.plugins.networkFailed".into()),
+            &Err(if method == "PUT" {
+                "native.plugins.httpUncertain"
+            } else {
+                "native.plugins.networkFailed"
+            }
+            .into()),
         ));
         assert_eq!(
             state.host_error_preventing_result(None).is_some(),
             method == "PUT"
         );
     }
+}
+
+#[test]
+fn read_failures_are_recoverable_without_erasing_uncertain_effects() {
+    let mut state = InvocationState::default();
+    for request in [
+        json!({"operation":"socketRead"}),
+        json!({"operation":"protocol","protocol":"websocket","request":{"action":"receive"}}),
+        json!({"operation":"protocol","protocol":"http","request":{"action":"openDownload","input":{"method":"GET"}}}),
+        json!({"operation":"protocol","protocol":"http","request":{"action":"read"}}),
+        json!({"operation":"protocol","protocol":"http","request":{"action":"openDownload","input":{"method":"POST"}}}),
+    ] {
+        let error = Err("native.plugins.networkFailed".into());
+        assert_eq!(ledger_receipt(&request, &error)["uncertain"], false);
+        state.observe(observation("read", &request, &error));
+    }
+    assert_eq!(state.host_error_preventing_result(None), None);
+    let send = json!({"operation":"protocol","protocol":"websocket","request":{"action":"send"}});
+    state.observe(observation(
+        "send",
+        &send,
+        &Err("native.plugins.networkFailed".into()),
+    ));
+    state.observe(observation(
+        "read",
+        &json!({"operation":"socketRead"}),
+        &Err(CANCELLED.into()),
+    ));
+    assert_eq!(
+        state.host_error_preventing_result(None).as_deref(),
+        Some("native.plugins.networkFailed")
+    );
 }
 
 #[test]
@@ -318,7 +365,7 @@ fn protocol_receipts_exclude_payloads_and_distinguish_rejected_from_uncertain_de
         state.observations.push(receipt);
     }
     assert_eq!(state.host_error_preventing_result(None), None);
-    let send = request("outbox", "send");
+    let send = request("outbox", "finishSendStream");
     for (code, unknown) in [
         ("native.plugins.smtpFailed", false),
         ("native.plugins.smtpUncertain", true),
@@ -471,7 +518,19 @@ fn failed_staging_is_recoverable_but_interrupted_streaming_is_not() {
             "native.plugins.smtpUncertain",
             true,
         ),
-        ("http", "writeStream", "native.plugins.networkFailed", true),
+        ("http", "writeStream", "native.plugins.networkFailed", false),
+        (
+            "http",
+            "finishStream",
+            "native.plugins.networkFailed",
+            false,
+        ),
+        (
+            "oauth",
+            "revoke",
+            "native.plugins.oauthRevokeUncertain",
+            true,
+        ),
         ("http", "abort", "native.plugins.httpUncertain", true),
         ("http", "abort", "native.plugins.hostCancelled", false),
     ] {

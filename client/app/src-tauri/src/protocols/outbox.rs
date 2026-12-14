@@ -22,6 +22,7 @@ const MAX_BYTES: usize = 1024 * 1024;
 const MAX_RECIPIENTS: usize = 100;
 
 pub(super) struct State {
+    pub(super) source: super::SourceActivity,
     streams: Arc<Mutex<HashMap<Uuid, smtp::Spool>>>,
     slots: Arc<Semaphore>,
 }
@@ -29,6 +30,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            source: super::SourceActivity::default(),
             streams: Arc::default(),
             slots: Arc::new(Semaphore::new(SLOTS)),
         }
@@ -43,12 +45,11 @@ impl Default for State {
     deny_unknown_fields
 )]
 enum Request {
-    Compose(mime::Draft),
+    ComposeHeaders(mime::Draft),
     Parse {
         #[serde(rename = "rawBase64")]
         raw_base64: String,
     },
-    Send(smtp::Submission),
     OpenSendStream(smtp::Settings),
     WriteSendStream {
         id: Uuid,
@@ -81,11 +82,13 @@ impl State {
         }
         streams.insert(id, spool);
         let weak = Arc::downgrade(&self.streams);
+        let source = self.source.clone();
         tokio::spawn(async move {
             loop {
                 match tokio::time::timeout(smtp::IDLE, activity.changed()).await {
                     Ok(Ok(())) => continue,
                     Ok(Err(_)) => return,
+                    Err(_) if source.active(smtp::IDLE) => continue,
                     Err(_) => {
                         if let Some(streams) = weak.upgrade()
                             && let Ok(mut streams) = streams.lock()
@@ -149,14 +152,8 @@ impl State {
                     .await?;
                 Ok(Value::Null)
             }
-            Request::Compose(draft) => mime::compose(draft),
+            Request::ComposeHeaders(draft) => mime::compose_headers(draft),
             Request::Parse { raw_base64 } => mime::parse(&decode(&raw_base64)?),
-            Request::Send(submission) => {
-                submission
-                    .send(access.responses, || submission.settings.secret(access))
-                    .await?;
-                Ok(Value::Null)
-            }
         }
     }
 }

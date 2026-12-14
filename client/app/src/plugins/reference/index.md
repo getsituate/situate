@@ -31,16 +31,16 @@ Use `agent-tools` for the native tools offered in the current chat, or `read_plu
 - `context.credentials`: `context.credentials.get`, `context.credentials.set`, `context.credentials.remove`
 - `context.process`: `context.process.capability`, `context.process.run`
 - `context.documents`: `context.documents.fromFile`, `context.documents.fromHttp`
-- `context.http`: `context.http.request`, `context.http.requestBytes`, `context.http.openDownload`, `context.http.read`, `context.http.openUpload`, `context.http.streamUpload`, `context.http.write`, `context.http.finish`, `context.http.abort`
-- `context.oauth`: `context.oauth.authorize`, `context.oauth.beginDevice`, `context.oauth.finishDevice`, `context.oauth.cancelDevice`, `context.oauth.request`, `context.oauth.revoke`, `context.oauth.remove`
-- `context.imap`: `context.imap.listMailboxes`, `context.imap.search`, `context.imap.searchPages`, `context.imap.streamRaw`, `context.imap.fetchMetadata`, `context.imap.fetchRaw`
-- `context.mime`: `context.mime.compose`, `context.mime.parse`, `context.mime.composeStream`, `context.mime.parseStream`
-- `context.smtp`: `context.smtp.send`, `context.smtp.sendStream`
+- `context.http`: `context.http.request`
+- `context.oauth`: `context.oauth.authorize`, `context.oauth.beginDevice`, `context.oauth.finishDevice`, `context.oauth.cancelDevice`, `context.oauth.revoke`, `context.oauth.remove`
+- `context.imap`: `context.imap.connect`
+- `context.mime`: `context.mime.compose`, `context.mime.parse`, `context.mime.parseStream`
+- `context.smtp`: `context.smtp.send`
 - `context.xml`: `context.xml.parse`, `context.xml.stringify`
 - `context.icalendar`: `context.icalendar.parse`, `context.icalendar.stringify`
 - `context.vcard`: `context.vcard.parse`, `context.vcard.stringify`
-- `context.websocket`: `context.websocket.open`, `context.websocket.send`, `context.websocket.receive`, `context.websocket.close`
-- `context.network`: `context.network.request`, `context.network.requestBytes`, `context.network.connectTcp`, `context.network.connectTls`
+- `context.websocket`: `context.websocket.connect`
+- `context.network`: `context.network.request`, `context.network.connectTcp`, `context.network.connectTls`
 - `context.dependencies`: `context.dependencies.invoke`
 - `context.gmail`: `context.gmail.invoke`
 - `context.preview`: `context.preview.open`, `context.preview.step`, `context.preview.close`

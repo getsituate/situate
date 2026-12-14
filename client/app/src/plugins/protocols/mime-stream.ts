@@ -1,21 +1,15 @@
-import type { MimeDraft, MimeMailbox } from "./outbox";
-
-export interface MimeStreamAttachment {
-  readonly filename: string;
-  readonly contentType: string;
-  readonly bytes: AsyncIterable<Uint8Array>;
-}
-
-export interface MimeStreamDraft {
-  readonly from: MimeMailbox;
-  readonly to: readonly MimeMailbox[];
-  readonly cc?: readonly MimeMailbox[];
-  readonly replyTo?: MimeMailbox;
-  readonly subject: string;
-  readonly text: AsyncIterable<Uint8Array>;
-  readonly attachments?:
-    readonly MimeStreamAttachment[] | AsyncIterable<MimeStreamAttachment>;
-}
+import { serviceError } from "./errors";
+import {
+  blocks,
+  managedStream,
+  guarded,
+  decodeBytes,
+  encodeBytes,
+  type ByteSource,
+  type ByteStream,
+} from "./bytes";
+import type { MimeDraft, MimeDraftAttachment, MimeMailbox } from "./outbox";
+import type { ProtocolCall } from "./transport";
 
 export interface MimeStreamHeader {
   readonly name: string;
@@ -35,22 +29,20 @@ export type MimeStreamEvent =
     }
   | { readonly type: "end"; readonly depth: number };
 
-export interface MimeStreams {
-  composeStream(draft: MimeStreamDraft): AsyncIterable<Uint8Array>;
-  parseStream(raw: AsyncIterable<Uint8Array>): AsyncIterable<MimeStreamEvent>;
-}
-
 const encoder = new TextEncoder();
 const headerLimit = 64 * 1024;
-const boundary = "=_situate_mixed";
+// Neither delimiter can occur in a Base64 body.
+const mixed = "=_situate_mixed";
+const alternative = "=_situate_alternative";
+const transfer = "\r\nContent-Transfer-Encoding: base64\r\n\r\n";
 const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+/;
 
 function invalid(): never {
-  throw new Error("native.plugins.mimeInvalid");
+  throw serviceError("native.plugins.mimeInvalid");
 }
 
 function limit(): never {
-  throw new RangeError("native.plugins.networkLimit");
+  throw serviceError("native.plugins.networkLimit");
 }
 
 function binary(bytes: Uint8Array): string {
@@ -66,38 +58,42 @@ function octets(value: string): Uint8Array {
   return bytes;
 }
 
-function checkChunk(bytes: Uint8Array) {
-  if (
-    !ArrayBuffer.isView(bytes) ||
-    Object.prototype.toString.call(bytes) !== "[object Uint8Array]"
-  )
-    throw new TypeError("ipc_invalid_arguments");
+async function* utf8(value: string) {
+  while (value.length) {
+    const bytes = new Uint8Array(Math.min(value.length * 3, 65536));
+    const { read, written } = encoder.encodeInto(value, bytes);
+    yield bytes.subarray(0, written);
+    value = value.slice(read);
+  }
 }
 
-async function* base64(source: AsyncIterable<Uint8Array>) {
-  // 57 bytes encode to one 76-character line without padding.
-  const block = new Uint8Array(57 * 1024);
+async function* base64(source: ByteSource) {
+  // 57 bytes encode to one 76-character line. Emit even partial lines so a
+  // slow producer keeps SMTP staging alive, withholding only incomplete sextets.
+  const buffer = new Uint8Array(57 * 1024);
   let used = 0;
-  for await (const bytes of source) {
-    checkChunk(bytes);
+  for await (const bytes of blocks(source)) {
     for (let i = 0; i < bytes.length;) {
-      const count = Math.min(bytes.length - i, block.length - used);
-      block.set(bytes.subarray(i, i + count), used);
+      const sent = Math.floor((used * 4) / 3);
+      const count = Math.min(bytes.length - i, buffer.length - used);
+      buffer.set(bytes.subarray(i, i + count), used);
       i += count;
       used += count;
-      if (used === block.length) {
-        yield octets(btoa(binary(block)).replace(/.{76}/g, "$&\r\n"));
-        used = 0;
-      }
+      const encoded = encodeBytes(buffer.subarray(0, used))
+        .slice(0, Math.floor((used * 4) / 3))
+        .replace(/.{76}/g, "$&\r\n");
+      yield octets(encoded.slice(sent));
+      buffer.copyWithin(0, used - (used % 57), used);
+      used %= 57;
     }
   }
-  if (used)
+  if (used % 3)
     yield octets(
-      btoa(binary(block.subarray(0, used))).replace(/.{76}(?=.)/g, "$&\r\n"),
+      encodeBytes(buffer.subarray(0, used)).slice(Math.floor((used * 4) / 3)),
     );
 }
 
-function attachmentHeaders({ filename, contentType }: MimeStreamAttachment) {
+function attachmentHeaders({ filename, contentType }: MimeDraftAttachment) {
   if (
     typeof filename !== "string" ||
     !filename ||
@@ -128,64 +124,83 @@ function mailbox({ address, name }: MimeMailbox) {
   return { address, name };
 }
 
-type Compose = (draft: MimeDraft) => Promise<Uint8Array>;
+async function* canonicalBody(value: string | ByteSource) {
+  const source = typeof value === "string" ? utf8(value) : blocks(value);
+  let afterCR = false;
+  for await (const chunk of source) {
+    const bytes = new Uint8Array(chunk.length * 2);
+    let used = 0;
+    for (const byte of chunk) {
+      if (afterCR && byte !== 10) bytes[used++] = 10;
+      if (!afterCR && byte === 10) bytes[used++] = 13;
+      bytes[used++] = byte;
+      afterCR = byte === 13;
+    }
+    yield bytes.subarray(0, used);
+  }
+  if (afterCR) yield Uint8Array.of(10);
+}
 
-async function messageHeaders(
-  compose: Compose,
-  { from, to, cc = [], replyTo, subject }: MimeStreamDraft,
-) {
+function bodyHeaders(format: "plain" | "html") {
+  return `Content-Type: text/${format}; charset=utf-8${transfer}`;
+}
+
+function multipart(kind: "mixed" | "alternative", boundary: string) {
+  return `Content-Type: multipart/${kind}; boundary="${boundary}"\r\n\r\n--${boundary}\r\n`;
+}
+
+export async function* compose(
+  call: ProtocolCall,
+  { from, to, cc = [], replyTo, subject, text, html, attachments }: MimeDraft,
+): ByteStream {
   if (
     !Array.isArray(to) ||
     !Array.isArray(cc) ||
     to.length + cc.length > 100 ||
     typeof subject !== "string" ||
-    subject.length > 512
+    subject.length > 512 ||
+    (text === undefined && html === undefined)
   )
     invalid();
-  const sample = await compose({
+  const headers = await call<string>("composeHeaders", {
     from: mailbox(from),
     to: to.map(mailbox),
     cc: cc.map(mailbox),
     replyTo: replyTo && mailbox(replyTo),
     subject,
-    text: "x",
   });
-  const raw = binary(sample);
-  const end = raw.indexOf("\r\n\r\n");
-  if (end < 1) invalid();
-  const fields = raw
-    .slice(0, end)
-    .split(/\r\n(?![ \t])/)
-    .filter((field) => !/^(?:content-[^:]+|mime-version):/i.test(field));
-  fields.push(
-    "MIME-Version: 1.0",
-    `Content-Type: multipart/mixed; boundary="${boundary}"`,
-  );
-  const headers = fields.join("\r\n") + "\r\n\r\n";
-  if (headers.length > headerLimit) limit();
-  return octets(headers);
-}
-
-export function createMimeStreams(compose: Compose): MimeStreams {
-  return {
-    async *composeStream(draft) {
-      yield await messageHeaders(compose, draft);
-      // A delimiter cannot occur in a Base64 body: '-' is outside its alphabet.
-      const transfer = "\r\nContent-Transfer-Encoding: base64\r\n\r\n";
-      yield octets(
-        `--${boundary}\r\nContent-Type: text/plain; charset=utf-8${transfer}`,
-      );
-      yield* base64(draft.text);
-      for await (const file of draft.attachments ?? []) {
-        yield octets(
-          `\r\n--${boundary}\r\n${attachmentHeaders(file)}${transfer}`,
-        );
-        yield* base64(file.bytes);
-      }
-      yield octets(`\r\n--${boundary}--\r\n`);
-    },
-    parseStream,
-  };
+  if (
+    typeof headers !== "string" ||
+    !headers.endsWith("\r\n") ||
+    headers.includes("\r\n\r\n")
+  )
+    invalid();
+  const files =
+    attachments !== undefined &&
+    (!Array.isArray(attachments) || attachments.length > 0);
+  const both = text !== undefined && html !== undefined;
+  const prefix =
+    headers +
+    (files ? multipart("mixed", mixed) : "") +
+    (both ? multipart("alternative", alternative) : "") +
+    bodyHeaders(text === undefined ? "html" : "plain");
+  if (encoder.encode(prefix.split("\r\n\r\n", 1)[0]).length + 4 > headerLimit)
+    limit();
+  yield new Uint8Array(encoder.encode(prefix));
+  if (text !== undefined) yield* base64(managedStream(canonicalBody(text)));
+  if (both) yield octets(`\r\n--${alternative}\r\n${bodyHeaders("html")}`);
+  if (html !== undefined) yield* base64(managedStream(canonicalBody(html)));
+  if (both) yield octets(`\r\n--${alternative}--`);
+  if (files) {
+    const filesSource =
+      Symbol.asyncIterator in attachments ? guarded(attachments) : attachments;
+    for await (const file of filesSource) {
+      yield octets(`\r\n--${mixed}\r\n${attachmentHeaders(file)}${transfer}`);
+      yield* base64(file.bytes);
+    }
+    yield octets(`\r\n--${mixed}--`);
+  }
+  yield octets("\r\n");
 }
 
 function parseHeaders(block: string): MimeStreamHeader[] {
@@ -296,15 +311,9 @@ class Body {
     const end = data.length - (data.length % 4);
     this.carry = data.slice(end);
     const complete = data.slice(0, end);
-    let decoded: string;
-    try {
-      decoded = atob(complete);
-    } catch {
-      invalid();
-    }
-    if (btoa(decoded) !== complete) invalid();
+    const decoded = decodeBytes(complete, 32768, "native.plugins.mimeInvalid");
     this.padded = complete.endsWith("=") || this.padded;
-    return octets(decoded);
+    return decoded;
   }
 
   finish() {
@@ -312,9 +321,8 @@ class Body {
   }
 }
 
-async function* blocks(raw: AsyncIterable<Uint8Array>) {
-  for await (const bytes of raw) {
-    checkChunk(bytes);
+async function* fragments(raw: ByteSource) {
+  for await (const bytes of blocks(raw)) {
     for (let i = 0; i < bytes.length; i += 32768)
       yield binary(bytes.subarray(i, i + 32768));
   }
@@ -389,15 +397,15 @@ function startPart(headers: MimeStreamHeader[], stack: Multipart[]) {
   stack.push({ delimiter, started: false });
 }
 
-async function* parseStream(
-  raw: AsyncIterable<Uint8Array>,
+export async function* parseStream(
+  raw: ByteSource,
 ): AsyncIterable<MimeStreamEvent> {
   const stack: Multipart[] = [];
   let buffer = "";
   let readingHeaders = true;
   let firstLine = false;
   let body: Body | undefined;
-  for await (const block of blocks(raw)) {
+  for await (const block of fragments(raw)) {
     const eof = block === null;
     let searchFrom = Math.max(0, buffer.length - 3);
     buffer += block ?? "";

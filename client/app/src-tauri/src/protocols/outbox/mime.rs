@@ -1,6 +1,6 @@
-use super::{INVALID, LIMIT, MALFORMED, MAX_BYTES, MAX_RECIPIENTS, address, decode, field};
+use super::{INVALID, LIMIT, MALFORMED, MAX_BYTES, MAX_RECIPIENTS, address, field};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use lettre::message::{Attachment, Mailbox, Message, MultiPart, SinglePart, header::ContentType};
+use lettre::message::{Mailbox, Message, SinglePart};
 use mail_parser::{AddressList, MessageParser, PartKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,31 +25,6 @@ impl Recipient {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct File {
-    filename: String,
-    content_type: String,
-    data_base64: String,
-}
-
-impl File {
-    fn part(self, remaining: &mut usize) -> Result<SinglePart, String> {
-        field(&self.filename, 200)?;
-        field(&self.content_type, 127)?;
-        if self.filename.is_empty()
-            || self.filename.contains(['"', '\\', '/'])
-            || self.content_type.contains([';', '*'])
-        {
-            return Err(INVALID.into());
-        }
-        let kind = ContentType::parse(&self.content_type).map_err(|_| INVALID)?;
-        let bytes = decode(&self.data_base64)?;
-        *remaining = remaining.checked_sub(bytes.len()).ok_or(LIMIT)?;
-        Ok(Attachment::new(self.filename).body(bytes, kind))
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Draft {
     from: Recipient,
     to: Vec<Recipient>,
@@ -57,17 +32,10 @@ pub(super) struct Draft {
     cc: Vec<Recipient>,
     reply_to: Option<Recipient>,
     subject: String,
-    text: Option<String>,
-    html: Option<String>,
-    #[serde(default)]
-    attachments: Vec<File>,
 }
 
-pub(super) fn compose(draft: Draft) -> Result<Value, String> {
-    if draft.to.is_empty()
-        || draft.to.len() + draft.cc.len() > MAX_RECIPIENTS
-        || draft.attachments.len() > MAX_ATTACHMENTS
-    {
+pub(super) fn compose_headers(draft: Draft) -> Result<Value, String> {
+    if draft.to.is_empty() || draft.to.len() + draft.cc.len() > MAX_RECIPIENTS {
         return Err(INVALID.into());
     }
     field(&draft.subject, 512)?;
@@ -84,41 +52,13 @@ pub(super) fn compose(draft: Draft) -> Result<Value, String> {
     if let Some(reply) = draft.reply_to {
         builder = builder.reply_to(reply.mailbox()?);
     }
-    let mut remaining = MAX_BYTES;
-    for body in draft.text.iter().chain(&draft.html) {
-        remaining = remaining.checked_sub(body.len()).ok_or(LIMIT)?;
-    }
-    let message = if draft.attachments.is_empty() {
-        match (draft.text, draft.html) {
-            (Some(text), Some(html)) => {
-                builder.multipart(MultiPart::alternative_plain_html(text, html))
-            }
-            (Some(text), None) => builder.singlepart(SinglePart::plain(text)),
-            (None, Some(html)) => builder.singlepart(SinglePart::html(html)),
-            _ => return Err(INVALID.into()),
-        }
-    } else {
-        let mixed = MultiPart::mixed();
-        let mut parts = match (draft.text, draft.html) {
-            (Some(text), Some(html)) => {
-                mixed.multipart(MultiPart::alternative_plain_html(text, html))
-            }
-            (Some(text), None) => mixed.singlepart(SinglePart::plain(text)),
-            (None, Some(html)) => mixed.singlepart(SinglePart::html(html)),
-            _ => return Err(INVALID.into()),
-        };
-        for file in draft.attachments {
-            parts = parts.singlepart(file.part(&mut remaining)?);
-        }
-        builder.multipart(parts)
-    }
-    .map_err(|_| MALFORMED)?;
-    let raw = message.formatted();
-    if raw.len() > MAX_BYTES {
-        return Err(LIMIT.into());
-    }
-    validate(&raw, true)?;
-    Ok(Value::String(STANDARD.encode(raw)))
+    // Lettre keeps the part's transfer encoding and content type separate from message headers.
+    let message = builder
+        .singlepart(SinglePart::plain(String::new()))
+        .map_err(|_| MALFORMED)?;
+    let headers = message.headers().to_string();
+    validate(format!("{headers}\r\n").as_bytes(), true)?;
+    Ok(Value::String(headers))
 }
 
 pub(super) fn validate(raw: &[u8], sending: bool) -> Result<(), String> {
@@ -181,6 +121,9 @@ fn mailboxes<'a>(lists: impl Iterator<Item = AddressList<'a>>) -> Result<Vec<Val
 }
 
 pub(super) fn parse(raw: &[u8]) -> Result<Value, String> {
+    if raw.len() > MAX_BYTES {
+        return Err(LIMIT.into());
+    }
     validate(raw, false)?;
     let msg = MessageParser::new()
         .max_depth(12)

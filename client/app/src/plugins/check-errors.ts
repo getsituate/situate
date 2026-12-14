@@ -86,6 +86,7 @@ export const protocolErrors = [
   "native.plugins.formatInvalid",
   "native.plugins.protocolTimeout",
   "native.plugins.oauthRefreshUncertain",
+  "native.plugins.oauthRevokeUncertain",
   "native.plugins.networkLimit",
   "native.plugins.spoolUnavailable",
   "native.plugins.httpUncertain",

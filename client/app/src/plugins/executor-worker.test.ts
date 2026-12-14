@@ -84,9 +84,9 @@ it("routes check sockets through the invocation host without falling back to pla
     try {
       await host.network.connectTls({host:"example.invalid", port:443});
     } catch (error) {
-      failure = error.message;
+      failure = [error.code, error.outcome, error.message];
     }
-    assert.equal(failure, "native.plugins.tlsFailed");
+    assert.equal(failure, ["tls", "none", "native.plugins.tlsFailed"]);
   `,
   );
   expect(send).toHaveBeenCalledExactlyOnceWith({
@@ -107,6 +107,7 @@ it("routes check sockets through the invocation host without falling back to pla
     invocationId: "tls",
     requestId: "1",
     error: "native.plugins.tlsFailed",
+    outcome: "none",
   });
   await vi.waitFor(() =>
     expect(send).toHaveBeenNthCalledWith(2, {

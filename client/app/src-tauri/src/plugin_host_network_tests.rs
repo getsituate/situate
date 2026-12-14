@@ -256,100 +256,25 @@ async fn tls_rejects_untrusted_certificates_and_wrong_names_and_accepts_a_truste
 }
 
 #[tokio::test]
-async fn http_bytes_posts_non_utf8_and_returns_binary_response() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/bytes", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (mut peer, _) = listener.accept().await.unwrap();
-        let mut headers = Vec::new();
-        while !headers.ends_with(b"\r\n\r\n") {
-            headers.push(peer.read_u8().await.unwrap());
-        }
-        assert!(headers.starts_with(b"POST /bytes HTTP/1.1"));
-        assert!(
-            String::from_utf8(headers)
-                .unwrap()
-                .to_lowercase()
-                .contains("x-test: yes")
-        );
-        let mut body = [0; 2];
-        peer.read_exact(&mut body).await.unwrap();
-        assert_eq!(body, [0, 255]);
-        peer.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n\xff\x00")
-            .await
-            .unwrap();
-    });
-    let response=call(&Network::default(),None,json!({"operation":"httpBytes","url":url,"method":"POST","headers":{"X-Test":"yes"},"bodyBase64":"AP8="})).await.unwrap();
-    assert_eq!(response, json!({"status":201,"bodyBase64":"/wA="}));
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn oversized_http_bytes_response_reports_the_network_limit() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (mut peer, _) = listener.accept().await.unwrap();
-        let mut headers = Vec::new();
-        while !headers.ends_with(b"\r\n\r\n") {
-            headers.push(peer.read_u8().await.unwrap());
-        }
-        peer.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
-            .await
-            .unwrap();
-        peer.write_all(&vec![0; LIMIT + 1]).await.unwrap();
-    });
-    let result = call(
-        &Network::default(),
-        None,
-        json!({"operation":"httpBytes","url":url}),
-    )
-    .await;
-    assert_eq!(result.unwrap_err(), "native.plugins.networkLimit");
-    server.await.unwrap();
-}
-
-#[tokio::test]
 async fn synthetic_checks_never_fall_back_to_loopback_or_text_responses() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let url = format!("http://127.0.0.1:{port}/");
     let network = Network::default();
-    let mut fixtures = Responses::from([(
+    let fixtures = Responses::from([(
         format!("GET {url}"),
         HttpFixture {
             status: 200,
             body: "plain".into(),
         },
     )]);
-    for request in [
-        connect_request(port, true),
-        connect_request(port, false),
-        json!({"operation":"httpBytes","url":url}),
-    ] {
+    for request in [connect_request(port, true), connect_request(port, false)] {
         assert_eq!(
             call(&network, Some(&fixtures), request).await.unwrap_err(),
             BLOCKED
         );
     }
     assert!(futures_util::poll!(Box::pin(listener.accept())).is_pending());
-    fixtures.insert(
-        format!("BYTES PUT {url}"),
-        HttpFixture {
-            status: 202,
-            body: "/w==".into(),
-        },
-    );
-    assert_eq!(
-        call(
-            &network,
-            Some(&fixtures),
-            json!({"operation":"httpBytes","url":url,"method":"PUT","bodyBase64":"AA=="})
-        )
-        .await
-        .unwrap(),
-        json!({"status":202,"bodyBase64":"/w=="})
-    );
 }
 
 #[tokio::test]
@@ -398,7 +323,6 @@ async fn ipc_rejects_forged_fields_bad_base64_and_excess_capacity() {
     for request in [
         json!({"operation":"socketConnect","host":"localhost","port":1,"tls":true,"insecure":true}),
         json!({"operation":"socketRead","socketId":"id","maxBytes":-1}),
-        json!({"operation":"httpBytes","body":[1],"url":"http://localhost/"}),
     ] {
         assert!(serde_json::from_value::<Request>(request).is_err());
     }

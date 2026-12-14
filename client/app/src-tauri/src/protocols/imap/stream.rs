@@ -1,6 +1,6 @@
 use super::{
-    CHANGED, FAILED, Filters, IDLE, LIMIT, Message, MessageDataItem, NonZeroU32, Result, STANDARD,
-    Session, Value, json, session::Stream,
+    CHANGED, FAILED, Filters, IDLE, LIMIT, Message, MessageDataItem, NonZeroU32, Request, Result,
+    STANDARD, Session, Value, json, session::Stream,
 };
 use base64::Engine as _;
 use imap_codec::imap_types::response::Data;
@@ -13,7 +13,7 @@ use uuid::Uuid;
 const BLOCK: u32 = 512 * 1024;
 const WINDOW: u32 = 4096;
 
-pub(super) enum Cursor {
+enum Cursor {
     Raw {
         uid: NonZeroU32,
         size: Option<u32>,
@@ -28,18 +28,16 @@ pub(super) enum Cursor {
 }
 
 impl Cursor {
-    pub(super) async fn raw(session: &mut Session<Stream>, message: Message) -> Result<Self> {
-        if session.examine(&message.mailbox).await? != message.uid_validity {
-            return Err(CHANGED.into());
-        }
-        Ok(Self::Raw {
+    fn raw(message: Message) -> Self {
+        Self::Raw {
             uid: message.uid,
             size: None,
             offset: 0,
-        })
+        }
     }
 
-    pub(super) async fn search(session: &mut Session<Stream>, filters: Filters) -> Result<Self> {
+    async fn search(session: &mut Session<Stream>, filters: Filters) -> Result<Self> {
+        filters.validate()?;
         let (validity, count) = session.examine_count(&filters.mailbox).await?;
         Ok(Self::Search {
             filters,
@@ -76,7 +74,7 @@ impl Cursor {
                 let uids = if *high == 0 {
                     Vec::new()
                 } else {
-                    filters.search(session, Some((low, *high))).await?
+                    filters.search(session, low, *high).await?
                 };
                 if uids.len() > (*high - remaining) as usize
                     || uids
@@ -141,16 +139,47 @@ async fn partial(
 
 struct Active {
     id: Uuid,
-    expires: Instant,
-    timer: DropGuard,
-    permit: OwnedSemaphorePermit,
+    _permit: OwnedSemaphorePermit,
     check: bool,
     session: Session<Stream>,
-    cursor: Cursor,
+    cursors: Vec<(Uuid, Cursor)>,
+}
+
+impl Active {
+    async fn select(&mut self, message: &Message) -> Result<()> {
+        for (_, cursor) in &self.cursors {
+            match cursor {
+                Cursor::Search { filters, .. } if filters.mailbox == message.mailbox => (),
+                _ => return Err(LIMIT.into()),
+            }
+        }
+        if self.session.examine(&message.mailbox).await? != message.uid_validity {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+
+    async fn page(&mut self, mut cursor: Cursor) -> Result<Value> {
+        let (value, done) = cursor.read(&mut self.session).await?;
+        let id = if done {
+            None
+        } else {
+            let id = Uuid::new_v4();
+            self.cursors.push((id, cursor));
+            Some(id)
+        };
+        Ok(json!({"id":id,"value":value}))
+    }
+}
+
+struct Parked {
+    active: Active,
+    expires: Instant,
+    _timer: DropGuard,
 }
 
 pub(super) struct Streams {
-    active: Arc<Mutex<Vec<Active>>>,
+    active: Arc<Mutex<Vec<Parked>>>,
     slots: Arc<Semaphore>,
 }
 
@@ -183,73 +212,132 @@ impl Streams {
         }
     }
 
-    fn take(&self, id: Uuid, check: bool) -> Result<Active> {
-        let mut active = self.active.lock().map_err(|_| FAILED)?;
-        let index = active
+    pub(super) fn open(
+        &self,
+        session: Session<Stream>,
+        check: bool,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<Value> {
+        let id = Uuid::new_v4();
+        self.park(Active {
+            id,
+            session,
+            check,
+            _permit: permit,
+            cursors: Vec::new(),
+        })?;
+        Ok(json!({"id":id}))
+    }
+
+    fn take(&self, check: bool, matches: impl Fn(&Active) -> bool) -> Result<Active> {
+        let mut entries = self.active.lock().map_err(|_| FAILED)?;
+        let index = entries
             .iter()
-            .position(|a| a.id == id && a.check == check)
+            .position(|entry| entry.active.check == check && matches(&entry.active))
             .ok_or(FAILED)?;
-        let entry = active.swap_remove(index);
+        let entry = entries.swap_remove(index);
         if entry.expires <= Instant::now() {
             return Err(FAILED.into());
         }
-        Ok(entry)
+        Ok(entry.active)
     }
 
     pub(super) fn close(&self, id: Uuid, check: bool) -> Result<Value> {
-        self.take(id, check)?;
+        // Cleanup in a finally block must not mask a preceding protocol failure.
+        self.active
+            .lock()
+            .map_err(|_| FAILED)?
+            .retain(|entry| entry.active.id != id || entry.active.check != check);
         Ok(Value::Null)
     }
 
     pub(super) async fn next(&self, id: Uuid, check: bool) -> Result<Value> {
-        let active = self.take(id, check)?;
-        drop(active.timer);
-        self.page(active.session, active.cursor, check, active.permit)
-            .await
+        self.advance(id, check, false).await
     }
 
-    pub(super) async fn page(
-        &self,
-        mut session: Session<Stream>,
-        mut cursor: Cursor,
-        check: bool,
-        permit: OwnedSemaphorePermit,
-    ) -> Result<Value> {
-        let (value, done) = cursor.read(&mut session).await?;
-        let id = if done {
-            None
+    async fn advance(&self, id: Uuid, check: bool, release: bool) -> Result<Value> {
+        let mut active = self.take(check, |entry| {
+            entry.cursors.iter().any(|(key, _)| *key == id)
+        })?;
+        let index = active
+            .cursors
+            .iter()
+            .position(|(key, _)| *key == id)
+            .ok_or(FAILED)?;
+        let (_, cursor) = active.cursors.swap_remove(index);
+        let value = if release {
+            Value::Null
         } else {
-            let mut active = self.active.lock().map_err(|_| FAILED)?;
-            if self.slots.is_closed() {
-                return Err(super::super::CANCELLED.into());
+            active.page(cursor).await?
+        };
+        self.park(active)?;
+        Ok(value)
+    }
+
+    pub(super) async fn execute(&self, request: Request, check: bool) -> Result<Value> {
+        let id = match &request {
+            Request::Connect { .. } => return Err(FAILED.into()),
+            Request::Next { id } => return self.next(*id, check).await,
+            Request::Release { id } => return self.advance(*id, check, true).await,
+            Request::Close { id } => return self.close(*id, check),
+            Request::Search { id, .. }
+            | Request::FetchRaw { id, .. }
+            | Request::ListMailboxes { id }
+            | Request::FetchMetadata { id, .. } => *id,
+        };
+        // Only a completed command can return the connection to the pool. Dropping
+        // a pending read discards the socket and any remaining response bytes.
+        let mut active = self.take(check, |entry| entry.id == id)?;
+        active.session.reset_budget();
+        let value = match request {
+            Request::ListMailboxes { .. } => super::list(&mut active.session).await?,
+            Request::Search { query, .. } => {
+                if !active.cursors.is_empty() {
+                    return Err(LIMIT.into());
+                }
+                let cursor = Cursor::search(&mut active.session, query).await?;
+                active.page(cursor).await?
             }
-            let id = Uuid::new_v4();
-            let expires = Instant::now() + IDLE;
-            let timer = CancellationToken::new();
-            active.push(Active {
-                id,
-                expires,
-                timer: timer.clone().drop_guard(),
-                permit,
-                check,
-                session,
-                cursor,
-            });
-            let entries = Arc::downgrade(&self.active);
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = timer.cancelled() => (),
-                    _ = tokio::time::sleep_until(expires) => {
-                        if let Some(entries) = entries.upgrade()
-                            && let Ok(mut active) = entries.lock()
-                        {
-                            active.retain(|entry| entry.id != id);
-                        }
+            Request::FetchMetadata { message, .. } => {
+                active.select(&message).await?;
+                super::metadata(&mut active.session, message).await?
+            }
+            Request::FetchRaw { message, .. } => {
+                active.select(&message).await?;
+                active.page(Cursor::raw(message)).await?
+            }
+            _ => return Err(FAILED.into()),
+        };
+        self.park(active)?;
+        Ok(value)
+    }
+
+    fn park(&self, entry: Active) -> Result<()> {
+        let mut active = self.active.lock().map_err(|_| FAILED)?;
+        if self.slots.is_closed() {
+            return Err(super::super::CANCELLED.into());
+        }
+        let id = entry.id;
+        let expires = Instant::now() + IDLE;
+        let timer = CancellationToken::new();
+        active.push(Parked {
+            active: entry,
+            expires,
+            _timer: timer.clone().drop_guard(),
+        });
+        let entries = Arc::downgrade(&self.active);
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = timer.cancelled() => (),
+                _ = tokio::time::sleep_until(expires) => {
+                    if let Some(entries) = entries.upgrade()
+                        && let Ok(mut active) = entries.lock()
+                    {
+                        active.retain(|entry| entry.active.id != id || entry.expires > Instant::now());
                     }
                 }
-            });
-            Some(id)
-        };
-        Ok(json!({"id":id,"value":value}))
+            }
+        });
+        Ok(())
     }
 }

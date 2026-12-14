@@ -1,14 +1,18 @@
-use super::{Access, HttpFixture};
+use super::{Access, HttpFixture, oauth::HttpGrant};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod secrets;
 mod transport;
 mod upload;
 use transport::{Download, Target};
@@ -16,6 +20,7 @@ use upload::{Deferred, Destination, Direct};
 
 const LIMIT: usize = 1 << 20;
 pub(super) const SLOTS: usize = 8;
+const UNCERTAIN: &str = "native.plugins.httpUncertain";
 const FAILED: &str = "native.plugins.networkFailed";
 const INVALID: &str = "ipc_invalid_arguments";
 const TOO_LARGE: &str = "native.plugins.networkLimit";
@@ -34,7 +39,44 @@ struct Request {
     #[serde(default)]
     follow_same_origin: bool,
     #[serde(default)]
-    body: String,
+    body_base64: String,
+    #[serde(default)]
+    auth: Auth,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum Auth {
+    #[default]
+    #[serde(skip)]
+    None,
+    #[serde(rename = "oauth")]
+    Oauth { connection: String },
+}
+
+trait Grants {
+    async fn binding(&self, connection: &str, url: &url::Url) -> Result<String, String>;
+    async fn grant(
+        &self,
+        connection: &str,
+        url: &url::Url,
+        expected: Option<&str>,
+    ) -> Result<HttpGrant, String>;
+}
+
+impl Grants for Access<'_> {
+    async fn binding(&self, connection: &str, url: &url::Url) -> Result<String, String> {
+        super::oauth::http_binding(self, connection, url).await
+    }
+
+    async fn grant(
+        &self,
+        connection: &str,
+        url: &url::Url,
+        expected: Option<&str>,
+    ) -> Result<HttpGrant, String> {
+        super::oauth::http_grant(self, connection, url, expected).await
+    }
 }
 
 fn get() -> String {
@@ -49,46 +91,61 @@ fn get() -> String {
     deny_unknown_fields
 )]
 enum Action {
-    Request(Request),
-    RequestBytes(Request),
     OpenDownload(Request),
-    OpenUpload {
-        url: String,
-        method: String,
-        #[serde(default)]
-        headers: BTreeMap<String, String>,
-        size: u64,
-    },
+    OpenUpload(Destination),
     OpenStream(Destination),
-    WriteStream {
-        id: Uuid,
-        chunk: String,
-    },
-    FinishStream {
-        id: Uuid,
-    },
-    Write {
-        id: Uuid,
-        chunk: String,
-    },
-    Read {
-        id: Uuid,
-    },
-    Finish {
-        id: Uuid,
-    },
-    Abort {
-        id: Uuid,
-    },
+    WriteStream { id: Uuid, chunk: String },
+    FinishStream { id: Uuid },
+    Write { id: Uuid, chunk: String },
+    Read { id: Uuid },
+    Finish { id: Uuid },
+    Abort { id: Uuid },
 }
 
 enum Transfer {
-    Download(Download),
-    Upload(Deferred),
+    Download(Box<Download>),
+    Upload(Box<Deferred>),
     Stream(Direct),
 }
 
+// The direct pump may race an abort while connecting. Only one can win
+// the transition from pending to dispatched or closed.
+#[derive(Clone, Default)]
+struct Dispatch(Arc<AtomicU8>);
+
+impl Dispatch {
+    const PENDING: u8 = 0;
+    const SENT: u8 = 1;
+    const CLOSED: u8 = 2;
+
+    fn start(&self) -> Result<(), String> {
+        self.0
+            .compare_exchange(
+                Self::PENDING,
+                Self::SENT,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .map(|_| ())
+            .map_err(|_| CANCELLED.into())
+    }
+
+    fn prevent_send(&self) {
+        let _ = self.0.compare_exchange(
+            Self::PENDING,
+            Self::CLOSED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+    }
+
+    fn close(&self) -> bool {
+        self.0.swap(Self::CLOSED, Ordering::SeqCst) == Self::SENT
+    }
+}
+
 struct Slot {
+    dispatch: Dispatch,
     check: bool,
     cancel: CancellationToken,
     transfer: Option<Transfer>,
@@ -98,15 +155,35 @@ struct Lease<'a> {
     state: &'a State,
     id: Uuid,
     cancel: CancellationToken,
+    dispatch: Dispatch,
     retained: bool,
 }
 
 impl Lease<'_> {
-    fn store(mut self, transfer: Transfer) -> Result<(), String> {
+    fn outcome(&self, result: Result<Value, String>) -> Result<Value, String> {
+        result.map_err(|error| {
+            if self.dispatch.close() {
+                UNCERTAIN.into()
+            } else {
+                error
+            }
+        })
+    }
+
+    fn download(&mut self, download: Download) -> Result<Value, String> {
+        let result = json!({"id":self.id,"status":download.status,"headers":download.headers});
+        self.store(Transfer::Download(Box::new(download)))?;
+        Ok(result)
+    }
+
+    fn store(&mut self, transfer: Transfer) -> Result<(), String> {
         let mut active = self.state.active.lock().map_err(|_| FAILED)?;
         let slot = active.get_mut(&self.id).ok_or(CANCELLED)?;
         if self.cancel.is_cancelled() {
             return Err(CANCELLED.into());
+        }
+        if matches!(transfer, Transfer::Download(_)) {
+            self.dispatch.close();
         }
         slot.transfer = Some(transfer);
         self.retained = true;
@@ -121,6 +198,9 @@ impl Drop for Lease<'_> {
             && !self.cancel.is_cancelled()
             && let Ok(mut active) = self.state.active.lock()
         {
+            if self.dispatch.close() {
+                self.state.lost.store(true, Ordering::SeqCst);
+            }
             active.remove(&self.id);
         }
     }
@@ -130,15 +210,18 @@ impl Drop for Lease<'_> {
 pub(super) struct State {
     active: Mutex<HashMap<Uuid, Slot>>,
     stopped: CancellationToken,
+    lost: AtomicBool,
+    pub(super) source: super::SourceActivity,
 }
 
 impl State {
     pub(super) fn stop(&self) -> bool {
         self.stopped.cancel();
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        let interrupted = active
-            .values()
-            .any(|slot| matches!(slot.transfer, Some(Transfer::Stream(Direct::Live(_)))));
+        let mut interrupted = self.lost.swap(false, Ordering::SeqCst);
+        for slot in active.values() {
+            interrupted |= slot.dispatch.close();
+        }
         active.clear();
         interrupted
     }
@@ -149,6 +232,7 @@ impl State {
             && let Ok(active) = self.active.lock()
             && let Some(slot) = active.get(&id)
         {
+            slot.dispatch.prevent_send();
             slot.cancel.cancel();
         }
     }
@@ -158,7 +242,7 @@ impl State {
         request: Value,
         access: &Access<'_>,
     ) -> Result<Value, String> {
-        self.run(request, access.responses).await
+        self.run(request, access.responses, access).await
     }
 
     fn reserve(&self, check: bool) -> Result<Lease<'_>, String> {
@@ -171,9 +255,11 @@ impl State {
         }
         let id = Uuid::new_v4();
         let cancel = self.stopped.child_token();
+        let dispatch = Dispatch::default();
         active.insert(
             id,
             Slot {
+                dispatch: dispatch.clone(),
                 check,
                 cancel: cancel.clone(),
                 transfer: None,
@@ -182,6 +268,7 @@ impl State {
         Ok(Lease {
             state: self,
             id,
+            dispatch,
             cancel,
             retained: false,
         })
@@ -198,6 +285,7 @@ impl State {
             Lease {
                 state: self,
                 id,
+                dispatch: slot.dispatch.clone(),
                 cancel: slot.cancel.clone(),
                 retained: false,
             },
@@ -205,12 +293,17 @@ impl State {
         ))
     }
 
-    async fn run(&self, request: Value, responses: Option<&Responses>) -> Result<Value, String> {
+    async fn run(
+        &self,
+        request: Value,
+        responses: Option<&Responses>,
+        grants: &impl Grants,
+    ) -> Result<Value, String> {
         let action: Action = serde_json::from_value(request).map_err(|_| INVALID)?;
         tokio::select! {
             biased;
             _ = self.stopped.cancelled() => Err(CANCELLED.into()),
-            result = self.dispatch(action, responses) => result,
+            result = self.dispatch(action, responses, grants) => result,
         }
     }
 
@@ -218,75 +311,71 @@ impl State {
         &self,
         action: Action,
         responses: Option<&Responses>,
+        grants: &impl Grants,
     ) -> Result<Value, String> {
         let check = responses.is_some();
-        let binary = matches!(action, Action::RequestBytes(_));
-        let streaming = matches!(action, Action::OpenDownload(_));
         match action {
-            Action::Request(input) | Action::RequestBytes(input) | Action::OpenDownload(input) => {
+            Action::OpenDownload(input) => {
                 let Request {
                     url,
                     method,
                     headers,
                     follow_same_origin,
-                    body,
+                    auth,
+                    body_base64,
                 } = input;
-                let target = Target::new(url, method, headers, follow_same_origin)?;
-                let bytes = if binary {
-                    decode(&body)?
-                } else {
-                    body.into_bytes()
-                };
-                if bytes.len() > LIMIT {
-                    return Err(TOO_LARGE.into());
-                }
-                if !streaming {
-                    return target.send(bytes, responses).await?.collect(binary).await;
-                }
-                let lease = self.reserve(check)?;
-                let download = target.send(bytes, responses).await?;
-                let result =
-                    json!({"id":lease.id,"status":download.status,"headers":download.headers});
-                lease.store(Transfer::Download(download))?;
-                Ok(result)
-            }
-            Action::OpenUpload {
-                url,
-                method,
-                headers,
-                size,
-            } => {
-                if size > (1_u64 << 53) - 1 {
-                    return Err(INVALID.into());
-                }
-                let target = Destination {
+                let mut lease = self.reserve(check)?;
+                let target = Target::new(
                     url,
                     method,
                     headers,
+                    follow_same_origin,
+                    lease.dispatch.clone(),
+                )?;
+                let bytes = decode(&body_base64)?;
+                if !bytes.is_empty() && target.forbids_body() {
+                    return Err(INVALID.into());
                 }
-                .target()?;
-                let lease = self.reserve(check)?;
-                let id = lease.id;
-                lease.store(Transfer::Upload(Deferred::open(target, size, check).await?))?;
-                Ok(json!(id))
+                let target = target.authorize(auth, grants, None).await?;
+                let result = target
+                    .send(bytes, responses)
+                    .await
+                    .and_then(|download| lease.download(download));
+                lease.outcome(result)
+            }
+            Action::OpenUpload(input) => {
+                let mut lease = self.reserve(check)?;
+                let (target, auth) = input.target(lease.dispatch.clone())?;
+                let upload = Deferred::open(target, auth, grants, check).await?;
+                lease.store(Transfer::Upload(Box::new(upload)))?;
+                Ok(json!(lease.id))
             }
             Action::OpenStream(input) => {
-                let target = input.target()?;
-                let lease = self.reserve(check)?;
-                let id = lease.id;
-                lease.store(Transfer::Stream(Direct::open(target, check)))?;
-                Ok(json!(id))
+                let mut lease = self.reserve(check)?;
+                let (target, auth) = input.target(lease.dispatch.clone())?;
+                let target = target.authorize(auth, grants, None).await?;
+                let result = lease
+                    .store(Transfer::Stream(Direct::open(
+                        target,
+                        check,
+                        self.source.clone(),
+                    )))
+                    .map(|_| json!(lease.id));
+                lease.outcome(result)
             }
             Action::Abort { id } => {
                 let mut active = self.active.lock().map_err(|_| FAILED)?;
-                let slot = active
-                    .get(&id)
-                    .filter(|slot| slot.check == check)
-                    .ok_or(INVALID)?;
+                let Some(slot) = active.get(&id) else {
+                    return Ok(Value::Null);
+                };
+                if slot.check != check {
+                    return Err(INVALID.into());
+                }
                 slot.cancel.cancel();
-                let closed = active.remove(&id).and_then(|slot| slot.transfer);
-                if matches!(closed, Some(Transfer::Stream(Direct::Live(_)))) {
-                    return Err("native.plugins.httpUncertain".into());
+                let interrupted = slot.dispatch.close();
+                active.remove(&id);
+                if interrupted {
+                    return Err(UNCERTAIN.into());
                 }
                 Ok(Value::Null)
             }
@@ -295,27 +384,29 @@ impl State {
             | Action::Finish { id }
             | Action::WriteStream { id, .. }
             | Action::FinishStream { id } => {
-                let (lease, transfer) = self.take(id, check)?;
+                let (mut lease, transfer) = self.take(id, check)?;
                 let cancel = lease.cancel.clone();
-                tokio::select! {
+                let result = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => Err(CANCELLED.into()),
-                    result = advance(lease, transfer, action, responses) => result,
-                }
+                    result = advance(&mut lease, transfer, action, responses, grants) => result,
+                };
+                lease.outcome(result)
             }
         }
     }
 }
 
 async fn advance(
-    lease: Lease<'_>,
+    lease: &mut Lease<'_>,
     transfer: Transfer,
     action: Action,
     responses: Option<&Responses>,
+    grants: &impl Grants,
 ) -> Result<Value, String> {
     match (transfer, action) {
         (Transfer::Download(mut download), Action::Read { .. }) => {
-            let Some(bytes) = download.read(None).await? else {
+            let Some(bytes) = download.read().await? else {
                 return Ok(Value::Null);
             };
             lease.store(Transfer::Download(download))?;
@@ -328,13 +419,17 @@ async fn advance(
         }
         (Transfer::Stream(mut stream), Action::WriteStream { chunk, .. }) => {
             if let Some(response) = stream.write(&nonempty(&chunk)?).await? {
-                return Ok(response);
+                return lease.download(response);
             }
             lease.store(Transfer::Stream(stream))?;
             Ok(Value::Null)
         }
-        (Transfer::Upload(upload), Action::Finish { .. }) => upload.finish(responses).await,
-        (Transfer::Stream(stream), Action::FinishStream { .. }) => stream.finish(responses).await,
+        (Transfer::Upload(upload), Action::Finish { .. }) => {
+            lease.download(upload.finish(responses, grants).await?)
+        }
+        (Transfer::Stream(stream), Action::FinishStream { .. }) => {
+            lease.download(stream.finish(responses).await?)
+        }
         _ => Err(INVALID.into()),
     }
 }

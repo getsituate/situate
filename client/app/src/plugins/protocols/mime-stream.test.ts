@@ -1,24 +1,26 @@
 import { expect, it, vi } from "vitest";
-import { createMimeStreams, type MimeStreamEvent } from "./mime-stream";
+import type { MimeStreamEvent } from "./mime-stream";
+import { create } from "./outbox";
+import type { ByteSource } from "./bytes";
 
-const encode = (value: string) => new TextEncoder().encode(value);
+const encode = (value: string) =>
+  new Uint8Array(new TextEncoder().encode(value));
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const draft = {
   from: { address: "sender@example.test" },
   to: [{ address: "reader@example.test" }],
   subject: "Stream",
 };
-const sample = encode(
-  "From: sender@example.test\r\nTo: reader@example.test\r\nSubject: Stream\r\nDate: Tue, 1 Jan 2030 00:00:00 +0000\r\nMessage-ID: <1@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nx\r\n",
-);
-const { parseStream, composeStream } = createMimeStreams(async () => sample);
+const sample =
+  "From: sender@example.test\r\nTo: reader@example.test\r\nSubject: Stream\r\nDate: Tue, 1 Jan 2030 00:00:00 +0000\r\nMessage-ID: <1@example.test>\r\nMIME-Version: 1.0\r\n";
+const { parseStream, compose } = create(vi.fn().mockResolvedValue(sample)).mime;
 
 async function* chunks(bytes: Uint8Array, size = 1) {
   for (let i = 0; i < bytes.length; i += size)
     yield bytes.subarray(i, i + size);
 }
 
-async function collect(raw: AsyncIterable<Uint8Array>) {
+async function collect(raw: ByteSource) {
   const events: MimeStreamEvent[] = [];
   const bytes: number[] = [];
   for await (const event of parseStream(raw)) {
@@ -29,7 +31,7 @@ async function collect(raw: AsyncIterable<Uint8Array>) {
 }
 
 it("streams repeated binary chunks through a large message without passing bodies to compose", async () => {
-  const compose = vi.fn(async () => sample);
+  const call = vi.fn().mockResolvedValue(sample);
   const bytes = Uint8Array.from({ length: 65537 }, (_, i) => i % 256);
   let pulls = 0;
   async function* file() {
@@ -38,7 +40,7 @@ it("streams repeated binary chunks through a large message without passing bodie
       yield bytes;
     }
   }
-  const raw = createMimeStreams(compose).composeStream({
+  const raw = create(call).mime.compose({
     ...draft,
     text: chunks(encode("héllo\r\n")),
     attachments: [
@@ -81,12 +83,93 @@ it("streams repeated binary chunks through a large message without passing bodie
   }
   expect(text(new Uint8Array(body))).toBe("héllo\r\n");
   expect(offset).toBe(17 * bytes.length);
-  expect(compose).toHaveBeenCalledExactlyOnceWith({
+  expect(call).toHaveBeenCalledExactlyOnceWith("composeHeaders", {
     ...draft,
     cc: [],
     replyTo: undefined,
-    text: "x",
   });
+});
+
+it("nests plain and HTML alternatives before attachments and keeps UTF-8 characters intact", async () => {
+  const plain = "a".repeat(65535) + "📨";
+  const message = compose({
+    ...draft,
+    text: plain,
+    html: chunks(encode("<b>hi</b>")),
+    attachments: [
+      {
+        filename: "file.bin",
+        contentType: "application/octet-stream",
+        bytes: Uint8Array.of(0, 255),
+      },
+    ],
+  });
+  const { events, bytes } = await collect(message);
+  expect(
+    events.flatMap((e) =>
+      e.type === "headers"
+        ? [
+            [
+              e.depth,
+              e.headers
+                .find((h) => h.name === "content-type")
+                ?.value.split(";")[0],
+            ],
+          ]
+        : [],
+    ),
+  ).toEqual([
+    [0, "multipart/mixed"],
+    [1, "multipart/alternative"],
+    [2, "text/plain"],
+    [2, "text/html"],
+    [1, "application/octet-stream"],
+  ]);
+  expect(bytes).toEqual([...encode(plain + "<b>hi</b>"), 0, 255]);
+});
+
+it("normalizes text and HTML newlines across byte splits without changing attachments", async () => {
+  const input = "é\nB\rC\r\nD\r\r\nE\r";
+  const canonical = "é\r\nB\r\nC\r\nD\r\n\r\nE\r\n";
+  const binary = Uint8Array.of(0, 10, 13, 13, 10, 255);
+  for (const bodies of [
+    { text: input, html: chunks(encode(input)) },
+    { text: chunks(encode(input)), html: input },
+    { text: encode(input), html: encode(input) },
+  ]) {
+    const { bytes } = await collect(
+      compose({
+        ...draft,
+        ...bodies,
+        attachments: [
+          {
+            filename: "raw.bin",
+            contentType: "application/octet-stream",
+            bytes: chunks(binary),
+          },
+        ],
+      }),
+    );
+    expect(bytes).toEqual([...encode(canonical + canonical), ...binary]);
+  }
+});
+
+it("reads an HTML-only message from a single byte array", async () => {
+  let raw = "";
+  for await (const chunk of compose({ ...draft, html: encode("<p>Hello</p>") }))
+    raw += text(chunk);
+  expect(raw).toContain("Content-Type: text/html; charset=utf-8\r\n");
+  expect(raw).not.toContain("multipart/");
+  expect((await collect(encode(raw))).bytes).toEqual([
+    ...encode("<p>Hello</p>"),
+  ]);
+});
+
+it("requires at least one body and accepts an empty string", async () => {
+  await expect(collect(compose(draft))).rejects.toThrow(
+    "native.plugins.mimeInvalid",
+  );
+  expect((await collect(compose({ ...draft, text: "" }))).bytes).toEqual([]);
 });
 
 const mixed =
@@ -175,7 +258,7 @@ it("preserves raw binary and near delimiters across byte splits, including neste
 });
 
 it("emits SMTP-safe Base64 lines, keeps encoded headers and quotes attachment parameters", async () => {
-  const message = composeStream({
+  const message = compose({
     ...draft,
     text: chunks(new Uint8Array(57 * 1024).fill(255), 1000),
     attachments: [
@@ -248,7 +331,7 @@ it("accepts more than 128 sibling parts from an async attachment source", async 
         bytes: chunks(new Uint8Array()),
       };
   }
-  const message = composeStream({
+  const message = compose({
     ...draft,
     text: chunks(encode("text")),
     attachments: attachments(),
@@ -270,7 +353,7 @@ it.each([
   { filename: "x\r\nBcc: other@example.test", contentType: "text/plain" },
   { filename: "x", contentType: "text/plain\r\nX: bad" },
 ])("refuses attachment header injection", async (file) => {
-  const message = composeStream({
+  const message = compose({
     ...draft,
     text: chunks(encode("")),
     attachments: [{ ...file, bytes: chunks(encode("")) }],
@@ -289,7 +372,7 @@ it("closes both iterators when the reader stops and never pulls the next block",
     }
   }
   for await (const event of parseStream(
-    composeStream({ ...draft, text: source() }),
+    compose({ ...draft, text: source() }),
   )) {
     if (event.type === "data") break;
   }

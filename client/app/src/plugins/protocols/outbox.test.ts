@@ -21,47 +21,47 @@ const submission = {
   raw: new Uint8Array([0, 255]),
 } as const;
 
-it("exchanges raw EML and attachment bytes as Base64 only on the wire", async () => {
+it("decodes bounded messages from byte arrays and fragmented streams", async () => {
   const file = {
     filename: "data.bin",
     contentType: "application/octet-stream",
   };
-  const bytes = new Uint8Array([10, 0, 255, 13]).subarray(1, 3);
   const attachments = [{ ...file, dataBase64: "AP8=" }];
   const parsed = { ...draft, from: [draft.from], cc: [], replyTo: [] };
-  const call = vi
-    .fn()
-    .mockResolvedValueOnce("/wA=")
-    .mockResolvedValueOnce({ ...parsed, attachments });
+  const call = vi.fn().mockResolvedValue({ ...parsed, attachments });
   const { mime } = create(call);
-  const raw = await mime.compose({
-    ...draft,
-    attachments: [{ ...file, bytes }],
-  });
-  expect(raw).toEqual(new Uint8Array([255, 0]));
-  expect(call).toHaveBeenNthCalledWith(1, "compose", { ...draft, attachments });
-  await expect(mime.parse(raw)).resolves.toEqual({
-    ...parsed,
-    attachments: [{ ...file, bytes }],
-  });
-  expect(call).toHaveBeenNthCalledWith(2, "parse", { rawBase64: "/wA=" });
+  async function* source() {
+    const chunk = Uint8Array.of(255);
+    yield chunk;
+    chunk[0] = 0;
+    yield chunk;
+  }
+  for (const raw of [Uint8Array.of(255, 0), source()]) {
+    await expect(mime.parse(raw)).resolves.toEqual({
+      ...parsed,
+      attachments: [{ ...file, bytes: Uint8Array.of(0, 255) }],
+    });
+    expect(call).toHaveBeenLastCalledWith("parse", { rawBase64: "/wA=" });
+  }
 });
 
 it("passes only the credential key and explicit envelope and never retries an uncertain send", async () => {
   const request = vi
     .fn()
-    .mockRejectedValue(new Error("native.plugins.smtpUncertain"));
+    .mockResolvedValueOnce("handle")
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(new Error("native.plugins.smtpUncertain"));
   const { smtp } = create(protocolCall("outbox", request));
   const extra = { ...submission, password: "must not cross IPC" };
   await expect(smtp.send(extra)).rejects.toThrow(
     "native.plugins.smtpUncertain",
   );
-  expect(request).toHaveBeenCalledTimes(1);
-  expect(request).toHaveBeenCalledWith({
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenNthCalledWith(1, {
     operation: "protocol",
     protocol: "outbox",
     request: {
-      action: "send",
+      action: "openSendStream",
       input: {
         host: "mail.example.test",
         port: 587,
@@ -70,26 +70,71 @@ it("passes only the credential key and explicit envelope and never retries an un
         auth: "xoauth2",
         credential: "mailToken",
         envelope: { from: "from@example.test", to: ["other@example.test"] },
-        rawBase64: "AP8=",
       },
     },
   });
+  expect(request.mock.calls.slice(1).map(([input]) => input.request)).toEqual([
+    { action: "writeSendStream", input: { id: "handle", chunk: "AP8=" } },
+    { action: "finishSendStream", input: { id: "handle" } },
+  ]);
 });
 
-it("bounds outgoing bytes before IPC and refuses malformed Base64 replies", async () => {
-  const call = vi.fn().mockResolvedValue("AB==");
-  const { smtp, mime } = create(call);
+it("bounds parse before IPC, closes an oversized stream and rejects malformed attachments", async () => {
+  const call = vi
+    .fn()
+    .mockResolvedValue({ attachments: [{ dataBase64: "AB==" }] });
+  const { mime } = create(call);
   const large = new Uint8Array(1024 * 1024 + 1);
-  await expect(smtp.send({ ...submission, raw: large })).rejects.toThrow(
-    "native.plugins.networkLimit",
-  );
-  await expect(mime.parse(large)).rejects.toThrow(
-    "native.plugins.networkLimit",
-  );
+  const closed = vi.fn();
+  async function* source() {
+    try {
+      yield large.subarray(1);
+      yield Uint8Array.of(1);
+      throw new Error("unexpected read");
+    } finally {
+      closed();
+    }
+  }
+  for (const raw of [large, source()]) {
+    await expect(mime.parse(raw)).rejects.toThrow(
+      "native.plugins.networkLimit",
+    );
+  }
+  expect(closed).toHaveBeenCalledOnce();
   expect(call).not.toHaveBeenCalled();
-  await expect(mime.compose(draft)).rejects.toThrow(
+  await expect(mime.parse(submission.raw)).rejects.toThrow(
     "native.plugins.mimeInvalid",
   );
+});
+
+it("stages progress between slow single-byte reads, even within a Base64 quartet", async () => {
+  let writes = 0;
+  let eml = "";
+  const call = vi.fn().mockImplementation(async (action, input) => {
+    if (action === "composeHeaders")
+      return "Subject: Stream\r\nMIME-Version: 1.0\r\n";
+    if (action === "openSendStream") return "handle";
+    if (action === "writeSendStream") {
+      writes++;
+      eml += atob(input.chunk);
+    }
+    return null;
+  });
+  async function* source() {
+    for (const byte of [97, 98, 99, 100]) {
+      const before = writes;
+      yield Uint8Array.of(byte);
+      expect(writes).toBeGreaterThan(before);
+    }
+  }
+  const { mime, smtp } = create(call);
+  await smtp.send({
+    ...submission,
+    raw: mime.compose({ ...draft, text: source(), html: "<p>Text</p>" }),
+  });
+  expect(eml).toContain("\r\n\r\nYWJjZA==\r\n--");
+  expect(eml).toContain("\r\n\r\nPHA+VGV4dDwvcD4=\r\n--");
+  expect(call).toHaveBeenLastCalledWith("finishSendStream", { id: "handle" });
 });
 
 it("waits for each write, splits large views and never replays finish", async () => {
@@ -104,7 +149,6 @@ it("waits for each write, splits large views and never replays finish", async ()
   async function* chunks() {
     yield bytes.subarray(1, block + 3);
     advanced = true;
-    yield new Uint8Array();
     yield Uint8Array.of(10);
   }
   const call = vi
@@ -115,7 +159,7 @@ it("waits for each write, splits large views and never replays finish", async ()
     .mockResolvedValueOnce(null)
     .mockRejectedValueOnce(new Error("native.plugins.smtpUncertain"));
   const extra = { ...submission, password: "private" };
-  const sending = create(call).smtp.sendStream(extra, chunks());
+  const sending = create(call).smtp.send({ ...extra, raw: chunks() });
   await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
   expect(advanced).toBe(false);
   resume();
@@ -152,7 +196,7 @@ it("discards a staged message when its source fails, even if cleanup fails", asy
     throw new Error("source failed");
   }
   await expect(
-    create(call).smtp.sendStream(submission, chunks()),
+    create(call).smtp.send({ ...submission, raw: chunks() }),
   ).rejects.toThrow("source failed");
   expect(call.mock.calls).toEqual([
     ["openSendStream", expect.any(Object)],
@@ -177,7 +221,7 @@ it("closes the producer and aborts on a rejected write", async () => {
     }
   }
   await expect(
-    create(call).smtp.sendStream(submission, chunks()),
+    create(call).smtp.send({ ...submission, raw: chunks() }),
   ).rejects.toThrow("native.plugins.mimeInvalid");
   expect(closed).toBe(true);
   expect(call).toHaveBeenCalledTimes(3);

@@ -1,10 +1,6 @@
 use super::Access;
 use crate::plugin_checks::HttpFixture;
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
-use reqwest::{Method, Url};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -17,6 +13,7 @@ use std::{
 use tokio::time::timeout;
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 #[cfg(desktop)]
 mod browser;
@@ -30,13 +27,13 @@ use http::Http;
 
 const INVALID: &str = "native.plugins.oauthInvalid";
 const FAILED: &str = "native.plugins.oauthFailed";
+const REVOKE_UNCERTAIN: &str = "native.plugins.oauthRevokeUncertain";
 const BUSY: &str = "native.plugins.oauthConflict";
 const EXPIRED: &str = "native.plugins.oauthExpired";
 const INTERACTIVE: &str = "native.plugins.oauthInteractive";
 const MISSING: &str = "native.plugins.credentialMissing";
 const CANCELLED: &str = "native.plugins.hostCancelled";
 const LIMIT: &str = "native.plugins.networkLimit";
-const MAX_BYTES: usize = 1024 * 1024;
 const WINDOW: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize)]
@@ -51,7 +48,6 @@ enum Action {
     BeginDevice(Client),
     FinishDevice { attempt: String },
     CancelDevice { attempt: String },
-    Request(Resource),
     Revoke(Client),
     Remove(Client),
 }
@@ -183,53 +179,14 @@ impl Client {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Resource {
-    client: Client,
-    url: String,
-    method: String,
-    content_type: Option<String>,
-    body_base64: Option<String>,
-}
-
-impl Resource {
-    fn prepare(&self, http: &Http<'_>) -> Result<reqwest::RequestBuilder, String> {
-        let url = https(&self.url)?;
-        if url.origin() != https(&self.client.resource_origin)?.origin()
-            || !matches!(
-                self.method.as_str(),
-                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
-            )
-        {
-            return Err(INVALID.into());
-        }
-        let mut request = http.client.request(
-            Method::from_bytes(self.method.as_bytes()).map_err(|_| INVALID)?,
-            url,
-        );
-        if let Some(value) = &self.content_type {
-            if value.len() > 256 || !value.bytes().all(|c| c.is_ascii_graphic() || c == b' ') {
-                return Err(INVALID.into());
-            }
-            request = request.header("Content-Type", value);
-        }
-        if let Some(encoded) = &self.body_base64 {
-            if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
-                return Err(LIMIT.into());
-            }
-            let body = STANDARD.decode(encoded).map_err(|_| INVALID)?;
-            if body.len() > MAX_BYTES {
-                return Err(LIMIT.into());
-            }
-            request = request.body(body);
-        }
-        Ok(request)
-    }
+pub(super) struct HttpGrant {
+    pub(super) access: String,
+    pub(super) refresh: Option<String>,
 }
 
 trait Credentials {
     fn set_refreshing(&self, pending: bool);
+    fn set_revoking(&self, pending: bool);
     async fn read(&self, name: &str) -> Result<String, String>;
     async fn write(&self, name: &str, value: &str) -> Result<(), String>;
     async fn remove(&self, name: &str) -> Result<(), String>;
@@ -237,6 +194,10 @@ trait Credentials {
 impl Credentials for Access<'_> {
     fn set_refreshing(&self, pending: bool) {
         self.refreshing
+            .store(pending, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn set_revoking(&self, pending: bool) {
+        self.revoking
             .store(pending, std::sync::atomic::Ordering::Relaxed);
     }
     async fn read(&self, name: &str) -> Result<String, String> {
@@ -349,6 +310,31 @@ fn session<'a, 'b>(access: &'a Access<'b>) -> Result<Session<'a, Access<'b>>, St
     })
 }
 
+pub(super) async fn http_binding(
+    access: &Access<'_>,
+    connection: &str,
+    url: &Url,
+) -> Result<String, String> {
+    let session = session(access)?;
+    tokio::select! { biased;
+        _ = access.cancel.cancelled() => Err(CANCELLED.into()),
+        result = session.http_binding(connection, url) => result,
+    }
+}
+
+pub(super) async fn http_grant(
+    access: &Access<'_>,
+    connection: &str,
+    url: &Url,
+    expected: Option<&str>,
+) -> Result<HttpGrant, String> {
+    let session = session(access)?;
+    tokio::select! { biased;
+        _ = access.cancel.cancelled() => Err(CANCELLED.into()),
+        result = session.http_grant(connection, url, expected) => result,
+    }
+}
+
 pub(super) async fn mail_token(
     access: &Access<'_>,
     connection: &str,
@@ -410,6 +396,45 @@ impl<C: Credentials> Session<'_, C> {
         Ok(Reservation(slot))
     }
 
+    async fn http_credential(
+        &self,
+        connection: &str,
+        url: &Url,
+    ) -> Result<(Reservation, Tokens, String), String> {
+        let reservation = self.reserve(connection)?;
+        let original = self.store.read(&reservation.0.name).await?;
+        let tokens = Tokens::decode(&original)?;
+        if tokens.client.connection != connection
+            || https(url.as_str())?.origin() != https(&tokens.client.resource_origin)?.origin()
+        {
+            return Err(INVALID.into());
+        }
+        let fingerprint = URL_SAFE_NO_PAD.encode(Sha256::digest(original.as_bytes()));
+        Ok((reservation, tokens, fingerprint))
+    }
+
+    async fn http_binding(&self, connection: &str, url: &Url) -> Result<String, String> {
+        let (_, _, fingerprint) = self.http_credential(connection, url).await?;
+        Ok(fingerprint)
+    }
+
+    async fn http_grant(
+        &self,
+        connection: &str,
+        url: &Url,
+        expected: Option<&str>,
+    ) -> Result<HttpGrant, String> {
+        let (reservation, tokens, fingerprint) = self.http_credential(connection, url).await?;
+        if expected.is_some_and(|expected| expected != fingerprint) {
+            return Err(BUSY.into());
+        }
+        let tokens = self.fresh(&reservation.0.name, tokens).await?;
+        Ok(HttpGrant {
+            access: tokens.access,
+            refresh: tokens.refresh,
+        })
+    }
+
     async fn mail_token(
         &self,
         connection: &str,
@@ -464,7 +489,6 @@ impl<C: Credentials> Session<'_, C> {
             | Action::BeginDevice(c)
             | Action::Revoke(c)
             | Action::Remove(c) => c,
-            Action::Request(r) => &r.client,
             Action::FinishDevice { attempt } | Action::CancelDevice { attempt } => {
                 let pending = self.take_device(attempt)?;
                 if matches!(action, Action::CancelDevice { .. }) {
@@ -504,37 +528,25 @@ impl<C: Credentials> Session<'_, C> {
             #[cfg(not(desktop))]
             return Err("native.plugins.oauthDeviceRequired".into());
         }
-        self.connected(&action, client, name, &binding).await
-    }
-
-    async fn connected(
-        &self,
-        action: &Action,
-        client: &Client,
-        name: &str,
-        binding: &str,
-    ) -> Result<Value, String> {
         let original = self.store.read(name).await?;
         let tokens = Tokens::decode(&original)?;
         if tokens.binding != binding {
             return Err(INVALID.into());
         }
-        match action {
-            Action::Remove(_) | Action::Revoke(_) => {
-                if matches!(action, Action::Revoke(_)) {
-                    tokens.revoke(&self.http, client).await?;
-                    self.unchanged(name, &original).await?;
-                }
-                self.store.remove(name).await?;
-                Ok(json!(true))
-            }
-            Action::Request(resource) => {
-                let request = resource.prepare(&self.http)?;
-                let tokens = self.fresh(name, tokens).await?;
-                tokens.send(&self.http, request).await
-            }
-            _ => unreachable!(),
+        if matches!(action, Action::Revoke(_)) {
+            tokens.revoke(&self.http, client, self.store).await?;
+            self.unchanged(name, &original)
+                .await
+                .map_err(|_| REVOKE_UNCERTAIN)?;
+            self.store
+                .remove(name)
+                .await
+                .map_err(|_| REVOKE_UNCERTAIN)?;
+            self.store.set_revoking(false);
+        } else {
+            self.store.remove(name).await?;
         }
+        Ok(json!(true))
     }
 
     async fn fresh(&self, name: &str, mut tokens: Tokens) -> Result<Tokens, String> {

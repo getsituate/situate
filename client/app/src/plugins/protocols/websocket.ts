@@ -1,11 +1,21 @@
+import { serviceError } from "./errors";
+import { decodeBytes, encodeBytes } from "./bytes";
 import type { ProtocolCall } from "./transport";
+
+export interface WebSocketConnection extends AsyncIterable<
+  string | Uint8Array
+> {
+  send(message: string | Uint8Array): Promise<void>;
+  receive(): Promise<string | Uint8Array | null>;
+  close(): Promise<void>;
+}
 
 export interface Services {
   readonly websocket: {
-    open(url: string, options?: { maxMessageBytes: number }): Promise<number>;
-    send(socketId: number, message: string | Uint8Array): Promise<void>;
-    receive(socketId: number): Promise<string | Uint8Array | null>;
-    close(socketId: number): Promise<void>;
+    connect(
+      url: string,
+      options?: { maxMessageBytes: number },
+    ): Promise<WebSocketConnection>;
   };
 }
 
@@ -16,37 +26,30 @@ const defaultBytes = 65536;
 const maxBytes = 1048576;
 
 function checkSize(size: number, limit: number) {
-  if (size > limit) throw new RangeError("native.plugins.networkLimit");
-}
-
-function checkText(text: string, limit: number) {
-  checkSize(text.length, limit);
-  checkSize(new TextEncoder().encode(text).length, limit);
+  if (size > limit) throw serviceError("native.plugins.networkLimit");
 }
 
 function encode(message: string | Uint8Array, limit: number): WebsocketPayload {
-  const text = typeof message === "string";
-  if (text) {
-    checkSize(message.length, limit);
-    if (message.length <= defaultBytes) {
-      checkText(message, limit);
-      return { text: message };
-    }
-  } else if (!(message instanceof Uint8Array))
-    throw new TypeError("ipc_invalid_arguments");
+  if (typeof message !== "string")
+    return { dataBase64: encodeBytes(message, limit) };
+  checkSize(message.length, limit);
+  const bytes = new TextEncoder().encode(message);
   // JSON escaping can expand a single control character to six bytes.
-  const bytes = text ? new TextEncoder().encode(message) : message;
+  if (message.length > defaultBytes)
+    return {
+      textBase64: encodeBytes(
+        new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+        limit,
+      ),
+    };
   checkSize(bytes.length, limit);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  }
-  return text ? { textBase64: btoa(binary) } : { dataBase64: btoa(binary) };
+  return { text: message };
 }
 
 function decode(message: WebsocketPayload, limit: number): string | Uint8Array {
   if ("text" in message && typeof message.text === "string") {
-    checkText(message.text, limit);
+    checkSize(message.text.length, limit);
+    checkSize(new TextEncoder().encode(message.text).length, limit);
     return message.text;
   }
   if ("textBase64" in message) {
@@ -55,67 +58,70 @@ function decode(message: WebsocketPayload, limit: number): string | Uint8Array {
     );
   }
   if ("dataBase64" in message) return decodeBytes(message.dataBase64, limit);
-  throw new Error("native.plugins.networkFailed");
+  throw serviceError("native.plugins.networkFailed");
 }
 
-function decodeBytes(encoded: string, limit: number) {
-  if (typeof encoded !== "string")
-    throw new Error("native.plugins.networkFailed");
-  checkSize(encoded.length, 4 * Math.ceil(limit / 3));
-  let binary: string;
-  try {
-    binary = atob(encoded);
-  } catch {
-    throw new Error("native.plugins.networkFailed");
+function connection(
+  call: ProtocolCall,
+  socketId: number,
+  limit: number,
+): WebSocketConnection {
+  let closing: Promise<void> | undefined;
+
+  async function close() {
+    closing ??= call("close", { socketId }).then(() => undefined);
+    return closing;
   }
-  checkSize(binary.length, limit);
-  if (btoa(binary) !== encoded) throw new Error("native.plugins.networkFailed");
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+
+  async function receive() {
+    if (closing) throw serviceError("native.plugins.networkFailed");
+    const value = await call<WebsocketPayload | null>("receive", { socketId });
+    if (value !== null) return decode(value, limit);
+    closing ??= Promise.resolve();
+    return null;
+  }
+
+  return Object.freeze({
+    async send(message: string | Uint8Array) {
+      if (closing) throw serviceError("native.plugins.networkFailed");
+      await call("send", { socketId, message: encode(message, limit) });
+    },
+    receive,
+    close,
+    async *[Symbol.asyncIterator]() {
+      let failed = false;
+      try {
+        for (;;) {
+          const message = await receive();
+          if (message === null) return;
+          yield message;
+        }
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        if (failed) await close().catch(() => undefined);
+        else await close();
+      }
+    },
+  });
 }
 
 export function create(call: ProtocolCall): Services {
-  const limits = new Map<number, number>();
   return {
     websocket: {
-      async open(url, options) {
-        if (options === undefined) return call<number>("open", { url });
-        const { maxMessageBytes } = options;
-        if (
-          !Number.isInteger(maxMessageBytes) ||
-          maxMessageBytes < 1 ||
-          maxMessageBytes > maxBytes
-        )
-          throw new RangeError("native.plugins.networkLimit");
-        const id = await call<number>("open", { url, maxMessageBytes });
-        limits.set(id, maxMessageBytes);
-        return id;
-      },
-      async send(socketId, message) {
-        const payload = encode(message, limits.get(socketId) ?? defaultBytes);
-        try {
-          await call("send", { socketId, message: payload });
-        } catch (error) {
-          limits.delete(socketId);
-          throw error;
-        }
-      },
-      async receive(socketId) {
-        try {
-          const value = await call<WebsocketPayload | null>("receive", {
-            socketId,
-          });
-          if (value !== null)
-            return decode(value, limits.get(socketId) ?? defaultBytes);
-          limits.delete(socketId);
-          return null;
-        } catch (error) {
-          limits.delete(socketId);
-          throw error;
-        }
-      },
-      async close(socketId) {
-        limits.delete(socketId);
-        await call("close", { socketId });
+      async connect(url, options) {
+        const limit =
+          options === undefined ? defaultBytes : options.maxMessageBytes;
+        if (!Number.isInteger(limit) || limit < 1 || limit > maxBytes)
+          throw serviceError("native.plugins.networkLimit");
+        const id = await call<number>(
+          "open",
+          options === undefined ? { url } : { url, maxMessageBytes: limit },
+        );
+        if (!Number.isSafeInteger(id) || id < 1)
+          throw serviceError("native.plugins.networkFailed");
+        return connection(call, id, limit);
       },
     },
   };

@@ -93,14 +93,20 @@ impl Tokens {
         Ok(tokens)
     }
 
-    pub async fn revoke(&self, http: &Http<'_>, client: &Client) -> Result<(), String> {
+    pub async fn revoke(
+        &self,
+        http: &Http<'_>,
+        client: &Client,
+        store: &impl Credentials,
+    ) -> Result<(), String> {
         let url = client.revocation_url.as_ref().ok_or(INVALID)?;
         let (token, hint) = match &self.refresh {
             Some(refresh) => (refresh, "refresh_token"),
             None => (&self.access, "access_token"),
         };
-        let (status, _) = http
-            .form(
+        let status = http
+            .revoke_status(
+                store,
                 url,
                 &[
                     ("token", token),
@@ -109,29 +115,14 @@ impl Tokens {
                 ],
             )
             .await?;
+        if status >= 500 || status == 408 {
+            return Err(REVOKE_UNCERTAIN.into());
+        }
         if status != 200 {
+            store.set_revoking(false);
             return Err(FAILED.into());
         }
         Ok(())
-    }
-
-    pub async fn send(
-        &self,
-        http: &Http<'_>,
-        request: reqwest::RequestBuilder,
-    ) -> Result<Value, String> {
-        let (status, body) = http
-            .send(request.bearer_auth(&self.access), MAX_BYTES)
-            .await?;
-        for token in [Some(&self.access), self.refresh.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            if !secret(token) || body.windows(token.len()).any(|w| w == token.as_bytes()) {
-                return Err(FAILED.into());
-            }
-        }
-        Ok(json!({"status":status,"bodyBase64":STANDARD.encode(body)}))
     }
 }
 

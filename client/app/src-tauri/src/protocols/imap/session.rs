@@ -61,6 +61,7 @@ pub(super) struct Session<S> {
     remaining: usize,
     responses: usize,
     validity: Option<NonZeroU32>,
+    mailbox: Option<String>,
 }
 
 #[derive(Default)]
@@ -79,6 +80,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             remaining: 2 * MAX_RAW,
             responses: 0,
             validity: None,
+            mailbox: None,
         }
     }
 
@@ -168,6 +170,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
                 .decode_message(&ResponseCodec::new())
                 .map_err(|_| FAILED)?
             {
+                // An interleaved FETCH or LIST can also shift a pending search window.
+                Response::Data(Data::Expunge(_)) => return Err(CHANGED.into()),
                 Response::Data(value) => data(value)?,
                 Response::Status(status) => {
                     match status.code() {
@@ -274,6 +278,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
     }
 
     pub(super) async fn examine(&mut self, mailbox: &str) -> Result<NonZeroU32> {
+        if self.mailbox.as_deref() == Some(mailbox) {
+            return self.validity.ok_or_else(|| CHANGED.into());
+        }
         self.examine_count(mailbox)
             .await
             .map(|(validity, _)| validity)
@@ -283,6 +290,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         &mut self,
         mailbox: &str,
     ) -> Result<(NonZeroU32, Option<u32>)> {
+        self.mailbox = None;
         self.validity = None;
         let mut count = None;
         self.command(&format!("E EXAMINE {}", quoted(mailbox)?), |data| {
@@ -292,6 +300,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             Ok(())
         })
         .await?;
+        self.mailbox = Some(mailbox.to_owned());
         Ok((self.validity.ok_or(CHANGED)?, count))
     }
 }

@@ -48,35 +48,3 @@ it("uses separate actions for authorization, revocation and local removal", asyn
     });
   }
 });
-
-it("round-trips binary bodies without replaying a rejected write", async () => {
-  const call = vi.fn().mockResolvedValue({ status: 401, bodyBase64: "/wA=" });
-  const { oauth } = create(call);
-  const url = "https://api.example/upload";
-  const result = await oauth.request({
-    client,
-    url,
-    method: "POST",
-    body: new Uint8Array([0, 255]),
-  });
-  expect(call).toHaveBeenCalledExactlyOnceWith("request", {
-    client,
-    url,
-    method: "POST",
-    bodyBase64: "AP8=",
-  });
-  expect(result).toEqual({ status: 401, body: new Uint8Array([255, 0]) });
-});
-
-it("rejects oversized uploads before IPC and malformed response bytes", async () => {
-  const call = vi.fn().mockResolvedValue({ status: 200, bodyBase64: "AA" });
-  const { oauth } = create(call);
-  const url = "https://api.example/upload";
-  await expect(
-    oauth.request({ client, url, body: new Uint8Array(1048577) }),
-  ).rejects.toThrow("native.plugins.networkLimit");
-  expect(call).not.toHaveBeenCalled();
-  await expect(oauth.request({ client, url })).rejects.toThrow(
-    "native.plugins.networkFailed",
-  );
-});

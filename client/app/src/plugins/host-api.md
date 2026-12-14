@@ -56,47 +56,62 @@ Choose the [service SDK](reference/service.md) methods that fit your integration
 - `context.network.request` returns the status and text body without following redirects. Use `context.http` for response headers, DAV methods, optional same-origin redirects on GET or HEAD, or transfers in chunks. The [DAV example](examples/dav/README.md) shows conditional writes and calendar and address book queries.
 - `context.xml`, `context.icalendar` and `context.vcard` parse and serialize data locally. Keep unknown properties when editing a resource. Calendar parsing does not expand recurring events.
 - Use `context.imap` to read mail, `context.mime` to parse or compose messages and `context.smtp` to submit them. IMAP and SMTP require verified TLS, either immediately or through STARTTLS. Set `auth: "oauth"` and pass the OAuth connection name as `credential` for a server listed in `mailServers` at sign-in. Otherwise use a device-local credential name for a password or a separately managed bearer token (`auth: "xoauth2"`).
-- `context.oauth` handles public-client sign-in and authenticated HTTPS requests to one trusted API origin. The provider must support the chosen flow and may require client registration. Start sign-in from a view action in the plugin that owns the connection. For device authorization, display the returned code and verification URL, then finish the attempt in a second service call. Never include tokens in plugin results, logs or chat.
-- Use `context.websocket` to exchange messages during one invocation. Close the connection in `finally`. No connection survives the invocation.
+- `context.oauth` handles public-client sign-in. Use `context.http.request` with the connection name to access the trusted HTTPS origin. The provider must support the chosen flow and may require client registration. Start sign-in from a view action in the plugin that owns the connection. For device authorization, display the returned code and verification URL, then finish the attempt in a second service call. Never include tokens in plugin results, logs or chat.
+- Use `context.websocket.connect(url)` to exchange messages during one invocation. Close the connection in `finally`. No connection survives the invocation.
 
-For a large download, call `openDownload`, check the status, then await each `read` until it returns `null`. Process each block before reading another. If you stop early, call `abort`. Do not collect blocks in an array or return a large body to a view.
+Use `http.request` for text, JSON and binary data. Inspect `status` or `ok` even if the request resolves. Read the response once: `text()`, `json()` and `bytes()` materialize up to 1 MiB. For larger transfers, pass `body` directly to a consumer or process one block at a time with `for await`. Close unused responses in `finally`.
 
-For example, to copy a file between two services that accept streaming transfers:
+For example, to send a protected file as an attachment, authorize the file origin and SMTP server at sign-in. Here `account` is the connection name and `smtp` supplies the mail host, port, security mode and username.
 
 ```js
-async function* download(http, url) {
-  const { id, status } = await http.openDownload({ url });
-  let complete = false;
-  try {
-    if (status !== 200) throw new Error(`Download: HTTP ${status}`);
-    while (true) {
-      const chunk = await http.read(id);
-      if (chunk === null) {
-        complete = true;
-        return;
-      }
-      yield chunk;
-    }
-  } finally {
-    if (!complete) await http.abort(id).catch(() => {});
-  }
+const file = await context.http.request({
+  url,
+  auth: { type: "oauth", connection: account },
+});
+try {
+  if (!file.ok) return { status: file.status };
+  const raw = context.mime.compose({
+    from: { address: sender },
+    to: [{ address: recipient }],
+    subject: "Monthly report",
+    text: "The report is attached.",
+    attachments: [
+      {
+        filename: "report.pdf",
+        contentType: "application/pdf",
+        bytes: file.body,
+      },
+    ],
+  });
+  await context.smtp.send({
+    ...smtp,
+    auth: "oauth",
+    credential: account,
+    envelope: { from: sender, to: [recipient] },
+    raw,
+  });
+} finally {
+  await file.close();
 }
-
-const { http } = context;
-const response = await http.streamUpload(
-  { url: destination, method: "PUT" },
-  download(http, source),
-);
-return { status: response.status };
 ```
 
-`streamUpload` starts the destination request before it reads the source. Use it only when the server accepts an unknown length and a partial upload is acceptable. For a known size, `openUpload` and `write` stage data in a temporary file. Only `finish` sends it. Both methods return a bounded response; inspect the status even if the call resolves. Neither method automatically retries a request.
+SMTP stages and validates the message on temporary disk before contacting the server. Success means server acceptance, not delivery. For HTTP uploads, set `body` to a string, a `Uint8Array` or an async iterable of nonempty byte blocks. A direct upload can start before its source finishes. Set `uploadMode: "staged"` to finish reading first or supply a content length. Keep streams in the same invocation; return only small results to views.
 
-For large mailboxes, iterate over `imap.searchPages` and retain the mailbox, UID and UIDVALIDITY together. Feed `imap.streamRaw` directly into `mime.parseStream` to process attachments in blocks. For outgoing mail, pass the result of `mime.composeStream` to `smtp.sendStream`. SMTP validates the message in a temporary file before submission. Staging needs free disk space. Keep the inputs and iterators within one invocation, and treat any partial result as incomplete.
+For incoming mail, open a session with `await context.imap.connect(settings)`. Iterate over `session.search({ mailbox: "INBOX" })` with `for await`. Pass each result, including mailbox, UID and UIDVALIDITY, to `session.fetchMetadata(message)` or `context.mime.parseStream(session.fetchRaw(message))`. The session fetches pages as needed. Await `session.close()` in `finally`.
 
-You can also implement a protocol directly over HTTP, TCP or TLS.
+### Handling service failures
 
-In a service invocation, use `context.network.requestBytes({url,method,headers,body})` for binary HTTP. The optional request body and returned body are Uint8Array values. Use `connectTls({host,port})` for a verified TLS connection or `connectTcp({host,port})` for plaintext. TLS starts at connection time; there is no upgrade from plaintext. Each binary body, read or write is limited to 1 MiB.
+On errors from the protocol helpers and sockets, inspect `error.outcome` before deciding what to do. It describes the failed operation only. A failed response read does not undo a successful upload.
+
+- `"none"`: no write is in doubt. Handle a failed read or correct the input.
+- `"failed"`: the attempted operation failed definitively, for example when an SMTP server rejects a message.
+- `"unknown"`: a write, token renewal or revocation may have taken effect. Check the provider before another attempt. Never automatically repeat it.
+
+Use `error.code` to distinguish `invalid`, `limit`, `authorization`, `identityChanged`, `conflict`, `cancelled`, `timeout`, `tls`, `delivery`, `tokenRefresh`, `revocation`, `network` and `failed`. Do not match the display text. A plugin's own iterator can throw its own errors. A later successful operation cannot clear an earlier uncertain write.
+
+### TCP and TLS
+
+Use `context.network.connectTls({host,port})` for verified TLS or `connectTcp({host,port})` for plaintext. TLS starts at connection time; there is no upgrade from plaintext. Each read or write is limited to 1 MiB.
 
 ```js
 const socket = await context.network.connectTls({ host, port });

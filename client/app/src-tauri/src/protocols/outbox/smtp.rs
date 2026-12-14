@@ -1,4 +1,4 @@
-use super::{INVALID, MAX_RECIPIENTS, address, decode, field, mime};
+use super::{INVALID, MAX_RECIPIENTS, address, field, mime};
 use crate::plugin_checks::HttpFixture;
 #[path = "smtp_spool.rs"]
 mod spool;
@@ -52,14 +52,6 @@ struct Envelope {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Submission {
-    #[serde(flatten)]
-    pub(super) settings: Settings,
-    raw_base64: String,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
     host: String,
@@ -77,31 +69,6 @@ struct Message<I> {
     eight_bit: bool,
     utf8_headers: bool,
     failed: Arc<AtomicBool>,
-}
-
-impl Submission {
-    pub(super) async fn send<F: Future<Output = Result<String, String>>>(
-        &self,
-        responses: Option<&HashMap<String, HttpFixture>>,
-        credential: impl FnOnce() -> F,
-    ) -> Result<(), String> {
-        let envelope = self.settings.validate()?;
-        let raw = decode(&self.raw_base64)?;
-        mime::validate(&raw, true)?;
-        let end = raw
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .ok_or(super::MALFORMED)?;
-        let message = Message {
-            eight_bit: !raw.is_ascii(),
-            utf8_headers: !raw[..end].is_ascii(),
-            chunks: std::iter::once(raw),
-            failed: Arc::default(),
-        };
-        self.settings
-            .send(responses, credential, envelope, message)
-            .await
-    }
 }
 
 impl Settings {

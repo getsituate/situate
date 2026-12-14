@@ -52,6 +52,7 @@ pub(super) struct Access<'a> {
     generation: &'a Arc<Generation>,
     storage: Arc<Mutex<()>>,
     refreshing: std::sync::atomic::AtomicBool,
+    revoking: std::sync::atomic::AtomicBool,
 }
 
 impl Access<'_> {
@@ -121,6 +122,40 @@ enum Protocol {
     Websocket,
 }
 
+// Host operations share the invocation gate. While an upstream read owns
+// it, the worker cannot submit the next upload block. The upstream transport
+// still enforces its own idle deadline.
+#[derive(Clone, Default)]
+struct SourceActivity(Arc<std::sync::Mutex<ReadState>>);
+
+#[derive(Default)]
+struct ReadState {
+    pending: usize,
+    completed: Option<tokio::time::Instant>,
+}
+
+struct Reading(SourceActivity);
+
+impl SourceActivity {
+    fn begin(&self) -> Reading {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pending += 1;
+        Reading(self.clone())
+    }
+
+    fn active(&self, duration: Duration) -> bool {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending > 0 || state.completed.is_some_and(|at| at.elapsed() < duration)
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        let mut state = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending -= 1;
+        state.completed = Some(tokio::time::Instant::now());
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Protocols {
     interactive: bool,
@@ -167,6 +202,11 @@ impl Protocols {
     ) -> Result<Value, String> {
         let RequestEnvelope::Protocol { protocol, request } =
             serde_json::from_value(message).map_err(|_| INVALID)?;
+        let _read = matches!(
+            (protocol, request["action"].as_str()),
+            (Protocol::Http, Some("read")) | (Protocol::Imap, Some("fetchRaw" | "next"))
+        )
+        .then(|| (self.http.source.begin(), self.outbox.source.begin()));
         let token = cancel.child_token();
         let access = Access {
             context,
@@ -177,16 +217,15 @@ impl Protocols {
             generation,
             storage: Arc::default(),
             refreshing: false.into(),
+            revoking: false.into(),
         };
         // Streaming transports own their idle deadlines. A fixed outer deadline
         // would cancel even a transfer making continuous progress.
-        let idle_managed = matches!(protocol, Protocol::Http | Protocol::Websocket)
-            || (matches!(protocol, Protocol::Imap)
-                && matches!(
-                    request["action"].as_str(),
-                    Some("streamRaw" | "searchPages" | "next")
-                ))
-            || (matches!(protocol, Protocol::Outbox) && request["action"] == "finishSendStream");
+        let idle_managed = matches!(
+            protocol,
+            Protocol::Http | Protocol::Websocket | Protocol::Imap
+        ) || (matches!(protocol, Protocol::Outbox)
+            && request["action"] == "finishSendStream");
         let duration = Duration::from_secs(if matches!(protocol, Protocol::Oauth) {
             600
         } else {
@@ -203,6 +242,9 @@ impl Protocols {
         let _drained = access.storage.lock().await;
         // A read can rotate a refresh token. The provider may have consumed
         // the previous token even if cancellation dropped the response.
+        if access.revoking.into_inner() {
+            return Err("native.plugins.oauthRevokeUncertain".into());
+        }
         if access.refreshing.into_inner() {
             return Err("native.plugins.oauthRefreshUncertain".into());
         }

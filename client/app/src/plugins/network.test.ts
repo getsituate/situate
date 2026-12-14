@@ -44,7 +44,6 @@ it("propagates native invocation rejection without retry or synthetic success", 
   expect(request).toHaveBeenCalledOnce();
 });
 
-const url = "https://example.invalid/items";
 const address = { host: "example.invalid", port: 443 };
 const limit = 1024 * 1024;
 
@@ -59,41 +58,6 @@ function service() {
   );
   return { request, network, controller };
 }
-
-it("keeps binary HTTP distinct from text and forwards only the selected bytes", async () => {
-  const { network, request } = service();
-  request
-    .mockResolvedValueOnce({ status: 201, bodyBase64: "/wA=", extra: true })
-    .mockResolvedValueOnce({ status: 204, bodyBase64: "" });
-  const input = {
-    url,
-    method: "POST" as const,
-    headers: { Accept: "image/png" },
-    body: new Uint8Array([5, 0, 255, 7]).subarray(1, 3),
-    operation: "http",
-    bodyBase64: "AQ==",
-  };
-  await expect(network.requestBytes(input)).resolves.toStrictEqual({
-    status: 201,
-    body: new Uint8Array([255, 0]),
-  });
-  await expect(network.requestBytes({ url })).resolves.toStrictEqual({
-    status: 204,
-    body: new Uint8Array(),
-  });
-  expect(request.mock.calls).toStrictEqual([
-    [
-      {
-        operation: "httpBytes",
-        url,
-        method: "POST",
-        headers: input.headers,
-        bodyBase64: "AP8=",
-      },
-    ],
-    [{ operation: "httpBytes", url, method: "GET" }],
-  ]);
-});
 
 it.each(["connectTcp", "connectTls"] as const)(
   "keeps %s private and distinguishes short reads from EOF",
@@ -154,9 +118,7 @@ it("rejects invalid byte inputs and read bounds before dispatch", async () => {
     new Uint16Array(1),
     new Uint8Array(limit + 1),
   ]) {
-    const body = value as Uint8Array;
-    await expect(network.requestBytes({ url, body })).rejects.toThrow();
-    await expect(socket.write(body)).rejects.toThrow();
+    await expect(socket.write(value as Uint8Array)).rejects.toThrow();
   }
   expect(request).toHaveBeenCalledOnce();
 });
@@ -166,23 +128,29 @@ it("accepts exactly 1 MiB and checks decoded length even when encoded lengths ma
   const bytes = new Uint8Array(limit);
   const prefix = "A".repeat(4 * Math.floor(limit / 3));
   request
-    .mockResolvedValueOnce({ status: 200, bodyBase64: prefix + "AA==" })
-    .mockResolvedValueOnce({ status: 200, bodyBase64: prefix + "AAA=" });
-  const result = await network.requestBytes({ url, body: bytes });
-  expect(result.body.length).toBe(limit);
-  expect(request.mock.calls[0][0].bodyBase64).toBe(prefix + "AA==");
-  await expect(network.requestBytes({ url })).rejects.toThrow(
+    .mockResolvedValueOnce({ socketId: "native" })
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ dataBase64: prefix + "AA==" })
+    .mockResolvedValueOnce({ dataBase64: prefix + "AAA=" });
+  const socket = await network.connectTcp(address);
+  await socket.write(bytes);
+  expect(request.mock.calls[1][0].dataBase64).toBe(prefix + "AA==");
+  expect(await socket.read(limit)).toHaveLength(limit);
+  await expect(socket.read(limit)).rejects.toThrow(
     "native.plugins.networkLimit",
   );
 });
 
-it.each(["AQ", "AQ==\n", "AR==", "_w==", null, 42])(
+it.each(["AQ", "AQ==\n", "AR==", "_w==", 42])(
   "rejects noncanonical byte replies (%j)",
-  async (bodyBase64) => {
+  async (dataBase64) => {
     const { network, request } = service();
-    request.mockResolvedValueOnce({ status: 200, bodyBase64 });
-    await expect(network.requestBytes({ url })).rejects.toThrow();
-    expect(request).toHaveBeenCalledOnce();
+    request
+      .mockResolvedValueOnce({ socketId: "native" })
+      .mockResolvedValueOnce({ dataBase64 });
+    const socket = await network.connectTcp(address);
+    await expect(socket.read(4)).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(2);
   },
 );
 
@@ -209,7 +177,6 @@ it("discards late replies and denies retained methods after cancellation", async
   const late = socket.read(1);
   controller.abort();
   await expect(late).rejects.toThrow();
-  await expect(network.requestBytes({ url })).rejects.toThrow();
   await expect(network.connectTls(address)).rejects.toThrow();
   await expect(socket.write(new Uint8Array([1]))).rejects.toThrow();
   await expect(socket.close()).rejects.toThrow();

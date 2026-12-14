@@ -1,11 +1,13 @@
-use super::{BLOCKED, FAILED, INVALID, LIMIT, Responses, STANDARD, TOO_LARGE};
+use super::{
+    Auth, BLOCKED, Dispatch, FAILED, Grants, HttpGrant, INVALID, LIMIT, Responses, STANDARD,
+    TOO_LARGE, secrets::Secret, upload::SourceWait,
+};
 use base64::Engine as _;
 use reqwest::{
     Method, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
     time::Duration,
@@ -33,8 +35,10 @@ async fn exchange(
     method: &Method,
     url: &Url,
     headers: &HeaderMap,
+    dispatch: Option<&Dispatch>,
     body: reqwest::Body,
     size: Option<u64>,
+    input: Option<SourceWait>,
 ) -> Result<Download, String> {
     use url::Position;
     let mut request = hyper::Request::builder()
@@ -49,15 +53,27 @@ async fn exchange(
     }
     let mut request = request.body(body).map_err(|_| INVALID)?;
     request.headers_mut().extend(headers.clone());
-    let (stream, progress) = crate::plugin_host::network::connect_http(url).await?;
+    let (stream, progress) = crate::plugin_host::network::connect_http(url)
+        .await
+        .map_err(|_| FAILED)?;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
             .await
             .map_err(|_| FAILED)?;
     let driver = Driver(tokio::spawn(connection));
-    let response = progress
-        .until_idle(sender.send_request(request), FAILED)
-        .await?;
+    if let Some(dispatch) = dispatch {
+        dispatch.start()?;
+    }
+    // Keep polling the same request; a busy source cannot excuse a stalled peer.
+    let mut sending = std::pin::pin!(sender.send_request(request));
+    let response = loop {
+        if let Some(result) = progress.with_idle(IDLE, &mut sending).await {
+            break result.map_err(|_| FAILED)?;
+        }
+        if !input.as_ref().is_some_and(SourceWait::active) {
+            return Err(FAILED.into());
+        }
+    };
     Download::live(response.map(reqwest::Body::wrap).into(), driver, progress)
 }
 
@@ -70,6 +86,8 @@ pub(super) struct Target {
     method: Method,
     headers: HeaderMap,
     follow: bool,
+    grant: Option<HttpGrant>,
+    dispatch: Dispatch,
 }
 
 fn validate_url(url: &Url) -> Result<(), String> {
@@ -111,6 +129,7 @@ impl Target {
         method: String,
         headers: BTreeMap<String, String>,
         follow: bool,
+        dispatch: Dispatch,
     ) -> Result<Self, String> {
         if original.len() > 8192
             || !matches!(
@@ -162,7 +181,64 @@ impl Target {
             method,
             headers: map,
             follow,
+            grant: None,
+            dispatch,
         })
+    }
+
+    pub(super) fn forbids_body(&self) -> bool {
+        matches!(self.method, Method::GET | Method::HEAD)
+    }
+
+    fn validate_auth(&self, connection: &str) -> Result<(), String> {
+        if self.url.scheme() != "https"
+            || self.follow
+            || connection.trim().is_empty()
+            || self.headers.contains_key("accept-encoding")
+            || self.headers.contains_key("authorization")
+            || self.headers.contains_key("cookie")
+        {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn binding(
+        &self,
+        auth: &Auth,
+        grants: &impl Grants,
+    ) -> Result<Option<String>, String> {
+        let Auth::Oauth { connection } = auth else {
+            return Ok(None);
+        };
+        self.validate_auth(connection)?;
+        grants.binding(connection, &self.url).await.map(Some)
+    }
+
+    pub(super) async fn authorize(
+        mut self,
+        auth: Auth,
+        grants: &impl Grants,
+        expected: Option<&str>,
+    ) -> Result<Self, String> {
+        let Auth::Oauth { connection } = auth else {
+            return Ok(self);
+        };
+        self.validate_auth(&connection)?;
+        let grant = grants.grant(&connection, &self.url, expected).await?;
+        if grant.access.is_empty() || grant.refresh.as_deref() == Some("") {
+            return Err(INVALID.into());
+        }
+        let mut bearer =
+            HeaderValue::from_str(&format!("Bearer {}", grant.access)).map_err(|_| INVALID)?;
+        bearer.set_sensitive(true);
+        self.headers.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        self.headers.insert(reqwest::header::AUTHORIZATION, bearer);
+        self.grant = Some(grant);
+        Ok(self)
     }
 
     pub(super) fn is_write(&self) -> bool {
@@ -176,8 +252,19 @@ impl Target {
         self,
         body: reqwest::Body,
         size: Option<u64>,
+        input: Option<SourceWait>,
     ) -> Result<Download, String> {
-        exchange(&self.method, &self.url, &self.headers, body, size).await
+        exchange(
+            &self.method,
+            &self.url,
+            &self.headers,
+            Some(&self.dispatch),
+            body,
+            size,
+            input,
+        )
+        .await?
+        .protect(self.grant)
     }
 
     pub(super) async fn send(
@@ -185,9 +272,7 @@ impl Target {
         bytes: Vec<u8>,
         responses: Option<&Responses>,
     ) -> Result<Download, String> {
-        if !bytes.is_empty() && matches!(self.method, Method::GET | Method::HEAD) {
-            return Err(INVALID.into());
-        }
+        let dispatch = self.is_write().then_some(&self.dispatch);
         let mut url = self.url;
         let mut key = self.original;
         let mut body = Some(bytes);
@@ -196,8 +281,20 @@ impl Target {
                 Download::fixture(fixtures, &self.method, &key)?
             } else {
                 let bytes = body.take().unwrap_or_default();
-                exchange(&self.method, &url, &self.headers, bytes.into(), None).await?
+                exchange(
+                    &self.method,
+                    &url,
+                    &self.headers,
+                    dispatch,
+                    bytes.into(),
+                    None,
+                    None,
+                )
+                .await?
             };
+            if self.grant.is_some() {
+                return download.protect(self.grant);
+            }
             if !self.follow || !matches!(download.status, 301 | 302 | 303 | 307 | 308) {
                 return Ok(download);
             }
@@ -236,6 +333,8 @@ pub(super) struct Download {
         crate::plugin_host::network::Progress,
     )>,
     pending: VecDeque<u8>,
+    secrets: Vec<Secret>,
+    withheld: usize,
 }
 
 impl Download {
@@ -262,6 +361,8 @@ impl Download {
             headers,
             response: Some((response, driver, progress)),
             pending: VecDeque::new(),
+            withheld: 0,
+            secrets: vec![],
         })
     }
 
@@ -292,21 +393,52 @@ impl Download {
             headers,
             response: None,
             pending: pending.into(),
+            withheld: 0,
+            secrets: vec![],
         })
     }
 
-    pub(super) async fn read(&mut self, limit: Option<usize>) -> Result<Option<Vec<u8>>, String> {
-        loop {
-            if limit.is_some_and(|max| self.pending.len() > max) {
-                return Err(TOO_LARGE.into());
+    pub(super) fn protect(mut self, grant: Option<HttpGrant>) -> Result<Self, String> {
+        let Some(grant) = grant else {
+            return Ok(self);
+        };
+        // Hyper removes chunk framing but not additional transfer codings.
+        if self.headers.get("transfer-encoding").is_some_and(|values| {
+            values.len() != 1 || !values[0].trim_ascii().eq_ignore_ascii_case("chunked")
+        }) || self.headers.get("content-encoding").is_some_and(|values| {
+            values
+                .iter()
+                .flat_map(|value| value.split(','))
+                .any(|encoding| !encoding.trim_ascii().eq_ignore_ascii_case("identity"))
+        }) {
+            return Err("native.plugins.oauthFailed".into());
+        }
+        for token in std::iter::once(grant.access).chain(grant.refresh) {
+            let lower = token.to_ascii_lowercase();
+            if self.headers.iter().any(|(name, values)| {
+                name.contains(&lower) || values.iter().any(|value| value.contains(&token))
+            }) {
+                return Err("native.plugins.oauthFailed".into());
             }
-            if self.pending.len() >= LIMIT {
-                break;
+            let mut secret = Secret::new(token);
+            secret
+                .scan(self.pending.make_contiguous())
+                .ok_or("native.plugins.oauthFailed")?;
+            self.secrets.push(secret);
+        }
+        Ok(self)
+    }
+
+    pub(super) async fn read(&mut self) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            let ready = self.pending.len() - self.withheld;
+            if ready > 0 {
+                return Ok(Some(self.pending.drain(..ready.min(LIMIT)).collect()));
             }
             let Some((response, _, progress)) = &mut self.response else {
-                break;
+                return Ok(None);
             };
-            let Some(chunk) = progress
+            let chunk = progress
                 .until_idle(
                     async {
                         loop {
@@ -318,33 +450,18 @@ impl Download {
                     },
                     FAILED,
                 )
-                .await?
-            else {
+                .await?;
+            self.withheld = 0;
+            if let Some(chunk) = chunk {
+                for secret in &mut self.secrets {
+                    self.withheld = self
+                        .withheld
+                        .max(secret.scan(&chunk).ok_or("native.plugins.oauthFailed")?);
+                }
+                self.pending.extend(chunk);
+            } else {
                 self.response = None;
-                break;
-            };
-            self.pending.extend(chunk);
+            }
         }
-        if self.pending.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(
-            self.pending
-                .drain(..self.pending.len().min(LIMIT))
-                .collect(),
-        ))
-    }
-
-    pub(super) async fn collect(mut self, binary: bool) -> Result<Value, String> {
-        let mut bytes = Vec::new();
-        while let Some(chunk) = self.read(Some(LIMIT - bytes.len())).await? {
-            bytes.extend(chunk);
-        }
-        let body = if binary {
-            STANDARD.encode(bytes)
-        } else {
-            String::from_utf8(bytes).map_err(|_| FAILED)?
-        };
-        Ok(json!({"status":self.status, "headers": self.headers, "body":body}))
     }
 }

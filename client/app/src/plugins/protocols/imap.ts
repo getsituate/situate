@@ -1,3 +1,5 @@
+import { serviceError } from "./errors";
+import { managedStream, decodeBytes, type ByteStream } from "./bytes";
 import type { ProtocolCall } from "./transport";
 
 export interface ImapConnection {
@@ -14,26 +16,12 @@ export interface ImapMailbox {
   attributes: string[];
 }
 
-export interface ImapFilters {
+export interface ImapQuery {
   mailbox: string;
   unseen?: boolean;
   subject?: string;
   from?: string;
-}
-
-export interface ImapQuery extends ImapFilters {
-  limit: number;
-}
-
-export interface ImapPage {
-  uidValidity: number;
-  uids: number[];
-}
-
-export interface ImapMatches {
-  uidValidity: number;
-  uids: number[];
-  truncated: boolean;
+  limit?: number;
 }
 
 export interface ImapMessage {
@@ -48,26 +36,17 @@ export interface ImapMetadata {
   flags: string[];
 }
 
+export interface ImapSession {
+  listMailboxes(): Promise<ImapMailbox[]>;
+  search(query: ImapQuery): AsyncIterable<ImapMessage>;
+  fetchMetadata(message: ImapMessage): Promise<ImapMetadata>;
+  fetchRaw(message: ImapMessage): ByteStream;
+  close(): Promise<void>;
+}
+
 export interface Services {
   readonly imap: {
-    listMailboxes(connection: ImapConnection): Promise<ImapMailbox[]>;
-    search(connection: ImapConnection, query: ImapQuery): Promise<ImapMatches>;
-    searchPages(
-      connection: ImapConnection,
-      query: ImapFilters,
-    ): AsyncIterable<ImapPage>;
-    streamRaw(
-      connection: ImapConnection,
-      message: ImapMessage,
-    ): AsyncIterable<Uint8Array>;
-    fetchMetadata(
-      connection: ImapConnection,
-      message: ImapMessage,
-    ): Promise<ImapMetadata>;
-    fetchRaw(
-      connection: ImapConnection,
-      message: ImapMessage,
-    ): Promise<Uint8Array>;
+    connect(connection: ImapConnection): Promise<ImapSession>;
   };
 }
 
@@ -88,55 +67,89 @@ interface Page<T> {
   value: T;
 }
 
-function decode(dataBase64: string): Uint8Array {
-  return Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
-}
+function session(call: ProtocolCall, id: string): ImapSession {
+  let closed = false;
+  let busy = false;
+  let failed = false;
 
-export function create(call: ProtocolCall): Services {
+  function ensureOpen() {
+    if (closed || failed) throw serviceError("native.plugins.imapFailed");
+  }
+
+  async function send<T>(action: string, input: unknown): Promise<T> {
+    if (action !== "close") ensureOpen();
+    if (busy) throw serviceError("native.plugins.networkLimit");
+    busy = true;
+    try {
+      return await call<T>(action, input);
+    } catch (error) {
+      failed = true;
+      throw error;
+    } finally {
+      busy = false;
+    }
+  }
+
   async function* pages<T>(action: string, input: unknown): AsyncIterable<T> {
-    let page = await call<Page<T>>(action, input);
+    let page = await send<Page<T>>(action, input);
     while (true) {
       let advance = false;
       try {
         yield page.value;
         advance = true;
       } finally {
-        // The cursor may have expired while the consumer processed the page.
-        if (!advance && page.id !== null)
-          await call("close", { id: page.id }).catch(() => undefined);
+        if (!advance && page.id !== null && !closed)
+          await send("release", { id: page.id }).catch(() => undefined);
       }
       if (page.id === null) return;
-      page = await call<Page<T>>("next", { id: page.id });
+      page = await send<Page<T>>("next", { id: page.id });
     }
   }
 
   return {
-    imap: {
-      listMailboxes: (connection) =>
-        call("listMailboxes", { connection: account(connection) }),
-      search: (connection, query) =>
-        call("search", { connection: account(connection), query }),
-      searchPages: (connection, query) =>
-        pages<ImapPage>("searchPages", {
-          connection: account(connection),
-          query,
-        }),
-      async *streamRaw(connection, message) {
-        for await (const data of pages<string>("streamRaw", {
-          connection: account(connection),
-          message,
-        })) {
-          if (data.length) yield decode(data);
+    listMailboxes: () => send("listMailboxes", { id }),
+    async *search({ limit, ...query }) {
+      if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))
+        throw serviceError("native.plugins.networkLimit");
+      let count = 0;
+      for await (const { uidValidity, uids } of pages<{
+        uidValidity: number;
+        uids: number[];
+      }>("search", { id, query })) {
+        for (const uid of uids) {
+          ensureOpen();
+          yield { mailbox: query.mailbox, uidValidity, uid };
+          if (++count === limit) return;
         }
-      },
-      fetchMetadata: (connection, message) =>
-        call("fetchMetadata", { connection: account(connection), message }),
-      async fetchRaw(connection, message) {
-        const { dataBase64 } = await call<{ dataBase64: string }>("fetchRaw", {
+      }
+    },
+    fetchMetadata: (message) => send("fetchMetadata", { id, message }),
+    fetchRaw(message) {
+      return managedStream(
+        (async function* () {
+          for await (const data of pages<string>("fetchRaw", { id, message })) {
+            if (data !== "")
+              yield decodeBytes(data, 512 * 1024, "native.plugins.imapFailed");
+          }
+        })(),
+      );
+    },
+    async close() {
+      if (closed) return;
+      await send("close", { id });
+      closed = true;
+    },
+  };
+}
+
+export function create(call: ProtocolCall): Services {
+  return {
+    imap: {
+      async connect(connection) {
+        const { id } = await call<{ id: string }>("connect", {
           connection: account(connection),
-          message,
         });
-        return decode(dataBase64);
+        return session(call, id);
       },
     },
   };

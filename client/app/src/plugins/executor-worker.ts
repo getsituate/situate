@@ -1,5 +1,6 @@
 import { createPluginModule } from "./module-source";
 import { createInvocationContext } from "./host";
+import { serviceError } from "./protocols/errors";
 import { validateToolDescriptors } from "./contributions";
 import { runCheckScript } from "./executor-check-script";
 import type { ExecutorCommand, ExecutorEvent } from "./executor-protocol";
@@ -48,7 +49,7 @@ export function startExecutorWorker(port: {
         if (!invocations.has(invocationId))
           return Promise.reject(new Error("native.plugins.unavailable"));
         if (pending >= 128)
-          return Promise.reject(new Error("native.plugins.networkLimit"));
+          return Promise.reject(serviceError("native.plugins.networkLimit"));
         pending++;
         const requestId = String(++sequence);
         return new Promise<unknown>((resolve, reject) => {
@@ -190,7 +191,12 @@ export function startExecutorWorker(port: {
       const pending = replies.get(command.requestId);
       if (!pending || pending.invocationId !== command.invocationId) return;
       replies.delete(command.requestId);
-      if (command.error !== undefined) pending.reject(new Error(command.error));
+      if (command.error !== undefined)
+        pending.reject(
+          !command.outcome
+            ? new Error(command.error)
+            : serviceError(command.error, command.outcome),
+        );
       else pending.resolve(command.result);
     }
   });

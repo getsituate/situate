@@ -1,16 +1,38 @@
 use super::*;
 
 #[derive(Default)]
-struct Store(
-    Mutex<HashMap<String, String>>,
-    std::sync::atomic::AtomicBool,
-);
+enum Removal {
+    #[default]
+    Success,
+    Failed,
+    Pending,
+}
+
+#[derive(Default)]
+struct Store {
+    entries: Mutex<HashMap<String, String>>,
+    refreshing: std::sync::atomic::AtomicBool,
+    revoking: std::sync::atomic::AtomicBool,
+    removal: Removal,
+    replace_during_refresh: Option<&'static str>,
+}
 impl Credentials for Store {
+    fn set_revoking(&self, pending: bool) {
+        self.revoking
+            .store(pending, std::sync::atomic::Ordering::Relaxed);
+    }
     fn set_refreshing(&self, pending: bool) {
-        self.1.store(pending, std::sync::atomic::Ordering::Relaxed);
+        self.refreshing
+            .store(pending, std::sync::atomic::Ordering::Relaxed);
+        if pending && let Some(replacement) = self.replace_during_refresh {
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(NAME.into(), replacement.into());
+        }
     }
     async fn read(&self, name: &str) -> Result<String, String> {
-        self.0
+        self.entries
             .lock()
             .unwrap()
             .get(name)
@@ -18,11 +40,19 @@ impl Credentials for Store {
             .ok_or(MISSING.into())
     }
     async fn write(&self, name: &str, value: &str) -> Result<(), String> {
-        self.0.lock().unwrap().insert(name.into(), value.into());
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(name.into(), value.into());
         Ok(())
     }
     async fn remove(&self, name: &str) -> Result<(), String> {
-        self.0.lock().unwrap().remove(name);
+        match self.removal {
+            Removal::Pending => std::future::pending::<()>().await,
+            Removal::Failed => return Err("storage-error".into()),
+            Removal::Success => (),
+        }
+        self.entries.lock().unwrap().remove(name);
         Ok(())
     }
 }
@@ -35,13 +65,14 @@ const NAME: &str = "oauth.v1.account";
 fn client() -> Value {
     json!({"clientId":"public","connection":"account","resourceOrigin":"https://api.example","scopes":["read"],"deviceUrl":DEVICE,"tokenUrl":TOKEN,"authorizationUrl":"https://login.example/auth","revocationUrl":REVOKE})
 }
-fn request() -> Value {
-    json!({"action":"request","input":{"client":client(),"method":"POST","url":RESOURCE,"bodyBase64":"AP8="}})
+async fn grant(s: &Session<'_, Store>) -> Result<HttpGrant, String> {
+    s.http_grant("account", &Url::parse(RESOURCE).unwrap(), None)
+        .await
 }
 fn fixtures() -> HashMap<String, HttpFixture> {
     [(DEVICE,json!({"device_code":"private-device","user_code":"AB-CD","verification_uri":"https://login.example/verify","expires_in":90}).to_string()),
      (TOKEN,json!({"access_token":"private-access","token_type":"Bearer","refresh_token":"private-refresh","expires_in":3600,"scope":"read"}).to_string()),
-     (RESOURCE,"hello".into()),(REVOKE,String::new())].into_iter().map(|(url,body)|(url.to_owned(),HttpFixture{status:200,body})).collect()
+     (REVOKE,String::new())].into_iter().map(|(url,body)|(url.to_owned(),HttpFixture{status:200,body})).collect()
 }
 fn session<'a>(
     scope: &'a str,
@@ -99,17 +130,14 @@ async fn device_handoff_is_single_use_across_invocations_and_bound_to_installati
     );
     assert_eq!(s.run(finish.clone()).await.unwrap(), true);
     assert_eq!(s.run(finish).await.unwrap_err(), EXPIRED);
-    assert_eq!(
-        s.run(request()).await.unwrap(),
-        json!({"status":200,"bodyBase64":"aGVsbG8="})
-    );
+    assert_eq!(grant(&s).await.unwrap().access, "private-access");
     assert_eq!(
         s.run(json!({"action":"remove","input":client()}))
             .await
             .unwrap(),
         true
     );
-    assert_eq!(s.run(request()).await.unwrap_err(), MISSING);
+    assert_eq!(grant(&s).await.err().unwrap(), MISSING);
 }
 
 #[tokio::test]
@@ -201,11 +229,10 @@ async fn unexpected_scopes_and_denied_grants_do_not_create_credentials() {
 }
 
 #[tokio::test]
-async fn rejects_changed_bindings_origin_confusion_and_untrusted_fields() {
+async fn rejects_changed_bindings_and_misfiled_grants_before_refresh() {
     let store = Store::default();
     let map = fixtures();
     let s = session("binding", &store, &map);
-    connect(&s).await;
     for key in [
         "resourceOrigin",
         "authorizationUrl",
@@ -214,10 +241,32 @@ async fn rejects_changed_bindings_origin_confusion_and_untrusted_fields() {
         "revocationUrl",
         "clientId",
     ] {
-        let mut r = request();
-        r["input"]["client"][key] = json!("https://other.example");
-        assert_eq!(s.run(r).await.unwrap_err(), INVALID);
+        let mut stored: Value = serde_json::from_str(GOLDEN_V1).unwrap();
+        stored["client"][key] = json!("https://other.example");
+        let changed = stored.to_string();
+        store.write(NAME, &changed).await.unwrap();
+        let url = Url::parse(RESOURCE).unwrap();
+        assert_eq!(s.http_binding("account", &url).await.unwrap_err(), INVALID);
+        assert_eq!(grant(&s).await.err().unwrap(), INVALID);
+        assert_eq!(store.read(NAME).await.unwrap(), changed);
     }
+    store.write("oauth.v1.other", GOLDEN_V1).await.unwrap();
+    assert_eq!(
+        s.http_grant("other", &Url::parse(RESOURCE).unwrap(), None)
+            .await
+            .err()
+            .unwrap(),
+        INVALID
+    );
+    assert_eq!(store.read("oauth.v1.other").await.unwrap(), GOLDEN_V1);
+}
+
+#[tokio::test]
+async fn only_the_bound_https_origin_can_trigger_refresh() {
+    let store = Store::default();
+    store.write(NAME, GOLDEN_V1).await.unwrap();
+    let map = fixtures();
+    let s = session("origin", &store, &map);
     for url in [
         "https://api.example.evil/",
         "https://api.example:444/",
@@ -225,16 +274,70 @@ async fn rejects_changed_bindings_origin_confusion_and_untrusted_fields() {
         "http://api.example/",
         "https://api.example/#secret",
     ] {
-        let mut r = request();
-        r["input"]["url"] = json!(url);
-        assert_eq!(s.run(r).await.unwrap_err(), INVALID);
+        let url = Url::parse(url).unwrap();
+        assert_eq!(s.http_binding("account", &url).await.unwrap_err(), INVALID);
+        assert_eq!(
+            s.http_grant("account", &url, None).await.err().unwrap(),
+            INVALID
+        );
     }
-    let mut r = request();
-    r["input"]["headers"] = json!({"Host":"evil"});
-    assert_eq!(s.run(r).await.unwrap_err(), INVALID);
-    let mut r = request();
-    r["input"]["bodyBase64"] = json!(STANDARD.encode(vec![0; MAX_BYTES + 1]));
-    assert_eq!(s.run(r).await.unwrap_err(), LIMIT);
+    assert_eq!(store.read(NAME).await.unwrap(), GOLDEN_V1);
+    let url = Url::parse("https://API.example:443/items?page=1").unwrap();
+    let binding = s.http_binding("account", &url).await.unwrap();
+    assert!(!binding.contains("fixture"));
+    assert_eq!(store.read(NAME).await.unwrap(), GOLDEN_V1);
+    let grant = s.http_grant("account", &url, Some(&binding)).await.unwrap();
+    assert_eq!(grant.access, "private-access");
+    assert_eq!(grant.refresh.as_deref(), Some("private-refresh"));
+}
+
+#[tokio::test]
+async fn staged_upload_rejects_replaced_or_removed_credentials_before_refresh() {
+    let store = Store::default();
+    store.write(NAME, GOLDEN_V1).await.unwrap();
+    let map = fixtures();
+    let s = session("staged", &store, &map);
+    let url = Url::parse(RESOURCE).unwrap();
+    let binding = s.http_binding("account", &url).await.unwrap();
+    for token in ["fixture-access", "fixture-refresh"] {
+        let replacement = GOLDEN_V1.replace(token, "replacement");
+        store.write(NAME, &replacement).await.unwrap();
+        assert_eq!(
+            s.http_grant("account", &url, Some(&binding))
+                .await
+                .err()
+                .unwrap(),
+            BUSY
+        );
+        assert_eq!(store.read(NAME).await.unwrap(), replacement);
+    }
+    store.remove(NAME).await.unwrap();
+    assert_eq!(
+        s.http_grant("account", &url, Some(&binding))
+            .await
+            .err()
+            .unwrap(),
+        MISSING
+    );
+}
+
+#[tokio::test]
+async fn concurrent_grant_cannot_refresh_an_occupied_connection() {
+    let store = Store::default();
+    store.write(NAME, GOLDEN_V1).await.unwrap();
+    let map = fixtures();
+    let s = session("occupied", &store, &map);
+    let reservation = s.reserve("account").unwrap();
+    assert_eq!(
+        grant(&session("occupied", &store, &map))
+            .await
+            .err()
+            .unwrap(),
+        BUSY
+    );
+    assert_eq!(store.read(NAME).await.unwrap(), GOLDEN_V1);
+    drop(reservation);
+    assert!(grant(&s).await.is_ok());
 }
 
 async fn expire(store: &Store) {
@@ -244,7 +347,7 @@ async fn expire(store: &Store) {
 }
 
 #[tokio::test]
-async fn rotation_precedes_request_and_failed_revocation_keeps_local_access() {
+async fn rotation_precedes_http_grant_and_failed_revocation_keeps_local_access() {
     let store = Store::default();
     let mut map = fixtures();
     connect(&session("rotate", &store, &map)).await;
@@ -254,16 +357,19 @@ async fn rotation_precedes_request_and_failed_revocation_keeps_local_access() {
         "token_type":"bearer", "expires_in":600
     })
     .to_string();
-    map.get_mut(RESOURCE).unwrap().status = 307;
-    map.get_mut(REVOKE).unwrap().status = 500;
+    map.get_mut(REVOKE).unwrap().body = "x".repeat(65537);
+    map.get_mut(REVOKE).unwrap().status = 400;
     let s = session("rotate", &store, &map);
-    assert_eq!(s.run(request()).await.unwrap()["status"], 307);
+    let rotated = grant(&s).await.unwrap();
+    assert_eq!(rotated.access, "new-access");
+    assert_eq!(rotated.refresh.as_deref(), Some("rotated-refresh"));
     let stored = store.read(NAME).await.unwrap();
     assert!(stored.contains("rotated-refresh"));
-    assert!(!store.1.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!store.refreshing.load(std::sync::atomic::Ordering::Relaxed));
     assert!(!stored.contains("private-refresh"));
     let revoke = json!({"action":"revoke","input":client()});
     assert_eq!(s.run(revoke.clone()).await.unwrap_err(), FAILED);
+    assert!(!store.revoking.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(store.read(NAME).await.unwrap(), stored);
     map.get_mut(REVOKE).unwrap().status = 200;
     assert_eq!(
@@ -271,36 +377,120 @@ async fn rotation_precedes_request_and_failed_revocation_keeps_local_access() {
         true
     );
     assert_eq!(store.read(NAME).await.unwrap_err(), MISSING);
+    assert!(!store.revoking.load(std::sync::atomic::Ordering::Relaxed));
 }
 
 #[tokio::test]
-async fn uncertain_refresh_is_not_replayed_and_echoed_secrets_are_not_returned() {
+async fn server_failure_after_revocation_does_not_confirm_rejection() {
+    let store = Store::default();
+    let mut map = fixtures();
+    map.get_mut(REVOKE).unwrap().status = 500;
+    let s = session("revoke-lost", &store, &map);
+    connect(&s).await;
+    let stored = store.read(NAME).await.unwrap();
+    assert_eq!(
+        s.run(json!({"action":"revoke","input":client()}))
+            .await
+            .unwrap_err(),
+        REVOKE_UNCERTAIN
+    );
+    assert!(store.revoking.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(store.read(NAME).await.unwrap(), stored);
+}
+
+#[tokio::test]
+async fn missing_revoke_fixture_fails_before_dispatch() {
+    let store = Store::default();
+    let mut map = fixtures();
+    map.remove(REVOKE);
+    let s = session("missing-revoke", &store, &map);
+    connect(&s).await;
+    assert_eq!(
+        s.run(json!({"action":"revoke","input":client()}))
+            .await
+            .unwrap_err(),
+        "native.plugins.checkInvalid"
+    );
+    assert!(!store.revoking.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(store.read(NAME).await.is_ok());
+}
+
+#[tokio::test]
+async fn failed_removal_after_revocation_keeps_the_outcome_uncertain() {
+    let store = Store {
+        removal: Removal::Failed,
+        ..Store::default()
+    };
+    let map = fixtures();
+    let s = session("failed-removal", &store, &map);
+    connect(&s).await;
+    assert_eq!(
+        s.run(json!({"action":"remove","input":client()}))
+            .await
+            .unwrap_err(),
+        "storage-error"
+    );
+    assert!(!store.revoking.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(
+        s.run(json!({"action":"revoke","input":client()}))
+            .await
+            .unwrap_err(),
+        REVOKE_UNCERTAIN
+    );
+    assert!(store.revoking.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(store.read(NAME).await.is_ok());
+}
+
+#[tokio::test]
+async fn cancellation_during_local_removal_preserves_revocation_uncertainty() {
+    let store = Store {
+        removal: Removal::Pending,
+        ..Store::default()
+    };
+    let map = fixtures();
+    let s = session("cancel-removal", &store, &map);
+    connect(&s).await;
+    tokio::select! { biased;
+        _ = s.run(json!({"action":"revoke","input":client()})) => panic!("removal should still be pending"),
+        _ = std::future::ready(()) => (),
+    }
+    assert!(store.revoking.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(store.read(NAME).await.is_ok());
+}
+
+#[tokio::test]
+async fn late_http_refresh_cannot_overwrite_a_replacement() {
+    let store = Store {
+        replace_during_refresh: Some("replacement"),
+        ..Store::default()
+    };
+    store.write(NAME, GOLDEN_V1).await.unwrap();
+    let map = fixtures();
+    let s = session("replaced", &store, &map);
+    assert_eq!(grant(&s).await.err().unwrap(), BUSY);
+    assert_eq!(store.read(NAME).await.unwrap(), "replacement");
+}
+
+#[tokio::test]
+async fn uncertain_http_refresh_is_not_replayed() {
     let store = Store::default();
     let mut map = fixtures();
     connect(&session("uncertain", &store, &map)).await;
-    map.get_mut(RESOURCE).unwrap().body = "Bearer private-access".into();
-    assert_eq!(
-        session("uncertain", &store, &map)
-            .run(request())
-            .await
-            .unwrap_err(),
-        FAILED
-    );
     expire(&store).await;
     map.get_mut(TOKEN).unwrap().status = 503;
     assert_eq!(
-        session("uncertain", &store, &map)
-            .run(request())
+        grant(&session("uncertain", &store, &map))
             .await
-            .unwrap_err(),
+            .err()
+            .unwrap(),
         FAILED
     );
-    assert!(store.1.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(store.refreshing.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(
-        session("uncertain", &store, &fixtures())
-            .run(request())
+        grant(&session("uncertain", &store, &fixtures()))
             .await
-            .unwrap_err(),
+            .err()
+            .unwrap(),
         EXPIRED
     );
 }
@@ -363,10 +553,13 @@ async fn stored_v1_grant_refreshes_only_for_exact_mail_destinations() {
             .unwrap(),
         "private-access"
     );
-    let mut r = request();
-    assert_eq!(s.run(r.clone()).await.unwrap_err(), INVALID);
-    r["input"]["client"] = serde_json::from_str::<Value>(GOLDEN_V1).unwrap()["client"].clone();
-    assert_eq!(s.run(r).await.unwrap()["status"], 200);
+    assert_eq!(grant(&reopened).await.unwrap().access, "private-access");
+    assert_eq!(
+        s.run(json!({"action":"remove","input":client()}))
+            .await
+            .unwrap_err(),
+        INVALID
+    );
 }
 
 #[tokio::test]
@@ -442,5 +635,5 @@ async fn browser_checks_exchange_only_synthetic_codes() {
             .unwrap(),
         true
     );
-    assert_eq!(s.run(request()).await.unwrap()["status"], 200);
+    assert_eq!(grant(&s).await.unwrap().access, "private-access");
 }

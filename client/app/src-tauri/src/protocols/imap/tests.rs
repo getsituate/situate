@@ -1,18 +1,17 @@
 use super::*;
+use base64::Engine as _;
 use tokio::io::join;
 
 fn account() -> Value {
     json!({"host":"mail.example.test","port":993,"security":"tls","username":"reader","credential":"mail"})
 }
 
-fn request(action: &str) -> Value {
-    let mut input = json!({"connection":account()});
+fn request(action: &str, id: Uuid) -> Value {
+    let mut input = json!({"id":id});
     match action {
-        "search" => {
-            input["query"] = json!({"mailbox":"INBOX","limit":2,"unseen":true,"subject":"a\"b"})
-        }
-        "searchPages" => input["query"] = json!({"mailbox":"INBOX","unseen":true}),
-        "fetchMetadata" | "fetchRaw" | "streamRaw" => {
+        "connect" => input = json!({"connection":account()}),
+        "search" => input["query"] = json!({"mailbox":"INBOX","unseen":true}),
+        "fetchMetadata" | "fetchRaw" => {
             input["message"] = json!({"mailbox":"INBOX","uidValidity":7,"uid":42})
         }
         _ => (),
@@ -20,17 +19,149 @@ fn request(action: &str) -> Value {
     json!({"action":action,"input":input})
 }
 
+fn open(state: &State, io: impl session::Transport + 'static) -> Uuid {
+    id(&state
+        .streams
+        .open(
+            Session::new(Box::new(io)),
+            true,
+            state.streams.reserve().unwrap(),
+        )
+        .unwrap())
+}
+
+async fn send(state: &State, key: Uuid, action: &str) -> Result<Value> {
+    let req = serde_json::from_value(request(action, key)).unwrap();
+    state.streams.execute(req, true).await
+}
+
 async fn run(action: &str, transcript: &[u8]) -> (Result<Value>, String) {
-    let mut sent = Vec::new();
-    let req: Request = serde_json::from_value(request(action)).unwrap();
-    req.validate().unwrap();
-    let result = req
-        .read(&mut Session::new(join(transcript, &mut sent)))
+    use tokio::io::AsyncReadExt;
+    let state = State::default();
+    let (writer, mut reader) = tokio::io::duplex(4096);
+    let key = open(
+        &state,
+        join(std::io::Cursor::new(transcript.to_vec()), writer),
+    );
+    let mut input = request(action, key);
+    if action == "search" {
+        input["input"]["query"]["subject"] = json!("a\"b");
+    }
+    let result = state
+        .streams
+        .execute(serde_json::from_value(input).unwrap(), true)
         .await;
-    (result, String::from_utf8(sent).unwrap())
+    state.stop();
+    let mut sent = String::new();
+    reader.read_to_string(&mut sent).await.unwrap();
+    (result, sent)
 }
 
 const EXAMINED: &str = "* 4 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\nE OK [READ-ONLY] done\r\n";
+
+#[tokio::test]
+async fn fetches_inside_search_without_reselecting_or_losing_the_window() {
+    let state = State::default();
+    let replies = format!(
+        "{}* SEARCH 42\r\nS OK done\r\n\
+        * 2 FETCH (UID 42 FLAGS () RFC822.SIZE 3 INTERNALDATE \"17-Jul-2025 15:10:22 +0200\")\r\nF OK done\r\n\
+        * 2 FETCH (UID 42 RFC822.SIZE 3 BODY[]<0> {{3}}\r\nabc)\r\nF OK done\r\n\
+        * SEARCH 1\r\nS OK done\r\n* LIST () NIL INBOX\r\nL OK done\r\n",
+        EXAMINED.replace("4 EXISTS", "4097 EXISTS")
+    );
+    let key = open(
+        &state,
+        join(
+            std::io::Cursor::new(replies.into_bytes()),
+            tokio::io::sink(),
+        ),
+    );
+    let first = send(&state, key, "search").await.unwrap();
+    assert_eq!(first["value"]["uids"], json!([42]));
+    assert_eq!(send(&state, key, "fetchMetadata").await.unwrap()["size"], 3);
+    assert_eq!(
+        send(&state, key, "fetchRaw").await.unwrap()["value"],
+        "YWJj"
+    );
+    let last = send(&state, id(&first), "next").await.unwrap();
+    assert_eq!(last["value"]["uids"], json!([1]));
+    assert_eq!(
+        send(&state, key, "listMailboxes").await.unwrap()[0]["name"],
+        "INBOX"
+    );
+}
+
+#[tokio::test]
+async fn invalidates_search_on_identity_change_during_interleaved_fetch() {
+    for update in ["* 1 EXPUNGE", "* OK [UIDVALIDITY 8] changed"] {
+        let state = State::default();
+        let replies = format!(
+            "{}* SEARCH 42\r\nS OK done\r\n{update}\r\nF OK done\r\n",
+            EXAMINED.replace("4 EXISTS", "4097 EXISTS")
+        );
+        let key = open(
+            &state,
+            join(
+                std::io::Cursor::new(replies.into_bytes()),
+                tokio::io::sink(),
+            ),
+        );
+        let page = send(&state, key, "search").await.unwrap();
+        assert_eq!(
+            send(&state, key, "fetchMetadata").await.unwrap_err(),
+            CHANGED
+        );
+        assert!(send(&state, id(&page), "next").await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn rejects_stale_identity_even_on_the_selected_mailbox() {
+    let state = State::default();
+    let replies = format!("{EXAMINED}* SEARCH 42\r\nS OK done\r\n");
+    let key = open(
+        &state,
+        join(
+            std::io::Cursor::new(replies.into_bytes()),
+            tokio::io::sink(),
+        ),
+    );
+    send(&state, key, "search").await.unwrap();
+    let mut stale = request("fetchRaw", key);
+    stale["input"]["message"]["uidValidity"] = json!(8);
+    let req = serde_json::from_value(stale).unwrap();
+    assert_eq!(state.streams.execute(req, true).await.unwrap_err(), CHANGED);
+    send(&state, key, "close").await.unwrap();
+}
+
+#[tokio::test]
+async fn releasing_partial_raw_and_search_preserves_the_connection() {
+    let state = State::default();
+    let replies = format!(
+        "{}* SEARCH 42\r\nS OK done\r\n\
+        * 2 FETCH (UID 42 RFC822.SIZE 524289 BODY[]<0> {{524288}}\r\n{})\r\nF OK done\r\n\
+        {EXAMINED}* SEARCH 1\r\nS OK done\r\n",
+        EXAMINED.replace("4 EXISTS", "4097 EXISTS"),
+        "x".repeat(524288)
+    );
+    let key = open(
+        &state,
+        join(
+            std::io::Cursor::new(replies.into_bytes()),
+            tokio::io::sink(),
+        ),
+    );
+    let page = send(&state, key, "search").await.unwrap();
+    let block = send(&state, key, "fetchRaw").await.unwrap();
+    for cursor in [id(&block), id(&page)] {
+        send(&state, cursor, "release").await.unwrap();
+        assert!(send(&state, cursor, "next").await.is_err());
+    }
+    assert_eq!(
+        send(&state, key, "search").await.unwrap()["value"]["uids"],
+        json!([1])
+    );
+}
 
 #[tokio::test]
 async fn lists_mailboxes_and_returns_highest_matching_uids() {
@@ -51,11 +182,11 @@ async fn lists_mailboxes_and_returns_highest_matching_uids() {
     .await;
     assert_eq!(
         sent,
-        "E EXAMINE \"INBOX\"\r\nS UID SEARCH ALL UNSEEN SUBJECT \"a\\\"b\"\r\n"
+        "E EXAMINE \"INBOX\"\r\nS UID SEARCH 1:4 UNSEEN SUBJECT \"a\\\"b\"\r\n"
     );
     assert_eq!(
         result.unwrap(),
-        json!({"uidValidity":7,"uids":[42,21],"truncated":true})
+        json!({"id":null,"value":{"uidValidity":7,"uids":[42,21,1]}})
     );
 }
 
@@ -69,14 +200,14 @@ async fn reads_metadata_and_exact_literal_without_setting_seen() {
     );
     let mut transcript = EXAMINED.as_bytes().to_vec();
     transcript.extend_from_slice(
-        b"* 1 FETCH (FLAGS ())\r\n* 2 FETCH (BODY[] {4}\r\n\xff\r\nx UID 42)\r\nF OK done\r\n",
+        b"* 1 FETCH (FLAGS ())\r\n* 2 FETCH (RFC822.SIZE 4 BODY[]<0> {4}\r\n\xff\r\nx UID 42)\r\nF OK done\r\n",
     );
     let (result, sent) = run("fetchRaw", &transcript).await;
     assert_eq!(
         sent,
-        "E EXAMINE \"INBOX\"\r\nF UID FETCH 42 (UID BODY.PEEK[])\r\n"
+        "E EXAMINE \"INBOX\"\r\nF UID FETCH 42 (UID RFC822.SIZE BODY.PEEK[]<0.524288>)\r\n"
     );
-    assert_eq!(result.unwrap(), json!({"dataBase64":"/w0KeA=="}));
+    assert_eq!(result.unwrap(), json!({"id":null,"value":"/w0KeA=="}));
 }
 
 #[tokio::test]
@@ -91,8 +222,8 @@ async fn rejects_changed_missing_or_nonpersistent_identity() {
         assert_eq!(sent, "E EXAMINE \"INBOX\"\r\n");
     }
     for reply in [
-        "* 1 FETCH (UID 43 BODY[] \"x\")",
-        "* 1 FETCH (BODY[] \"x\")",
+        "* 1 FETCH (UID 43 RFC822.SIZE 1 BODY[]<0> \"x\")",
+        "* 1 FETCH (RFC822.SIZE 1 BODY[]<0> \"x\")",
         "* OK [UIDVALIDITY 8] changed",
     ] {
         assert_eq!(
@@ -137,21 +268,14 @@ fn id(page: &Value) -> Uuid {
 }
 
 async fn start(state: &State, action: &str, transcript: String) -> Result<Value> {
-    let request: Request = serde_json::from_value(request(action)).unwrap();
-    let (_, key) = request.validate()?;
-    assert_eq!(key, format!("imap.{action}"));
-    let io = join(
-        std::io::Cursor::new(transcript.into_bytes()),
-        tokio::io::sink(),
+    let key = open(
+        state,
+        join(
+            std::io::Cursor::new(transcript.into_bytes()),
+            tokio::io::sink(),
+        ),
     );
-    state
-        .start(
-            request,
-            Session::new(Box::new(io)),
-            true,
-            Some(state.streams.reserve()?),
-        )
-        .await
+    send(state, key, action).await
 }
 
 #[tokio::test]
@@ -190,16 +314,8 @@ async fn reads_fragmented_literals_on_demand_across_the_session_budget() {
     };
     let reader = async {
         let state = State::default();
-        let request = serde_json::from_value(request("streamRaw")).unwrap();
-        let mut page = state
-            .start(
-                request,
-                Session::new(Box::new(client)),
-                true,
-                Some(state.streams.reserve().unwrap()),
-            )
-            .await
-            .unwrap();
+        let key = open(&state, client);
+        let mut page = send(&state, key, "fetchRaw").await.unwrap();
         for byte in b"abcd" {
             assert_eq!(
                 STANDARD.decode(page["value"].as_str().unwrap()).unwrap(),
@@ -228,7 +344,7 @@ async fn rejects_ignored_ranges_short_literals_and_changed_identity() {
         assert!(
             start(
                 &State::default(),
-                "streamRaw",
+                "fetchRaw",
                 format!("{EXAMINED}{reply}\r\nF OK done\r\n")
             )
             .await
@@ -241,7 +357,7 @@ async fn rejects_ignored_ranges_short_literals_and_changed_identity() {
         "{EXAMINED}* 1 FETCH (UID 42 RFC822.SIZE 524290 BODY[]<0> {{524288}}\r\n{})\r\nF OK done\r\n* 1 FETCH (UID 42 RFC822.SIZE 524289 BODY[]<524288> \"x\")\r\nF OK done\r\n",
         "a".repeat(524288)
     );
-    let page = start(&state, "streamRaw", transcript).await.unwrap();
+    let page = start(&state, "fetchRaw", transcript).await.unwrap();
     assert_eq!(
         state.streams.next(id(&page), true).await.unwrap_err(),
         CHANGED
@@ -259,16 +375,8 @@ async fn searches_bounded_sequence_windows_even_with_sparse_uids_and_empty_pages
     );
     let (writer, mut reader) = tokio::io::duplex(4096);
     let io = join(std::io::Cursor::new(transcript.into_bytes()), writer);
-    let request = serde_json::from_value(request("searchPages")).unwrap();
-    let page = state
-        .start(
-            request,
-            Session::new(Box::new(io)),
-            true,
-            Some(state.streams.reserve().unwrap()),
-        )
-        .await
-        .unwrap();
+    let key = open(&state, io);
+    let page = send(&state, key, "search").await.unwrap();
     assert_eq!(
         page["value"],
         json!({"uidValidity":7,"uids":[4000000000u32,9000]})
@@ -280,6 +388,7 @@ async fn searches_bounded_sequence_windows_even_with_sparse_uids_and_empty_pages
         page,
         json!({"id":null,"value":{"uidValidity":7,"uids":[1]}})
     );
+    state.streams.close(key, true).unwrap();
     let mut sent = String::new();
     reader.read_to_string(&mut sent).await.unwrap();
     assert_eq!(
@@ -295,31 +404,35 @@ async fn stops_on_expunge_close_or_invocation_end() {
         "{}* SEARCH 8000\r\nS OK done\r\n* 1 EXPUNGE\r\n* SEARCH 1\r\nS OK done\r\n",
         EXAMINED.replace("4 EXISTS", "5000 EXISTS")
     );
-    let page = start(&state, "searchPages", replies.clone()).await.unwrap();
+    let page = start(&state, "search", replies.clone()).await.unwrap();
     assert_eq!(
         state.streams.next(id(&page), true).await.unwrap_err(),
         CHANGED
     );
-    let page = start(&state, "searchPages", replies.clone()).await.unwrap();
-    assert!(state.streams.close(id(&page), false).is_err());
-    state.streams.close(id(&page), true).unwrap();
+    let key = open(
+        &state,
+        join(
+            std::io::Cursor::new(replies.clone().into_bytes()),
+            tokio::io::sink(),
+        ),
+    );
+    let page = send(&state, key, "search").await.unwrap();
+    assert!(
+        state
+            .streams
+            .execute(Request::ListMailboxes { id: key }, false)
+            .await
+            .is_err()
+    );
+    state.streams.close(key, true).unwrap();
     assert_eq!(
         state.streams.next(id(&page), true).await.unwrap_err(),
         FAILED
     );
-    let page = start(&state, "searchPages", replies).await.unwrap();
-    let other = start(
-        &state,
-        "searchPages",
-        format!(
-            "{}* SEARCH\r\nS OK done\r\n",
-            EXAMINED.replace("4 EXISTS", "5000 EXISTS")
-        ),
-    )
-    .await
-    .unwrap();
+    let page = start(&state, "search", replies).await.unwrap();
+    let other = open(&state, join(tokio::io::empty(), tokio::io::sink()));
     assert!(matches!(state.streams.reserve(), Err(error) if error == LIMIT));
-    state.streams.close(id(&other), true).unwrap();
+    state.streams.close(other, true).unwrap();
     assert!(state.streams.reserve().is_ok());
     state.stop();
     assert!(state.streams.reserve().is_err());
@@ -346,12 +459,7 @@ async fn progressing_literal_outlives_the_idle_deadline() {
         peer.write_all(b")\r\nF OK done\r\n").await.unwrap();
     };
     let state = State::default();
-    let raw = state.start(
-        serde_json::from_value(request("streamRaw")).unwrap(),
-        Session::new(Box::new(client)),
-        true,
-        Some(state.streams.reserve().unwrap()),
-    );
+    let raw = send(&state, open(&state, client), "fetchRaw");
     let (_, page) = tokio::join!(server, raw);
     assert_eq!(page.unwrap(), json!({"id":null,"value":"YWJj"}));
 }
@@ -387,15 +495,7 @@ async fn open_search(state: &State) -> (Uuid, tokio::io::DuplexStream) {
         EXAMINED.replace("4 EXISTS", "8193 EXISTS")
     );
     peer.write_all(first.as_bytes()).await.unwrap();
-    let page = state
-        .start(
-            serde_json::from_value(request("searchPages")).unwrap(),
-            Session::new(Box::new(client)),
-            true,
-            Some(state.streams.reserve().unwrap()),
-        )
-        .await
-        .unwrap();
+    let page = send(state, open(state, client), "search").await.unwrap();
     (id(&page), peer)
 }
 
@@ -425,7 +525,7 @@ async fn callers_at_the_deadline_cannot_reuse_or_be_blocked_by_expired_pages() {
     assert_eq!(state.streams.next(first, true).await.unwrap_err(), FAILED);
     let _slot = state.streams.reserve().unwrap();
     assert!(state.streams.reserve().is_ok());
-    assert!(state.streams.close(second, true).is_err());
+    assert!(state.streams.next(second, true).await.is_err());
 }
 
 #[tokio::test(start_paused = true)]
@@ -471,26 +571,19 @@ fn rejects_invalid_wire_inputs_before_io() {
         ("password", json!("inline")),
         ("port", json!(0)),
     ] {
-        let mut req = request("search");
+        let mut req = request("connect", Uuid::nil());
         req["input"]["connection"][field] = value;
         assert!(serde_json::from_value::<Request>(req).is_err());
     }
-    for (field, value) in [
-        ("limit", json!(0)),
-        ("limit", json!(101)),
-        ("from", json!("x\r\nA STORE")),
-        ("mailbox", json!("x\n")),
-    ] {
-        let mut req = request("search");
+    for (field, value) in [("from", json!("x\r\nA STORE")), ("mailbox", json!("x\n"))] {
+        let mut req = request("search", Uuid::nil());
         req["input"]["query"][field] = value;
-        assert!(
-            serde_json::from_value::<Request>(req)
-                .unwrap()
-                .validate()
-                .is_err()
-        );
+        let Request::Search { query, .. } = serde_json::from_value(req).unwrap() else {
+            panic!()
+        };
+        assert!(query.validate().is_err());
     }
-    let mut req = request("fetchRaw");
+    let mut req = request("fetchRaw", Uuid::nil());
     req["input"]["message"]["uid"] = json!(0);
     assert!(serde_json::from_value::<Request>(req).is_err());
 }

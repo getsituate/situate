@@ -62,7 +62,15 @@ async function request(context, args, options) {
     const { status, body } = await context.network.request(options);
     return { status, body, headers: {} };
   }
-  return context.http.request(options);
+  const response = await context.http.request(options);
+  const { status, headers } = response;
+  const needsText =
+    options.method === "GET"
+      ? status === 200
+      : options.method !== "PUT" && status === 207;
+  if (needsText) return { status, headers, body: await response.text() };
+  await response.close();
+  return { status, headers };
 }
 
 /** @param {'PROPFIND' | 'REPORT'} method */

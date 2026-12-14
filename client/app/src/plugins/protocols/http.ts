@@ -1,3 +1,15 @@
+import { serviceError } from "./errors";
+import {
+  blocks,
+  managedStream,
+  isBytes,
+  collectBytes,
+  blockSize,
+  decodeBytes,
+  encodeBytes,
+  type ByteSource,
+  type ByteStream,
+} from "./bytes";
 import type { ProtocolCall } from "./transport";
 
 export type HttpWriteMethod =
@@ -13,6 +25,20 @@ export type HttpWriteMethod =
   | "LOCK"
   | "UNLOCK";
 
+const uploadMethods: ReadonlySet<string> = new Set<HttpWriteMethod>([
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "PROPPATCH",
+  "MKCOL",
+  "MKCALENDAR",
+  "COPY",
+  "MOVE",
+  "LOCK",
+  "UNLOCK",
+]);
+
 export type HttpMethod =
   "GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT" | HttpWriteMethod;
 
@@ -21,160 +47,187 @@ export interface HttpOptions {
   method?: HttpMethod;
   headers?: Record<string, string>;
   followSameOrigin?: boolean;
+  auth?: { type: "oauth"; connection: string };
+  body?: string | ByteSource;
+  uploadMode?: "direct" | "staged";
 }
 
-export interface HttpMetadata {
-  status: number;
-  headers: Record<string, string[]>;
+export interface HttpResponse {
+  readonly status: number;
+  readonly ok: boolean;
+  readonly headers: Record<string, string[]>;
+  readonly body: ByteStream;
+  text(): Promise<string>;
+  bytes(): Promise<Uint8Array>;
+  json(): Promise<unknown>;
+  close(): Promise<void>;
 }
 
 export interface Services {
   readonly http: {
-    request(
-      input: HttpOptions & { body?: string },
-    ): Promise<HttpMetadata & { body: string }>;
-    requestBytes(
-      input: HttpOptions & { body?: Uint8Array },
-    ): Promise<HttpMetadata & { body: Uint8Array }>;
-    openDownload(
-      input: HttpOptions & { body?: string },
-    ): Promise<HttpMetadata & { id: string }>;
-    read(id: string): Promise<Uint8Array | null>;
-    openUpload(input: {
-      url: string;
-      method: HttpWriteMethod;
-      headers?: Record<string, string>;
-      size: number;
-    }): Promise<string>;
-    streamUpload(
-      input: {
-        url: string;
-        method: HttpWriteMethod;
-        headers?: Record<string, string>;
-      },
-      source: AsyncIterable<Uint8Array>,
-    ): Promise<HttpMetadata & { body: Uint8Array }>;
-    write(id: string, chunk: Uint8Array): Promise<void>;
-    finish(id: string): Promise<HttpMetadata & { body: Uint8Array }>;
-    abort(id: string): Promise<void>;
+    request(input: HttpOptions): Promise<HttpResponse>;
   };
 }
 
-const limit = 1024 * 1024;
+type Download = Pick<HttpResponse, "status" | "headers"> & { id: string };
 
-function encode(bytes: Uint8Array): string {
-  if (!(bytes instanceof Uint8Array))
-    throw new TypeError("ipc_invalid_arguments");
-  if (bytes.length > limit) throw new RangeError("native.plugins.networkLimit");
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+function response(
+  call: ProtocolCall,
+  { id, status, headers }: Download,
+): HttpResponse {
+  let claimed = false;
+  let closed: Promise<void> | undefined;
+  function close() {
+    return (closed ??= call("abort", { id }).then(() => undefined));
   }
-  return btoa(binary);
-}
 
-function decode(value: string): Uint8Array {
-  if (typeof value !== "string" || value.length > 4 * Math.ceil(limit / 3))
-    throw new Error("native.plugins.networkFailed");
-  let binary: string;
-  try {
-    binary = atob(value);
-  } catch {
-    throw new Error("native.plugins.networkFailed");
+  async function* read() {
+    try {
+      while (!closed) {
+        const chunk = await call<string | null>("read", { id });
+        if (closed) throw serviceError("native.plugins.hostCancelled");
+        if (chunk === null) {
+          closed = Promise.resolve();
+          return;
+        }
+        if (chunk === "") throw serviceError("native.plugins.networkFailed");
+        yield decodeBytes(chunk);
+      }
+      throw serviceError("native.plugins.hostCancelled");
+    } catch (error) {
+      await close().catch(() => undefined);
+      throw error;
+    }
   }
-  if (binary.length > limit || btoa(binary) !== value)
-    throw new Error("native.plugins.networkFailed");
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-}
 
-async function nextBlock(iterator: AsyncIterator<Uint8Array>) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      iterator.next(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("native.plugins.httpUncertain")),
-          30_000,
-        );
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
+  const body: ByteStream = {
+    [Symbol.asyncIterator]() {
+      if (claimed || closed) throw serviceError("ipc_invalid_arguments");
+      claimed = true;
+      const reader = read();
+      return {
+        next: () => reader.next(),
+        async return() {
+          await close();
+          return { done: true, value: undefined };
+        },
+      };
+    },
+  };
+
+  const bytes = () => collectBytes(body);
+
+  async function text() {
+    const data = await bytes();
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(data);
+    } catch {
+      throw serviceError("native.plugins.formatInvalid");
+    }
   }
-}
 
-type BinaryResponse = HttpMetadata & { body: string };
-
-function decoded({ status, headers, body }: BinaryResponse) {
-  return { status, headers, body: decode(body) };
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers,
+    body: managedStream(body),
+    bytes,
+    text,
+    async json() {
+      const content = await text();
+      try {
+        return JSON.parse(content);
+      } catch {
+        throw serviceError("native.plugins.formatInvalid");
+      }
+    },
+    close,
+  };
 }
 
 export function create(call: ProtocolCall): Services {
-  async function binary(action: string, input: unknown) {
-    return decoded(await call<BinaryResponse>(action, input));
+  async function upload(
+    input: HttpOptions,
+    source: ByteSource,
+    staged: boolean,
+  ) {
+    let id: string | undefined;
+    const open = () =>
+      call<string>(staged ? "openUpload" : "openStream", input);
+    try {
+      for await (const block of blocks(source)) {
+        id ??= await open();
+        const early = await call<Download | null>(
+          staged ? "write" : "writeStream",
+          { id, chunk: encodeBytes(block) },
+        );
+        if (early !== null) return early;
+      }
+      id ??= await open();
+      return await call<Download>(staged ? "finish" : "finishStream", { id });
+    } catch (error) {
+      if (id !== undefined) {
+        try {
+          await call("abort", { id });
+        } catch (cleanup) {
+          if (
+            cleanup instanceof Error &&
+            "outcome" in cleanup &&
+            cleanup.outcome === "unknown"
+          )
+            throw cleanup;
+        }
+      }
+      throw error;
+    }
   }
+
   return {
     http: {
-      request: (input) => call("request", input),
-      async requestBytes({ body, ...options }) {
-        return binary(
-          "requestBytes",
-          body === undefined ? options : { ...options, body: encode(body) },
-        );
-      },
-      openDownload: (input) => call("openDownload", input),
-      async read(id) {
-        const chunk = await call<string | null>("read", { id });
-        return chunk === null ? null : decode(chunk);
-      },
-      openUpload: (input) => call("openUpload", input),
-      async streamUpload(input, source) {
-        if (typeof source?.[Symbol.asyncIterator] !== "function")
-          throw new TypeError("ipc_invalid_arguments");
-        const id = await call<string>("openStream", input);
-        let iterator: AsyncIterator<Uint8Array> | undefined;
-        try {
-          iterator = source[Symbol.asyncIterator]();
-          while (true) {
-            const step = await nextBlock(iterator);
-            if (step.done) {
-              iterator = undefined;
-              break;
-            }
-            const bytes = step.value;
-            if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0)
-              throw new TypeError("ipc_invalid_arguments");
-            for (let offset = 0; offset < bytes.length; offset += limit) {
-              const chunk = encode(bytes.subarray(offset, offset + limit));
-              const response = await call<BinaryResponse | null>(
-                "writeStream",
-                {
-                  id,
-                  chunk,
-                },
-              );
-              if (response !== null) return decoded(response);
-            }
-          }
-        } catch (error) {
-          await call("abort", { id }).catch(() => undefined);
-          throw error;
-        } finally {
-          // A generator queues return() behind an outstanding next().
-          if (iterator)
-            void Promise.resolve()
-              .then(() => iterator?.return?.())
-              .catch(() => undefined);
+      async request({
+        url,
+        method,
+        headers,
+        auth,
+        followSameOrigin,
+        body,
+        uploadMode,
+      }) {
+        const target = {
+          url,
+          ...(method !== undefined && { method }),
+          ...(headers !== undefined && { headers }),
+          ...(auth !== undefined && { auth }),
+        };
+        const source =
+          typeof body === "string" ? new TextEncoder().encode(body) : body;
+        if (
+          (uploadMode !== undefined &&
+            uploadMode !== "direct" &&
+            uploadMode !== "staged") ||
+          (source !== undefined &&
+            (!method || method === "GET" || method === "HEAD"))
+        )
+          throw serviceError("ipc_invalid_arguments");
+        if (
+          source === undefined ||
+          (isBytes(source) && source.length <= blockSize)
+        ) {
+          return response(
+            call,
+            await call<Download>("openDownload", {
+              ...target,
+              ...(followSameOrigin !== undefined && { followSameOrigin }),
+              ...(source !== undefined && { bodyBase64: encodeBytes(source) }),
+            }),
+          );
         }
-        return binary("finishStream", { id });
-      },
-      async write(id, chunk) {
-        await call("write", { id, chunk: encode(chunk) });
-      },
-      finish: (id) => binary("finish", { id }),
-      async abort(id) {
-        await call("abort", { id });
+        if (!method || !uploadMethods.has(method) || followSameOrigin)
+          throw serviceError("ipc_invalid_arguments");
+        return response(
+          call,
+          await upload(target, source, uploadMode === "staged"),
+        );
       },
     },
   };

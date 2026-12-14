@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { create } from "./protocols/http";
 import manifest from "./examples/dav/plugin.json";
 
 const origin = "https://dav.example.invalid";
@@ -18,7 +19,10 @@ function convert(element: Element): Xml {
   };
 }
 function sdk() {
+  const call = vi.fn();
+  const { http } = create(call);
   return {
+    call,
     credentials: {
       get: vi
         .fn()
@@ -26,7 +30,7 @@ function sdk() {
           JSON.stringify({ origin, authorization: "Bearer synthetic" }),
         ),
     },
-    http: { request: vi.fn() },
+    http: { request: vi.fn(http.request) },
     xml: {
       stringify: vi.fn().mockResolvedValue("serialized XML"),
       parse: vi.fn(async (source: string) =>
@@ -82,17 +86,21 @@ it("reads known resources without an ETag on a text-only host and never downgrad
     headers: {},
   });
 });
-const multi = (responses: string) => ({
-  status: 207,
-  headers: {},
-  body: `<d:multistatus xmlns:d="DAV:">${responses}</d:multistatus>`,
-});
+function multi(context: ReturnType<typeof sdk>, responses: string) {
+  context.call
+    .mockResolvedValueOnce({ status: 207, headers: {}, id: "list" })
+    .mockResolvedValueOnce(
+      btoa(`<d:multistatus xmlns:d="DAV:">${responses}</d:multistatus>`),
+    )
+    .mockResolvedValueOnce(null);
+}
 
 it("lists resources and keeps property failures separate from resource failures", async () => {
   expect(Object.keys(api).sort()).toEqual([...manifest.exports].sort());
   const context = sdk();
-  context.http.request.mockResolvedValueOnce(
-    multi(`
+  multi(
+    context,
+    `
     <d:response><d:href>/home/</d:href>
       <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
     </d:response>
@@ -102,7 +110,7 @@ it("lists resources and keeps property failures separate from resource failures"
     </d:response>
     <d:response><d:href>private</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response>
     <d:response><d:href>invalid</d:href><d:status>not a status</d:status></d:response>
-    <d:response><d:href>//elsewhere.invalid/file</d:href><d:status>HTTP/1.1 200 OK</d:status></d:response>`),
+    <d:response><d:href>//elsewhere.invalid/file</d:href><d:status>HTTP/1.1 200 OK</d:status></d:response>`,
   );
   expect(await api.list({ collection, anonymous: true }, context)).toEqual({
     status: 207,
@@ -136,22 +144,20 @@ it("queries events, reads the original and submits one conditional update with t
   const url = collection + "meeting.ics";
   const body =
     "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:meeting\r\nDTSTAMP:20261214T120000Z\r\nDTSTART:20261215T120000Z\r\nSUMMARY:Lunch\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-  context.http.request
-    .mockResolvedValueOnce(
-      multi(
-        `<d:response><d:href>${url}</d:href><d:propstat><d:prop><d:getetag>"old"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`,
-      ),
-    )
+  multi(
+    context,
+    `<d:response><d:href>${url}</d:href><d:propstat><d:prop><d:getetag>"old"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`,
+  );
+  context.call
     .mockResolvedValueOnce({
       status: 200,
       headers: { etag: ['"fresh"'] },
-      body,
+      id: "file",
     })
-    .mockResolvedValueOnce({
-      status: 412,
-      headers: {},
-      body: "private server error",
-    });
+    .mockResolvedValueOnce(btoa(body))
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ status: 412, headers: {}, id: "conflict" })
+    .mockResolvedValueOnce(null);
   const report = await api.events({ collection }, context);
   expect(context.xml.stringify.mock.calls[0][0]).toMatchObject({
     name: "calendar-query",
@@ -198,6 +204,7 @@ it("queries events, reads the original and submits one conditional update with t
       context,
     ),
   ).toEqual({ status: 412 });
+  expect(context.call).toHaveBeenLastCalledWith("abort", { id: "conflict" });
   expect(context.http.request.mock.calls).toEqual([
     [
       {
@@ -229,11 +236,9 @@ it("queries events, reads the original and submits one conditional update with t
 
 it("passes contact search text as XML data and preserves HTTP failures", async () => {
   const context = sdk();
-  context.http.request.mockResolvedValue({
-    status: 401,
-    headers: {},
-    body: "denied",
-  });
+  context.call
+    .mockResolvedValueOnce({ status: 401, headers: {}, id: "denied" })
+    .mockResolvedValueOnce(null);
   const name = "A & B <team>";
   expect(await api.contacts({ collection, name }, context)).toEqual({
     status: 401,
@@ -263,6 +268,7 @@ it("passes contact search text as XML data and preserves HTTP failures", async (
     expect.objectContaining({ method: "REPORT" }),
   );
   expect(context.xml.parse).not.toHaveBeenCalled();
+  expect(context.call).toHaveBeenLastCalledWith("abort", { id: "denied" });
 });
 
 it("rejects malformed credentials without exposing their contents", async () => {
@@ -282,18 +288,20 @@ const file = {
 };
 it("creates only if absent and never repeats an uncertain write", async () => {
   const context = sdk();
-  context.http.request
+  context.call
     .mockResolvedValueOnce({
       status: 201,
       headers: { etag: ['"v1"'] },
-      body: "",
+      id: "created",
     })
+    .mockResolvedValueOnce(null)
     .mockRejectedValueOnce(new Error("interrupted"));
   expect(await api.write({ ...file, create: true }, context)).toEqual({
     status: 201,
     etag: '"v1"',
   });
-  expect(context.http.request.mock.calls[0][0].headers["If-None-Match"]).toBe(
+  expect(context.call).toHaveBeenLastCalledWith("abort", { id: "created" });
+  expect(context.http.request.mock.calls[0][0].headers?.["If-None-Match"]).toBe(
     "*",
   );
   await expect(api.write({ ...file, etag: '"v1"' }, context)).rejects.toThrow(

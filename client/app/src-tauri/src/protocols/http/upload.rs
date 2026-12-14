@@ -1,8 +1,17 @@
-use super::{FAILED, INVALID, Responses, Target, transport::idle};
+use super::super::SourceActivity;
+use super::{
+    Auth, Dispatch, Download, FAILED, Grants, INVALID, Responses, Target, transport::idle,
+};
 use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
-use serde_json::Value;
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use tokio::{
     fs::File,
     io::{AsyncSeekExt, AsyncWriteExt},
@@ -16,32 +25,41 @@ const BLOCK: usize = 16 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Destination {
-    pub(super) url: String,
-    pub(super) method: String,
+    url: String,
+    method: String,
     #[serde(default)]
-    pub(super) headers: BTreeMap<String, String>,
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    auth: Auth,
 }
 
 impl Destination {
-    pub(super) fn target(self) -> Result<Target, String> {
-        let target = Target::new(self.url, self.method, self.headers, false)?;
+    pub(super) fn target(self, dispatch: Dispatch) -> Result<(Target, Auth), String> {
+        let target = Target::new(self.url, self.method, self.headers, false, dispatch)?;
         if !target.is_write() {
             return Err(INVALID.into());
         }
-        Ok(target)
+        Ok((target, self.auth))
     }
 }
 
 pub(super) struct Deferred {
     target: Target,
+    auth: Auth,
+    binding: Option<String>,
     size: u64,
-    remaining: u64,
     file: Option<File>,
 }
 
 impl Deferred {
-    pub(super) async fn open(target: Target, size: u64, check: bool) -> Result<Self, String> {
-        let file = if check || size == 0 {
+    pub(super) async fn open(
+        target: Target,
+        auth: Auth,
+        grants: &impl Grants,
+        check: bool,
+    ) -> Result<Self, String> {
+        let binding = target.binding(&auth, grants).await?;
+        let file = if check {
             None
         } else {
             let file = idle(tokio::task::spawn_blocking(tempfile::tempfile))
@@ -51,17 +69,15 @@ impl Deferred {
         };
         Ok(Self {
             target,
-            size,
-            remaining: size,
+            auth,
+            binding,
+            size: 0,
             file,
         })
     }
 
     pub(super) async fn write(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.remaining = self
-            .remaining
-            .checked_sub(bytes.len() as u64)
-            .ok_or(INVALID)?;
+        self.size = self.size.checked_add(bytes.len() as u64).ok_or(INVALID)?;
         if let Some(file) = &mut self.file {
             super::super::spool::before_write(file, bytes.len())?;
             for block in bytes.chunks(BLOCK) {
@@ -72,22 +88,25 @@ impl Deferred {
         Ok(())
     }
 
-    pub(super) async fn finish(self, responses: Option<&Responses>) -> Result<Value, String> {
-        if self.remaining != 0 {
-            return Err(INVALID.into());
-        }
+    pub(super) async fn finish(
+        self,
+        responses: Option<&Responses>,
+        grants: &impl Grants,
+    ) -> Result<Download, String> {
+        let target = self
+            .target
+            .authorize(self.auth, grants, self.binding.as_deref())
+            .await?;
         let Some(mut file) = self.file else {
-            return self
-                .target
-                .send(Vec::new(), responses)
-                .await?
-                .collect(true)
-                .await;
+            return target.send(Vec::new(), responses).await;
         };
+        if self.size == 0 {
+            return target.upload(Vec::new().into(), Some(0), None).await;
+        }
         idle(file.rewind()).await?;
         let blocks = ReaderStream::with_capacity(file, BLOCK)
             .map(|result| result.map(|bytes| bytes.to_vec()));
-        transmit(self.target, blocks, Some(self.size)).await
+        transmit(target, blocks, Some(self.size), None).await
     }
 }
 
@@ -98,7 +117,7 @@ pub(super) enum Direct {
 
 pub(super) struct Pump {
     sender: mpsc::Sender<Option<Vec<u8>>>,
-    task: JoinHandle<Result<Value, String>>,
+    task: JoinHandle<Result<Download, String>>,
 }
 
 impl Drop for Pump {
@@ -107,25 +126,51 @@ impl Drop for Pump {
     }
 }
 
+pub(super) struct SourceWait {
+    waiting: Arc<AtomicBool>,
+    channel: mpsc::WeakSender<Option<Vec<u8>>>,
+    source: SourceActivity,
+}
+
+impl SourceWait {
+    pub(super) fn active(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
+            && self
+                .channel
+                .upgrade()
+                .is_some_and(|sender| !sender.is_closed() && sender.capacity() > 0)
+            && self.source.active(super::transport::IDLE)
+    }
+}
+
 impl Direct {
-    pub(super) fn open(target: Target, check: bool) -> Self {
+    pub(super) fn open(target: Target, check: bool, source: SourceActivity) -> Self {
         if check {
             return Self::Fixture(Box::new(target));
         }
         // Channel closure is interruption. Only an explicit finish may end the body cleanly.
         let (sender, receiver) = mpsc::channel::<Option<Vec<u8>>>(1);
-        let blocks = stream::unfold(receiver, |mut receiver| async move {
-            match receiver.recv().await {
-                Some(Some(block)) => Some((Ok(block), receiver)),
+        let waiting = Arc::new(AtomicBool::new(false));
+        let input = SourceWait {
+            waiting: waiting.clone(),
+            channel: sender.downgrade(),
+            source,
+        };
+        let blocks = stream::unfold((receiver, waiting), |(mut receiver, waiting)| async move {
+            waiting.store(true, Ordering::Release);
+            let block = receiver.recv().await;
+            waiting.store(false, Ordering::Release);
+            match block {
+                Some(Some(block)) => Some((Ok(block), (receiver, waiting))),
                 Some(None) => None,
-                None => Some((Err(io::ErrorKind::Interrupted.into()), receiver)),
+                None => Some((Err(io::ErrorKind::Interrupted.into()), (receiver, waiting))),
             }
         });
-        let task = tokio::spawn(transmit(target, blocks, None));
+        let task = tokio::spawn(transmit(target, blocks, None, Some(input)));
         Self::Live(Pump { sender, task })
     }
 
-    pub(super) async fn write(&mut self, bytes: &[u8]) -> Result<Option<Value>, String> {
+    pub(super) async fn write(&mut self, bytes: &[u8]) -> Result<Option<Download>, String> {
         let Self::Live(pump) = self else {
             return Ok(None);
         };
@@ -141,15 +186,9 @@ impl Direct {
         Ok(None)
     }
 
-    pub(super) async fn finish(self, responses: Option<&Responses>) -> Result<Value, String> {
+    pub(super) async fn finish(self, responses: Option<&Responses>) -> Result<Download, String> {
         match self {
-            Self::Fixture(target) => {
-                target
-                    .send(Vec::new(), responses)
-                    .await?
-                    .collect(true)
-                    .await
-            }
+            Self::Fixture(target) => target.send(Vec::new(), responses).await,
             Self::Live(mut pump) => {
                 tokio::select! {
                     biased;
@@ -166,7 +205,8 @@ async fn transmit(
     target: Target,
     blocks: impl Stream<Item = io::Result<Vec<u8>>> + Send + 'static,
     size: Option<u64>,
-) -> Result<Value, String> {
+    input: Option<SourceWait>,
+) -> Result<Download, String> {
     let (progress, observed) = watch::channel(false);
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
@@ -175,7 +215,11 @@ async fn transmit(
         |(mut blocks, progress, cancel, mut left)| async move {
             let item = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
+                // An error or EOF here would tear down an early response or finish a partial request.
+                _ = cancel.cancelled() => {
+                    drop(blocks);
+                    return std::future::pending().await;
+                },
                 item = blocks.next() => match item {
                     Some(Ok(bytes)) => {
                         if let Some(count) = &mut left { *count -= bytes.len() as u64; }
@@ -194,11 +238,11 @@ async fn transmit(
         },
     );
     let response = target
-        .upload(reqwest::Body::wrap_stream(body), size)
+        .upload(reqwest::Body::wrap_stream(body), size, input)
         .await?;
     // An early rejection is useful to callers, but an incomplete upload is never a success.
     if (200..300).contains(&response.status) && !*observed.borrow() {
         return Err(FAILED.into());
     }
-    response.collect(true).await
+    Ok(response)
 }
