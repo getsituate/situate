@@ -70,6 +70,13 @@ async function journey({
     screen = "create";
   });
   const confirm = button("Create workspace", () => {
+    current = { id: "draft", name: name.value };
+    screen = "access";
+  });
+  const back = button("Back", () => {
+    screen = "edit";
+  });
+  const next = button("Continue", () => {
     current = { id: "created", name: name.value };
     screen = "access";
   });
@@ -228,16 +235,21 @@ async function journey({
           return quitFeedback.open ? [quitFeedback] : [];
         assert.equal(selector, "button");
         return (
-          { entry: [create], create: [confirm], providers: [provider] }[
-            screen
-          ] ?? []
+          {
+            entry: [create],
+            create: [confirm],
+            providers: [provider],
+            access: [back],
+            edit: [next],
+          }[screen] ?? []
         );
       },
       querySelector: (selector) => {
         if (selector === "#workspace-name")
-          return screen === "create" ? name : null;
+          return screen === "create" || screen === "edit" ? name : null;
         if (selector === "#workspace-parent") return { value: "/synthetic" };
-        if (selector.startsWith('input[type="radio"]')) return { click() {} };
+        if (selector.startsWith('input[type="radio"]'))
+          return { click() {}, checked: true };
         if (
           ["access", "providers"].includes(screen) &&
           [".setup-access-panel", ".setup-steps .active .badge-fill"].includes(

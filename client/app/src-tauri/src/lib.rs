@@ -153,6 +153,8 @@ macro_rules! application_handler {
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,
+            crate::workspaces::setup_edit::workspace_setup_details,
+            crate::workspaces::setup_edit::workspace_setup_update,
             crate::workspaces::workspace_action,
             crate::ai::connections::ai_status,
             crate::ai::connections::ai_preview_conversation_status,

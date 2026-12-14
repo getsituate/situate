@@ -31,12 +31,9 @@ import {
   type Workspace,
 } from "./api";
 import "./workspace-entry.css";
-import { accentStyle, type Accent } from "../settings/accents";
-const loadSetupFrame = () => import("../onboarding/SetupFrame.vue");
-const SetupFrame = defineAsyncComponent(loadSetupFrame);
-const OnboardingWelcome = defineAsyncComponent(
-  () => import("../onboarding/OnboardingWelcome.vue"),
-);
+import { type Accent } from "../settings/accents";
+const loadCreationFrame = () => import("./WorkspaceCreationFrame.vue");
+const WorkspaceCreationFrame = defineAsyncComponent(loadCreationFrame);
 
 const props = defineProps<{
   state: Snapshot;
@@ -57,22 +54,10 @@ const firstDayCreation = computed(
   () => props.state.firstDayCreation ?? !props.state.mobile,
 );
 const creating = ref(false);
-const welcome = ref(false);
-const motionPaused = ref(false);
 const creationAccent = ref<Accent>("violet");
 function selectAccent(accent: Accent) {
   creationAccent.value = accent;
   emit("accent", accent);
-}
-function finishWelcome() {
-  welcome.value = false;
-}
-function focusCreation() {
-  document.getElementById("create-title")?.focus({ preventScroll: true });
-}
-function hideWelcome(element: Element) {
-  element.setAttribute("inert", "");
-  element.setAttribute("aria-hidden", "true");
 }
 const removing = ref<Workspace | null>(null);
 const confirmationControl = useTemplateRef<InstanceType<typeof SituateDialog>>(
@@ -160,17 +145,14 @@ const sections = computed(() =>
 );
 let removeOrigin: string | null = null;
 async function showCreation(): Promise<void> {
-  await loadSetupFrame();
+  await loadCreationFrame();
   creating.value = true;
-  welcome.value = !(props.state.mobile && firstDayCreation.value);
-  motionPaused.value = false;
   creationAccent.value = "violet";
   await nextTick();
   document.getElementById("create-title")?.focus();
 }
 async function cancelCreation(): Promise<void> {
   creating.value = false;
-  welcome.value = false;
   await nextTick();
   createButton.value?.focus();
 }
@@ -261,55 +243,26 @@ defineExpose({ back });
 </script>
 
 <template>
-  <div
+  <WorkspaceCreationFrame
     v-if="creating"
-    class="setup-entry-host"
-    :inert="inert || undefined"
-    :class="{ 'motion-still': motionPaused }"
+    :inert="inert"
+    :first-day="firstDayCreation"
+    :intro="!(state.mobile && firstDayCreation)"
+    :accent="creationAccent"
   >
-    <Transition
-      name="setup-entry"
-      :duration="{ enter: 640, leave: 360 }"
-      @before-leave="hideWelcome"
-    >
-      <OnboardingWelcome
-        v-if="welcome"
-        :paused="motionPaused"
-        @toggle="motionPaused = !motionPaused"
-        @finished="finishWelcome"
-      />
-      <SetupFrame
-        v-else
-        class="setup-entry-destination"
-        :first-day="firstDayCreation"
-        @vue:mounted="focusCreation"
-        continuous
-        :step="0"
-        :paused="motionPaused"
-        :style="{
-          ...accentStyle(creationAccent),
-          '--setup-accent': `var(--situate-${creationAccent === 'violet' ? 'violet-deep' : creationAccent})`,
-        }"
-        :progress-reveal="1"
-        labelledby="create-title"
-      >
-        <div class="workspace-entry setup-create">
-          <WorkspaceCreateForm
-            :run="run"
-            :busy="busy"
-            :operation-error="openingFailure ? undefined : error"
-            @cancel="cancelCreation"
-            @opened="
-              creating = false;
-              emit('opened');
-            "
-            @open="open('pick', undefined, $event.currentTarget)"
-            @accent="selectAccent"
-          />
-        </div>
-      </SetupFrame>
-    </Transition>
-  </div>
+    <WorkspaceCreateForm
+      :run="run"
+      :busy="busy"
+      :operation-error="openingFailure ? undefined : error"
+      @cancel="cancelCreation"
+      @opened="
+        creating = false;
+        emit('opened');
+      "
+      @open="open('pick', undefined, $event.currentTarget)"
+      @accent="selectAccent"
+    />
+  </WorkspaceCreationFrame>
   <main
     v-else
     class="workspace-entry"
@@ -666,192 +619,3 @@ defineExpose({ back });
     </template>
   </SituateDialog>
 </template>
-
-<style scoped>
-.setup-entry-host {
-  container-type: size;
-  padding-bottom: var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px));
-  position: relative;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--situate-paper);
-}
-.setup-entry-host > .setup-entry-leave-active {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  pointer-events: none;
-  transition: opacity 360ms cubic-bezier(0.22, 0.7, 0.25, 1);
-}
-.setup-entry-leave-to {
-  opacity: 0;
-}
-.setup-entry-enter-active {
-  --entry-ease: cubic-bezier(0.22, 0.7, 0.25, 1);
-}
-.setup-entry-enter-active :deep(.frame-header) {
-  animation: entry-settle 360ms var(--entry-ease) both;
-}
-.setup-entry-enter-active :deep(.progress-reveal) {
-  animation: entry-settle 420ms 60ms var(--entry-ease) both;
-}
-.setup-entry-enter-active :deep(.frame-art) {
-  animation: entry-settle 560ms 80ms var(--entry-ease) both;
-}
-.setup-entry-enter-active :deep(.setup-panel) {
-  animation: entry-settle 520ms 120ms var(--entry-ease) both;
-}
-.setup-entry-destination :deep(.setup-panel:has(input:focus, button:focus)) {
-  animation: none;
-}
-@keyframes entry-settle {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-.motion-still .setup-entry-leave-active {
-  transition: none;
-  opacity: 0;
-}
-.motion-still .setup-entry-enter-active :deep(*) {
-  animation: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .setup-entry-leave-active {
-    transition: none;
-    opacity: 0;
-  }
-  .setup-entry-enter-active :deep(*) {
-    animation: none;
-  }
-}
-.setup-entry-host > .setup-entry-destination {
-  display: flex;
-  flex-direction: column;
-  overflow: clip;
-}
-.setup-entry-destination :deep(.frame-stage) {
-  grid-template-rows: minmax(0, 1fr);
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-}
-.setup-entry-host .setup-entry-destination :deep(.setup-panel) {
-  height: 100%;
-  min-height: 0;
-  overflow: clip;
-}
-.setup-create {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-  padding: 0;
-  background: transparent;
-}
-.setup-create :deep(.entry-layout) {
-  display: block;
-  overflow: auto;
-  padding: var(--situate-space-1-5);
-  margin: calc(-1 * var(--situate-space-1-5))
-    calc(-1 * var(--situate-space-1-5)) 0;
-}
-.setup-create :deep(.creation) {
-  padding: 0;
-  max-width: none;
-}
-.setup-create :deep(.creation h1) {
-  font-size: clamp(28px, 3vw, 40px);
-  line-height: 1.12;
-  margin: var(--situate-space-2) 0;
-}
-.setup-create :deep(.entry-eyebrow) {
-  color: var(--situate-muted);
-}
-.setup-create :deep(.appearance-colors) {
-  margin: 0 0 var(--situate-space-2);
-}
-.setup-create :deep(.directory-field) {
-  margin-bottom: 0;
-}
-.setup-create :deep(.entry-help) {
-  margin-bottom: var(--situate-space-3);
-}
-.setup-create :deep(.appearance-option) {
-  margin: 0;
-}
-.setup-create :deep(.form-actions) {
-  padding: var(--situate-space-3) 0 0;
-  margin-top: 0;
-}
-.setup-create :deep(.form-actions .entry-primary) {
-  background: var(--setup-accent);
-  color: var(--situate-accent-on);
-  border-color: var(--situate-ink);
-}
-.setup-create :deep(.form-actions .entry-primary:disabled) {
-  background: var(--situate-muted);
-  color: var(--situate-surface);
-}
-.setup-create
-  :deep(
-    input:not([type="radio"]):focus:where(
-        html:not([data-input-modality="pointer"]) *
-      )
-  ) {
-  outline: var(--situate-stroke-focus) solid var(--situate-ink);
-  box-shadow: inset 0 0 0 6px var(--setup-accent);
-  outline-offset: var(--situate-focus-offset);
-}
-@media (max-width: 700px) {
-  .setup-entry-destination :deep(.frame-stage:where(:not(.quiet-stage))) {
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  .setup-entry-destination :deep(.frame-art) {
-    width: min(32vw, 120px);
-  }
-}
-@container (max-height: 500px) {
-  .setup-entry-host > .setup-entry-destination {
-    padding-block: var(--situate-space-3);
-  }
-  .setup-entry-destination :deep(.frame-stage) {
-    margin-top: var(--situate-space-3);
-  }
-  .setup-entry-destination :deep(.setup-panel) {
-    padding: var(--situate-space-3);
-  }
-  .setup-entry-destination :deep(.setup-steps) {
-    margin-top: var(--situate-space-3);
-    padding-bottom: 0;
-  }
-}
-@container (max-width: 700px) and (max-height: 500px) {
-  .setup-create :deep(.creation h1) {
-    font-size: var(--situate-text-lead);
-  }
-}
-@container (max-width: 700px) and (max-height: 600px) {
-  .setup-entry-destination :deep(.frame-stage) {
-    grid-template-rows: minmax(0, 1fr);
-  }
-  .setup-entry-destination :deep(.frame-art) {
-    display: none;
-  }
-}
-.setup-create :deep(.path-preview) {
-  border-left: 4px solid var(--setup-accent);
-  background: color-mix(
-    in srgb,
-    var(--setup-accent) 10%,
-    var(--situate-surface)
-  );
-}
-</style>

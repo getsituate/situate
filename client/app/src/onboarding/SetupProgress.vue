@@ -115,7 +115,7 @@ const activation = (i: number) =>
         >
       </li>
     </ol>
-    <p v-if="firstDay" class="compact-step" aria-hidden="true">
+    <p class="compact-step" aria-hidden="true">
       {{ steps[step] }}
     </p>
   </nav>
@@ -255,16 +255,9 @@ li {
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .setup-steps:not(.first-day-steps) .active .step-label {
-    position: static;
-    width: auto;
-    height: auto;
-    overflow: visible;
-    clip-path: none;
-  }
   .compact-step {
     display: block;
-    margin: var(--situate-space-2) 0 0;
+    margin: var(--situate-space-3) 0 0;
     text-align: center;
     font-size: var(--situate-text-small);
     font-weight: var(--situate-weight-emphasis);

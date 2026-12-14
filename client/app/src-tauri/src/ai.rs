@@ -728,7 +728,10 @@ pub(crate) fn unrecovered_storage(
 ) -> Result<Storage, String> {
     attach_device_store(app, local_storage(app, location)?)
 }
-fn attach_device_store(app: &tauri::AppHandle, storage: Storage) -> Result<Storage, String> {
+pub(crate) fn attach_device_store(
+    app: &tauri::AppHandle,
+    storage: Storage,
+) -> Result<Storage, String> {
     let directory = credential_directory(app)?;
     #[cfg(target_os = "ios")]
     {
@@ -870,6 +873,22 @@ impl Ai {
             .clone();
         releases.track_failed(access, error);
     }
+    pub(crate) fn relocate_setup(&self, old: &str, new: &str) {
+        let mut epochs = self
+            .credential_epochs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
+        epochs.retain(|(scope, _), _| scope != new);
+        rejected.retain(|(scope, _)| scope != new);
+        for ((scope, id), epoch) in std::mem::take(&mut *epochs) {
+            epochs.insert((if scope == old { new.into() } else { scope }, id), epoch);
+        }
+        for (scope, id) in std::mem::take(&mut *rejected) {
+            rejected.insert((if scope == old { new.into() } else { scope }, id));
+        }
+    }
+
     fn continuation_epoch(&self, scope: &str, connection: Option<&str>) -> Result<u64, String> {
         Ok(self
             .credential_epochs

@@ -113,6 +113,7 @@ provide(creationTransition, {
     creationClock.active.value ? creationClock.frame.value : undefined,
   ),
   restoreFocus: ref(false),
+  leave: leaveCreation,
   finish: creationClock.finish,
 });
 async function leaveCreation() {
@@ -662,6 +663,13 @@ let unlistenClose: UnlistenFn | undefined;
 let unlistenLoginClose: UnlistenFn | undefined;
 let unlistenQuit: UnlistenFn | undefined;
 let removeBack: (() => void) | undefined;
+const resumeAccessScope = ref<string>();
+async function workspaceUpdated(scope: string) {
+  resumeAccessScope.value = scope;
+  await refresh();
+  await reloadAppearance();
+  resumeAccessScope.value = undefined;
+}
 async function refresh(): Promise<void> {
   let pending = readWorkspaceSnapshot(++revision);
   latestRefresh = pending;
@@ -831,7 +839,6 @@ const run: RunAction = async (command, id, name, accent) => {
       changed &&
       creationPending.value &&
       state.value?.onboarding &&
-      !(state.value.mobile && state.value.onboardingFlow === "firstDay") &&
       state.value.current?.id !== creationSource
     )
       await leaveCreation();
@@ -1281,6 +1288,8 @@ onBeforeUnmount(() => {
       :workspace-name="displayWorkspaceName(state.current)"
       @enter="enterOnboardingApp"
       @enter-first-day="enterFirstDay"
+      :resume-access="resumeAccessScope === state.current.id"
+      @workspace-updated="workspaceUpdated"
       @create-workspace="createReplacementWorkspace"
       @dismiss-notice="error = undefined"
       @workspaces="showEntry"

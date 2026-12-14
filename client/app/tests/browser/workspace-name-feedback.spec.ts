@@ -80,7 +80,7 @@ for (const locale of ["en-US", "de-DE"] as const) {
             .click();
           const name = page.locator("#workspace-name");
           const error = page.locator("#workspace-name-error");
-          const create = page.locator(".form-actions .entry-primary");
+          const create = page.locator(".setup-bottom-actions .entry-primary");
           await name.fill("");
           await expect(error).toHaveCount(0);
           await expect(name).toHaveAttribute(

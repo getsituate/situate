@@ -279,11 +279,12 @@ test(
     await page.goto("/");
     const region = page.locator(".setup-check-status");
     const status = region.getByRole("status");
-    const initial = await region.boundingBox();
+    await expect(region).toHaveCount(0);
     await page
       .getByRole("button", { name: t("onboarding.access.check"), exact: true })
       .click();
     await expect(status).toHaveText(t("onboarding.access.checking"));
+    const initial = await region.boundingBox();
     await expect(
       page.getByRole("combobox", {
         name: t("onboarding.access.modelLabel"),

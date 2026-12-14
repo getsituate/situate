@@ -403,7 +403,7 @@ impl FirstDay<'_> {
             Action::Navigate { stage: next }
                 if matches!(
                     (stage, next),
-                    (Stage::Overview, Stage::Plugins)
+                    (Stage::Overview, Stage::Plugins | Stage::About)
                         | (Stage::Plugins, Stage::Overview | Stage::About)
                         | (Stage::About, Stage::Plugins)
                 ) =>

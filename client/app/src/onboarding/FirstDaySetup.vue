@@ -3,6 +3,8 @@ import "@situate/localization/onboarding";
 import { t } from "@situate/localization";
 import { SituateButton, SituateIcon, SituateTextarea } from "@situate/ui";
 import { computed, onMounted, ref, useId, watch } from "vue";
+import SetupTask from "./SetupTask.vue";
+import { firstDayExamples } from "./first-day-examples";
 
 const props = defineProps<{
   stage: "overview" | "plugins" | "about" | "legacy";
@@ -11,6 +13,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   next: [];
+  skip: [];
   back: [];
   open: [];
   create: [];
@@ -21,64 +24,95 @@ const emit = defineEmits<{
 const id = useId();
 const heading = ref<HTMLElement>();
 function focusHeading() {
-  const panel = heading.value?.closest(".setup-panel");
-  if (panel) panel.scrollTop = 0;
-  const content = heading.value?.closest(".explanation-content");
+  const content = heading.value?.closest(".setup-task-scroll");
   if (content) content.scrollTop = 0;
-  const frame = panel?.closest(".setup-frame");
-  if (frame) frame.scrollTop = 0;
   heading.value?.focus({ preventScroll: true });
 }
-onMounted(focusHeading);
-watch(() => props.stage, focusHeading, { flush: "post" });
-
-const examples = computed(() => ({
+const examples = computed(firstDayExamples);
+// Keep the published overview and plugin checkpoints. Only the pages within
+// the overview are local to this presentation.
+const overviewPage = ref(0);
+const lastPage = computed(() => examples.value.length - 1);
+const page = computed(() =>
+  props.stage === "plugins" ? lastPage.value : overviewPage.value,
+);
+const example = computed(() => examples.value[page.value]!);
+const messages = computed(() => ({
   request: t("onboarding.firstDay.request.label"),
-  draft: t("onboarding.firstDay.draft.label"),
+  result: t("onboarding.firstDay.result.label"),
 }));
-const selected = ref<"request" | "draft">("draft");
+const selected = ref<"request" | "result">("request");
+const filters = ref<string[]>([]);
+const recipes = computed(() => {
+  const current = example.value;
+  if (current.id !== "recipes") return [];
+  return current.result.recipes.filter(({ tags }) =>
+    filters.value.every((filter) => tags.some((tag) => tag === filter)),
+  );
+});
+function toggleFilter(filter: string) {
+  filters.value = filters.value.includes(filter)
+    ? filters.value.filter((tag) => tag !== filter)
+    : [...filters.value, filter];
+}
+
+function turnPage(direction: "back" | "next") {
+  const target = page.value + (direction === "back" ? -1 : 1);
+  if (props.stage === "overview" && target >= 0 && target < lastPage.value) {
+    overviewPage.value = target;
+  } else if (direction === "back") emit("back");
+  else emit("next");
+}
+
+onMounted(focusHeading);
+watch(
+  () => props.stage,
+  (stage, previous) => {
+    if (stage === "overview")
+      overviewPage.value = previous === "plugins" ? lastPage.value - 1 : 0;
+  },
+);
+watch(
+  [() => props.stage, page],
+  () => {
+    selected.value = "request";
+    filters.value = [];
+    focusHeading();
+  },
+  { flush: "post" },
+);
 </script>
 
 <template>
-  <section
+  <SetupTask
     v-if="stage === 'overview' || stage === 'plugins'"
-    class="explanation"
+    role="region"
     :aria-labelledby="`${id}-heading`"
   >
     <div class="explanation-content">
       <div class="introduction">
-        <h1 :id="`${id}-heading`" ref="heading" tabindex="-1">
-          {{
-            stage === "overview"
-              ? t("onboarding.firstDay.overview.heading")
-              : t("onboarding.firstDay.plugins.heading")
-          }}
+        <span class="example-story">{{ t("onboarding.firstDay.story") }}</span>
+        <span :id="`${id}-position`" hidden>{{
+          t("onboarding.firstDay.position", {
+            current: page + 1,
+            total: examples.length,
+          })
+        }}</span>
+        <h1
+          :id="`${id}-heading`"
+          ref="heading"
+          tabindex="-1"
+          :aria-describedby="`${id}-position`"
+        >
+          {{ example.title }}
         </h1>
-        <p>
-          {{
-            stage === "overview"
-              ? t("onboarding.firstDay.overview.intro")
-              : t("onboarding.firstDay.plugins.intro")
-          }}
-        </p>
+        <p>{{ example.intro }}</p>
       </div>
-      <section class="example" :aria-labelledby="`${id}-example`">
+      <div class="example">
         <div class="example-bar">
-          <h2 :id="`${id}-example`">
-            {{
-              stage === "overview"
-                ? t("onboarding.firstDay.overview.example")
-                : t("onboarding.firstDay.plugins.example")
-            }}
-          </h2>
-          <div
-            v-if="stage === 'overview'"
-            class="frame-choices"
-            role="group"
-            :aria-label="t('onboarding.firstDay.overview.messages')"
-          >
+          <div class="frame-choices" role="group" :aria-label="example.title">
             <SituateButton
-              v-for="(label, key) in examples"
+              v-for="(label, key) in messages"
               :key="key"
               variant="ghost"
               size="small"
@@ -89,96 +123,132 @@ const selected = ref<"request" | "draft">("draft");
             >
           </div>
         </div>
-        <div
-          :id="`${id}-message`"
-          class="example-thread"
-          :aria-live="stage === 'overview' ? 'polite' : undefined"
-        >
-          <p
-            v-if="stage === 'plugins' || selected === 'request'"
-            class="example-request"
-          >
-            {{
-              stage === "plugins"
-                ? t("onboarding.firstDay.plugins.request")
-                : t("onboarding.firstDay.request.message")
-            }}
+        <div :id="`${id}-message`" class="example-thread" aria-live="polite">
+          <p v-if="selected === 'request'" class="example-request">
+            {{ example.request }}
           </p>
-          <p v-if="stage === 'plugins'" class="example-reply">
-            {{ t("onboarding.firstDay.plugins.reply") }}
-          </p>
-          <template v-else-if="selected === 'draft'">
-            <p class="example-reply">
-              {{ t("onboarding.firstDay.draft.message") }}
-            </p>
-            <ul class="example-sources" role="list">
-              <li>
-                <SituateIcon name="notes" />
-                {{ t("onboarding.firstDay.draft.note") }}
+          <template v-else-if="example.id === 'note'">
+            <strong>{{ example.result.name }}</strong>
+            <ul class="note-lines">
+              <li v-for="line in example.result.lines" :key="line">
+                {{ line }}
               </li>
-              <li>
-                <SituateIcon name="check" />
-                {{ t("onboarding.firstDay.draft.task") }}
+            </ul>
+          </template>
+          <ul
+            v-else-if="example.id === 'tasks'"
+            class="example-rows"
+            role="list"
+          >
+            <li v-for="task in example.result.items" :key="task">
+              {{ task }} <span>{{ example.result.due }}</span>
+            </li>
+          </ul>
+          <template v-else-if="example.id === 'shopping'">
+            <p class="example-reply">{{ example.result.message }}</p>
+            <ul class="example-sources" role="list">
+              <li
+                v-for="(source, index) in example.result.sources"
+                :key="source"
+              >
+                <SituateIcon :name="index === 0 ? 'notes' : 'check'" />
+                {{ source }}
+              </li>
+            </ul>
+          </template>
+          <template v-else-if="example.id === 'calendar'">
+            <strong>{{ example.result.source }}</strong>
+            <p class="example-reply">{{ example.result.message }}</p>
+            <p class="example-caption">{{ example.result.requirement }}</p>
+          </template>
+          <template v-else>
+            <p class="example-caption">{{ example.result.preview }}</p>
+            <div class="recipe-header">
+              <strong>{{ example.result.name }}</strong>
+              <div class="frame-choices">
+                <SituateButton
+                  v-for="filter in example.result.filters"
+                  :key="filter"
+                  variant="ghost"
+                  size="small"
+                  :aria-pressed="filters.includes(filter)"
+                  @click="toggleFilter(filter)"
+                >
+                  {{ filter }}
+                </SituateButton>
+              </div>
+            </div>
+            <ul class="example-rows" role="list">
+              <li v-for="recipe in recipes" :key="recipe.name">
+                {{ recipe.name }}
+                <span>{{ recipe.tags.join(" · ") }}</span>
               </li>
             </ul>
           </template>
         </div>
-        <p
-          v-if="stage === 'overview' && selected === 'draft'"
-          class="example-caption"
-        >
-          {{ t("onboarding.firstDay.draft.caption") }}
-        </p>
-      </section>
+      </div>
     </div>
-    <div class="actions next setup-bottom-actions">
+    <template #progress>
+      <div class="example-progress" aria-hidden="true">
+        <span
+          v-for="(item, index) in examples"
+          :key="item.id"
+          :class="{ current: index === page }"
+        ></span>
+      </div>
+    </template>
+    <template #actions>
       <SituateButton
-        v-if="stage === 'plugins'"
         variant="ghost"
         :disabled="busy"
-        @click="emit('back')"
+        @click="turnPage('back')"
         >{{ t("onboarding.back") }}</SituateButton
       >
-      <SituateButton :busy="busy" @click="emit('next')"
-        >{{ t("onboarding.continue") }} <SituateIcon name="forward"
-      /></SituateButton>
-    </div>
-  </section>
-  <form
-    v-else-if="stage === 'about'"
-    class="compact about"
-    :aria-labelledby="`${id}-heading`"
-    @submit.prevent="!busy && emit('open')"
-  >
-    <h1 :id="`${id}-heading`" ref="heading" tabindex="-1">
-      {{ t("onboarding.firstDay.about.heading") }}
-    </h1>
-    <div class="context-field">
-      <label :for="`${id}-context`">{{
-        t("onboarding.firstDay.about.label")
-      }}</label>
-      <p :id="`${id}-context-help`">
-        {{ t("onboarding.firstDay.about.help") }}
-      </p>
-      <SituateTextarea
-        :id="`${id}-context`"
-        :model-value="context"
-        :placeholder="t('onboarding.firstDay.about.placeholder')"
-        :aria-describedby="`${id}-context-help`"
-        :readonly="busy"
-        rows="5"
-        @update:model-value="emit('update:context', String($event))"
-      />
-    </div>
-    <div class="actions setup-bottom-actions">
+      <SituateButton variant="ghost" :disabled="busy" @click="emit('skip')">
+        {{ t("onboarding.firstDay.skip") }}
+      </SituateButton>
+      <SituateButton :busy="busy" @click="turnPage('next')">{{
+        t("onboarding.continue")
+      }}</SituateButton>
+    </template>
+  </SetupTask>
+  <SetupTask v-else-if="stage === 'about'">
+    <form
+      :id="`${id}-about`"
+      class="compact about"
+      :aria-labelledby="`${id}-heading`"
+      @submit.prevent="!busy && emit('open')"
+    >
+      <h1 :id="`${id}-heading`" ref="heading" tabindex="-1">
+        {{ t("onboarding.firstDay.about.heading") }}
+      </h1>
+      <div class="context-field">
+        <label :for="`${id}-context`">{{
+          t("onboarding.firstDay.about.label")
+        }}</label>
+        <p :id="`${id}-context-help`">
+          {{ t("onboarding.firstDay.about.help") }}
+        </p>
+        <SituateTextarea
+          :id="`${id}-context`"
+          :model-value="context"
+          :placeholder="t('onboarding.firstDay.about.placeholder')"
+          :aria-describedby="`${id}-context-help`"
+          :readonly="busy"
+          rows="5"
+          @update:model-value="emit('update:context', String($event))"
+        />
+      </div>
+    </form>
+    <template #actions>
       <SituateButton variant="ghost" :disabled="busy" @click="emit('back')">{{
         t("onboarding.back")
       }}</SituateButton>
-      <SituateButton type="submit" :busy="busy"
-        >{{ t("navigation.openWorkspaceDetail") }} <SituateIcon name="forward"
-      /></SituateButton>
-    </div>
-  </form>
+      <SituateButton type="submit" :form="`${id}-about`" :busy="busy">{{
+        t("onboarding.firstDay.about.finish")
+      }}</SituateButton>
+    </template>
+  </SetupTask>
   <section v-else class="compact legacy" :aria-labelledby="`${id}-heading`">
     <h1 :id="`${id}-heading`" ref="heading" tabindex="-1">
       {{ t("onboarding.firstDay.legacy.heading") }}
@@ -199,27 +269,9 @@ const selected = ref<"request" | "draft">("draft");
 </template>
 
 <style scoped>
-.explanation,
 .explanation-content {
   display: grid;
-  min-inline-size: 0;
-  min-block-size: 0;
-}
-.explanation {
-  grid-template-rows: minmax(0, 1fr) auto;
-  gap: var(--situate-space-5);
-}
-.explanation-content {
-  align-content: start;
-  gap: inherit;
-  overflow: var(--setup-example-overflow, auto);
-}
-h1 {
-  margin: 0;
-  font: 600 clamp(1.6rem, 3vw, 2.4rem) / 1.12 var(--situate-font-display);
-  letter-spacing: var(--situate-tracking-heading);
-  text-wrap: balance;
-  overflow-wrap: anywhere;
+  gap: var(--situate-space-3);
 }
 h1:focus {
   outline: none;
@@ -232,14 +284,42 @@ h1:focus {
 }
 .example {
   display: grid;
-  gap: var(--situate-space-2-5);
+  gap: var(--situate-space-1);
   margin: 0;
   min-width: 0;
 }
-.example-bar h2 {
+.note-lines {
   margin: 0;
-  font: inherit;
-  text-wrap: balance;
+  padding-inline-start: var(--situate-space-4);
+}
+.example-rows {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.example-rows li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--situate-space-1) var(--situate-space-3);
+  padding-block: var(--situate-space-2);
+}
+.example-rows li + li {
+  border-top: 1px solid var(--situate-line);
+}
+.example-rows span {
+  font-size: var(--situate-text-small);
+  color: var(--situate-violet-deep);
+  background: var(--situate-lilac);
+  padding: var(--situate-space-1) var(--situate-space-2);
+  border-radius: var(--situate-radius-control);
+}
+.recipe-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
 }
 .example-bar,
 .frame-choices {
@@ -263,11 +343,11 @@ h1:focus {
 }
 .example-thread {
   display: grid;
-  gap: var(--situate-space-4);
-  padding: clamp(14px, 3vw, 26px);
+  gap: var(--situate-space-2);
+  padding: var(--situate-space-4);
   border: var(--situate-stroke-divider) solid var(--situate-line);
   border-radius: var(--situate-radius-note);
-  background: var(--setup-example-surface, var(--situate-paper));
+  background: var(--situate-paper);
   font-size: var(--situate-text-body);
   overflow-wrap: anywhere;
 }
@@ -309,26 +389,33 @@ h1:focus {
   font-size: var(--situate-text-small);
   line-height: var(--situate-leading-body);
 }
-.next {
-  justify-content: space-between;
+.example-story {
+  display: block;
+  margin-bottom: var(--situate-space-2);
+  color: var(--situate-muted);
 }
-.next > :only-child {
-  margin-inline-start: auto;
+.example-progress {
+  display: flex;
+  justify-content: center;
+  gap: var(--situate-space-2);
+  margin-block: var(--situate-space-3);
+}
+.example-progress span {
+  box-sizing: border-box;
+  width: var(--situate-space-2);
+  height: var(--situate-space-2);
+  border: var(--situate-stroke-divider) solid var(--situate-muted);
+  border-radius: 50%;
+}
+.example-progress .current {
+  border-width: var(--situate-space-1);
+  border-color: var(--situate-violet-deep);
 }
 .actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--situate-space-2);
-}
-.actions > button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--situate-space-2);
-}
-.actions svg {
-  width: 1em;
-  height: 1em;
 }
 .compact,
 .context-field {
@@ -350,28 +437,17 @@ h1:focus {
 .context-field textarea {
   min-height: 7rem;
 }
-.about .actions {
-  justify-content: space-between;
-}
-@media (max-width: 700px) {
-  .explanation {
-    gap: var(--situate-space-4);
+@container setup-task (max-width: 420px) {
+  .example-thread {
+    padding: var(--situate-space-3);
   }
-  .introduction h1 {
-    font-size: clamp(1.9rem, 5vw, 2.4rem);
-    line-height: 1.04;
-  }
-  .introduction p {
-    margin-top: var(--situate-space-3);
+  .example-thread:has(.example-request) {
+    background: transparent;
+    border: 0;
+    padding: 0;
   }
   .example-request {
     max-width: 100%;
-  }
-  .about .actions {
-    flex-wrap: nowrap;
-  }
-  .about .actions > button[type="submit"] {
-    justify-content: center;
   }
 }
 .legacy p {

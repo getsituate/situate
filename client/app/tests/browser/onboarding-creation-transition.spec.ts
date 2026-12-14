@@ -41,6 +41,88 @@ async function tick(page: Page, time: number) {
   );
 }
 
+for (const ios of [false, true]) {
+  test(`only shows Bend during forward steps on ${ios ? "iOS" : "a narrow desktop"}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 390, height: 794 });
+    await onboardingFixture(page, {
+      startAtEntry: true,
+      flow: "firstDay",
+      ios,
+      connected: false,
+    });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("/");
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    await page.getByRole("button", { name: /^Create a workspace/ }).click();
+    await expect(page.locator("#workspace-name")).toBeVisible();
+    await expect(page.locator(".setup-entry-enter-active")).toHaveCount(0);
+    const art = page.locator(".frame-art");
+    const panel = page.locator(".setup-panel");
+    await expect(art).toHaveCount(0);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await controlFrames(page);
+    async function advance(label: string, from: number) {
+      await button(label).press("Enter");
+      await expect(panel).toHaveAttribute("data-transition-phase", "leaving");
+      await tick(page, 0);
+      await tick(page, 250);
+      await expect(panel).toBeHidden();
+      await tick(page, 900);
+      const completed = page.locator(".setup-steps li").nth(from);
+      await expect(completed.locator(".check")).toBeVisible();
+      await expect(completed.locator(".sparkles")).toBeVisible();
+      await expect(art).toHaveCSS("opacity", "1");
+      await expect(art).toBeInViewport({ ratio: 1 });
+      const stage = (await page.locator(".frame-stage").boundingBox())!;
+      expect(await art.boundingBox()).toEqual(stage);
+      const actor = art.locator(".bend-companion");
+      await expect(actor).toBeInViewport({ ratio: 1 });
+      expect((await actor.boundingBox())!.width).toBeGreaterThan(90);
+      const capture = async (moment: string) => {
+        const path = info.outputPath(`${label}-${moment}.png`);
+        await page.screenshot({ path });
+        await info.attach(moment, { path, contentType: "image/png" });
+      };
+      await capture("completion");
+      const illustration = art.locator(".setup-illustration");
+      const origin = await illustration.getAttribute("data-position");
+      await tick(page, 1700);
+      await capture("travel");
+      await expect(illustration).not.toHaveAttribute("data-position", origin!);
+      await expect(panel).toBeHidden();
+      await tick(page, 2350);
+      await expect(art).toHaveCSS("opacity", "0");
+      await tick(page, 2700);
+      await expect(art).toHaveCount(0);
+      await expect(panel).not.toHaveAttribute("inert");
+      await expect(
+        page.locator(".setup-steps li").nth(from + 1),
+      ).toHaveAttribute("aria-current", "step");
+    }
+    await advance("Create workspace", 0);
+    await button("Back").press("Enter");
+    await expect(page.locator("#workspace-name")).toBeVisible();
+    await expect(art).toHaveCount(0);
+    await advance("Continue", 0);
+    await button("OpenAI").press("Enter");
+    await button("API key").press("Enter");
+    await page
+      .getByLabel("API key or token", { exact: true })
+      .fill("fixture-key");
+    await button("Save AI access").press("Enter");
+    await expect(art).toHaveCount(0);
+    await advance("Check and continue", 1);
+    await button("Continue").press("Enter");
+    await expect(page.locator(".example-request")).toContainText("two tasks");
+    await expect(art).toHaveCount(0);
+    await advance("Skip", 2);
+    await expect(page.locator(".about textarea")).toBeVisible();
+  });
+}
+
 async function expectCreatedOnce(page: Page) {
   expect(
     await page.evaluate(

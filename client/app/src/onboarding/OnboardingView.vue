@@ -9,6 +9,7 @@ import {
   SituateTextarea,
 } from "@situate/ui";
 import SetupFrame from "./SetupFrame.vue";
+import SetupTask from "./SetupTask.vue";
 import type { OnboardingRecord } from "./types";
 
 const props = defineProps<{
@@ -67,13 +68,8 @@ function input(event: Event) {
   <SetupFrame
     continuous
     class="conversation-setup"
-    :class="{
-      'with-conversation': conversation,
-      'with-description': firstDayStage === 'about',
-      'with-examples':
-        firstDayStage === 'overview' || firstDayStage === 'plugins',
-      'with-setup-footer': firstDayStage && firstDayStage !== 'legacy',
-    }"
+    :class="{ 'with-conversation': conversation }"
+    :conversation="conversation"
     :first-day="!!firstDayStage"
     :workspace="workspaceName ?? workspacePath"
     :step="step"
@@ -82,11 +78,11 @@ function input(event: Event) {
     :paused="!firstDayStage && state.paused"
     :blocked="!!error"
     :labelledby="
-      conversation || (firstDayStage && !access)
+      conversation ||
+      (firstDayStage && !access) ||
+      (access && !accessConfigured)
         ? undefined
-        : access && !accessConfigured
-          ? 'ai-heading'
-          : id
+        : id
     "
   >
     <template #finale-actions><slot name="finale-actions" /></template>
@@ -125,10 +121,6 @@ function input(event: Event) {
       }}</SituateButton>
     </div>
     <div v-else-if="access" class="setup-access-panel">
-      <h1 v-if="accessConfigured" :id="id" ref="modelHeading" tabindex="-1">
-        {{ t("onboarding.access.modelTitle") }}
-      </h1>
-      <p v-if="accessConfigured">{{ t("onboarding.access.modelDetail") }}</p>
       <p v-if="error" role="alert">{{ localizeError(error) }}</p>
       <SituateButton
         v-if="error"
@@ -137,7 +129,15 @@ function input(event: Event) {
         @click="emit('action', 'retry')"
         >{{ t("onboarding.retry") }}</SituateButton
       >
-      <slot name="access" />
+      <SetupTask v-if="accessConfigured">
+        <h1 :id="id" ref="modelHeading" tabindex="-1">
+          {{ t("onboarding.access.modelTitle") }}
+        </h1>
+        <p>{{ t("onboarding.access.modelDetail") }}</p>
+        <slot name="access" />
+        <template #actions><slot name="access-actions" /></template>
+      </SetupTask>
+      <slot v-else name="access" />
     </div>
     <form
       v-else-if="!started"
@@ -255,13 +255,11 @@ function input(event: Event) {
   </SetupFrame>
 </template>
 <style scoped>
-@media (max-width: 700px) {
-  .with-description :deep(.frame-art) {
-    display: none;
-  }
-  .with-setup-footer .setup-access-panel {
-    gap: var(--situate-space-3);
-  }
+.setup-access-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: var(--situate-space-4);
 }
 .conversation-actions {
   display: flex;
@@ -270,7 +268,6 @@ function input(event: Event) {
   gap: var(--situate-space-3);
 }
 .starting-details,
-.setup-access-panel,
 .setup-message {
   display: grid;
   gap: var(--situate-space-5);

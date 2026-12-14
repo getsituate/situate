@@ -70,7 +70,7 @@ function resizableFrame(content: string) {
 
 it("centers an editable field only when shrinking leaves it behind the access footer", () => {
   const { view, resize, observers } = resizableFrame(
-    '<div class="setup-access"><input><footer /></div>',
+    '<div class="setup-task"><input><footer class="setup-bottom-actions" /></div>',
   );
   const field = view.get("input").element;
   const scroll = vi.spyOn(field, "scrollIntoView");
@@ -101,12 +101,12 @@ it("centers an editable field only when shrinking leaves it behind the access fo
 
 it("uses the nested entry viewport even without a footer and ignores non-text controls", () => {
   const { view, resize } = resizableFrame(
-    '<div class="entry-layout"><textarea></textarea><input type="checkbox"></div>',
+    '<div class="setup-task-scroll"><textarea></textarea><input type="checkbox"></div>',
   );
   const field = view.get("textarea").element;
   const scroll = vi.spyOn(field, "scrollIntoView");
   vi.spyOn(
-    view.get(".entry-layout").element,
+    view.get(".setup-task-scroll").element,
     "getBoundingClientRect",
   ).mockReturnValue(new DOMRect(0, 80, 320, 300));
   vi.spyOn(field, "getBoundingClientRect").mockReturnValue(
@@ -177,7 +177,12 @@ it("mounts into an existing handoff without rendering the next task before its r
   const view = mount(
     defineComponent({
       setup() {
-        provide(creationTransition, { frame, restoreFocus, finish });
+        provide(creationTransition, {
+          frame,
+          restoreFocus,
+          leave: vi.fn(),
+          finish,
+        });
         return () =>
           h(SetupFrame, { step: 1 }, { default: () => h("h1", "Provider") });
       },
@@ -216,6 +221,7 @@ it.each([false, true])(
             provide(creationTransition, {
               frame,
               restoreFocus: ref(true),
+              leave: vi.fn(),
               finish: () => {
                 frame.value = undefined;
               },
@@ -259,6 +265,7 @@ it.each(["blocked", "paused"] as const)(
           provide(creationTransition, {
             frame,
             restoreFocus: ref(false),
+            leave: vi.fn(),
             finish,
           });
           return () =>

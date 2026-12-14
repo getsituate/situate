@@ -1,6 +1,21 @@
 import { ref, shallowRef } from "vue";
 import { loadFirstDay, updateFirstDay } from "./first-day";
 
+const exampleStages = ["overview", "plugins"] as const;
+
+export function exampleTarget(
+  stage: string | undefined,
+  action: "next" | "back" | "skip",
+) {
+  if (stage === "about" && action === "back") return exampleStages.at(-1);
+  const index = exampleStages.findIndex((example) => example === stage);
+  if (index < 0) return;
+  if (action === "back")
+    return index === 0 ? "access" : exampleStages[index - 1];
+  if (action === "skip") return "about";
+  return exampleStages[index + 1] ?? "about";
+}
+
 type Snapshot = Awaited<ReturnType<typeof loadFirstDay>>;
 type Action = Parameters<typeof updateFirstDay>[2];
 

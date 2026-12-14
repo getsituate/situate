@@ -10,43 +10,77 @@ afterEach(() => {
   setPreferences({ language: "en", formats: initialFormats("en") });
 });
 
-test("the email example defaults to the draft and keeps the selected message when returning from plugins", async () => {
+test("each example starts with the request and shows a result without acting on the workspace", async () => {
   const view = mount(FirstDaySetup, {
     props: { stage: "overview", context: "" },
     attachTo: document.body,
   });
-  const heading = () => view.get("h1");
-  const message = () => view.get(".example-thread");
-  const request = () => view.get("button[aria-pressed]:first-child");
-  expect(document.activeElement).toBe(heading().element);
-  expect(message().text()).toContain("Thursday at 10:00");
-  expect(message().findAll("li")).toHaveLength(2);
-  expect(view.get('button[aria-pressed="true"]').text()).toBe("Draft");
-  expect(request().text()).toBe("Request");
-  expect(request().attributes("aria-controls")).toBe(
-    message().attributes("id"),
-  );
-
-  await request().trigger("click");
-  expect(request().attributes("aria-pressed")).toBe("true");
-  expect(message().text()).toMatch(/^Draft a reply to Lea\./);
-  expect(message().findAll("li")).toHaveLength(0);
-  await view.get("button:not([aria-pressed])").trigger("click");
-  expect(view.emitted("next")).toHaveLength(1);
-
-  await view.setProps({ stage: "plugins" });
-  expect(document.activeElement).toBe(heading().element);
-  expect(heading().text()).toBe("Build tools for the way you work.");
-  expect(message().text()).toContain("Read-only access is enough.");
-  expect(view.find("button[aria-pressed]").exists()).toBe(false);
-  const [back, next] = view.findAll("button");
-  await back?.trigger("click");
-  expect(view.emitted("back")).toHaveLength(1);
-  await next?.trigger("click");
+  const click = (name: string) =>
+    view
+      .findAll("button")
+      .find((button) => button.text() === name)!
+      .trigger("click");
+  const thread = () => view.get(".example-thread");
+  for (const [index, [request, result]] of [
+    ["Six friends", "Pizza night on Saturday"],
+    ["two tasks", "By Friday"],
+    ["What’s left", "gluten-free pizza dough"],
+    ["an hour", "calendar plugin with read access"],
+    ["recipe collection", "Tomato and basil salad"],
+  ].entries()) {
+    if (index === 4) await view.setProps({ stage: "plugins" });
+    expect(document.activeElement).toBe(view.get("h1").element);
+    expect(view.get(".example-story").text()).toBe("Pizza night with friends");
+    const dots = view.get(".example-progress");
+    expect(dots.attributes("aria-hidden")).toBe("true");
+    expect(dots.findAll("span")).toHaveLength(5);
+    expect(dots.get(".current").element).toBe(dots.element.children[index]);
+    const description = view.get("h1").attributes("aria-describedby");
+    expect(document.getElementById(description!)?.textContent).toBe(
+      `Example ${index + 1} of 5`,
+    );
+    const selected = view.get('button[aria-pressed="true"]');
+    expect(selected.text()).toBe("Request");
+    expect(selected.attributes("aria-controls")).toBe(
+      thread().attributes("id"),
+    );
+    expect(thread().text()).toContain(request);
+    await click("Result");
+    expect(thread().text()).toContain(result);
+    if (index === 2)
+      expect(
+        thread()
+          .findAll("li")
+          .map((row) => row.text()),
+      ).toEqual([
+        "Pizza night on Saturday",
+        "Buy ingredients",
+        "Pick up drinks",
+      ]);
+    if (index === 4) {
+      await click("Vegan");
+      await click("Gluten-free");
+      expect(thread().findAll("li")).toHaveLength(1);
+      expect(thread().text()).toContain("Tomato and basil salad");
+    }
+    await click("Skip");
+    expect(view.emitted("skip")).toHaveLength(index + 1);
+    await click("Continue");
+  }
   expect(view.emitted("next")).toHaveLength(2);
-
+  await click("Back");
+  expect(view.emitted("back")).toHaveLength(1);
   await view.setProps({ stage: "overview" });
-  expect(request().attributes("aria-pressed")).toBe("true");
+  expect(thread().text()).toContain("an hour");
+  expect(
+    view.find(".example-progress span:nth-child(4).current").exists(),
+  ).toBe(true);
+  await click("Back");
+  expect(thread().text()).toContain("What’s left");
+  expect(
+    view.find(".example-progress span:nth-child(3).current").exists(),
+  ).toBe(true);
+  expect(view.emitted("open")).toBeUndefined();
 });
 
 test("About you opens with blank context and delegates multiline edits without clearing the parent's value on navigation", async () => {
@@ -54,6 +88,7 @@ test("About you opens with blank context and delegates multiline edits without c
     props: { stage: "about", context: "" },
     attachTo: document.body,
   });
+  expect(view.find(".example-progress").exists()).toBe(false);
   const field = () => view.get("textarea");
   expect(document.activeElement).toBe(view.get("h1").element);
   expect(view.get("label").attributes("for")).toBe(field().attributes("id"));
@@ -61,7 +96,7 @@ test("About you opens with blank context and delegates multiline edits without c
   expect(help?.textContent).toContain("future AI chats");
   expect(view.findAll("button").map((button) => button.text())).toEqual([
     "Back",
-    "Open workspace",
+    "Finish setup",
   ]);
   const submit = () => view.get<HTMLButtonElement>('button[type="submit"]');
   expect(submit().element.disabled).toBe(false);

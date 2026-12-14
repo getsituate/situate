@@ -48,7 +48,7 @@ const props = defineProps<{
   required?: boolean;
   connection?: Config;
 }>();
-const emit = defineEmits<{ done: []; connected: [status: Status] }>();
+const emit = defineEmits<{ done: []; connected: [status: Status]; back: [] }>();
 const origin =
   props.embedded || props.required
     ? "providers"
@@ -237,6 +237,10 @@ function choose(id: string): void {
   stage.value = id === "custom" ? "form" : "method";
 }
 function back(): void {
+  if (props.embedded && props.required && stage.value === "providers") {
+    emit("back");
+    return;
+  }
   key.value = "";
   if (
     props.embedded &&
@@ -358,7 +362,7 @@ function cancelSkip(): void {
 <template>
   <section
     class="ai-setup"
-    :class="{ 'ai-embedded': embedded }"
+    :class="{ 'ai-embedded': embedded, 'setup-task': embedded && required }"
     :aria-labelledby="`ai-heading--${formId}`"
   >
     <header v-if="!embedded">
@@ -369,7 +373,12 @@ function cancelSkip(): void {
         height="34"
       /><span>{{ t("ai.workspaceHeading", { name: workspaceName }) }}</span>
     </header>
-    <div class="ai-content" :class="{ 'ai-complete': stage === 'saved' }">
+    <div
+      :class="[
+        embedded && required ? 'setup-task-scroll' : 'ai-content',
+        { 'ai-complete': stage === 'saved' },
+      ]"
+    >
       <ol
         v-if="created"
         class="ai-progress"
@@ -402,6 +411,7 @@ function cancelSkip(): void {
       </p>
       <p
         v-if="
+          !(embedded && required) &&
           status?.available &&
           !error &&
           ['providers', 'method', 'form', 'browser'].includes(stage)
@@ -710,7 +720,7 @@ function cancelSkip(): void {
         {{ t("ai.savingChanges") }}
       </p>
     </div>
-    <footer>
+    <footer :class="{ 'setup-bottom-actions': embedded && required }">
       <SituateButton
         variant="secondary"
         size="small"
@@ -750,8 +760,8 @@ function cancelSkip(): void {
       </SituateButton>
       <div v-else class="ai-back-actions">
         <SituateButton
-          variant="secondary"
-          size="small"
+          :variant="embedded && required ? 'ghost' : 'secondary'"
+          :size="embedded && required ? 'normal' : 'small'"
           type="button"
           :disabled="busy"
           @click="back"
@@ -824,7 +834,7 @@ function cancelSkip(): void {
   overflow: visible;
   gap: var(--situate-space-5);
 }
-.ai-embedded footer {
+.ai-embedded:not(.setup-task) footer {
   padding: var(--situate-space-5) 0 0;
   margin-top: var(--situate-space-5);
 }
@@ -922,7 +932,7 @@ p {
   padding: 0;
   border: 0;
 }
-.ai-setup .ai-content .ai-provider-grid,
+.ai-setup .ai-provider-grid,
 .ai-method-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1242,7 +1252,8 @@ button:not(:where(.situate-button--normal)):disabled {
   cursor: not-allowed;
   background: var(--situate-paper);
 }
-.ai-setup .situate-button--small {
+.ai-setup:not(.setup-task) .situate-button--small,
+.ai-content .situate-button--small {
   min-height: 48px;
   padding: var(--situate-space-2-5) var(--situate-space-4);
   font: inherit;

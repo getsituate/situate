@@ -192,6 +192,28 @@ fn unverified_copy_resumes_at_access_without_discarding_its_progress() {
 }
 
 #[test]
+fn skipping_examples_requires_verification_and_stops_at_about() {
+    let (_root, storage) = fixture();
+    let first_day = FirstDay(&storage);
+    let initial = first_day.load(false).unwrap();
+    let overview = first_day
+        .update(initial.revision, Action::Verified, true)
+        .unwrap();
+    let skip = || Action::Navigate {
+        stage: Stage::About,
+    };
+    assert_eq!(
+        first_day
+            .update(overview.revision, skip(), false)
+            .unwrap_err(),
+        "onboarding.modelCheckFailed"
+    );
+    first_day.update(overview.revision, skip(), true).unwrap();
+    let saved = first_day.load(true).unwrap().record.unwrap();
+    assert_eq!(saved.stage, Stage::About);
+}
+
+#[test]
 fn invalid_transition_stale_revision_and_oversized_context_leave_progress_unchanged() {
     let (_root, storage) = fixture();
     let first_day = FirstDay(&storage);

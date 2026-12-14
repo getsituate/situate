@@ -1,4 +1,7 @@
 use cap_std::{ambient_authority, fs::Dir};
+
+mod relocation;
+pub use relocation::SetupMove;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 

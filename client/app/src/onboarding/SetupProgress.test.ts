@@ -47,11 +47,12 @@ it("marks the examples complete before handing both current labels to About you"
   expect(view.find(".sparkles").exists()).toBe(false);
 });
 
-it("retains the five-step conversation sequence without a compact duplicate", () => {
+it("uses one centered compact label for the five-step conversation sequence", () => {
   const view = mount(SetupProgress, { props: { step: 4 } });
   expect(view.findAll("li")).toHaveLength(5);
   expect(view.get("[aria-current=step] .step-text").text()).toBe(
     t("onboarding.steps.support"),
   );
-  expect(view.find(".compact-step").exists()).toBe(false);
+  expect(view.get(".compact-step").text()).toBe(t("onboarding.steps.support"));
+  expect(view.get(".compact-step").attributes("aria-hidden")).toBe("true");
 });

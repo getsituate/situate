@@ -297,6 +297,31 @@ test.each([
     wrapper.unmount();
   },
 );
+test("changing providers during setup keeps Back navigation without a saved connection notice", async () => {
+  api.getStatus.mockResolvedValueOnce(signedIn);
+  const wrapper = mount(AiSetup, {
+    props: {
+      scope: "one",
+      workspaceName: "Garden",
+      embedded: true,
+      required: true,
+    },
+  });
+  await flushPromises();
+  const back = () => wrapper.get(".ai-back-actions button").trigger("click");
+  expect(wrapper.find(".ai-note").exists()).toBe(false);
+  await wrapper.get(".ai-provider-grid button").trigger("click");
+  expect(wrapper.find(".ai-note").exists()).toBe(false);
+  await back();
+  expect(wrapper.find(".ai-provider-grid").exists()).toBe(true);
+  expect(wrapper.emitted("back")).toBeUndefined();
+  await back();
+  expect(wrapper.emitted("back")).toHaveLength(1);
+  expect(wrapper.emitted("done")).toBeUndefined();
+  expect(api.saveConnection).not.toHaveBeenCalled();
+  wrapper.unmount();
+});
+
 test("reconnect offers only the saved authentication method and Back returns to the connection list", async () => {
   const wrapper = mount(AiSetup, {
     props: {

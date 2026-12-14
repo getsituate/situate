@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SetupTask from "../onboarding/SetupTask.vue";
 import { t, localizeError, localizeProvidedText } from "@situate/localization";
 import {
   computed,
@@ -18,24 +19,31 @@ import {
   nameError,
   preflight,
   type RunAction,
+  type SetupWorkspace,
   type Workspace,
 } from "./api";
 
 const props = defineProps<{
-  run: RunAction;
+  run?: RunAction;
+  existing?: SetupWorkspace;
+  save?: (
+    parent: string,
+    name: string,
+    accent: Accent,
+  ) => Promise<string | undefined>;
   busy: boolean;
   operationError?: unknown;
 }>();
 const emit = defineEmits<{
   cancel: [];
-  opened: [];
+  opened: [updatedScope?: string];
   open: [event: MouseEvent];
   accent: [accent: Accent];
 }>();
-const accent = ref<Accent>("violet");
+const accent = ref<Accent>(props.existing?.accent ?? "violet");
 watch(accent, (value) => emit("accent", value));
-const name = ref(t("onboarding.creation.defaultName"));
-const parent = ref<Workspace | null>(null);
+const name = ref(props.existing?.name ?? t("onboarding.creation.defaultName"));
+const parent = ref<Workspace | null>(props.existing?.parent ?? null);
 const error = ref<unknown>("");
 const checking = ref(false);
 const choosing = ref(false);
@@ -96,6 +104,12 @@ const destinationError = computed(() =>
 const collision = computed(
   () => destinationError.value === "native.workspace.folder.exists",
 );
+const sameFolder = computed(
+  () =>
+    !!props.existing &&
+    parent.value?.id === props.existing.parent.id &&
+    name.value === props.existing.name,
+);
 async function check(): Promise<void> {
   const request = ++generation;
   checked.value = false;
@@ -103,6 +117,11 @@ async function check(): Promise<void> {
   preview.value = "";
   if (!parent.value || validation.value) {
     checking.value = false;
+    return;
+  }
+  if (sameFolder.value) {
+    checking.value = false;
+    checked.value = true;
     return;
   }
   checking.value = true;
@@ -157,7 +176,22 @@ async function create(): Promise<void> {
   }
   if (!canCreate.value || !parent.value) return;
   operationError.value = "";
-  if (await props.run("create", parent.value.id, name.value, accent.value)) {
+  if (props.existing) {
+    try {
+      if (!sameFolder.value || accent.value !== props.existing.accent) {
+        if (!props.save) return;
+        emit(
+          "opened",
+          await props.save(parent.value.id, name.value, accent.value),
+        );
+      } else emit("opened");
+    } catch (cause) {
+      if (isDestinationError(cause)) operationError.value = cause;
+      else actionFailure.value = localizeError(cause);
+    }
+    return;
+  }
+  if (await props.run?.("create", parent.value.id, name.value, accent.value)) {
     emit("opened");
     return;
   }
@@ -169,7 +203,7 @@ async function create(): Promise<void> {
 onMounted(() => {
   document.getElementById("create-title")?.focus();
   emit("accent", accent.value);
-  return choose(false);
+  return props.existing ? check() : choose(false);
 });
 onBeforeUnmount(() => {
   alive = false;
@@ -178,154 +212,158 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="entry-layout without-list" :style="accentStyle(accent)">
-    <section class="creation" aria-labelledby="create-title">
-      <p class="entry-eyebrow">{{ t("workspace.newWorkspace") }}</p>
-      <h1 id="create-title" tabindex="-1">
-        {{ t("workspace.createAWorkspace") }}
-      </h1>
-      <form id="workspace-create" @submit.prevent="create">
-        <SituateField
-          id="workspace-name"
-          class="workspace-name-field"
-          :label="t('workspace.workspaceName')"
-          :help="t('workspace.nameHelp')"
-          :error="touched && validation ? localizeError(validation) : undefined"
-          reserve-feedback
-          :announce="announceValidation"
-          v-slot="{ controlAttrs }"
-        >
-          <SituateInput
-            v-bind="controlAttrs"
-            ref="nameControl"
-            v-model="name"
-            :disabled="busy"
-            autocomplete="off"
-            autocorrect="off"
-            autocapitalize="off"
-            spellcheck="false"
-            :placeholder="t('workspace.eGFieldNotes')"
-            :aria-invalid="
-              controlAttrs['aria-invalid'] || collision || undefined
+  <SetupTask :style="accentStyle(accent)">
+    <div class="workspace-entry setup-create">
+      <section class="creation" aria-labelledby="create-title">
+        <h1 id="create-title" tabindex="-1">
+          {{ t("workspace.createAWorkspace") }}
+        </h1>
+        <form id="workspace-create" @submit.prevent="create">
+          <SituateField
+            id="workspace-name"
+            class="workspace-name-field"
+            :label="t('workspace.workspaceName')"
+            :help="t('workspace.nameHelp')"
+            :error="
+              touched && validation ? localizeError(validation) : undefined
             "
-            :aria-describedby="
-              [
-                controlAttrs['aria-describedby'],
-                collision ? 'folder-error' : '',
-              ]
-                .filter(Boolean)
-                .join(' ') || undefined
-            "
-            @blur="
-              touched = true;
-              announceValidation = true;
-            "
-          />
-        </SituateField>
-        <label for="workspace-parent">{{
-          t("workspace.workspaceFolder")
-        }}</label>
-        <div class="directory-field">
-          <SituateInput
-            id="workspace-parent"
-            :value="preview ? localizeProvidedText(preview) : target"
-            data-localization-content="user"
-            readonly
-            :placeholder="t('workspace.chooseAFolderToContinue')"
-            :aria-invalid="!!destinationError"
-            :aria-describedby="destinationError ? 'folder-error' : undefined"
-          />
-          <SituateButton
-            variant="secondary"
-            size="small"
-            ref="chooseButtonControl"
-            type="button"
-            :disabled="busy || choosing"
-            @click="choose(true)"
+            reserve-feedback
+            :announce="announceValidation"
+            v-slot="{ controlAttrs }"
           >
-            {{ t("workspace.choose") }}
-          </SituateButton>
-        </div>
-        <p v-if="!parent" class="entry-help">
-          {{ t("workspace.chooseAFolderToContinue") }}
-        </p>
-        <div
-          v-if="destinationError"
-          id="folder-error"
-          ref="errorBox"
-          class="creation-error"
-          role="alert"
-        >
-          <span class="error-icon" aria-hidden="true">!</span>
-          <div>
-            <strong>{{
-              collision
-                ? t("workspace.thisFolderAlreadyExists")
-                : t("workspace.couldntCreateTheWorkspace")
-            }}</strong>
-            <p>
-              {{
-                collision
-                  ? t("workspace.chooseADifferentNameOrParentFolderToCreate")
-                  : localizeError(destinationError)
-              }}
-            </p>
+            <SituateInput
+              v-bind="controlAttrs"
+              ref="nameControl"
+              v-model="name"
+              :disabled="busy"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              :placeholder="t('workspace.eGFieldNotes')"
+              :aria-invalid="
+                controlAttrs['aria-invalid'] || collision || undefined
+              "
+              :aria-describedby="
+                [
+                  controlAttrs['aria-describedby'],
+                  collision ? 'folder-error' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              "
+              @blur="
+                touched = true;
+                announceValidation = true;
+              "
+            />
+          </SituateField>
+          <label for="workspace-parent">{{
+            t("workspace.workspaceFolder")
+          }}</label>
+          <div class="directory-field">
+            <SituateInput
+              id="workspace-parent"
+              :value="preview ? localizeProvidedText(preview) : target"
+              data-localization-content="user"
+              readonly
+              :placeholder="t('workspace.chooseAFolderToContinue')"
+              :aria-invalid="!!destinationError"
+              :aria-describedby="destinationError ? 'folder-error' : undefined"
+            />
             <SituateButton
-              variant="ghost"
+              variant="secondary"
               size="small"
-              v-if="collision"
-              class="error-action"
+              ref="chooseButtonControl"
               type="button"
               :disabled="busy || choosing"
-              @click="emit('open', $event)"
+              @click="choose(true)"
             >
-              {{ t("workspace.openAnExistingWorkspace") }}
+              {{ t("workspace.choose") }}
             </SituateButton>
           </div>
-        </div>
-        <p
-          v-else
-          class="entry-help"
-          role="status"
-          :style="{ visibility: checking ? 'visible' : 'hidden' }"
-          :aria-hidden="!checking"
-        >
-          {{ t("workspace.checkingFolder") }}
-        </p>
-        <AppearanceSettings
-          swatches
-          :accent="accent"
-          :workspace-name="name || t('workspace.newWorkspace')"
-          :loading="false"
-          :saving="busy"
-          :available="true"
-          :writable="!busy"
-          error=""
-          @select="accent = $event"
-        />
-      </form>
-    </section>
-  </div>
-  <footer class="form-actions workspace-create-actions">
-    <SituateButton
-      variant="secondary"
-      size="small"
-      type="button"
-      :disabled="busy || choosing"
-      @click="emit('cancel')"
-    >
-      {{ t("navigation.cancel") }}
-    </SituateButton>
-    <SituateButton
-      class="entry-primary"
-      :busy="busy"
-      type="submit"
-      form="workspace-create"
-      :disabled="!canAttempt"
-      :aria-describedby="destinationError ? 'folder-error' : undefined"
-      >{{ t("workspace.createWorkspace") }}</SituateButton
-    >
-  </footer>
+          <p v-if="!parent" class="entry-help">
+            {{ t("workspace.chooseAFolderToContinue") }}
+          </p>
+          <div
+            v-if="destinationError"
+            id="folder-error"
+            ref="errorBox"
+            class="creation-error"
+            role="alert"
+          >
+            <span class="error-icon" aria-hidden="true">!</span>
+            <div>
+              <strong>{{
+                collision
+                  ? t("workspace.thisFolderAlreadyExists")
+                  : t("workspace.couldntCreateTheWorkspace")
+              }}</strong>
+              <p>
+                {{
+                  collision
+                    ? t("workspace.chooseADifferentNameOrParentFolderToCreate")
+                    : localizeError(destinationError)
+                }}
+              </p>
+              <SituateButton
+                variant="ghost"
+                size="small"
+                v-if="collision && !existing"
+                class="error-action"
+                type="button"
+                :disabled="busy || choosing"
+                @click="emit('open', $event)"
+              >
+                {{ t("workspace.openAnExistingWorkspace") }}
+              </SituateButton>
+            </div>
+          </div>
+          <p
+            v-else
+            class="entry-help"
+            role="status"
+            :style="{ visibility: checking ? 'visible' : 'hidden' }"
+            :aria-hidden="!checking"
+          >
+            {{ t("workspace.checkingFolder") }}
+          </p>
+          <AppearanceSettings
+            swatches
+            :accent="accent"
+            :workspace-name="name || t('workspace.newWorkspace')"
+            :loading="busy"
+            :saving="busy"
+            available
+            writable
+            error=""
+            @select="accent = $event"
+          />
+        </form>
+      </section>
+    </div>
+    <template #actions>
+      <SituateButton
+        variant="ghost"
+        type="button"
+        :disabled="busy || choosing"
+        @click="emit('cancel')"
+      >
+        {{ t("navigation.cancel") }}
+      </SituateButton>
+      <SituateButton
+        class="entry-primary"
+        :busy="busy"
+        type="submit"
+        form="workspace-create"
+        :disabled="!canAttempt"
+        :aria-describedby="destinationError ? 'folder-error' : undefined"
+        >{{
+          existing ? t("onboarding.continue") : t("workspace.createWorkspace")
+        }}</SituateButton
+      >
+    </template>
+  </SetupTask>
   <ErrorDialog
     :open="!!actionFailure"
     :message="actionFailure"

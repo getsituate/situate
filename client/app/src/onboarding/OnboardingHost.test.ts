@@ -10,6 +10,8 @@ import OnboardingHost from "./OnboardingHost.vue";
 import OnboardingView from "./OnboardingView.vue";
 
 const mock = vi.hoisted(() => ({
+  details: vi.fn(),
+  saveWorkspace: vi.fn(),
   loadFirstDay: vi.fn(),
   updateFirstDay: vi.fn(),
   check: vi.fn(),
@@ -40,7 +42,13 @@ const mock = vi.hoisted(() => ({
     >(),
   state: { record: null as unknown, loading: false },
 }));
-vi.mock("./first-day", () => ({
+vi.mock("../workspaces/api", async (original) => ({
+  ...(await original<typeof import("../workspaces/api")>()),
+  setupDetails: mock.details,
+  updateSetupWorkspace: mock.saveWorkspace,
+}));
+vi.mock("./first-day", async (original) => ({
+  ...(await original<typeof import("./first-day")>()),
   loadFirstDay: mock.loadFirstDay,
   updateFirstDay: mock.updateFirstDay,
 }));
@@ -107,7 +115,7 @@ vi.mock("./OnboardingView.vue", () => ({
     ],
     emits: ["action"],
     template:
-      '<div><slot v-if="access" name="access" /><slot v-else-if="firstDayStage" name="first-day" /><slot v-else name="start-recovery" /><button data-support :disabled="busy || !canContinueSupport" @click="$emit(\'action\', \'support\')">Continue</button><button data-finish :disabled="busy" @click="$emit(\'action\', \'finish\')">Finish setup</button><slot name="notices" /></div>',
+      '<div><template v-if="access"><slot name="access" /><slot name="access-actions" /></template><slot v-else-if="firstDayStage" name="first-day" /><slot v-else name="start-recovery" /><button data-support :disabled="busy || !canContinueSupport" @click="$emit(\'action\', \'support\')">Continue</button><button data-finish :disabled="busy" @click="$emit(\'action\', \'finish\')">Finish setup</button><slot name="notices" /></div>',
   },
 }));
 enableAutoUnmount(afterEach);
@@ -115,6 +123,12 @@ afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => {
   vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", true);
   vi.resetAllMocks();
+  mock.details.mockResolvedValue({
+    name: "Test",
+    parent: { id: "notes", display: "/Notes", name: "Notes" },
+    accent: "cobalt",
+    revision: "v1",
+  });
   mock.getStatus.mockResolvedValue(connectedStatus);
   mock.listen.mockResolvedValue(() => {});
   mock.restore.mockResolvedValue(null);
@@ -388,7 +402,8 @@ it("keeps a stable inline status through checking, failure, retry and confirmed 
   );
   const wrapper = await host();
   expect(wrapper.get(".picker").attributes("data-appearance")).toBe("field");
-  const region = wrapper.get(".setup-check-status").element;
+  const region = wrapper.get('[role="status"]').element;
+  expect(region.textContent).toBe("");
   await button(wrapper, "onboarding.access.check").trigger("click");
   await flushPromises();
   expect(wrapper.get('[role="status"]').text()).toBe(
@@ -397,7 +412,7 @@ it("keeps a stable inline status through checking, failure, retry and confirmed 
   expect(wrapper.get(".picker").attributes("aria-disabled")).toBe("true");
   reject(new Error("Raw provider internals"));
   await flushPromises();
-  expect(wrapper.get(".setup-check-status").element).toBe(region);
+  expect(wrapper.get('[role="status"]').element).toBe(region);
   expect(wrapper.get('[role="status"]').text()).toBe(
     t("onboarding.access.failure"),
   );
@@ -416,7 +431,7 @@ it("keeps a stable inline status through checking, failure, retry and confirmed 
   expect(wrapper.get('[role="status"]').text()).toBe(
     t("onboarding.access.success"),
   );
-  expect(wrapper.get(".setup-check-status").element).toBe(region);
+  expect(wrapper.get('[role="status"]').element).toBe(region);
   saved();
   await flushPromises();
   expect(mock.check).toHaveBeenCalledTimes(2);
@@ -513,9 +528,7 @@ it("requires local verification before resuming saved examples and reports failu
   expect(wrapper.get(".error-dialog [role=alert]").text()).toBe(
     t("onboarding.access.failure"),
   );
-  expect(wrapper.get("[role=status]").text()).toBe(
-    t("onboarding.access.checkDetail"),
-  );
+  expect(wrapper.get("[role=status]").text()).toBe("");
   expect(wrapper.text()).not.toContain("Provider details");
   expect(mock.updateFirstDay).not.toHaveBeenCalled();
   await button(wrapper, "errorRecovery.dismiss").trigger("click");
@@ -532,20 +545,56 @@ it("requires local verification before resuming saved examples and reports failu
     { type: "verified" },
   );
   expect(wrapper.get("h1").text()).toBe(
-    t("onboarding.firstDay.plugins.heading"),
+    t("onboarding.firstDay.examples.recipes.title"),
   );
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.restore).not.toHaveBeenCalled();
 });
 
+it("reviews the workspace and returns through verified access without a second check", async () => {
+  mock.loadFirstDay.mockResolvedValue(snapshot("overview"));
+  const wrapper = await host("firstDay");
+  await button(wrapper, "onboarding.back").trigger("click");
+  await flushPromises();
+  await button(wrapper, "onboarding.back").trigger("click");
+  await flushPromises();
+  expect(wrapper.get<HTMLInputElement>("#workspace-name").element.value).toBe(
+    "Test",
+  );
+  expect(wrapper.get<HTMLInputElement>("#workspace-parent").element.value).toBe(
+    "/Notes/Test",
+  );
+  expect(
+    wrapper.get<HTMLInputElement>('input[value="cobalt"]').element.checked,
+  ).toBe(true);
+  await wrapper.get("#workspace-create").trigger("submit");
+  await flushPromises();
+  expect(mock.saveWorkspace).not.toHaveBeenCalled();
+  mock.updateFirstDay.mockResolvedValueOnce(snapshot("overview"));
+  await button(wrapper, "onboarding.continue").trigger("click");
+  await flushPromises();
+  expect(wrapper.get("h1").text()).toBe(
+    t("onboarding.firstDay.examples.note.title"),
+  );
+  expect(mock.check).not.toHaveBeenCalled();
+  expect(wrapper.emitted("enter-first-day")).toBeUndefined();
+});
+
 it("saves both directions through the examples and returns to the saved description", async () => {
   mock.loadFirstDay.mockResolvedValue(snapshot("overview", "My work"));
   const wrapper = await host("firstDay");
+  for (let i = 0; i < 3; i++) {
+    await button(wrapper, "onboarding.continue").trigger("click");
+  }
+  expect(mock.updateFirstDay).not.toHaveBeenCalled();
   for (const [action, stage] of [
     ["onboarding.continue", "plugins"],
     ["onboarding.continue", "about"],
     ["onboarding.back", "plugins"],
     ["onboarding.back", "overview"],
+    ["onboarding.firstDay.skip", "about"],
+    ["onboarding.back", "plugins"],
+    ["onboarding.firstDay.skip", "about"],
   ] as const) {
     mock.updateFirstDay.mockResolvedValueOnce(snapshot(stage, "My work"));
     await button(wrapper, action).trigger("click");
@@ -556,7 +605,15 @@ it("saves both directions through the examples and returns to the saved descript
       { type: "navigate", stage },
     );
     expect(wrapper.get("h1").text()).toBe(
-      t(`onboarding.firstDay.${stage}.heading`),
+      t(
+        (
+          {
+            about: "onboarding.firstDay.about.heading",
+            overview: "onboarding.firstDay.examples.calendar.title",
+            plugins: "onboarding.firstDay.examples.recipes.title",
+          } as const
+        )[stage],
+      ),
     );
     if (stage === "about")
       expect(wrapper.get("textarea").element.value).toBe("My work");
