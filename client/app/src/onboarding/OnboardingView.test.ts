@@ -60,7 +60,7 @@ describe("first-day presentation", () => {
       { firstDayStage: "access", access: true, accessConfigured: false },
     );
     const frame = view.getComponent(SetupFrame);
-    expect(frame.props("labelledby")).toBe("ai-heading");
+    expect(frame.props("labelledby")).toBeUndefined();
     expect(frame.props("step")).toBe(1);
     expect(view.find("[data-first-day]").exists()).toBe(false);
     view.element.scrollTop = 320;
@@ -87,11 +87,10 @@ describe("first-day presentation", () => {
     expect(view.find(".conversation-actions").exists()).toBe(false);
     await view.setProps({ firstDayStage: "plugins" });
     expect(frame.props("step")).toBe(2);
-    expect(frame.classes()).toContain("with-examples");
+    expect(view.getComponent(SetupFrame).element).toBe(frame.element);
     await view.setProps({ firstDayStage: "about" });
     expect(frame.props("step")).toBe(3);
-    expect(frame.classes()).not.toContain("with-examples");
-    expect(frame.classes()).toContain("with-description");
+    expect(view.getComponent(SetupFrame).element).toBe(frame.element);
     expect(view.find("[data-first-day]").exists()).toBe(true);
   });
 
@@ -103,7 +102,6 @@ describe("first-day presentation", () => {
     const frame = view.getComponent(SetupFrame);
     expect(frame.props("step")).toBeUndefined();
     expect(frame.props("paused")).toBe(false);
-    expect(frame.classes()).not.toContain("with-setup-footer");
     expect(view.find("[data-first-day]").exists()).toBe(true);
     expect(view.text()).not.toContain(t("onboarding.resume"));
   });

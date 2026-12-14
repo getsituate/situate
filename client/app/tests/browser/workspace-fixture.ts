@@ -3314,6 +3314,40 @@ export async function workspaceFixture(
               if (!stored) throw "native.ai.attachment.unavailable";
               return structuredClone(stored);
             }
+            if (command === "workspace_setup_details") {
+              const workspace = state.current!;
+              return {
+                name: workspace.name,
+                parent,
+                ...(appearances.get(workspace.id) ?? defaultAppearance),
+              };
+            }
+            if (command === "workspace_setup_update") {
+              const workspace = state.current!;
+              const name = String(args.name);
+              const id =
+                parent.id === "ios-documents:" ? parent.id + name : name;
+              const next = { id, name, display: parent.display + "/" + name };
+              state.open = state.open.map((w) =>
+                w.id === workspace.id ? next : w,
+              );
+              state.known = state.known.map((w) =>
+                w.id === workspace.id ? next : w,
+              );
+              state.current = next;
+              appearances.delete(workspace.id);
+              appearances.set(id, {
+                accent: args.accent as AppearanceSnapshot["accent"],
+                writable: true,
+                revision: "edited",
+              });
+              const connection = connections.get(workspace.id);
+              if (connection) {
+                connections.delete(workspace.id);
+                connections.set(id, connection);
+              }
+              return id;
+            }
             if (command === "workspace_parent")
               return args.pick ? null : parent;
             if (command === "workspace_preflight") {

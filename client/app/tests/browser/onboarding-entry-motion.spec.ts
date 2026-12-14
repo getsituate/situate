@@ -106,10 +106,9 @@ for (const viewport of [
     await expect(page.locator(".setup-panel")).toHaveCSS("opacity", "1");
     await name.fill("Field notes");
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await expect(page.locator(".setup-entry-destination .frame-art")).toHaveCSS(
-      "animation-name",
-      "none",
-    );
+    const art = page.locator(".setup-entry-destination .frame-art");
+    if (viewport.width <= 700) await expect(art).toHaveCount(0);
+    else await expect(art).toHaveCSS("animation-name", "none");
     await expect(name).toHaveValue("Field notes");
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(

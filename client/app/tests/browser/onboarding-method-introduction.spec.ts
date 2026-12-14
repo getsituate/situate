@@ -29,6 +29,8 @@ for (const viewport of [
       await expect(
         form.getByText(t("onboarding.conversation.chatHelp")),
       ).toBeVisible();
+      if (viewport.name === "mobile")
+        await expect(page.locator(".frame-art")).toHaveCount(0);
       await visual.capture("onboarding.method.introduction");
       await info.attach("method-introduction", {
         body: await page.screenshot({

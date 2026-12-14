@@ -283,19 +283,6 @@
 .primary-choice .action-icon {
   color: var(--situate-on-plum-muted);
 }
-.workspace-entry .form-actions .entry-primary {
-  min-height: 44px;
-  padding: var(--situate-space-2-5) var(--situate-space-5);
-  font: inherit;
-  font-weight: 600;
-  border-width: 1px;
-}
-.workspace-entry .entry-primary:disabled {
-  background: var(--situate-paper);
-  color: var(--situate-muted);
-  border-color: var(--situate-line);
-  cursor: not-allowed;
-}
 .workspace-entry .sync-choice,
 .workspace-entry .sync-choice:hover:not(:disabled) {
   background: var(--situate-paper);
@@ -305,17 +292,29 @@
   :is(.action-icon, strong, small, span:last-child) {
   color: var(--situate-muted);
 }
+.workspace-entry.setup-create {
+  height: auto;
+  padding: 0;
+  background: transparent;
+}
+.setup-create .appearance-colors {
+  margin: 0 0 var(--situate-space-2);
+}
+.setup-create .appearance-option {
+  margin: 0;
+}
+.setup-create
+  input:not([type="radio"]):focus:where(
+    html:not([data-input-modality="pointer"]) *
+  ) {
+  outline: var(--situate-stroke-focus) solid var(--situate-ink);
+  box-shadow: inset 0 0 0 6px var(--setup-accent);
+  outline-offset: var(--situate-focus-offset);
+}
 .workspace-entry .creation {
-  padding: var(--situate-space-7) 40px;
-  grid-column: 1/-1;
-  max-width: 680px;
   width: 100%;
   margin: 0 auto;
   min-width: 0;
-}
-.creation > p:not(.entry-eyebrow) {
-  font-size: var(--situate-text-control);
-  margin-bottom: var(--situate-space-6);
 }
 .creation label {
   display: block;
@@ -333,16 +332,13 @@
   border: 2px solid var(--situate-ink);
 }
 .creation .entry-help {
-  margin: var(--situate-space-2) 0 var(--situate-space-6);
+  margin: var(--situate-space-2) 0 var(--situate-space-3);
 }
 .creation .workspace-name-field {
   margin-bottom: var(--situate-space-3);
 }
 .creation .workspace-name-field label {
   margin-bottom: 0;
-}
-.creation .directory-field {
-  margin-bottom: var(--situate-space-5);
 }
 .directory-field {
   display: flex;
@@ -425,19 +421,6 @@
   color: var(--situate-violet-deep);
   text-decoration: underline;
   text-underline-offset: 4px;
-}
-.workspace-entry .form-actions {
-  flex: none;
-  padding: var(--situate-space-3) var(--situate-space-6);
-  margin: 0;
-  border-top: 1px solid var(--situate-line);
-  background: var(--situate-surface);
-}
-.workspace-entry .form-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--situate-space-3);
-  flex-wrap: wrap;
 }
 .workspace-entry .entry-error:not(:where(dialog *)) {
   border-inline-start: 3px solid var(--situate-ink);
@@ -531,33 +514,11 @@
   .directory-field button {
     width: 100%;
   }
-  .form-actions button {
-    flex: 1;
-  }
 }
 @media (max-width: 600px) {
-  .workspace-entry .creation {
-    padding: var(--situate-space-5) var(--situate-space-4-5);
-  }
-  .workspace-entry .creation h1 {
-    font-size: 26px;
-  }
-  .creation > .entry-eyebrow {
-    display: none;
-  }
   .entry-titlebar {
     padding-inline: var(--situate-space-4-5);
     height: 58px;
-  }
-  .workspace-entry footer.form-actions {
-    gap: var(--situate-space-2);
-  }
-  .workspace-entry .form-actions :is(button, .entry-primary) {
-    padding-inline: var(--situate-space-3-5);
-  }
-  .workspace-entry .workspace-create-actions button {
-    min-inline-size: min-content;
-    overflow-wrap: normal;
   }
   .workspace-entry input {
     font-size: var(--situate-text-body);

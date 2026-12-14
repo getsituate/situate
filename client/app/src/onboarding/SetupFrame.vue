@@ -32,6 +32,7 @@ const props = defineProps<{
   embedded?: boolean;
   focused?: boolean;
   firstDay?: boolean;
+  conversation?: boolean;
   continuous?: boolean;
   transition?: SetupTransitionFrame;
   opening?: OpeningFrame;
@@ -46,7 +47,14 @@ const root = ref<HTMLElement>(),
   art = ref<HTMLElement>(),
   panel = ref<HTMLElement>();
 const mobile = inject(mobileOnboarding, undefined);
-const quiet = computed(() => props.firstDay && mobile?.value);
+const singleColumn = ref(false);
+const compact = computed(() => mobile?.value || singleColumn.value);
+const taskFrame = computed(
+  () =>
+    props.step !== undefined &&
+    !props.conversation &&
+    (props.firstDay || props.step <= 1 || compact.value),
+);
 const creation = inject(creationTransition, undefined);
 const restoreTaskFocus = creation?.restoreFocus ?? ref(false);
 function taskBlur(event: FocusEvent) {
@@ -59,11 +67,7 @@ function taskBlur(event: FocusEvent) {
 const headingId = `finale-heading-${useId()}`;
 const clock = useSetupTransition(
   root,
-  () =>
-    !!quiet.value ||
-    !!props.paused ||
-    !!props.blocked ||
-    props.finaleTime !== undefined,
+  () => !!props.paused || !!props.blocked || props.finaleTime !== undefined,
   () => null,
 );
 const visualTransition = computed(
@@ -126,9 +130,16 @@ watch(
 let resize: ResizeObserver | undefined;
 onMounted(() => {
   const frame = root.value;
-  if (props.firstDay && frame && typeof ResizeObserver !== "undefined") {
+  if (frame && typeof ResizeObserver !== "undefined") {
+    const measure = () => {
+      const { clientWidth: width, clientHeight: height } = frame;
+      singleColumn.value =
+        width > 0 && (width <= 700 || (width <= 900 && height <= 500));
+    };
+    measure();
     let previousHeight = frame.clientHeight;
     resize = new ResizeObserver(() => {
+      measure();
       const height = frame.clientHeight;
       const shrank = height < previousHeight;
       previousHeight = height;
@@ -142,11 +153,9 @@ onMounted(() => {
         )
       ) {
         const fieldRect = field.getBoundingClientRect();
-        const scroller = field.closest(".entry-layout") ?? frame;
+        const scroller = field.closest(".setup-task-scroll") ?? frame;
         const viewport = scroller.getBoundingClientRect();
-        const footer = frame.querySelector(
-          ".setup-bottom-actions, .setup-access > footer",
-        );
+        const footer = frame.querySelector(".setup-bottom-actions");
         const bottom = Math.min(
           viewport.bottom,
           footer?.getBoundingClientRect().top ?? viewport.bottom,
@@ -190,6 +199,8 @@ const uiStyle = computed(() =>
               continuous: continuous !== false,
               'focused-chat': focused,
               'first-day-frame': firstDay,
+              'task-frame': taskFrame && !finale,
+              'compact-task': compact && taskFrame && !finale,
               'finale-frame': !!finale,
               'finale-compact': finale && finale.height < 450,
               'finale-tiny': finale && finale.height < 320,
@@ -221,7 +232,9 @@ const uiStyle = computed(() =>
         </div>
         <div class="frame-actions">
           <slot name="actions"
-            ><span class="frame-eyebrow">{{ c.eyebrow }}</span></slot
+            ><span v-if="!firstDay" class="frame-eyebrow">{{
+              c.eyebrow
+            }}</span></slot
           >
         </div>
       </header>
@@ -259,15 +272,20 @@ const uiStyle = computed(() =>
         :class="{
           'with-progress': step !== undefined,
           'managed-progress': progressReveal !== undefined,
-          'quiet-stage': quiet && !finale,
         }"
       >
         <aside
-          v-if="!quiet || finale"
+          v-if="!compact || visualTransition || finale"
           ref="art"
           v-show="!focused"
           class="frame-art"
-          :style="finale ? { height: `${placeholderHeight}px` } : undefined"
+          :style="
+            finale
+              ? { height: `${placeholderHeight}px` }
+              : compact
+                ? { opacity: visualTransition?.sceneOpacity }
+                : undefined
+          "
         >
           <div
             class="art-canvas"
@@ -349,9 +367,10 @@ const uiStyle = computed(() =>
 html[data-workspace-accent]:not([data-workspace-accent="violet"]) .setup-frame {
   --setup-accent: var(--situate-accent);
 }
-.setup-frame:not(.first-day-frame)
+.setup-frame:not(.first-day-frame, .task-frame)
   :deep(.situate-button--normal:not(:disabled)),
-.first-day-frame :deep(.situate-button--primary:not(:disabled)) {
+:is(.first-day-frame, .task-frame)
+  :deep(.situate-button--primary:not(:disabled)) {
   background: var(--setup-accent);
   color: var(--situate-accent-on, var(--situate-surface));
   border-color: var(--situate-ink);
@@ -456,10 +475,6 @@ html[data-workspace-accent]:not([data-workspace-accent="violet"]) .setup-frame {
     max-height: 100%;
     overflow: auto;
   }
-  .continuous.with-examples .setup-panel {
-    display: flex;
-    flex-direction: column;
-  }
 }
 @media (max-width: 850px) {
   .frame-stage {
@@ -503,76 +518,123 @@ html[data-workspace-accent]:not([data-workspace-accent="violet"]) .setup-frame {
     display: none;
   }
 }
-@media (max-width: 700px), (max-width: 900px) and (max-height: 500px) {
-  .conversation-setup.with-setup-footer {
-    container: setup-viewport / size;
-    display: block;
-    scroll-padding-block-end: 6rem;
-    padding-block-start: max(var(--situate-space-4), env(safe-area-inset-top));
-    padding-block-end: 0;
-    padding-left: max(var(--situate-space-4), env(safe-area-inset-left));
-    padding-right: max(var(--situate-space-4), env(safe-area-inset-right));
-  }
-  .with-setup-footer .frame-stage {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--situate-space-3);
-    margin-block-start: var(--situate-space-4);
-  }
-  .with-setup-footer .frame-art {
-    width: min(30vw, 112px);
-  }
-  .conversation-setup.with-setup-footer .setup-panel {
-    max-height: none;
-    overflow: visible;
-    padding-block-end: 0;
-  }
-  .with-setup-footer :deep(.setup-bottom-actions),
-  .with-setup-footer :deep(.setup-access > footer) {
-    position: sticky;
-    inset-block-end: 0;
-    z-index: 1;
-    justify-content: flex-end;
-    margin: 0;
-    padding: var(--situate-space-2) 0
-      max(
-        var(--situate-space-3),
-        var(--app-safe-area-bottom, env(safe-area-inset-bottom))
-      );
-    background: var(--situate-surface);
-    border-block-start: 1px solid var(--situate-line);
-  }
-  .with-examples {
-    --setup-example-surface: var(--situate-surface);
-    --setup-example-overflow: visible;
-  }
-  .with-examples .frame-art {
-    display: none;
-  }
-  .conversation-setup.with-examples .setup-panel {
-    background: transparent;
-    border: 0;
-    border-radius: 0;
-    padding: 0;
-  }
-  .with-examples :deep(.setup-bottom-actions) {
-    background: var(--situate-paper);
-  }
-  .with-setup-footer :deep(.setup-bottom-actions > button),
-  .with-setup-footer :deep(.setup-access > footer button) {
-    min-inline-size: 0;
-    padding-inline: var(--situate-space-3);
-    overflow-wrap: anywhere;
-  }
-  @container setup-viewport (height < 36rem) {
-    .with-setup-footer .frame-art {
-      display: none;
-    }
+.task-frame {
+  container: setup-viewport / size;
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+  padding-bottom: max(
+    var(--situate-space-4),
+    var(--app-safe-area-bottom, env(safe-area-inset-bottom))
+  );
+}
+.task-frame .frame-header,
+.task-frame :deep(.setup-steps) {
+  flex: none;
+  width: 100%;
+}
+.task-frame .frame-stage {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  margin-top: var(--situate-space-6);
+}
+.task-frame .setup-panel {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  min-height: 0;
+  overflow: auto;
+  padding-block: var(--situate-space-5);
+}
+.task-frame :deep(.setup-panel h1) {
+  font: 600 clamp(1.5rem, 2.8vw, 2.25rem) / 1.12 var(--situate-font-display);
+  letter-spacing: var(--situate-tracking-heading);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.task-frame :deep(.setup-create h1) {
+  margin-bottom: var(--situate-space-3);
+}
+.task-frame :deep(.setup-access-panel) {
+  flex: 1;
+}
+.compact-task {
+  padding-top: max(var(--situate-space-4), env(safe-area-inset-top));
+  padding-left: max(var(--situate-space-4), env(safe-area-inset-left));
+  padding-right: max(var(--situate-space-4), env(safe-area-inset-right));
+}
+.compact-task .frame-header {
+  justify-content: center;
+}
+.compact-task .frame-actions:not(:has(button)) {
+  display: none;
+}
+.compact-task .frame-stage {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 760px;
+  margin-top: var(--situate-space-4);
+}
+.compact-task .frame-art {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  pointer-events: none;
+}
+.compact-task .art-canvas {
+  position: absolute;
+  height: 100%;
+  width: 100vw;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.compact-task :deep(.setup-illustration) {
+  height: 100%;
+}
+.compact-task .setup-panel {
+  padding: var(--situate-space-5);
+  border-radius: var(--situate-radius-dialog);
+}
+@container setup-viewport (width <= 500px) and (height >= 300px) {
+  /* The compact progress label already names the creation form. */
+  .task-frame :deep(#create-title) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }
-.frame-stage.quiet-stage {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  max-width: 760px;
+@container setup-viewport (height < 470px) {
+  .task-frame .frame-header:not(:has(button)) {
+    display: none;
+  }
+  .task-frame :deep(.setup-steps) {
+    margin-top: 0;
+  }
+  .task-frame .frame-stage {
+    margin-top: var(--situate-space-3);
+  }
+  .task-frame .setup-panel {
+    padding: var(--situate-space-3);
+  }
+}
+@container setup-viewport (height < 300px) {
+  .task-frame :deep(.setup-steps) {
+    position: absolute;
+    clip-path: inset(50%);
+    height: 1px;
+    overflow: hidden;
+  }
+  .task-frame .frame-stage {
+    margin-top: 0;
+  }
 }
 .finale-frame {
   background: transparent;

@@ -115,11 +115,11 @@ for (const [scene, width] of [
           : [
               ".setup-entry-destination",
               ".creation",
-              ".form-actions",
+              ".setup-bottom-actions",
               "#create-title",
               "#workspace-parent",
-              ".form-actions .entry-primary",
-              ".form-actions button:first-child",
+              ".setup-bottom-actions .entry-primary",
+              ".setup-bottom-actions button:first-child",
             ];
       for (const selector of selectors) {
         const element = page.locator(selector);
@@ -369,7 +369,7 @@ for (const width of [320, 390, 800]) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/");
     await page.getByRole("button", { name: "Create a workspace" }).click();
-    const actions = page.locator(".form-actions");
+    const actions = page.locator(".setup-bottom-actions");
     await expect(actions).toBeInViewport({ ratio: 1 });
     await expect(page.locator(".setup-entry-enter-active")).toHaveCount(0);
     const bounds = await actions.boundingBox();
@@ -424,11 +424,13 @@ for (const bottomInset of [0, 28]) {
     });
     const field = page.getByRole("textbox", { name: "Workspace name" });
     await field.fill("Keyboard draft");
-    await expect(page.locator(".setup-entry-host")).toHaveCSS(
+    await expect(page.locator(".setup-entry-destination")).toHaveCSS(
       "padding-bottom",
-      `${bottomInset}px`,
+      `${Math.max(16, bottomInset)}px`,
     );
-    const closedActions = await page.locator(".form-actions").boundingBox();
+    const closedActions = await page
+      .locator(".setup-bottom-actions")
+      .boundingBox();
     expect(closedActions!.y + closedActions!.height).toBeLessThanOrEqual(
       800 - bottomInset,
     );
@@ -445,18 +447,18 @@ for (const bottomInset of [0, 28]) {
         },
         [height, offsetTop],
       );
-      const actions = await page.locator(".form-actions").boundingBox();
+      const actions = await page.locator(".setup-bottom-actions").boundingBox();
       const inset = height === 800 ? bottomInset : 0;
       expect(actions!.y + actions!.height).toBeLessThanOrEqual(
         height! + offsetTop! - inset,
       );
-      await expect(page.locator(".setup-entry-host")).toHaveCSS(
+      await expect(page.locator(".setup-entry-destination")).toHaveCSS(
         "padding-bottom",
-        `${inset}px`,
+        `${Math.max(16, inset)}px`,
       );
       expect(
         await page
-          .locator(".setup-entry-host")
+          .locator(".setup-entry-destination")
           .evaluate((e) => e.getBoundingClientRect().top),
       ).toBe(offsetTop);
       await expect(field).toHaveValue("Keyboard draft");
@@ -477,9 +479,9 @@ for (const bottomInset of [0, 28]) {
         .locator("#app")
         .evaluate((e) => e.getBoundingClientRect().height),
     ).toBe(800);
-    await expect(page.locator(".setup-entry-host")).toHaveCSS(
+    await expect(page.locator(".setup-entry-destination")).toHaveCSS(
       "padding-bottom",
-      `${bottomInset}px`,
+      `${Math.max(16, bottomInset)}px`,
     );
     await field.press("Tab");
     expect(
@@ -599,7 +601,7 @@ for (const [mobile, width] of [
       await expect(menu.getByText("Closed notebook")).toHaveCount(0);
       await expect(
         menu.getByRole("menuitem", {
-          name: "Open workspace…",
+          name: "Create or open workspace…",
           exact: true,
         }),
       ).toBeFocused();

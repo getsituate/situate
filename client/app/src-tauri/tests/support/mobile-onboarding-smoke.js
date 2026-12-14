@@ -167,6 +167,7 @@ window.mobileOnboardingSmoke = (() => {
       );
       return guided(info, stage);
     }
+    const draft = info.onboardingWorkspace + " draft";
     if (info.phase === "onboarding") {
       await stage("onboarding-create");
       await click("Create a workspace");
@@ -175,11 +176,13 @@ window.mobileOnboardingSmoke = (() => {
         "onboarding-default-location",
       );
       assert(!query(".unfolding-place, .frame-art"), "onboarding-intro");
-      await fill("#workspace-name", info.onboardingWorkspace);
+      await fill("#workspace-name", draft);
       await click("Create workspace");
     }
     await stage("onboarding-access");
-    const { id: scope } = await currentWorkspace(info.onboardingWorkspace);
+    let { id: scope } = await currentWorkspace(
+      info.phase === "onboarding" ? draft : info.onboardingWorkspace,
+    );
     const workspace = await snapshot();
     const saved = await firstDay(scope);
     assert(
@@ -216,7 +219,7 @@ window.mobileOnboardingSmoke = (() => {
       await click("Check and continue");
       const field = await wait(() => editable(query(about)), "about-resumed");
       assert(field.value === context, "onboarding-context-lost");
-      await click("Open workspace");
+      await click("Finish setup");
       await stage("onboarding-chat");
       await firstChat(info);
       return scope;
@@ -228,15 +231,69 @@ window.mobileOnboardingSmoke = (() => {
       () =>
         query(".setup-steps .active")?.textContent.includes(
           "How Situate works",
-        ) &&
+        ) && query(".example-request")?.textContent.includes("Six friends"),
+      "onboarding-note",
+    );
+    await stage("onboarding-back");
+    await click("Back");
+    await wait(
+      () => visible(query(".setup-access-panel")),
+      "onboarding-return-access",
+    );
+    await click("Back");
+    await wait(
+      () => editable(query("#workspace-name"))?.value === draft,
+      "onboarding-edit-name",
+    );
+    await stage("onboarding-edit");
+    await fill("#workspace-name", info.onboardingWorkspace);
+    await click("Continue");
+    await stage("onboarding-move");
+    const moved = await currentWorkspace(info.onboardingWorkspace);
+    assert(
+      moved.id !== scope &&
+        !(await snapshot()).known.some((item) => item.id === scope),
+      "onboarding-duplicate",
+    );
+    await stage("onboarding-return");
+    scope = moved.id;
+    assert((await firstDay(scope)).verified, "onboarding-check-lost");
+    await wait(
+      () => visible(query(".setup-access-panel")),
+      "onboarding-updated-access",
+    );
+    await click("Continue");
+    await wait(
+      () => query(".example-request")?.textContent.includes("Six friends"),
+      "onboarding-return-note",
+    );
+    await click("Continue");
+    await wait(
+      () => query(".example-request")?.textContent.includes("two tasks"),
+      "onboarding-tasks",
+    );
+    await click("Continue");
+    await wait(
+      () => query(".example-request")?.textContent.includes("What’s left"),
+      "onboarding-shopping",
+    );
+    await click("Result");
+    await wait(
+      () =>
         visible(query(".example-sources")) &&
-        query(".example-sources").textContent.includes("Project note") &&
-        query(".example-sources").textContent.includes("Task"),
+        query(".example-sources").textContent.includes("Pizza night") &&
+        query(".example-sources").textContent.includes("Pick up drinks"),
       "onboarding-note-and-task",
     );
     await click("Continue");
     await wait(
-      () => query(".example-reply")?.textContent.includes("Read-only access"),
+      () => query(".example-request")?.textContent.includes("an hour"),
+      "onboarding-calendar",
+    );
+    await click("Continue");
+    await wait(
+      () =>
+        query(".example-request")?.textContent.includes("recipe collection"),
       "onboarding-plugins",
     );
     await click("Continue");

@@ -27,6 +27,29 @@ fn ios(container: &Path, workspace: &str) -> Result<Storage, String> {
 }
 
 #[test]
+fn setup_move_rejects_a_legacy_destination_before_migrating_its_connection() {
+    let temp = tempfile::tempdir().unwrap();
+    let container = temp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(CONTAINERS)
+        .join(CURRENT);
+    prepare(&container);
+    let target = documents(&container).join("Archive");
+    fs::create_dir_all(target.join(".situate")).unwrap();
+    let old = open(&target, &device(&container));
+    old.workspace_identity().unwrap();
+    drop(old);
+    fs::rename(&target, documents(&container).join("Prior")).unwrap();
+    let source = ios(&container, WORKSPACE).unwrap();
+    assert!(
+        matches!(source.setup_binding(source.association_location(), Path::new("ios-documents/Archive")), Err(key) if key == "native.workspace.move.assigned")
+    );
+    assert!(source.connection_manifest().unwrap().is_none());
+}
+
+#[test]
 fn oauth_connection_and_preferences_survive_container_relocation_and_reopen() {
     let temp = tempfile::tempdir().unwrap();
     let containers = temp.path().canonicalize().unwrap().join(CONTAINERS);

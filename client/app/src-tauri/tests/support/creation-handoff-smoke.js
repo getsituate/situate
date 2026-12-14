@@ -158,7 +158,8 @@
       );
     }, "Workspace creation fields did not become ready");
     field.focus();
-    field.value = name;
+    const draft = name + " draft";
+    field.value = draft;
     field.dispatchEvent(new Event("input", { bubbles: true }));
     document
       .querySelector('input[type="radio"][value="' + accent + '"]')
@@ -168,17 +169,39 @@
       return element && !element.disabled && element;
     }, "Workspace creation did not become available").catch((error) => {
       throw new Error(
-        `${error.message} (name retained: ${field.value === name}, field connected: ${field.isConnected}, alert: ${document.querySelector('[role="alert"]')?.textContent.trim() ?? "none"})`,
+        `${error.message} (name retained: ${field.value === draft}, field connected: ${field.isConnected}, alert: ${document.querySelector('[role="alert"]')?.textContent.trim() ?? "none"})`,
       );
     });
     const before = await invoke("smoke_window_state");
     const originalDocument = document;
     confirm.click();
     await invoke("smoke_progress", { stage: "handoff-create-submitted" });
-    const current = await wait(
-      async () => (await snapshot()).current,
-      "Created workspace did not activate",
+    const back = await wait(() => {
+      const action = button("Back");
+      return action && !action.disabled && !action.closest("[inert]") && action;
+    }, "AI setup did not offer navigation back to creation");
+    back.click();
+    const edit = await wait(
+      () => document.querySelector("#workspace-name"),
+      "Workspace form did not return",
     );
+    assert(edit.value === draft, "Workspace name was not retained");
+    assert(
+      document.querySelector('input[type="radio"][value="' + accent + '"]')
+        .checked,
+      "Workspace accent was not retained",
+    );
+    edit.value = name;
+    edit.dispatchEvent(new Event("input", { bubbles: true }));
+    const next = await wait(() => {
+      const action = button("Continue");
+      return action && !action.disabled && action;
+    }, "Workspace rename did not become available");
+    next.click();
+    const current = await wait(async () => {
+      const state = await snapshot();
+      return state.current?.name === name && state.current;
+    }, "Updated workspace did not activate");
     await invoke("smoke_progress", { stage: "handoff-workspace-owned" });
     await appearance(
       current.id,

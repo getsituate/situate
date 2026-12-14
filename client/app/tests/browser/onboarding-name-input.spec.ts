@@ -56,10 +56,10 @@ for (const viewport of [
         return {
           colorsTop: colors.getBoundingClientRect().top,
           panelScroll: panel.scrollTop,
-          formScroll: document.querySelector(".entry-layout")!.scrollTop,
+          formScroll: document.querySelector(".setup-task-scroll")!.scrollTop,
           frameScroll: document.querySelector(".setup-frame")!.scrollTop,
           footerTop: document
-            .querySelector(".form-actions")!
+            .querySelector(".setup-bottom-actions")!
             .getBoundingClientRect().top,
         };
       });

@@ -54,6 +54,57 @@ beforeEach(() => {
 });
 
 describe("creation", () => {
+  it("locks accent selection during creation without reporting a read-only workspace", async () => {
+    const view = mount(WorkspaceCreateForm, { props: { busy: true } });
+    await flushPromises();
+    expect(
+      view.get("fieldset.appearance-colors").attributes("disabled"),
+    ).toBeDefined();
+    expect(view.text()).not.toContain("settings.appearance.readOnly");
+    await view.setProps({ busy: false });
+    expect(
+      view.get("fieldset.appearance-colors").attributes("disabled"),
+    ).toBeUndefined();
+  });
+
+  it("uses the current folder without preflight and saves only the chosen changes", async () => {
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce("native.workspace.folder.exists")
+      .mockResolvedValue(undefined);
+    const wrapper = mount(WorkspaceCreateForm, {
+      props: {
+        busy: false,
+        existing: { name: "Garden", parent, accent: "sky", revision: "saved" },
+        save,
+      },
+    });
+    await flushPromises();
+    expect(chooseParent).not.toHaveBeenCalled();
+    expect(preflight).not.toHaveBeenCalled();
+    vi.mocked(chooseParent).mockResolvedValueOnce({
+      id: "archive",
+      name: "Archive",
+      display: "/Archive",
+    });
+    vi.mocked(preflight).mockResolvedValueOnce("/Archive/Garden");
+    await button(wrapper, "⟦workspace.choose⟧").trigger("click");
+    await flushPromises();
+    expect(preflight).toHaveBeenLastCalledWith("archive", "Garden");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(save).toHaveBeenCalledWith("archive", "Garden", "sky");
+    expect(wrapper.find("#folder-error").exists()).toBe(true);
+    expect(wrapper.emitted("opened")).toBeUndefined();
+    await button(wrapper, "⟦workspace.choose⟧").trigger("click");
+    await flushPromises();
+    expect(preflight).toHaveBeenCalledTimes(1);
+    await wrapper.get('input[value="peach"]').setValue();
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(save).toHaveBeenLastCalledWith("parent", "Garden", "peach");
+    expect(wrapper.emitted("opened")).toHaveLength(1);
+  });
   it("validates on blur and submission, corrects in place and focuses the invalid name", async () => {
     const run = vi.fn().mockResolvedValue(true);
     const wrapper = mount(WorkspaceCreateForm, {

@@ -33,6 +33,8 @@ export function transitionFrame(time: number, from: number, to: number) {
     incoming,
     activeStep: incoming ? to : from,
     panelOpacity: incoming ? enter : 1 - leave,
+    sceneOpacity:
+      ramp(t, panelExit, 480) * (1 - ramp(t, panelHandoff - 180, panelHandoff)),
     panelY: incoming ? (1 - enter) * 8 : -leave * 6,
     reaction: t > 750 && t < 1150 ? Math.sin(Math.PI * ramp(t, 750, 1150)) : 0,
     journeyProgress: clamp((t - 1150) / (panelHandoff - 1150)),

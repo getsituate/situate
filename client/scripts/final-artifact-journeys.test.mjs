@@ -174,7 +174,7 @@ test("a fresh installation reaches the first chat and saves the working method t
   const setup = actions.slice(start + 1, end);
   assert.deepEqual(
     setup.flatMap(({ click }) => (click ? [click.name] : [])),
-    ["Continue", "Continue", "Open workspace", "Send message"],
+    ["Skip", "Finish setup", "Send message"],
   );
   const window = "Qualification candidate — Situate";
   for (const [role, name] of [
@@ -274,7 +274,7 @@ test("default journeys retain saved state across restart and keep chat drafts in
     ),
   );
   await profile.close();
-  for (const name of ["Open workspace…", "Close workspace"]) {
+  for (const name of ["Create or open workspace…", "Close workspace"]) {
     assert.ok(
       actions.some(
         (action) =>

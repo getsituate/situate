@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 2,
+  "id": "workspace-setup-examples",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "workspace-setup-examples",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Explore Situate while setting up a workspace",
+          "paragraphs": [
+            "Five examples show how to plan a pizza night with notes, tasks and plugins. You can skip the examples or go back through setup without losing your description or repeating the check for an unchanged AI connection.",
+            "From Connect AI, go back to change the workspace name, folder or accent color without creating another workspace.",
+            "Choose Create or open workspace… in the workspace menu to start another workspace."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "workspace-setup-examples",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Situate beim Einrichten eines Arbeitsbereichs kennenlernen",
+          "paragraphs": [
+            "Fünf Beispiele zeigen, wie du mit Notizen, Aufgaben und Plugins einen Pizzaabend planst. Du kannst die Beispiele überspringen oder zurückblättern. Deine Beschreibung bleibt erhalten und eine unveränderte KI-Verbindung musst du nicht erneut prüfen.",
+            "Von „KI verbinden“ aus kannst du zurückgehen und Name, Ordner oder Akzentfarbe des Arbeitsbereichs ändern.",
+            "Über „Arbeitsbereich erstellen oder öffnen…“ im Arbeitsbereichsmenü kannst du einen weiteren Arbeitsbereich anlegen."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -7,6 +7,8 @@ pub mod failure_smoke;
 #[path = "../tests/support/workspace_smoke.rs"]
 pub mod smoke;
 
+pub mod setup_edit;
+
 use serde::Serialize;
 use situate_core::{workspace_registry::Registry, workspaces::Location};
 use std::path::Path;
@@ -1001,6 +1003,9 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         let state = app.state::<Workspaces>();
         let mut inner = state.inner.lock().unwrap();
         if inner.error.is_none() {
+            inner.error = setup_edit::recover(&app, &mut inner).err();
+        }
+        if inner.error.is_none() {
             restore(&mut inner, &app);
         }
         if inner.sessions.is_empty() || cfg!(mobile) {
@@ -1302,6 +1307,7 @@ fn act(
 ) -> Result<bool, String> {
     if action == "reload" && inner.error.is_some() {
         inner.registry = Registry::load(&inner.path)?;
+        setup_edit::recover(app, inner)?;
         inner.error = None;
         restore(inner, app);
         return Ok(true);

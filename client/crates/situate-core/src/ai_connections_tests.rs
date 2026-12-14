@@ -73,6 +73,57 @@ impl KeyStore for Keys {
         Ok(())
     }
 }
+#[test]
+fn setup_move_keeps_the_saved_secret_and_refuses_another_binding() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let device = tempfile::tempdir().unwrap();
+    let keys = Keys::default();
+    let from = base.join("Before");
+    let to = base.join("After");
+    let occupied = base.join("Occupied");
+    for path in [&from, &occupied] {
+        std::fs::create_dir_all(path.join(".situate")).unwrap();
+    }
+    let connection = Storage::new_connection_id();
+    let source = open(&from, device.path());
+    save(&source, &keys, &connection, None, "saved", false);
+    let other = open(&occupied, device.path());
+    save(
+        &other,
+        &keys,
+        &Storage::new_connection_id(),
+        None,
+        "other",
+        false,
+    );
+    assert!(source.setup_binding(&from, &occupied).is_err());
+    let (lock, id) = source.setup_binding(&from, &to).unwrap();
+    drop(lock);
+    drop(source);
+    std::fs::rename(&from, &to).unwrap();
+    let moved = open(&to, device.path());
+    for _ in 0..2 {
+        moved
+            .finish_setup_binding(&from, &to, id.as_deref())
+            .unwrap();
+    }
+    let bytes = moved.load_connection(&keys, &connection).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["key"],
+        "saved"
+    );
+    assert_eq!(moved.selected_connection().unwrap().unwrap().id, connection);
+    assert!(moved.finish_setup_binding(&from, &to, None).is_err());
+    std::fs::create_dir_all(from.join(".situate")).unwrap();
+    assert!(
+        open(&from, device.path())
+            .connection_manifest()
+            .unwrap()
+            .is_none()
+    );
+}
+
 fn workspace() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".situate")).unwrap();

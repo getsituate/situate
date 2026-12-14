@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import "@situate/localization/onboarding";
 import { listenInWindow } from "../window-events";
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import {
+  computed,
+  inject,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useId,
+  watch,
+} from "vue";
+import { creationTransition } from "./creation-transition";
 import { localizeError, t } from "@situate/localization";
 import { SituateLoading, SituateButton, SituateDialog } from "@situate/ui";
 import AiSetup from "../ai/AiSetup.vue";
@@ -28,16 +37,24 @@ import type { OnboardingRecord } from "./types";
 import { canAnswerOnboardingQuestion } from "./questions";
 import OnboardingView from "./OnboardingView.vue";
 import SetupFrame from "./SetupFrame.vue";
+import WorkspaceCreationFrame from "../workspaces/WorkspaceCreationFrame.vue";
+import WorkspaceCreateForm from "../workspaces/WorkspaceCreateForm.vue";
+import {
+  setupDetails,
+  updateSetupWorkspace,
+  type SetupWorkspace,
+} from "../workspaces/api";
 import ErrorActions from "../errors/ErrorActions.vue";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import FirstDaySetup from "./FirstDaySetup.vue";
-import { firstDaySetupSession } from "./first-day-setup-session";
+import { exampleTarget, firstDaySetupSession } from "./first-day-setup-session";
 
 const props = defineProps<{
   scope: string;
   workspacePath: string;
   workspaceName: string;
   initialFrom?: number;
+  resumeAccess?: boolean;
   flow?: "firstDay" | "legacy";
   notice?: unknown;
   inert?: boolean;
@@ -46,15 +63,17 @@ const emit = defineEmits<{
   enter: [record: OnboardingRecord, firstEntry: boolean];
   "enter-first-day": [firstEntry: boolean];
   "create-workspace": [];
+  "workspace-updated": [scope: string];
   "dismiss-notice": [];
   workspaces: [];
 }>();
 const session = onboardingSession(props.scope);
 const state = session.state;
 const status = ref<Status | null>(null);
+const resumeAccess = props.resumeAccess;
 const ready = ref(false),
   busy = ref(false),
-  showAccess = ref(false),
+  showAccess = ref(!!props.resumeAccess),
   changingConnection = ref(false),
   modelSaving = ref(false);
 const startFailure = ref<unknown>();
@@ -90,6 +109,57 @@ const connected = computed(
     !!status.value.selectedModel &&
     !status.value.modelError,
 );
+const editing = ref<SetupWorkspace>();
+const previewAccent = ref<SetupWorkspace["accent"]>("violet");
+const returningToAccess = ref(false);
+async function backFromAccess() {
+  if (changingConnection.value) {
+    changingConnection.value = false;
+    return;
+  }
+  if (props.flow !== "firstDay" || busy.value) return;
+  busy.value = true;
+  try {
+    const details = await setupDetails(props.scope);
+    if (!alive) return;
+    previewAccent.value = details.accent;
+    editing.value = details;
+  } catch (cause) {
+    if (alive) error.value = cause;
+  } finally {
+    busy.value = false;
+  }
+}
+const creation = inject(creationTransition, undefined);
+async function returnToAccess(updatedScope?: string) {
+  if (!alive || !editing.value) return;
+  await creation?.leave();
+  if (!alive) return;
+  if (updatedScope) emit("workspace-updated", updatedScope);
+  editing.value = undefined;
+}
+async function saveWorkspace(
+  parent: string,
+  name: string,
+  accent: SetupWorkspace["accent"],
+) {
+  if (!editing.value || busy.value) return;
+  busy.value = true;
+  try {
+    await firstDay.flush();
+    const scope = await updateSetupWorkspace(
+      props.scope,
+      parent,
+      name,
+      accent,
+      editing.value.revision,
+    );
+    return scope;
+  } finally {
+    busy.value = false;
+  }
+}
+
 const access = computed(() => {
   if (props.flow === "legacy") return false;
   if (props.flow === "firstDay") {
@@ -174,6 +244,8 @@ async function initialize() {
   if (props.flow === "firstDay") {
     await firstDay.load();
     if (!alive) return;
+    if (resumeAccess && firstDay.snapshot.value?.verified)
+      returningToAccess.value = true;
     ready.value = true;
     if (firstDay.snapshot.value?.record?.stage === "complete")
       emit("enter-first-day", false);
@@ -198,6 +270,7 @@ async function refreshSetupStatus() {
 async function selectSetupModel(model: string | null) {
   if (!model || modelSaving.value || busy.value) return false;
   modelSaving.value = true;
+  returningToAccess.value = false;
   accessCheck.value = "idle";
   try {
     status.value = await selectChatModel(props.scope, model);
@@ -221,6 +294,8 @@ async function perform(
     | "recover"
     | "reload-context"
     | "next"
+    | "skip"
+    | "resume-access"
     | "back"
     | "open",
   signal: AbortSignal,
@@ -246,6 +321,12 @@ async function perform(
   signal.throwIfAborted();
   const record = state.record;
   if (!record) throw new Error("native.onboarding.storage.invalid");
+  if (action === "resume-access" && returningToAccess.value) {
+    await firstDay.update({ type: "verified" });
+    showAccess.value = false;
+    returningToAccess.value = false;
+    return;
+  }
   if (action === "access") {
     status.value = await getStatus(props.scope);
     signal.throwIfAborted();
@@ -278,22 +359,14 @@ async function perform(
           context: firstDay.context.value,
         });
       if (alive && !signal.aborted) emit("enter-first-day", stage === "about");
-    } else {
-      const target =
-        action === "next"
-          ? stage === "overview"
-            ? "plugins"
-            : stage === "plugins"
-              ? "about"
-              : undefined
-          : action === "back"
-            ? stage === "about"
-              ? "plugins"
-              : stage === "plugins"
-                ? "overview"
-                : undefined
-            : undefined;
-      if (target) await firstDay.update({ type: "navigate", stage: target });
+    } else if (action === "next" || action === "back" || action === "skip") {
+      const target = exampleTarget(stage, action);
+      if (target === "access") {
+        returningToAccess.value = true;
+        showAccess.value = true;
+      } else if (target) {
+        await firstDay.update({ type: "navigate", stage: target });
+      }
     }
   } else if (action === "start") {
     const started = await startSetupConversation(props.scope, signal);
@@ -345,6 +418,7 @@ async function run(action: Parameters<typeof perform>[0]) {
             String(cause) === "onboarding.modelCheckFailed"
           ) {
             showAccess.value = true;
+            returningToAccess.value = false;
             accessCheck.value = "failure";
           }
           error.value = cause;
@@ -504,6 +578,21 @@ defineExpose({ cancelAndWait, flush });
       />
     </template>
   </SetupFrame>
+  <WorkspaceCreationFrame
+    v-else-if="editing"
+    first-day
+    :accent="previewAccent"
+    :inert="inert"
+  >
+    <WorkspaceCreateForm
+      :existing="editing"
+      :busy="busy"
+      :save="saveWorkspace"
+      @accent="previewAccent = $event"
+      @cancel="emit('workspaces')"
+      @opened="returnToAccess"
+    />
+  </WorkspaceCreationFrame>
   <OnboardingView
     v-else
     :inert="inert || undefined"
@@ -537,6 +626,7 @@ defineExpose({ cancelAndWait, flush });
         :busy="busy || inert"
         @update:context="firstDay.patch"
         @next="run('next')"
+        @skip="run('skip')"
         @back="run('back')"
         @open="run('open')"
         @create="emit('create-workspace')"
@@ -589,7 +679,9 @@ defineExpose({ cancelAndWait, flush });
         :workspace-name="workspaceName"
         required
         embedded
+        @back="backFromAccess"
         @connected="
+          returningToAccess = false;
           status = $event;
           changingConnection = false;
         "
@@ -597,7 +689,27 @@ defineExpose({ cancelAndWait, flush });
       />
       <template v-else>
         <div class="setup-model">
-          <p>{{ t("onboarding.access.modelLabel") }}</p>
+          <div class="model-heading">
+            <span>{{ t("onboarding.access.modelLabel") }}</span>
+            <SituateButton
+              v-if="accessCheck === 'checking'"
+              variant="secondary"
+              size="small"
+              @click="cancelAccessCheck"
+              >{{ t("onboarding.access.cancel") }}</SituateButton
+            >
+            <SituateButton
+              v-else
+              variant="ghost"
+              size="small"
+              :disabled="busy"
+              @click="
+                changingConnection = true;
+                accessCheck = 'idle';
+              "
+              >{{ t("onboarding.access.change") }}</SituateButton
+            >
+          </div>
           <ChatModelPicker
             appearance="field"
             :workspace-scope="scope"
@@ -611,47 +723,41 @@ defineExpose({ cancelAndWait, flush });
             @retry="refreshSetupStatus"
           />
         </div>
-        <div class="setup-check-status" :data-state="accessCheck">
-          <p class="setup-check-reserve" aria-hidden="true">
-            {{ t("onboarding.access.checkDetail") }}
-          </p>
-          <p class="setup-check-reserve" aria-hidden="true">
+        <div :class="accessStatus ? 'setup-check-status' : 'sr-only'">
+          <p
+            v-if="!flow && accessStatus"
+            class="setup-check-reserve"
+            aria-hidden="true"
+          >
             {{ t("onboarding.access.failure") }}
           </p>
           <p role="status" aria-live="polite" aria-atomic="true">
-            {{ accessStatus || t("onboarding.access.checkDetail") }}
+            {{ accessStatus }}
           </p>
         </div>
-        <div class="setup-access-actions setup-bottom-actions">
-          <SituateButton
-            v-if="accessCheck === 'checking'"
-            variant="secondary"
-            @click="cancelAccessCheck"
-            >{{ t("onboarding.access.cancel") }}</SituateButton
-          >
-          <SituateButton
-            v-else
-            variant="secondary"
-            :disabled="busy"
-            @click="
-              changingConnection = true;
-              accessCheck = 'idle';
-            "
-            >{{ t("onboarding.access.change") }}</SituateButton
-          >
-          <SituateButton
-            :disabled="busy || modelSaving || !connected"
-            @click="run('access')"
-            >{{
-              t(
-                accessCheck === "failure" || accessCheck === "cancelled"
-                  ? "onboarding.access.retry"
-                  : "onboarding.access.check",
-              )
-            }}</SituateButton
-          >
-        </div>
       </template>
+    </template>
+    <template #access-actions>
+      <SituateButton
+        v-if="flow === 'firstDay'"
+        variant="ghost"
+        :disabled="busy || modelSaving"
+        @click="backFromAccess"
+        >{{ t("onboarding.back") }}</SituateButton
+      >
+      <SituateButton
+        :disabled="busy || modelSaving || !connected"
+        @click="run(returningToAccess ? 'resume-access' : 'access')"
+        >{{
+          t(
+            returningToAccess
+              ? "onboarding.continue"
+              : accessCheck === "failure" || accessCheck === "cancelled"
+                ? "onboarding.access.retry"
+                : "onboarding.access.check",
+          )
+        }}</SituateButton
+      >
     </template>
     <template #notices>
       <div v-if="recoverable" class="setup-recovery">
@@ -746,10 +852,12 @@ defineExpose({ cancelAndWait, flush });
   </SituateDialog>
 </template>
 <style scoped>
-.setup-access-actions {
+.model-heading {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--situate-space-3);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--situate-space-2);
 }
 .setup-recovery {
   padding: var(--situate-space-1) var(--situate-space-4);
@@ -758,18 +866,6 @@ defineExpose({ cancelAndWait, flush });
 .setup-reader {
   width: min(960px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
-}
-.setup-access :deep(.ai-content) {
-  max-width: none;
-  margin: 0;
-  gap: var(--situate-space-6);
-}
-.setup-access :deep(.ai-provider-grid) {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  max-height: 360px;
-  overflow: auto;
-  padding: var(--situate-space-1);
-  margin: calc(-1 * var(--situate-space-1));
 }
 .setup-model {
   display: grid;
@@ -790,9 +886,6 @@ defineExpose({ cancelAndWait, flush });
   display: grid;
   align-items: center;
 }
-.setup-check-status[data-state="idle"] {
-  background: transparent;
-}
 .setup-check-status p {
   grid-area: 1 / 1;
   margin: 0;
@@ -806,21 +899,6 @@ defineExpose({ cancelAndWait, flush });
   }
   .setup-check-reserve {
     display: none;
-  }
-  .setup-access-actions {
-    gap: var(--situate-space-2);
-  }
-  .setup-access-actions > button {
-    flex: 1;
-    padding-inline: var(--situate-space-3);
-  }
-  .setup-access :deep(.ai-content) {
-    gap: var(--situate-space-3);
-  }
-}
-@media (max-width: 420px) {
-  .setup-access :deep(.ai-provider-grid) {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

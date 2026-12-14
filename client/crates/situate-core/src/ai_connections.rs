@@ -143,6 +143,69 @@ impl Storage {
             &serde_json::to_vec(&bindings).map_err(|_| ERROR)?,
         )
     }
+    pub(crate) fn setup_binding(
+        &self,
+        source: &Path,
+        target: &Path,
+    ) -> Result<(StorageLock, Option<String>), String> {
+        let lock = self.device()?.lock_named("associations.lock")?;
+        let bindings = self.bindings()?;
+        if self.association_location() != source {
+            return Err(ASSOCIATION_REQUIRED.into());
+        }
+        // Older iOS installations used absolute container paths. Opening the target
+        // must not migrate a previous occupant's credentials to the moved workspace.
+        let legacy = target
+            .strip_prefix("ios-documents")
+            .ok()
+            .map(|relative| Path::new("Documents").join(relative));
+        if bindings.locations.values().any(|path| {
+            path == target
+                || (path.is_absolute() && legacy.as_ref().is_some_and(|tail| path.ends_with(tail)))
+        }) {
+            return Err("native.workspace.move.assigned".into());
+        }
+        let mut matches = bindings
+            .locations
+            .iter()
+            .filter(|(_, path)| *path == source);
+        let id = matches.next().map(|(id, _)| id.clone());
+        if matches.next().is_some() {
+            return Err(INVALID.into());
+        }
+        Ok((lock, id))
+    }
+
+    pub(crate) fn finish_setup_binding(
+        &self,
+        source: &Path,
+        target: &Path,
+        id: Option<&str>,
+    ) -> Result<(), String> {
+        if self.association_location() != target {
+            return Err(ASSOCIATION_REQUIRED.into());
+        }
+        let _lock = self.device()?.lock_named("associations.lock")?;
+        let mut bindings = self.bindings()?;
+        if bindings
+            .locations
+            .iter()
+            .any(|(key, path)| (path == source || path == target) && Some(key.as_str()) != id)
+        {
+            return Err("native.workspace.move.assigned".into());
+        }
+        let Some(id) = id else { return Ok(()) };
+        let path = bindings.locations.get_mut(id).ok_or(INVALID)?;
+        if path == target {
+            return Ok(());
+        }
+        if path != source {
+            return Err(INVALID.into());
+        }
+        *path = target.to_owned();
+        self.save_bindings(bindings)
+    }
+
     fn existing_workspace_identity(&self) -> Result<Option<String>, String> {
         Ok(self
             .bindings()?

@@ -24,6 +24,8 @@ image::assets/workspace-create.webp["Workspace form showing My workspace and a C
 
 If Situate says the folder already exists, choose another name or location. If that folder is a Situate workspace you meant to reopen, choose *Open an existing workspace…*.
 
+To change the workspace name, folder or accent color, select *Back* on the provider list or model selection screen. Select *Continue* to apply your changes to the same workspace. If you move the folder, choose a location on the same drive.
+
 [[connect-ai]]
 == Connect an AI provider and check your model
 
@@ -38,11 +40,11 @@ See xref:connect-an-ai-provider.adoc[Connect an AI provider] if you’re unsure 
 [[finish-setup]]
 == Open your workspace
 
-. In *How Situate works*, see how a note and a task can help draft an email. Select *Continue* to see a plugin example, then *Continue* again.
+. In *How Situate works*, follow the examples to see how Situate uses notes, tasks, and plugins to plan a pizza night. Select *Result* to see what each request would do. Use *Continue* to move to the next page or *Skip* to go straight to *About you*.
 . In *About you*, you can describe what you use the workspace for, such as “I use this workspace for home projects and everyday tasks.” Your AI provider may receive this description in future chats. Leave it blank if you prefer.
 +
-image::assets/workspace-about-you.webp["Optional workspace description about home projects and everyday tasks above Open workspace",width=650,height=500]
-. Select *Open workspace* to start your first chat.
+image::assets/workspace-about-you.webp["Optional workspace description about home projects and everyday tasks",width=650,height=500]
+. Select *Finish setup* to start your first chat.
 
 You can change your description later in *Settings* → *Workspace context*. Use *About you* for background and *Working method* for instructions you want Situate to follow in future chats.
 

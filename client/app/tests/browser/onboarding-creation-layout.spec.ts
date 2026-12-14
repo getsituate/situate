@@ -41,7 +41,7 @@ for (const viewport of [
       await expect(create).toBeInViewport({ ratio: 1 });
       expect(
         await page
-          .locator(".entry-layout")
+          .locator(".setup-task-scroll")
           .evaluate((element) => element.clientHeight),
       ).toBeGreaterThanOrEqual(60);
       if (viewport.width === nativeWindow.width) {
@@ -56,16 +56,16 @@ for (const viewport of [
         ).toBeInViewport({ ratio: 1 });
         expect(
           await page
-            .locator(".setup-entry-destination, .setup-panel, .entry-layout")
+            .locator(
+              ".setup-entry-destination, .setup-panel, .setup-task-scroll",
+            )
             .evaluateAll((elements) =>
               elements.map((element) => element.scrollTop),
             ),
         ).toEqual([0, 0, 0]);
       }
       await visual.capture("onboarding.creation.actions-ready");
-      const bounds = await page
-        .locator(".workspace-create-actions")
-        .boundingBox();
+      const bounds = await page.locator(".setup-bottom-actions").boundingBox();
       const name = page.getByRole("textbox", {
         name: "Workspace name",
         exact: true,
@@ -87,9 +87,9 @@ for (const viewport of [
       await expect(cancel).toBeInViewport({ ratio: 1 });
       await expect(create).toBeInViewport({ ratio: 1 });
       await expect(create).toBeDisabled();
-      expect(
-        await page.locator(".workspace-create-actions").boundingBox(),
-      ).toEqual(bounds);
+      expect(await page.locator(".setup-bottom-actions").boundingBox()).toEqual(
+        bounds,
+      );
       await visual.capture("onboarding.creation.actions-collision");
       await name.fill("Field notes");
       await expect(create).toBeEnabled();

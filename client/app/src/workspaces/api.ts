@@ -47,6 +47,22 @@ export type RunAction = (
 export const snapshot = (): Promise<Snapshot> => invoke("workspace_snapshot");
 export const chooseParent = (pick: boolean): Promise<Workspace | null> =>
   invoke("workspace_parent", { pick });
+export interface SetupWorkspace {
+  name: string;
+  parent: Workspace;
+  accent: import("../settings/accents").Accent;
+  revision: string | null;
+}
+export const setupDetails = (scope: string): Promise<SetupWorkspace> =>
+  invoke("workspace_setup_details", { scope });
+export const updateSetupWorkspace = (
+  scope: string,
+  parent: string,
+  name: string,
+  accent: SetupWorkspace["accent"],
+  revision: string | null,
+): Promise<string> =>
+  invoke("workspace_setup_update", { scope, parent, name, accent, revision });
 export const preflight = (parent: string, name: string): Promise<string> =>
   invoke("workspace_preflight", { parent, name });
 export const action: RunAction = (action, id, name, accent) =>

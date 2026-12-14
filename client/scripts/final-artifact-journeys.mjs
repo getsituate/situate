@@ -357,10 +357,9 @@ export function finalArtifactJourneys({
         await click(button("Check and continue"));
       });
       await step("complete_onboarding", async () => {
-        await click(button("Continue", window));
-        await click(button("Continue", window));
+        await click(button("Skip", window));
         await expect(area("A little about you and how you work", window));
-        await click(button("Open workspace", window));
+        await click(button("Finish setup", window));
         await expect(button("Teach Situate how you work", window));
         await expect(button("Import existing notes", window));
         await send(
@@ -397,7 +396,11 @@ export function finalArtifactJourneys({
       await step("open_second_workspace", async () => {
         await fill(area("Message", window), chatDraft);
         await navigationClick(workspaceMenu);
-        await click({ role: "AXMenuItem", name: "Open workspace…", window });
+        await click({
+          role: "AXMenuItem",
+          name: "Create or open workspace…",
+          window,
+        });
         await create(secondary);
         await expect(
           button("OpenAI-compatible server", `${secondary} — Situate`),
