@@ -1,4 +1,5 @@
 use crate::document_original::{Original, OriginalSlot};
+use crate::plugin_host::network;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use situate_agent::{Progress, ProgressSink, ToolOutcome, ToolRequest, ToolResult};
@@ -131,6 +132,7 @@ struct Invocation {
     caller: Option<(String, String)>,
     interactive: bool,
     check_owner: String,
+    network: network::Network,
     operation_gate: tokio::sync::Mutex<()>,
     ledger: tokio::sync::Mutex<Option<ManualLedger>>,
     action: Mutex<Option<crate::plugin_actions::ActionLease>>,
@@ -138,6 +140,19 @@ struct Invocation {
     require_view_icons: bool,
     state: Mutex<InvocationState>,
     changed: Notify,
+}
+impl Invocation {
+    fn admit_host(&self, request_id: &str, request: &Value) -> Result<(), String> {
+        lock(&self.state)?.admit(request_id, self.cancel.is_cancelled())?;
+        // Signal a pending read before the close itself queues behind the operation gate.
+        if request["operation"] == "socketClose"
+            && let Ok(network::Request::SocketClose { socket_id }) =
+                serde_json::from_value(request.clone())
+        {
+            self.network.interrupt(&socket_id);
+        }
+        Ok(())
+    }
 }
 struct PendingDispatch(Arc<Invocation>);
 impl PendingDispatch {
@@ -487,6 +502,7 @@ impl Generation {
         if let Ok(invocations) = self.invocations.lock() {
             for invocation in invocations.values() {
                 invocation.cancel.cancel();
+                invocation.network.stop();
                 if let Ok(mut state) = invocation.state.lock() {
                     state.disconnect();
                 }
@@ -804,15 +820,13 @@ impl Workspace {
                         worker_error(&message["error"])
                     })
                 })?;
+                invocation.network.stop();
                 invocation.changed.notify_waiters();
             }
             "host" => {
                 let request_id = message["requestId"].as_str().ok_or(INVALID)?.to_owned();
                 crate::plugin_host::identifier(&request_id)?;
-                {
-                    let mut state = lock(&invocation.state)?;
-                    state.admit(&request_id, invocation.cancel.is_cancelled())?;
-                }
+                invocation.admit_host(&request_id, &message["request"])?;
                 let workspace = self.clone();
                 tauri::async_runtime::spawn(async move {
                     let request = message["request"].clone();
@@ -977,6 +991,31 @@ impl Workspace {
         }
         if operation.starts_with("preview") {
             return preview_request(self, generation, invocation, request).await;
+        }
+        if matches!(
+            operation,
+            "httpBytes" | "socketConnect" | "socketRead" | "socketWrite" | "socketClose"
+        ) {
+            let request: network::Request = serde_json::from_value(request).map_err(|_| INVALID)?;
+            let context = self.context.clone();
+            let generation = generation.clone();
+            let admission = tauri::async_runtime::spawn_blocking(move || {
+                network::admit(
+                    &context,
+                    &generation.plugin_id,
+                    generation.test_id.as_deref(),
+                    &generation.revisions,
+                    &generation.incarnations,
+                )
+            })
+            .await
+            .map_err(|_| UNAVAILABLE)??;
+            let result = invocation
+                .network
+                .execute(request, admission.responses.as_ref(), &invocation.cancel)
+                .await;
+            self.context.validate()?;
+            return result;
         }
         let parsed: crate::plugin_host::Request =
             serde_json::from_value(request).map_err(|_| INVALID)?;
@@ -1470,6 +1509,7 @@ impl CapturedPlugin {
                 })
             }),
             progress,
+            network: network::Network::default(),
             operation_gate: tokio::sync::Mutex::new(()),
             ledger: tokio::sync::Mutex::new(None),
             action: Mutex::new(None),
@@ -1608,6 +1648,7 @@ impl CapturedPlugin {
                 _ = cancel.cancelled(), if !generation.revoked.load(Ordering::Acquire) => { self.workspace.revoke(generation); }
                 _ = async { if let Some(token) = &read_cancel { token.cancelled().await; } }, if read_cancel.is_some() && !invocation.cancel.is_cancelled() => {
                     invocation.cancel.cancel();
+                    invocation.network.stop();
                     let _ = self.workspace.send(json!({"type":"abort","generation":generation.id,"invocationId":invocation.id})).await;
                 }
             }

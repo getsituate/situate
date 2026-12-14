@@ -51,6 +51,22 @@ Queries accept up to 32 roots and 16 extensions. Listing and search inspect at m
 
 UI interactions use admitted service calls rather than direct browser network or durable storage operations. HTTP requests have no ambient proxy or redirects and use bounded time and response size. Do not retry an uncertain write automatically.
 
+In a service invocation, use `context.network.requestBytes({url,method,headers,body})` for binary HTTP. The optional request body and returned body are Uint8Array values. Use `connectTls({host,port})` for a verified TLS connection or `connectTcp({host,port})` for plaintext. TLS starts at connection time; there is no upgrade from plaintext. Each binary body, read or write is limited to 1 MiB.
+
+```js
+const socket = await context.network.connectTls({ host, port });
+try {
+  await socket.write(new Uint8Array([1, 2]));
+  const chunk = await socket.read(4096);
+  // Only null signals EOF. A protocol message may span several reads.
+  if (chunk !== null) consume(chunk);
+} finally {
+  await socket.close();
+}
+```
+
+Keep sockets within the invocation that opened them. Each invocation can hold up to eight sockets. Await each host operation before starting the next. Reads and writes cannot run concurrently. Network I/O times out after 30 seconds per operation. If a write fails, discard the socket: the peer may have received some bytes. Closing a socket more than once is safe. For synthetic responses, see [checking plugins](../ai/plugin-authoring/checks.md).
+
 Within a [Library original-reading invocation](../ai/document-sources/reference.md#library-profile-version-2), `context.documents.fromFile(path)` reads an absolute regular-file path using desktop permissions. It is available to path-backed workspaces with local process access; reject paths outside the source's agreed folder before invoking it. `context.documents.fromHttp({url,headers?})` performs a GET without redirects and returns `{status,original?}`. Only HTTP 200 yields an original; a different status returns without a handle. Both operations can return `{error}` with `unsupported`, `permission`, `not-found`, `unavailable`, `cancelled` or `too-large`. Originals are limited to 32 MiB and a single successful handle per invocation. HTTP check fixtures encode the body as base64; checks don't access live URLs or the local folder.
 
 context.process.capability() reports availability, platform, interpreter/dialect/args, limits and ownership. Check it before offering native execution. context.process.run({executable,args?,timeoutMs?}) invokes an absolute executable (an .exe on Windows) with literal arguments, default []; scripts require an explicit interpreter. macOS uses POSIX sh; Windows reports Windows PowerShell and its arguments. Commands run in the workspace but are not sandboxed and can access outside files and the network. Use the reported ownership and containment fields; neither platform can stop work delegated to independent services. Initialization has no process capability. No installs, secret injection, permission setup or account setup are automatic.

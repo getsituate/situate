@@ -42,6 +42,49 @@ function worker() {
   return { receive, check, send };
 }
 
+it("routes check sockets through the invocation host without falling back to plaintext", async () => {
+  const { receive, check, send } = worker();
+  check(
+    "tls",
+    `
+    let failure;
+    try {
+      await host.network.connectTls({host:"example.invalid", port:443});
+    } catch (error) {
+      failure = error.message;
+    }
+    assert.equal(failure, "native.plugins.tlsFailed");
+  `,
+  );
+  expect(send).toHaveBeenCalledExactlyOnceWith({
+    type: "host",
+    generation: 1,
+    invocationId: "tls",
+    requestId: "1",
+    request: {
+      operation: "socketConnect",
+      host: "example.invalid",
+      port: 443,
+      tls: true,
+    },
+  });
+  receive({
+    type: "hostReply",
+    generation: 1,
+    invocationId: "tls",
+    requestId: "1",
+    error: "native.plugins.tlsFailed",
+  });
+  await vi.waitFor(() =>
+    expect(send).toHaveBeenNthCalledWith(2, {
+      type: "result",
+      generation: 1,
+      invocationId: "tls",
+      result: { passed: true, assertions: 1 },
+    }),
+  );
+});
+
 it("passes only the requested document location and headers to the host", async () => {
   const { receive, check, send } = worker();
   check(

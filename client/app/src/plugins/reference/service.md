@@ -198,7 +198,7 @@ Read an original during a Library document-source invocation.
 
 ## `context.network`
 
-Send admitted HTTP requests. Checks use exact synthetic responses.
+Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each binary body, read or write is limited to 1 MiB. Await each operation before starting the next. Network I/O times out after 30 seconds per operation. Discard the socket after a failed write. Never automatically retry an uncertain write.
 
 - `context.network.request`
 
@@ -206,7 +206,31 @@ Send admitted HTTP requests. Checks use exact synthetic responses.
   (request: PluginHttpRequest) => Promise<{ status: number; body: string; }>
   ```
 
-  Return the status and bounded body of a request. Do not retry an uncertain write automatically.
+  Return the status and bounded text body of an HTTP request.
+
+- `context.network.requestBytes`
+
+  ```text
+  (request: PluginHttpBytesRequest) => Promise<{ status: number; body: Uint8Array; }>
+  ```
+
+  Send and receive Uint8Array bodies without text conversion. The default method is GET.
+
+- `context.network.connectTcp`
+
+  ```text
+  (address: PluginSocketAddress) => Promise<PluginSocket>
+  ```
+
+  Open a plaintext TCP stream. Use connectTls for encrypted connections. Read up to a positive integer number of bytes; a short read is not EOF. Only null means EOF. Await writes and close in finally. Repeated closes are safe.
+
+- `context.network.connectTls`
+
+  ```text
+  (address: PluginSocketAddress) => Promise<PluginSocket>
+  ```
+
+  Open a TLS stream with certificate and host verification from the start. Read up to a positive integer number of bytes; only null means EOF. Await writes and close in finally. Repeated closes are safe.
 
 ## `context.dependencies`
 
@@ -332,6 +356,21 @@ interface PluginHttpRequest {
   method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
   headers?: Record<string, string>;
   body?: string;
+}
+
+type PluginHttpBytesRequest = Omit<PluginHttpRequest, "body"> & {
+  body?: Uint8Array;
+};
+
+interface PluginSocketAddress {
+  host: string;
+  port: number;
+}
+
+interface PluginSocket {
+  read(maxBytes: number): Promise<Uint8Array | null>;
+  write(bytes: Uint8Array): Promise<void>;
+  close(): Promise<void>;
 }
 
 interface PluginCommandResult {

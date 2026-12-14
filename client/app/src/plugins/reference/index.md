@@ -31,7 +31,7 @@ Use `agent-tools` for the native tools offered in the current chat, or `read_plu
 - `context.credentials`: `context.credentials.get`, `context.credentials.set`, `context.credentials.remove`
 - `context.process`: `context.process.capability`, `context.process.run`
 - `context.documents`: `context.documents.fromFile`, `context.documents.fromHttp`
-- `context.network`: `context.network.request`
+- `context.network`: `context.network.request`, `context.network.requestBytes`, `context.network.connectTcp`, `context.network.connectTls`
 - `context.dependencies`: `context.dependencies.invoke`
 - `context.gmail`: `context.gmail.invoke`
 - `context.preview`: `context.preview.open`, `context.preview.step`, `context.preview.close`

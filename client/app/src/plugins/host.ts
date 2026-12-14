@@ -5,6 +5,7 @@ import type {
   PluginHttpRequest,
   PluginProcessRequest,
 } from "./types";
+import { binaryNetwork } from "./network";
 import { expose, invocationApi, type InvocationHost } from "./public-api";
 
 export type PluginHostRequest = (
@@ -97,6 +98,7 @@ export function createInvocationContext(
         }),
     },
     network: {
+      ...binaryNetwork(call, signal),
       request: (input: PluginHttpRequest) =>
         call({
           operation: "http",

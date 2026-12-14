@@ -232,6 +232,17 @@ window.runPluginChecksSmoke = async () => {
       try { await host.network.request({url:'https://example.invalid/unmatched'}); } catch { denied = true; }
       assert.ok(denied);
       assert.equal((await host.network.request({url:'https://example.invalid/items',method:'POST',body:'synthetic'})).body, 'synthetic reply');
+      const payload = await host.network.requestBytes({url:'https://example.invalid/bytes'});
+      assert.equal(Array.from(payload.body), [0, 255]);
+      const socket = await host.network.connectTls({host:'stream.invalid', port:443});
+      try {
+        await socket.write(payload.body);
+        assert.equal(Array.from(await socket.read(1)), [128]);
+        assert.equal(Array.from(await socket.read(8)), [0]);
+        assert.equal(await socket.read(8), null);
+      } finally {
+        await socket.close();
+      }
       assert.equal((await plugin.invokeTool('count',{})).content[0].text, '0');
       await preview.open({viewId:'native-check:counter'});
       let initial;
@@ -262,6 +273,11 @@ window.runPluginChecksSmoke = async () => {
       "POST https://example.invalid/items": {
         status: 201,
         body: "synthetic reply",
+      },
+      "BYTES GET https://example.invalid/bytes": { status: 200, body: "AP8=" },
+      "TLS stream.invalid:443": {
+        status: 200,
+        body: JSON.stringify([{ write: "AP8=" }, { read: "gAA=" }]),
       },
     },
     timeoutMs: 30000,

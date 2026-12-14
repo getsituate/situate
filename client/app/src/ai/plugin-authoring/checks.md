@@ -10,6 +10,19 @@ Failed script results retain the successful assertions count and, for a comparis
 
 fixtures may supply files/config/data/credentials maps of flat paths/names to synthetic strings. responses maps exact 'METHOD URL' to {status,body}; unmatched requests fail without real network. processes is at most 128 exact {executable,args?,exitCode,stdout,stderr} fixtures; omitted args means [], unmatched processes never spawn. Attach fixtures to the checks item for the dependency that performs the operation, not merely its consumer. Include meaningful errors and consumer behavior, not just import success. Fixtures/scripts are temporary and never activated. Recovery permits checks and checked activation while unrelated installed plugins remain paused.
 
+For binary HTTP, use an exact responses key such as `BYTES POST https://example.invalid/items` with `{status:201,body:"AP8="}`. Use the actual method (default GET). For sockets, use `TCP host:port` or `TLS host:port` with status 200 and a JSON string of ordered steps, for example:
+
+```json
+{
+  "TLS example.invalid:443": {
+    "status": 200,
+    "body": "[{\"write\":\"AQI=\"},{\"read\":\"AP8=\"}]"
+  }
+}
+```
+
+Await each host operation before starting the next, just as in live service calls. Use standard padded Base64 for fixture bytes. Here the service must write bytes 1 and 2 before reading 0 and 255. A short read leaves the remainder for the next read. Exhausted reads return null. Missing fixtures, wrong operation order and mismatched writes fail without live access.
+
 ## Activation outcomes
 
 Only activate an exact passed checkId. Relevant edits or dependency changes require fresh checks. Activation waits for affected running actions rather than aborting or replaying them. No further activation confirmation or mandatory post-activation agent check is required. activated:true with followUpError means activation already happened; report it and do not repeat activation. An unknown outcome is not proof that nothing happened. Inspect actual active revisions before recovery. Keep code activation distinct from missing permissions/accounts and live-access verification. Closing a view does not stop work; workspace closure/quit does. Interrupted work waits for user input.

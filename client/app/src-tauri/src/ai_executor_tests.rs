@@ -434,6 +434,7 @@ fn invocation() -> Invocation {
         caller: None,
         interactive: false,
         check_owner: "demo".into(),
+        network: network::Network::default(),
         operation_gate: tokio::sync::Mutex::new(()),
         ledger: tokio::sync::Mutex::new(None),
         action: Mutex::new(None),
@@ -599,6 +600,7 @@ fn manual_invocation() -> (tempfile::TempDir, Invocation) {
         caller: None,
         interactive: false,
         check_owner: "demo".into(),
+        network: network::Network::default(),
         operation_gate: tokio::sync::Mutex::new(()),
         ledger: tokio::sync::Mutex::new(Some(ManualLedger {
             store,
@@ -1203,6 +1205,58 @@ fn executor_controls_remain_authorized_while_lifecycle_admission_is_held() {
             .is_err()
         );
     }
+}
+
+#[tokio::test]
+async fn plugin_host_socket_close_interrupts_a_serialized_read_and_revocation_drops_idle_sockets() {
+    use tokio::io::AsyncReadExt;
+    let generation = generation();
+    let owner = Arc::new(invocation());
+    assert!(generation.register(owner.clone()).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connect = json!({"operation":"socketConnect","host":"127.0.0.1","port":listener.local_addr().unwrap().port(),"tls":false});
+    let open = || {
+        owner.network.execute(
+            serde_json::from_value(connect.clone()).unwrap(),
+            None,
+            &owner.cancel,
+        )
+    };
+    let id = open().await.unwrap()["socketId"].clone();
+    let (_peer, _) = listener.accept().await.unwrap();
+    let read = json!({"operation":"socketRead","socketId":id,"maxBytes":1});
+    owner.admit_host("read", &read).unwrap();
+    let gate = owner.operation_gate.lock().await;
+    let mut pending = Box::pin(owner.network.execute(
+        serde_json::from_value(read).unwrap(),
+        None,
+        &owner.cancel,
+    ));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let close = json!({"operation":"socketClose","socketId":id});
+    assert!(owner.admit_host("read", &close).is_err());
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    owner.admit_host("close", &close).unwrap();
+    assert!(matches!(
+        futures_util::poll!(&mut pending),
+        std::task::Poll::Ready(Err(_))
+    ));
+    drop(gate);
+    owner
+        .network
+        .execute(serde_json::from_value(close).unwrap(), None, &owner.cancel)
+        .await
+        .unwrap();
+    open().await.unwrap();
+    let (mut idle, _) = listener.accept().await.unwrap();
+    generation.revoke();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), idle.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
 }
 
 #[test]

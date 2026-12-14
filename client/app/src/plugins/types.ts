@@ -123,6 +123,18 @@ export interface PluginHttpRequest {
   headers?: Record<string, string>;
   body?: string;
 }
+export type PluginHttpBytesRequest = Omit<PluginHttpRequest, "body"> & {
+  body?: Uint8Array;
+};
+export interface PluginSocketAddress {
+  host: string;
+  port: number;
+}
+export interface PluginSocket {
+  read(maxBytes: number): Promise<Uint8Array | null>;
+  write(bytes: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+}
 export interface PluginProcessRequest {
   executable: string;
   args?: string[];
@@ -290,6 +302,11 @@ export interface PluginHostServices {
     request(
       request: PluginHttpRequest,
     ): Promise<{ status: number; body: string }>;
+    requestBytes(
+      request: PluginHttpBytesRequest,
+    ): Promise<{ status: number; body: Uint8Array }>;
+    connectTcp(address: PluginSocketAddress): Promise<PluginSocket>;
+    connectTls(address: PluginSocketAddress): Promise<PluginSocket>;
   };
 }
 export type PluginDocumentOriginal = {

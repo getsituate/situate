@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-network-streams",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-network-streams",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Connect plugins to services that use TCP or TLS",
+          "paragraphs": [
+            "Plugins can now open outgoing TCP and TLS connections. They can also send and receive binary data over HTTP, such as images or PDF files."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-network-streams",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Plugins mit Diensten über TCP oder TLS verbinden",
+          "paragraphs": [
+            "Plugins können jetzt ausgehende TCP- und TLS-Verbindungen öffnen. Über HTTP können sie auch Binärdaten wie Bilder oder PDF-Dateien senden und empfangen."
+          ]
+        }
+      ]
+    }
+  }
+}

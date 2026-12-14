@@ -210,10 +210,15 @@ export const invocationApi = {
   },
   network: {
     summary:
-      "Send admitted HTTP requests. Checks use exact synthetic responses.",
+      "Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each binary body, read or write is limited to 1 MiB. Await each operation before starting the next. Network I/O times out after 30 seconds per operation. Discard the socket after a failed write. Never automatically retry an uncertain write.",
     members: {
-      request:
-        "Return the status and bounded body of a request. Do not retry an uncertain write automatically.",
+      request: "Return the status and bounded text body of an HTTP request.",
+      requestBytes:
+        "Send and receive Uint8Array bodies without text conversion. The default method is GET.",
+      connectTcp:
+        "Open a plaintext TCP stream. Use connectTls for encrypted connections. Read up to a positive integer number of bytes; a short read is not EOF. Only null means EOF. Await writes and close in finally. Repeated closes are safe.",
+      connectTls:
+        "Open a TLS stream with certificate and host verification from the start. Read up to a positive integer number of bytes; only null means EOF. Await writes and close in finally. Repeated closes are safe.",
     },
   },
   dependencies: {
