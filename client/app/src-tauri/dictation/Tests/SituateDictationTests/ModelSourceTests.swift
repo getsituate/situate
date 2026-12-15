@@ -62,6 +62,41 @@ private func withModelSourceFixture(_ test: (URL, URL) async throws -> Void) asy
     }
 }
 
+@MainActor
+@Test(arguments: [false, true])
+func installedModelLoadsWhenTheFirstNetworkReportDisallowsDownloads(cellular: Bool) async {
+    var provisioning = ModelProvisioning()
+    let check = Task {
+        do {
+            try await withModelSourceFixture { @Sendable _, source in
+                let installed = source.appendingPathComponent(ModelManifest.revision)
+                    .appendingPathComponent(fixtureFile.path)
+                try await ModelSource.huggingFace.provision(
+                    fixtureFile, to: installed, networkAvailable: false
+                ) { _ in Issue.record("An installed model must not be downloaded") }
+            }
+        } catch {
+            Issue.record(error)
+        }
+    }
+    provisioning.task = check
+    provisioning.updateNetwork(wifiOrEthernet: false, cellular: cellular)
+    await check.value
+}
+
+@MainActor
+@Test(arguments: [false, true])
+func switchingFromWifiToCellularRespectsDownloadApproval(approved: Bool) async {
+    var provisioning = ModelProvisioning()
+    provisioning.cellularApproved = approved
+    provisioning.updateNetwork(wifiOrEthernet: true, cellular: false)
+    let transfer = Task { #expect(Task.isCancelled == !approved) }
+    provisioning.task = transfer
+    provisioning.updateNetwork(wifiOrEthernet: false, cellular: true)
+    #expect(provisioning.networkAvailable == approved)
+    await transfer.value
+}
+
 @Test func missingLocalFilesFailInsteadOfFallingBackToDownloads() async throws {
     try await withModelSourceFixture { root, source in
         try FileManager.default.removeItem(at: source)
