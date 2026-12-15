@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "onboarding-music",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "onboarding-music",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Music during workspace setup",
+          "paragraphs": [
+            "Music now accompanies the welcome and closing animations. You can pause or skip either scene. If you mute the welcome music, the closing animation stays silent too. With Reduce Motion on, Situate skips both scenes and their music."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "onboarding-music",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Musik beim Einrichten eines Arbeitsbereichs",
+          "paragraphs": [
+            "Musik begleitet jetzt die Animationen zur Begrüßung und zum Abschluss. Du kannst beide Szenen pausieren oder überspringen. Schaltest du die Musik zur Begrüßung stumm, bleibt auch die Abschlussanimation stumm. Wenn du „Bewegung reduzieren“ aktiviert hast, überspringt Situate beide Szenen samt Musik."
+          ]
+        }
+      ]
+    }
+  }
+}

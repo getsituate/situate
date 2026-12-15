@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./test";
 import { t } from "@situate/localization";
+import { observeMusic } from "./onboarding-audio";
 import { onboardingFixture } from "./onboarding-fixture";
 import { newOnboardingRecord } from "../../src/onboarding/types";
 
@@ -72,6 +73,22 @@ async function noOutgoingDom(page: Page) {
     ),
   ).toHaveCount(0);
 }
+
+test("the celebration plays one score, stopping on pause and on entry", async ({
+  page,
+}) => {
+  const music = await observeMusic(page);
+  await readyToFinish(page);
+  await finish(page).click();
+  await expect.poll(music).toEqual([5.8]);
+  const toggle = page.locator(".setup-finale-overlay button[aria-pressed]");
+  await toggle.click();
+  await expect.poll(music).toEqual([5.8, 0]);
+  await toggle.click();
+  await expect.poll(music).toEqual([5.8, 0, 5.8]);
+  await skip(page).click();
+  await expect.poll(music).toEqual([5.8, 0, 5.8, 0]);
+});
 
 test("final completion removes outgoing layers and reveals the prepared app only through the paper", async ({
   page,

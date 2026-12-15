@@ -6,6 +6,7 @@ import {
   watch,
   type Ref,
 } from "vue";
+import { createSceneClock } from "../../scene-audio";
 import { finaleDuration, type FinaleState } from "./score";
 
 export function useFinalePlayback(
@@ -23,31 +24,28 @@ export function useFinalePlayback(
   let alive = false,
     visible = true,
     completed = false;
-  let request: number | undefined, last: number | undefined;
+  let request: number | undefined;
+  const clock = createSceneClock("closing");
   let preference: MediaQueryList | undefined;
   let intersection: IntersectionObserver | undefined;
   let modal: MutationObserver | undefined;
   function stop() {
     if (request !== undefined) cancelAnimationFrame(request);
     request = undefined;
-    last = undefined;
+    clock.pause();
   }
   function finish() {
     if (!alive || completed || state().status !== "playing") return;
     completed = true;
     elapsed.value = duration;
     stop();
+    clock.dispose();
     finished();
   }
   function tick(now: number) {
     request = undefined;
     if (!alive) return;
-    if (last !== undefined)
-      elapsed.value = Math.min(
-        duration,
-        elapsed.value + Math.max(0, now - last),
-      );
-    last = now;
+    elapsed.value = Math.min(duration, clock.advance(now, elapsed.value));
     if (elapsed.value >= duration) finish();
     else request = requestAnimationFrame(tick);
   }
@@ -114,6 +112,7 @@ export function useFinalePlayback(
   onBeforeUnmount(() => {
     alive = false;
     stop();
+    clock.dispose();
     intersection?.disconnect();
     modal?.disconnect();
     preference?.removeEventListener("change", reconcile);

@@ -24,6 +24,7 @@ import type { ViewTarget } from "../layout/navigation";
 import { filesRequest, type FileDocument } from "../files/api";
 import { workspaceSession } from "../files/sessions";
 import RenderedFile from "../files/RenderedFile.vue";
+import { prepareSceneAudio } from "./scene-audio";
 import { onboardingSession } from "./session";
 import {
   checkSetupAccess,
@@ -396,6 +397,11 @@ async function perform(
 }
 async function run(action: Parameters<typeof perform>[0]) {
   if (busy.value) return operation;
+  if (
+    (action === "open" && firstDay.snapshot.value?.record?.stage === "about") ||
+    (action === "finish" && !state.record?.entered)
+  )
+    prepareSceneAudio("closing");
   const current = new AbortController();
   attempt = current;
   busy.value = true;

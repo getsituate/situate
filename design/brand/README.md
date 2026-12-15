@@ -6,7 +6,7 @@ This handbook guides the official Situate identity. Its visual guidance does not
 
 The same identity has two levels of expression. Welcomes and occasional achievements can be richly illustrated. Daily work stays quiet: legible content, restrained color, and little or no character animation. These are complementary uses of one brand, not alternative directions.
 
-The [sonic identity](docs/sonic-identity.md) gives Bend a light, inquisitive musical voice. Start with the sound of the instruments, then how they play together. The tune can change from scene to scene. The [sonic logo](sonic-logo/README.md) keeps the same four notes as the dot jumps home to the i. Daily work usually needs no sound.
+The [sonic identity](docs/sonic-identity.md) pairs playful illustration with warm, assured music. In the [onboarding welcome](docs/sonic-identity.md#music-for-onboarding), a low electronic pulse builds anticipation while Bend supplies the humor. The [sonic logo](sonic-logo/README.md) keeps the same four notes as the dot jumps home to the i. Daily work stays quiet.
 
 ## Start here
 

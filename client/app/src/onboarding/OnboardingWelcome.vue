@@ -3,7 +3,9 @@ import "@situate/localization/onboarding";
 import { SituateButton } from "@situate/ui";
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import rest from "../../../../design/brand/bend/svg/rest-welcome.svg?raw";
-import wordmark from "../../../../design/brand/assets/wordmark.svg";
+import { createSceneClock } from "./scene-audio";
+import ScenePlaybackControls from "./ScenePlaybackControls.vue";
+import WelcomeWordmark from "./WelcomeWordmark.vue";
 import performance, { type BendRig } from "./bend-performance";
 import { t } from "@situate/localization";
 import { durationMs, frameAt } from "./welcome-timeline";
@@ -41,16 +43,9 @@ const sceneTransform = computed(
 );
 const id = `astra-${useId().replace(/[^a-z0-9-]/gi, "")}`;
 const artwork = rest.replaceAll("bend-rest-welcome", id);
-const logoStyle = computed(() => {
-  const p = frame.value.logo;
-  const startWidth = compact.value ? 105 : 126;
-  const endWidth = compact.value ? 184 : 244;
-  const w = startWidth + (endWidth - startWidth) * p;
-  const startX = compact.value ? (width.value - startWidth) / 2 : 24;
-  const x = startX + (width.value / 2 - w / 2 - startX) * p;
-  const y = 27 + (height.value * (compact.value ? 0.155 : 0.15) - 27) * p;
-  return { width: `${w}px`, transform: `translate(${x}px, ${y}px)` };
-});
+const logoWidth = computed(() =>
+  Math.min(width.value * 0.96, height.value * 0.72, 691.2),
+);
 const bookPosition = computed(() => (compact.value ? [-151, 163] : [-340, 68]));
 const cardPosition = computed(() => (compact.value ? [167, 185] : [340, 128]));
 const documentPosition = computed(() =>
@@ -70,30 +65,26 @@ let preference: MediaQueryList | undefined;
 let intersection: IntersectionObserver | undefined;
 let resize: ResizeObserver | undefined;
 let raf: number | undefined;
-let last: number | undefined;
+const clock = createSceneClock("opening");
 let visible = false;
 let alive = false;
 let finished = false;
 function stop() {
   if (raf !== undefined) cancelAnimationFrame(raf);
   raf = undefined;
-  last = undefined;
+  clock.pause();
 }
 function finish() {
   if (finished) return;
   finished = true;
   stop();
+  clock.dispose();
   emit("finished");
 }
 function tick(now: number) {
   raf = undefined;
   if (!alive || finished) return;
-  if (last !== undefined)
-    elapsed.value = Math.min(
-      durationMs,
-      elapsed.value + Math.max(0, now - last),
-    );
-  last = now;
+  elapsed.value = Math.min(durationMs, clock.advance(now, elapsed.value));
   if (elapsed.value >= durationMs) finish();
   else raf = requestAnimationFrame(tick);
 }
@@ -154,6 +145,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   alive = false;
   stop();
+  clock.dispose();
   resize?.disconnect();
   intersection?.disconnect();
   preference?.removeEventListener("change", reconcile);
@@ -213,6 +205,118 @@ onBeforeUnmount(() => {
         </g>
 
         <g
+          :transform="
+            objectTransform(
+              documentPosition[0]! + frame.pageRight,
+              documentPosition[1]! + frame.pageLift,
+              frame.document,
+              12,
+            )
+          "
+          :opacity="frame.document"
+          data-object="document"
+        >
+          <path
+            class="peach"
+            d="M-64-86H26L72-42V99H-64Q-76 99-76 87V-74Q-76-86-64-86Z"
+          />
+          <path
+            class="surface"
+            d="M-73-95H20L63-52V88H-73Q-85 88-85 76V-83Q-85-95-73-95Z"
+          />
+          <path class="note" d="M20-95V-51H63Z" />
+          <path
+            class="paper-marks"
+            d="M-57-37H-10M-57-15H31M-57 7H22M-57 29H3"
+          />
+          <path class="violet" d="M-57 53H-16V63H-57Z" />
+        </g>
+
+        <g
+          :transform="`${objectTransform(bookPosition[0]!, bookPosition[1]! + frame.bookLift, frame.book, -12)} scale(${compact ? 0.82 : 1})`"
+          :opacity="frame.book"
+          data-object="book"
+        >
+          <path
+            class="ink"
+            d="M-120-63Q-68-78 0-45 72-74 120-57V88Q57 71 0 102-65 73-120 88Z"
+          />
+          <path class="tangerine" d="M-123-72Q-56-87 0-56V91Q-55 61-123 77Z" />
+          <path class="note" d="M-113-67Q-58-79-4-52V78Q-55 52-113 66Z" />
+          <g :transform="`scale(${0.035 + frame.bookOpen * 0.965} 1)`">
+            <path class="peach" d="M0-56Q55-89 123-72V77Q55 60 0 91Z" />
+            <path class="surface" d="M4-52Q58-79 113-67V66Q57 52 4 78Z" />
+            <path
+              class="paper-marks"
+              d="M26-26Q58-37 91-35M26-3Q57-14 91-13M26 20Q58 9 76 12"
+            />
+          </g>
+          <path
+            class="paper-marks"
+            d="M-91-35Q-63-37-27-26M-91-12Q-63-14-27-3M-91 11Q-68 10-42 17"
+          />
+          <path class="cobalt" d="M-9-51H3V109L-5 101-13 111Z" />
+        </g>
+
+        <ellipse
+          class="lilac"
+          cx="7"
+          cy="162"
+          :rx="126 * frame.shadow"
+          ry="16"
+        />
+        <g
+          ref="actor"
+          :transform="`translate(-248 ${-270 + frame.hop}) scale(1.55)`"
+          data-actor
+          v-html="artwork"
+        />
+
+        <g
+          :transform="`${objectTransform(cardPosition[0]!, cardPosition[1]! + frame.cardLift, frame.card, 9)} scale(${compact ? 0.82 : 1})`"
+          :opacity="frame.card"
+          data-object="card"
+        >
+          <rect
+            class="cobalt"
+            x="-96"
+            y="-58"
+            width="200"
+            height="140"
+            rx="17"
+          />
+          <rect class="sky" x="-104" y="-68" width="200" height="140" rx="17" />
+          <rect class="surface" x="-82" y="-42" width="44" height="44" rx="9" />
+          <path class="check" d="m-71-21 10 10 15-20" />
+          <path class="card-marks" d="M-19-24H67M-19-3H44M-80 33H67" />
+        </g>
+
+        <g
+          :transform="`translate(${compact ? -180 : -505} ${compact ? -98 : -106}) rotate(${-28 + 16 * frame.leaf}) scale(${frame.leaf * 0.85})`"
+          data-object="leaf"
+        >
+          <path class="lemon" d="M0 64Q-81-12 14-91 67-3 0 64Z" />
+          <path class="peach" d="M0 64 14-91Q67-3 0 64Z" />
+          <path class="leaf-crease" d="M0 64 14-91" />
+        </g>
+        <g
+          :transform="`translate(${-700 * (1 - frame.foreground)} ${130 * (1 - frame.foreground)})`"
+          :opacity="frame.foreground"
+        >
+          <path
+            class="foreground-depth"
+            d="M-1300 502C-805 310-422 391-110 352S572 350 1300 583"
+          />
+          <path
+            class="foreground"
+            d="M-1300 487C-805 295-422 376-110 337S572 335 1300 568"
+          />
+          <path
+            class="foreground-edge"
+            d="M-1300 463C-805 271-422 352-110 313S572 311 1300 544"
+          />
+        </g>
+        <g
           :transform="`translate(${-frame.wingTravel} 0) rotate(${-frame.wingRotate} -180 300)`"
           class="fold-left"
         >
@@ -256,113 +360,6 @@ onBeforeUnmount(() => {
           />
           <path class="fold-line" d="M216-580 205 240" />
         </g>
-
-        <g
-          :transform="
-            objectTransform(
-              documentPosition[0]!,
-              documentPosition[1]!,
-              frame.document,
-              12,
-            )
-          "
-          :opacity="frame.document"
-          data-object="document"
-        >
-          <path
-            class="peach"
-            d="M-64-86H26L72-42V99H-64Q-76 99-76 87V-74Q-76-86-64-86Z"
-          />
-          <path
-            class="surface"
-            d="M-73-95H20L63-52V88H-73Q-85 88-85 76V-83Q-85-95-73-95Z"
-          />
-          <path class="note" d="M20-95V-51H63Z" />
-          <path
-            class="paper-marks"
-            d="M-57-37H-10M-57-15H31M-57 7H22M-57 29H3"
-          />
-          <path class="violet" d="M-57 53H-16V63H-57Z" />
-        </g>
-
-        <g
-          :transform="`${objectTransform(bookPosition[0]!, bookPosition[1]!, frame.book, -12)} scale(${compact ? 0.82 : 1})`"
-          :opacity="frame.book"
-          data-object="book"
-        >
-          <path
-            class="ink"
-            d="M-120-63Q-68-78 0-45 72-74 120-57V88Q57 71 0 102-65 73-120 88Z"
-          />
-          <path class="tangerine" d="M-123-72Q-56-87 0-56V91Q-55 61-123 77Z" />
-          <path class="note" d="M-113-67Q-58-79-4-52V78Q-55 52-113 66Z" />
-          <g :transform="`scale(${0.035 + frame.bookOpen * 0.965} 1)`">
-            <path class="peach" d="M0-56Q55-89 123-72V77Q55 60 0 91Z" />
-            <path class="surface" d="M4-52Q58-79 113-67V66Q57 52 4 78Z" />
-            <path
-              class="paper-marks"
-              d="M26-26Q58-37 91-35M26-3Q57-14 91-13M26 20Q58 9 76 12"
-            />
-          </g>
-          <path
-            class="paper-marks"
-            d="M-91-35Q-63-37-27-26M-91-12Q-63-14-27-3M-91 11Q-68 10-42 17"
-          />
-          <path class="cobalt" d="M-9-51H3V109L-5 101-13 111Z" />
-        </g>
-
-        <ellipse class="lilac" cx="7" cy="162" rx="126" ry="16" />
-        <g
-          ref="actor"
-          :transform="`translate(-248 -270) scale(1.55)`"
-          data-actor
-          v-html="artwork"
-        />
-
-        <g
-          :transform="`${objectTransform(cardPosition[0]!, cardPosition[1]!, frame.card, 9)} scale(${compact ? 0.82 : 1})`"
-          :opacity="frame.card"
-          data-object="card"
-        >
-          <rect
-            class="cobalt"
-            x="-96"
-            y="-58"
-            width="200"
-            height="140"
-            rx="17"
-          />
-          <rect class="sky" x="-104" y="-68" width="200" height="140" rx="17" />
-          <rect class="surface" x="-82" y="-42" width="44" height="44" rx="9" />
-          <path class="check" d="m-71-21 10 10 15-20" />
-          <path class="card-marks" d="M-19-24H67M-19-3H44M-80 33H67" />
-        </g>
-
-        <g
-          :transform="`translate(${compact ? -180 : -505} ${compact ? -98 : -106}) rotate(${-28 + 16 * frame.leaf}) scale(${frame.leaf * 0.85})`"
-          data-object="leaf"
-        >
-          <path class="lemon" d="M0 64Q-81-12 14-91 67-3 0 64Z" />
-          <path class="peach" d="M0 64 14-91Q67-3 0 64Z" />
-          <path class="leaf-crease" d="M0 64 14-91" />
-        </g>
-        <g
-          :transform="`translate(${-700 * (1 - frame.foreground)} ${130 * (1 - frame.foreground)})`"
-          :opacity="frame.foreground"
-        >
-          <path
-            class="foreground-depth"
-            d="M-1300 502C-805 310-422 391-110 352S572 350 1300 583"
-          />
-          <path
-            class="foreground"
-            d="M-1300 487C-805 295-422 376-110 337S572 335 1300 568"
-          />
-          <path
-            class="foreground-edge"
-            d="M-1300 463C-805 271-422 352-110 313S572 311 1300 544"
-          />
-        </g>
       </g>
     </svg>
     <div
@@ -375,37 +372,29 @@ onBeforeUnmount(() => {
     >
       <p>{{ c.title }}</p>
     </div>
-    <img
+    <WelcomeWordmark
+      v-if="frame.logoFrame >= 0"
       class="wordmark"
-      :src="wordmark"
-      alt=""
-      aria-hidden="true"
-      :style="logoStyle"
+      :frame="frame.logoFrame"
+      :width="logoWidth"
     />
     <div
       class="closing-title"
       aria-hidden="true"
       :style="{
         opacity: frame.finalTitle,
-        transform: `translateY(${12 * (1 - frame.finalTitle)}px)`,
+        transform: `translateY(${9 * (1 - frame.finalTitle)}px)`,
       }"
     >
       <p>{{ c.closing }}</p>
       <span>{{ c.detail }}</span>
     </div>
     <div class="playback">
-      <SituateButton
-        variant="plain"
-        type="button"
-        :aria-pressed="paused"
-        @click="emit('toggle')"
-      >
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <path v-if="paused" d="m7 4 9 6-9 6Z" />
-          <path v-else d="M6 4h3v12H6Zm6 0h3v12h-3Z" />
-        </svg>
-        <span>{{ paused ? c.resume : c.pause }}</span>
-      </SituateButton>
+      <ScenePlaybackControls
+        :paused="paused"
+        :pause-label="paused ? c.resume : c.pause"
+        @toggle="emit('toggle')"
+      />
       <SituateButton variant="plain" type="button" class="skip" @click="finish">
         {{ c.skip }}<span aria-hidden="true">↗</span>
       </SituateButton>
@@ -433,10 +422,11 @@ onBeforeUnmount(() => {
 }
 .wordmark {
   position: absolute;
-  left: 0;
-  top: 0;
+  left: 50%;
+  top: 17%;
+  transform: translate(-50%, -50%);
   height: auto;
-  z-index: 2;
+  pointer-events: none;
 }
 .intro-title {
   position: absolute;
@@ -486,7 +476,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--situate-space-2);
 }
-.playback button {
+.playback .skip {
   display: inline-flex;
   justify-content: center;
   align-items: center;
@@ -500,17 +490,12 @@ onBeforeUnmount(() => {
   font: 500 var(--situate-text-caption) var(--situate-font-body);
   cursor: pointer;
 }
-.playback button:hover {
+.playback .skip:hover {
   background: var(--situate-surface);
 }
-.playback button:focus:where(html:not([data-input-modality="pointer"]) *) {
+.playback .skip:focus:where(html:not([data-input-modality="pointer"]) *) {
   outline: var(--situate-stroke-focus) solid var(--situate-cobalt);
   outline-offset: var(--situate-focus-offset);
-}
-.playback svg {
-  width: 16px;
-  height: 16px;
-  fill: currentColor;
 }
 .skip span {
   font-size: var(--situate-text-subheading);
@@ -623,7 +608,9 @@ onBeforeUnmount(() => {
   bottom: 20px;
   right: 16px;
   left: 16px;
-  justify-content: space-between;
+}
+.compact .skip {
+  margin-inline-start: auto;
 }
 .compact .intro-title {
   top: 16%;

@@ -9,6 +9,7 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
+import ScenePlaybackControls from "./ScenePlaybackControls.vue";
 import SetupFrame from "./SetupFrame.vue";
 import { finaleTiming, newFinale } from "./setup-journey/finale/score";
 import { useFinalePlayback } from "./setup-journey/finale/use-finale-playback";
@@ -57,18 +58,18 @@ onMounted(async () => {
       :finale-time="ready ? clock.time.value : 0"
     >
       <template #finale-actions>
-        <SituateButton
-          variant="secondary"
-          :aria-pressed="state.paused"
-          @click="state.paused = !state.paused"
-          >{{
+        <ScenePlaybackControls
+          finale
+          :paused="state.paused"
+          :pause-label="
             t(
               state.paused
-                ? "onboarding.finale.resume"
-                : "onboarding.finale.pause",
+                ? 'onboarding.finale.resume'
+                : 'onboarding.finale.pause',
             )
-          }}</SituateButton
-        >
+          "
+          @toggle="state.paused = !state.paused"
+        />
         <SituateButton ref="skip" class="finale-skip" @click="clock.finish">
           {{ t("onboarding.finale.skip") }} <span aria-hidden="true">↗</span>
         </SituateButton>
@@ -89,5 +90,15 @@ onMounted(async () => {
 }
 .finale-skip span {
   margin-left: var(--situate-space-3);
+}
+@media (max-width: 480px) {
+  .finale-skip {
+    min-height: var(--situate-target-min);
+    padding: var(--situate-space-2-5) var(--situate-space-3);
+    font-size: var(--situate-text-caption);
+  }
+  .finale-skip span {
+    margin-left: var(--situate-space-1);
+  }
 }
 </style>
