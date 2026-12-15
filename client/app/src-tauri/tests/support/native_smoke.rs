@@ -563,6 +563,9 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                     })
                     .expect("inspect native writing tools configuration");
                 webview
+                    .eval(include_str!("silent-audio.js"))
+                    .expect("mute test audio");
+                webview
                     .eval(include_str!("native-wait.js"))
                     .expect("load native test wait");
                 #[cfg(target_os = "ios")]

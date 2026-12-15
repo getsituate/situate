@@ -420,7 +420,26 @@ Creative Commons may be contacted at creativecommons.org.
 
 ========================================
 
+Onboarding music and sonic logo by Situate contributors.
+
+“Free Crowd Cheering Sounds” by Gregor Quendel, track 04, “Strong cheering – II – Short.”
+Excerpted, filtered, faded and mixed into the closing music.
+https://opengameart.org/content/free-crowd-cheering-sounds
+CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+
+“Well Done” by qubodup. Two short excerpts, filtered and mixed in stereo.
+https://opengameart.org/content/well-done
+CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+
+Harp, pizzicato viola ensemble and cello: Versilian Studios Chamber Orchestra 2,
+Community Edition, by Versilian Studios. Trimmed, tuned, filtered and mixed.
+https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e
+CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+
+========================================
+
 Original Situate artwork by Situate contributors.
+The onboarding animation separates the wordmark’s dot from the lettering and animates both.
 https://github.com/getsituate/situate/tree/main/design/brand
 Licensed under Creative Commons Attribution 4.0 International.
 https://creativecommons.org/licenses/by/4.0/

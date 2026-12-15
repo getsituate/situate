@@ -1,4 +1,5 @@
 import { expect, test } from "./test";
+import { observeMusic } from "./onboarding-audio";
 import { onboardingFixture } from "./onboarding-fixture";
 
 test.use({ localizationMode: "real" });
@@ -8,16 +9,67 @@ test("the held welcome hands over naturally and leaves no entrance animation run
 }) => {
   await onboardingFixture(page, { startAtEntry: true, connected: false });
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  const music = await observeMusic(page);
   await page.goto("/");
   await page.getByRole("button", { name: "Create a workspace" }).click();
+  await expect.poll(music).toEqual([10.6]);
+  await page.getByRole("button", { name: "Pause motion" }).click();
+  await expect.poll(music).toEqual([10.6, 0]);
+  await page.getByRole("button", { name: "Resume motion" }).click();
+  await expect.poll(music).toEqual([10.6, 0, 10.6]);
+  await expect(page.locator(".wordmark path").first()).toBeVisible({
+    timeout: 10000,
+  });
   await expect(page.locator("#create-title")).toBeFocused({ timeout: 15_000 });
   await expect(page.locator(".unfolding-place")).toHaveCount(0);
+  expect(await music()).toEqual([10.6, 0, 10.6, 0]);
   await expect(page.locator(".setup-entry-enter-active")).toHaveCount(0);
   expect(
     await page
       .locator(".setup-entry-destination")
       .evaluate((element) => element.getAnimations({ subtree: true }).length),
   ).toBe(0);
+});
+
+test("muting the intro leaves motion running and carries through to the finale", async ({
+  page,
+}) => {
+  await onboardingFixture(page, {
+    flow: "firstDay",
+    startAtEntry: true,
+    connected: false,
+  });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const music = await observeMusic(page);
+  await page.goto("/");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await page.getByRole("button", { name: /^Create a workspace/ }).click();
+  await expect.poll(music).toEqual([10.6]);
+  const intro = page.locator(".unfolding-place");
+  await button("Mute music").press("Space");
+  await expect(button("Unmute music")).toBeFocused();
+  const time = await intro.getAttribute("data-time");
+  await expect(intro).not.toHaveAttribute("data-time", time!);
+  expect(await music()).toEqual([10.6]);
+  await button("Skip intro").click();
+  await page.locator("#workspace-name").fill("Studio");
+  await button("Create workspace").click();
+  await button("OpenAI").click();
+  await button("API key").click();
+  await page
+    .getByLabel("API key or token", { exact: true })
+    .fill("fixture-key");
+  await button("Save AI access").click();
+  await button("Check and continue").click();
+  await button("Skip").click();
+  await button("Finish setup").click();
+  await expect(button("Unmute music")).toBeVisible();
+  await expect.poll(music).toEqual([10.6, 0, 5.8]);
+  await button("Unmute music").click();
+  await expect(button("Mute music")).toBeVisible();
+  expect(await music()).toEqual([10.6, 0, 5.8]);
+  await button("Go to workspace").click();
 });
 
 test("cancelling during the overlap removes both stages and does not steal focus later", async ({

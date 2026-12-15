@@ -1,7 +1,13 @@
 import type { BendPose } from "./bend-performance";
 
 export const durationMs = 10_600;
-export const holdStartsMs = 9_000;
+export const logoStartMs = 7_200;
+export const holdStartsMs = logoStartMs + 2_300;
+
+export function smoothStep(value: number) {
+  const p = clamp(value);
+  return p * p * (3 - 2 * p);
+}
 
 const clamp = (value: number) => Math.max(0, Math.min(1, value));
 const progress = (t: number, start: number, end: number) =>
@@ -22,46 +28,64 @@ export function frameAt(timeMs: number) {
   const t = Number.isNaN(timeMs)
     ? 0
     : Math.max(0, Math.min(durationMs, timeMs));
-  const open = ease(t, 150, 2100);
-  const resolve = ease(t, 7400, holdStartsMs);
-  const greet = windowed(t, 1000, 1750, 2900, 3550);
-  const present = windowed(t, 3700, 4700, 7500, 8800);
-  const blink = windowed(t, 5750, 5830, 5890, 6010);
+  const accent = (a: number, b: number) =>
+    Math.sin(Math.PI * progress(t, a, b)) ** 2;
+  const logoFrame = ((t - logoStartMs) * 60) / 1000;
+  const open = ease(t, 235, 898);
+  const resolve = ease(t, 6460, 7460);
+  const greet = windowed(t, 360, 760, 2190, 2720);
+  const show = windowed(t, 2530, 3160, 6680, 7320);
+  const wave = Math.sin(progress(t, 593, 2393) * Math.PI * 4) * 1.46;
   const actor: BendPose = {
     wave: greet,
-    wavePhase: Math.sin(progress(t, 1500, 3100) * Math.PI * 3) * 1.4,
-    present: present * 0.72,
-    lean: -2.2 * windowed(t, 400, 1100, 1900, 3000),
-    bob: -1.5 * greet,
+    wavePhase: wave,
+    present: show * 0.83,
+    lean:
+      -4.5 * accent(330, 1060) +
+      2.2 * accent(1020, 1530) -
+      2.4 * accent(2570, 3830) +
+      2.55 * accent(3750, 5350),
+    bob: 2 * accent(750, 990) - 2 * greet,
     gazeX:
-      windowed(t, 3300, 3850, 4350, 4900) * -0.8 +
-      windowed(t, 4600, 5200, 5500, 6100) * 0.8,
-    gazeY: 0,
-    mouth: 0.24 * windowed(t, 1550, 1750, 2100, 2400),
-    blink,
-    wink: windowed(t, 7900, 8030, 8130, 8300) * 0.8,
+      -0.95 * windowed(t, 2430, 2810, 3440, 3960) +
+      0.97 * windowed(t, 3540, 3950, 4970, 5550),
+    gazeY: -0.42 * accent(340, 1030) - 0.81 * accent(4370, 5470),
+    mouth: 0.43 * windowed(t, 395, 603, 887, 1140) + 0.26 * accent(4510, 5290),
+    blink: windowed(t, 2250, 2310, 2360, 2460),
+    wink: 0.78 * windowed(t, 6610, 6690, 6790, 6890),
   };
   return {
     time: t,
     open,
     resolve,
-    camera: 1.26 - 0.26 * ease(t, 900, 3700),
-    wingTravel: 430 * open + 800 * resolve,
-    wingRotate: 12 * open + 18 * resolve,
-    ribbon: ease(t, 2350, 5200),
-    ribbonExit: ease(t, 7550, 8950),
-    book: ease(t, 2750, 3900),
-    bookOpen: ease(t, 3300, 4450),
-    card: ease(t, 3900, 4900),
-    document: ease(t, 4750, 5750),
-    leaf: ease(t, 5450, 6350),
-    foreground: windowed(t, 5350, 6650, 7450, 8900),
-    title: ease(t, 1450, 2200) * (1 - ease(t, 6800, 7350)),
-    titleY: 24 * (1 - ease(t, 1450, 2200)) - 20 * ease(t, 6800, 7350),
-    finalTitle: ease(t, 7900, 8650),
-    logo: ease(t, 7400, 8650),
-    collectionY: 28 * resolve,
     actor,
+    camera:
+      1.28 +
+      0.079 * accent(0, 389) -
+      0.2 * ease(t, 318, 981) -
+      0.08 * ease(t, 2250, 3150) +
+      0.028 * accent(4840, 6220),
+    wingTravel: -169 + 599 * open + 28 * accent(718, 1065) + 800 * resolve,
+    wingRotate: 12 * open + 18 * resolve,
+    ribbon: ease(t, 2390, 4770),
+    ribbonExit: ease(t, 6540, 7450),
+    book: ease(t, 2820, 3300),
+    bookOpen: ease(t, 3120, 3610),
+    card: ease(t, 3710, 4180),
+    document: ease(t, 4620, 5080),
+    leaf: ease(t, 5480, 5950),
+    foreground: windowed(t, 5130, 5980, 6500, 7400),
+    title: ease(t, 852, 1300) * (1 - ease(t, 6360, 6910)),
+    titleY: 30 * (1 - ease(t, 852, 1300)) - 20 * ease(t, 6360, 6910),
+    finalTitle: smoothStep((logoFrame - 101) / 23),
+    logoFrame,
+    collectionY: 28 * resolve,
+    hop: -43 * accent(383, 863) + 6 * accent(815, 1040),
+    shadow: 1 - 0.23 * accent(383, 863),
+    bookLift: -14 * accent(3110, 3550),
+    cardLift: -16 * accent(3990, 4400),
+    pageLift: -12 * accent(4860, 5310) + 18 * (1 - ease(t, 6460, 7400)),
+    pageRight: 45 * (1 - ease(t, 6460, 7400)),
   };
 }
 export type WelcomeFrame = ReturnType<typeof frameAt>;

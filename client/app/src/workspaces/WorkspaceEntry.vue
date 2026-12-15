@@ -21,6 +21,7 @@ import {
 } from "@situate/ui";
 import wordmark from "../../../../design/brand/assets/wordmark.svg";
 import bend from "../../../../design/brand/bend/svg/wave-welcome.svg";
+import { musicMuted, prepareSceneAudio } from "../onboarding/scene-audio";
 import WorkspaceCreateForm from "./WorkspaceCreateForm.vue";
 import WorkspaceRow from "./WorkspaceRow.vue";
 import { analyticsPreference } from "../analytics/runtime";
@@ -52,6 +53,9 @@ const emit = defineEmits<{
 }>();
 const firstDayCreation = computed(
   () => props.state.firstDayCreation ?? !props.state.mobile,
+);
+const showWelcome = computed(
+  () => !(props.state.mobile && firstDayCreation.value),
 );
 const creating = ref(false);
 const creationAccent = ref<Accent>("violet");
@@ -145,6 +149,8 @@ const sections = computed(() =>
 );
 let removeOrigin: string | null = null;
 async function showCreation(): Promise<void> {
+  musicMuted.value = false;
+  if (showWelcome.value) prepareSceneAudio("opening");
   await loadCreationFrame();
   creating.value = true;
   creationAccent.value = "violet";
@@ -152,6 +158,7 @@ async function showCreation(): Promise<void> {
   document.getElementById("create-title")?.focus();
 }
 async function cancelCreation(): Promise<void> {
+  musicMuted.value = false;
   creating.value = false;
   await nextTick();
   createButton.value?.focus();
@@ -247,7 +254,7 @@ defineExpose({ back });
     v-if="creating"
     :inert="inert"
     :first-day="firstDayCreation"
-    :intro="!(state.mobile && firstDayCreation)"
+    :intro="showWelcome"
     :accent="creationAccent"
   >
     <WorkspaceCreateForm

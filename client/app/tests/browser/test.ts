@@ -1,4 +1,5 @@
 import "@situate/localization/onboarding";
+import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
 import { en } from "@situate/localization";
 import { checkpointName, claimCheckpoint } from "./visual-checkpoints.mjs";
@@ -16,6 +17,7 @@ export const test = base.extend<
   VisualOptions & {
     localizationMode: "keys" | "real";
     localizationAudit: void;
+    silentAudio: void;
     visual: {
       capture(
         name: string,
@@ -90,6 +92,20 @@ export const test = base.extend<
           contentType: "application/json",
         });
       }
+    },
+    { auto: true },
+  ],
+  silentAudio: [
+    async ({ context }, use) => {
+      await context.addInitScript({
+        path: fileURLToPath(
+          new URL(
+            "../../src-tauri/tests/support/silent-audio.js",
+            import.meta.url,
+          ),
+        ),
+      });
+      await use();
     },
     { auto: true },
   ],

@@ -2,7 +2,13 @@ import { mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WelcomeVariant from "./OnboardingWelcome.vue";
-import { durationMs } from "./welcome-timeline";
+import {
+  durationMs,
+  frameAt,
+  holdStartsMs,
+  logoStartMs,
+} from "./welcome-timeline";
+import { dotAt } from "./wordmark-flight";
 
 beforeEach(() =>
   Reflect.set(globalThis, "__SITUATE_LOCALIZATION_KEYS__", false),
@@ -96,15 +102,52 @@ function fixture(
 }
 
 describe("unfolding place lifecycle", () => {
+  it("opens the paper over Bend and reveals the objects in sequence", () => {
+    const f = fixture({ paused: true, timeMs: 0 });
+    const layers = f.wrapper.get("svg.world > g").element;
+    expect(layers.lastElementChild?.classList.contains("fold-right")).toBe(
+      true,
+    );
+    expect(frameAt(0).wingTravel).toBe(-169);
+    expect(frameAt(550).hop).toBeLessThan(-30);
+    expect(frameAt(3300)).toMatchObject({ book: 1, card: 0, document: 0 });
+    expect(frameAt(4180)).toMatchObject({ card: 1, document: 0 });
+    expect(frameAt(5950)).toMatchObject({ document: 1, leaf: 1 });
+    expect(f.wrapper.find(".wordmark").exists()).toBe(false);
+  });
+
+  it("lands on e, a, u and i and clears the trail before the hold", async () => {
+    const f = fixture({ paused: true, timeMs: holdStartsMs });
+    const logo = () => f.wrapper.get(".wordmark");
+    const still = logo().html();
+    expect(logo().findAll("path")).toHaveLength(2);
+    for (const [ms, x, y] of [
+      [550, 147, 6.2],
+      [1000, 98.6, 7.37],
+      [73000 / 60, 82, 8.03],
+      [101000 / 60, 31, 6],
+    ] as const) {
+      const timeMs = logoStartMs + ms;
+      await f.wrapper.setProps({ timeMs });
+      const pose = frameAt(timeMs);
+      expect(dotAt(pose.logoFrame).x).toBeCloseTo(x);
+      expect(dotAt(pose.logoFrame).y).toBeCloseTo(y);
+      expect(pose.finalTitle).toBeCloseTo(0);
+      expect(logo().findAll("path").length).toBeGreaterThan(2);
+    }
+    await f.wrapper.setProps({ timeMs: durationMs });
+    expect(logo().html()).toBe(still);
+    expect(frameAt(durationMs).finalTitle).toBe(1);
+  });
   it("finishes once after the full hold, without scheduling an ambient loop", async () => {
     const f = fixture();
     expect(f.frames.size).toBe(0);
     f.visible(true);
     await f.advance(0);
-    await f.advance(9000);
+    await f.advance(holdStartsMs);
     expect(f.wrapper.emitted("finished")).toBeUndefined();
     const held = f.drawing();
-    await f.advance(durationMs - 9000);
+    await f.advance(durationMs - holdStartsMs);
     expect(f.drawing()).toBe(held);
     expect(f.wrapper.emitted("finished")).toHaveLength(1);
     expect(f.frames.size).toBe(0);
@@ -138,12 +181,14 @@ describe("unfolding place lifecycle", () => {
     f.visible(true);
     await f.advance(0);
     await f.advance(3600);
-    await f.wrapper.get(".playback button").trigger("click");
+    await f.wrapper.get(".playback button[aria-pressed]").trigger("click");
     expect(f.wrapper.emitted("toggle")).toHaveLength(1);
     await f.wrapper.setProps({ paused: true });
-    expect(f.wrapper.get(".playback button").attributes("aria-pressed")).toBe(
-      "true",
-    );
+    expect(
+      f.wrapper
+        .get(".playback button[aria-pressed]")
+        .attributes("aria-pressed"),
+    ).toBe("true");
     expect(f.wrapper.text()).toContain("Resume motion");
     const paused = f.drawing();
     await f.advance(80_000);

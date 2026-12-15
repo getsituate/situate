@@ -37,6 +37,8 @@
   "onboarding.steps.support": "Set up support",
   "onboarding.progress.done": "Complete",
   "onboarding.frame.eyebrow": "Your own way of working",
+  "onboarding.music.mute": "Mute music",
+  "onboarding.music.unmute": "Unmute music",
   "onboarding.finale.heading": "Make yourself at home.",
   "onboarding.finale.skip": "Go to workspace",
   "onboarding.finale.pause": "Pause",
