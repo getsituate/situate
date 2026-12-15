@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-dictation-controls",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-dictation-controls",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Finish dictation with the checkmark",
+          "paragraphs": [
+            "You can keep typing while the microphone starts. When the dots turn into a waveform, you can speak. Select the checkmark to transcribe your recording into the draft. The square stops the current response."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-dictation-controls",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Diktat mit dem Häkchen beenden",
+          "paragraphs": [
+            "Während das Mikrofon startet, kannst du weitertippen. Sobald sich die Punkte in eine Wellenform verwandeln, kannst du sprechen. Mit dem Häkchen beendest du die Aufnahme und fügst den erkannten Text in den Entwurf ein. Das Quadrat stoppt die laufende Antwort."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+import type { Phase } from "./runtime";
+
 const props = defineProps<{
-  phase: "recording" | "transcribing";
+  phase: Phase;
   level?: number;
   covered: boolean;
 }>();
@@ -169,6 +171,7 @@ onBeforeUnmount(() => {
   border-radius: 2px;
   background: currentColor;
 }
+.permission,
 .transcribing {
   gap: var(--situate-space-1);
 }

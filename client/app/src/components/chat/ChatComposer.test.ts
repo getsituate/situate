@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
+import { SituateIcon } from "@situate/ui";
 import ChatComposer from "../ChatComposer.vue";
 import ChatPending from "./ChatPending.vue";
 
@@ -24,17 +25,27 @@ test.each(["permission", "recording", "transcribing"] as const)(
       .get("textarea")
       .trigger("keydown", { key: "Enter", altKey: true });
     expect(wrapper.emitted("send")).toBeUndefined();
+    if (dictationPhase === "permission") {
+      expect(wrapper.findAll(".processing-dot")).toHaveLength(3);
+      expect(wrapper.find(".wave-bar").exists()).toBe(false);
+      expect(
+        wrapper.find('button[aria-label="⟦dictation.stop⟧"]').exists(),
+      ).toBe(false);
+    }
+    if (dictationPhase === "recording") {
+      const finish = wrapper.get('button[aria-label="⟦dictation.stop⟧"]');
+      expect(finish.getComponent(SituateIcon).props("name")).toBe("check");
+      await finish.trigger("click");
+      expect(wrapper.emitted("stop")).toBeUndefined();
+      expect(wrapper.emitted("send")).toBeUndefined();
+    }
     await wrapper
       .get('button[aria-label="⟦navigation.stopResponse⟧"]')
       .trigger("click");
     expect(wrapper.emitted("stop")).toEqual([[]]);
-    if (dictationPhase === "recording") {
-      await wrapper
-        .get('button[aria-label="⟦dictation.stop⟧"]')
-        .trigger("click");
-      expect(wrapper.emitted("stopDictation")).toEqual([[]]);
-      expect(wrapper.emitted("send")).toBeUndefined();
-    }
+    expect(wrapper.emitted("stopDictation")).toEqual(
+      dictationPhase === "recording" ? [[]] : undefined,
+    );
   },
 );
 

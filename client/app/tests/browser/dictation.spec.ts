@@ -141,6 +141,42 @@ for (const focus of ["draft", "transcript"] as const) {
   });
 }
 
+test(
+  "finishing dictation leaves the current response running",
+  { tag: "@visual-desktop" },
+  async ({ page, visual }) => {
+    await workspaceFixture(page, shellState, {
+      dictationModel: "ready",
+      aiConnection: {
+        provider: "custom",
+        endpoint: "http://localhost:8888/v1",
+      },
+      aiModel: "test-model",
+      aiHoldResponse: true,
+    });
+    await page.goto("/");
+    const field = page.getByRole("textbox", { name: "Message", exact: true });
+    await field.fill("Plan the garden");
+    await field.press("Enter");
+    const stop = page.getByRole("button", { name: "Stop response" });
+    await expect(stop).toBeEnabled();
+    await page.getByRole("button", { name: "Dictate text" }).click();
+    const finish = page.getByRole("button", {
+      name: "Stop recording and transcribe",
+    });
+    await expect(finish).toBeEnabled();
+    await expect(stop).toBeEnabled();
+    await visual.capture("dictation.chat.recording-during-response");
+    await finish.click();
+    await expect(
+      page.locator(".dictation-activity.transcribing"),
+    ).toBeVisible();
+    await complete(page, "Include the terrace");
+    await expect(field).toHaveValue("Include the terrace");
+    await expect(stop).toBeEnabled();
+  },
+);
+
 test("recording bars react to microphone levels without moving the composer", async ({
   page,
 }, info) => {

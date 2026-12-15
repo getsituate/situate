@@ -236,9 +236,7 @@ function keydown(event: KeyboardEvent): void {
       />
       <div class="input-actions">
         <DictationActivity
-          v-if="
-            dictationPhase === 'recording' || dictationPhase === 'transcribing'
-          "
+          v-if="dictationPhase"
           :phase="dictationPhase"
           :level="dictationLevel"
           :covered="!!dictationCovered"
@@ -265,13 +263,9 @@ function keydown(event: KeyboardEvent): void {
           :disabled="
             draft === undefined ||
             dictationSupported === false ||
-            dictationElsewhere ||
-            dictationPhase === 'permission'
+            dictationElsewhere
           "
-          :class="{
-            'dictation-unavailable':
-              dictationElsewhere || dictationPhase === 'permission',
-          }"
+          :class="{ 'dictation-unavailable': dictationElsewhere }"
           :unavailable-reason="
             dictationElsewhere ? t('dictation.elsewhere') : dictationStatus
           "
@@ -290,7 +284,7 @@ function keydown(event: KeyboardEvent): void {
           <span aria-hidden="true" />
         </SituateButton>
         <SituateIconButton
-          :icon="dictationPhase === 'recording' ? undefined : 'arrow'"
+          :icon="dictationPhase === 'recording' ? 'check' : 'arrow'"
           :label="
             dictationPhase === 'recording'
               ? t('dictation.stop')
@@ -316,11 +310,7 @@ function keydown(event: KeyboardEvent): void {
           @click="
             dictationPhase === 'recording' ? emit('stopDictation') : submit()
           "
-          ><span
-            v-if="dictationPhase === 'recording'"
-            class="stop-mark"
-            aria-hidden="true"
-        /></SituateIconButton>
+        />
       </div>
     </div>
     <span
@@ -346,12 +336,6 @@ function keydown(event: KeyboardEvent): void {
 }
 .dictation-unavailable {
   opacity: 0.45;
-}
-.stop-mark {
-  width: 12px;
-  height: 12px;
-  background: currentColor;
-  border-radius: 2px;
 }
 .input-line {
   display: flex;

@@ -11,7 +11,7 @@ final class SystemMediaInterruption {
         self.command = command
     }
 
-    func begin(_ id: String) async {
+    func begin(_ id: String) -> Task<Void, Never> {
         recording = id
         let previous = pending
         let task = Task {
@@ -25,7 +25,7 @@ final class SystemMediaInterruption {
             }
         }
         pending = task
-        await task.value
+        return task
     }
 
     func end(_ id: String) {
