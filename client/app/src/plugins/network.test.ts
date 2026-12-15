@@ -78,7 +78,13 @@ it.each(["connectTcp", "connectTls"] as const)(
     };
     const socket = await network[method](input);
     expect(Object.isFrozen(socket)).toBe(true);
-    expect(Object.keys(socket).sort()).toEqual(["close", "read", "write"]);
+    expect(Object.keys(socket).sort()).toEqual([
+      "alpnProtocol",
+      "close",
+      "read",
+      "startTls",
+      "write",
+    ]);
     await expect(socket.write(new Uint8Array([255]))).resolves.toBeUndefined();
     await expect(socket.read(3)).resolves.toStrictEqual(
       new Uint8Array([0, 255]),
@@ -102,6 +108,149 @@ it.each(["connectTcp", "connectTls"] as const)(
       [{ operation: "socketRead", socketId: "native", maxBytes: 1 }],
       [{ operation: "socketClose", socketId: "native" }],
     ]);
+  },
+);
+
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+const security = {
+  alpnProtocols: ["h2", "http/1.1"],
+  clientIdentity: {
+    certificateCredential: "chain",
+    privateKeyCredential: "key",
+  },
+  timeoutMs: 120000,
+};
+
+it("passes only named credentials and offered protocols and retains the negotiated ALPN", async () => {
+  const { network, request } = service();
+  request.mockResolvedValueOnce({ socketId: "native", alpnProtocol: "h2" });
+  const input = {
+    ...address,
+    ...security,
+    clientIdentity: { ...security.clientIdentity, privateKey: "not forwarded" },
+    verify: false,
+    socketId: "other",
+  };
+  const socket = await network.connectTls(input);
+  expect(socket.alpnProtocol).toBe("h2");
+  await expect(socket.startTls()).rejects.toThrow();
+  expect(request).toHaveBeenCalledExactlyOnceWith({
+    operation: "socketConnect",
+    ...address,
+    tls: true,
+    ...security,
+  });
+});
+
+it("upgrades the same connection exclusively and rejects a second handshake", async () => {
+  const { network, request } = service();
+  const handshake = deferred();
+  request
+    .mockResolvedValueOnce({ socketId: "native" })
+    .mockReturnValueOnce(handshake.promise);
+  const socket = await network.connectTcp(address);
+  expect(socket.alpnProtocol).toBeNull();
+  const upgrade = socket.startTls({
+    ...security,
+    host: "other.invalid",
+    operation: "http",
+  } as typeof security);
+  await expect(socket.read(1)).rejects.toThrow();
+  await expect(socket.write(new Uint8Array([0]))).rejects.toThrow();
+  await expect(socket.startTls()).rejects.toThrow();
+  expect(request).toHaveBeenLastCalledWith({
+    operation: "socketStartTls",
+    socketId: "native",
+    ...security,
+  });
+  handshake.resolve({ alpnProtocol: "http/1.1" });
+  await expect(upgrade).resolves.toBe("http/1.1");
+  expect(socket.alpnProtocol).toBe("http/1.1");
+  await expect(socket.startTls()).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("allows a write during a long read but rejects concurrent operations in the same direction", async () => {
+  const { network, request } = service();
+  const read = deferred();
+  const write = deferred();
+  request
+    .mockResolvedValueOnce({ socketId: "native" })
+    .mockReturnValueOnce(read.promise)
+    .mockReturnValueOnce(write.promise);
+  const socket = await network.connectTcp({ ...address, timeoutMs: 1000 });
+  const pending = socket.read(1, 86400000);
+  await expect(socket.read(1)).rejects.toThrow();
+  await expect(socket.startTls()).rejects.toThrow();
+  const sent = socket.write(new Uint8Array([1]), 3000);
+  await expect(socket.write(new Uint8Array([1]))).rejects.toThrow();
+  expect(request.mock.calls).toEqual([
+    [{ operation: "socketConnect", ...address, tls: false, timeoutMs: 1000 }],
+    [
+      {
+        operation: "socketRead",
+        socketId: "native",
+        maxBytes: 1,
+        timeoutMs: 86400000,
+      },
+    ],
+    [
+      {
+        operation: "socketWrite",
+        socketId: "native",
+        dataBase64: "AQ==",
+        timeoutMs: 3000,
+      },
+    ],
+  ]);
+  write.resolve(null);
+  await sent;
+  read.resolve({ dataBase64: "Ag==" });
+  await expect(pending).resolves.toEqual(new Uint8Array([2]));
+});
+
+it("rejects invalid deadlines without dispatching socket operations", async () => {
+  const { network, request } = service();
+  request.mockResolvedValueOnce({ socketId: "native" });
+  const socket = await network.connectTcp(address);
+  for (const timeoutMs of [0, -1, 1.5, NaN, Infinity, 86400001]) {
+    await expect(
+      network.connectTls({ ...address, timeoutMs }),
+    ).rejects.toThrow();
+    await expect(socket.read(1, timeoutMs)).rejects.toThrow();
+    await expect(
+      socket.write(new Uint8Array([1]), timeoutMs),
+    ).rejects.toThrow();
+  }
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it.each(["failure", "cancel", "unoffered"])(
+  "never resumes plaintext after a TLS %s",
+  async (cause) => {
+    const { network, request, controller } = service();
+    request.mockResolvedValueOnce({ socketId: "native" });
+    const socket = await network.connectTcp(address);
+    if (cause === "failure")
+      request.mockRejectedValueOnce(new Error("native.plugins.tlsFailed"));
+    else
+      request.mockResolvedValueOnce({
+        alpnProtocol: cause === "cancel" ? "h2" : "other",
+      });
+    const pending = socket.startTls(security);
+    if (cause === "cancel") controller.abort();
+    await expect(pending).rejects.toThrow();
+    await expect(socket.write(new Uint8Array([1]))).rejects.toThrow();
+    await expect(socket.read(1)).rejects.toThrow();
+    expect(socket.alpnProtocol).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
   },
 );
 
@@ -163,9 +312,27 @@ it("rejects oversized reads and never replays failed writes or closes", async ()
   const socket = await network.connectTls(address);
   await expect(socket.read(1)).rejects.toThrow("native.plugins.networkLimit");
   await expect(socket.write(new Uint8Array([1]))).rejects.toThrow("uncertain");
+  await expect(socket.write(new Uint8Array([1]))).rejects.toThrow(
+    "native.plugins.networkFailed",
+  );
   await expect(socket.close()).rejects.toThrow("uncertain");
   await expect(socket.close()).rejects.toThrow("uncertain");
   expect(request).toHaveBeenCalledTimes(4);
+});
+
+it("reports an uncertain outcome when cancellation races a submitted write", async () => {
+  const { network, request, controller } = service();
+  request
+    .mockResolvedValueOnce({ socketId: "native" })
+    .mockResolvedValueOnce(null);
+  const socket = await network.connectTcp(address);
+  const sent = socket.write(new Uint8Array([1]));
+  controller.abort();
+  await expect(sent).rejects.toMatchObject({
+    code: "cancelled",
+    outcome: "unknown",
+  });
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("discards late replies and denies retained methods after cancellation", async () => {

@@ -238,13 +238,13 @@ export const invocationApi = {
   ...websocketApi,
   network: {
     summary:
-      "Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each socket read or write is limited to 1 MiB. Await each operation before starting the next. Allow 30 seconds to connect and 30 seconds without progress during socket I/O. Discard the socket after a failed write. Never automatically retry an uncertain write.",
+      "Use HTTP or outbound sockets only during this service invocation. Open at most eight sockets at once. Each read or write is limited to 1 MiB. One read and one write may overlap. The default is 30 seconds to connect and 30 seconds without progress in each direction. Set timeoutMs (1–86400000) to limit total network time for a connect, upgrade, read or write instead. Discard the socket after a failed write or upgrade. Never automatically retry an uncertain write.\n\nChecks use exact synthetic responses, never live connections. For sockets, use TCP host:port or TLS host:port with status 200 and a JSON array encoded as text. Each step has one key. Use read or write for base64 bytes. Use waitForWrite with expected base64 bytes to let a read wait for a concurrent write. At the upgrade point, insert a tls step with the expected alpnProtocols, clientIdentity names and selected alpnProtocol. For direct TLS with ALPN or client authentication, put this step first.",
     members: {
       request: "Return the status and bounded text body of an HTTP request.",
       connectTcp:
-        "Open a plaintext TCP stream. Use connectTls for encrypted connections. Read up to a positive integer number of bytes; a short read is not EOF. Only null means EOF. Await writes and close in finally. Repeated closes are safe.",
+        "Open a plaintext TCP stream. Prefer connectTls for encrypted connections. For STARTTLS, send the protocol command, read and validate the positive reply, then await startTls(options) with no pending I/O. It verifies the original host and returns the negotiated ALPN protocol or null. Never resume plaintext on failure. Read up to a positive integer number of bytes; a short read is not EOF. Only null means EOF. Await writes and close in finally. Repeated closes are safe.",
       connectTls:
-        "Open a TLS stream with certificate and host verification from the start. Read up to a positive integer number of bytes; only null means EOF. Await writes and close in finally. Repeated closes are safe.",
+        "Open a TLS stream with certificate and host verification from the start. Both connectTls and startTls accept alpnProtocols in preference order and clientIdentity naming two device credentials: the PEM certificate chain (leaf first) and unencrypted PEM private key. Check socket.alpnProtocol (null if none) before sending application data. Read up to a positive integer number of bytes; only null means EOF. Await writes and close in finally. Repeated closes are safe.",
     },
   },
   dependencies: {

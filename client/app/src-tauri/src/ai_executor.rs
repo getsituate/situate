@@ -1112,6 +1112,7 @@ impl Workspace {
         if matches!(
             operation,
             "socketConnect"
+                | "socketStartTls"
                 | "socketRead"
                 | "socketWrite"
                 | "socketClose"
@@ -1162,7 +1163,20 @@ impl Workspace {
                 managed
                     .as_ref()
                     .map_or(&invocation.network, |t| &t.network)
-                    .execute(socket, admission.responses.as_ref(), &invocation.cancel)
+                    .execute_with_credentials(
+                        socket,
+                        admission.responses.as_ref(),
+                        &invocation.cancel,
+                        |name| {
+                            native_host_request(
+                                &self.context,
+                                generation,
+                                crate::plugin_host::Request::CredentialGet { name },
+                                invocation.cancel.clone(),
+                                None,
+                            )
+                        },
+                    )
                     .await
             } else {
                 managed
@@ -1586,7 +1600,7 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
                 },
             );
         }
-        "connection" | "socketRead" | "socketConnect" | "socketClose" => {
+        "connection" | "socketRead" | "socketConnect" | "socketStartTls" | "socketClose" => {
             return Some(FailureOutcome::None);
         }
         "socketWrite" => {
@@ -1633,7 +1647,7 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
             (Some("formats" | "imap" | "pop3"), _) => FailureOutcome::None,
             (Some("websocket"), Some("send")) => FailureOutcome::Unknown,
             (Some("websocket"), _) => FailureOutcome::None,
-            (Some("outbox"), Some("finishSendStream")) => FailureOutcome::Unknown,
+            (Some("outbox"), Some("finishSendStream" | "command")) => FailureOutcome::Unknown,
             (Some("outbox"), _) => FailureOutcome::None,
             (Some("http"), Some("openDownload"))
                 if matches!(
