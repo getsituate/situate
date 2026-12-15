@@ -103,7 +103,13 @@ async fn main() -> io::Result<()> {
                 _ = interrupt.recv() => app.stop_all(),
                 _ = terminate.recv() => app.stop_all(),
                 _ = hangup.recv() => app.stop_all(),
-                event = rx.recv() => if let Some(event) = event { app.event(event); },
+                event = rx.recv() => if let Some(event) = event {
+                    let withdraw_endpoints = matches!(event, process::Event::SyncEnding(_));
+                    app.event(event);
+                    if withdraw_endpoints {
+                        terminal.draw(|frame| ui.render(frame, &mut app))?;
+                    }
+                },
                 _ = refresh.tick() => {
                     app.poll_application_logs();
                     for _ in 0..32 {

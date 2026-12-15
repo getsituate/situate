@@ -36,24 +36,19 @@ pub struct Endpoints {
     pub mailpit: String,
 }
 
-pub fn prepare(root: &Path, fresh: bool) -> io::Result<CommandSpec> {
+pub fn prepare(root: &Path, reset_database: bool) -> io::Result<CommandSpec> {
     let root = root.canonicalize()?;
     let ready_dir = tempfile::Builder::new()
         .prefix("situate-sync-")
         .rand_bytes(24)
         .permissions(Permissions::from_mode(0o700))
         .tempdir()?;
-    let (prefix, scope) = if fresh {
-        ("situate-sync-dev-", ready_dir.path())
-    } else {
-        ("situate-sync-dev-db-", root.as_path())
-    };
-    let digest = Sha256::digest(scope.as_os_str().as_bytes());
+    let digest = Sha256::digest(root.as_os_str().as_bytes());
     let slug: String = digest[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let project = format!("{prefix}{slug}");
+    let project = format!("situate-sync-dev-db-{slug}");
     let launch = Launch {
         ready_dir: Arc::new(ready_dir),
     };
@@ -64,19 +59,15 @@ pub fn prepare(root: &Path, fresh: bool) -> io::Result<CommandSpec> {
         .ok_or_else(|| io::Error::other(text::SYNC_INVALID_PATH))?;
     let mut args = vec![
         "services/backend/local-stack.sh",
-        if fresh {
-            "--disposable"
-        } else {
-            "--reuse-image"
-        },
-    ];
-    args.extend([
         "--debug-logs",
         "--project",
         &project,
         "--ready-file",
         ready_arg,
-    ]);
+    ];
+    if reset_database {
+        args.push("--reset-database");
+    }
     let mut spec = CommandSpec::new("bash", &args, &root);
     spec.sync_service = Some(launch);
     Ok(spec)
@@ -176,17 +167,18 @@ mod tests {
         let launch = prepare(&first, false).unwrap();
         let restarted = prepare(&alias, false).unwrap();
         let separate_worktree = prepare(&other, false).unwrap();
-        let project = &launch.args[4];
-        assert_eq!(launch.args[1], "--reuse-image");
-        assert_eq!(launch.args[3], "--project");
-        assert_eq!(project, &restarted.args[4]);
-        assert_ne!(project, &separate_worktree.args[4]);
-        assert_ne!(launch.args[6], restarted.args[6]);
-        assert!(!Path::new(&restarted.args[6]).exists());
-        let fresh = prepare(&first, true).unwrap();
-        assert_eq!(fresh.args[1], "--disposable");
-        assert_ne!(fresh.args[4], *project);
-        assert_ne!(fresh.args[4], prepare(&first, true).unwrap().args[4]);
+        let project = &launch.args[3];
+        assert_eq!(launch.args[2], "--project");
+        assert!(project.starts_with("situate-sync-dev-db-"));
+        assert_eq!(project, &restarted.args[3]);
+        assert_ne!(project, &separate_worktree.args[3]);
+        assert_ne!(launch.args[5], restarted.args[5]);
+        assert!(!Path::new(&restarted.args[5]).exists());
+        let reset = prepare(&first, true).unwrap();
+        assert_eq!(reset.args[..5], launch.args[..5]);
+        assert_eq!(launch.args.len(), 6);
+        assert_eq!(reset.args[6], "--reset-database");
+        assert_ne!(reset.args[5], launch.args[5]);
     }
 
     #[test]

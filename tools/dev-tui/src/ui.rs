@@ -519,6 +519,7 @@ impl Ui {
                 app.historical_artifacts.as_str(),
             ),
             Dialog::Tests => (text::TESTS, text::TEST_MENU),
+            Dialog::ResetDatabase => (text::FRESH_SYNC_SERVICE, text::RESET_DATABASE_CONFIRM),
             Dialog::Full => (text::CONFIRM, text::FULL_CONFIRM),
             Dialog::Quit => (text::CONFIRM, text::QUIT_CONFIRM),
             Dialog::Help => (text::HELP_TITLE, text::HELP),
@@ -583,6 +584,7 @@ impl Ui {
                 (
                     match dialog {
                         Dialog::Install(_) => text::BUTTON_INSTALL,
+                        Dialog::ResetDatabase => text::BUTTON_RESET_DATABASE,
                         Dialog::Quit => text::BUTTON_STOP_QUIT,
                         _ => text::BUTTON_RUN,
                     },
@@ -1249,6 +1251,7 @@ mod tests {
                 None,
                 Some(Dialog::Help),
                 Some(Dialog::Full),
+                Some(Dialog::ResetDatabase),
                 Some(Dialog::Releases),
                 Some(Dialog::WorkflowInput),
                 Some(Dialog::WorkflowConfirm),
