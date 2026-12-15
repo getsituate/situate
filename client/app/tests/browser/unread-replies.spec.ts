@@ -63,9 +63,9 @@ async function openSplit(
     },
   );
   await page.goto("/");
-  await expect(
-    page.getByRole("textbox", { name: "Message", exact: true }),
-  ).toHaveCount(mobile ? 1 : 2);
+  const inputs = page.getByRole("textbox", { name: "Message", exact: true });
+  await inputs.first().waitFor();
+  await expect(inputs).toHaveCount(mobile ? 1 : 2);
 }
 async function start(
   page: Page,
