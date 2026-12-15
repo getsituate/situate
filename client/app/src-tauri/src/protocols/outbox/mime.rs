@@ -1,6 +1,12 @@
 use super::{INVALID, LIMIT, MALFORMED, MAX_BYTES, MAX_RECIPIENTS, address, field};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use lettre::message::{Mailbox, Message, SinglePart};
+use lettre::{
+    address::Envelope,
+    message::{
+        Mailbox, Message, SinglePart,
+        header::{HeaderName, HeaderValue, Headers},
+    },
+};
 use mail_parser::{AddressList, MessageParser, PartKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,22 +33,125 @@ impl Recipient {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Draft {
     from: Recipient,
+    #[serde(default)]
     to: Vec<Recipient>,
+    #[serde(default)]
+    bcc: Vec<Recipient>,
+    message_id: Option<String>,
+    #[serde(default)]
+    in_reply_to: Vec<String>,
+    #[serde(default)]
+    references: Vec<String>,
+    date_unix_seconds: Option<u64>,
+    #[serde(default)]
+    headers: Vec<Extra>,
     #[serde(default)]
     cc: Vec<Recipient>,
     reply_to: Option<Recipient>,
     subject: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extra {
+    name: String,
+    value: String,
+}
+
+fn id(value: &str) -> Result<String, String> {
+    let (left, right) = value.split_once('@').ok_or(INVALID)?;
+    if value.len() > 254
+        || [left, right].iter().any(|side| {
+            side.split('.').any(|atom| {
+                atom.is_empty()
+                    || !atom
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b))
+            })
+        })
+    {
+        return Err(INVALID.into());
+    }
+    Ok(format!("<{value}>"))
+}
+
+fn ids(values: &[String]) -> Result<String, String> {
+    Ok(values
+        .iter()
+        .map(|value| id(value))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(" "))
+}
+
+fn extra_header(extra: Extra) -> Result<String, String> {
+    let key = extra.name.to_ascii_lowercase();
+    if key.is_empty()
+        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || key.starts_with("content-")
+        || key.starts_with("resent-")
+        || matches!(
+            key.as_str(),
+            "bcc"
+                | "from"
+                | "to"
+                | "cc"
+                | "reply-to"
+                | "sender"
+                | "message-id"
+                | "references"
+                | "in-reply-to"
+                | "date"
+                | "subject"
+                | "mime-version"
+                | "return-path"
+                | "received"
+                | "authentication-results"
+                | "dkim-signature"
+        )
+    {
+        return Err(INVALID.into());
+    }
+    field(&extra.value, 900)?;
+    let mut headers = Headers::default();
+    headers.insert_raw(HeaderValue::new(
+        HeaderName::new_from_ascii(extra.name).map_err(|_| INVALID)?,
+        extra.value,
+    ));
+    Ok(headers.to_string())
+}
+
 pub(super) fn compose_headers(draft: Draft) -> Result<Value, String> {
-    if draft.to.is_empty() || draft.to.len() + draft.cc.len() > MAX_RECIPIENTS {
+    if draft.to.len() + draft.cc.len() + draft.bcc.len() > MAX_RECIPIENTS
+        || draft.headers.len() > 900
+        || draft.references.len() + draft.in_reply_to.len() > 256
+    {
         return Err(INVALID.into());
     }
     field(&draft.subject, 512)?;
+    let from = draft.from.mailbox()?;
+    // Only the header block is serialized. Give lettre an explicit envelope
+    // so it does not infer a delivery target from an unfinished draft.
     let mut builder = Message::builder()
-        .from(draft.from.mailbox()?)
+        .envelope(Envelope::new(None, vec![from.email.clone()]).map_err(|_| INVALID)?)
+        .keep_bcc()
+        .from(from)
         .subject(draft.subject)
-        .message_id(None);
+        .message_id(draft.message_id.as_deref().map(id).transpose()?);
+    if let Some(seconds) = draft.date_unix_seconds {
+        if seconds > 253402300799 {
+            return Err(INVALID.into());
+        }
+        builder = builder.date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds));
+    }
+    if !draft.in_reply_to.is_empty() {
+        builder = builder.in_reply_to(ids(&draft.in_reply_to)?);
+    }
+    if !draft.references.is_empty() {
+        builder = builder.references(ids(&draft.references)?);
+    }
+    for recipient in draft.bcc {
+        builder = builder.bcc(recipient.mailbox()?);
+    }
     for recipient in draft.to {
         builder = builder.to(recipient.mailbox()?);
     }
@@ -56,8 +165,14 @@ pub(super) fn compose_headers(draft: Draft) -> Result<Value, String> {
     let message = builder
         .singlepart(SinglePart::plain(String::new()))
         .map_err(|_| MALFORMED)?;
-    let headers = message.headers().to_string();
-    validate(format!("{headers}\r\n").as_bytes(), true)?;
+    let mut headers = message.headers().to_string();
+    for extra in draft.headers {
+        headers.push_str(&extra_header(extra)?);
+    }
+    if headers.split("\r\n").any(|line| line.len() > 998) {
+        return Err(LIMIT.into());
+    }
+    validate(format!("{headers}\r\n").as_bytes(), false)?;
     Ok(Value::String(headers))
 }
 
@@ -152,7 +267,17 @@ pub(super) fn parse(raw: &[u8]) -> Result<Value, String> {
                 .content_type()
                 .and_then(|ct| Some(format!("{}/{}", ct.ctype(), ct.subtype()?)))
                 .unwrap_or_else(|| "application/octet-stream".into());
-            attachments.push(json!({"filename":part.attachment_name().unwrap_or(""),"contentType":kind,"dataBase64":STANDARD.encode(bytes)}));
+            let mut file = json!({"filename":part.attachment_name().unwrap_or(""),"contentType":kind,"dataBase64":STANDARD.encode(bytes)});
+            if let Some(cid) = part.content_id() {
+                file["contentId"] = cid.into();
+            }
+            if part
+                .content_disposition()
+                .is_some_and(|d| d.ctype().eq_ignore_ascii_case("inline"))
+            {
+                file["disposition"] = "inline".into();
+            }
+            attachments.push(file);
             continue;
         }
         let target = match part.kind() {
@@ -166,7 +291,21 @@ pub(super) fn parse(raw: &[u8]) -> Result<Value, String> {
         }
         target.get_or_insert_with(String::new).push_str(&body);
     }
+    let headers: Vec<_> = msg
+        .headers()
+        .iter()
+        .map(|header| {
+            json!({
+                "name":header.raw_name().to_ascii_lowercase(),
+                "value":String::from_utf8_lossy(header.raw_value()).replace(['\r','\n'],"").trim()
+            })
+        })
+        .collect();
     Ok(json!({
+        "messageId": msg.message_id(), "dateUnixSeconds":msg.date().map(|d|d.to_timestamp()),
+        "references":msg.references().into_iter().flat_map(|ids|ids.iter()).collect::<Vec<_>>(),
+        "inReplyTo":msg.in_reply_to().into_iter().flat_map(|ids|ids.iter()).collect::<Vec<_>>(),
+        "headers":headers, "bcc":mailboxes(msg.all_bcc())?,
         "from": mailboxes(msg.all_from())?, "to": mailboxes(msg.all_to())?, "cc": mailboxes(msg.all_cc())?,
         "replyTo": mailboxes(msg.reply_to().into_iter())?, "subject": msg.subject(), "text": text, "html": html,
         "attachments": attachments,

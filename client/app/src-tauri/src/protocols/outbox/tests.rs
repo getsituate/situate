@@ -315,3 +315,144 @@ async fn stream_slots_expire_on_inactivity_and_release_on_abort_stop_or_drop() {
     drop(state);
     assert_eq!(slots.available_permits(), 4);
 }
+
+#[test]
+fn drafts_preserve_bcc_thread_headers_dates_and_inline_content_without_making_bcc_sendable() {
+    let mut input = draft();
+    input["to"] = json!([]);
+    input["cc"] = json!([]);
+    let recipientless = headers(input.clone()).unwrap();
+    assert!(!recipientless.contains("\r\nTo:"));
+    input["bcc"] = json!([{"address":"private@example.test"}]);
+    input["messageId"] = json!("draft@example.test");
+    input["inReplyTo"] = json!(["parent@example.test"]);
+    input["references"] = json!(["root@example.test", "parent@example.test"]);
+    input["dateUnixSeconds"] = json!(1700000000);
+    input["headers"] = json!([{"name":"X-Label","value":"one"},{"name":"X-Label","value":"two"}]);
+    let mut raw = headers(input.clone()).unwrap();
+    raw.push_str(concat!(
+        "Content-Type: multipart/related; boundary=m\r\n\r\n",
+        "--m\r\nContent-Type: text/html\r\n\r\n<img src=cid:logo@example.test>\r\n",
+        "--m\r\nContent-Type: image/png\r\nContent-Disposition: inline; filename=logo.png\r\n",
+        "Content-ID: <logo@example.test>\r\nContent-Transfer-Encoding: base64\r\n\r\nAP8=\r\n--m--\r\n"
+    ));
+    let parsed = mime::parse(raw.as_bytes()).unwrap();
+    for key in [
+        "bcc",
+        "messageId",
+        "inReplyTo",
+        "references",
+        "dateUnixSeconds",
+    ] {
+        assert_eq!(parsed[key], input[key], "{key}");
+    }
+    assert_eq!(parsed["attachments"][0]["contentId"], "logo@example.test");
+    assert_eq!(parsed["attachments"][0]["disposition"], "inline");
+    let values: Vec<_> = parsed["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["name"] == "x-label")
+        .map(|h| h["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(values, ["one", "two"]);
+    assert_eq!(mime::validate(raw.as_bytes(), true).unwrap_err(), MALFORMED);
+}
+
+#[test]
+fn draft_metadata_cannot_inject_or_shadow_structural_headers() {
+    for name in [
+        "Bcc",
+        "Resent-BCC",
+        "From",
+        "X-Key:",
+        "Content-Type",
+        "Message-Id",
+        "Subject",
+        "Date",
+    ] {
+        let mut input = draft();
+        input["headers"] = json!([{"name":name,"value":"example"}]);
+        assert_eq!(headers(input).unwrap_err(), INVALID);
+    }
+    for (name, value) in [
+        ("messageId", json!("a@b>\r\nBcc: other")),
+        ("references", json!(["id with spaces@example.test"])),
+        ("dateUnixSeconds", json!(253402300800_u64)),
+        (
+            "headers",
+            json!([{"name":"X-Tag","value":"x\r\nBcc: hidden"}]),
+        ),
+    ] {
+        let mut input = draft();
+        input[name] = value;
+        assert_eq!(headers(input).unwrap_err(), INVALID);
+    }
+}
+
+fn session(state: &State, status: u16) -> Uuid {
+    let session = Session::fixture(
+        status,
+        r#"{"capabilities":["DSN","SIZE 4096"],"recipientCodes":[250,550],"commandLines":["ok"]}"#,
+    )
+    .unwrap();
+    let permit = state.connections.clone().try_acquire_owned().unwrap();
+    let reply = state.register(session, permit).unwrap();
+    assert_eq!(reply["capabilities"], json!(["DSN", "SIZE 4096"]));
+    serde_json::from_value(reply["id"].clone()).unwrap()
+}
+
+async fn send_fixture(state: &State, id: Uuid, allow_partial: bool) -> Result<Value, String> {
+    let envelope=serde_json::from_value(json!({"from":null,"to":["a@example.test","b@example.test"],"allowPartial":allow_partial,"returnContent":"HDRS"})).unwrap();
+    let stream =
+        serde_json::from_value(state.stage(smtp::Target::Session(id, envelope), true)?).unwrap();
+    state.write(stream, true, &STANDARD.encode("Subject: demo\r\n\r\nbody"))?;
+    let spool = state.take(stream, true)?;
+    let result = state
+        .run(id, true, async move |peer| spool.send(peer).await)
+        .await;
+    assert!(state.take(stream, true).is_err());
+    result
+}
+
+#[tokio::test]
+async fn smtp_checks_distinguish_partial_acceptance_and_consume_uncertain_transactions_once() {
+    let state = State::default();
+    let id = session(&state, 250);
+    assert!(state.touch(id, false).is_err());
+    let refused = send_fixture(&state, id, false).await.unwrap();
+    assert_eq!(
+        refused,
+        json!({"accepted":false,"recipients":[{"address":"a@example.test","code":250},{"address":"b@example.test","code":550}]})
+    );
+    let accepted = send_fixture(&state, id, true).await.unwrap();
+    assert_eq!(accepted["accepted"], true);
+    let id = session(&state, 354);
+    assert_eq!(
+        send_fixture(&state, id, true).await.unwrap_err(),
+        "native.plugins.smtpUncertain"
+    );
+    assert!(state.touch(id, true).is_err());
+    state.stop();
+    assert_eq!(state.connections.available_permits(), SLOTS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_commands_and_idle_sessions_drop_the_authenticated_connection() {
+    let state = State::default();
+    let active = session(&state, 250);
+    let idle = session(&state, 250);
+    let pending = state.run(active, true, async |_| std::future::pending().await);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), pending)
+            .await
+            .is_err()
+    );
+    assert!(state.touch(active, true).is_err());
+    state.touch(idle, true).unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(smtp::IDLE * 2).await;
+    tokio::task::yield_now().await;
+    assert!(state.touch(idle, true).is_err());
+    assert_eq!(state.connections.available_permits(), SLOTS);
+}

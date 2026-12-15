@@ -1,5 +1,7 @@
 use super::{INVALID, MAX_RECIPIENTS, address, field, mime};
 use crate::plugin_checks::HttpFixture;
+#[path = "session.rs"]
+pub(super) mod session;
 #[path = "smtp_spool.rs"]
 mod spool;
 #[path = "smtp_transport.rs"]
@@ -14,7 +16,7 @@ use lettre::{
     },
 };
 use serde::Deserialize;
-pub(super) use spool::Spool;
+pub(super) use spool::{Spool, Target};
 use std::{
     collections::HashMap,
     sync::{
@@ -61,7 +63,7 @@ pub(super) struct Settings {
     credential: String,
     #[serde(default)]
     auth: Auth,
-    envelope: Envelope,
+    envelope: Option<Envelope>,
 }
 
 struct Message<I> {
@@ -69,6 +71,11 @@ struct Message<I> {
     eight_bit: bool,
     utf8_headers: bool,
     failed: Arc<AtomicBool>,
+}
+
+enum Authenticated<'a> {
+    Server(Box<AsyncSmtpConnection>),
+    Check(&'a HttpFixture),
 }
 
 impl Settings {
@@ -89,21 +96,27 @@ impl Settings {
             .await
     }
 
-    fn validate(&self) -> Result<(Address, Vec<Address>), String> {
+    fn validate_connection(&self) -> Result<(), String> {
         field(&self.username, 512)?;
         field(&self.credential, 256)?;
         if self.port == 0
             || ServerName::try_from(self.host.as_str()).is_err()
             || self.username.is_empty()
             || self.credential.is_empty()
-            || self.envelope.to.is_empty()
-            || self.envelope.to.len() > MAX_RECIPIENTS
         {
             return Err(INVALID.into());
         }
-        let sender = address(&self.envelope.from)?;
-        let recipients = self
-            .envelope
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(Address, Vec<Address>), String> {
+        self.validate_connection()?;
+        let envelope = self.envelope.as_ref().ok_or(INVALID)?;
+        if envelope.to.is_empty() || envelope.to.len() > MAX_RECIPIENTS {
+            return Err(INVALID.into());
+        }
+        let sender = address(&envelope.from)?;
+        let recipients = envelope
             .to
             .iter()
             .map(|to| address(to))
@@ -118,6 +131,28 @@ impl Settings {
         (sender, recipients): (Address, Vec<Address>),
         message: Message<impl Iterator<Item = Vec<u8>>>,
     ) -> Result<(), String> {
+        match self
+            .open(responses, credential, message.failed.clone())
+            .await?
+        {
+            Authenticated::Server(mut connection) => {
+                submit(&mut connection, sender, recipients, message).await
+            }
+            Authenticated::Check(fixture) => match fixture.status {
+                250 => Ok(()),
+                400..=599 => Err(FAILED.into()),
+                354 => Err(UNCERTAIN.into()),
+                _ => Err(INVALID.into()),
+            },
+        }
+    }
+
+    async fn open<'a, F: Future<Output = Result<String, String>>>(
+        &self,
+        responses: Option<&'a HashMap<String, HttpFixture>>,
+        credential: impl FnOnce() -> F,
+        failed: Arc<AtomicBool>,
+    ) -> Result<Authenticated<'a>, String> {
         let credential = || async { timeout(IDLE, credential()).await.map_err(|_| FAILED)? };
         if let Some(responses) = responses {
             let scheme = match self.security {
@@ -131,22 +166,15 @@ impl Settings {
             if matches!(self.auth, Auth::Oauth) {
                 credential().await?;
             }
-            return match fixture.status {
-                250 => Ok(()),
-                400..=599 => Err(FAILED.into()),
-                354 => Err(UNCERTAIN.into()),
-                _ => Err(INVALID.into()),
-            };
+            return Ok(Authenticated::Check(fixture));
         }
         let secret = credential().await?;
         if secret.is_empty() || secret.len() > 16384 || secret.chars().any(char::is_control) {
             return Err(FAILED.into());
         }
         let encryption = Encryption::new(&self.security, &self.host)?;
-        let mut connection = self
-            .authenticate(encryption, secret, message.failed.clone())
-            .await?;
-        submit(&mut connection, sender, recipients, message).await
+        let connection = self.authenticate(encryption, secret, failed).await?;
+        Ok(Authenticated::Server(Box::new(connection)))
     }
 
     async fn authenticate(
@@ -269,6 +297,13 @@ async fn submit(
     {
         return Err(FAILED.into());
     }
+    deliver(connection, message).await
+}
+
+async fn deliver(
+    connection: &mut AsyncSmtpConnection,
+    message: Message<impl Iterator<Item = Vec<u8>>>,
+) -> Result<(), String> {
     // Only the terminator can commit DATA. A disconnect before EOF is a definite failure.
     let mut eof = false;
     let chunks = message.chunks.chain(std::iter::from_fn(|| {

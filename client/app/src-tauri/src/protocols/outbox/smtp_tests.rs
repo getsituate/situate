@@ -22,10 +22,10 @@ fn input(port: u16, security: Security, auth: Auth) -> Settings {
         auth,
         credential: "mail".into(),
         username: "user".into(),
-        envelope: Envelope {
+        envelope: Some(Envelope {
             from: "sender@example.test".into(),
             to: vec!["recipient@example.test".into()],
-        },
+        }),
     }
 }
 

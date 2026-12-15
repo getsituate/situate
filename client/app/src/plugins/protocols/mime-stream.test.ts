@@ -378,3 +378,129 @@ it("closes both iterators when the reader stops and never pulls the next block",
   }
   expect(closed).toHaveBeenCalledOnce();
 });
+
+it("streams a related HTML alternative with a CID and passes only draft headers to native", async () => {
+  const call = vi.fn().mockResolvedValue(sample);
+  const fields = {
+    ...draft,
+    to: [],
+    bcc: draft.to,
+    messageId: "id@example.test",
+    inReplyTo: ["prev@example.test"],
+    references: ["first@example.test", "prev@example.test"],
+    dateUnixSeconds: 1700000000,
+    headers: [{ name: "X-Label", value: "draft" }],
+  };
+  async function* related() {
+    yield { html: "<img src=cid:logo@example.test>" };
+    yield {
+      filename: "logo.png",
+      disposition: "inline" as const,
+      contentId: "logo@example.test",
+      contentType: "image/png",
+      bytes: chunks(Uint8Array.of(0, 255)),
+    };
+  }
+  const raw = create(call).mime.compose({
+    ...fields,
+    body: {
+      multipart: "alternative",
+      parts: [{ text: "Logo" }, { multipart: "related", parts: related() }],
+    },
+  });
+  const { events, bytes } = await collect(raw);
+  expect(call).toHaveBeenCalledWith("composeHeaders", { ...fields, cc: [] });
+  expect(events).toContainEqual({
+    type: "headers",
+    depth: 2,
+    headers: [
+      { name: "content-type", value: "image/png" },
+      { name: "content-disposition", value: 'inline; filename="logo.png"' },
+      { name: "content-id", value: "<logo@example.test>" },
+      { name: "content-transfer-encoding", value: "base64" },
+    ],
+  });
+  expect(bytes).toEqual([
+    ...encode("Logo<img src=cid:logo@example.test>"),
+    0,
+    255,
+  ]);
+});
+
+it("rejects multipart and content ID injection and closes nested producers on cancellation", async () => {
+  const file = {
+    filename: "logo.png",
+    contentType: "image/png",
+    bytes: Uint8Array.of(1),
+  };
+  for (const body of [
+    { multipart: "mixed\r\nBcc: other", parts: [file] },
+    { ...file, contentId: "id>\r\nBcc: other" },
+  ]) {
+    await expect(collect(compose({ ...draft, body }))).rejects.toThrow(
+      "native.plugins.mimeInvalid",
+    );
+  }
+  const closed = vi.fn();
+  async function* parts() {
+    try {
+      yield file;
+      throw new Error("read ahead");
+    } finally {
+      closed();
+    }
+  }
+  for await (const event of parseStream(
+    compose({ ...draft, body: { multipart: "mixed", parts: parts() } }),
+  )) {
+    if (event.type === "headers" && event.depth === 1) break;
+  }
+  expect(closed).toHaveBeenCalledOnce();
+});
+
+it("keeps typed content parameters separate from multipart framing", async () => {
+  const part = {
+    contentType: "text/calendar",
+    bytes: encode("BEGIN:VCALENDAR"),
+    parameters: { method: "REQUEST", charset: "utf-8" },
+  };
+  const { events, bytes } = await collect(
+    compose({
+      ...draft,
+      body: {
+        multipart: "related",
+        parameters: { type: "text/calendar" },
+        parts: [part],
+      },
+    }),
+  );
+  expect(events[0]).toMatchObject({
+    headers: expect.arrayContaining([
+      {
+        name: "content-type",
+        value: expect.stringContaining(
+          'multipart/related; type="text/calendar"; boundary=',
+        ),
+      },
+    ]),
+  });
+  expect(events[1]).toMatchObject({
+    headers: [
+      {
+        name: "content-type",
+        value: 'text/calendar; method="REQUEST"; charset="utf-8"',
+      },
+      { name: "content-transfer-encoding", value: "base64" },
+    ],
+  });
+  expect(bytes).toEqual([...part.bytes]);
+  const invalidParameters: Record<string, string>[] = [
+    { boundary: "other" },
+    { "X-Label": "\r\nBcc: other" },
+  ];
+  for (const parameters of invalidParameters) {
+    await expect(
+      collect(compose({ ...draft, body: { ...part, parameters } })),
+    ).rejects.toThrow("native.plugins.mimeInvalid");
+  }
+});

@@ -227,3 +227,82 @@ it("closes the producer and aborts on a rejected write", async () => {
   expect(call).toHaveBeenCalledTimes(3);
   expect(call).toHaveBeenLastCalledWith("abortSendStream", { id: "handle" });
 });
+
+it("reuses a session without copying credentials into messages or retrying DATA", async () => {
+  const call = vi.fn().mockImplementation(async (action) => {
+    switch (action) {
+      case "connect":
+        return { id: "session", capabilities: ["DSN", "SIZE 2000"] };
+      case "openSessionStream":
+        return "spool";
+      case "finishSendStream":
+        throw new Error("native.plugins.smtpUncertain");
+      case "command":
+        return { code: 250, lines: ["ok"] };
+    }
+  });
+  const session = await create(call).smtp.connect(submission);
+  expect(session.capabilities).toEqual(["DSN", "SIZE 2000"]);
+  await session.noop();
+  await session.reset();
+  await session.verify("user");
+  await session.expand("team");
+  await session.help("DSN");
+  await expect(session.command("XINFO", "STATUS")).resolves.toEqual({
+    code: 250,
+    lines: ["ok"],
+  });
+  const envelope = {
+    from: null,
+    to: [{ address: "a@example.test", notify: "NEVER" }],
+    envelopeId: "notice",
+  } as const;
+  await expect(session.send({ envelope, raw: submission.raw })).rejects.toThrow(
+    "native.plugins.smtpUncertain",
+  );
+  await session.close();
+  expect(call.mock.calls).toEqual([
+    [
+      "connect",
+      {
+        host: submission.host,
+        port: 587,
+        security: "starttls",
+        username: "user",
+        credential: "mailToken",
+        auth: "xoauth2",
+      },
+    ],
+    ["noop", { id: "session" }],
+    ["reset", { id: "session" }],
+    ["command", { id: "session", verb: "VRFY", argument: "user" }],
+    ["command", { id: "session", verb: "EXPN", argument: "team" }],
+    ["command", { id: "session", verb: "HELP", argument: "DSN" }],
+    ["command", { id: "session", verb: "XINFO", argument: "STATUS" }],
+    ["openSessionStream", { id: "session", envelope }],
+    ["writeSendStream", { id: "spool", chunk: "AP8=" }],
+    ["finishSendStream", { id: "spool" }],
+    ["close", { id: "session" }],
+  ]);
+});
+
+it("aborts only the staged message on a cancelled producer", async () => {
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ id: "session", capabilities: [] })
+    .mockResolvedValueOnce("spool")
+    .mockResolvedValue(null);
+  const session = await create(call).smtp.connect(submission);
+  async function* raw() {
+    yield Uint8Array.of(1);
+    throw new Error("cancelled");
+  }
+  await expect(
+    session.send({ envelope: submission.envelope, raw: raw() }),
+  ).rejects.toThrow("cancelled");
+  await session.noop();
+  expect(call.mock.calls.slice(3)).toEqual([
+    ["abortSendStream", { id: "spool" }],
+    ["noop", { id: "session" }],
+  ]);
+});
