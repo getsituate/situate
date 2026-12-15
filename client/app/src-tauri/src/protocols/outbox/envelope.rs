@@ -36,10 +36,16 @@ enum Recipient {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum ReversePath {
+    Mailbox(String),
+    Null,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(in super::super::super) struct Envelope {
-    #[serde(deserialize_with = "Option::deserialize")]
-    from: Option<String>,
+    from: ReversePath,
     to: Vec<Recipient>,
     return_content: Option<String>,
     envelope_id: Option<String>,
@@ -128,8 +134,8 @@ impl Envelope {
             return Err(INVALID.into());
         }
         let mut mail = match &self.from {
-            Some(sender) => format!("MAIL FROM:<{}>", address(sender)?),
-            None => "MAIL FROM:<>".to_owned(),
+            ReversePath::Mailbox(sender) => format!("MAIL FROM:<{}>", address(sender)?),
+            ReversePath::Null => "MAIL FROM:<>".to_owned(),
         };
         if eight_bit {
             require("8BITMIME")?;
@@ -228,6 +234,19 @@ mod tests {
             envelope.commands(&caps, 256, true, true).unwrap().mail,
             "MAIL FROM:<s@example.test> BODY=8BITMIME SMTPUTF8 SIZE=256"
         );
-        assert!(serde_json::from_value::<Envelope>(json!({"to":["a@example.test"]})).is_err());
+    }
+
+    #[test]
+    fn null_reverse_path_must_be_explicit() {
+        let mut input = json!({"to":["a@example.test"]});
+        assert!(serde_json::from_value::<Envelope>(input.clone()).is_err());
+        input["from"] = json!(false);
+        assert!(serde_json::from_value::<Envelope>(input.clone()).is_err());
+        input["from"] = json!(null);
+        let envelope: Envelope = serde_json::from_value(input).unwrap();
+        assert_eq!(
+            envelope.commands(&[], 256, false, false).unwrap().mail,
+            "MAIL FROM:<>"
+        );
     }
 }
