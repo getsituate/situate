@@ -216,6 +216,15 @@ export const invocationApi = {
       fromHttp: "Read an original from an HTTP URL with supplied headers.",
     },
   },
+  connections: {
+    summary:
+      "Keep a connection between calls to the same plugin service. Store only the lease in memory. It is not serializable and cannot outlive this plugin instance. Ordinary connections still end with the call.",
+    members: {
+      open: "Supply a stable account key and a callback that opens and returns one IMAP session, HTTP response, WebSocket or TCP/TLS socket. The callback receives the managed openers. Setup has 60 seconds. Keep at most 16 leases. idleTimeoutMs defaults to 300000 and accepts 1–1800000. Transport timeouts and server limits still apply.",
+      resume: "In a later call with the same account, caller and execution mode, obtain a fresh handle to the existing transport. Only one invocation can use it at a time. Resume does not reconnect or replay a request. Discard an expired lease. Check the remote state before repeating an interrupted write.",
+      release: "End the lease and close its transport. Use the same account key. This does not undo earlier changes or confirm a pending write.",
+    },
+  },
   ...httpApi,
   ...oauthApi,
   ...imapApi,

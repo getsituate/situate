@@ -12,7 +12,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-mod secrets;
+pub(super) mod secrets;
 mod transport;
 mod upload;
 use transport::{Download, Target};

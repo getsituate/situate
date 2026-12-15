@@ -207,9 +207,7 @@ pub(super) fn resource_url(url: &Url, connection: &str) -> Outcome<Url> {
     if url.scheme() != "wss" || connection.trim().is_empty() {
         return Err(INVALID);
     }
-    let mut resource = url.clone();
-    resource.set_scheme("https").map_err(|_| INVALID)?;
-    Ok(resource)
+    oauth::websocket_target(url).map_err(|_| INVALID)
 }
 
 pub(super) fn authorize(request: &mut Upgrade, grant: HttpGrant) -> Outcome<Vec<Secret>> {

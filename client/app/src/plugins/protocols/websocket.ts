@@ -1,6 +1,7 @@
 import { serviceError } from "./errors";
 import { decodeBytes, encodeBytes } from "./bytes";
-import type { ProtocolCall } from "./transport";
+import { bindConnection } from "../connection-binding";
+import { protocolCall, type ProtocolCall } from "./transport";
 
 export interface WebSocketOptions {
   maxMessageBytes?: number;
@@ -227,7 +228,9 @@ export function create(call: ProtocolCall): Services {
             : !options?.protocols?.includes(protocol))
         )
           throw serviceError("native.plugins.networkFailed");
-        return connection(call, id, limit, protocol);
+        return bindConnection(connection(call, id, limit, protocol), (request) =>
+          connection(protocolCall("websocket", request), id, limit, protocol),
+        );
       },
     },
   };

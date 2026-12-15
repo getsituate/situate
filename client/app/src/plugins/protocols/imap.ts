@@ -6,7 +6,8 @@ import {
   type ByteSource,
 } from "./bytes";
 import { operations } from "./imap-commands";
-import type { ProtocolCall } from "./transport";
+import { bindConnection } from "../connection-binding";
+import { protocolCall, type ProtocolCall } from "./transport";
 
 export interface ImapConnection {
   host: string;
@@ -366,7 +367,9 @@ export function create(call: ProtocolCall): Services {
         const { id } = await call<{ id: string }>("connect", {
           connection: account(connection),
         });
-        return session(call, id);
+        return bindConnection(session(call, id), (request) =>
+          session(protocolCall("imap", request), id),
+        );
       },
     },
   };

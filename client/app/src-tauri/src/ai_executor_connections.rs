@@ -35,7 +35,7 @@ struct Entry {
     origin: InvocationOrigin,
     caller: Option<(String, String)>,
     owner: Option<String>,
-    lost: Arc<AtomicBool>,
+    lost: Arc<Mutex<Option<&'static str>>>,
     transports: Arc<Transports>,
     idle: Duration,
     ready: bool,
@@ -53,8 +53,8 @@ impl Transports {
 impl Drop for Entry {
     fn drop(&mut self) {
         self.transports.network.stop();
-        if self.transports.protocols.stop() {
-            self.lost.store(true, Ordering::Release);
+        if let Some(error) = self.transports.protocols.stop() {
+            self.lost.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
         }
         self.changed.notify_one();
     }
@@ -253,11 +253,11 @@ impl Invocation {
         }
     }
 
-    pub(super) fn finish_connections(&self, state: &InvocationState) -> bool {
+    pub(super) fn finish_connections(&self, state: &InvocationState) -> Option<&'static str> {
         let park = matches!(state.terminal, Some(Terminal::Result(_)))
             && !self.cancel.is_cancelled()
             && state.pending == 0
-            && !self.connection_lost.load(Ordering::Acquire)
+            && self.connection_lost.lock().unwrap_or_else(|e| e.into_inner()).is_none()
             && !state.has_failed_host_effect();
         self.connections
             .0
@@ -267,13 +267,13 @@ impl Invocation {
                 if entry.owner.as_ref() != Some(&self.id) {
                     return true;
                 }
-                if !park || !entry.ready || entry.pending != 0 {
+                if !park || !entry.ready || entry.pending != 0 || entry.transports.protocols.mailbox_write_pending() {
                     return false;
                 }
                 entry.owner = None;
                 true
             });
-        self.connection_lost.swap(false, Ordering::AcqRel)
+        self.connection_lost.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
 

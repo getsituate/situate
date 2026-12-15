@@ -10,7 +10,8 @@ import {
   type ByteSource,
   type ByteStream,
 } from "./bytes";
-import type { ProtocolCall } from "./transport";
+import { bindConnection } from "../connection-binding";
+import { protocolCall, type ProtocolCall } from "./transport";
 
 export type HttpWriteMethod =
   | "POST"
@@ -137,7 +138,7 @@ function response(
     }
   }
 
-  return {
+  const handle: HttpResponse = {
     status,
     ok: status >= 200 && status < 300,
     headers,
@@ -154,6 +155,9 @@ function response(
     },
     close,
   };
+  return bindConnection(handle, (request) =>
+    response(protocolCall("http", request), { id, status, headers }),
+  );
 }
 
 export function create(call: ProtocolCall): Services {

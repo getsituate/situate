@@ -139,7 +139,7 @@ struct Invocation {
     interactive: bool,
     check_owner: String,
     connections: connections::Connections,
-    connection_lost: Arc<AtomicBool>,
+    connection_lost: Arc<Mutex<Option<&'static str>>>,
     origin: InvocationOrigin,
     network: network::Network,
     protocols: protocols::Protocols,
@@ -155,8 +155,8 @@ impl Invocation {
     fn stop_transports(&self, state: &mut InvocationState) {
         self.network.stop();
         let interrupted = self.protocols.stop();
-        if self.finish_connections(state) || interrupted {
-            state.observe(json!({"operation":"protocol","uncertain":true,"error":"native.plugins.httpUncertain"}));
+        if let Some(error) = self.finish_connections(state).or(interrupted) {
+            state.observe(json!({"operation":"protocol","uncertain":true,"error":error}));
         }
     }
 

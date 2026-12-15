@@ -40,7 +40,7 @@ function binding<T extends Connection>(lease: ConnectionLease<T>): Binding<T> {
   return entry as Binding<T>;
 }
 
-function openers(request: ConnectionRequest, signal: AbortSignal) {
+function openers(request: ConnectionRequest, signal: AbortSignal, idleTimeoutMs: number) {
   const { imap } = imapServices(protocolCall("imap", request));
   const { websocket } = websocketServices(protocolCall("websocket", request));
   const { http } = httpServices(protocolCall("http", request));
@@ -58,7 +58,11 @@ function openers(request: ConnectionRequest, signal: AbortSignal) {
   }
   return {
     services: {
-      imap: { connect: once(imap.connect) },
+      imap: {
+        connect: once((settings: Parameters<typeof imap.connect>[0]) =>
+          imap.connect({ idleTimeoutMs, ...settings }),
+        ),
+      },
       websocket: { connect: once(websocket.connect) },
       http: { request: once(http.request) },
       network: {
@@ -96,7 +100,7 @@ export function managedConnections(
           idleTimeoutMs,
         });
         try {
-          const { services, opened } = openers(scoped(id), signal);
+          const { services, opened } = openers(scoped(id), signal, idleTimeoutMs);
           const connection = await connect(services);
           const rebind = connectionBinding(connection);
           if (!rebind || connection !== (await opened()))

@@ -371,15 +371,7 @@ pub(super) async fn http_grant(
     }
 }
 
-pub(super) async fn websocket_grant(
-    access: &Access<'_>,
-    connection: &str,
-    url: &Url,
-) -> Result<HttpGrant, String> {
-    http_grant(access, connection, &websocket_target(url)?, None).await
-}
-
-fn websocket_target(url: &Url) -> Result<Url, String> {
+pub(super) fn websocket_target(url: &Url) -> Result<Url, String> {
     if url.scheme() != "wss" {
         return Err(INVALID.into());
     }

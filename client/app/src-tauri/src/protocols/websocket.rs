@@ -270,22 +270,22 @@ impl State {
         responses: Option<&Responses>,
         access: Option<&Access<'_>>,
     ) -> Result<Value, String> {
-        let id = {
-            let mut sockets = self.current.lock().map_err(|_| FAILED)?;
+        {
+            let sockets = self.current.lock().map_err(|_| FAILED)?;
             if sockets.open.len() >= MAX_SOCKETS || sockets.last_id == (1 << 53) - 1 {
                 return Err(LIMIT.into());
             }
-            sockets.last_id += 1;
-            sockets.last_id
-        };
+        }
         let (socket, protocol) = options.connect(responses, access).await?;
         let mut sockets = self.current.lock().map_err(|_| FAILED)?;
         if self.stopped.is_cancelled() {
             return Err(CANCELLED.into());
         }
-        if sockets.open.len() >= MAX_SOCKETS {
+        if sockets.open.len() >= MAX_SOCKETS || sockets.last_id == (1 << 53) - 1 {
             return Err(LIMIT.into());
         }
+        sockets.last_id += 1;
+        let id = sockets.last_id;
         sockets.open.insert(id, Arc::new(socket));
         Ok(match protocol {
             Some(protocol) => json!({"socketId":id,"protocol":protocol}),

@@ -186,15 +186,23 @@ impl Protocols {
         }
     }
 
-    pub(super) fn stop(&self) -> bool {
+    pub(super) fn mailbox_write_pending(&self) -> bool {
+        self.imap.write_pending()
+    }
+
+    pub(super) fn stop(&self) -> Option<&'static str> {
         self.stopped.cancel();
         let interrupted_upload = self.http.stop();
         self.oauth.stop();
-        self.imap.stop();
+        let interrupted_mail = self.imap.stop();
         self.pop3.stop();
         self.outbox.stop();
         self.websocket.stop();
-        interrupted_upload
+        if interrupted_mail {
+            Some("native.plugins.imapUncertain")
+        } else {
+            interrupted_upload.then_some("native.plugins.httpUncertain")
+        }
     }
 
     pub(super) async fn execute(
@@ -248,11 +256,13 @@ impl Protocols {
         };
         token.cancel();
         let _drained = access.storage.lock().await;
-        // A read can rotate a refresh token. The provider may have consumed
-        // the previous token even if cancellation dropped the response.
+        if matches!(protocol, Protocol::Imap) && result.is_err() && self.imap.write_pending() {
+            return Err("native.plugins.imapUncertain".into());
+        }
         if access.pop3_writing.into_inner() {
             return Err(pop3::UNCERTAIN.into());
         }
+        // A read can rotate a refresh token before cancellation drops the reply.
         if access.revoking.into_inner() {
             return Err("native.plugins.oauthRevokeUncertain".into());
         }

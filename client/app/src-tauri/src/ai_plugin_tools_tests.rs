@@ -310,6 +310,7 @@ fn sdk_index_lists_topics_and_exact_lookup_returns_their_contract() {
         ("sdk-view", "host.chat.openDraft"),
         ("sdk-service", "context.files.readMany"),
         ("sdk-service", "context.network.request"),
+        ("sdk-service", "context.connections.resume"),
         ("sdk-service", "context.http.request"),
         ("sdk-service", "context.oauth.authorize"),
         ("sdk-service", "context.imap.connect"),
