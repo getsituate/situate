@@ -61,15 +61,11 @@ function close() {
     border: 1px solid Highlight;
   }
 }
-.situate-info-popover {
-  padding: var(--situate-space-3);
-  font-size: var(--situate-text-small);
+.situate-info-popover > p {
+  margin: var(--situate-space-2) var(--situate-space-3);
   overflow-wrap: anywhere;
 }
-.situate-info-popover p {
-  margin: 0;
-}
-.situate-info-actions {
-  margin-block-start: var(--situate-space-2);
+.situate-info-popover > p:not(:last-child) {
+  margin-block-end: var(--situate-space-1);
 }
 </style>

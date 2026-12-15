@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "info-popover-spacing",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "info-popover-spacing",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Spacing in info boxes",
+          "paragraphs": [
+            "Explanations have more space around the edges and line up with the button below them."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "info-popover-spacing",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Abstände in Infoboxen",
+          "paragraphs": [
+            "Der Text hat mehr Abstand zum Rand. Die Beschriftung der Schaltfläche darunter ist jetzt linksbündig am Text ausgerichtet."
+          ]
+        }
+      ]
+    }
+  }
+}
