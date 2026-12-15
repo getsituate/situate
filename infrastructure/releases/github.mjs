@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { setTimeout } from "node:timers/promises";
 
 export const RELEASE_REPOSITORY = "getsituate/situate";
 
@@ -14,8 +15,12 @@ function assertGitHubId(value) {
   );
 }
 
+const networkTimeout =
+  /(?:connect: (?:operation|connection) timed out|i\/o timeout|TLS handshake timeout)$/iu;
+
 export function githubAdapter({
   execute = execFileSync,
+  delay = setTimeout,
   environment = process.env,
 } = {}) {
   const env = Object.fromEntries(
@@ -23,7 +28,7 @@ export function githubAdapter({
       .filter((name) => Object.hasOwn(environment, name))
       .map((name) => [name, environment[name]]),
   );
-  const api = (
+  const api = async (
     repository,
     path,
     { method = "GET", body, binary = false, paginate = false } = {},
@@ -41,27 +46,43 @@ export function githubAdapter({
       path,
     ];
     if (body !== undefined) args.push("--input", "-");
-    return execute("gh", args, {
+    const options = {
       env,
       input: body === undefined ? undefined : JSON.stringify(body),
       encoding: binary ? undefined : "utf8",
       maxBuffer: 1024 * 1024 * 1024,
       stdio: ["pipe", "pipe", "pipe"],
-    });
+    };
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return execute("gh", args, options);
+      } catch (error) {
+        if (
+          method !== "GET" ||
+          attempt >= 3 ||
+          error.signal ||
+          !networkTimeout.test(String(error.stderr).trimEnd())
+        )
+          throw error;
+        await delay(attempt * 1000);
+      }
+    }
   };
-  const json = (repo, path, options) => JSON.parse(api(repo, path, options));
+  const json = async (repo, path, options) =>
+    JSON.parse(await api(repo, path, options));
   return {
     async getRelease(repo, id) {
       assertGitHubId(id);
       return json(repo, `repos/${repo}/releases/${id}`);
     },
     async listReleases(repo) {
-      return json(repo, `repos/${repo}/releases?per_page=100`, {
+      const pages = await json(repo, `repos/${repo}/releases?per_page=100`, {
         paginate: true,
-      }).flat();
+      });
+      return pages.flat();
     },
     async getTag(repo, tag) {
-      const ref = json(
+      const ref = await json(
         repo,
         `repos/${repo}/git/ref/tags/${encodeURIComponent(tag)}`,
       );
@@ -70,7 +91,10 @@ export function githubAdapter({
         "tag",
         "Release reservation must be annotated",
       );
-      const object = json(repo, `repos/${repo}/git/tags/${ref.object.sha}`);
+      const object = await json(
+        repo,
+        `repos/${repo}/git/tags/${ref.object.sha}`,
+      );
       assert.equal(
         object.object.type,
         "commit",
