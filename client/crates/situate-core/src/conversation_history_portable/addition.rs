@@ -32,7 +32,7 @@ pub(crate) fn conversation_addition(
         return Ok(None);
     }
     let mut budget = usize::try_from(byte_limit).unwrap_or(usize::MAX);
-    let record = read_conversation(&incoming_root, id, &mut budget)?;
+    let mut record = stream::Chat::read(&incoming_root, id, &mut budget)?;
     // The full canonical view without the new conversation must be the exact base,
     // including the attachments referenced by all existing conversations.
     if &stream::view_digest(
@@ -47,7 +47,7 @@ pub(crate) fn conversation_addition(
         return Ok(None);
     }
     let mut attachments = Attachments::new();
-    record.validate_profile(&mut attachments, true)?;
+    record.validate(id, &mut attachments)?;
     Ok(Some(Addition {
         id: id.clone(),
         attachments: attachments.into_keys().collect(),
@@ -57,7 +57,8 @@ pub(crate) fn conversation_addition(
 #[cfg(target_os = "macos")]
 pub(crate) struct Continuation {
     pub(crate) id: String,
-    pub(crate) suffix: String,
+    pub(crate) prefix_bytes: u64,
+    pub(crate) suffix_bytes: u64,
     pub(crate) attachments: Vec<String>,
 }
 
@@ -78,21 +79,19 @@ pub(crate) fn history_extension(
     let mut budget = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut remote_budget = budget;
     for id in ids {
-        let old = read_conversation(&left, &id, &mut budget)?;
-        let next = read_conversation(&right, &id, &mut remote_budget)?;
-        if old == next {
+        let mut old = stream::Chat::read(&left, &id, &mut budget)?;
+        let mut next = stream::Chat::read(&right, &id, &mut remote_budget)?;
+        if old.length > next.length || !matches_prefix(&mut old, &mut next)? {
+            return Ok(None);
+        }
+        if old.length == next.length && old.metadata == next.metadata && old.archive == next.archive
+        {
             continue;
         }
-        if result.is_some() || old.archive != next.archive {
+        if result.is_some() || old.archive != next.archive || old.length == next.length {
             return Ok(None);
         }
-        let Some(suffix) = next
-            .history
-            .strip_prefix(&old.history)
-            .filter(|s| !s.is_empty())
-        else {
-            return Ok(None);
-        };
+        let suffix_bytes = next.length - old.length;
         let before: ConversationMetadata =
             serde_json::from_str(&old.metadata).map_err(|_| invalid())?;
         let after: ConversationMetadata =
@@ -102,16 +101,21 @@ pub(crate) fn history_extension(
             || after.development.is_some()
             || before.legacy_draft.is_some()
             || after.legacy_draft.is_some()
-            || !extends_selected_tip(suffix, &before, &after)?
+            || !extends_selected_tip(
+                stream::Lines::new(&mut next.history, suffix_bytes),
+                &before,
+                &after,
+            )?
             || has_retained_work(base, &id)?
         {
             return Ok(None);
         }
         let mut attachments = Attachments::new();
-        next.validate_profile(&mut attachments, true)?;
+        next.validate(&id, &mut attachments)?;
         result = Some(Continuation {
             id,
-            suffix: suffix.to_owned(),
+            prefix_bytes: old.length,
+            suffix_bytes,
             attachments: attachments.into_keys().collect(),
         });
     }
@@ -119,14 +123,31 @@ pub(crate) fn history_extension(
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn matches_prefix(old: &mut stream::Chat, next: &mut stream::Chat) -> io::Result<bool> {
+    let mut left = [0; 32 * 1024];
+    let mut right = [0; 32 * 1024];
+    let mut remaining = old.length;
+    while remaining != 0 {
+        let size = remaining.min(left.len() as u64) as usize;
+        old.history.read_exact(&mut left[..size])?;
+        next.history.read_exact(&mut right[..size])?;
+        if left[..size] != right[..size] {
+            return Ok(false);
+        }
+        remaining -= size as u64;
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "macos")]
 fn extends_selected_tip(
-    suffix: &str,
+    mut suffix: stream::Lines<impl Read>,
     before: &ConversationMetadata,
     after: &ConversationMetadata,
 ) -> io::Result<bool> {
     let mut tip = before.selected_entry_id.clone();
-    for line in suffix.lines() {
-        let entry: HistoryEntry = serde_json::from_str(line).map_err(|_| invalid())?;
+    while let Some(line) = suffix.next()? {
+        let entry: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
         if entry.parent_id != tip {
             return Ok(false);
         }
@@ -147,11 +168,17 @@ fn has_retained_work(storage: &Storage, id: &str) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn retained_history(storage: &Storage, id: &str, appended: usize) -> io::Result<String> {
-    let root = portable_root(storage)?.ok_or_else(invalid)?;
-    let history = read_conversation(&root, id, &mut (MAX_METADATA + MAX_HISTORY + 5))?.history;
-    if history.len().saturating_add(appended) > MAX_HISTORY {
-        return Err(io::ErrorKind::FileTooLarge.into());
+pub(crate) fn copy_retained_history(
+    directory: &Dir,
+    budget: u64,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let (history, length) = stream::history_file(directory)?;
+    if length > budget {
+        return Err(stream::too_large());
     }
-    Ok(history)
+    if io::copy(&mut history.take(length), out)? != length {
+        return Err(invalid());
+    }
+    Ok(())
 }

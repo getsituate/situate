@@ -16,12 +16,19 @@ import {
   SituateInput,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
-import { syncAccountDeletion } from "./account-deletion";
+import { syncAccountDeletion as requestDeletion } from "./account-deletion";
 import type { RestoreAccount } from "./restore";
 import SyncIdentity from "./SyncIdentity.vue";
-import { syncName } from "./sync-names";
+import { workspaceLabel, type DisplayNames } from "./display-names";
 
-const props = defineProps<{ email: string; canDownload: boolean }>();
+const props = defineProps<{
+  email: string;
+  scope?: string;
+  canDownload: boolean;
+}>();
+const scope = props.scope;
+const syncAccountDeletion = (request: Parameters<typeof requestDeletion>[0]) =>
+  requestDeletion(request, scope);
 const emit = defineEmits<{
   close: [];
   deleted: [];
@@ -36,12 +43,14 @@ const code = ref("");
 const rejected = ref(false);
 const error = ref("");
 const terminal = ref<"close" | "deleted">();
-const review = ref<{
-  flow: string;
-  account: string;
-  device: string;
-  copies: string[];
-}>();
+const review = ref<
+  DisplayNames & {
+    flow: string;
+    account: string;
+    device: string;
+    copies: string[];
+  }
+>();
 const copies = computed(() => review.value?.copies ?? []);
 let active = true;
 
@@ -196,7 +205,9 @@ async function confirm() {
       </h2>
     </template>
     <p :id="`${id}-account`">
-      <strong>{{ email }}</strong>
+      <strong
+        ><bdi data-localization-content="user">{{ email }}</bdi></strong
+      >
     </p>
     <form v-if="step === 'code'" :id="`${id}-code`" @submit.prevent="verify">
       <SituateField
@@ -231,7 +242,10 @@ async function confirm() {
           class="affected-workspaces"
         >
           <li v-for="copy in copies" :key="copy">
-            <SyncIdentity kind="workspace" :name="syncName(copy, copies)" />
+            <SyncIdentity
+              kind="workspace"
+              :name="workspaceLabel(copy, review)"
+            />
           </li>
         </ul>
         <p v-else>{{ t("syncRestore.noCopies") }}</p>
@@ -278,6 +292,9 @@ async function confirm() {
 </template>
 
 <style scoped>
+bdi {
+  overflow-wrap: anywhere;
+}
 .affected-workspaces {
   max-block-size: 12rem;
   overflow: auto;

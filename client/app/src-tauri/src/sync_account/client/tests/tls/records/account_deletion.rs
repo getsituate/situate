@@ -1,10 +1,10 @@
 use situate_sync_protocol::{
     CopyCatalogPage, CopyCatalogRequest, CopyCatalogRow, CopyCatalogState, CopyDeviceStatus,
-    ReservationRequest, ReservationResponse,
+    LabelRequest, Labels, ReservationRequest, ReservationResponse,
 };
 
 use super::*;
-use crate::sync_account::deletion_ipc::{Action as Delete, Reply as Deletion};
+use crate::sync_account::deletion_ipc::{Action as Delete, Origin, Reply as Deletion};
 
 const WINDOW: &str = "main";
 const ACCOUNT_TEXT: &str = "00112233-4455-4677-8899-aabbccddeeff";
@@ -80,12 +80,15 @@ async fn account_deletion_sends_once_and_requires_the_original_204() {
         let launch = tls.read().await;
         let client = fixture_client(&launch, "a", NAMESPACE);
         sign_in(&mut tls, "a", &client, data.path(), &vault).await;
-        let perform = |window, request| {
+        let perform = |window: &str, request| {
             client.deletion.perform(
                 &client,
                 data.path(),
                 vault.clone(),
-                window,
+                Origin {
+                    window: window.to_owned(),
+                    generation: None,
+                },
                 &|| true,
                 request,
             )
@@ -125,14 +128,28 @@ async fn account_deletion_sends_once_and_requires_the_original_204() {
         .encode(catalog)
         .unwrap();
         let catalog = records(&catalog.encode(), &catalog_reply);
+        let labels = LabelRequest::Read {
+            scope: AccountScope {
+                service: scope.service,
+                account: owner.account,
+            },
+            copies: vec![scope.copy],
+            devices: Vec::new(),
+        };
+        let names = Labels {
+            copies: [(scope.copy, "Garden notes".into())].into(),
+            ..Labels::default()
+        };
+        let labels = records(&labels.encode().unwrap(), &names.encode(&labels).unwrap());
         let Ok(Deletion::Review {
             flow,
             account,
             copies,
+            names,
             ..
         }) = exchange(
             &mut tls,
-            &[&identify, &catalog],
+            &[&identify, &catalog, &labels],
             perform(
                 WINDOW,
                 Delete::Review {
@@ -147,12 +164,33 @@ async fn account_deletion_sends_once_and_requires_the_original_204() {
         assert_eq!(account.to_string(), ACCOUNT_TEXT);
         assert_eq!(copies, [uuid::Uuid::from_bytes(*scope.copy.as_bytes())]);
         assert_eq!(
+            names.workspace_names.get(&copies[0]).map(String::as_str),
+            Some("Garden notes")
+        );
+        assert_eq!(
             perform(WINDOW, Delete::Confirm { flow }).await,
             Err(Reason::InvalidInput)
         );
         assert_eq!(
             perform("workspace-other", Delete::SendCode { flow }).await,
             Err(Reason::Expired)
+        );
+        assert_eq!(
+            client
+                .deletion
+                .perform(
+                    &client,
+                    data.path(),
+                    vault.clone(),
+                    Origin {
+                        window: WINDOW.into(),
+                        generation: None
+                    },
+                    &|| false,
+                    Delete::SendCode { flow },
+                )
+                .await,
+            Err(Reason::Unavailable)
         );
         let payload = json!({"challengeId": DELETION_ID}).to_string();
         let code_reply = format!(

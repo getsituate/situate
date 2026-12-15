@@ -34,6 +34,7 @@ type Check = Arc<dyn Fn() -> bool + Send + Sync>;
 const UNAVAILABLE: &str = "syncPairing.unavailable";
 const FAILED: &str = "syncPairing.failed";
 const CLOSED: &str = "syncPairing.closed";
+const ACCOUNT_BUSY: &str = "syncManagement.busy";
 
 #[derive(Default)]
 pub(crate) struct Sessions(Mutex<HashMap<String, Arc<Slot>>>);
@@ -197,10 +198,15 @@ pub(super) async fn dispatch(
             after,
             offer,
         } => {
-            return approver::open(app, window, &scope, &data, namespace)
+            let result = approver::open(app, window, &scope, &data, namespace)
                 .await?
                 .join(&service, &sessions, &email, after, offer)
                 .await;
+            // Local account admission can fail before the approver writes its commitment.
+            return match result {
+                Err(cause) if cause == ACCOUNT_BUSY => Ok(Reply::AccountBusy),
+                result => result,
+            };
         }
         Request::Poll { attempt } => (attempt, Action::Poll),
         Request::ConfirmMatch { attempt } => (attempt, Action::ConfirmMatch),
@@ -379,7 +385,7 @@ fn failure_event(stage: &'static str, error: &PairingError) -> EventInput {
 fn pairing_failure(error: PairingError) -> &'static str {
     match error {
         PairingError::Busy => "syncPairing.busy",
-        PairingError::Transport(RecordError::Busy) => "syncManagement.busy",
+        PairingError::Transport(RecordError::Busy) => ACCOUNT_BUSY,
         PairingError::Expired => "syncPairing.expired",
         PairingError::Closed => CLOSED,
         PairingError::Unavailable => UNAVAILABLE,

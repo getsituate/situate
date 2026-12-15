@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Seek, SeekFrom};
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::OpenOptions;
@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     conversation_history::portable::{
-        Continuation, history_extension, identities, retained_history,
+        Continuation, copy_retained_history, history_extension, identities,
     },
     durable_storage::{exchange_directory_names, sync_directory},
 };
@@ -103,20 +103,37 @@ impl ConversationContinuation<'_> {
                 return Err(io::ErrorKind::Unsupported.into());
             }
         }
-        let history = retained_history(destination, id, self.changes.suffix.len())?;
         let stage = open_records(self.stage, "portable-validation")?;
         let source = stage.dir.open_dir_nofollow("conversations")?;
         let replacement = source.open_dir_nofollow(&wire)?;
         identities::localize(&replacement, &identities)?;
+        let mut suffix = replacement.open_with(
+            "history.jsonl",
+            OpenOptions::new().read(true).follow(FollowSymlinks::No),
+        )?;
+        let limit = self
+            .limit
+            .checked_sub(self.changes.suffix_bytes)
+            .ok_or_else(invalid_bundle)?;
+        if suffix.metadata()?.len() != self.changes.prefix_bytes + self.changes.suffix_bytes {
+            return Err(invalid_bundle());
+        }
+        suffix.seek(SeekFrom::Start(self.changes.prefix_bytes))?;
         let mut options = OpenOptions::new();
         options
             .write(true)
-            .truncate(true)
+            .create_new(true)
             .follow(FollowSymlinks::No);
-        let mut file = replacement.open_with("history.jsonl", &options)?;
-        file.write_all(history.as_bytes())?;
-        file.write_all(self.changes.suffix.as_bytes())?;
+        situate_host::fs::private_file_options(&mut options);
+        let mut file = replacement.open_with("history.tmp", &options)?;
+        copy_retained_history(&current, limit, &mut file)?;
+        if io::copy(&mut suffix.take(self.changes.suffix_bytes), &mut file)?
+            != self.changes.suffix_bytes
+        {
+            return Err(invalid_bundle());
+        }
         file.sync_all()?;
+        replacement.rename("history.tmp", &replacement, "history.jsonl")?;
         sync_directory(&replacement)?;
         publish_attachments(&stage.dir, &destination.dir, &self.changes.attachments)?;
         // Metadata and its selected history must become visible together.

@@ -129,6 +129,11 @@ impl Store {
             ],
         )?;
         tx.execute(
+            "INSERT INTO v1_workspace_names (copy_id, name)
+             SELECT $1, name FROM v1_workspace_names WHERE copy_id = $2",
+            &[&successor, &old_copy],
+        )?;
+        tx.execute(
             "INSERT INTO v1_restarts (successor_id, old_copy_id, account_id, caller_id, reservation_operation, old_tip, cutover, allowance)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             &[&successor, &old_copy, &session.account, &session.device, &&operation[..], &&old_tip[..], &&cutover[..], &allowance],

@@ -461,6 +461,7 @@ for (const [matches, authorization, reconnectOnly] of [
     let offlineBytesVerified = false;
     const reconnectStages = [];
     const waitCloseStages = [];
+    let signOutPending = false;
     const bridge = await pairBridge(
       path,
       {
@@ -496,6 +497,7 @@ for (const [matches, authorization, reconnectOnly] of [
         observeReconnect: async (stage, binding, copy) => {
           reconnectStages.push([stage, binding, copy]);
         },
+        signOutPending: async () => signOutPending,
         observeWaitClose: async (stage, value) => {
           waitCloseStages.push([stage, value]);
         },
@@ -517,14 +519,6 @@ for (const [matches, authorization, reconnectOnly] of [
       const fresh = "98".repeat(32);
       const code = "12AB-CD34";
       assert.equal(await send(`publisher references ${copy}:${approver}`), "");
-      if (reconnectOnly) {
-        const labels = Buffer.from("Flora Jade Iris:Mira Dune Amber").toString(
-          "hex",
-        );
-        assert.equal(await send(`receiver names ${labels}`), "!");
-        assert.equal(await send(`publisher names ${labels}`), "");
-        assert.equal(await send("receiver names"), labels);
-      }
       assert.equal(await send(`receiver offer ${requester}:${fresh}`), "!");
       assert.equal(
         await send(`receiver deniedOffer ${approver}:${denied}`),
@@ -677,7 +671,17 @@ for (const [matches, authorization, reconnectOnly] of [
           ["unreadableSync", "1"],
           ["unreadableClosed", "1"],
         ]);
-        assert.deepEqual(gate, [false, true]);
+        assert.equal(await send("receiver signOutOnline 1"), "!");
+        assert.equal(await send("receiver signOutOffline 1"), "");
+        assert.equal(await send("receiver signOutOnline 1"), "!");
+        signOutPending = true;
+        assert.equal(await send("receiver signOutOnline 1"), "");
+        assert.equal(await send("receiver signOutCleared"), "");
+        assert.equal(await send("receiver signOutDone 1"), "!");
+        signOutPending = false;
+        assert.equal(await send("receiver signOutCleared"), "1");
+        assert.equal(await send("receiver signOutDone 1"), "");
+        assert.deepEqual(gate, [false, true, false, true]);
         return;
       }
       assert.equal(await send(`publisher ownerBase ${ownerBinding}`), "!");

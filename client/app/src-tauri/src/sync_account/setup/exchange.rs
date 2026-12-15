@@ -366,6 +366,13 @@ async fn exchange_bound(
         }
         return Ok(Exchange::RemoteCurrent);
     }
+    if !check() {
+        return Err(ExchangeError::Closed);
+    }
+    let capture = records
+        .prepare_unlocked(|| session.capture())
+        .await?
+        .map_err(apply::capture_error)?;
     let previous_cache = poll.cache.log.take();
     let owner = verified::Owner {
         binding: target.pin_scope(),
@@ -393,7 +400,6 @@ async fn exchange_bound(
         head: remote,
         domains: fingerprint::manifest(inventory.manifest())?,
     };
-    let capture = session.capture().map_err(apply::capture_error)?;
     let local = fingerprint::capture(&capture.snapshot);
     let source = session
         .authorization

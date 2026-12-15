@@ -22,6 +22,8 @@ async function start(
       let local = false;
       let busy = busyOnFirstLocalChoice;
       let prepared = false;
+      const unavailable =
+        reason === "serviceChanged" || reason === "folderChanged";
       Reflect.set(window, "__syncPilotPreference", () => true);
       Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
         kind: "savedAccounts",
@@ -52,14 +54,20 @@ async function start(
             reason?: string;
           };
         }) => {
-          const previous = { bindingId: previousId, reason };
+          const previous = {
+            bindingId: previousId,
+            reason,
+            ...(reason === "folderChanged"
+              ? { folderCheck: "reviewed-copy" }
+              : {}),
+          };
           switch (request.action) {
             case "status":
               return prepared
                 ? { kind: "status", status: "pending" }
                 : local
                   ? { kind: "status", status: "localAfterPrevious" }
-                  : reason === "serviceChanged"
+                  : unavailable
                     ? {
                         kind: "status",
                         status: "previousUnavailable",
@@ -112,8 +120,7 @@ async function start(
           }: { scope: string; request: { action: string; email?: string } },
           emit: (name: string, value: unknown) => void,
         ) => {
-          if (reason === "serviceChanged" || local)
-            return { scope, status: null };
+          if (unavailable || local) return { scope, status: null };
           const changed = () =>
             emit("workspace-sync-runtime-changed", {
               scope,
@@ -194,15 +201,14 @@ test("keeps an unavailable connection separate from saved sign-in and requires a
     .getByRole("navigation", { name: "Settings categories" })
     .getByRole("button", { name: "Situate account" })
     .click();
-  await page.getByRole("combobox", { name: "Manage sign-in for" }).click();
-  await page.getByRole("option", { name: secondEmail }).click();
-  await expect(page.getByText("Sign-in method: email code")).toHaveCount(0);
-  await button(page, "Manage sign-in").click();
-  const account = page.getByRole("dialog", { name: "Situate account" });
-  await expect(
-    account.getByText(`A sign-in for ${secondEmail} is saved on this device.`),
-  ).toBeVisible();
-  await account.getByRole("button", { name: "Close", exact: true }).click();
+  const account = page.getByRole("region", { name: "Situate account" });
+  await expect(account.getByRole("listitem")).toHaveText([email, secondEmail]);
+  await account
+    .getByRole("button", { name: `Account actions for ${secondEmail}` })
+    .click();
+  await page.getByRole("menuitem", { name: "Sign in with a new code" }).click();
+  await expect(page.getByRole("dialog")).toContainText(secondEmail);
+  await button(page, "Cancel").click();
   await button(page, "Synchronization").click();
   expect(await mutations(page)).toEqual([]);
 
@@ -242,6 +248,84 @@ test("keeps an unavailable connection separate from saved sign-in and requires a
     "prepare",
     "cancel",
   ]);
+});
+
+test("a replacement folder requires its own confirmed local choice before a new setup", async ({
+  page,
+}) => {
+  await start(page, "folderChanged");
+  await expect(
+    page.getByText(
+      "This folder is a different copy of the workspace. It can’t use the previous sync connection.",
+    ),
+  ).toBeVisible();
+  await expect(button(page, "Continue setup")).toHaveCount(0);
+  await expect(button(page, "Set up synchronization again")).toHaveCount(0);
+  await button(page, "Keep working locally").click();
+  const confirm = page.getByRole("dialog", {
+    name: "Use this workspace locally?",
+  });
+  await expect(confirm.getByText(garden.display)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(confirm).not.toBeVisible();
+  expect(await mutations(page)).toEqual([]);
+  await button(page, "Keep working locally").click();
+  await confirm.getByRole("button", { name: "Keep working locally" }).click();
+  await expect(button(page, "Set up synchronization again")).toBeVisible();
+  expect(await mutations(page)).toEqual([
+    {
+      action: "useLocal",
+      bindingId: previousId,
+      reason: "folderChanged",
+      folderCheck: "reviewed-copy",
+    },
+  ]);
+  await button(page, "Set up synchronization again").click();
+  const key = page.getByRole("dialog", { name: "Save a recovery key" });
+  await expect(key.getByText(`Local folder: ${garden.display}`)).toBeVisible();
+  await expect(
+    key.getByRole("button", { name: "Start upload" }),
+  ).toBeDisabled();
+});
+
+test("an unconfirmed switch to local use keeps the previous connection and offers a private report", async ({
+  page,
+}) => {
+  await start(page, "folderChanged");
+  await page.evaluate(() => {
+    const setup = Reflect.get(window, "__syncSetupInvoke");
+    Reflect.set(
+      window,
+      "__syncSetupInvoke",
+      (args: { request: { action: string } }) => {
+        if (args.request.action === "useLocal")
+          throw "syncSetup.useLocalFailed";
+        return setup(args);
+      },
+    );
+  });
+  const action = button(page, "Keep working locally");
+  await action.click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Keep working locally" })
+    .click();
+  const failed = page.getByRole("dialog", {
+    name: "Oops. Something went wrong.",
+  });
+  await expect(failed).toContainText(
+    "Couldn’t confirm the switch to local use.",
+  );
+  await button(page, "Report a problem").click();
+  const report = page.getByRole("dialog", { name: "Review problem report" });
+  await report.getByText("Technical details", { exact: true }).click();
+  await expect(report).toContainText("Code: syncSetup.useLocalFailed");
+  for (const value of [previousId, "reviewed-copy", garden.display, email])
+    await expect(report).not.toContainText(value);
+  await button(page, "Keep working").click();
+  await expect(action).toBeFocused();
+  await expect(button(page, "Set up synchronization again")).toHaveCount(0);
+  expect(await mutations(page)).toHaveLength(1);
 });
 
 test("a busy local-use action leaves the connection visible and can be retried", async ({

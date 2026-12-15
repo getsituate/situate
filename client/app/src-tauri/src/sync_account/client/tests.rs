@@ -93,10 +93,24 @@ async fn looking_for_saved_sign_ins_does_not_create_account_storage() {
     let data = tempfile::tempdir().unwrap();
     let vault_dir = tempfile::tempdir().unwrap();
     let vault = TestVault(vault_dir.path().to_owned());
-    let (client, _) = setup(b"profile").await;
+    let (client, listener) = setup(b"profile").await;
 
     assert_eq!(client.saved_accounts(data.path(), &vault, None), Ok(vec![]));
     assert!(fs::read_dir(data.path()).unwrap().next().is_none());
+
+    request_challenge(&client, &listener, data.path(), &vault, ADDRESS, CHALLENGE).await;
+    let lock = client.lock_path(data.path());
+    let (reopened, _) = setup(b"profile").await;
+    assert_eq!(
+        reopened.saved_accounts(data.path(), &vault, None),
+        Ok(vec![])
+    );
+    let files: Vec<_> = fs::read_dir(lock.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files, [lock]);
+    assert!(fs::read_dir(vault_dir.path()).unwrap().next().is_none());
 }
 
 #[tokio::test]
@@ -1023,6 +1037,156 @@ async fn code_and_creation_ticket_have_independent_local_deadlines() {
         Err(Reason::Expired.into())
     );
     assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());
+}
+
+#[tokio::test]
+async fn device_sign_out_blocks_access_offline_and_resumes_only_the_original_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let credentials = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(credentials.path().to_owned()));
+    let (client, offline) = setup(b"profile").await;
+    drop(offline);
+    let first = "first@example.test";
+    let second = "second@example.test";
+    let scope = client.account_scope(first);
+    let key = format!("{scope}:bearer");
+    for (email, value) in [(first, [1; 32]), (second, [2; 32])] {
+        vault
+            .write(&format!("{}:bearer", client.account_scope(email)), &value)
+            .unwrap();
+        client.remember_email(data, email, &*vault).unwrap();
+    }
+    let idle = RecordSession {
+        lock_path: client.lock_path(data),
+        markers: SessionMarkers::new(data, &scope),
+        bearer_key: key.clone(),
+        vault: vault.clone(),
+        worker: Arc::new(Semaphore::new(1)),
+    };
+    assert!(idle.admit().await.is_ok());
+    let email = first.to_owned();
+    assert_eq!(
+        client
+            .execute(
+                data,
+                &*vault,
+                Action::SignOut {
+                    email: email.clone()
+                }
+            )
+            .await,
+        Ok(Reply::SignedOut)
+    );
+    assert!(matches!(
+        idle.admit().await,
+        Err(RecordError::SessionExpired)
+    ));
+    assert_eq!(
+        client
+            .execute(
+                data,
+                &*vault,
+                Action::SignOutAll {
+                    email: email.clone()
+                }
+            )
+            .await,
+        Err(Reason::SessionExpired.into())
+    );
+    assert_eq!(
+        client.retry_sign_outs(data, &*vault).await,
+        Err(Reason::RequestFailed)
+    );
+
+    let (other, _) = setup(b"another-profile").await;
+    other.retry_sign_outs(data, &*vault).await.unwrap();
+    let (reopened, listener) = setup(b"profile").await;
+    assert_eq!(
+        reopened.saved_accounts(data, &*vault, None).unwrap(),
+        [second]
+    );
+    assert_eq!(
+        reopened
+            .execute(data, &*vault, Action::Session { email })
+            .await,
+        Ok(Reply::Session {
+            has_saved_session: false
+        })
+    );
+    for (status, expected) in [
+        ("403 Forbidden", Err(Reason::Rejected)),
+        ("401 Unauthorized", Ok(())),
+    ] {
+        let (result, _) = tokio::join!(reopened.retry_sign_outs(data, &*vault), async {
+            let call = Call::receive(&listener, "sign-out").await;
+            assert_eq!(call.body, Value::Null);
+            assert_eq!(
+                call.authorization,
+                Some(format!("Bearer {}", "01".repeat(32)))
+            );
+            call.send(&format!(
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+        });
+        assert_eq!(result, expected);
+        assert_eq!(vault.read(&key).unwrap().is_none(), result.is_ok());
+    }
+    assert_eq!(
+        reopened.saved_accounts(data, &*vault, None).unwrap(),
+        [second]
+    );
+    reopened.retry_sign_outs(data, &*vault).await.unwrap();
+}
+
+#[tokio::test]
+async fn delayed_device_sign_out_cannot_revoke_or_clear_a_replacement_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let credentials = tempfile::tempdir().unwrap();
+    let vault = TestVault(credentials.path().to_owned());
+    let (client, listener) = setup(b"profile").await;
+    let email = canonical_email(ADDRESS).unwrap();
+    let scope = client.account_scope(&email);
+    let key = format!("{scope}:bearer");
+    let markers = SessionMarkers::new(data, &scope);
+    let sign_out = || Action::SignOut {
+        email: email.clone(),
+    };
+    vault.write(&key, &[3; 32]).unwrap();
+    fs::create_dir_all(&markers.device).unwrap();
+    assert!(client.execute(data, &vault, sign_out()).await.is_err());
+    fs::remove_dir(&markers.device).unwrap();
+    assert_eq!(
+        client.execute(data, &vault, sign_out()).await,
+        Ok(Reply::SignedOut)
+    );
+    let (result, _) = tokio::join!(client.retry_sign_outs(data, &vault), async {
+        let call = Call::receive(&listener, "sign-out").await;
+        let _lease = client.lock(data).unwrap();
+        markers.save_session(&vault, &key, BEARER).unwrap();
+        call.send("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await;
+    });
+    result.unwrap();
+    assert_eq!(
+        client.saved_accounts(data, &vault, None).unwrap(),
+        [email.clone()]
+    );
+    assert_eq!(vault.read(&key).unwrap(), Some([0xb1; 32]));
+    assert_eq!(
+        client.execute(data, &vault, sign_out()).await,
+        Ok(Reply::SignedOut)
+    );
+    // Interrupted sign-in: the vault was updated before the old marker could be removed.
+    vault.write(&key, &[5; 32]).unwrap();
+    assert_eq!(
+        client.retry_sign_outs(data, &vault).await,
+        Err(Reason::Storage)
+    );
+    assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());
+    assert_eq!(vault.read(&key).unwrap(), Some([5; 32]));
 }
 
 struct RemovalDenied(TestVault);

@@ -9,17 +9,17 @@ import {
   watch,
 } from "vue";
 import { localizeError, t } from "@situate/localization";
-import { SituateButton, SituateDialog } from "@situate/ui";
+import { SituateButton, SituateDialog, SituateLoading } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncIdentity from "./SyncIdentity.vue";
 import SyncPairingCode from "./SyncPairingCode.vue";
 import SyncSignIn from "./SyncSignIn.vue";
-import { pairingRequestId, syncName } from "./sync-names";
+import { deviceLabel } from "./display-names";
 import { syncPairing } from "./pairing";
 import { usePairingAttempt } from "./usePairingAttempt";
 
 const props = defineProps<{ scope: string; workspace: string }>();
-type Choice = { offer: number[]; after: number[] | null; requester: string };
+type Choice = { offer: number[]; after: number[] | null; hostname: string };
 const id = useId();
 const trigger = useTemplateRef<InstanceType<typeof SituateButton>>("trigger");
 const heading = useTemplateRef<HTMLElement>("heading");
@@ -36,12 +36,19 @@ let alive = true;
 onBeforeUnmount(() => {
   alive = false;
 });
-const { phase, code, busy, error, active, begin, advance } = usePairingAttempt(
-  "grantSent",
-  (result) => {
-    if (result !== "admitted") outcome.value = result;
-  },
-);
+const {
+  phase,
+  code,
+  busy,
+  opening,
+  error,
+  active,
+  begin,
+  cancelOpening,
+  advance,
+} = usePairingAttempt("grantSent", (result) => {
+  if (result !== "admitted") outcome.value = result;
+});
 onMounted(async () => {
   try {
     const reply = await syncPairing({
@@ -61,7 +68,8 @@ const working = computed(() => loading.value || busy.value);
 watch(
   phase,
   (value) => {
-    if (value === "comparing") heading.value?.focus();
+    if (value === "comparing" || value === "waitingForPeer")
+      heading.value?.focus();
   },
   { flush: "post" },
 );
@@ -90,7 +98,7 @@ async function inbox(address: string, after: number[] | null = null) {
     choices.value.push(
       ...reply.offers.map((offer) => ({
         offer: offer.attempt,
-        requester: offer.requester,
+        hostname: deviceLabel(offer.requester, reply),
         after,
       })),
     );
@@ -105,19 +113,6 @@ async function inbox(address: string, after: number[] | null = null) {
   }
 }
 
-function deviceName(choice: Choice) {
-  return syncName(
-    choice.requester,
-    choices.value.map((row) => row.requester),
-  );
-}
-function requestName(choice: Choice) {
-  return syncName(
-    pairingRequestId(choice.offer),
-    choices.value.map((row) => pairingRequestId(row.offer)),
-  );
-}
-
 function review(choice: Choice) {
   selected.value = choice;
   return begin({
@@ -130,7 +125,8 @@ function review(choice: Choice) {
 }
 
 function close() {
-  if (working.value) return;
+  if (working.value && !opening.value) return;
+  cancelOpening();
   if (active.value) {
     void advance("decline");
     return;
@@ -154,22 +150,11 @@ function close() {
       <slot name="help" />
     </header>
     <div class="pairing-controls">
-      <div class="pairing-names">
-        <SyncIdentity
-          kind="workspace"
-          :name="syncName(enrolled.copy)"
-          :detail="t('syncIdentity.workspaceName')"
-        />
-        <SyncIdentity
-          kind="device"
-          :name="syncName(enrolled.device)"
-          :detail="t('syncIdentity.thisMac')"
-        />
-      </div>
       <SituateButton
         ref="trigger"
         variant="secondary"
         size="small"
+        :disabled="working"
         @click="signIn = true"
         >{{ t("syncPairing.reviewRequests") }}</SituateButton
       >
@@ -213,43 +198,43 @@ function close() {
     <template v-else-if="selected">
       <p>{{ t("syncPairing.approverDescription", { workspace }) }}</p>
       <SyncIdentity
+        v-if="phase !== 'waitingForPeer'"
         kind="device"
-        :name="deviceName(selected)"
-        :detail="t('syncPairing.requestName', { name: requestName(selected) })"
+        :name="selected.hostname"
       />
       <template v-if="phase === 'comparing'">
         <p>{{ t("syncPairing.compareGuidance") }}</p>
         <SyncPairingCode v-if="code" :code="code" />
       </template>
-      <p v-else-if="phase !== 'idle'" role="status">
-        {{
-          t(
-            phase === "waitingForCode"
-              ? "syncPairing.waitingForDevice"
-              : "syncPairing.waitingForApproval",
-          )
-        }}
-      </p>
+      <SituateLoading
+        v-else-if="opening || phase !== 'idle'"
+        class="pairing-wait"
+        pending
+        immediate
+        placement="inline"
+        :label="
+          phase === 'waitingForPeer'
+            ? t('syncPairing.waitingForConfirmation', {
+                device: selected.hostname,
+              })
+            : t(
+                opening
+                  ? 'syncPairing.openingRequest'
+                  : 'syncPairing.waitingForDevice',
+              )
+        "
+      />
     </template>
     <template v-else>
       <p v-if="loading" role="status">{{ t("workspace.working") }}</p>
       <p v-if="choices.length">{{ t("syncPairing.matchRequest") }}</p>
       <ul v-if="choices.length" class="pairing-requests">
         <li v-for="choice in choices" :key="choice.offer.join(',')">
-          <SyncIdentity
-            kind="device"
-            :name="deviceName(choice)"
-            :detail="
-              t('syncPairing.requestName', { name: requestName(choice) })
-            "
-          />
+          <SyncIdentity kind="device" :name="choice.hostname" />
           <SituateButton
             variant="secondary"
             :aria-label="
-              t('syncPairing.reviewDevice', {
-                device: deviceName(choice),
-                request: requestName(choice),
-              })
+              t('syncPairing.reviewDevice', { device: choice.hostname })
             "
             :disabled="working"
             @click="review(choice)"
@@ -275,12 +260,17 @@ function close() {
       >
     </template>
     <template #actions>
-      <SituateButton variant="secondary" :disabled="working" @click="close">{{
-        t(active ? "syncPairing.declineDevice" : "workspace.close")
-      }}</SituateButton>
+      <SituateButton
+        variant="secondary"
+        :disabled="working && !opening"
+        @click="close"
+        >{{
+          t(active ? "syncPairing.declineDevice" : "workspace.close")
+        }}</SituateButton
+      >
       <SituateButton
         v-if="phase === 'comparing'"
-        :disabled="working"
+        :busy="busy"
         @click="advance('confirmMatch')"
         >{{ t("syncPairing.approveDevice") }}</SituateButton
       >
@@ -308,11 +298,8 @@ function close() {
   gap: var(--situate-space-4);
   margin-block-start: var(--situate-space-2);
 }
-.pairing-names {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-  inline-size: 100%;
-  gap: var(--situate-space-4) var(--situate-space-6);
+.pairing-wait {
+  margin-block-start: var(--situate-space-3);
 }
 .pairing-requests {
   display: grid;

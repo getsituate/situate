@@ -1,3 +1,4 @@
+import type { DisplayNames } from "./display-names";
 import { invoke } from "@tauri-apps/api/core";
 import type { CopySelection } from "./restore";
 
@@ -22,7 +23,7 @@ type Request =
   | { action: "inbox"; email: string; scope: string; after: number[] | null }
   | { action: "poll" | "confirmMatch" | "decline" | "close"; attempt: string };
 
-export type PairingInbox = {
+export type PairingInbox = DisplayNames & {
   kind: "offers";
   offers: { attempt: number[]; requester: string }[];
   next: number[] | null;

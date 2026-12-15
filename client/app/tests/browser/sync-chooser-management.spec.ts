@@ -4,7 +4,7 @@ import type {
   ChooserSelection,
 } from "../../src/synchronization/chooserManagement";
 import type { ManagementRequest } from "../../src/synchronization/management";
-import { syncName } from "../../src/synchronization/sync-names";
+
 import type { CopySelection } from "../../src/synchronization/restore";
 import { expect, test } from "./test";
 import { garden, workspaceFixture } from "./workspace-fixture";
@@ -119,6 +119,10 @@ async function install(page: Page) {
                   kind: "devices",
                   copyId: copy,
                   currentDeviceId: owner.device,
+                  deviceNames: {
+                    [owner.device]: "desk.example.test",
+                    [remoteDevice]: "garden-mac.local",
+                  },
                   devices: fence
                     ? [owner.device]
                     : [owner.device, remoteDevice],
@@ -181,6 +185,10 @@ async function install(page: Page) {
             return {
               kind: "catalog",
               owner: identity,
+              workspaceNames: {
+                [copy]: "Garden log",
+                [remaining]: "Archive notes",
+              },
               copies:
                 request.email !== email
                   ? []
@@ -251,7 +259,6 @@ async function signIn(
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(address);
   await button(page, "Sign in").click();
-  await button(page, "Continue").click();
   await expect(
     page.getByRole("heading", { name: "Synced workspaces", exact: true }),
   ).toBeVisible();
@@ -290,11 +297,14 @@ test("chooses between saved accounts without requesting a code or listing the ot
   ).toBeVisible();
   expect(await calls(page)).toEqual([]);
   await picker.getByRole("button", { name: email, exact: true }).click();
-  await expect(button(page, `Manage ${syncName(copy)}`)).toBeVisible();
+  await expect(button(page, `Manage ${"Garden log"}`)).toBeVisible();
   expect(await calls(page)).toEqual([
     { action: "catalog", email },
     { action: "checkDeletion", email, owner },
   ]);
+  await button(page, "Manage account").click();
+  await expect(button(page, `Account actions for ${email}`)).toBeFocused();
+  await expect(button(page, `Account actions for ${otherEmail}`)).toBeVisible();
 });
 
 test("chooser selects an exact opaque copy before revealing eligible devices or confirming removal", async ({
@@ -303,8 +313,8 @@ test("chooser selects an exact opaque copy before revealing eligible devices or 
   await install(page);
   await open(page);
   await signIn(page);
-  await expect(button(page, `Manage ${syncName(copy)}`)).toBeVisible();
-  await expect(button(page, `Manage ${syncName(remaining)}`)).toBeVisible();
+  await expect(button(page, `Manage ${"Garden log"}`)).toBeVisible();
+  await expect(button(page, `Manage ${"Archive notes"}`)).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Connected devices" }),
   ).toHaveCount(0);
@@ -312,17 +322,17 @@ test("chooser selects an exact opaque copy before revealing eligible devices or 
     "catalog",
     "checkDeletion",
   ]);
-  await button(page, `Manage ${syncName(copy)}`).click();
+  await button(page, `Manage ${"Garden log"}`).click();
   await expect(page.getByText("This Mac", { exact: true })).toBeVisible();
   await expect(
-    button(page, `Remove access for ${syncName(owner.device)}`),
+    button(page, `Remove access for ${"desk.example.test"}`),
   ).toHaveCount(0);
-  await button(page, `Remove access for ${syncName(remoteDevice)}`).click();
+  await button(page, `Remove access for ${"garden-mac.local"}`).click();
   const confirmation = page.getByRole("dialog", {
     name: "Remove device access?",
   });
-  await expect(confirmation).toContainText(syncName(copy));
-  await expect(confirmation).toContainText(syncName(remoteDevice));
+  await expect(confirmation).toContainText("Garden log");
+  await expect(confirmation).toContainText("garden-mac.local");
   await expect(confirmation).not.toContainText(remoteDevice);
   const prepared = (await calls(page)).at(-1);
   expect(prepared).toEqual({
@@ -334,9 +344,9 @@ test("chooser selects an exact opaque copy before revealing eligible devices or 
   await confirmation
     .getByRole("button", { name: "Remove access", exact: true })
     .click();
-  await expect(
-    page.getByText(syncName(remoteDevice), { exact: true }),
-  ).toHaveCount(0);
+  await expect(page.getByText("garden-mac.local", { exact: true })).toHaveCount(
+    0,
+  );
   await expect(button(page, "Done")).toBeVisible();
 });
 
@@ -346,8 +356,8 @@ test("download before deletion opens only the selected copy and does not request
   await install(page);
   await open(page);
   await signIn(page);
-  await expect(button(page, `Manage ${syncName(remaining)}`)).toBeVisible();
-  await button(page, `Manage ${syncName(copy)}`).click();
+  await expect(button(page, `Manage ${"Archive notes"}`)).toBeVisible();
+  await button(page, `Manage ${"Garden log"}`).click();
   await button(page, "Delete synced copy").click();
   const confirmation = page.getByRole("dialog", {
     name: "Delete synced copy?",
@@ -359,17 +369,15 @@ test("download before deletion opens only the selected copy and does not request
     page.getByRole("heading", { name: "Unlock this workspace" }),
   ).toBeVisible();
   await expect(
-    page
-      .locator(".restore-selection")
-      .getByText(syncName(copy), { exact: true }),
+    page.locator(".restore-selection").getByText("Garden log", { exact: true }),
   ).toBeVisible();
   await page
     .getByRole("combobox", { name: "Which device already has this workspace?" })
     .click();
   await expect(
-    page.getByRole("option", { name: syncName(owner.device) }),
+    page.getByRole("option", { name: "desk.example.test" }),
   ).toHaveCount(0);
-  await page.getByRole("option", { name: syncName(remoteDevice) }).click();
+  await page.getByRole("option", { name: "garden-mac.local" }).click();
   await button(page, "Use recovery key").click();
   await expect(
     page.getByText("Workspace recovery key", { exact: true }),
@@ -393,12 +401,12 @@ test("chooser reopens an unconfirmed deletion by native receipt without a catalo
   await install(page);
   await open(page);
   await signIn(page);
-  await button(page, `Manage ${syncName(copy)}`).click();
+  await button(page, `Manage ${"Garden log"}`).click();
   await button(page, "Delete synced copy").click();
   const confirmation = page.getByRole("dialog", {
     name: "Delete synced copy?",
   });
-  await expect(confirmation).toContainText(syncName(copy));
+  await expect(confirmation).toContainText("Garden log");
   await confirmation
     .getByRole("button", { name: "Continue to verification" })
     .click();
@@ -418,18 +426,18 @@ test("chooser reopens an unconfirmed deletion by native receipt without a catalo
   await open(page);
   await signIn(page);
   const previous = page.getByRole("region", { name: "Last deletion request" });
-  await expect(button(page, `Manage ${syncName(copy)}`)).toHaveCount(0);
-  await expect(button(page, `Manage ${syncName(remaining)}`)).toBeVisible();
-  await expect(previous).toContainText(syncName(copy));
+  await expect(button(page, `Manage ${"Garden log"}`)).toHaveCount(0);
+  await expect(button(page, `Manage ${"Archive notes"}`)).toBeVisible();
+  await expect(previous).toContainText("Garden log");
   await expect(previous.getByRole("status")).toHaveText(
     "Deletion is not confirmed.",
   );
   await expect(button(page, "Retry the change")).toHaveCount(0);
   await signIn(page, otherEmail, "Choose a sign-in");
-  await expect(button(page, `Manage ${syncName(copy)}`)).toHaveCount(0);
+  await expect(button(page, `Manage ${"Garden log"}`)).toHaveCount(0);
   await expect(previous).toHaveCount(0);
   await signIn(page, email, "Choose a sign-in");
-  await expect(previous).toContainText(syncName(copy));
+  await expect(previous).toContainText("Garden log");
   await page.evaluate(() =>
     sessionStorage.setItem("fixture-chooser-deletion", "committed"),
   );

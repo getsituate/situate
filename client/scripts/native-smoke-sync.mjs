@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import {
+  cp,
   lstat,
   mkdir,
+  rename,
   readFile,
   readdir,
   realpath,
@@ -10,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { createServer, createConnection } from "node:net";
 import { once } from "node:events";
-import { join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
@@ -178,7 +180,11 @@ async function interruptedFirstOffer(root) {
   assert.match(binding, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u);
   const pending = join(journals, records[0]);
   const spool = join(journals, `${binding}.publication`);
-  assert.ok((await lstat(spool)).size > 56 * 1024 * 1024);
+  const staged = await lstat(spool);
+  assert.ok(
+    staged.isFile() && staged.size > 0,
+    "Expected a staged publication",
+  );
   const cursor = join(root, "sync-integration-v2", binding);
   const state = JSON.parse((await readFile(cursor)).subarray(32));
   assert.equal(state.integrated, null);
@@ -323,13 +329,13 @@ export async function runSyncWorkspaceSmoke(
       }
       const interrupt = step === "setup" && resumeFirstUpload;
       if (step === "resume-restore") {
-        // Staging starts after manifest authentication. The client authenticates and appends
-        // each unit before requesting the next; 9 MiB exceeds one 8 MiB unit plus framing.
-        api.truncateAfter(9 * 1024 * 1024, {
+        // The cold cache receives each unit after the client authenticates and stages it.
+        const cache = join(directory, "sync-ciphertext-cache-v1");
+        api.truncateAfter(1, {
           when: () =>
-            readdirSync(directory, { withFileTypes: true }).some(
-              (entry) =>
-                entry.isDirectory() && entry.name.startsWith(".sync-download-"),
+            existsSync(cache) &&
+            readdirSync(cache, { withFileTypes: true }).some(
+              (entry) => entry.isFile() && /^[0-9a-f]{64}$/u.test(entry.name),
             ),
           once: true,
         });
@@ -375,16 +381,17 @@ export async function runSyncWorkspaceSmoke(
     );
     assert.deepEqual(restore, preserving ? [] : known);
     const installed = await realpath(known[0].handle);
-    const name = preserving ? "Preserved garden" : "Restored garden";
-    const namePattern = workingTree
-      ? "Workspace [0-9a-f]{4} [0-9a-f]{4}"
-      : name;
     assert.match(
-      relative(isolated.root, installed),
-      new RegExp(`^workspace-smoke-[0-9]+/${namePattern}$`, "u"),
+      relative(isolated.root, dirname(installed)),
+      /^workspace-smoke-[0-9]+$/u,
       "Install did not use an isolated workspace folder outside app data",
     );
-    assert.match(known[0].name, new RegExp(`^${namePattern}$`, "u"));
+    if (!workingTree)
+      assert.equal(
+        basename(installed),
+        preserving ? "Preserved garden" : "Restored garden",
+      );
+    assert.equal(known[0].name, basename(installed));
     if (workingTree) {
       assert.equal(
         await readFile(join(workingTree, "HEAD"), "utf8"),
@@ -454,18 +461,24 @@ export async function runSyncWorkspaceSmoke(
         (_, index) => `garden-${String(index).padStart(2, "0")}`,
       );
       assert.deepEqual((await readdir(join(installed, records))).sort(), names);
+      let historyBytes = 0;
       for (const name of names) {
         const expected =
           name === "garden-00"
             ? ["metadata.json"]
             : ["metadata.json", "history.jsonl"];
         for (const record of expected) {
+          const restored = await readFile(
+            join(installed, records, name, record),
+          );
           assert.deepEqual(
-            await readFile(join(installed, records, name, record)),
+            restored,
             await readFile(join(source, records, name, record)),
           );
+          if (record === "history.jsonl") historyBytes += restored.length;
         }
       }
+      assert.ok(historyBytes > 56 * 1024 * 1024);
       const history = await readFile(
         join(installed, records, "garden-00/history.jsonl"),
         "utf8",
@@ -559,55 +572,76 @@ export async function runSyncWorkspaceSmoke(
         false,
         "The returning publisher requested snapshot payloads.",
       );
-      const bindings = join(setupDirectory, "sync-bindings-v1");
-      const records = (await readdir(bindings)).filter((name) =>
-        /^[0-9a-f]{64}\.json$/u.test(name),
-      );
-      assert.equal(records.length, 1, "Expected one active source binding");
-      const [record] = records;
-      const originalBinding = await readFile(join(bindings, record));
-      const originalCursor = await soleCursorBytes(setupDirectory);
-      const handoff = join(setupDirectory, "sync-smoke.json");
-      const original = await readFile(handoff);
-      const note = join(source, "local-only.md");
-      const local = Buffer.from("An edit that was never published.\n");
-      await writeFile(note, local, { flag: "wx" });
-
-      api.setOnline(false);
-      mail.setOnline(false);
-      try {
-        await writeFile(
-          handoff,
-          JSON.stringify({
-            ...JSON.parse(original),
-            namespace: randomBytes(32).toString("hex"),
-          }),
+      async function verifyLocalChoice(profile, workspace, replaced) {
+        const bindings = join(profile, "sync-bindings-v1");
+        const records = (await readdir(bindings)).filter((name) =>
+          /^[0-9a-f]{64}\.json$/u.test(name),
         );
-        await runStep("previous-connection", setupDirectory);
-      } finally {
-        await writeFile(handoff, original);
-        api.setOnline(true);
-        mail.setOnline(true);
+        assert.equal(records.length, 1, "Expected one active source binding");
+        const [record] = records;
+        const originalBinding = await readFile(join(bindings, record));
+        const originalCursor = await soleCursorBytes(profile);
+        const handoff = join(profile, "sync-smoke.json");
+        const original = await readFile(handoff);
+        const note = join(workspace, "local-only.md");
+        const local = Buffer.from("An edit that was never published.\n");
+        await writeFile(note, local, { flag: "wx" });
+
+        api.setOnline(false);
+        mail.setOnline(false);
+        try {
+          await writeFile(
+            handoff,
+            JSON.stringify({
+              ...JSON.parse(original),
+              namespace: randomBytes(32).toString("hex"),
+            }),
+          );
+          await runStep(
+            replaced ? "previous-folder" : "previous-connection",
+            profile,
+          );
+        } finally {
+          await writeFile(handoff, original);
+          api.setOnline(true);
+          mail.setOnline(true);
+        }
+        await runStep(
+          replaced ? "local-after-folder" : "local-after-previous",
+          profile,
+        );
+        await assert.rejects(lstat(join(bindings, record)), { code: "ENOENT" });
+        const archived = (await readdir(bindings)).filter((name) =>
+          name.startsWith(`.previous-${record}-`),
+        );
+        assert.equal(
+          archived.length,
+          1,
+          "Expected the original archived binding",
+        );
+        assert.deepEqual(
+          await readFile(join(bindings, archived[0])),
+          originalBinding,
+        );
+        assert.deepEqual(await soleCursorBytes(profile), originalCursor);
+        assert.deepEqual(await readFile(note), local);
+        console.log(
+          "The unavailable connection was retired offline; the original checkpoint and unsynced file survived.",
+        );
       }
-      await runStep("local-after-previous", setupDirectory);
-      await assert.rejects(lstat(join(bindings, record)), { code: "ENOENT" });
-      const archived = (await readdir(bindings)).filter((name) =>
-        name.startsWith(`.previous-${record}-`),
-      );
-      assert.equal(
-        archived.length,
-        1,
-        "Expected the original archived binding",
-      );
-      assert.deepEqual(
-        await readFile(join(bindings, archived[0])),
-        originalBinding,
-      );
-      assert.deepEqual(await soleCursorBytes(setupDirectory), originalCursor);
-      assert.deepEqual(await readFile(note), local);
-      console.log(
-        "The unavailable connection was retired offline; the original checkpoint and unsynced file survived.",
-      );
+      await verifyLocalChoice(setupDirectory, source, false);
+      const prior = join(dirname(installed), "Prior garden");
+      await rename(installed, prior);
+      await cp(prior, installed, {
+        recursive: true,
+        force: false,
+        errorOnExist: true,
+        verbatimSymlinks: true,
+      });
+      assert.notEqual((await lstat(installed)).ino, (await lstat(prior)).ino);
+      await verifyLocalChoice(restoredRoot, installed, true);
+      await checkGardenBytes(prior);
+      await checkGardenBytes(installed);
     }
   } finally {
     for (const relay of relays.reverse()) await relay.close();

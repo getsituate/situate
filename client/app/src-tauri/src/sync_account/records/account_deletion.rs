@@ -1,5 +1,4 @@
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::sync_account::{Reason, client::body};
@@ -19,7 +18,7 @@ impl Records<'_> {
             .lock()
             .await;
         let admission = slot.as_ref().ok_or(RecordError::SessionExpired)?;
-        Ok(Sha256::digest(admission.bearer.as_bytes()).into())
+        Ok(admission.bearer_binding())
     }
 
     pub(in crate::sync_account) async fn account_deletion(

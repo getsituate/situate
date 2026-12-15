@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, useId, watch } from "vue";
 import {
   SituateButton,
   SituateDialog,
+  SituateIcon,
   SituateIconButton,
-  SituateInput,
-  SituateSelect,
+  SituateMenu,
 } from "../ui";
 import SyncCodeForm from "./SyncCodeForm.vue";
+import SyncSetupDialog from "./SyncSetupDialog.vue";
+import SyncSignInHelp from "./SyncSignInHelp.vue";
 import copy from "../localization/en.synchronization.json";
 import type { SyncAction, SyncPage, SyncStore } from "./model";
 
@@ -18,168 +20,180 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ action: [action: SyncAction] }>();
 const id = useId();
-const signIns = useId();
-const heading = ref<HTMLHeadingElement>();
-const dialogHeading = ref<HTMLHeadingElement>();
-const changeEmailButton = ref<InstanceType<typeof SituateButton>>();
-const emailInput = ref<InstanceType<typeof SituateInput>>();
-const email = ref("");
-const inUse = ref(false);
-const taskOpen = computed(
-  () =>
-    !!props.page.account &&
-    ["change-email", "verify-email", "delete-account-code"].includes(
-      props.page.step,
-    ),
+const add = ref<InstanceType<typeof SituateButton>>();
+const buttons = ref<InstanceType<typeof SituateIconButton>[]>([]);
+const menu = shallowRef<{
+  email: string;
+  anchor: HTMLElement;
+  initialFocus: "first" | "last";
+}>();
+const allAccounts = computed(() => props.page.intent === "account");
+const accounts = computed(() =>
+  props.store.accounts.filter(
+    (address) => allAccounts.value || address === props.page.account,
+  ),
 );
-const taskTitle = computed(() => {
-  switch (props.page.step) {
-    case "change-email":
-      return copy.changeEmail;
-    case "verify-email":
-      return copy.verifyEmailAddress;
-    default:
-      return copy.verifyAccountDeletion;
-  }
-});
+const reauthenticating = computed(() => props.page.step === "reauthenticate");
+const requestingCode = computed(
+  () => reauthenticating.value && !props.page.email,
+);
+const taskOpen = computed(
+  () => reauthenticating.value || props.page.step === "delete-account-code",
+);
+const actionsLabel = (email: string) =>
+  copy.accountActions.replace("{email}", email);
+
+function openMenu(email: string, event: MouseEvent | KeyboardEvent) {
+  const anchor = event.currentTarget as HTMLElement;
+  anchor.focus();
+  menu.value = {
+    email,
+    anchor,
+    initialFocus:
+      event instanceof KeyboardEvent && event.key === "ArrowUp"
+        ? "last"
+        : "first",
+  };
+}
+function act(
+  operation: Extract<SyncAction, { type: "account-action" }>["operation"],
+) {
+  if (menu.value)
+    emit("action", {
+      type: "account-action",
+      email: menu.value.email,
+      operation,
+    });
+  if (operation === "sign-out-here") void nextTick(() => add.value?.focus());
+}
+function cancelTask() {
+  emit("action", { type: "cancel-account-task" });
+}
 
 watch(
-  () => props.page.step,
-  async (step) => {
-    if (!props.active) return;
+  () =>
+    props.page.step === "account-settings" &&
+    !props.page.confirmation &&
+    !props.page.problem,
+  async (ready, previous) => {
+    if (
+      !ready ||
+      !props.active ||
+      (previous === undefined && !props.page.account)
+    )
+      return;
     await nextTick();
-    if (step === "account-settings" && !props.page.confirmation)
-      heading.value?.focus();
-    else if (step === "change-email") emailInput.value?.focus();
-    else if (taskOpen.value) dialogHeading.value?.focus();
+    const target = buttons.value.find(
+      (button) => button.element?.dataset.email === props.page.account,
+    );
+    // WebKit can ignore focus on a newly inserted row until it has a layout.
+    target?.element?.closest("li")?.scrollIntoView({ block: "nearest" });
+    (target ?? add.value)?.focus();
   },
   { immediate: true },
 );
-
-function confirmDeleteAccount(event: MouseEvent) {
-  (event.currentTarget as HTMLElement).focus();
-  emit("action", { type: "confirm", confirmation: { kind: "delete-account" } });
-}
-function confirmSignOut(event: MouseEvent) {
-  (event.currentTarget as HTMLElement).focus();
-  emit("action", { type: "confirm", confirmation: { kind: "sign-out" } });
-}
-function changeEmail() {
-  email.value = "";
-  inUse.value = false;
-  emit("action", { type: "change-email" });
-}
-function requestChange() {
-  inUse.value = props.store.registered.includes(
-    email.value.trim().toLowerCase(),
-  );
-  if (!inUse.value)
-    emit("action", { type: "request-email-change", email: email.value });
-}
-async function cancelTask() {
-  emit("action", { type: "cancel-account-task" });
-  await nextTick();
-  changeEmailButton.value?.focus({ preventScroll: true });
-}
 </script>
 
 <template>
-  <section class="sync-account-view" aria-label="Situate account">
-    <h3 ref="heading" tabindex="-1">
-      {{
-        page.intent === "account"
-          ? copy.accountSignInHeading
-          : copy.accountTitle
-      }}
-    </h3>
+  <section class="sync-account-view" :aria-label="copy.accountTitle">
+    <h3 v-if="page.mode === 'manage'">{{ copy.accountTitle }}</h3>
     <p v-if="page.deletedAccount" role="status">
       {{
         copy.accountDeletionConfirmed.replace("{account}", page.deletedAccount)
       }}
     </p>
-    <div
-      v-if="page.intent === 'account' && store.accounts.length > 1"
-      class="setting-row sync-account-email"
-    >
-      <label :for="signIns">{{ copy.manageSignInFor }}</label>
-      <SituateSelect
-        :id="signIns"
-        :value="page.account ?? ''"
-        @change="
-          emit('action', {
-            type: 'choose-account',
-            email: ($event.target as HTMLSelectElement).value,
-          })
-        "
-      >
-        <option value="" disabled>{{ copy.chooseSavedSignIn }}</option>
-        <option
-          v-for="address in store.accounts"
-          :key="address"
-          :value="address"
-        >
-          {{ address }}
-        </option>
-      </SituateSelect>
-    </div>
-    <template v-if="page.account">
-      <div class="setting-row sync-account-email">
-        <div>
-          <strong>{{
-            page.intent === "account" ? copy.signedInAs : copy.accountEmailLabel
-          }}</strong>
-          <p>{{ page.account }}</p>
-        </div>
-        <SituateButton
-          v-if="page.intent !== 'account'"
-          ref="changeEmailButton"
-          variant="secondary"
-          size="small"
-          @click="changeEmail"
-          >{{ copy.changeEmail }}</SituateButton
-        >
-      </div>
-      <div class="setting-row sync-account-email">
-        <div>
-          <strong>{{ copy.signInMethod }}</strong>
-          <p>{{ copy.emailCodeMethod }}</p>
-        </div>
-      </div>
-      <div class="sync-account-actions">
-        <SituateButton
-          variant="secondary"
-          size="small"
-          @click="confirmSignOut"
-          >{{ copy.signOutEverywhere }}</SituateButton
-        >
-        <SituateButton
-          variant="secondary"
-          size="small"
-          @click="confirmDeleteAccount"
-          >{{ copy.deleteAccount }}</SituateButton
-        >
-      </div>
-    </template>
-    <p v-else-if="page.intent !== 'account'">{{ copy.accountUnavailable }}</p>
-    <p v-else-if="!store.accounts.length">{{ copy.notSignedIn }}</p>
+    <ul v-if="accounts.length" class="sign-ins" role="list">
+      <li v-for="address in accounts" :key="address">
+        <bdi>{{ address }}</bdi>
+        <SituateIconButton
+          ref="buttons"
+          icon="more"
+          :data-email="address"
+          :label="actionsLabel(address)"
+          :show-tooltip="menu?.email !== address"
+          aria-haspopup="menu"
+          :aria-expanded="menu?.email === address"
+          @click="openMenu(address, $event)"
+          @keydown.down.prevent="openMenu(address, $event)"
+          @keydown.up.prevent="openMenu(address, $event)"
+        />
+      </li>
+    </ul>
+    <p v-else-if="!allAccounts">{{ copy.accountUnavailable }}</p>
     <SituateButton
-      v-if="page.intent === 'account'"
-      class="sync-sign-in-action"
-      :variant="store.accounts.length ? 'secondary' : 'primary'"
+      v-if="allAccounts"
+      ref="add"
+      :variant="accounts.length ? 'ghost' : 'primary'"
       size="small"
       @click="emit('action', { type: 'add-account' })"
-      >{{
-        store.accounts.length ? copy.addSignIn : copy.signInAction
-      }}</SituateButton
     >
+      <span v-if="accounts.length" class="add-account">
+        <SituateIcon name="plus" />{{ copy.addSignIn }}
+      </span>
+      <template v-else>{{ copy.signInAction }}</template>
+    </SituateButton>
+    <SituateMenu
+      v-if="menu"
+      open
+      :anchor="menu.anchor"
+      :initial-focus="menu.initialFocus"
+      :label="actionsLabel(menu.email)"
+      @close="menu = undefined"
+    >
+      <SituateButton
+        variant="plain"
+        tabindex="-1"
+        role="menuitem"
+        @click="act('reauthenticate')"
+      >
+        {{ copy.newCodeSignIn }}
+      </SituateButton>
+      <SituateButton
+        variant="plain"
+        tabindex="-1"
+        role="menuitem"
+        @click="act('sign-out-here')"
+      >
+        {{ copy.signOutHere }}
+      </SituateButton>
+      <SituateButton
+        variant="plain"
+        tabindex="-1"
+        role="menuitem"
+        @click="act('sign-out')"
+      >
+        {{ copy.signOutEverywhere }}
+      </SituateButton>
+      <div role="separator" />
+      <SituateButton
+        variant="plain"
+        tabindex="-1"
+        role="menuitem"
+        @click="act('delete-account')"
+      >
+        {{ copy.deleteAccount }}
+      </SituateButton>
+    </SituateMenu>
+    <SyncSetupDialog
+      v-if="
+        allAccounts &&
+        ['sign-in', 'verify', 'create-account'].includes(page.step)
+      "
+      :page="page"
+      :store="store"
+      @action="emit('action', $event)"
+    />
     <SituateDialog
-      :open="taskOpen"
+      v-if="taskOpen && page.account"
+      open
       :aria-labelledby="`${id}-title`"
       @cancel.prevent="cancelTask"
     >
       <template #header>
-        <h2 :id="`${id}-title`" ref="dialogHeading" tabindex="-1">
-          {{ taskTitle }}
+        <h2 :id="`${id}-title`">
+          {{
+            reauthenticating ? copy.newCodeSignIn : copy.verifyAccountDeletion
+          }}
         </h2>
         <SituateIconButton
           icon="close"
@@ -187,55 +201,30 @@ async function cancelTask() {
           @click="cancelTask"
         />
       </template>
-      <form
-        v-if="page.step === 'change-email'"
-        :id="`${id}-form`"
-        class="sync-address-form"
-        @submit.prevent="requestChange"
-      >
-        <div :id="`${id}-help`" data-dialog-help>
-          {{ copy.changeEmailHelp }}
-        </div>
-        <label :for="id">{{ copy.newEmailLabel }}</label>
-        <SituateInput
-          :id="id"
-          ref="emailInput"
-          v-model="email"
-          type="email"
-          required
-          autofocus
-          :aria-invalid="inUse || undefined"
-          :aria-describedby="inUse ? `${id}-help ${id}-error` : `${id}-help`"
-          @update:model-value="inUse = false"
-        />
-        <div v-if="inUse" :id="`${id}-error`" role="alert">
-          {{ copy.emailInUse }}
-        </div>
-      </form>
+      <p v-if="requestingCode">
+        <bdi>{{ page.account }}</bdi>
+      </p>
       <SyncCodeForm
-        v-else-if="taskOpen"
-        :key="page.step"
-        :id="`${id}-form`"
-        :email="page.step === 'verify-email' ? page.email : page.account"
+        v-else
+        :id="id"
+        focus-on-mount
+        :email="page.account"
         @verify="emit('action', { type: 'verify-code', code: $event })"
       />
+      <SyncSignInHelp v-if="reauthenticating" />
       <template #actions>
+        <SituateButton variant="secondary" size="small" @click="cancelTask">
+          {{ copy.cancelSyncConfirmation }}
+        </SituateButton>
         <SituateButton
-          v-if="page.step === 'verify-email'"
-          variant="secondary"
+          v-if="requestingCode"
           size="small"
-          @click="emit('action', { type: 'back' })"
-          >Back</SituateButton
+          @click="emit('action', { type: 'request-code', email: page.account })"
         >
-        <SituateButton
-          v-else
-          variant="secondary"
-          size="small"
-          @click="cancelTask"
-          >Cancel</SituateButton
-        >
-        <SituateButton :form="`${id}-form`" type="submit" size="small">
-          {{ page.step === "change-email" ? "Send code" : "Verify code" }}
+          {{ copy.sendCode }}
+        </SituateButton>
+        <SituateButton v-else :form="id" type="submit" size="small">
+          {{ copy.verifyCode }}
         </SituateButton>
       </template>
     </SituateDialog>
@@ -243,40 +232,34 @@ async function cancelTask() {
 </template>
 
 <style scoped>
-.sync-sign-in-action {
-  justify-self: start;
-}
 .sync-account-view {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: var(--situate-space-3);
-}
-.sync-account-view :is(h2, h3):focus {
-  outline: none;
-}
-.sync-account-view :is(h3, p) {
-  margin: 0;
-}
-.sync-account-email {
-  inline-size: 100%;
-  box-sizing: border-box;
-  flex-wrap: wrap;
-  gap: var(--situate-space-2) var(--situate-space-3);
   overflow-wrap: anywhere;
 }
-.sync-address-form {
-  display: grid;
-  gap: var(--situate-space-2);
+.sync-account-view > :is(h3, p) {
+  margin: 0;
 }
-.sync-address-form [data-dialog-help] {
-  margin-block-end: var(--situate-space-2);
-}
-.sync-address-form :deep(.situate-input) {
+.sign-ins {
+  margin: 0;
+  padding: 0;
+  list-style: none;
   inline-size: 100%;
 }
-.sync-account-actions {
+.sign-ins li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--situate-space-3);
+  padding-block: var(--situate-space-2);
+  border-block-end: 1px solid var(--situate-line);
+  font-weight: var(--situate-weight-emphasis);
+}
+.add-account {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: var(--situate-space-2);
 }
 </style>

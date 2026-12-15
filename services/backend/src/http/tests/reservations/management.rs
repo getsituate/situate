@@ -1,8 +1,8 @@
 use situate_backend::V1PublicationOutcome;
 use situate_sync_protocol::{
     CopyCatalogRequest, CopyManagementAction, CopyManagementReply as Reply,
-    CopyManagementRequest as Request, ManagementCode, RestartBinding, RestartReceipt,
-    RestartVerificationRequest, UuidV4, VerificationDeadline,
+    CopyManagementRequest as Request, LabelRequest, Labels, ManagementCode, RestartBinding,
+    RestartReceipt, RestartVerificationRequest, UuidV4, VerificationDeadline,
 };
 
 use super::{restart::install_and_stage, *};
@@ -112,6 +112,32 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
             super::replacement::replace_after_first_publication(&app, &owner, scope, &publication)
                 .await;
         let (other, _, other_unit, _) = published_copy(&state, &app, &owner, [42; 32]).await;
+        let account_scope = AccountScope {
+            service: scope.service,
+            account: scope.account,
+        };
+        let update = LabelRequest::Update {
+            scope: account_scope,
+            device: creator,
+            hostname: Some("garden-mac.local".into()),
+            workspace: Some((scope.copy, "Garden notes".into())),
+        };
+        empty(
+            call_records(&app, Some(&owner), CBOR, update.encode().unwrap()).await,
+            StatusCode::OK,
+        )
+        .await;
+        let read = LabelRequest::Read {
+            scope: account_scope,
+            copies: vec![scope.copy],
+            devices: vec![creator],
+        };
+        let response = call_records(&app, Some(&manager), CBOR, read.encode().unwrap()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let labels =
+            Labels::decode(&read, &to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(labels.copies[&scope.copy], "Garden notes");
+        assert_eq!(labels.devices[&creator], "garden-mac.local");
         let bearer = owner.clone();
         let (successor, successor_unit) = blocking(state.clone(), move |account| {
             let store = &mut account.store;
@@ -287,6 +313,7 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
                     AND (SELECT cancelled AND attachment IS NULL FROM v1_restarts s
                          JOIN v1_genesis g ON g.copy_id = s.successor_id WHERE s.successor_id = $3)
                     AND NOT EXISTS (SELECT 1 FROM v1_staged_units WHERE copy_id = $3 AND unit IS NOT NULL)
+                    AND NOT EXISTS (SELECT 1 FROM v1_workspace_names WHERE copy_id IN ($1, $3))
                  FROM v1_reservations JOIN v1_genesis USING (copy_id) WHERE copy_id = $1",
                 &[&copy, &(other_unit.byte_length() as i64), &successor],
             ).unwrap().get::<_, bool>(0));

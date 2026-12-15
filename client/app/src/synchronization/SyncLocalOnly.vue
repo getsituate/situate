@@ -3,6 +3,7 @@ import { nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from "vue";
 import { localizeError, t, type MessageKey } from "@situate/localization";
 import { SituateButton, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import { showSetupIncident } from "./setup-incident";
 import { workspaceSyncSetup, type PreviousConnection } from "./setup";
 import type { PreviousReason } from "./previous-connection";
 
@@ -10,6 +11,7 @@ const props = defineProps<{
   scope: string;
   bindingId: string;
   reason?: PreviousReason;
+  folderCheck?: string;
   name: string;
   folder?: string;
   primary?: boolean;
@@ -34,6 +36,7 @@ async function useLocal() {
       action: "useLocal",
       bindingId,
       reason,
+      ...(props.folderCheck ? { folderCheck: props.folderCheck } : {}),
     });
     if (!active || props.scope !== scope || props.bindingId !== bindingId)
       return;
@@ -47,10 +50,16 @@ async function useLocal() {
   } catch (cause) {
     if (active && props.scope === scope && props.bindingId === bindingId) {
       confirm.value = undefined;
-      error.value =
-        cause === "syncSetup.workspaceBusy"
-          ? "syncManagement.busy"
-          : "syncSetup.useLocalFailed";
+      if (cause === "syncSetup.workspaceBusy")
+        error.value = "syncManagement.busy";
+      else {
+        await nextTick();
+        if (active) {
+          trigger.value?.element?.scrollIntoView({ block: "nearest" });
+          trigger.value?.element?.focus();
+          showSetupIncident(scope, "syncSetup.useLocalFailed");
+        }
+      }
     }
   } finally {
     if (active) busy.value = false;

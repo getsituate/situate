@@ -54,6 +54,21 @@ const applicationActions = (preview: Page) =>
 const bring = (preview: Page) =>
   preview.getByRole("button", { name: /Bring a workspace from sync/ });
 
+const accountActions = (preview: Page, address: string) =>
+  preview.getByRole("button", {
+    name: "Account actions for " + address,
+    exact: true,
+  });
+
+async function chooseAccountAction(
+  preview: Page,
+  address: string,
+  action: string,
+) {
+  await accountActions(preview, address).click();
+  await preview.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 async function signIn(surface: Page | Locator, address: string) {
   await surface.getByLabel("Email address").fill(address);
   await surface.getByRole("button", { name: "Send code" }).click();
@@ -78,7 +93,7 @@ test("a new sign-in leaves an unavailable connection unchanged until local use a
 
   await status.getByRole("button", { name: "Situate account" }).click();
   const signInView = preview.getByRole("region", { name: "Situate account" });
-  await expect(signInView).toContainText("Not signed in");
+  await expect(signInView.getByRole("list")).toHaveCount(0);
   await expect(status).toHaveCount(0);
   await signInView
     .getByRole("button", { name: "Sign in", exact: true })
@@ -87,9 +102,11 @@ test("a new sign-in leaves an unavailable connection unchanged until local use a
   await signIn(signInDialog, "private@example.com");
   await expect(signInDialog).toHaveAccessibleName("Create a Situate account");
   await signInDialog.getByRole("button", { name: "Create account" }).click();
-  await expect(signInView).toContainText("Signed in as");
-  await expect(signInView).toContainText("private@example.com");
-  await expect(signInView).toContainText("Email code");
+  await expect(signInDialog).toHaveCount(0);
+  await expect(signInView.getByRole("listitem")).toHaveText(
+    "private@example.com",
+  );
+  await expect(accountActions(preview, "private@example.com")).toBeFocused();
   await preview.screenshot({
     path: info.outputPath("separate-situate-account.png"),
   });
@@ -162,16 +179,122 @@ test("the chooser exposes sign-in separately from synced workspaces", async ({
   await applicationActions(preview).click();
   await preview.getByRole("menuitem", { name: "Situate account" }).click();
   const settings = preview.getByRole("region", { name: "Situate account" });
-  await selectOption(
-    settings.getByRole("combobox", { name: "Manage sign-in for" }),
+  await expect(settings.getByRole("listitem")).toHaveText([
+    "private@example.com",
     "work@example.com",
+  ]);
+  await chooseAccountAction(
+    preview,
+    "work@example.com",
+    "Sign out on all devices",
   );
-  await expect(settings).toContainText("Email code");
+  const confirm = preview.getByRole("dialog");
+  await expect(confirm).toContainText("work@example.com");
+  await expect(confirm).not.toContainText("private@example.com");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(accountActions(preview, "work@example.com")).toBeFocused();
+  await settings.getByRole("button", { name: "Add another account" }).click();
+  await signIn(confirm, "new@example.com");
+  await expect(confirm).toHaveAccessibleName("Create a Situate account");
+  await confirm.press("Escape");
+  await expect(settings.getByRole("listitem")).toHaveCount(2);
+  await expect(
+    settings.getByRole("button", { name: "Add another account" }),
+  ).toBeFocused();
   await expect(
     preview.getByRole("button", { name: /View devices for/ }),
   ).toHaveCount(0);
   await preview.getByRole("button", { name: "Back to workspaces" }).click();
   await expect(applicationActions(preview)).toBeFocused();
+});
+
+test("account sign-in returns to the address list without starting synchronization", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-settings-signed-out", "windows");
+  await preview.setViewportSize({ width: 1280, height: 800 });
+  const categories = preview.getByRole("navigation", {
+    name: "Settings categories",
+  });
+  await categories.getByRole("button", { name: "Situate account" }).click();
+  const settings = preview.getByRole("region", { name: "Situate account" });
+  const dialog = preview.getByRole("dialog");
+  await expect(settings.getByRole("button")).toHaveCount(1);
+  await preview.screenshot({ path: info.outputPath("account-signed-out.png") });
+  await settings.getByRole("button", { name: "Sign in" }).click();
+  await signIn(dialog, "private@example.com");
+  await expect(dialog).toHaveCount(0);
+  await expect(settings.getByRole("listitem")).toHaveText(
+    "private@example.com",
+  );
+  await expect(settings).not.toContainText(/sync|sign out|delete|code/i);
+  await preview.screenshot({ path: info.outputPath("account-signed-in.png") });
+
+  const address =
+    "a.long.address.for.personal.projects.and.reading.notes@example.com";
+  await settings.getByRole("button", { name: "Add another account" }).click();
+  await signIn(dialog, address);
+  await expect(dialog).toHaveAccessibleName("Create a Situate account");
+  await dialog.getByRole("button", { name: "Create account" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(settings.getByRole("listitem")).toHaveText([
+    "private@example.com",
+    address,
+  ]);
+  const actions = accountActions(preview, address);
+  await expect(actions).toBeFocused();
+  await actions.press("Enter");
+  const menu = preview.getByRole("menu");
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "Sign in with a new code",
+    "Sign out on this device",
+    "Sign out on all devices",
+    "Delete account",
+  ]);
+  await preview.screenshot({ path: info.outputPath("account-menu.png") });
+  await preview.keyboard.press("ArrowDown");
+  await expect(
+    menu.getByRole("menuitem", { name: "Sign out on this device" }),
+  ).toBeFocused();
+  await preview.keyboard.press("Escape");
+  await expect(actions).toBeFocused();
+  await actions.press("ArrowUp");
+  await expect(
+    menu.getByRole("menuitem", { name: "Delete account" }),
+  ).toBeFocused();
+  await preview.keyboard.press("Escape");
+  await preview.setViewportSize({ width: 430, height: 600 });
+  await expect(actions).toBeInViewport();
+  expect(
+    await settings.evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  await preview.screenshot({ path: info.outputPath("account-narrow.png") });
+  await chooseAccountAction(preview, address, "Sign in with a new code");
+  await expect(dialog).toContainText(address);
+  await expect(dialog.getByRole("textbox")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Send code" }).click();
+  const code = dialog.getByLabel("Email code", { exact: true });
+  await expect(code).toBeFocused();
+  await code.fill("123456");
+  await code.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(actions).toBeFocused();
+  await expect(settings.getByRole("listitem")).toHaveCount(2);
+  await chooseAccountAction(preview, address, "Sign out on this device");
+  await expect(dialog).toHaveCount(0);
+  await expect(settings.getByRole("listitem")).toHaveText([
+    "private@example.com",
+  ]);
+  await expect(
+    settings.getByRole("button", { name: "Add another account" }),
+  ).toBeFocused();
+  await preview.setViewportSize({ width: 1280, height: 800 });
+  await categories
+    .getByRole("button", { name: "Synchronization", exact: true })
+    .click();
+  await expect(overview(preview).getByRole("heading")).toHaveText(
+    "Only on this device",
+  );
 });
 
 test("signed-out setup is scoped to the current workspace", async ({
@@ -536,8 +659,8 @@ test("inbox recovery is reachable without an account and leaves sign-in intact",
     name: "Recover account access",
   });
   await help.click();
-  await expect(recovery.getByText(/signed in on another device/)).toBeVisible();
-  await expect(recovery.getByText(/signed out everywhere/)).toBeVisible();
+  await expect(recovery.getByText(/Contact support/)).toBeVisible();
+  await expect(recovery).not.toContainText("change your email address");
   await expect(
     recovery.getByText(/Don’t share sign-in codes or recovery keys/),
   ).toBeVisible();
@@ -676,14 +799,28 @@ test("first sync continues on a second device after code comparison", async ({
   await preview
     .getByRole("button", { name: "Approve on another device" })
     .click();
-  await expect(
-    preview.getByRole("heading", { name: "Waiting for approval" }),
-  ).toBeVisible();
-  const code = await preview
-    .locator(".pairing-code")
-    .filter({ visible: true })
-    .textContent();
-  await page.getByRole("button", { name: "View approval device" }).click();
+  const waiting = preview
+    .getByRole("status")
+    .filter({ hasText: "Waiting for approval" });
+  await expect(waiting).toBeVisible();
+  const mark = waiting.locator("svg");
+  await expect(mark).toHaveAttribute("aria-hidden", "true");
+  await preview.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(mark.locator(".rest")).not.toHaveCSS("animation-name", "none");
+  const cancel = preview.getByRole("button", { name: "Cancel request" });
+  await cancel.focus();
+  await preview.emulateMedia({ reducedMotion: "reduce" });
+  await expect(mark.locator(".rest")).toHaveCSS("animation-name", "none");
+  await expect(waiting).toHaveText("Waiting for approval");
+  await expect(cancel).toBeFocused();
+  await preview.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(mark.locator(".rest")).not.toHaveCSS("animation-name", "none");
+  await expect(preview.locator(".pairing-code")).not.toBeVisible();
+  await preview.screenshot({ path: info.outputPath("request-sent.png") });
+  const showApproval = page.getByRole("button", {
+    name: "View approval device",
+  });
+  await showApproval.click();
   const approval = preview.getByRole("dialog", {
     name: "Approve device access",
   });
@@ -697,7 +834,26 @@ test("first sync continues on a second device after code comparison", async ({
   await expect(approval).toHaveAccessibleDescription(
     "Studio laptop is asking to open Field notes.",
   );
-  await expect(approval.locator(".pairing-code")).toHaveText(code!);
+  const code = await approval.locator(".pairing-code").textContent();
+  await expect(approval.locator(".situate-loading")).toHaveCount(0);
+  await page.getByRole("button", { name: "View requesting device" }).click();
+  await expect(
+    preview.locator(".pairing-code").filter({ visible: true }),
+  ).toHaveText(code!);
+  await preview
+    .getByRole("button", { name: "Codes match", exact: true })
+    .click();
+  await expect(
+    preview
+      .getByRole("status")
+      .filter({ hasText: "Waiting for confirmation on" }),
+  ).toBeVisible();
+  await expect(
+    preview.getByRole("button", { name: "Cancel request" }),
+  ).toBeEnabled();
+  await preview.screenshot({ path: info.outputPath("requester-waiting.png") });
+  await showApproval.click();
+  await expect(approval).toBeVisible();
   await preview.screenshot({ path: info.outputPath("approve-new-device.png") });
   await approval.getByRole("button", { name: "Codes match — approve" }).click();
   await expect(
@@ -742,7 +898,9 @@ test("expired, mismatched and declined requests leave the workspace locked", asy
   });
   await request.click();
   const deviceCode = preview.locator(".pairing-code").filter({ visible: true });
+  await page.getByRole("button", { name: "View approval device" }).click();
   const firstCode = await deviceCode.textContent();
+  await page.getByRole("button", { name: "View requesting device" }).click();
   await page.getByRole("button", { name: "Expire request" }).click();
   await preview
     .getByRole("dialog", { name: "Device request expired" })
@@ -750,6 +908,8 @@ test("expired, mismatched and declined requests leave the workspace locked", asy
     .click();
   await expect(request).toBeFocused();
   await request.click();
+  await page.getByRole("button", { name: "View approval device" }).click();
+  await page.getByRole("button", { name: "View requesting device" }).click();
   await expect(deviceCode).not.toHaveText(firstCode!);
   const nextCode = await deviceCode.textContent();
   await page.getByRole("button", { name: "Show different code" }).click();
@@ -891,7 +1051,27 @@ test("device approval lets you download to another folder instead of reconnectin
     .getByRole("dialog", { name: "Approve device access" })
     .getByRole("button", { name: "Codes match — approve" })
     .click();
+  const approval = preview.getByRole("dialog", {
+    name: "Approve device access",
+  });
+  const waiting = approval.getByRole("status");
+  await expect(waiting).toHaveText(
+    "Waiting for confirmation on Studio laptop.",
+  );
+  await expect(approval.getByRole("heading")).toBeFocused();
+  await expect(
+    approval.getByRole("button", { name: "Don’t approve" }),
+  ).toBeEnabled();
+  await preview.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(waiting.locator("svg .rest")).not.toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  await preview.screenshot({ path: info.outputPath("approver-waiting.png") });
   await page.getByRole("button", { name: "View requesting device" }).click();
+  await preview
+    .getByRole("button", { name: "Codes match", exact: true })
+    .click();
   const folder = preview.getByRole("button", { name: /^Save in/ });
   await expect(folder).toBeInViewport({ ratio: 1 });
   await expect(folder).toContainText("/Example/Workspaces");
@@ -1872,10 +2052,8 @@ test("account deletion requires a code and a final confirmation", async ({
   await preview.getByRole("menuitem", { name: "Synchronization" }).click();
   await selectOption(account(preview), "private@example.com");
   await preview.getByRole("button", { name: "Manage account" }).click();
-  const remove = preview.getByRole("button", {
-    name: "Delete account",
-    exact: true,
-  });
+  const deleteAccount = () =>
+    chooseAccountAction(preview, "private@example.com", "Delete account");
   const confirm = preview.getByRole("dialog", {
     name: "Delete Situate account?",
   });
@@ -1884,7 +2062,7 @@ test("account deletion requires a code and a final confirmation", async ({
   });
   const emailCode = preview.getByRole("textbox", { name: "Email code" });
   const verify = preview.getByRole("button", { name: "Verify code" });
-  await remove.click();
+  await deleteAccount();
   await expect(confirm.getByText("Field notes", { exact: true })).toBeVisible();
   await expect(
     confirm.getByText("Garden journal", { exact: true }),
@@ -1907,7 +2085,7 @@ test("account deletion requires a code and a final confirmation", async ({
   });
   await confirm.getByRole("button", { name: "Cancel" }).click();
 
-  await remove.click();
+  await deleteAccount();
   await proceed.click();
   await emailCode.fill("123456");
   await verify.click();
@@ -1925,7 +2103,7 @@ test("account deletion requires a code and a final confirmation", async ({
     preview.getByRole("region", { name: "Situate account" }),
   ).toBeVisible();
 
-  await remove.click();
+  await deleteAccount();
   await proceed.click();
   await emailCode.fill("123456");
   await verify.click();
@@ -2255,7 +2433,7 @@ test("settings categories use the history of the pane they are opened in", async
   });
 });
 
-test("changing a sign-in address and signing out do not unlink the workspace", async ({
+test("requesting a new code and signing out do not unlink the workspace", async ({
   page,
 }, info) => {
   const preview = await open(page, "sync-settings-two-accounts");
@@ -2265,9 +2443,7 @@ test("changing a sign-in address and signing out do not unlink the workspace", a
   const accountSettings = preview.getByRole("region", {
     name: "Situate account",
   });
-  await expect(
-    accountSettings.getByRole("heading", { name: "Situate account" }),
-  ).toBeFocused();
+  await expect(accountActions(preview, "private@example.com")).toBeFocused();
   await preview.screenshot({ path: info.outputPath("account-settings.png") });
   await expect(
     accountSettings.getByRole("button", { name: /Back/ }),
@@ -2288,48 +2464,34 @@ test("changing a sign-in address and signing out do not unlink the workspace", a
   await expect(accountSettings).toBeVisible();
   await expect(preview.getByRole("dialog")).toHaveCount(0);
   await expect(forward).toBeDisabled();
-  await preview.getByRole("button", { name: "Change email address" }).click();
-  const changeEmail = preview.getByRole("dialog", {
-    name: "Change email address",
-  });
-  await expect(changeEmail).toContainText(
-    "You don’t need access to your old inbox.",
+  await expect(accountSettings.getByRole("listitem")).toHaveText([
+    "private@example.com",
+    "work@example.com",
+  ]);
+  await chooseAccountAction(
+    preview,
+    "private@example.com",
+    "Sign in with a new code",
   );
-  const newAddress = changeEmail.getByRole("textbox", {
-    name: "New email address",
+  const request = preview.getByRole("dialog", {
+    name: "Sign in with a new code",
   });
-  await newAddress.fill("work@example.com");
-  await changeEmail.getByRole("button", { name: "Send code" }).click();
-  await expect(newAddress).toHaveAttribute("aria-invalid", "true");
-  await newAddress.fill("personal@example.com");
-  await expect(newAddress).not.toHaveAttribute("aria-invalid", "true");
-  await preview.screenshot({
-    path: info.outputPath("change-sign-in-address.png"),
-  });
-  await preview.getByRole("button", { name: "Send code" }).click();
-  await preview
-    .getByRole("dialog", { name: "Verify your email address" })
-    .getByRole("button", { name: "Back", exact: true })
-    .click();
-  await expect(
-    preview
-      .getByRole("dialog", { name: "Change email address" })
-      .getByRole("textbox", { name: "New email address" }),
-  ).toHaveValue("personal@example.com");
-  await preview.getByRole("button", { name: "Send code" }).click();
-  await preview.getByRole("textbox", { name: "Email code" }).fill("123456");
-  await preview.getByRole("button", { name: "Verify code" }).click();
-  await expect(
-    accountSettings.getByText("personal@example.com", { exact: true }),
-  ).toBeVisible();
-  const signOut = accountSettings.getByRole("button", {
-    name: "Sign out on all devices",
-  });
+  await expect(request).toContainText("private@example.com");
+  await request.getByRole("button", { name: "Send code" }).click();
+  await request.getByLabel("Email code", { exact: true }).fill("123456");
+  await request.getByRole("button", { name: "Verify code" }).click();
+  await expect(request).toHaveCount(0);
+  const signOut = () =>
+    chooseAccountAction(
+      preview,
+      "private@example.com",
+      "Sign out on all devices",
+    );
   const confirmSignOut = preview.getByRole("dialog", {
     name: "Sign out on all devices?",
   });
-  await signOut.click();
-  await expect(confirmSignOut).toContainText("personal@example.com");
+  await signOut();
+  await expect(confirmSignOut).toContainText("private@example.com");
   await expect(confirmSignOut).toContainText("Other accounts stay signed in.");
   await preview.screenshot({
     path: info.outputPath("sign-out-everywhere.png"),
@@ -2344,18 +2506,22 @@ test("changing a sign-in address and signing out do not unlink the workspace", a
   const issue = preview.getByRole("dialog", {
     name: "Couldn’t confirm sign-out",
   });
-  await expect(issue).toContainText("personal@example.com");
+  await expect(issue).toContainText("private@example.com");
   await issue.getByRole("button", { name: "Close" }).click();
-  await expect(signOut).toBeFocused();
-  await signOut.click();
+  await expect(accountActions(preview, "private@example.com")).toBeFocused();
+  await signOut();
   await confirmSignOut
     .getByRole("button", { name: "Sign out on all devices" })
     .click();
+  await expect(accountSettings.getByRole("listitem")).toHaveText(
+    "work@example.com",
+  );
+  await back.click();
   await expect(
     overview(preview).getByRole("heading", { name: "Synchronization paused" }),
   ).toBeVisible();
   await expect(
-    overview(preview).getByText("Not signed in to personal@example.com.", {
+    overview(preview).getByText("Not signed in to private@example.com.", {
       exact: true,
     }),
   ).toBeVisible();
@@ -2363,7 +2529,7 @@ test("changing a sign-in address and signing out do not unlink the workspace", a
   const dialog = preview.getByRole("dialog");
   await expect(
     dialog.getByRole("textbox", { name: "Email address" }),
-  ).toHaveValue("personal@example.com");
+  ).toHaveValue("private@example.com");
   const inboxHelp = dialog.getByRole("button", {
     name: "Can’t access your email?",
   });
@@ -2377,5 +2543,5 @@ test("changing a sign-in address and signing out do not unlink the workspace", a
   await dialog.getByRole("button", { name: "Send code" }).click();
   await dialog.getByRole("textbox", { name: "Email code" }).fill("123456");
   await dialog.getByRole("button", { name: "Verify code" }).click();
-  await expectSyncStatus(preview, "personal@example.com");
+  await expectSyncStatus(preview, "private@example.com");
 });

@@ -11,6 +11,7 @@ export type FailureBoundary =
   | "files"
   | "conversation"
   | "workspace"
+  | "synchronization"
   | "onboarding"
   | "startup";
 export interface Incident {
@@ -40,7 +41,7 @@ export function safeFailureCode(failure: unknown): string {
     return "unknown";
   }
   return typeof value === "string" &&
-    /^(native\.|plugins\.|files\.|references\.|ai\.)[A-Za-z0-9.]+$/.test(
+    /^(native\.|plugins\.|files\.|references\.|ai\.|syncSetup\.)[A-Za-z0-9.]+$/.test(
       value,
     ) &&
     Object.hasOwn(en, value)

@@ -22,7 +22,7 @@ const topics = {
   }),
   devices: () => ({
     label: t("syncHelp.devicesTitle"),
-    text: t("syncPairing.shareNames"),
+    text: t("syncPairing.findByName"),
     section: "connect-another-device",
   }),
   recovery: () => ({

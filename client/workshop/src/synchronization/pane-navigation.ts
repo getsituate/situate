@@ -58,27 +58,22 @@ export function syncPageForTarget(
 ) {
   const destination = settingsDestination(target);
   if (
-    destination?.page === "situate-account" &&
-    destination.section === "overview"
-  )
-    return {
-      ...openSyncPage("account", workspaceId, store.accounts),
-      mode: "settings" as const,
-    };
-  if (
     destination?.page !== "synchronization" &&
     destination?.page !== "situate-account"
   )
     return null;
   const page = openSyncPage("settings", workspaceId, store.accounts);
-  if (destination.section === "account") {
-    const remote = linkedRemote(store, workspaceId);
+  if (destination.page === "situate-account") {
+    page.intent = "account";
     page.step = "account-settings";
-    if (
-      remote?.id === destination.remoteId &&
-      store.accounts.includes(remote.account)
-    )
-      page.account = remote.account;
+    if (destination.section === "account") {
+      const remote = linkedRemote(store, workspaceId);
+      if (
+        remote?.id === destination.remoteId &&
+        store.accounts.includes(remote.account)
+      )
+        page.account = remote.account;
+    }
   } else if (destination.section === "conflicts") page.step = "conflicts";
   return page;
 }

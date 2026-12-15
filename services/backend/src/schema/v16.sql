@@ -17,3 +17,16 @@ CREATE TABLE public.v1_download_leases (
     PRIMARY KEY (copy_id, lease)
 );
 CREATE INDEX v1_download_lease_expiry ON public.v1_download_leases(expires_at, copy_id, lease);
+
+CREATE TABLE public.v1_device_hostnames (
+    account_id TEXT COLLATE "C" NOT NULL,
+    device_id TEXT COLLATE "C" NOT NULL,
+    hostname TEXT NOT NULL CHECK (octet_length(hostname) BETWEEN 1 AND 255),
+    PRIMARY KEY (account_id, device_id),
+    FOREIGN KEY (account_id, device_id) REFERENCES public.devices(account_id, id) ON DELETE CASCADE
+);
+
+CREATE TABLE public.v1_workspace_names (
+    copy_id TEXT COLLATE "C" PRIMARY KEY REFERENCES public.v1_reservations(copy_id) ON DELETE CASCADE,
+    name TEXT NOT NULL CHECK (octet_length(name) BETWEEN 1 AND 1024)
+);

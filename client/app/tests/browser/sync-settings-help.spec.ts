@@ -76,7 +76,7 @@ test("synchronization settings group actions and link device help to the local g
 
   const info = button(page, "How to connect another device");
   const explanation = page.getByText(
-    "Look for these names when opening this workspace on another device.",
+    "Choose this workspace by name on the other device.",
     { exact: true },
   );
   await expect(explanation).toBeHidden();

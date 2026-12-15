@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-long-conversations",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Synchronize long saved conversations in the experimental synchronization pilot."
+}

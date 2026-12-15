@@ -231,12 +231,29 @@ pub(in crate::sync_account) async fn drive(
     let records = |email: &str| checked_records(service, data, email, &check);
     let request = match request {
         Request::List { email } => {
-            let devices = eligible_devices(records(&email)?, selection).await?;
+            let devices: Vec<_> = eligible_devices(records(&email)?, selection)
+                .await?
+                .into_iter()
+                .map(to_uuid)
+                .collect();
+            let owner = situate_sync_protocol::SessionIdentity {
+                account: selection.scope.account,
+                device: selection.actor,
+            };
+            let copy_id = to_uuid(selection.scope.copy);
+            let mut names = Default::default();
+            if let Ok(selected) = records(&email)?
+                .select_owner(selection.scope, selection.actor)
+                .await
+            {
+                names = selected.names_for(owner, &[copy_id], &devices).await;
+            }
             recheck()?;
             return Ok(Reply::Devices {
-                copy_id: to_uuid(selection.scope.copy),
+                copy_id,
                 current_device_id: to_uuid(selection.actor),
-                devices: devices.into_iter().map(to_uuid).collect(),
+                devices,
+                names,
             });
         }
         Request::Lookup { email } => {

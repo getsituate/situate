@@ -1,3 +1,4 @@
+import type { DisplayNames } from "./display-names";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ManagementReply,
@@ -8,7 +9,7 @@ import type {
 export type ChooserOwner = { account: string; device: string };
 export type ChooserSelection = { owner: ChooserOwner; copyId: string };
 
-export type ChooserCatalog = {
+export type ChooserCatalog = DisplayNames & {
   kind: "catalog";
   owner: ChooserOwner;
   copies: string[];

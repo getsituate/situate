@@ -19,14 +19,20 @@ import {
   type ChooserOwner,
 } from "./chooserManagement";
 import type { RestoreCopy } from "./restore";
-import { syncName } from "./sync-names";
+import { workspaceLabel, type DisplayNames } from "./display-names";
 
-const emit = defineEmits<{ close: []; download: [copy: RestoreCopy] }>();
+const emit = defineEmits<{
+  close: [];
+  account: [email: string];
+  download: [copy: RestoreCopy];
+}>();
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
 const email = ref("");
 const owner = ref<ChooserOwner>();
 const copies = ref<string[]>([]);
+const names = ref<DisplayNames>();
+const copyName = (copy: string) => workspaceLabel(copy, names.value);
 const next = ref<string | null>(null);
 const listed = ref(false);
 const selection = ref<string>();
@@ -67,6 +73,12 @@ async function list(after?: string) {
   if (!active) return;
   if (reply.kind !== "catalog") throw new Error();
   owner.value = reply.owner;
+  names.value = {
+    workspaceNames: {
+      ...(after ? names.value?.workspaceNames : undefined),
+      ...reply.workspaceNames,
+    },
+  };
   copies.value = after
     ? [...new Set([...copies.value, ...reply.copies])]
     : reply.copies;
@@ -185,7 +197,7 @@ async function acknowledge() {
       v-if="owner && selection"
       :key="selection"
       :chooser="{ owner, copyId: selection, email }"
-      :workspace-name="syncName(selection, copies)"
+      :workspace-name="copyName(selection)"
       @deleted="removeCopy(selection)"
       @download="emit('download', $event)"
     />
@@ -200,6 +212,13 @@ async function acknowledge() {
         >
           {{ t("syncManagement.chooseSignIn") }}
         </SituateButton>
+        <SituateButton
+          variant="ghost"
+          size="small"
+          :disabled="busy"
+          @click="emit('account', email)"
+          >{{ t("syncConnection.manageAccount") }}</SituateButton
+        >
       </div>
       <SituateButton
         v-else
@@ -215,10 +234,7 @@ async function acknowledge() {
         :aria-labelledby="`${id}-deletion`"
       >
         <h3 :id="`${id}-deletion`">{{ t("syncChooser.deletionTitle") }}</h3>
-        <SyncIdentity
-          kind="workspace"
-          :name="syncName(recovery.copyId, copies)"
-        />
+        <SyncIdentity kind="workspace" :name="copyName(recovery.copyId)" />
         <p v-if="recovery.outcome.kind === 'pending'" role="status">
           {{ t("syncManagement.pendingDeletion") }}
         </p>
@@ -254,13 +270,13 @@ async function acknowledge() {
         <p v-if="copies.length">{{ t("syncRestore.identifyCopy") }}</p>
         <ul v-if="copies.length" class="sync-chooser-copies">
           <li v-for="copy in copies" :key="copy">
-            <SyncIdentity kind="workspace" :name="syncName(copy, copies)" />
+            <SyncIdentity kind="workspace" :name="copyName(copy)" />
             <SituateButton
               variant="secondary"
               size="small"
               :aria-label="
                 t('syncChooser.manageWorkspace', {
-                  name: syncName(copy, copies),
+                  name: copyName(copy),
                 })
               "
               :disabled="busy"

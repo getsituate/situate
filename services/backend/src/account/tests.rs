@@ -656,6 +656,32 @@ fn concurrent_use_of_one_code_and_one_ticket_has_one_winner_at_each_step() {
 }
 
 #[test]
+fn sign_out_only_revokes_the_presented_session_and_keeps_device_access() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let first = register(&at(START), &mut store, ALICE, DEVICE_A);
+    let owner = store.authenticate(first.expose()).unwrap();
+    let copy = store
+        .create_copy(&owner, "setup", b"sealed recovery")
+        .unwrap();
+    let peer = sign_in(&at(START + 60), &mut store, ALICE, SECOND_DEVICE);
+    store.sign_out(&owner).unwrap();
+    assert!(matches!(
+        store.authenticate(first.expose()),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(store.head(&owner, &copy), Err(Error::Denied)));
+    assert!(store.authenticate(peer.expose()).is_ok());
+
+    let renewed = sign_in(&at(START + 120), &mut store, ALICE, DEVICE_A);
+    assert!(matches!(store.sign_out(&owner), Err(Error::Denied)));
+    let current = store.authenticate(renewed.expose()).unwrap();
+    assert_eq!(current.device_id(), owner.device_id());
+    assert!(store.head(&current, &copy).is_ok());
+    assert!(store.authenticate(peer.expose()).is_ok());
+}
+
+#[test]
 fn sign_out_all_revokes_materialized_sessions_but_preserves_grants_for_the_same_device() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();

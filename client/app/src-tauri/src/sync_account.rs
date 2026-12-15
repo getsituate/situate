@@ -90,6 +90,9 @@ pub(crate) enum Action {
     SavedAccounts {
         scope: Option<String>,
     },
+    SignOut {
+        email: String,
+    },
     SignOutAll {
         email: String,
     },
@@ -117,6 +120,7 @@ pub(crate) enum Reply {
         emails: Vec<String>,
     },
     Cancelled,
+    SignedOut,
     SignedOutAll {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         credential_cleanup_pending: bool,
@@ -219,6 +223,16 @@ impl Service {
         client
             .records(data, std::sync::Arc::new(client::VAULT), email)
             .map_err(Into::into)
+    }
+}
+
+#[cfg(desktop)]
+pub(crate) fn resume_sign_outs(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(client) = app.state::<Service>().client.clone()
+        && let Ok(data) = app.path().app_local_data_dir()
+    {
+        tauri::async_runtime::spawn(client.resume_sign_outs(data));
     }
 }
 

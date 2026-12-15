@@ -4,7 +4,7 @@ digraph ApproveSyncDevice {
   edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
 
   request [label="Choose the workspace and computer by name,\nthen send a request from the new computer"];
-  review [label="Review the named request\non the connected computer"];
+  review [label="Review the requesting device\non the connected computer"];
   compare [label="Do the codes\nmatch?", shape=diamond, margin="0.1,0.06"];
   approve [label="Confirm on both computers"];
   ready [label="Choose how to open the workspace\non the new computer", fillcolor="#eee7f9", color="#6232bc"];

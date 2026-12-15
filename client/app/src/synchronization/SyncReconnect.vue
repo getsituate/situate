@@ -4,8 +4,6 @@ import { t } from "@situate/localization";
 import { SituateButton, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncSignIn from "./SyncSignIn.vue";
-import SyncIdentity from "./SyncIdentity.vue";
-import { syncName } from "./sync-names";
 import { workspaceReconnect, type ReconnectCandidate } from "./reconnect";
 
 const props = defineProps<{ scope: string; workspaceName: string }>();
@@ -118,11 +116,6 @@ async function confirm() {
       <dt>{{ t("syncReconnect.folder") }}</dt>
       <dd data-localization-content="user">{{ candidate.folder }}</dd>
     </dl>
-    <SyncIdentity
-      kind="workspace"
-      :name="syncName(candidate.copy)"
-      :detail="t('syncIdentity.workspaceName')"
-    />
     <template #actions>
       <SituateButton
         variant="secondary"

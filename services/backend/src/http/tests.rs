@@ -112,7 +112,11 @@ async fn empty(response: Response, status: StatusCode) {
 }
 
 async fn sign_out(app: &Router, authorization: Option<&str>) -> Response {
-    let mut request = Request::post(SIGN_OUT);
+    sign_out_at(app, SIGN_OUT, authorization).await
+}
+
+async fn sign_out_at(app: &Router, path: &str, authorization: Option<&str>) -> Response {
+    let mut request = Request::post(path);
     if let Some(authorization) = authorization {
         request = request.header(header::AUTHORIZATION, authorization);
     }
@@ -124,6 +128,11 @@ async fn sign_out(app: &Router, authorization: Option<&str>) -> Response {
 
 #[test]
 fn creates_account_and_revokes_its_bearer_only_with_an_empty_body() {
+    check_sign_out("/v1/account/sign-out");
+    check_sign_out(SIGN_OUT);
+}
+
+fn check_sign_out(path: &'static str) {
     fixture(async |state| {
         let app = local_router(state.clone());
         let response =
@@ -173,11 +182,11 @@ fn creates_account_and_revokes_its_bearer_only_with_an_empty_body() {
             StatusCode::FORBIDDEN,
         )
         .await;
-        let unauthorized = sign_out(&app, None).await;
+        let unauthorized = sign_out_at(&app, path, None).await;
         assert_eq!(unauthorized.headers()[header::WWW_AUTHENTICATE], "Bearer");
         empty(unauthorized, StatusCode::UNAUTHORIZED).await;
         let authorized =
-            || Request::post(SIGN_OUT).header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+            || Request::post(path).header(header::AUTHORIZATION, format!("Bearer {bearer}"));
         let declared_body = authorized()
             .header(header::CONTENT_LENGTH, "1")
             .body(Body::empty())
@@ -206,12 +215,12 @@ fn creates_account_and_revokes_its_bearer_only_with_an_empty_body() {
         .await;
         let authorization = format!("bEaReR   {bearer}");
         empty(
-            sign_out(&app, Some(&authorization)).await,
+            sign_out_at(&app, path, Some(&authorization)).await,
             StatusCode::NO_CONTENT,
         )
         .await;
         empty(
-            sign_out(&app, Some(&authorization)).await,
+            sign_out_at(&app, path, Some(&authorization)).await,
             StatusCode::UNAUTHORIZED,
         )
         .await;

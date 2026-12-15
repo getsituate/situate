@@ -72,17 +72,17 @@ export type SyncStep =
   | "restart-code"
   | "restart-replace"
   | "account-settings"
-  | "change-email"
-  | "verify-email"
+  | "reauthenticate"
   | "delete-account-code"
   | "conflicts";
 
 type OtherConfirmation =
-  | { kind: "stop" | "sign-out" | "delete-account" | "use-local" }
+  | { kind: "stop" | "use-local" }
   | { kind: "revoke"; device: string; remoteId: string };
 
 type Confirmation =
   | OtherConfirmation
+  | { kind: "sign-out" | "delete-account" }
   | {
       kind: "delete-copy";
       remoteId: string;
@@ -114,6 +114,8 @@ export type PairingRequest = {
   approver: string;
   code: string;
   approvalCode: string;
+  comparison:
+    "requested" | "ready" | "requesterConfirmed" | "approverConfirmed";
   status:
     "pending" | "approved" | "declined" | "expired" | "mismatch" | "cancelled";
 };
@@ -427,7 +429,13 @@ export type SyncAction =
         | "continue";
     }
   | {
-      type: "choose-account" | "request-code" | "request-email-change";
+      type: "account-action";
+      operation:
+        "reauthenticate" | "sign-out-here" | "sign-out" | "delete-account";
+      email: string;
+    }
+  | {
+      type: "choose-account" | "request-code";
       email: string;
     }
   | {
@@ -465,7 +473,12 @@ export type SyncAction =
         | "recovery-options";
     }
   | {
-      type: "approve" | "reject" | "expire-pair" | "change-approval-code";
+      type:
+        | "approve"
+        | "confirm-match"
+        | "reject"
+        | "expire-pair"
+        | "change-approval-code";
       requestId: number;
     }
   | {
@@ -489,7 +502,7 @@ export type SyncAction =
     }
   | { type: "accept-confirm"; unconfirmed?: boolean }
   | {
-      type: "dismiss-confirm" | "change-email" | "cancel-account-task";
+      type: "dismiss-confirm" | "cancel-account-task";
     };
 
 function overview(page: SyncPage) {
@@ -700,17 +713,33 @@ export function applySyncAction(
       page.step = "sign-in";
       break;
     case "choose-account":
-      if (!store.accounts.includes(action.email)) break;
+      if (
+        page.step === "account-settings" ||
+        page.step === "reauthenticate" ||
+        page.step === "delete-account-code" ||
+        !store.accounts.includes(action.email)
+      )
+        break;
       if (copyDeletion && action.email !== copyDeletion.account)
         page.confirmation = null;
       page.account = action.email;
       if (page.mode !== "settings") page.workspaceId = null;
       break;
     case "add-account":
+      if (page.intent === "account") page.account = null;
       page.email = null;
       page.step = "sign-in";
       break;
     case "request-code":
+      if (page.step === "reauthenticate") {
+        if (
+          action.email === page.account &&
+          store.accounts.includes(action.email)
+        )
+          page.email = action.email;
+        break;
+      }
+      if (page.step !== "sign-in") break;
       page.email = action.email.trim().toLowerCase();
       page.step = "verify";
       break;
@@ -732,24 +761,13 @@ export function applySyncAction(
         page.step = "account-settings";
         page.deleteVerified = true;
         page.confirmation = { kind: "delete-account" };
-      } else if (
-        page.step === "verify-email" &&
-        page.email &&
-        page.account &&
-        store.accounts.includes(page.account) &&
-        !store.registered.includes(page.email)
-      ) {
-        const previousEmail = page.account;
-        const email = page.email;
-        store.accounts = store.accounts.map((address) =>
-          address === previousEmail ? email : address,
-        );
-        store.registered = store.registered.map((address) =>
-          address === previousEmail ? email : address,
-        );
-        for (const item of store.remotes)
-          if (item.account === previousEmail) item.account = email;
-        page.account = email;
+      } else if (page.step === "reauthenticate") {
+        if (
+          !page.email ||
+          page.account !== page.email ||
+          !store.accounts.includes(page.email)
+        )
+          break;
         page.email = null;
         page.step = "account-settings";
       } else if (page.step === "verify" && page.email) {
@@ -807,6 +825,7 @@ export function applySyncAction(
         requester: requestingDevice,
         code,
         approvalCode: code,
+        comparison: "requested",
         status: "pending",
       };
       page.problem = null;
@@ -815,8 +834,11 @@ export function applySyncAction(
       break;
     }
     case "pair-side":
-      if (isPending || page.approvalDevice)
+      if (isPending || page.approvalDevice) {
         page.approvalDevice = !page.approvalDevice;
+        if (isPending && pairing.comparison === "requested")
+          pairing.comparison = "ready";
+      }
       break;
     case "change-approval-code":
       if (isPending && pairing?.id === action.requestId)
@@ -826,19 +848,31 @@ export function applySyncAction(
             : pairing.code;
       break;
     case "approve":
-    case "reject":
+    case "confirm-match":
+    case "reject": {
+      const requiresApprover =
+        action.type === "approve" || action.type === "reject";
       if (
         !isPending ||
-        pairing?.id !== action.requestId ||
-        !page.approvalDevice ||
+        pairing.id !== action.requestId ||
+        pairing.comparison === "requested" ||
+        page.approvalDevice !== requiresApprover ||
         !selected
       )
         break;
       if (pairing.code !== pairing.approvalCode)
         finishPairing("mismatch", "codes-differ");
-      else if (action.type === "approve") finishPairing("approved");
-      else finishPairing("declined", "approval-declined");
+      else if (action.type === "reject")
+        finishPairing("declined", "approval-declined");
+      else {
+        const confirmed = page.approvalDevice
+          ? "approverConfirmed"
+          : "requesterConfirmed";
+        if (pairing.comparison === "ready") pairing.comparison = confirmed;
+        else if (pairing.comparison !== confirmed) finishPairing("approved");
+      }
       break;
+    }
     case "expire-pair":
       if (isPending && pairing?.id === action.requestId)
         finishPairing("expired", "approval-expired");
@@ -1085,41 +1119,37 @@ export function applySyncAction(
       if (page.account && store.accounts.includes(page.account))
         page.step = "account-settings";
       break;
-    case "change-email":
+    case "account-action":
       if (
         page.step !== "account-settings" ||
-        !page.account ||
-        !store.accounts.includes(page.account)
+        page.confirmation ||
+        page.problem ||
+        !store.accounts.includes(action.email) ||
+        (page.intent !== "account" && page.account !== action.email)
       )
         break;
+      page.account = action.email;
       page.email = null;
-      page.step = "change-email";
+      page.deleteVerified = false;
+      if (action.operation === "reauthenticate") page.step = "reauthenticate";
+      else if (action.operation === "sign-out-here") {
+        store.accounts = store.accounts.filter(
+          (address) => address !== action.email,
+        );
+        page.account = null;
+        if (page.intent !== "account") overview(page);
+      } else page.confirmation = { kind: action.operation };
       break;
     case "cancel-account-task":
       if (
-        ["change-email", "verify-email", "delete-account-code"].includes(
-          page.step,
-        )
+        page.step === "reauthenticate" ||
+        page.step === "delete-account-code"
       ) {
         page.email = null;
         page.deleteVerified = false;
         page.step = "account-settings";
       }
       break;
-    case "request-email-change": {
-      const email = action.email.trim().toLowerCase();
-      if (
-        page.step !== "change-email" ||
-        !page.account ||
-        !store.accounts.includes(page.account) ||
-        !email ||
-        store.registered.includes(email)
-      )
-        break;
-      page.email = email;
-      page.step = "verify-email";
-      break;
-    }
     case "conflicts":
       page.step = "conflicts";
       break;
@@ -1268,8 +1298,7 @@ export function applySyncAction(
             }
           }
           if (page.intent === "account") {
-            page.account =
-              store.accounts.length === 1 ? store.accounts[0]! : null;
+            page.account = null;
             page.email = null;
             page.deleteVerified = false;
             break;
@@ -1317,11 +1346,9 @@ export function applySyncAction(
         case "create-account":
           page.step = "verify";
           break;
-        case "verify-email":
-          page.step = "change-email";
-          break;
-        case "change-email":
+        case "reauthenticate":
         case "delete-account-code":
+          page.email = null;
           page.step = "account-settings";
           break;
         case "pair":

@@ -539,7 +539,8 @@ fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
             (true, true) => "6209ca9bddbe1a6b0c72921889cd0d1937697b1fe319cb556afde4293f1471a8",
         };
         pg.batch_execute(
-            "DROP TABLE v1_download_leases, account_deletion_challenges, deleted_accounts, account_deleted_copies;
+            "DROP TABLE v1_device_hostnames, v1_workspace_names;
+             DROP TABLE v1_download_leases, account_deletion_challenges, deleted_accounts, account_deleted_copies;
              DROP TABLE v1_recovery_replacements, v1_genesis_recovery_records;
          DROP TABLE v1_deleted_copies, v1_deletion_verifications, v1_management_receipts;
              DROP TABLE v1_pairing_phases, v1_pairing_admissions, v1_pairing_receipts, v1_pairing_attempts;

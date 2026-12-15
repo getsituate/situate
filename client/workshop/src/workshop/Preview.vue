@@ -408,11 +408,6 @@ function chooseSyncClose(choice: "wait" | "close" | "cancel"): void {
 }
 
 function closeSynchronization(): void {
-  const page = state.value?.synchronization;
-  if (page?.mode === "account" && page.step !== "account-settings") {
-    dispatch({ type: "sync-action", action: { type: "cancel-setup" } });
-    return;
-  }
   if (requesterWorkspaceStep.value || managementDetail.value) {
     dispatch({ type: "sync-action", action: { type: "back" } });
     return;
@@ -1246,12 +1241,9 @@ function openImport() {
                   :label="
                     managementDetail
                       ? synchronizationCopy.backToSynchronization
-                      : state.synchronization.mode === 'account' &&
-                          state.synchronization.step !== 'account-settings'
-                        ? synchronizationCopy.backToAccount
-                        : requesterWorkspaceStep
-                          ? 'Back'
-                          : 'Back to workspaces'
+                      : requesterWorkspaceStep
+                        ? 'Back'
+                        : 'Back to workspaces'
                   "
                   @click="closeSynchronization"
                 />

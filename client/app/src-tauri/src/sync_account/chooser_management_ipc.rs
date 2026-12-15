@@ -51,6 +51,8 @@ pub(crate) enum CatalogReply {
     Catalog {
         owner: Owner,
         copies: Vec<Uuid>,
+        #[serde(flatten)]
+        names: super::records::labels::DisplayNames,
         next: Option<Uuid>,
     },
     NoPendingDeletion,

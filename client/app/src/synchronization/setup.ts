@@ -14,11 +14,17 @@ export type PreviousConnection = {
   bindingId: string;
   reason: PreviousReason;
   email?: string;
+  folderCheck?: string;
 };
 
 type SetupRequest =
   | { action: "status" }
-  | { action: "useLocal"; bindingId: string; reason: PreviousReason }
+  | {
+      action: "useLocal";
+      bindingId: string;
+      reason: PreviousReason;
+      folderCheck?: string;
+    }
   | { action: "cancel"; attemptId: string }
   | {
       action: "prepare" | "resumeUpload";

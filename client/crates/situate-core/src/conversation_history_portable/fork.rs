@@ -27,8 +27,8 @@ pub(crate) fn stage_fork(
     let mut left_budget = limit.try_into().unwrap_or(usize::MAX);
     let mut right_budget = left_budget;
     for id in &ids {
-        let old = read_conversation(&left, id, &mut left_budget)?;
-        let next = read_conversation(&right, id, &mut right_budget)?;
+        let mut old = stream::Chat::read(&left, id, &mut left_budget)?;
+        let mut next = stream::Chat::read(&right, id, &mut right_budget)?;
         let metadata: ConversationMetadata =
             serde_json::from_str(&old.metadata).map_err(|_| invalid())?;
         if let Some(origin) = metadata
@@ -38,7 +38,11 @@ pub(crate) fn stage_fork(
         {
             dependents.push(origin.clone());
         }
-        if old == next {
+        if old.metadata == next.metadata
+            && old.archive == next.archive
+            && old.length == next.length
+            && super::addition::matches_prefix(&mut old, &mut next)?
+        {
             continue;
         }
         if changed.is_some() || metadata.development.is_some() {
@@ -49,7 +53,7 @@ pub(crate) fn stage_fork(
         if incoming.development.is_some() {
             return Ok(None);
         }
-        let Some(child) = divergent_child(&old.history, &next.history, &metadata, &incoming)?
+        let Some(child) = divergent_child(old.lines()?, next.lines()?, &metadata, &incoming)?
         else {
             return Ok(None);
         };
@@ -76,7 +80,7 @@ pub(crate) fn stage_fork(
         return Ok(None);
     }
     let mut attachments = Attachments::new();
-    next.validate_profile(&mut attachments, true)?;
+    next.validate(id, &mut attachments)?;
     for (attachment, expected) in &attachments {
         let remote = read_attachment(remote, attachment.clone(), expected, &mut right_budget)?;
         let name = format!("attachment-{attachment}.json");
@@ -99,9 +103,8 @@ pub(crate) fn stage_fork(
             Err(error) => return Err(error),
         }
     }
-    next.id.clone_from(&fork_id);
     reidentify(&mut next.metadata, |_| fork_id.clone())?;
-    next.write_to_fresh_stage(local).map_err(io::Error::other)?;
+    next.copy_into(local, &fork_id)?;
     let records = records(&left)?;
     let record = open_dir(&records, &fork_id, true)
         .map_err(io::Error::other)?
@@ -116,51 +119,67 @@ pub(crate) fn stage_fork(
 }
 
 fn divergent_child(
-    left: &str,
-    right: &str,
+    mut left: stream::Lines<impl Read>,
+    mut right: stream::Lines<impl Read>,
     old: &ConversationMetadata,
     incoming: &ConversationMetadata,
 ) -> io::Result<Option<String>> {
-    let (mut left, mut right) = (left.lines(), right.lines());
-    let mut common = None;
+    let parse_entry =
+        |line: &[u8]| serde_json::from_slice::<HistoryEntry>(line).map_err(|_| invalid());
+    let mut common = Vec::new();
     let (first_left, first_right) = loop {
-        match (left.next(), right.next()) {
-            (Some(local), Some(remote)) if local == remote => common = Some(local),
-            (Some(local), Some(remote)) => break (local, remote),
+        match (left.next()?, right.next()?) {
+            (Some(local), Some(remote)) if local == remote => {
+                common.clear();
+                common.extend_from_slice(local);
+            }
+            (Some(local), Some(remote)) => break (parse_entry(local)?, parse_entry(remote)?),
             _ => return Ok(None),
         }
     };
-    let Some(common) = common else {
-        return Ok(None);
-    };
-    let parse_entry =
-        |line: &str| serde_json::from_str::<HistoryEntry>(line).map_err(|_| invalid());
-    let parent = parse_entry(common)?.id;
-    let read_branch =
-        |mut tip: String, path: &mut dyn Iterator<Item = &str>| -> io::Result<Vec<String>> {
-            let mut tail = Vec::new();
-            for line in path {
-                let entry = parse_entry(line)?;
-                if entry.parent_id.as_deref() != Some(&tip) {
-                    return Ok(Vec::new());
-                }
-                tip = entry.id.clone();
-                tail.push(entry.id);
-            }
-            Ok(tail)
-        };
-    let local = read_branch(parent.clone(), &mut std::iter::once(first_left).chain(left))?;
-    let remote = read_branch(parent, &mut std::iter::once(first_right).chain(right))?;
-    let remote_ids = remote.iter().collect::<std::collections::BTreeSet<_>>();
-    if local.is_empty()
-        || remote.is_empty()
-        || local.last() != old.selected_entry_id.as_ref()
-        || remote.last() != incoming.selected_entry_id.as_ref()
-        || local.iter().any(|id| remote_ids.contains(id))
-    {
+    if common.is_empty() {
         return Ok(None);
     }
-    Ok(local.into_iter().next())
+    let parent = parse_entry(&common)?.id;
+    let child = first_left.id.clone();
+    let mut seen = std::collections::HashSet::new();
+    if linear_tail(
+        first_left,
+        left,
+        &parent,
+        old.selected_entry_id.as_deref(),
+        |id| seen.insert(id.to_owned()),
+    )? && linear_tail(
+        first_right,
+        right,
+        &parent,
+        incoming.selected_entry_id.as_deref(),
+        |id| !seen.contains(id),
+    )? {
+        Ok(Some(child))
+    } else {
+        Ok(None)
+    }
+}
+
+fn linear_tail(
+    mut entry: HistoryEntry,
+    mut lines: stream::Lines<impl Read>,
+    parent: &str,
+    tip: Option<&str>,
+    mut accept: impl FnMut(&str) -> bool,
+) -> io::Result<bool> {
+    let mut previous = parent.to_owned();
+    loop {
+        if entry.parent_id.as_deref() != Some(&previous) || !accept(&entry.id) {
+            return Ok(false);
+        }
+        previous = entry.id;
+        let Some(line) = lines.next()? else {
+            return Ok(Some(previous.as_str()) == tip);
+        };
+        entry = serde_json::from_slice(line).map_err(|_| invalid())?;
+    }
 }
 
 pub(crate) fn records(root: &Dir) -> io::Result<Dir> {

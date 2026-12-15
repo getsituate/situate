@@ -16,8 +16,8 @@ use crate::{
     sync_account::{
         Service,
         portable::{MAX_STAGED_BYTES, private_data_root},
-        records::RecordError,
-        reservation::{ReservationAttempt, ReservationOwner, ReservationState},
+        records::{RecordError, labels::workspace_label},
+        reservation::{ReservationAttempt, ReservationError, ReservationOwner, ReservationState},
         upload::{
             PrepareError, SealContext,
             publication::{NewPublication, PublicationAttempt, PublicationError},
@@ -26,9 +26,7 @@ use crate::{
     workspaces::{self, AuthorizationSession},
 };
 
-use crate::sync_account::setup_ipc::{
-    Previous, PreviousReason, Progress, Reply, Request, Status, Transfer,
-};
+use crate::sync_account::setup_ipc::{Previous, Progress, Reply, Request, Status, Transfer};
 
 use super::{
     ConfirmedSetup, ShownSetup,
@@ -148,7 +146,7 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
     request: Request,
 ) -> Result<Reply, String> {
     let status = matches!(request, Request::Status);
-    let failure = if matches!(request, Request::UseLocal { .. }) {
+    let failure = if matches!(request, Request::UseLocal(_)) {
         USE_LOCAL_FAILED
     } else {
         FAILED
@@ -238,8 +236,8 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
     let session = workspaces::with_authorized_control(&app, window, &native.session, || {
         app.state::<Sessions>().select(scope)
     })?;
-    if let Request::UseLocal { binding_id, reason } = request {
-        return use_local(native, store, session, binding_id, reason).await;
+    if let Request::UseLocal(previous) = request {
+        return use_local(native, store, session, previous).await;
     }
     let result = tokio::select! {
         biased;
@@ -267,14 +265,9 @@ fn binding_status(
     match store.previous_binding() {
         Ok(PreviousBinding::None) => (Status::Local, None, None),
         Ok(PreviousBinding::Retired) => (Status::LocalAfterPrevious, None, None),
-        Ok(PreviousBinding::OtherService(binding_id)) => (
-            Status::PreviousUnavailable,
-            None,
-            Some(Previous {
-                binding_id,
-                reason: PreviousReason::ServiceChanged,
-            }),
-        ),
+        Ok(PreviousBinding::Unavailable(previous)) => {
+            (Status::PreviousUnavailable, None, Some(previous))
+        }
         Ok(PreviousBinding::Current(binding)) => match binding.phase(data) {
             Ok(Phase::Published) => (Status::Published, None, None),
             Ok(Phase::Linked) => (Status::Linked, None, None),
@@ -292,10 +285,10 @@ async fn use_local<R: tauri::Runtime>(
     native: Workspace<R>,
     store: BindingStore,
     session: Arc<SetupSession>,
-    binding_id: Uuid,
-    reason: PreviousReason,
+    previous: Previous,
 ) -> Result<Reply, String> {
     use super::exchange::runtime;
+    let binding_id = previous.binding_id;
     tauri::async_runtime::spawn_blocking(move || {
         let mut draft = session.draft.try_lock().map_err(|_| BUSY)?;
         let Workspace {
@@ -312,22 +305,16 @@ async fn use_local<R: tauri::Runtime>(
                 return Err(USE_LOCAL_FAILED.into());
             }
             store
-                .use_local(
-                    &data,
-                    Path::new(&location.handle),
-                    binding_id,
-                    reason,
-                    || {
-                        runtime::access_blocked(
-                            &app,
-                            &window,
-                            &scope,
-                            &authorization,
-                            binding_id,
-                            reason,
-                        )
-                    },
-                )
+                .use_local(&data, Path::new(&location.handle), &previous, || {
+                    runtime::access_blocked(
+                        &app,
+                        &window,
+                        &scope,
+                        &authorization,
+                        binding_id,
+                        previous.reason,
+                    )
+                })
                 .map_err(|error| retirement_error(&error))?;
             runtime::retired(&app, &scope, binding_id);
             draft.take();
@@ -349,6 +336,7 @@ async fn use_local<R: tauri::Runtime>(
 #[cfg(test)]
 #[tokio::test]
 async fn foreign_binding_status_names_the_service_change_until_explicit_local_choice() {
+    use crate::sync_account::setup_ipc::PreviousReason;
     use crate::workspaces::sync_capture_tests::{Source as Fixture, WINDOW};
     use situate_sync_protocol::{SessionIdentity, UuidV4};
     use tauri::Listener;
@@ -408,8 +396,11 @@ async fn foreign_binding_status_names_the_service_change_until_explicit_local_ch
         native,
         current,
         Arc::default(),
-        binding.id(),
-        PreviousReason::ServiceChanged,
+        Previous {
+            binding_id: binding.id(),
+            reason: PreviousReason::ServiceChanged,
+            folder_check: None,
+        },
     )
     .await
     .unwrap();
@@ -562,7 +553,7 @@ async fn change<R: tauri::Runtime>(
         .map_err(|_| FAILED)?
         .identify()
         .await
-        .map_err(|_| FAILED)?;
+        .map_err(setup_record_error)?;
     let owner = ReservationOwner {
         service: namespace,
         identity,
@@ -600,7 +591,7 @@ async fn change<R: tauri::Runtime>(
                 lease.clone(),
             )
             .await
-            .map_err(|_| FAILED)?;
+            .map_err(reservation_error)?;
         if matches!(state, ReservationState::Pending(_)) {
             native.reauthorize()?;
             let lookup = service
@@ -613,7 +604,7 @@ async fn change<R: tauri::Runtime>(
                     lease.clone(),
                 )
                 .await
-                .map_err(|_| FAILED)?;
+                .map_err(reservation_error)?;
             if matches!(lookup, ReservationState::Pending(_)) {
                 native.reauthorize()?;
                 service
@@ -626,7 +617,7 @@ async fn change<R: tauri::Runtime>(
                         lease.clone(),
                     )
                     .await
-                    .map_err(|_| FAILED)?;
+                    .map_err(reservation_error)?;
             }
         }
         phase = inspect(data, binding, lease.clone()).await?.1;
@@ -877,6 +868,33 @@ async fn first_upload<R: tauri::Runtime>(
     })
     .await
     .map_err(|_| FAILED)??;
+    native.recheck_source().await?;
+    let authorize = || native.reauthorize().is_ok();
+    let records = service
+        .records(&native.data, email)
+        .map_err(|_| FAILED)?
+        .with_binding_lease(reporter.lease.clone())
+        .with_dispatch_check(&authorize)
+        .map_err(|_| FAILED)?
+        .select_owner(target.scope, target.device)
+        .await
+        .map_err(|_| FAILED)?;
+    records
+        .update_labels(
+            situate_sync_protocol::SessionIdentity {
+                account: target.scope.account,
+                device: target.device,
+            },
+            workspace_label(native.session.workspace_name()).map(|name| {
+                (
+                    Uuid::from_bytes(*target.scope.copy.as_bytes()),
+                    name.to_owned(),
+                )
+            }),
+        )
+        .await
+        .map_err(|_| FAILED)?;
+    drop(records);
     publish(
         service,
         native,
@@ -984,6 +1002,24 @@ fn random_id() -> io::Result<Id> {
     Ok(id)
 }
 
+fn setup_record_error(error: RecordError) -> &'static str {
+    match error {
+        RecordError::Busy => BUSY,
+        RecordError::SessionExpired => "syncSetup.signInAgain",
+        RecordError::ReadTimeout | RecordError::ReadConnectionFailed => {
+            "syncSetup.connectionFailed"
+        }
+        _ => FAILED,
+    }
+}
+
+fn reservation_error(error: ReservationError) -> &'static str {
+    match error {
+        ReservationError::Transport(error) => setup_record_error(error),
+        _ => FAILED,
+    }
+}
+
 fn rejected(reason: ReservationRejection) -> String {
     if reason == ReservationRejection::Capacity {
         CAPACITY
@@ -1027,6 +1063,7 @@ fn first_upload_genesis_error(error: GenesisError) -> String {
 fn genesis_error(error: GenesisError) -> String {
     match error {
         GenesisError::Rejected(reason) => rejected(reason),
+        GenesisError::Transport(error) => setup_record_error(error).into(),
         _ => FAILED.into(),
     }
 }
@@ -1034,6 +1071,28 @@ fn genesis_error(error: GenesisError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparation_distinguishes_retryable_reads_from_unknown_outcomes() {
+        assert_eq!(setup_record_error(RecordError::Busy), BUSY);
+        assert_eq!(
+            setup_record_error(RecordError::SessionExpired),
+            "syncSetup.signInAgain"
+        );
+        for error in [RecordError::ReadTimeout, RecordError::ReadConnectionFailed] {
+            assert_eq!(
+                reservation_error(ReservationError::Transport(error)),
+                "syncSetup.connectionFailed"
+            );
+        }
+        for error in [
+            RecordError::Indeterminate,
+            RecordError::LocalStorage,
+            RecordError::Rejected(reqwest::StatusCode::FORBIDDEN),
+        ] {
+            assert_eq!(setup_record_error(error), FAILED);
+        }
+    }
 
     #[test]
     fn live_transfer_is_read_only_for_the_selected_binding_and_discarded_on_close() {

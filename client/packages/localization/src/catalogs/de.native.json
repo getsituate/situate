@@ -535,7 +535,7 @@
   "native.history.createFolder": "Ordner erstellen",
   "native.history.deleteContent": "Inhalt löschen",
   "native.unavailable": "Diese Aktion ist nicht verfügbar. Versuche es erneut.",
-  "syncSetup.useLocalFailed": "Situate konnte die Umstellung auf lokale Nutzung nicht bestätigen. Deine Dateien sind unverändert. Versuche es erneut.",
+  "syncSetup.useLocalFailed": "Situate konnte die Umstellung auf lokale Nutzung nicht bestätigen. Deine Dateien sind unverändert.",
   "native.history.editFile": "Datei bearbeiten",
   "native.history.createFile": "Datei erstellen",
   "native.history.copyContent": "Inhalt kopieren",

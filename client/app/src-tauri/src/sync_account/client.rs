@@ -1,3 +1,4 @@
+mod device_sign_out;
 mod flow;
 mod saved_accounts;
 
@@ -66,6 +67,7 @@ pub(super) struct Client {
     worktree: String,
     sign_in: SignIn,
     record_vault: Arc<Semaphore>,
+    sign_out_wake: tokio::sync::Notify,
     #[cfg(target_os = "macos")]
     pub(super) deletion: super::deletion_ipc::Flow,
 }
@@ -104,6 +106,7 @@ impl Client {
             http,
             worktree,
             sign_in: SignIn::default(),
+            sign_out_wake: tokio::sync::Notify::new(),
             record_vault: Arc::new(Semaphore::new(1)),
             #[cfg(target_os = "macos")]
             deletion: super::deletion_ipc::Flow::default(),
@@ -146,6 +149,7 @@ impl Client {
             Action::VerifyCode { email, .. }
             | Action::ConfirmCreation { email, .. }
             | Action::Session { email }
+            | Action::SignOut { email }
             | Action::SignOutAll { email } => canonical_email(email)?,
         };
         let scope = self.account_scope(&email);
@@ -244,6 +248,17 @@ impl Client {
                     .await
             }
             Action::Session { .. } => unreachable!(),
+            Action::SignOut { .. } => {
+                if !markers.usable()? {
+                    return Err(Reason::SessionExpired.into());
+                }
+                let bearer = vault.read(&session)?.ok_or(Reason::SessionExpired)?;
+                self.sign_in.cancel_for(&email).await;
+                self.remember_email(data, &email, vault)?;
+                self.queue_sign_out(data, &markers, &bearer)?;
+                self.sign_out_wake.notify_one();
+                Ok(Reply::SignedOut)
+            }
             Action::SignOutAll { .. } => {
                 if markers.retired()? {
                     return Err(Reason::SessionExpired.into());
@@ -489,6 +504,7 @@ impl RecordSession {
 #[derive(Clone)]
 struct SessionMarkers {
     pending: PathBuf,
+    device: PathBuf,
     retired: PathBuf,
 }
 
@@ -498,6 +514,7 @@ impl SessionMarkers {
         let name = scope.replace(':', "-");
         Self {
             pending: directory.join(format!("pending-signout-{name}")),
+            device: directory.join(format!("device-signout-{name}")),
             retired: directory.join(format!("retired-{name}")),
         }
     }
@@ -507,7 +524,8 @@ impl SessionMarkers {
     }
 
     fn retired(&self) -> Result<bool, Reason> {
-        self.retired.try_exists().map_err(|_| Reason::Storage)
+        Ok(self.retired.try_exists().map_err(|_| Reason::Storage)?
+            || self.device.try_exists().map_err(|_| Reason::Storage)?)
     }
 
     fn begin_sign_out(&self) -> Result<(), Reason> {
@@ -526,7 +544,7 @@ impl SessionMarkers {
 
     fn save_session(&self, vault: &impl Vault, key: &str, bearer: &str) -> Result<Reply, Failure> {
         vault.write(key, &decode_secret(bearer)?)?;
-        for marker in [&self.retired, &self.pending] {
+        for marker in [&self.retired, &self.pending, &self.device] {
             match fs::remove_file(marker) {
                 Ok(()) => (),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),

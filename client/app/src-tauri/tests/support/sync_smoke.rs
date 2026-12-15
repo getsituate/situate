@@ -84,6 +84,8 @@ pub(crate) fn reuses_profile() -> bool {
         Some(
             "returning"
                 | "previous-connection"
+                | "previous-folder"
+                | "local-after-folder"
                 | "local-after-previous"
                 | "replace-key"
                 | "receiver-resume"
@@ -173,6 +175,8 @@ pub(crate) fn prepare_context(
         "resume-setup" => "resume-setup",
         "returning" => "returning",
         "previous-connection" => "previous-connection",
+        "previous-folder" => "previous-folder",
+        "local-after-folder" => "local-after-folder",
         "local-after-previous" => "local-after-previous",
         "replace-key" => "replace-key",
         "quota-setup" => "quota-setup",
@@ -202,7 +206,7 @@ pub(crate) fn prepare_context(
         | "local-after-previous"
         | "replace-key"
         | "resume-setup" => "setup",
-        "resume-restore" => "restore",
+        "resume-restore" | "previous-folder" | "local-after-folder" => "restore",
         "quota-check" => "quota-setup",
         "quota-local" => "quota-restore",
         "receiver-resume" => "receiver",
@@ -414,13 +418,29 @@ fn seed_conversations(storage: &situate_core::ai_storage::Storage) -> Result<(),
     for ordinal in 1..85 {
         let id = format!("garden-{ordinal:02}");
         let chat = storage.create_conversation(&id, "Garden notes")?;
-        let entry = HistoryEntry::new(
+        let mut entries = vec![HistoryEntry::new(
             "notes",
             None,
             "message",
             json!({"message":{"role":"user","timestamp":1,"content":notes}}),
-        );
-        storage.append_conversation_entries(&id, chat.revision, &[entry], Some("notes"))?;
+        )];
+        if ordinal == 84 {
+            let log = "Watered the seedlings and checked the soil.\n".repeat(24);
+            for day in 1..5000 {
+                entries.push(HistoryEntry::new(
+                    format!("log-{day}"),
+                    entries.last().map(|entry| entry.id.clone()),
+                    "message",
+                    json!({"message":{"role":"user","timestamp":day + 1,"content":format!("Day {day}: {log}")}}),
+                ));
+            }
+        }
+        storage.append_conversation_entries(
+            &id,
+            chat.revision,
+            &entries,
+            entries.last().map(|entry| entry.id.as_str()),
+        )?;
     }
     Ok(())
 }
@@ -980,6 +1000,9 @@ pub(super) async fn invoke(
     let recovery = exchange.join("recovery-key");
     let handoff = app.try_state::<Handoff>().ok_or(INVALID)?;
     match (STEP.get().copied(), window.label(), action) {
+        (Some("publisher" | "receiver"), _, "hostname") => {
+            crate::sync_account::records::labels::hostname().ok_or_else(|| INVALID.into())
+        }
         (Some("setup" | "restart" | "quota-setup"), label, "saveKey")
             if label.starts_with("workspace-") =>
         {
@@ -1411,10 +1434,7 @@ pub(super) async fn invoke(
             let name = destination
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or(INVALID)?;
-            let (left, right) = name
-                .strip_prefix("Workspace ")
-                .and_then(|suffix| suffix.split_once(' '))
+                .filter(|name| *name == "Garden")
                 .ok_or(INVALID)?;
             let parent_id = parent
                 .file_name()
@@ -1423,12 +1443,6 @@ pub(super) async fn invoke(
                 .ok_or(INVALID)?;
             if parent_id.is_empty()
                 || !parent_id.bytes().all(|byte| byte.is_ascii_digit())
-                || [left, right].into_iter().any(|group| {
-                    group.len() != 4
-                        || !group
-                            .bytes()
-                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-                })
                 || !parent.symlink_metadata().map_err(|_| INVALID)?.is_dir()
             {
                 return Err(INVALID);
@@ -1487,11 +1501,17 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
             Some("returning" | "previous-connection" | "local-after-previous" | "replace-key"),
             "main",
         ) => "returning-chooser",
-        (Some(step @ ("returning" | "previous-connection" | "local-after-previous")), label)
-            if label.starts_with("workspace-") =>
-        {
-            step
-        }
+        (Some("previous-folder" | "local-after-folder"), "main") => "folder-chooser",
+        (
+            Some(
+                step @ ("returning"
+                | "previous-connection"
+                | "local-after-previous"
+                | "previous-folder"
+                | "local-after-folder"),
+            ),
+            label,
+        ) if label.starts_with("workspace-") => step,
         (Some("replace-key"), label) if label.starts_with("workspace-") => "replace-key",
         (Some("restore"), "main") => "restore",
         (Some("resume-restore"), "main") => "resume-restore",

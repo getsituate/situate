@@ -20,6 +20,11 @@ SELECT (SELECT pg_catalog.encode(namespace, 'hex') = :'expected_namespace' FROM 
    AND (:'journey' NOT IN ('--sync-workspace-copy-deletion', '--sync-workspace-account-deletion') OR
        ((SELECT ciphertext_bytes = 0 FROM public.limits WHERE id = 1)
         AND (SELECT count(*) = 0 FROM public.v1_staged_units)))
+   AND (:'journey' <> '--sync-workspace-reconnect' OR
+       ((SELECT count(*) = 1 FROM public.sessions)
+        AND (SELECT count(*) = 1 FROM public.sessions s
+             JOIN public.v1_reservations c ON (c.account_id, c.creator_id) = (s.account_id, s.device_id))
+        AND (SELECT count(*) = 0 FROM public.v1_device_fences)))
    AND CASE (CASE :'journey' WHEN '--sync-workspace-reconnect' THEN '--sync-workspace-ongoing' ELSE :'journey' END)
      WHEN '--sync-workspace' THEN
        (SELECT count(*) = 2 FROM public.accounts)
@@ -30,7 +35,7 @@ SELECT (SELECT pg_catalog.encode(namespace, 'hex') = :'expected_namespace' FROM 
             FROM public.v1_recovery_replacements)
        AND (SELECT count(*) = 1 AND bool_and(entry IS NOT NULL AND rejection IS NULL)
             FROM public.v1_first_publications)
-       AND (SELECT sum(byte_length) > 56 * 1024 * 1024 AND bool_and(retained AND unit IS NOT NULL)
+       AND (SELECT count(*) >= 6 AND bool_and(retained AND unit IS NOT NULL)
             FROM public.v1_staged_units)
      WHEN '--sync-workspace-ongoing' THEN
        (SELECT count(*) = 1 FROM public.accounts)
