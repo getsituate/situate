@@ -76,6 +76,22 @@ func dictationMicrophoneAccess(
 
 public typealias DictationCallback = @convention(c) @Sendable (UnsafePointer<CChar>) -> Void
 
+struct ModelProvisioning {
+    var task: Task<Void, Never>?
+    private var wifiOrEthernet = false
+    private var cellular = false
+    var cellularApproved = false
+    var networkAvailable: Bool { wifiOrEthernet || (cellular && cellularApproved) }
+
+    mutating func updateNetwork(wifiOrEthernet: Bool, cellular: Bool) {
+        // The first path report can arrive during verification of an installed model.
+        let wasAvailable = networkAvailable
+        self.wifiOrEthernet = wifiOrEthernet
+        self.cellular = cellular
+        if wasAvailable && !networkAvailable { task?.cancel() }
+    }
+}
+
 @MainActor
 final class Dictation: NSObject, AVAudioRecorderDelegate {
     static let shared = Dictation()
@@ -83,11 +99,7 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
     private var directory: URL?
     private var source = ModelSource.huggingFace
     private var monitor: NWPathMonitor?
-    private var wifiOrEthernet = false
-    private var cellular = false
-    private var cellularApproved = false
-    private var networkAvailable: Bool { wifiOrEthernet || (cellular && cellularApproved) }
-    private var provisioning: Task<Void, Never>?
+    private var provisioning = ModelProvisioning()
     private var recognition: Task<Void, Never>?
     private var starting: Task<Void, Never>?
     private var manager: AsrManager?
@@ -152,13 +164,8 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
                     && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
                 let cellular = path.status == .satisfied && path.usesInterfaceType(.cellular)
                 Task { @MainActor in
-                    self.wifiOrEthernet = allowed
-                    self.cellular = cellular
-                    if !self.networkAvailable {
-                        self.provisioning?.cancel()
-                    } else {
-                        self.provision()
-                    }
+                    self.provisioning.updateNetwork(wifiOrEthernet: allowed, cellular: cellular)
+                    if self.provisioning.networkAvailable { self.provision() }
                 }
             }
             monitor.start(queue: DispatchQueue(label: "dev.situate.dictation.network"))
@@ -210,19 +217,21 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
 
     #if os(iOS)
         func approveCellularDownload() {
-            guard manager == nil, source.requiresNetwork, !cellularApproved else { return }
-            cellularApproved = true
-            if let provisioning { provisioning.cancel() } else { provision() }
+            guard manager == nil, source.requiresNetwork, !provisioning.cellularApproved else {
+                return
+            }
+            provisioning.cellularApproved = true
+            if let task = provisioning.task { task.cancel() } else { provision() }
         }
     #endif
 
     func provision() {
-        guard provisioning == nil, manager == nil, let directory else { return }
+        guard provisioning.task == nil, manager == nil, let directory else { return }
         emit(["model": "checking"])
-        let networkAvailable = self.networkAvailable
-        let allowsCellular = cellularApproved
+        let networkAvailable = provisioning.networkAvailable
+        let allowsCellular = provisioning.cellularApproved
         let source = self.source
-        provisioning = Task {
+        provisioning.task = Task {
             do {
                 let models = try await cancellableWork {
                     let modelDirectory = directory.appendingPathComponent(ModelManifest.revision)
@@ -248,26 +257,26 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
                     return try loadDictationModels(from: modelDirectory)
                 }
                 manager = AsrManager(models: models)
-                cellularApproved = false
+                provisioning.cellularApproved = false
                 emit(["model": "ready", "progress": 100])
             } catch {
-                let cancelled = error is CancellationError
-                let error = error as NSError
+                if Task.isCancelled || (!networkAvailable && provisioning.networkAvailable) {
+                    // A route change can interrupt local verification before any download starts.
+                    provisioning.task = nil
+                    provision()
+                    return
+                }
                 let waiting =
-                    (source.requiresNetwork && !self.networkAvailable)
-                    || error.code == NSURLErrorCancelled || cancelled
+                    (error as? URLError)?.code == .notConnectedToInternet
+                    && !provisioning.networkAvailable
+                let error = error as NSError
                 emit([
                     "model": waiting
                         ? "waiting"
                         : isStorageFailure(error) ? "storage" : "failed"
                 ])
             }
-            provisioning = nil
-            if self.networkAvailable && manager == nil
-                && (!networkAvailable || allowsCellular != cellularApproved || Task.isCancelled)
-            {
-                provision()
-            }
+            provisioning.task = nil
         }
     }
 

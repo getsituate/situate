@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "offline-dictation-startup",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "offline-dictation-startup",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Dictate after starting offline",
+          "paragraphs": [
+            "If the speech model is already installed, you can start Situate without a network connection and dictate in chat."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "offline-dictation-startup",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Nach dem Offline-Start diktieren",
+          "paragraphs": [
+            "Wenn das Sprachmodell bereits installiert ist, kannst du Situate ohne Netzwerkverbindung starten und im Chat diktieren."
+          ]
+        }
+      ]
+    }
+  }
+}
