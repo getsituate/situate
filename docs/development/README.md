@@ -299,7 +299,7 @@ The console keeps recent logs in memory, prevents conflicting client and test ru
 
 ### Local dictation models
 
-On macOS, desktop development (`c` in the console or `cd client && npm run dev:client`) looks for the pinned model revision in `~/Library/Application Support/com.getsituate.app/dictation` when you start the launcher. If that revision directory is absent, it uses `~/Library/Caches/Situate/Dictation` instead. Each worktree copies only the model files into its own app data and verifies their size and SHA-256 hashes. Recordings remain worktree-local. Verified files remain usable even if the source becomes unavailable.
+On macOS, desktop development (`c` in the console or `cd client && npm run dev:client`) looks for the pinned model revision in `~/Library/Application Support/com.getsituate.app/dictation` when you start the launcher. If any required file is missing or has the wrong size, the launcher uses `~/Library/Caches/Situate/Dictation` instead. Each worktree copies only the model files into its own app data and verifies their size and SHA-256 hashes. Recordings remain worktree-local. Verified files remain usable even if the source becomes unavailable.
 
 If the installed app does not have the model, you can populate the shared cache from a completed download in another checkout. Stop that checkout's client first, replace the example checkout path below, and copy only the revision directory, not recordings or other app data:
 
