@@ -365,7 +365,13 @@ async fn aborted_and_failed_writes_cannot_be_replayed() {
 async fn only_writes_with_a_lost_status_are_uncertain() {
     let state = State::default();
     let (socket, url) = listener().await;
-    for method in ["PUT", "GET"] {
+    for (method, expected) in [
+        ("PUT", UNCERTAIN),
+        ("ACL", UNCERTAIN),
+        ("Provider-Sync", UNCERTAIN),
+        ("GET", FAILED),
+        ("SEARCH", FAILED),
+    ] {
         let (result, _) = tokio::join!(
             call(&state, "openDownload", json!({"url":url,"method":method})),
             async {
@@ -375,10 +381,7 @@ async fn only_writes_with_a_lost_status_are_uncertain() {
                     .unwrap();
             }
         );
-        assert_eq!(
-            result.unwrap_err(),
-            if method == "PUT" { UNCERTAIN } else { FAILED }
-        );
+        assert_eq!(result.unwrap_err(), expected);
     }
     let (response, _) = tokio::join!(
         call(&state, "openDownload", json!({"url":url,"method":"POST"})),
@@ -626,6 +629,7 @@ async fn fragmented_echo_never_releases_the_matching_prefix_and_eof_flushes_safe
             "GET".into(),
             BTreeMap::new(),
             false,
+            default_idle_ms(),
             Dispatch::default(),
         )
         .unwrap();
@@ -664,6 +668,42 @@ async fn fragmented_echo_never_releases_the_matching_prefix_and_eof_flushes_safe
 }
 
 #[tokio::test]
+async fn method_and_timeout_constraints_apply_to_every_request_path() {
+    let state = State::default();
+    let (_socket, url) = listener().await;
+    for action in ["openDownload", "openStream", "openUpload"] {
+        for method in [
+            "", "cOnNeCt", "trace", "Track", "PRI", "X Y", "X/Y", "X\r\n",
+        ] {
+            assert_eq!(
+                call(&state, action, json!({"url":url,"method":method}))
+                    .await
+                    .unwrap_err(),
+                INVALID
+            );
+        }
+        for options in [
+            json!({"url":url,"method":"BIND","headers":{"X_HTTP_Method_Override":"CONNECT"}}),
+            json!({"url":url,"method":"ACL","idleTimeoutMs":0}),
+            json!({"url":url,"method":"ACL","idleTimeoutMs":3_600_001}),
+            json!({"url":url,"method":"ACL","idleTimeoutMs":1.5}),
+        ] {
+            assert_eq!(call(&state, action, options).await.unwrap_err(), INVALID);
+        }
+    }
+    for action in ["openStream", "openUpload"] {
+        for method in ["GET", "head"] {
+            assert_eq!(
+                call(&state, action, json!({"url":url,"method":method}))
+                    .await
+                    .unwrap_err(),
+                INVALID
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn invalid_arguments_never_reach_the_transport() {
     let state = State::default();
     let url = "http://127.0.0.1/";
@@ -674,6 +714,7 @@ async fn invalid_arguments_never_reach_the_transport() {
         json!({"url":"https://user:pass@example.invalid"}),
         json!({"url":url,"method":"CONNECT"}),
         json!({"url":url,"method":"TRACE"}),
+        json!({"url":url,"method":"X-Read","followSameOrigin":true}),
         json!({"url":url,"method":"POST","followSameOrigin":true}),
         json!({"url":url,"headers":{"Host":"wrong"}}),
         json!({"url":url,"headers":{"Upgrade":"websocket"}}),
@@ -938,6 +979,67 @@ async fn source_activity_extends_only_a_pending_input_wait() {
 }
 
 #[tokio::test]
+async fn abort_after_stream_dispatch_only_marks_possible_writes_uncertain() {
+    let (socket, url) = listener().await;
+    for (method, expected) in [
+        ("REPORT", Ok(Value::Null)),
+        ("PROPFIND", Ok(Value::Null)),
+        ("SEARCH", Ok(Value::Null)),
+        ("Provider-Apply", Err(UNCERTAIN.to_owned())),
+    ] {
+        let state = State::default();
+        let id = call(
+            &state,
+            "openStream",
+            json!({"url":url,"method":method,"idleTimeoutMs":120_000}),
+        )
+        .await
+        .unwrap();
+        let _peer = read_headers(&socket, &format!("{method} / HTTP/1.1")).await;
+        assert_eq!(call(&state, "abort", json!({"id":id})).await, expected);
+        assert_eq!(
+            call(&state, "finishStream", json!({"id":id}))
+                .await
+                .unwrap_err(),
+            INVALID
+        );
+        assert!(!state.stop());
+    }
+}
+
+#[tokio::test]
+async fn custom_idle_deadline_applies_to_headers_and_each_body_read() {
+    let (socket, url) = listener().await;
+    let state = State::default();
+    let (response, _peer) = tokio::join!(
+        call(
+            &state,
+            "openDownload",
+            json!({"url":url,"method":"REPORT","idleTimeoutMs":60_000})
+        ),
+        async {
+            let mut peer = accept(&socket, "REPORT / HTTP/1.1", &[]).await;
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(31)).await;
+            tokio::time::resume();
+            peer.write_all(b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 1\r\n\r\n")
+                .await
+                .unwrap();
+            peer
+        }
+    );
+    let handle = json!({"id":response.unwrap()["id"]});
+    let mut read = Box::pin(call(&state, "read", handle.clone()));
+    tokio::time::pause();
+    assert!(futures_util::poll!(&mut read).is_pending());
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    assert!(futures_util::poll!(&mut read).is_pending());
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    assert_eq!(read.await.unwrap_err(), FAILED);
+    assert_eq!(call(&state, "read", handle).await.unwrap_err(), INVALID);
+}
+
+#[tokio::test]
 async fn idle_direct_upload_fails_and_cannot_be_finished_again() {
     let (socket, url) = listener().await;
     let state = State::default();
@@ -1023,16 +1125,11 @@ async fn large_uploads_reach_a_slow_reader_once_in_order() {
                 .await
                 .unwrap();
         };
-        let client = async {
-            let id = if direct {
-                call(&state, "openStream", json!({"url":url,"method":"PUT"}))
-                    .await
-                    .unwrap()
-            } else {
-                call(&state, "openUpload", json!({"url":url,"method":"PUT"}))
-                    .await
-                    .unwrap()
-            };
+        let open = if direct { "openStream" } else { "openUpload" };
+        let id = call(&state, open, json!({"url":url,"method":"PUT"}))
+            .await
+            .unwrap();
+        let write_blocks = || async {
             for i in 0..33_u8 {
                 let result = call(
                     &state,
@@ -1042,6 +1139,15 @@ async fn large_uploads_reach_a_slow_reader_once_in_order() {
                 .await
                 .unwrap();
                 assert_eq!(result, Value::Null);
+            }
+        };
+        // A staged upload cannot connect until all 33 MiB have been spooled.
+        if !direct {
+            write_blocks().await;
+        }
+        let client = async {
+            if direct {
+                write_blocks().await;
             }
             let finish = if direct { "finishStream" } else { "finish" };
             assert_eq!(
@@ -1169,11 +1275,58 @@ async fn abort_interrupts_a_pending_read_without_closing_other_handles() {
 }
 
 #[tokio::test]
+async fn staged_dav_and_extension_bodies_preserve_method_case_and_length() {
+    let (socket, url) = listener().await;
+    let state = State::default();
+    for method in [
+        "REPORT",
+        "PROPFIND",
+        "SEARCH",
+        "ACL",
+        "BIND",
+        "UNBIND",
+        "MKREDIRECTREF",
+        "VERSION-CONTROL",
+        "X-Sync.v2",
+    ] {
+        let id = call(
+            &state,
+            "openUpload",
+            json!({"url":url,"method":method,"headers":{"Depth":"1"},"idleTimeoutMs":90_000}),
+        )
+        .await
+        .unwrap();
+        call(
+            &state,
+            "write",
+            json!({"id":id,"chunk":STANDARD.encode(b"<doc/>")}),
+        )
+        .await
+        .unwrap();
+        let (response, _) = tokio::join!(call(&state, "finish", json!({"id":id})), async {
+            let (mut peer, headers) =
+                capture_headers(&socket, &format!("{method} / HTTP/1.1")).await;
+            assert!(headers.contains(&"depth: 1".to_string()));
+            assert!(headers.contains(&"content-length: 6".to_string()));
+            let mut bytes = [0; 6];
+            peer.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"<doc/>");
+            peer.write_all(b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let response = response.unwrap();
+        assert_eq!(response["status"], 207);
+        assert!(body(&state, &response, None).await.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn direct_checks_never_open_a_socket_or_cross_into_live_calls() {
     let (socket, url) = listener().await;
     let state = State::default();
     let fixtures = Responses::from([(
-        format!("HTTP PUT {url}"),
+        format!("HTTP X-Sync.v2 {url}"),
         HttpFixture {
             status: 409,
             body: json!({"bodyBase64":"AQ=="}).to_string(),
@@ -1181,7 +1334,7 @@ async fn direct_checks_never_open_a_socket_or_cross_into_live_calls() {
     )]);
     let id = state
         .run(
-            json!({"action":"openStream","input":{"url":url,"method":"PUT"}}),
+            json!({"action":"openStream","input":{"url":url,"method":"X-Sync.v2"}}),
             Some(&fixtures),
             &Synthetic,
         )

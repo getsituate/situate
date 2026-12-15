@@ -126,10 +126,21 @@ export interface PluginHttpRequest {
 export interface PluginSocketAddress {
   host: string;
   port: number;
+  timeoutMs?: number;
+}
+export interface PluginTlsOptions {
+  timeoutMs?: number;
+  alpnProtocols?: readonly string[];
+  clientIdentity?: {
+    certificateCredential: string;
+    privateKeyCredential: string;
+  };
 }
 export interface PluginSocket {
-  read(maxBytes: number): Promise<Uint8Array | null>;
-  write(bytes: Uint8Array): Promise<void>;
+  readonly alpnProtocol: string | null;
+  startTls(options?: PluginTlsOptions): Promise<string | null>;
+  read(maxBytes: number, timeoutMs?: number): Promise<Uint8Array | null>;
+  write(bytes: Uint8Array, timeoutMs?: number): Promise<void>;
   close(): Promise<void>;
 }
 export interface PluginProcessRequest {
@@ -268,18 +279,23 @@ export interface PluginAi {
   startChat(prompt: string): Promise<PluginChatStart>;
   prompt(prompt: string, options?: PluginPromptOptions): Promise<string>;
 }
+type ManagedConnectionServices =
+  import("./managed-connections").ManagedConnectionServices;
 type HttpServices = import("./protocols/http").Services;
 type OauthServices = import("./protocols/oauth").Services;
 type ImapServices = import("./protocols/imap").Services;
+type Pop3Services = import("./protocols/pop3").Services;
 type OutboxServices = import("./protocols/outbox").Services;
 type FormatsServices = import("./protocols/formats").Services;
 type WebsocketServices = import("./protocols/websocket").Services;
 
 export interface PluginHostServices
   extends
+    ManagedConnectionServices,
     HttpServices,
     OauthServices,
     ImapServices,
+    Pop3Services,
     OutboxServices,
     FormatsServices,
     WebsocketServices {
@@ -314,7 +330,9 @@ export interface PluginHostServices
       request: PluginHttpRequest,
     ): Promise<{ status: number; body: string }>;
     connectTcp(address: PluginSocketAddress): Promise<PluginSocket>;
-    connectTls(address: PluginSocketAddress): Promise<PluginSocket>;
+    connectTls(
+      address: PluginSocketAddress & PluginTlsOptions,
+    ): Promise<PluginSocket>;
   };
 }
 export type PluginDocumentOriginal = {

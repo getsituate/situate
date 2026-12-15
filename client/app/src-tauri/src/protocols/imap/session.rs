@@ -11,7 +11,7 @@ use imap_codec::{
 use rustls_platform_verifier::BuilderVerifierExt;
 use std::{num::NonZeroU32, sync::Arc};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
 };
 use tokio_rustls::{
@@ -56,12 +56,12 @@ pub(super) async fn connect(connection: &Connection, secret: &str) -> Result<Ses
 }
 
 pub(super) struct Session<S> {
-    io: S,
+    pub(super) io: BufReader<S>,
     frames: Fragmentizer,
     remaining: usize,
     responses: usize,
-    validity: Option<NonZeroU32>,
-    mailbox: Option<String>,
+    pub(super) validity: Option<NonZeroU32>,
+    pub(super) mailbox: Option<String>,
 }
 
 #[derive(Default)]
@@ -75,12 +75,37 @@ struct Capabilities {
 impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
     pub(super) fn new(io: S) -> Self {
         Self {
-            io,
+            io: BufReader::new(io),
             frames: Fragmentizer::new((MAX_RAW + 65536) as u32),
             remaining: 2 * MAX_RAW,
             responses: 0,
             validity: None,
             mailbox: None,
+        }
+    }
+
+    pub(super) async fn line(&mut self, limit: usize) -> Result<Vec<u8>> {
+        let mut line = Vec::new();
+        loop {
+            let bytes = bounded(self.io.fill_buf()).await?.map_err(|_| FAILED)?;
+            if bytes.is_empty() {
+                return Err(FAILED.into());
+            }
+            let n = bytes
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |i| i + 1);
+            if line.len() + n > limit {
+                return Err(LIMIT.into());
+            }
+            line.extend_from_slice(&bytes[..n]);
+            self.io.consume(n);
+            if line.ends_with(b"\n") {
+                if !line.ends_with(b"\r\n") {
+                    return Err(FAILED.into());
+                }
+                return Ok(line);
+            }
         }
     }
 
@@ -90,14 +115,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             return Err(LIMIT.into());
         }
         let mut buf = [0; 8192];
+        let mut literal = 0;
         loop {
             let fragment = self.frames.progress();
             if self.frames.is_max_message_size_exceeded() {
                 return Err(LIMIT.into());
             }
             match fragment {
+                None if literal == 0 => {
+                    let line = self.line(self.remaining.min(MAX_RAW + 65536)).await?;
+                    self.remaining -= line.len();
+                    self.frames.enqueue_bytes(&line);
+                }
                 None => {
-                    let n = bounded(self.io.read(&mut buf)).await?.map_err(|_| FAILED)?;
+                    let size = usize::min(literal, buf.len());
+                    let n = bounded(self.io.read(&mut buf[..size]))
+                        .await?
+                        .map_err(|_| FAILED)?;
+                    literal -= n;
                     if n == 0 {
                         return Err(FAILED.into());
                     }
@@ -109,9 +144,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
                     ..
                 }) => return Err(FAILED.into()),
                 Some(FragmentInfo::Line {
-                    announcement: Some(literal),
+                    announcement: Some(info),
                     ..
-                }) if literal.length as usize > MAX_RAW => return Err(LIMIT.into()),
+                }) => {
+                    literal = info.length as usize;
+                    if literal > MAX_RAW {
+                        return Err(LIMIT.into());
+                    }
+                }
                 Some(_) if self.frames.is_message_complete() => return Ok(()),
                 Some(_) => (),
             }
@@ -130,7 +170,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         Ok(())
     }
 
-    async fn send(&mut self, line: &str) -> Result<()> {
+    pub(super) async fn send(&mut self, line: &str) -> Result<()> {
         for mut bytes in [line.as_bytes(), b"\r\n"] {
             while !bytes.is_empty() {
                 let n = bounded(self.io.write(bytes)).await?.map_err(|_| FAILED)?;
@@ -237,7 +277,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             return Err(TLS.into());
         }
         self.command("T STARTTLS", |_| Ok(())).await?;
-        Ok(self.io)
+        Ok(self.io.into_inner())
     }
 
     pub(super) async fn authenticate(

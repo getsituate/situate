@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-mailbox-drafts",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-mailbox-drafts",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Save replies as drafts in your mailbox",
+          "paragraphs": [
+            "You can ask Situate to build a plugin that saves replies over IMAP without sending them. Review, edit and send the drafts in your usual email app.",
+            "Plugins can also organize mail and folders, retrieve messages over POP3 and request delivery notifications from compatible SMTP servers. Plugins can reuse connections across calls and work with more sign-in methods and WebDAV services."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-mailbox-drafts",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Antworten als Entwürfe im Postfach speichern",
+          "paragraphs": [
+            "Du kannst Situate ein Plugin erstellen lassen, das Antworten über IMAP speichert, ohne sie zu versenden. In deiner gewohnten E-Mail-App kannst du die Entwürfe prüfen, bearbeiten und abschicken.",
+            "Plugins können außerdem E-Mails und Ordner verwalten, Nachrichten über POP3 abrufen und bei kompatiblen SMTP-Servern Zustellbestätigungen anfordern. Sie können Verbindungen über mehrere Aufrufe hinweg nutzen und unterstützen weitere Anmeldeverfahren und WebDAV-Dienste."
+          ]
+        }
+      ]
+    }
+  }
+}

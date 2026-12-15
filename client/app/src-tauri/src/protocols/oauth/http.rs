@@ -1,5 +1,38 @@
 use super::*;
 
+pub(super) struct Auth<'a> {
+    pub client: &'a Client,
+    secret: Option<String>,
+}
+
+impl<'a> Auth<'a> {
+    pub async fn load(client: &'a Client, store: &impl Credentials) -> Result<Self, String> {
+        let secret = if let Some(config) = &client.client_auth {
+            let value = store.password(&config.credential).await?;
+            if value.is_empty() || value.chars().any(char::is_control) {
+                return Err(INVALID.into());
+            }
+            Some(value)
+        } else {
+            None
+        };
+        Ok(Self { client, secret })
+    }
+
+    pub fn echoes_secret(&self, text: &str) -> bool {
+        self.secret.as_ref().is_some_and(|secret| {
+            let encoded = encode(secret);
+            let basic = base64::engine::general_purpose::STANDARD
+                .encode(format!("{}:{encoded}", encode(&self.client.client_id)));
+            text.contains(secret) || text.contains(&encoded) || text.contains(&basic)
+        })
+    }
+}
+
+fn encode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
 pub(super) struct Http<'a> {
     client: reqwest::Client,
     pub responses: Option<&'a HashMap<String, HttpFixture>>,
@@ -19,22 +52,39 @@ impl<'a> Http<'a> {
         Ok(Self { client, responses })
     }
 
-    fn form_request(&self, url: &str, fields: &[(&str, &str)]) -> Result<reqwest::Request, String> {
-        self.client
-            .post(url)
-            .header("Accept", "application/json")
-            .form(fields)
-            .build()
-            .map_err(|_| INVALID.into())
+    pub(super) fn form_request(
+        &self,
+        auth: &Auth<'_>,
+        url: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<reqwest::Request, String> {
+        let mut request = self.client.post(url).header("Accept", "application/json");
+        let mut body = fields.to_vec();
+        let client = auth.client;
+        match (&client.client_auth, &auth.secret) {
+            (Some(config), Some(secret))
+                if config.method == extensions::Method::ClientSecretBasic =>
+            {
+                request = request.basic_auth(encode(&client.client_id), Some(encode(secret)));
+            }
+            (Some(_), Some(secret)) => {
+                body.push(("client_id", &client.client_id));
+                body.push(("client_secret", secret));
+            }
+            (None, None) => body.push(("client_id", &client.client_id)),
+            _ => return Err(INVALID.into()),
+        }
+        request.form(&body).build().map_err(|_| INVALID.into())
     }
 
     pub async fn revoke_status(
         &self,
         store: &impl Credentials,
+        auth: &Auth<'_>,
         url: &str,
         fields: &[(&str, &str)],
     ) -> Result<u16, String> {
-        let request = self.form_request(url, fields)?;
+        let request = self.form_request(auth, url, fields)?;
         if let Some(responses) = self.responses {
             let fixture = responses
                 .get(request.url().as_str())
@@ -51,9 +101,42 @@ impl<'a> Http<'a> {
         Ok(response.status().as_u16())
     }
 
-    pub async fn form(&self, url: &str, fields: &[(&str, &str)]) -> Result<(u16, Vec<u8>), String> {
+    pub async fn token(
+        &self,
+        auth: &Auth<'_>,
+        fields: &[(&str, &str)],
+    ) -> Result<(u16, Vec<u8>), String> {
+        let mut body = fields.to_vec();
+        body.extend(
+            auth.client
+                .token_params
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        );
+        self.form(auth, &auth.client.token_url, &body).await
+    }
+
+    pub async fn form(
+        &self,
+        auth: &Auth<'_>,
+        url: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<(u16, Vec<u8>), String> {
+        self.send(self.form_request(auth, url, fields)?).await
+    }
+
+    pub async fn get(&self, url: Url) -> Result<(u16, Vec<u8>), String> {
+        let request = self
+            .client
+            .get(url)
+            .header("Accept", "application/json")
+            .build()
+            .map_err(|_| INVALID)?;
+        self.send(request).await
+    }
+
+    async fn send(&self, request: reqwest::Request) -> Result<(u16, Vec<u8>), String> {
         const LIMIT_BYTES: usize = 65536;
-        let request = self.form_request(url, fields)?;
         if let Some(responses) = self.responses {
             let fixture = responses
                 .get(request.url().as_str())

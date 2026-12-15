@@ -12,7 +12,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-mod secrets;
+pub(super) mod secrets;
 mod transport;
 mod upload;
 use transport::{Download, Target};
@@ -38,6 +38,8 @@ struct Request {
     headers: BTreeMap<String, String>,
     #[serde(default)]
     follow_same_origin: bool,
+    #[serde(default = "default_idle_ms")]
+    idle_timeout_ms: u64,
     #[serde(default)]
     body_base64: String,
     #[serde(default)]
@@ -79,6 +81,10 @@ impl Grants for Access<'_> {
     }
 }
 
+const fn default_idle_ms() -> u64 {
+    30_000
+}
+
 fn get() -> String {
     "GET".into()
 }
@@ -118,11 +124,13 @@ impl Dispatch {
     const SENT: u8 = 1;
     const CLOSED: u8 = 2;
 
-    fn start(&self) -> Result<(), String> {
+    fn start(&self, write: bool) -> Result<(), String> {
+        // Reads also respect a pre-dispatch abort, but may follow redirects
+        // and must never report an uncertain write on cancellation.
         self.0
             .compare_exchange(
                 Self::PENDING,
-                Self::SENT,
+                if write { Self::SENT } else { Self::PENDING },
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             )
@@ -321,6 +329,7 @@ impl State {
                     method,
                     headers,
                     follow_same_origin,
+                    idle_timeout_ms,
                     auth,
                     body_base64,
                 } = input;
@@ -330,6 +339,7 @@ impl State {
                     method,
                     headers,
                     follow_same_origin,
+                    idle_timeout_ms,
                     lease.dispatch.clone(),
                 )?;
                 let bytes = decode(&body_base64)?;

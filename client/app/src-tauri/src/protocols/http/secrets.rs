@@ -1,13 +1,14 @@
 // Keep the longest suffix that could still become a token. Prefix links let
 // overlapping matches span arbitrarily many frames without rescanning old bytes.
-pub(super) struct Secret {
+#[derive(Clone)]
+pub(in super::super) struct Secret {
     bytes: Vec<u8>,
     prefix: Vec<usize>,
     matched: usize,
 }
 
 impl Secret {
-    pub(super) fn new(token: String) -> Self {
+    pub(in super::super) fn new(token: String) -> Self {
         let bytes = token.into_bytes();
         let mut prefix = vec![0; bytes.len()];
         for i in 1..bytes.len() {
@@ -20,7 +21,7 @@ impl Secret {
         }
     }
 
-    pub(super) fn scan(&mut self, chunk: &[u8]) -> Option<usize> {
+    pub(in super::super) fn scan(&mut self, chunk: &[u8]) -> Option<usize> {
         for &byte in chunk {
             self.matched = advance(&self.bytes, &self.prefix, self.matched, byte);
             if self.matched == self.bytes.len() {

@@ -8,7 +8,7 @@ import {
   type ByteSource,
   type ByteStream,
 } from "./bytes";
-import type { MimeDraft, MimeDraftAttachment, MimeMailbox } from "./outbox";
+import type { MimeDraft, MimeContent, MimeMailbox, MimePart } from "./outbox";
 import type { ProtocolCall } from "./transport";
 
 export interface MimeStreamHeader {
@@ -31,9 +31,6 @@ export type MimeStreamEvent =
 
 const encoder = new TextEncoder();
 const headerLimit = 64 * 1024;
-// Neither delimiter can occur in a Base64 body.
-const mixed = "=_situate_mixed";
-const alternative = "=_situate_alternative";
 const transfer = "\r\nContent-Transfer-Encoding: base64\r\n\r\n";
 const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+/;
 
@@ -93,13 +90,56 @@ async function* base64(source: ByteSource) {
     );
 }
 
-function attachmentHeaders({ filename, contentType }: MimeDraftAttachment) {
+function mediaParameters(parameters: MimeContent["parameters"]) {
+  const names = new Set<string>();
+  let suffix = "";
+  for (const [name, value] of Object.entries(parameters ?? {})) {
+    const key = name.toLowerCase();
+    if (
+      key === "boundary" ||
+      key.includes("*") ||
+      names.has(key) ||
+      name.match(token)?.[0] !== name ||
+      typeof value !== "string" ||
+      /[^ -~]/.test(value)
+    )
+      invalid();
+    names.add(key);
+    suffix += `; ${name}="${value.replace(/["\\]/g, "\\$&")}"`;
+    if (suffix.length > 700) limit();
+  }
+  return suffix;
+}
+
+function filenameParameter(filename: string) {
   if (
     typeof filename !== "string" ||
     !filename ||
     filename.length > 200 ||
     encoder.encode(filename).length > 200 ||
-    /[\p{Cc}\p{Cs}"/\\]/u.test(filename) ||
+    /[\p{Cc}\p{Cs}"/\\]/u.test(filename)
+  )
+    invalid();
+  return /^[ -~]+$/.test(filename)
+    ? `filename="${filename}"`
+    : `filename*=utf-8''${encodeURIComponent(filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`;
+}
+
+function attachmentHeaders({
+  filename,
+  contentType,
+  contentId,
+  parameters,
+  disposition = filename === undefined ? undefined : "attachment",
+}: MimeContent) {
+  if (
+    (disposition !== undefined &&
+      disposition !== "inline" &&
+      disposition !== "attachment") ||
+    (contentId !== undefined &&
+      (typeof contentId !== "string" ||
+        contentId.length > 254 ||
+        !/^[a-zA-Z0-9._+%-]+(?:@[a-zA-Z0-9.-]+)?$/.test(contentId))) ||
     typeof contentType !== "string" ||
     contentType.length > 127 ||
     contentType.includes("*") ||
@@ -108,10 +148,11 @@ function attachmentHeaders({ filename, contentType }: MimeDraftAttachment) {
     /^(multipart|message)\//i.test(contentType)
   )
     invalid();
-  const parameter = /^[ -~]+$/.test(filename)
-    ? `filename="${filename}"`
-    : `filename*=utf-8''${encodeURIComponent(filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`;
-  return `Content-Type: ${contentType}\r\nContent-Disposition: attachment; ${parameter}`;
+  let fields = `Content-Type: ${contentType}${mediaParameters(parameters)}`;
+  if (disposition) fields += `\r\nContent-Disposition: ${disposition}`;
+  if (filename !== undefined) fields += `; ${filenameParameter(filename)}`;
+  if (contentId) fields += `\r\nContent-ID: <${contentId}>`;
+  return fields;
 }
 
 function mailbox({ address, name }: MimeMailbox) {
@@ -145,29 +186,118 @@ function bodyHeaders(format: "plain" | "html") {
   return `Content-Type: text/${format}; charset=utf-8${transfer}`;
 }
 
-function multipart(kind: "mixed" | "alternative", boundary: string) {
-  return `Content-Type: multipart/${kind}; boundary="${boundary}"\r\n\r\n--${boundary}\r\n`;
+async function* render(
+  part: MimePart,
+  depth: number,
+  prefix: string,
+): ByteStream {
+  if ("multipart" in part) {
+    if (depth >= 12) limit();
+    const { multipart, parts } = part;
+    if (
+      typeof multipart !== "string" ||
+      multipart.length > 100 ||
+      multipart.match(token)?.[0] !== multipart ||
+      multipart.includes("*")
+    )
+      invalid();
+    // Base64 leaves cannot contain a delimiter. Siblings may reuse a boundary.
+    const boundary = "=_situate_" + depth.toString(16);
+    yield headerBytes(
+      prefix +
+        `Content-Type: multipart/${multipart}${mediaParameters(part.parameters)}; boundary="${boundary}"\r\n\r\n`,
+    );
+    let started = false;
+    const source = Symbol.asyncIterator in parts ? guarded(parts) : parts;
+    for await (const child of source) {
+      yield octets(`${started ? "\r\n" : ""}--${boundary}\r\n`);
+      started = true;
+      yield* render(child, depth + 1, "");
+    }
+    if (!started) invalid();
+    yield octets(`\r\n--${boundary}--`);
+  } else if ("bytes" in part) {
+    yield headerBytes(prefix + attachmentHeaders(part) + transfer);
+    yield* base64(part.bytes);
+  } else {
+    const plain = "text" in part;
+    yield headerBytes(prefix + bodyHeaders(plain ? "plain" : "html"));
+    yield* base64(managedStream(canonicalBody(plain ? part.text : part.html)));
+  }
+}
+
+function headerBytes(value: string) {
+  const bytes = encoder.encode(value);
+  if (bytes.length > headerLimit) limit();
+  return new Uint8Array(bytes);
+}
+
+async function* mixedParts(
+  body: MimePart,
+  attachments: NonNullable<MimeDraft["attachments"]>,
+) {
+  yield body;
+  yield* Symbol.asyncIterator in attachments
+    ? guarded(attachments)
+    : attachments;
+}
+
+function content({ body, text, html, attachments }: MimeDraft): MimePart {
+  if (body !== undefined) {
+    if (text !== undefined || html !== undefined || attachments !== undefined)
+      invalid();
+    return body;
+  }
+  const parts: MimePart[] = [];
+  if (text !== undefined) parts.push({ text });
+  if (html !== undefined) parts.push({ html });
+  if (!parts.length) invalid();
+  const main =
+    parts.length === 1 ? parts[0] : { multipart: "alternative", parts };
+  return attachments && (!Array.isArray(attachments) || attachments.length)
+    ? { multipart: "mixed", parts: mixedParts(main, attachments) }
+    : main;
 }
 
 export async function* compose(
   call: ProtocolCall,
-  { from, to, cc = [], replyTo, subject, text, html, attachments }: MimeDraft,
+  draft: MimeDraft,
 ): ByteStream {
+  const {
+    from,
+    to = [],
+    cc = [],
+    bcc,
+    replyTo,
+    subject,
+    messageId,
+    references,
+    inReplyTo,
+    dateUnixSeconds,
+    headers: extra,
+  } = draft;
   if (
     !Array.isArray(to) ||
     !Array.isArray(cc) ||
-    to.length + cc.length > 100 ||
+    (bcc !== undefined && !Array.isArray(bcc)) ||
+    to.length + cc.length + (bcc?.length ?? 0) > 100 ||
     typeof subject !== "string" ||
-    subject.length > 512 ||
-    (text === undefined && html === undefined)
+    subject.length > 512
   )
     invalid();
+  const root = content(draft);
   const headers = await call<string>("composeHeaders", {
     from: mailbox(from),
     to: to.map(mailbox),
     cc: cc.map(mailbox),
+    bcc: bcc?.map(mailbox),
     replyTo: replyTo && mailbox(replyTo),
     subject,
+    messageId,
+    references,
+    inReplyTo,
+    dateUnixSeconds,
+    headers: extra,
   });
   if (
     typeof headers !== "string" ||
@@ -175,31 +305,7 @@ export async function* compose(
     headers.includes("\r\n\r\n")
   )
     invalid();
-  const files =
-    attachments !== undefined &&
-    (!Array.isArray(attachments) || attachments.length > 0);
-  const both = text !== undefined && html !== undefined;
-  const prefix =
-    headers +
-    (files ? multipart("mixed", mixed) : "") +
-    (both ? multipart("alternative", alternative) : "") +
-    bodyHeaders(text === undefined ? "html" : "plain");
-  if (encoder.encode(prefix.split("\r\n\r\n", 1)[0]).length + 4 > headerLimit)
-    limit();
-  yield new Uint8Array(encoder.encode(prefix));
-  if (text !== undefined) yield* base64(managedStream(canonicalBody(text)));
-  if (both) yield octets(`\r\n--${alternative}\r\n${bodyHeaders("html")}`);
-  if (html !== undefined) yield* base64(managedStream(canonicalBody(html)));
-  if (both) yield octets(`\r\n--${alternative}--`);
-  if (files) {
-    const filesSource =
-      Symbol.asyncIterator in attachments ? guarded(attachments) : attachments;
-    for await (const file of filesSource) {
-      yield octets(`\r\n--${mixed}\r\n${attachmentHeaders(file)}${transfer}`);
-      yield* base64(file.bytes);
-    }
-    yield octets(`\r\n--${mixed}--`);
-  }
+  yield* render(root, 0, headers);
   yield octets("\r\n");
 }
 

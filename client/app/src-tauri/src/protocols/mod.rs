@@ -2,6 +2,7 @@ mod formats;
 mod http;
 mod imap;
 mod oauth;
+mod pop3;
 pub(super) use oauth::invalidate_scope;
 mod outbox;
 mod spool;
@@ -53,6 +54,7 @@ pub(super) struct Access<'a> {
     storage: Arc<Mutex<()>>,
     refreshing: std::sync::atomic::AtomicBool,
     revoking: std::sync::atomic::AtomicBool,
+    pop3_writing: std::sync::atomic::AtomicBool,
 }
 
 impl Access<'_> {
@@ -117,6 +119,7 @@ enum Protocol {
     Http,
     Oauth,
     Imap,
+    Pop3,
     Outbox,
     Formats,
     Websocket,
@@ -134,7 +137,7 @@ struct ReadState {
     completed: Option<tokio::time::Instant>,
 }
 
-struct Reading(SourceActivity);
+pub(super) struct Reading(SourceActivity);
 
 impl SourceActivity {
     fn begin(&self) -> Reading {
@@ -156,6 +159,36 @@ impl Drop for Reading {
     }
 }
 
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn upstream_activity_reaches_only_transfers_owned_by_the_current_call() {
+    let first = super::tests::invocation();
+    let mut other = super::tests::invocation();
+    other.connections = first.connections.clone();
+    let open = |owner: &super::Invocation| {
+        let id = owner
+            .connection_control(
+                serde_json::json!({"action":"open","account":"mail","idleTimeoutMs":300000}),
+            )
+            .unwrap();
+        let lease = owner.connection(id.as_str().unwrap()).unwrap();
+        owner.connection_done(id.as_str().unwrap(), true);
+        lease
+    };
+    let managed = open(&first);
+    let unrelated = open(&other);
+    let guard = first.source_reads();
+    let idle = Duration::from_secs(30);
+    tokio::time::advance(idle).await;
+    assert!(first.protocols.http.source.active(idle));
+    assert!(managed.protocols.http.source.active(idle));
+    assert!(managed.protocols.outbox.source.active(idle));
+    assert!(!unrelated.protocols.outbox.source.active(idle));
+    drop(guard);
+    tokio::time::advance(idle).await;
+    assert!(!managed.protocols.http.source.active(idle));
+}
+
 #[derive(Default)]
 pub(super) struct Protocols {
     interactive: bool,
@@ -163,6 +196,7 @@ pub(super) struct Protocols {
     http: http::State,
     oauth: oauth::State,
     imap: imap::State,
+    pop3: pop3::State,
     outbox: outbox::State,
     formats: formats::State,
     websocket: websocket::State,
@@ -176,20 +210,40 @@ impl Protocols {
         }
     }
 
+    pub(super) fn managed(idle: Duration) -> Self {
+        let mut protocols = Self::default();
+        protocols.pop3.session_idle = idle;
+        protocols.outbox.session_idle = idle;
+        protocols
+    }
+
     pub(super) fn interrupt(&self, message: &Value) {
         if message["protocol"] == "http" {
             self.http.interrupt(&message["request"]);
         }
     }
 
-    pub(super) fn stop(&self) -> bool {
+    pub(super) fn mailbox_write_pending(&self) -> bool {
+        self.imap.write_pending()
+    }
+
+    pub(super) fn stop(&self) -> Option<&'static str> {
         self.stopped.cancel();
         let interrupted_upload = self.http.stop();
         self.oauth.stop();
-        self.imap.stop();
+        let interrupted_mail = self.imap.stop();
+        self.pop3.stop();
         self.outbox.stop();
         self.websocket.stop();
-        interrupted_upload
+        if interrupted_mail {
+            Some("native.plugins.imapUncertain")
+        } else {
+            interrupted_upload.then_some("native.plugins.httpUncertain")
+        }
+    }
+
+    pub(super) fn begin_read(&self) -> [Reading; 2] {
+        [self.http.source.begin(), self.outbox.source.begin()]
     }
 
     pub(super) async fn execute(
@@ -198,15 +252,18 @@ impl Protocols {
         generation: &Arc<Generation>,
         message: Value,
         responses: Option<&HashMap<String, HttpFixture>>,
-        cancel: &CancellationToken,
+        invocation: &super::Invocation,
     ) -> Result<Value, String> {
+        let cancel = &invocation.cancel;
         let RequestEnvelope::Protocol { protocol, request } =
             serde_json::from_value(message).map_err(|_| INVALID)?;
         let _read = matches!(
             (protocol, request["action"].as_str()),
-            (Protocol::Http, Some("read")) | (Protocol::Imap, Some("fetchRaw" | "next"))
+            (Protocol::Http, Some("read"))
+                | (Protocol::Imap, Some("fetchRaw" | "next"))
+                | (Protocol::Pop3, Some("retr" | "top" | "next"))
         )
-        .then(|| (self.http.source.begin(), self.outbox.source.begin()));
+        .then(|| invocation.source_reads());
         let token = cancel.child_token();
         let access = Access {
             context,
@@ -218,12 +275,13 @@ impl Protocols {
             storage: Arc::default(),
             refreshing: false.into(),
             revoking: false.into(),
+            pop3_writing: false.into(),
         };
         // Streaming transports own their idle deadlines. A fixed outer deadline
         // would cancel even a transfer making continuous progress.
         let idle_managed = matches!(
             protocol,
-            Protocol::Http | Protocol::Websocket | Protocol::Imap
+            Protocol::Http | Protocol::Websocket | Protocol::Imap | Protocol::Pop3
         ) || (matches!(protocol, Protocol::Outbox)
             && request["action"] == "finishSendStream");
         let duration = Duration::from_secs(if matches!(protocol, Protocol::Oauth) {
@@ -240,8 +298,13 @@ impl Protocols {
         };
         token.cancel();
         let _drained = access.storage.lock().await;
-        // A read can rotate a refresh token. The provider may have consumed
-        // the previous token even if cancellation dropped the response.
+        if matches!(protocol, Protocol::Imap) && result.is_err() && self.imap.write_pending() {
+            return Err("native.plugins.imapUncertain".into());
+        }
+        if access.pop3_writing.into_inner() {
+            return Err(pop3::UNCERTAIN.into());
+        }
+        // A read can rotate a refresh token before cancellation drops the reply.
         if access.revoking.into_inner() {
             return Err("native.plugins.oauthRevokeUncertain".into());
         }
@@ -261,6 +324,7 @@ impl Protocols {
             Protocol::Http => self.http.execute(request, access).await,
             Protocol::Oauth => self.oauth.execute(request, access).await,
             Protocol::Imap => self.imap.execute(request, access).await,
+            Protocol::Pop3 => self.pop3.execute(request, access).await,
             Protocol::Outbox => self.outbox.execute(request, access).await,
             Protocol::Formats => self.formats.execute(request, access).await,
             Protocol::Websocket => self.websocket.execute(request, access).await,

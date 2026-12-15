@@ -15,7 +15,18 @@ it("preserves text, binary slices, and peer closure across protocol requests", a
   request.mockResolvedValueOnce(3);
   const socket = await websocket.connect(url);
   expect(Object.keys(websocket)).toEqual(["connect"]);
-  expect(Object.keys(socket).sort()).toEqual(["close", "receive", "send"]);
+  expect(Object.keys(socket).sort()).toEqual([
+    "close",
+    "peerClose",
+    "ping",
+    "pong",
+    "protocol",
+    "receive",
+    "receiveEvent",
+    "send",
+  ]);
+  expect(socket.protocol).toBeNull();
+  expect(socket.peerClose).toBeNull();
   expect(Object.isFrozen(socket)).toBe(true);
   await socket.send("hi");
   await socket.send(new Uint8Array([99, 0, 255]).subarray(1));
@@ -189,3 +200,133 @@ it.each(["?", "AB==", "AA", "AA== "])(
     );
   },
 );
+
+it("offers subprotocols and refers to a native OAuth connection by name", async () => {
+  const { websocket, request } = setup();
+  const options = {
+    protocols: ["chat", "chat.v2"],
+    auth: { type: "oauth" as const, connection: "chat-account" },
+    headers: { "X-Room": "green" },
+    connectTimeoutMs: 12000,
+    idleTimeoutMs: 180000,
+  };
+  request.mockResolvedValueOnce({ socketId: 4, protocol: "chat.v2" });
+  const socket = await websocket.connect(url, options);
+  expect(socket.protocol).toBe("chat.v2");
+  expect(request.mock.calls[0][0].request).toEqual({
+    action: "open",
+    input: { url, ...options },
+  });
+  request.mockResolvedValueOnce({ socketId: 5, protocol: "other" });
+  await expect(websocket.connect(url, options)).rejects.toThrow(
+    "native.plugins.networkFailed",
+  );
+});
+
+it("allows writes during a long wait and preserves peer close details", async () => {
+  const { websocket, request } = setup();
+  let finish!: (value: unknown) => void;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  request.mockResolvedValueOnce(2).mockReturnValueOnce(pending);
+  const socket = await websocket.connect(url);
+  const read = socket.receive(120000);
+  await expect(socket.receiveEvent()).rejects.toThrow(
+    "native.plugins.networkFailed",
+  );
+  await socket.send("hello");
+  await socket.ping(new Uint8Array([0, 255]));
+  await socket.pong();
+  expect(request.mock.calls.slice(1).map(([v]) => v.request)).toEqual([
+    { action: "receive", input: { socketId: 2, timeoutMs: 120000 } },
+    { action: "send", input: { socketId: 2, message: { text: "hello" } } },
+    { action: "send", input: { socketId: 2, message: { pingBase64: "AP8=" } } },
+    { action: "send", input: { socketId: 2, message: { pongBase64: "" } } },
+  ]);
+  finish({ close: { code: 4001, reason: "done" } });
+  expect(await read).toBeNull();
+  expect(socket.peerClose).toEqual({ code: 4001, reason: "done" });
+  await socket.close();
+  await expect(socket.ping()).rejects.toThrow("native.plugins.networkFailed");
+  expect(request).toHaveBeenCalledTimes(5);
+});
+
+it("reports control events and application messages through receive", async () => {
+  const { websocket, request } = setup();
+  request
+    .mockResolvedValueOnce(2)
+    .mockResolvedValueOnce({ pingBase64: "Kg==" })
+    .mockResolvedValueOnce({ pongBase64: "" })
+    .mockResolvedValueOnce({ text: "hi" })
+    .mockResolvedValueOnce(null);
+  const socket = await websocket.connect(url);
+  expect(await socket.receiveEvent(5000)).toEqual({
+    type: "ping",
+    data: new Uint8Array([42]),
+  });
+  expect(request.mock.calls[1][0].request).toEqual({
+    action: "receive",
+    input: { socketId: 2, timeoutMs: 5000, controls: true },
+  });
+  expect(await socket.receiveEvent()).toEqual({
+    type: "pong",
+    data: new Uint8Array(),
+  });
+  expect(await socket.receiveEvent()).toEqual({ type: "message", data: "hi" });
+  expect(await socket.receiveEvent()).toEqual({
+    type: "close",
+    code: null,
+    reason: "",
+  });
+});
+
+it("closes during an interrupted read without retrying an uncertain control write", async () => {
+  const { websocket, request } = setup();
+  let interrupt!: (reason: Error) => void;
+  const pending = new Promise((_, reject) => {
+    interrupt = reject;
+  });
+  request
+    .mockResolvedValueOnce(7)
+    .mockReturnValueOnce(pending)
+    .mockRejectedValueOnce(new Error("uncertain"));
+  const socket = await websocket.connect(url);
+  const read = socket.receiveEvent();
+  await expect(socket.ping()).rejects.toThrow("uncertain");
+  await socket.close(4000, "end");
+  interrupt(new Error("cancelled"));
+  await expect(read).rejects.toThrow("cancelled");
+  expect(request.mock.calls[3][0].request).toEqual({
+    action: "close",
+    input: { socketId: 7, code: 4000, reason: "end" },
+  });
+  await socket.close();
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
+it("bounds timeouts and control payloads without consuming the socket", async () => {
+  const { websocket, request } = setup();
+  await expect(websocket.connect(url, { connectTimeoutMs: 0 })).rejects.toThrow(
+    "native.plugins.networkLimit",
+  );
+  await expect(
+    websocket.connect(url, { idleTimeoutMs: 86400001 }),
+  ).rejects.toThrow("native.plugins.networkLimit");
+  request.mockResolvedValueOnce(1);
+  const socket = await websocket.connect(url, { maxMessageBytes: 1 });
+  await expect(socket.receive(1.5)).rejects.toThrow(
+    "native.plugins.networkLimit",
+  );
+  await expect(socket.ping(new Uint8Array(126))).rejects.toThrow(
+    "native.plugins.networkLimit",
+  );
+  await expect(socket.close(1006)).rejects.toThrow();
+  await expect(socket.close(1000, "é".repeat(62))).rejects.toThrow(
+    "native.plugins.networkLimit",
+  );
+  expect(request).toHaveBeenCalledOnce();
+  await socket.pong(new Uint8Array(125));
+  await socket.close(1000, "é".repeat(61) + "!");
+  expect(request).toHaveBeenCalledTimes(3);
+});

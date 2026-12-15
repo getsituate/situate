@@ -23,10 +23,12 @@ const publicApi = "src/plugins/public-api.ts";
 const contracts = [
   pluginTypes,
   publicApi,
+  "src/plugins/managed-connections.ts",
   "src/plugins/protocols/bytes.ts",
   "src/plugins/protocols/http.ts",
   "src/plugins/protocols/oauth.ts",
   "src/plugins/protocols/imap.ts",
+  "src/plugins/protocols/pop3.ts",
   "src/plugins/protocols/outbox.ts",
   "src/plugins/protocols/mime-stream.ts",
   "src/plugins/protocols/formats.ts",
@@ -129,6 +131,22 @@ function supportingTypes(content) {
       const node = declarations.get(name);
       if (!node || included.has(name)) continue;
       included.add(name);
+      if (ts.isInterfaceDeclaration(node)) {
+        for (const member of node.members) {
+          if (!member.name || !ts.isComputedPropertyName(member.name)) continue;
+          const symbol = checker.getSymbolAtLocation(member.name.expression);
+          const declaration = symbol?.valueDeclaration;
+          if (
+            declaration &&
+            ts.isVariableDeclaration(declaration) &&
+            declaration.type?.getText() === "unique symbol" &&
+            !included.has(symbol.name)
+          ) {
+            included.add(symbol.name);
+            types.push(`declare const ${declaration.getText()};`);
+          }
+        }
+      }
       const definition = node.getText().replace(/^export /, "");
       types.push(definition);
       queue.push(definition);

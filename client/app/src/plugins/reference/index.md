@@ -31,11 +31,13 @@ Use `agent-tools` for the native tools offered in the current chat, or `read_plu
 - `context.credentials`: `context.credentials.get`, `context.credentials.set`, `context.credentials.remove`
 - `context.process`: `context.process.capability`, `context.process.run`
 - `context.documents`: `context.documents.fromFile`, `context.documents.fromHttp`
+- `context.connections`: `context.connections.open`, `context.connections.resume`, `context.connections.release`
 - `context.http`: `context.http.request`
-- `context.oauth`: `context.oauth.authorize`, `context.oauth.beginDevice`, `context.oauth.finishDevice`, `context.oauth.cancelDevice`, `context.oauth.revoke`, `context.oauth.remove`
+- `context.oauth`: `context.oauth.discover`, `context.oauth.clientCredentials`, `context.oauth.introspect`, `context.oauth.exchange`, `context.oauth.authorize`, `context.oauth.beginDevice`, `context.oauth.finishDevice`, `context.oauth.cancelDevice`, `context.oauth.revoke`, `context.oauth.remove`
 - `context.imap`: `context.imap.connect`
+- `context.pop3`: `context.pop3.connect`
 - `context.mime`: `context.mime.compose`, `context.mime.parse`, `context.mime.parseStream`
-- `context.smtp`: `context.smtp.send`
+- `context.smtp`: `context.smtp.connect`, `context.smtp.send`
 - `context.xml`: `context.xml.parse`, `context.xml.stringify`
 - `context.icalendar`: `context.icalendar.parse`, `context.icalendar.stringify`
 - `context.vcard`: `context.vcard.parse`, `context.vcard.stringify`

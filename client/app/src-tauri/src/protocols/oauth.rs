@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{LazyLock, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -17,13 +17,14 @@ use url::Url;
 
 #[cfg(desktop)]
 mod browser;
+mod extensions;
 mod grant;
 mod http;
 #[cfg(test)]
 mod tests;
 
 use grant::{Device, Tokens};
-use http::Http;
+use http::{Auth, Http};
 
 const INVALID: &str = "native.plugins.oauthInvalid";
 const FAILED: &str = "native.plugins.oauthFailed";
@@ -44,10 +45,28 @@ const WINDOW: Duration = Duration::from_secs(300);
     deny_unknown_fields
 )]
 enum Action {
+    Discover {
+        issuer: String,
+        format: extensions::Format,
+    },
+    ClientCredentials(Client),
+    Introspect {
+        client: Client,
+        token: extensions::Hint,
+    },
+    Exchange {
+        source: String,
+        client: Client,
+        audience: Option<String>,
+    },
     Authorize(Client),
     BeginDevice(Client),
-    FinishDevice { attempt: String },
-    CancelDevice { attempt: String },
+    FinishDevice {
+        attempt: String,
+    },
+    CancelDevice {
+        attempt: String,
+    },
     Revoke(Client),
     Remove(Client),
 }
@@ -63,7 +82,7 @@ struct MailServer {
 
 impl MailServer {
     fn valid(&self) -> bool {
-        matches!(self.protocol.as_str(), "imap" | "smtp")
+        matches!(self.protocol.as_str(), "imap" | "smtp" | "pop3")
             && matches!(self.security.as_str(), "tls" | "starttls")
             && self.port != 0
             && self.host.len() <= 253
@@ -86,6 +105,16 @@ struct Client {
     client_id: String,
     scopes: Vec<String>,
     resource_origin: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additional_resource_origins: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_auth: Option<extensions::ClientAuth>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    authorization_params: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    token_params: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    introspection_url: Option<String>,
     token_url: String,
     authorization_url: Option<String>,
     issuer: Option<String>,
@@ -138,6 +167,7 @@ impl Client {
             self.issuer.as_ref(),
             self.device_url.as_ref(),
             self.revocation_url.as_ref(),
+            self.introspection_url.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -149,6 +179,7 @@ impl Client {
         if self.mail_servers.len() > 16 || self.mail_servers.iter().any(|server| !server.valid()) {
             return Err(INVALID.into());
         }
+        self.validate_extensions()?;
         // V1 uses fixed tuple positions rather than the evolving IPC struct layout.
         let servers: Vec<_> = self
             .mail_servers
@@ -169,11 +200,12 @@ impl Client {
             servers,
         ))
         .map_err(|_| INVALID)?;
+        let (version, bytes) = self.extend_binding(bytes)?;
         if bytes.len() > 16_384 {
             return Err("native.plugins.tooLarge".into());
         }
         Ok(format!(
-            "v1:{}",
+            "{version}:{}",
             URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
         ))
     }
@@ -185,6 +217,7 @@ pub(super) struct HttpGrant {
 }
 
 trait Credentials {
+    async fn password(&self, name: &str) -> Result<String, String>;
     fn set_refreshing(&self, pending: bool);
     fn set_revoking(&self, pending: bool);
     async fn read(&self, name: &str) -> Result<String, String>;
@@ -192,6 +225,9 @@ trait Credentials {
     async fn remove(&self, name: &str) -> Result<(), String>;
 }
 impl Credentials for Access<'_> {
+    async fn password(&self, name: &str) -> Result<String, String> {
+        Access::password(self, name).await
+    }
     fn set_refreshing(&self, pending: bool) {
         self.refreshing
             .store(pending, std::sync::atomic::Ordering::Relaxed);
@@ -335,6 +371,15 @@ pub(super) async fn http_grant(
     }
 }
 
+pub(super) fn websocket_target(url: &Url) -> Result<Url, String> {
+    if url.scheme() != "wss" {
+        return Err(INVALID.into());
+    }
+    let mut target = url.clone();
+    target.set_scheme("https").map_err(|_| INVALID)?;
+    https(target.as_str())
+}
+
 pub(super) async fn mail_token(
     access: &Access<'_>,
     connection: &str,
@@ -404,9 +449,7 @@ impl<C: Credentials> Session<'_, C> {
         let reservation = self.reserve(connection)?;
         let original = self.store.read(&reservation.0.name).await?;
         let tokens = Tokens::decode(&original)?;
-        if tokens.client.connection != connection
-            || https(url.as_str())?.origin() != https(&tokens.client.resource_origin)?.origin()
-        {
+        if tokens.client.connection != connection || !tokens.client.trusts(url)? {
             return Err(INVALID.into());
         }
         let fingerprint = URL_SAFE_NO_PAD.encode(Sha256::digest(original.as_bytes()));
@@ -484,69 +527,108 @@ impl<C: Credentials> Session<'_, C> {
         {
             return Err(INTERACTIVE.into());
         }
-        let client = match &action {
-            Action::Authorize(c)
-            | Action::BeginDevice(c)
-            | Action::Revoke(c)
-            | Action::Remove(c) => c,
+        match &action {
+            Action::Discover { issuer, format } => self.http.discover(issuer, *format).await,
             Action::FinishDevice { attempt } | Action::CancelDevice { attempt } => {
                 let pending = self.take_device(attempt)?;
                 if matches!(action, Action::CancelDevice { .. }) {
                     return Ok(json!(true));
                 }
                 self.require_empty(&pending.reservation.0.name).await?;
+                let auth = Auth::load(&pending.client, self.store).await?;
                 let tokens = timeout_at(
                     pending.device.deadline,
-                    pending.device.poll(&self.http, &pending.client),
+                    pending.device.poll(&self.http, &auth),
                 )
                 .await
                 .map_err(|_| EXPIRED)??;
-                return self.save_new(&pending.reservation.0.name, tokens).await;
+                self.save_new(&pending.reservation.0.name, tokens).await
             }
-        };
-        let binding = client.binding()?;
-        let reservation = self.reserve(&client.connection)?;
-        let name = &reservation.0.name;
-        if matches!(action, Action::Authorize(_) | Action::BeginDevice(_)) {
-            self.require_empty(name).await?;
-            if let Action::BeginDevice(client) = action {
-                let device = Device::begin(&self.http, &client).await?;
-                return Pending {
+
+            Action::BeginDevice(client) => {
+                let (reservation, auth) = self.start(client).await?;
+                let device = Device::begin(&self.http, &auth).await?;
+                Pending {
                     reservation,
-                    client,
+                    client: client.clone(),
                     device,
                 }
-                .register();
+                .register()
             }
-            #[cfg(desktop)]
-            {
-                let tokens = timeout(WINDOW, browser::authorize(&self.http, client))
+            Action::Authorize(client) => {
+                let (reservation, auth) = self.start(client).await?;
+                #[cfg(desktop)]
+                {
+                    let tokens = timeout(WINDOW, browser::authorize(&self.http, &auth))
+                        .await
+                        .map_err(|_| EXPIRED)??;
+                    self.save_new(&reservation.0.name, tokens).await
+                }
+                #[cfg(not(desktop))]
+                {
+                    let _ = (reservation, auth);
+                    Err("native.plugins.oauthDeviceRequired".into())
+                }
+            }
+            Action::ClientCredentials(client) => {
+                let (reservation, auth) = self.start(client).await?;
+                let tokens = self.http.client_credentials(&auth).await?;
+                self.save_new(&reservation.0.name, tokens).await
+            }
+            Action::Exchange {
+                source,
+                client,
+                audience,
+            } => {
+                let (reservation, auth) = self.start(client).await?;
+                let tokens = self.exchange(source, &auth, audience.as_deref()).await?;
+                self.save_new(&reservation.0.name, tokens).await
+            }
+            Action::Introspect { client, token } => {
+                let (_reservation, tokens, _) = self.bound(client).await?;
+                let auth = Auth::load(client, self.store).await?;
+                self.http.introspect(&auth, &tokens, *token).await
+            }
+            Action::Revoke(client) => {
+                let (reservation, tokens, original) = self.bound(client).await?;
+                let name = &reservation.0.name;
+                let auth = Auth::load(client, self.store).await?;
+                tokens.revoke(&self.http, &auth, self.store).await?;
+                self.unchanged(name, &original)
                     .await
-                    .map_err(|_| EXPIRED)??;
-                return self.save_new(name, tokens).await;
+                    .map_err(|_| REVOKE_UNCERTAIN)?;
+                self.store
+                    .remove(name)
+                    .await
+                    .map_err(|_| REVOKE_UNCERTAIN)?;
+                self.store.set_revoking(false);
+
+                Ok(json!(true))
             }
-            #[cfg(not(desktop))]
-            return Err("native.plugins.oauthDeviceRequired".into());
+            Action::Remove(client) => {
+                let (reservation, _, _) = self.bound(client).await?;
+                self.store.remove(&reservation.0.name).await?;
+                Ok(json!(true))
+            }
         }
-        let original = self.store.read(name).await?;
+    }
+
+    async fn start<'a>(&self, client: &'a Client) -> Result<(Reservation, Auth<'a>), String> {
+        client.binding()?;
+        let reservation = self.reserve(&client.connection)?;
+        self.require_empty(&reservation.0.name).await?;
+        Ok((reservation, Auth::load(client, self.store).await?))
+    }
+
+    async fn bound(&self, client: &Client) -> Result<(Reservation, Tokens, String), String> {
+        let binding = client.binding()?;
+        let reservation = self.reserve(&client.connection)?;
+        let original = self.store.read(&reservation.0.name).await?;
         let tokens = Tokens::decode(&original)?;
         if tokens.binding != binding {
             return Err(INVALID.into());
         }
-        if matches!(action, Action::Revoke(_)) {
-            tokens.revoke(&self.http, client, self.store).await?;
-            self.unchanged(name, &original)
-                .await
-                .map_err(|_| REVOKE_UNCERTAIN)?;
-            self.store
-                .remove(name)
-                .await
-                .map_err(|_| REVOKE_UNCERTAIN)?;
-            self.store.set_revoking(false);
-        } else {
-            self.store.remove(name).await?;
-        }
-        Ok(json!(true))
+        Ok((reservation, tokens, original))
     }
 
     async fn fresh(&self, name: &str, mut tokens: Tokens) -> Result<Tokens, String> {
@@ -555,12 +637,13 @@ impl<C: Credentials> Session<'_, C> {
         }
         if tokens.expires_at <= now()? {
             let refresh = tokens.refresh.as_deref().ok_or(EXPIRED)?;
+            let auth = Auth::load(&tokens.client, self.store).await?;
             // A lost response may have consumed a rotating refresh token.
             tokens.refresh_pending = true;
             let marked = tokens.encoded()?;
             self.store.write(name, &marked).await?;
             self.store.set_refreshing(true);
-            tokens = Tokens::refresh(&self.http, &tokens.client, refresh).await?;
+            tokens = Tokens::refresh(&self.http, &auth, refresh).await?;
             self.unchanged(name, &marked).await?;
             self.store.write(name, &tokens.encoded()?).await?;
             self.store.set_refreshing(false);

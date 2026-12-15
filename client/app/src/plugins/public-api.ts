@@ -2,6 +2,7 @@ import components from "../ai/plugin-design/components.json" with { type: "json"
 import httpApi from "./protocols/http.json" with { type: "json" };
 import oauthApi from "./protocols/oauth.json" with { type: "json" };
 import imapApi from "./protocols/imap.json" with { type: "json" };
+import pop3Api from "./protocols/pop3.json" with { type: "json" };
 import mimeStreams from "./protocols/mime-stream.json" with { type: "json" };
 import outboxApi from "./protocols/outbox.json" with { type: "json" };
 import formatsApi from "./protocols/formats.json" with { type: "json" };
@@ -215,9 +216,21 @@ export const invocationApi = {
       fromHttp: "Read an original from an HTTP URL with supplied headers.",
     },
   },
+  connections: {
+    summary:
+      "Keep a connection between calls to the same plugin service. Store only the lease in memory. It is not serializable and cannot outlive this plugin instance. Ordinary connections still end with the call.",
+    members: {
+      open: "Supply a stable account key and a callback that opens and returns one IMAP, POP3 or SMTP session, HTTP response, WebSocket or TCP/TLS socket. The callback receives the managed openers. Setup has 60 seconds. Keep at most 16 leases. idleTimeoutMs defaults to 300000 and accepts 1–1800000. Transport timeouts and server limits still apply.",
+      resume:
+        "In a later call with the same account, caller and execution mode, obtain a fresh handle to the existing transport. Only one invocation can use it at a time. Resume does not reconnect or replay a request. Discard an expired lease. Check the remote state before repeating an interrupted write.",
+      release:
+        "End the lease and close its transport. Use the same account key. This does not undo earlier changes or confirm a pending write.",
+    },
+  },
   ...httpApi,
   ...oauthApi,
   ...imapApi,
+  ...pop3Api,
   ...outboxApi,
   mime: {
     ...outboxApi.mime,
@@ -227,13 +240,13 @@ export const invocationApi = {
   ...websocketApi,
   network: {
     summary:
-      "Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each socket read or write is limited to 1 MiB. Await each operation before starting the next. Allow 30 seconds to connect and 30 seconds without progress during socket I/O. Discard the socket after a failed write. Never automatically retry an uncertain write.",
+      "Use HTTP or outbound sockets. To keep a socket for later calls, open it through context.connections. Open at most eight sockets at once. Each read or write is limited to 1 MiB. One read and one write may overlap. The default is 30 seconds to connect and 30 seconds without progress in each direction. Set timeoutMs (1–86400000) to limit total network time for a connect, upgrade, read or write instead. Discard the socket after a failed write or upgrade. Never automatically retry an uncertain write.\n\nChecks use exact synthetic responses, never live connections. For sockets, use TCP host:port or TLS host:port with status 200 and a JSON array encoded as text. Each step has one key. Use read or write for base64 bytes. Use waitForWrite with expected base64 bytes to let a read wait for a concurrent write. At the upgrade point, insert a tls step with the expected alpnProtocols, clientIdentity names and selected alpnProtocol. For direct TLS with ALPN or client authentication, put this step first.",
     members: {
       request: "Return the status and bounded text body of an HTTP request.",
       connectTcp:
-        "Open a plaintext TCP stream. Use connectTls for encrypted connections. Read up to a positive integer number of bytes; a short read is not EOF. Only null means EOF. Await writes and close in finally. Repeated closes are safe.",
+        "Open a plaintext TCP stream. Prefer connectTls for encrypted connections. For STARTTLS, send the protocol command, read and validate the positive reply, then await startTls(options) with no pending I/O. It verifies the original host and returns the negotiated ALPN protocol or null. Never resume plaintext on failure. Read up to a positive integer number of bytes; a short read is not EOF. Only null means EOF. Await writes and close in finally. Repeated closes are safe.",
       connectTls:
-        "Open a TLS stream with certificate and host verification from the start. Read up to a positive integer number of bytes; only null means EOF. Await writes and close in finally. Repeated closes are safe.",
+        "Open a TLS stream with certificate and host verification from the start. Both connectTls and startTls accept alpnProtocols in preference order and clientIdentity naming two device credentials: the PEM certificate chain (leaf first) and unencrypted PEM private key. Check socket.alpnProtocol (null if none) before sending application data. Read up to a positive integer number of bytes; only null means EOF. Await writes and close in finally. Repeated closes are safe.",
     },
   },
   dependencies: {

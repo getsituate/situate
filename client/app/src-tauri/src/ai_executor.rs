@@ -1,3 +1,5 @@
+#[path = "ai_executor_connections.rs"]
+mod connections;
 #[path = "protocols/mod.rs"]
 mod protocols;
 
@@ -103,6 +105,7 @@ struct Workspace {
     backgrounded: AtomicBool,
 }
 struct Generation {
+    connections: connections::Connections,
     id: u64,
     plugin_id: String,
     revision: Option<String>,
@@ -135,6 +138,9 @@ struct Invocation {
     caller: Option<(String, String)>,
     interactive: bool,
     check_owner: String,
+    connections: connections::Connections,
+    connection_lost: Arc<Mutex<Option<&'static str>>>,
+    origin: InvocationOrigin,
     network: network::Network,
     protocols: protocols::Protocols,
     operation_gate: tokio::sync::Mutex<()>,
@@ -148,15 +154,33 @@ struct Invocation {
 impl Invocation {
     fn stop_transports(&self, state: &mut InvocationState) {
         self.network.stop();
-        if self.protocols.stop() {
-            state.observe(json!({"operation":"protocol","uncertain":true,"error":"native.plugins.httpUncertain"}));
+        let interrupted = self.protocols.stop();
+        if let Some(error) = self.finish_connections(state).or(interrupted) {
+            state.observe(json!({"operation":"protocol","uncertain":true,"error":error}));
         }
+    }
+
+    async fn operation_permit(&self, request: &Value) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        // A peer may wait for a write before replying. Socket readers synchronize
+        // on their transport, not on the gate that would also block that write.
+        if request["operation"] == "socketRead"
+            || (request["operation"] == "protocol"
+                && request["protocol"] == "websocket"
+                && request["request"]["action"] == "receive")
+        {
+            return None;
+        }
+        Some(self.operation_gate.lock().await)
     }
 
     fn admit_host(&self, request_id: &str, request: &Value) -> Result<(), String> {
         lock(&self.state)?.admit(request_id, self.cancel.is_cancelled())?;
         // Signal a pending read before the close itself queues behind the operation gate.
-        if request["operation"] == "socketClose"
+        if request["operation"] == "connection" {
+            self.interrupt_release(&request["request"]);
+        } else if let Some(id) = request["connectionId"].as_str() {
+            self.interrupt_connection(id, request);
+        } else if request["operation"] == "socketClose"
             && let Ok(network::Request::Close { socket_id }) =
                 serde_json::from_value(request.clone())
         {
@@ -292,6 +316,11 @@ impl InvocationState {
             .or_else(|| self.observed_gmail_error())
             .or(fallback)
     }
+    fn successful_result(&self) -> bool {
+        matches!(&self.terminal, Some(Terminal::Result(value)) if value["isError"] != true)
+            && !self.has_failed_host_effect()
+    }
+
     fn has_failed_host_effect(&self) -> bool {
         self.observations
             .iter()
@@ -589,6 +618,7 @@ impl Generation {
                 invocation.changed.notify_waiters();
             }
         }
+        self.connections.clear();
         first
     }
     fn fail_initialization(&self, error: &Value) -> Result<(), String> {
@@ -695,6 +725,7 @@ impl Workspace {
         self.stopped.store(true, Ordering::Release);
         if let Ok(generations) = self.generations.lock() {
             for generation in generations.values() {
+                generation.revoke();
                 generation.terminated.store(true, Ordering::Release);
                 generation.changed.notify_waiters();
             }
@@ -768,6 +799,7 @@ impl Workspace {
                 existing.clone()
             } else {
                 let generation = Arc::new(Generation {
+                    connections: Default::default(),
                     id: next_generation()?,
                     plugin_id,
                     revision,
@@ -925,7 +957,7 @@ impl Workspace {
                 let workspace = self.clone();
                 tauri::async_runtime::spawn(async move {
                     let request = message["request"].clone();
-                    let _operation_gate = invocation.operation_gate.lock().await;
+                    let _operation_gate = invocation.operation_permit(&request).await;
                     use futures_util::FutureExt;
                     let mut outcome = std::panic::AssertUnwindSafe(workspace.host_request(
                         &generation,
@@ -938,6 +970,7 @@ impl Workspace {
                         workspace.revoke(&generation);
                         Err(UNAVAILABLE.into())
                     });
+                    outcome = normalize_host_outcome(&request, outcome);
                     let receipt = ledger_receipt(&request, &outcome);
                     if let Err(error) =
                         save_manual(&invocation, move |record| record.observe_host(receipt)).await
@@ -1084,7 +1117,13 @@ impl Workspace {
         }
         if matches!(
             operation,
-            "socketConnect" | "socketRead" | "socketWrite" | "socketClose" | "protocol"
+            "socketConnect"
+                | "socketStartTls"
+                | "socketRead"
+                | "socketWrite"
+                | "socketClose"
+                | "protocol"
+                | "connection"
         ) {
             let is_protocol = operation == "protocol";
             let context = self.context.clone();
@@ -1100,25 +1139,80 @@ impl Workspace {
             })
             .await
             .map_err(|_| UNAVAILABLE)??;
-            let result = if is_protocol {
-                invocation
-                    .protocols
+            if operation == "connection" {
+                return invocation.connection_control(request["request"].clone());
+            }
+            let mut request = request;
+            let id = request
+                .as_object_mut()
+                .and_then(|object| object.remove("connectionId"));
+            let id = id
+                .as_ref()
+                .map(|value| value.as_str().ok_or(INVALID))
+                .transpose()?;
+            if id.is_some()
+                && is_protocol
+                && !matches!(
+                    request["protocol"].as_str(),
+                    Some("imap" | "http" | "websocket" | "pop3" | "outbox")
+                )
+            {
+                return Err(INVALID.into());
+            }
+            let socket = if is_protocol {
+                None
+            } else {
+                Some(serde_json::from_value(request.take()).map_err(|_| INVALID)?)
+            };
+            let managed = match id.map(|id| invocation.connection(id)).transpose() {
+                Err(error) if connections::already_closed(&request, &error) => {
+                    return Ok(Value::Null);
+                }
+                result => result?,
+            };
+            let result = if let Some(socket) = socket {
+                managed
+                    .as_ref()
+                    .map_or(&invocation.network, |t| &t.network)
+                    .execute_with_credentials(
+                        socket,
+                        admission.responses.as_ref(),
+                        &invocation.cancel,
+                        |name| {
+                            native_host_request(
+                                &self.context,
+                                generation,
+                                crate::plugin_host::Request::CredentialGet { name },
+                                invocation.cancel.clone(),
+                                None,
+                            )
+                        },
+                    )
+                    .await
+            } else {
+                managed
+                    .as_ref()
+                    .map_or(&invocation.protocols, |t| &t.protocols)
                     .execute(
                         &self.context,
                         generation,
                         request,
                         admission.responses.as_ref(),
-                        &invocation.cancel,
+                        invocation,
                     )
                     .await
-            } else {
-                let request = serde_json::from_value(request).map_err(|_| INVALID)?;
-                invocation
-                    .network
-                    .execute(request, admission.responses.as_ref(), &invocation.cancel)
-                    .await
             };
-            self.context.validate()?;
+            let valid = self.context.validate();
+            if let Some(id) = id {
+                invocation.connection_done(id, valid.is_ok() && connections::reusable(&result));
+            }
+            valid?;
+            if result.as_ref().err().map(String::as_str) == Some(CANCELLED)
+                && managed.as_ref().is_some_and(|t| t.expired())
+                && !invocation.cancel.is_cancelled()
+            {
+                return Err("native.plugins.protocolTimeout".into());
+            }
             return result;
         }
         let parsed: crate::plugin_host::Request =
@@ -1199,6 +1293,11 @@ fn protocol_error(value: &Value) -> Option<String> {
             | "native.plugins.imapFailed"
             | "native.plugins.imapAuthFailed"
             | "native.plugins.imapIdentityChanged"
+            | "native.plugins.imapUncertain"
+            | "native.plugins.pop3AuthFailed"
+            | "native.plugins.pop3Failed"
+            | "native.plugins.pop3Rejected"
+            | "native.plugins.pop3Uncertain"
             | "native.plugins.mimeInvalid"
             | "native.plugins.formatLimit"
             | "native.plugins.formatInvalid"
@@ -1390,11 +1489,7 @@ async fn finalize_manual(invocation: &Invocation) -> Result<(), String> {
     let (status, uncertain) = {
         let state = lock(&invocation.state)?;
         let status = match state.terminal.as_ref().ok_or(INVALID)? {
-            Terminal::Result(value)
-                if value["isError"] != true && !state.has_failed_host_effect() =>
-            {
-                ActionStatus::Completed
-            }
+            Terminal::Result(_) if state.successful_result() => ActionStatus::Completed,
             Terminal::Disconnected => ActionStatus::Disconnected,
             _ => ActionStatus::Failed,
         };
@@ -1419,6 +1514,20 @@ async fn finalize_manual(invocation: &Invocation) -> Result<(), String> {
     })
     .await
 }
+fn normalize_host_outcome(
+    request: &Value,
+    outcome: Result<Value, String>,
+) -> Result<Value, String> {
+    if outcome.is_err()
+        && request["operation"] == "connection"
+        && request["request"]["action"] == "ready"
+        && request["httpWrite"] == true
+    {
+        return Err("native.plugins.httpUncertain".into());
+    }
+    outcome
+}
+
 fn ledger_receipt(request: &Value, outcome: &Result<Value, String>) -> Value {
     let mut receipt = json!({"success":outcome.is_ok(),"uncertain":uncertain(request, outcome)});
     match outcome {
@@ -1461,8 +1570,10 @@ fn ledger_receipt(request: &Value, outcome: &Result<Value, String>) -> Value {
 fn observation(request_id: &str, request: &Value, outcome: &Result<Value, String>) -> Value {
     let observed = outcome.as_ref().ok().map(|value| {
         let mut summary = json!({"completed":true});
+        if let Some(status) = value.get("status").filter(|v| v.is_u64()) {
+            summary["status"] = status.clone();
+        }
         for field in [
-            "status",
             "revision",
             "isError",
             "commandResult",
@@ -1501,13 +1612,23 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
     let operation = request["operation"].as_str()?;
     match operation {
         "dependenciesInvoke" if protocol_error(&json!(error)).is_some() => {
-            return Some(if error == "native.plugins.smtpFailed" {
-                FailureOutcome::Failed
-            } else {
-                FailureOutcome::Unknown
-            });
+            return Some(
+                if matches!(
+                    error,
+                    "native.plugins.smtpFailed" | "native.plugins.pop3Rejected"
+                ) {
+                    FailureOutcome::Failed
+                } else {
+                    FailureOutcome::Unknown
+                },
+            );
         }
-        "socketRead" | "socketConnect" | "socketClose" => return Some(FailureOutcome::None),
+        "connection" if error == "native.plugins.httpUncertain" => {
+            return Some(FailureOutcome::Unknown);
+        }
+        "connection" | "socketRead" | "socketConnect" | "socketStartTls" | "socketClose" => {
+            return Some(FailureOutcome::None);
+        }
         "socketWrite" => {
             return Some(match error {
                 "ipc_invalid_arguments" | "native.plugins.networkLimit" => FailureOutcome::None,
@@ -1524,8 +1645,18 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
         "native.plugins.oauthRefreshUncertain"
         | "native.plugins.oauthRevokeUncertain"
         | "native.plugins.httpUncertain"
+        | "native.plugins.imapUncertain"
+        | "native.plugins.pop3Uncertain"
         | "native.plugins.smtpUncertain" => FailureOutcome::Unknown,
-        "native.plugins.smtpFailed" => FailureOutcome::Failed,
+        "native.plugins.pop3Rejected"
+            if matches!(
+                action,
+                Some("capabilities" | "stat" | "list" | "uidl" | "top" | "retr" | "noop")
+            ) =>
+        {
+            FailureOutcome::None
+        }
+        "native.plugins.smtpFailed" | "native.plugins.pop3Rejected" => FailureOutcome::Failed,
         "ipc_invalid_arguments"
         | "native.plugins.checkInvalid"
         | "native.plugins.mimeInvalid"
@@ -1539,15 +1670,26 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
         | "native.plugins.networkLimit"
         | "native.plugins.testNetworkBlocked" => FailureOutcome::None,
         _ => match (protocol, action) {
-            (Some("formats" | "imap"), _) => FailureOutcome::None,
+            (Some("imap"), Some("command")) if call["input"]["command"]["write"] == false => {
+                FailureOutcome::None
+            }
+            (Some("imap"), Some("command")) | (Some("pop3"), Some("quit" | "extension"))
+                if matches!(
+                    error,
+                    CANCELLED | UNAVAILABLE | "native.plugins.protocolTimeout"
+                ) =>
+            {
+                FailureOutcome::Unknown
+            }
+            (Some("formats" | "imap" | "pop3"), _) => FailureOutcome::None,
             (Some("websocket"), Some("send")) => FailureOutcome::Unknown,
             (Some("websocket"), _) => FailureOutcome::None,
-            (Some("outbox"), Some("finishSendStream")) => FailureOutcome::Unknown,
+            (Some("outbox"), Some("finishSendStream" | "command")) => FailureOutcome::Unknown,
             (Some("outbox"), _) => FailureOutcome::None,
             (Some("http"), Some("openDownload"))
                 if matches!(
                     call["input"]["method"].as_str(),
-                    None | Some("GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT")
+                    None | Some("GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT" | "SEARCH")
                 ) =>
             {
                 FailureOutcome::None
@@ -1566,7 +1708,9 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
             (Some("oauth"), Some("revoke")) if error == "native.plugins.oauthFailed" => {
                 FailureOutcome::Failed
             }
-            (Some("oauth"), Some("beginDevice" | "cancelDevice")) => FailureOutcome::None,
+            (Some("oauth"), Some("beginDevice" | "cancelDevice" | "discover" | "introspect")) => {
+                FailureOutcome::None
+            }
             _ => FailureOutcome::Unknown,
         },
     })
@@ -1672,6 +1816,7 @@ fn validate_definitions(definitions: &Definitions) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum InvocationOrigin {
     Background,
     Scheduled,
@@ -1749,6 +1894,9 @@ impl CapturedPlugin {
                 })
             }),
             progress,
+            origin,
+            connections: generation.connections.clone(),
+            connection_lost: Arc::default(),
             network: network::Network::default(),
             protocols: protocols::Protocols::new(
                 matches!(

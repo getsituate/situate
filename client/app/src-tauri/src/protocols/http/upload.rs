@@ -23,10 +23,12 @@ use tokio_util::{io::ReaderStream, sync::CancellationToken};
 const BLOCK: usize = 16 * 1024;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Destination {
     url: String,
     method: String,
+    #[serde(default = "super::default_idle_ms")]
+    idle_timeout_ms: u64,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -35,8 +37,15 @@ pub(super) struct Destination {
 
 impl Destination {
     pub(super) fn target(self, dispatch: Dispatch) -> Result<(Target, Auth), String> {
-        let target = Target::new(self.url, self.method, self.headers, false, dispatch)?;
-        if !target.is_write() {
+        let target = Target::new(
+            self.url,
+            self.method,
+            self.headers,
+            false,
+            self.idle_timeout_ms,
+            dispatch,
+        )?;
+        if target.forbids_body() {
             return Err(INVALID.into());
         }
         Ok((target, self.auth))
@@ -133,13 +142,13 @@ pub(super) struct SourceWait {
 }
 
 impl SourceWait {
-    pub(super) fn active(&self) -> bool {
+    pub(super) fn active(&self, idle: std::time::Duration) -> bool {
         self.waiting.load(Ordering::Acquire)
             && self
                 .channel
                 .upgrade()
                 .is_some_and(|sender| !sender.is_closed() && sender.capacity() > 0)
-            && self.source.active(super::transport::IDLE)
+            && self.source.active(idle)
     }
 }
 

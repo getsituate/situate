@@ -1,6 +1,9 @@
 use super::super::super::spool;
 use super::super::{LIMIT, MALFORMED};
-use super::{FAILED, Message, Settings, mime};
+use super::{
+    FAILED, Message, Settings, mime,
+    session::{Envelope, Session},
+};
 use crate::plugin_checks::HttpFixture;
 use std::collections::HashMap;
 use std::{
@@ -12,9 +15,15 @@ use std::{
     },
 };
 use tokio::sync::{OwnedSemaphorePermit, watch};
+use uuid::Uuid;
+
+pub(in super::super) enum Target {
+    Once(Settings),
+    Session(Uuid, Envelope),
+}
 
 pub(in super::super) struct Spool {
-    settings: Settings,
+    target: Target,
     pub(in super::super) check: bool,
     file: File,
     length: u64,
@@ -25,14 +34,16 @@ pub(in super::super) struct Spool {
 
 impl Spool {
     pub(in super::super) fn new(
-        settings: Settings,
+        target: Target,
         check: bool,
         slot: OwnedSemaphorePermit,
         progress: watch::Sender<()>,
     ) -> Result<Self, String> {
-        settings.validate()?;
+        if let Target::Once(settings) = &target {
+            settings.validate()?;
+        }
         Ok(Self {
-            settings,
+            target,
             check,
             file: tempfile::tempfile().map_err(|_| spool::UNAVAILABLE)?,
             length: 0,
@@ -53,15 +64,39 @@ impl Spool {
         Ok(())
     }
 
+    pub(in super::super) fn session_id(&self) -> Option<Uuid> {
+        match &self.target {
+            Target::Session(id, _) => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub(in super::super) async fn send(
+        self,
+        session: &mut Session,
+    ) -> Result<serde_json::Value, String> {
+        let Target::Session(_, envelope) = self.target else {
+            return Err(FAILED.into());
+        };
+        let size = self.length + if self.validation.line_len > 0 { 2 } else { 0 };
+        let message = self
+            .validation
+            .read(self.file, self.length, session.failed.clone())?;
+        session.submit(envelope, message, size).await
+    }
+
     pub(in super::super) async fn finish(
         self,
         responses: Option<&HashMap<String, HttpFixture>>,
         credential: impl AsyncFnOnce(&Settings) -> Result<String, String> + Send,
     ) -> Result<(), String> {
-        let envelope = self.settings.validate()?;
+        let Target::Once(settings) = self.target else {
+            return Err(FAILED.into());
+        };
+        let envelope = settings.validate()?;
         let message = self.validation.message(self.file, self.length)?;
-        self.settings
-            .send(responses, || credential(&self.settings), envelope, message)
+        settings
+            .send(responses, || credential(&settings), envelope, message)
             .await
     }
 }
@@ -109,14 +144,22 @@ impl Validation {
 
     pub(super) fn message(
         self,
+        file: File,
+        length: u64,
+    ) -> Result<Message<impl Iterator<Item = Vec<u8>>>, String> {
+        self.read(file, length, Arc::default())
+    }
+    fn read(
+        self,
         mut file: File,
         mut remaining: u64,
+        failed: Arc<AtomicBool>,
     ) -> Result<Message<impl Iterator<Item = Vec<u8>>>, String> {
         if !self.in_body || self.cr {
             return Err(MALFORMED.into());
         }
         file.rewind().map_err(|_| FAILED)?;
-        let failed = Arc::new(AtomicBool::new(false));
+
         let read_failed = failed.clone();
         let chunks = std::iter::from_fn(move || {
             if remaining == 0 {

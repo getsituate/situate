@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-pub(super) const IDLE: Duration = Duration::from_secs(30);
+const IDLE: Duration = Duration::from_millis(super::default_idle_ms());
 
 pub(super) async fn idle<T, E>(operation: impl Future<Output = Result<T, E>>) -> Result<T, String> {
     tokio::time::timeout(IDLE, operation)
@@ -32,17 +32,15 @@ impl Drop for Driver {
 }
 
 async fn exchange(
-    method: &Method,
-    url: &Url,
-    headers: &HeaderMap,
-    dispatch: Option<&Dispatch>,
+    target: &Target,
     body: reqwest::Body,
     size: Option<u64>,
     input: Option<SourceWait>,
 ) -> Result<Download, String> {
     use url::Position;
+    let url = &target.url;
     let mut request = hyper::Request::builder()
-        .method(method)
+        .method(&target.method)
         .uri(&url[Position::BeforePath..])
         .header(
             reqwest::header::HOST,
@@ -52,7 +50,7 @@ async fn exchange(
         request = request.header(reqwest::header::CONTENT_LENGTH, size);
     }
     let mut request = request.body(body).map_err(|_| INVALID)?;
-    request.headers_mut().extend(headers.clone());
+    request.headers_mut().extend(target.headers.clone());
     let (stream, progress) = crate::plugin_host::network::connect_http(url)
         .await
         .map_err(|_| FAILED)?;
@@ -61,20 +59,26 @@ async fn exchange(
             .await
             .map_err(|_| FAILED)?;
     let driver = Driver(tokio::spawn(connection));
-    if let Some(dispatch) = dispatch {
-        dispatch.start()?;
-    }
+    target.dispatch.start(target.is_write())?;
     // Keep polling the same request; a busy source cannot excuse a stalled peer.
     let mut sending = std::pin::pin!(sender.send_request(request));
     let response = loop {
-        if let Some(result) = progress.with_idle(IDLE, &mut sending).await {
+        if let Some(result) = progress.with_idle(target.idle, &mut sending).await {
             break result.map_err(|_| FAILED)?;
         }
-        if !input.as_ref().is_some_and(SourceWait::active) {
+        if !input
+            .as_ref()
+            .is_some_and(|source| source.active(target.idle))
+        {
             return Err(FAILED.into());
         }
     };
-    Download::live(response.map(reqwest::Body::wrap).into(), driver, progress)
+    Download::live(
+        response.map(reqwest::Body::wrap).into(),
+        driver,
+        progress,
+        target.idle,
+    )
 }
 
 const MAX_REDIRECTS: usize = 5;
@@ -86,6 +90,7 @@ pub(super) struct Target {
     method: Method,
     headers: HeaderMap,
     follow: bool,
+    idle: Duration,
     grant: Option<HttpGrant>,
     dispatch: Dispatch,
 }
@@ -104,6 +109,9 @@ fn validate_url(url: &Url) -> Result<(), String> {
 }
 
 fn forbidden(name: &str) -> bool {
+    // Some gateways normalize underscores to hyphens before matching overrides.
+    let normalized = name.replace('_', "-");
+    let name = normalized.as_str();
     matches!(
         name,
         "host"
@@ -116,6 +124,8 @@ fn forbidden(name: &str) -> bool {
             | "trailer"
             | "expect"
             | "http2-settings"
+            | "method-override"
+            | "http-method-override"
             | "x-http-method"
             | "x-method-override"
             | "x-http-method-override"
@@ -129,28 +139,14 @@ impl Target {
         method: String,
         headers: BTreeMap<String, String>,
         follow: bool,
+        idle_timeout_ms: u64,
         dispatch: Dispatch,
     ) -> Result<Self, String> {
         if original.len() > 8192
-            || !matches!(
-                method.as_str(),
-                "GET"
-                    | "HEAD"
-                    | "OPTIONS"
-                    | "PROPFIND"
-                    | "REPORT"
-                    | "POST"
-                    | "PUT"
-                    | "PATCH"
-                    | "DELETE"
-                    | "PROPPATCH"
-                    | "MKCOL"
-                    | "MKCALENDAR"
-                    | "COPY"
-                    | "MOVE"
-                    | "LOCK"
-                    | "UNLOCK"
-            )
+            || !(1..=3_600_000).contains(&idle_timeout_ms)
+            || ["CONNECT", "TRACE", "TRACK", "PRI"]
+                .iter()
+                .any(|blocked| method.eq_ignore_ascii_case(blocked))
             || (follow && !matches!(method.as_str(), "GET" | "HEAD"))
         {
             return Err(INVALID.into());
@@ -181,13 +177,15 @@ impl Target {
             method,
             headers: map,
             follow,
+            idle: Duration::from_millis(idle_timeout_ms),
             grant: None,
             dispatch,
         })
     }
 
     pub(super) fn forbids_body(&self) -> bool {
-        matches!(self.method, Method::GET | Method::HEAD)
+        self.method.as_str().eq_ignore_ascii_case("GET")
+            || self.method.as_str().eq_ignore_ascii_case("HEAD")
     }
 
     fn validate_auth(&self, connection: &str) -> Result<(), String> {
@@ -241,10 +239,10 @@ impl Target {
         Ok(self)
     }
 
-    pub(super) fn is_write(&self) -> bool {
+    fn is_write(&self) -> bool {
         !matches!(
             self.method.as_str(),
-            "GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT"
+            "GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT" | "SEARCH"
         )
     }
 
@@ -254,43 +252,23 @@ impl Target {
         size: Option<u64>,
         input: Option<SourceWait>,
     ) -> Result<Download, String> {
-        exchange(
-            &self.method,
-            &self.url,
-            &self.headers,
-            Some(&self.dispatch),
-            body,
-            size,
-            input,
-        )
-        .await?
-        .protect(self.grant)
+        exchange(&self, body, size, input)
+            .await?
+            .protect(self.grant)
     }
 
     pub(super) async fn send(
-        self,
+        mut self,
         bytes: Vec<u8>,
         responses: Option<&Responses>,
     ) -> Result<Download, String> {
-        let dispatch = self.is_write().then_some(&self.dispatch);
-        let mut url = self.url;
-        let mut key = self.original;
         let mut body = Some(bytes);
         for hop in 0..=MAX_REDIRECTS {
             let download = if let Some(fixtures) = responses {
-                Download::fixture(fixtures, &self.method, &key)?
+                Download::fixture(fixtures, &self.method, &self.original)?
             } else {
                 let bytes = body.take().unwrap_or_default();
-                exchange(
-                    &self.method,
-                    &url,
-                    &self.headers,
-                    dispatch,
-                    bytes.into(),
-                    None,
-                    None,
-                )
-                .await?
+                exchange(&self, bytes.into(), None, None).await?
             };
             if self.grant.is_some() {
                 return download.protect(self.grant);
@@ -304,13 +282,13 @@ impl Target {
             let [location] = locations.as_slice() else {
                 return Err(FAILED.into());
             };
-            let next = url.join(location).map_err(|_| FAILED)?;
+            let next = self.url.join(location).map_err(|_| FAILED)?;
             validate_url(&next)?;
-            if next.origin() != url.origin() || hop == MAX_REDIRECTS {
+            if next.origin() != self.url.origin() || hop == MAX_REDIRECTS {
                 return Err(FAILED.into());
             }
-            url = next;
-            key = url.to_string();
+            self.original = next.to_string();
+            self.url = next;
         }
         Err(FAILED.into())
     }
@@ -332,6 +310,7 @@ pub(super) struct Download {
         Driver,
         crate::plugin_host::network::Progress,
     )>,
+    idle: Duration,
     pending: VecDeque<u8>,
     secrets: Vec<Secret>,
     withheld: usize,
@@ -342,6 +321,7 @@ impl Download {
         response: reqwest::Response,
         driver: Driver,
         progress: crate::plugin_host::network::Progress,
+        idle: Duration,
     ) -> Result<Self, String> {
         let mut headers = Headers::new();
         let mut size = 0;
@@ -360,6 +340,7 @@ impl Download {
             status: response.status().as_u16(),
             headers,
             response: Some((response, driver, progress)),
+            idle,
             pending: VecDeque::new(),
             withheld: 0,
             secrets: vec![],
@@ -392,6 +373,7 @@ impl Download {
             status: fixture.status,
             headers,
             response: None,
+            idle: IDLE,
             pending: pending.into(),
             withheld: 0,
             secrets: vec![],
@@ -439,18 +421,17 @@ impl Download {
                 return Ok(None);
             };
             let chunk = progress
-                .until_idle(
-                    async {
-                        loop {
-                            match response.chunk().await? {
-                                Some(chunk) if chunk.is_empty() => continue,
-                                chunk => return Ok::<_, reqwest::Error>(chunk),
-                            }
+                .with_idle(self.idle, async {
+                    loop {
+                        match response.chunk().await {
+                            Ok(Some(chunk)) if chunk.is_empty() => continue,
+                            result => return result,
                         }
-                    },
-                    FAILED,
-                )
-                .await?;
+                    }
+                })
+                .await
+                .ok_or(FAILED)?
+                .map_err(|_| FAILED)?;
             self.withheld = 0;
             if let Some(chunk) = chunk {
                 for secret in &mut self.secrets {

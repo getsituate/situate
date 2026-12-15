@@ -17,6 +17,7 @@ function failureCode(message: string) {
     case "native.plugins.oauthDeviceRequired":
     case "native.plugins.oauthExpired":
     case "native.plugins.credentialMissing":
+    case "native.plugins.pop3AuthFailed":
     case "native.plugins.imapAuthFailed":
       return "authorization";
     case "native.plugins.imapIdentityChanged":
