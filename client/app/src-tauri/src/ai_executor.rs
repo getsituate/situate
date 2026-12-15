@@ -1580,7 +1580,7 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
             (Some("http"), Some("openDownload"))
                 if matches!(
                     call["input"]["method"].as_str(),
-                    None | Some("GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT")
+                    None | Some("GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT" | "SEARCH")
                 ) =>
             {
                 FailureOutcome::None

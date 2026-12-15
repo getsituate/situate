@@ -298,7 +298,7 @@ fn delivery_errors_reach_views_and_consumers_even_if_a_service_catches_them() {
 #[test]
 fn a_service_can_recover_from_a_failed_http_read_but_not_hide_an_uncertain_write() {
     let mut state = InvocationState::default();
-    for method in ["GET", "REPORT", "PUT"] {
+    for method in ["GET", "REPORT", "SEARCH", "PUT"] {
         let request = json!({"operation":"protocol","protocol":"http","request":{"action":"openDownload","input":{"method":method}}});
         state.observations.push(observation(
             "http",
@@ -306,7 +306,7 @@ fn a_service_can_recover_from_a_failed_http_read_but_not_hide_an_uncertain_write
             &Err(if method == "PUT" {
                 "native.plugins.httpUncertain"
             } else {
-                "native.plugins.networkFailed"
+                CANCELLED
             }
             .into()),
         ));
