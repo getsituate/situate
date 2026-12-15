@@ -105,7 +105,8 @@ case "$1" in
       lower="$(printf '%s' "$proxy" | tr '[:upper:]' '[:lower:]')"
       [[ "$*" == *"--build-arg $proxy= "* && "$*" == *"--build-arg $lower= "* ]]
     done
-    touch "$TMPDIR/build"
+    if [[ "\${FAIL_BUILD:-}" == yes ]]; then exit 90; fi
+    printf '%s\\n' "\${@: -2:1}" > "$TMPDIR/build"
     if [[ "$WAIT_IN_BUILD" == yes ]]; then sleep 20; fi ;;
   ps)
     if [[ "$*" == *com.docker.compose.service=postgres* ]]; then
@@ -120,7 +121,7 @@ case "$1" in
     elif [[ "$*" == *org.getsituate.sync.run=* ]]; then
       if [[ -f "$TMPDIR/up" ]]; then printf '%s\n' owned-1 owned-2 owned-3; fi
     elif [[ "$*" == *"--filter volume="* ]]; then
-      if [[ "$FOREIGN" == attached-volume ]]; then echo foreign-container; fi
+      if [[ "$FOREIGN" == attached-volume || ( "$FOREIGN" == late-attachment && -f "$TMPDIR/build" ) ]]; then echo foreign-container; fi
     elif [[ "$FOREIGN" == container || -f "$TMPDIR/containers" ]]; then echo foreign-container; fi ;;
   network)
     if [[ "$2" == ls && "$*" == *org.getsituate.sync.run=* && -f "$TMPDIR/up" ]]; then
@@ -134,7 +135,7 @@ case "$1" in
     fi ;;
   volume)
     if [[ "$2" == ls ]]; then
-      if [[ "$FOREIGN" == volume ]]; then echo another-project/foreign; fi
+      if [[ "$FOREIGN" == volume || ( "$FOREIGN" == late-owner && -f "$TMPDIR/build" ) ]]; then echo another-project/foreign; exit; fi
       if [[ "$MODEL_STORE" == yes ]]; then
         [[ "$*" == *"name=^\${PROJECT}_pgdata$"* ]]
         if [[ -f "$TMPDIR/\${PROJECT}_pgdata" ]]; then
@@ -150,21 +151,11 @@ case "$1" in
         fi
       fi
     elif [[ "$2" == rm && "$MODEL_STORE" == yes ]]; then
+      if [[ "\${FAIL_REMOVE:-}" == yes ]]; then exit 91; fi
       rm -- "$TMPDIR/$3"
     fi ;;
   image)
-    if [[ "$2" == inspect ]]; then
-      if [[ "$*" == *Config.Labels* ]]; then
-        cat "$TMPDIR/cached-image"
-      elif [[ -n "\${EXPECTED_CACHED:-}" ]]; then
-        [[ "\${*: -1}" == "$EXPECTED_CACHED" ]]
-        echo "$EXPECTED_CACHED"
-      elif [[ "$3" == --format ]]; then echo "$IMAGE_ID"; fi
-    elif [[ "$2" == ls && "$*" == *reference=situate-backend-dev:* ]]; then
-      if [[ -f "$TMPDIR/cached-image" ]]; then cut -d ' ' -f 1 "$TMPDIR/cached-image"; fi
-    elif [[ "$2" == tag ]]; then
-      [[ "$3" == "$SYNC_STACK_IMAGE" && "$4" == "situate-backend-dev:$PROJECT" ]]
-      printf '%s %s/%s\\n' "$IMAGE_ID" "$PROJECT" "$SYNC_STACK_VOLUME_OWNER" > "$TMPDIR/cached-image"
+    if [[ "$2" == inspect && "$3" == --format ]]; then echo "$IMAGE_ID"
     elif [[ "$2" == ls && -f "$TMPDIR/build" ]]; then echo "$IMAGE_ID"; fi ;;
   compose)
     if [[ "$2" == version ]]; then exit; fi
@@ -182,7 +173,7 @@ case "$1" in
     fi
     case "$1" in
       up)
-        if [[ -n "\${EXPECTED_CACHED:-}" ]]; then [[ "$SYNC_STACK_IMAGE" == "$EXPECTED_CACHED" ]]; fi
+        if [[ "$MODEL_STORE" == yes ]]; then [[ "$SYNC_STACK_IMAGE" == "$(<"$TMPDIR/build")" ]]; fi
         touch "$TMPDIR/up"
         printf 'initialize=%s\n' "$SYNC_STACK_INITIALIZE" >> "$TRACE"
         if [[ "$MODEL_STORE" == yes ]]; then
@@ -204,8 +195,9 @@ case "$1" in
         case "$2" in
           --all) echo 123456789abc ;;
           --quiet) [[ "$3" == postgres ]]; echo "$POSTGRES_ID" ;;
-          *) printf '%s\n' backend postgres mailpit ;;
+          *) if [[ "\${INCOMPATIBLE:-}" != yes ]]; then echo backend; fi; printf '%s\n' postgres mailpit ;;
         esac ;;
+      logs) echo '{"event":"store_open_failed","reason":"store_incompatible"}' ;;
       *) exit 88 ;;
     esac ;;
   exec)
@@ -382,7 +374,7 @@ for (const collision of [false, true]) {
   });
 }
 
-test("the backend opens a legacy store, reuses its image, and keeps fresh runs separate", async (t) => {
+test("every launch builds the checkout and only a reset replaces the retained worktree store", async (t) => {
   const { env, root, trace, project, ready } = fixture(t, {
     MODEL_STORE: "yes",
   });
@@ -392,13 +384,7 @@ test("the backend opens a legacy store, reuses its image, and keeps fresh runs s
   const stored = `${project}/${legacyOwner}\n${env.STORE_NAMESPACE}\n`;
   writeFileSync(volume, stored);
   const restartReady = join(root, "restart-ready");
-  const args = (receipt) => [
-    "--reuse-image",
-    "--project",
-    project,
-    "--ready-file",
-    receipt,
-  ];
+  const args = (receipt) => ["--project", project, "--ready-file", receipt];
   writeFileSync(join(root, "mail-ready"), "");
 
   async function launch(
@@ -424,7 +410,11 @@ test("the backend opens a legacy store, reuses its image, and keeps fresh runs s
   }
 
   const original = await launch(ready, env, () => {
-    const blocked = run(supervisor, args(restartReady), env);
+    const blocked = run(
+      supervisor,
+      ["--reset-database", ...args(restartReady)],
+      env,
+    );
     assert.equal(blocked.status, 1);
     assert.match(
       blocked.stderr,
@@ -433,16 +423,12 @@ test("the backend opens a legacy store, reuses its image, and keeps fresh runs s
     assert.equal(existsSync(restartReady), false);
   });
   assert.equal(readFileSync(volume, "utf8"), stored);
-  const cachedImage = join(root, "cached-image");
-  const savedImage = readFileSync(cachedImage, "utf8");
-  assert.ok(savedImage.startsWith(`${env.IMAGE_ID} ${project}/`));
   assert.equal(original[3], env.STORE_NAMESPACE);
 
   const restarted = await launch(restartReady, {
     ...env,
     API_ADDRESS: "127.0.0.1:43212",
     STORE_NAMESPACE: "ef".repeat(32),
-    EXPECTED_CACHED: env.IMAGE_ID,
     IMAGE_ID: `sha256:${"ab".repeat(32)}`,
   });
   assert.equal(restarted[0], "https://127.0.0.1:43212");
@@ -454,52 +440,98 @@ test("the backend opens a legacy store, reuses its image, and keeps fresh runs s
 
   const commands = readFileSync(trace, "utf8");
   assert.doesNotMatch(commands, /^initialize=--initialize$/m);
-  assert.equal(commands.match(/ build /g)?.length, 1);
-  assert.match(commands, /--label org.getsituate.sync.image-owner=/);
-  assert.equal(commands.match(/ image tag /g)?.length, 1);
+  assert.equal(commands.match(/ build /g)?.length, 2);
+  assert.doesNotMatch(commands, /situate-backend-dev:| image tag /);
   assert.equal(commands.match(/rm -f owned-1 owned-2 owned-3/g)?.length, 2);
   assert.equal(commands.match(/network rm owned-net/g)?.length, 2);
   assert.doesNotMatch(commands, /volume rm|--volumes/);
 
   writeFileSync(trace, "");
-  const freshProject = `${project}-fresh`;
   const freshReady = join(root, "fresh-ready");
   const fresh = await launch(
     freshReady,
-    { ...env, PROJECT: freshProject, STORE_NAMESPACE: "fe".repeat(32) },
+    { ...env, STORE_NAMESPACE: "fe".repeat(32) },
     undefined,
-    ["--disposable", "--project", freshProject, "--ready-file", freshReady],
+    ["--reset-database", ...args(freshReady)],
   );
-  assert.notEqual(fresh[3], original[3]);
-  assert.match(readFileSync(trace, "utf8"), / build /);
-  assert.equal(existsSync(join(root, `${freshProject}_pgdata`)), false);
-  assert.equal(readFileSync(cachedImage, "utf8"), savedImage);
-  assert.equal(readFileSync(volume, "utf8"), stored);
+  assert.equal(fresh[3], "fe".repeat(32));
+  const saved = `${project}/${legacyOwner}\n${fresh[3]}\n`;
+  assert.equal(readFileSync(volume, "utf8"), saved);
+  const reopened = await launch(join(root, "reopen"), env);
+  assert.equal(reopened[3], fresh[3]);
+  assert.equal(readFileSync(volume, "utf8"), saved);
+  const resets = readFileSync(trace, "utf8");
+  assert.equal(resets.match(/ build /g)?.length, 2);
+  assert.equal(resets.match(/volume rm /g)?.length, 1);
+  assert.ok(
+    resets.indexOf(" build ") < resets.indexOf(`volume rm ${project}_pgdata`),
+  );
+  assert.equal(resets.match(/^initialize=--initialize$/gm)?.length, 1);
+});
 
-  writeFileSync(trace, "");
-  const refused = run(supervisor, args(join(root, "third-ready")), {
-    ...env,
-    FOREIGN: "attached-volume",
+test("failed builds, unsafe volumes and failed removal never start a replacement", (t) => {
+  const { args, env, root, trace, project, ready } = fixture(t, {
+    MODEL_STORE: "yes",
   });
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /volume is already attached to a container/);
-  assert.doesNotMatch(readFileSync(trace, "utf8"), / build | up | stop | rm /);
-  assert.equal(readFileSync(volume, "utf8"), stored);
+  const volume = join(root, `${project}_pgdata`);
+  const owner = createHash("sha256")
+    .update(join(dirname(realpathSync(service)), "sync"))
+    .digest("hex");
+  const stored = `${project}/${owner}\n${env.STORE_NAMESPACE}\n`;
+  writeFileSync(volume, stored);
+  for (const [flags, options] of [
+    [[], { FAIL_BUILD: "yes" }],
+    [["--reset-database"], { FAIL_BUILD: "yes" }],
+    [[], { FOREIGN: "attached-volume" }],
+    [["--reset-database"], { FOREIGN: "attached-volume" }],
+    [["--reset-database"], { FOREIGN: "late-owner" }],
+    [["--reset-database"], { FOREIGN: "late-attachment" }],
+    [["--reset-database"], { FAIL_REMOVE: "yes" }],
+  ]) {
+    writeFileSync(trace, "");
+    rmSync(join(root, "build"), { force: true });
+    const result = run(supervisor, [...flags, ...args], { ...env, ...options });
+    assert.notEqual(result.status, 0);
+    const commands = readFileSync(trace, "utf8");
+    if (options.FOREIGN === "attached-volume") {
+      assert.match(result.stderr, /volume is already attached/);
+      assert.doesNotMatch(commands, / build /);
+    }
+    if (options.FOREIGN?.startsWith("late-") || options.FAIL_BUILD)
+      assert.match(commands, / build /);
+    if (options.FAIL_REMOVE) assert.match(commands, /volume rm /);
+    else assert.doesNotMatch(commands, /volume rm /);
+    assert.doesNotMatch(commands, / up |--volumes/);
+    assert.equal(existsSync(ready), false);
+    assert.equal(readFileSync(volume, "utf8"), stored);
+  }
+});
 
-  const foreign = `${env.IMAGE_ID} another-worktree/foreign\n`;
-  writeFileSync(cachedImage, foreign);
-  const wrongImage = run(supervisor, args(join(root, "foreign-ready")), env);
-  assert.equal(wrongImage.status, 1);
-  assert.match(
-    wrongImage.stderr,
-    /cached synchronization image belongs to another stack/,
-  );
+test("reset cannot be combined with disposable storage or a migration", (t) => {
+  const { args, env, trace } = fixture(t);
+  for (const flags of [
+    ["--disposable", ...args],
+    ["--migrate-v15-to-v16", ...args.slice(0, 2)],
+  ]) {
+    const result = run(supervisor, ["--reset-database", ...flags], env);
+    assert.match(result.stderr, /Usage:/);
+    assert.equal(existsSync(trace), false);
+  }
+});
+
+test("a retained incompatible database stops startup without migration or reset", (t) => {
+  const { args, env, trace, ready } = fixture(t, {
+    INITIALIZED: "t",
+    INCOMPATIBLE: "yes",
+  });
+  const result = run(supervisor, args, env);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /incompatible.*database/i);
+  assert.equal(existsSync(ready), false);
   assert.doesNotMatch(
     readFileSync(trace, "utf8"),
-    / build | up | stop | rm | image tag /,
+    /volume rm|--initialize|--migrate-/,
   );
-  assert.equal(readFileSync(volume, "utf8"), stored);
-  assert.equal(readFileSync(cachedImage, "utf8"), foreign);
 });
 
 test("the supervisor follows debug logs from its own backend container until shutdown", async (t) => {

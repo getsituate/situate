@@ -6,7 +6,6 @@ stack_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly stack_dir
 readonly run_label=org.getsituate.sync.run
 readonly volume_label=org.getsituate.sync.volume-owner
-readonly image_label=org.getsituate.sync.image-owner
 project='' lock_dir='' work_dir='' ready_tmp='' child='' log_child='' endpoint='' image_tag=''
 owned=0 disposable=0 stop_requested=0
 readonly proxy_names=(HTTP_PROXY http_proxy HTTPS_PROXY https_proxy FTP_PROXY ftp_proxy
@@ -131,8 +130,23 @@ existing_volume_owner() {
     --format "{{.Label \"com.docker.compose.project\"}}/{{.Label \"$volume_label\"}}"
 }
 
+check_idle_project() {
+  local existing
+  existing="$(docker_local ps -aq --filter "label=com.docker.compose.project=$project")"
+  [[ -z "$existing" ]] || die "Compose project already has containers: $project"
+  existing="$(docker_local network ls -q --filter "name=^${project}_default\$")"
+  [[ -z "$existing" ]] || die "Compose project network already exists: $project"
+  project_volume_owner="$(existing_volume_owner docker_local)"
+  if [[ -n "$project_volume_owner" ]]; then
+    [[ "$disposable" == 0 && "$project_volume_owner" == "$project/$SYNC_STACK_VOLUME_OWNER" ]] ||
+      die "Compose project volume belongs to another stack: $project"
+    existing="$(docker_local ps -aq --filter "volume=${project}_pgdata")"
+    [[ -z "$existing" ]] || die "Compose project volume is already attached to a container: $project"
+  fi
+}
+
 prepare_stack() {
-  local lock existing supervisor="${1:-}"
+  local lock supervisor="${1:-}"
   [[ "$project" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || die 'Invalid Compose project name.'
   require docker
   require openssl
@@ -164,17 +178,7 @@ prepare_stack() {
   fi
   export SYNC_STACK_RUN SYNC_STACK_VOLUME_OWNER
   export SYNC_STACK_INITIALIZE=''
-  existing="$(docker_local ps -aq --filter "label=com.docker.compose.project=$project")"
-  [[ -z "$existing" ]] || die "Compose project already has containers: $project"
-  existing="$(docker_local network ls -q --filter "name=^${project}_default\$")"
-  [[ -z "$existing" ]] || die "Compose project network already exists: $project"
-  existing="$(existing_volume_owner docker_local)"
-  [[ -z "$existing" || ( "$disposable" == 0 && "$existing" == "$project/$SYNC_STACK_VOLUME_OWNER" ) ]] ||
-    die "Compose project volume belongs to another stack: $project"
-  if [[ -n "$existing" ]]; then
-    existing="$(docker_local ps -aq --filter "volume=${project}_pgdata")"
-    [[ -z "$existing" ]] || die "Compose project volume is already attached to a container: $project"
-  fi
+  check_idle_project
   work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
   work_dir="$(cd "$work_dir" && pwd -P)"
   export SYNC_STACK_TLS_DIR="$work_dir/tls"
@@ -244,9 +248,8 @@ EOF
 }
 
 prepare_image() {
-  local supplied="$1" verify_round_trip="${2:-0}" image_owner="${3:-}" image_id proxy build_args=()
+  local supplied="$1" verify_round_trip="${2:-0}" image_id proxy build_args=()
   for proxy in "${proxy_names[@]}"; do build_args+=(--build-arg "$proxy="); done
-  if [[ -n "$image_owner" ]]; then build_args+=(--label "$image_label=$image_owner"); fi
   if [[ -n "$supplied" ]]; then
     image_id="$(docker_local image inspect --format '{{.Id}}' "$supplied")"
     [[ "$image_id" == "$supplied" ]] || die 'The requested local image is not available.'
@@ -274,11 +277,15 @@ probe_compose() {
 }
 
 assert_running() {
-  local services service
+  local services service logs
   services="$(probe_compose ps --status running --services)"
   for service in backend postgres mailpit; do
     if ! grep -Fxq -- "$service" <<< "$services"; then
-      probe_compose logs --no-color --tail 20 "$service" >&2 || true
+      logs="$(probe_compose logs --no-color --tail 20 "$service" 2>&1)" || true
+      printf '%s\n' "$logs" >&2
+      if [[ "$service" == backend && "$logs" == *store_incompatible* ]]; then
+        die 'Incompatible backend database. Use a matching backend to keep the data, or reset the database to discard it.'
+      fi
       die "Synchronization stack service stopped: $service"
     fi
   done
@@ -286,7 +293,10 @@ assert_running() {
 
 loopback_address() {
   local address
-  address="$(probe_compose port "$@")"
+  if ! address="$(probe_compose port "$@")"; then
+    assert_running
+    die 'Could not read the loopback port.'
+  fi
   [[ "$address" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] || die 'Missing loopback port.'
   printf '%s\n' "$address"
 }
@@ -367,10 +377,4 @@ read_store_namespace() {
     [[ "$namespace" =~ ^[0123456789abcdef]{64}$ ]] ||
     die 'Could not read the v1 namespace from the synchronization store.'
   printf '%s\n' "$namespace"
-}
-
-start_stack() {
-  make_tls_authority "$SYNC_STACK_TLS_DIR"
-  start_dependencies
-  start_backend
 }

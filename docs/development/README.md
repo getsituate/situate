@@ -215,8 +215,8 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 - `w`: build the website, serve the generated files locally and open the browser.
 - `r`: build the requirements viewer, serve the generated files locally and open the browser.
 - `v`: [review screenshot changes](#review-screenshot-changes) in the browser.
-- `S` (Shift+s): start the local sync stack with a fresh database.
-- `B` (Shift+b): start the local sync stack and keep its database between runs.
+- `S` (Shift+s): build and start the backend with this worktree's database.
+- `B` (Shift+b): confirm deletion of that database, then build and start the backend with an empty replacement.
 - `R` (Shift+r): workflow menu (`1`: create a macOS GitHub Release, `2`: publish an exact GitHub Release, `3`: verify source, `4`: read-only retained artifacts and drafts).
 - `Tab`: switch focus; arrows or `j`/`k`: select or scroll.
 - `s`: stop; `Ctrl+r`: rerun; `e`: open results or process logs; `End`: follow output.
@@ -226,7 +226,7 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 
 Click an action to run it, a run to inspect it, or the visible buttons to stop, rerun, switch results/logs, and confirm dialogs. The mouse wheel scrolls the pane under the pointer; scrolling logs pauses following until **Follow** is clicked. Process and application logs wrap to the pane width. Use the left and right arrow keys to scroll results horizontally. On narrow terminals, use **Actions** and **Output** to switch views. Dialog text scrolls with the wheel or Page Up/Down. On macOS, drag within the visible logs to select text, then click **Copy** to copy only the selection. The log view stays still during selection while tasks and log recording continue. **Esc**, a click, or scrolling clears the selection; changing views or resizing also clears it. **Cmd-C** copies if the terminal forwards it to the console. Most terminals also allow their native text selection with Shift held while dragging.
 
-Under **Experimental Features**, you can enable the **Synchronization pilot** in a desktop development build without starting the service. To sign in and sync, start Docker with the Compose plugin and select a local Docker context. Press `S` or `B` to start the sync API, PostgreSQL, and Mailpit. Once the service shows **Ready**, press `C` for each client you want to connect to it. Use `example.test` addresses and read the sign-in codes in **Mailpit**. For a real inbox, [configure the local stack's SMTP relay](../../services/backend/README.md#deliver-codes-to-a-real-inbox) before starting the console. If signing in again with the same address, wait at least 60 seconds between code requests.
+Under **Experimental Features**, you can enable the **Synchronization pilot** in a desktop development build without starting the service. To sign in and sync, start Docker with the Compose plugin and select a local Docker context. Press `S` to start the sync API, PostgreSQL, and Mailpit. Once the service shows **Ready**, press `C` for each client you want to connect to it. Use `example.test` addresses and read the sign-in codes in **Mailpit**. For a real inbox, [configure the local stack's SMTP relay](../../services/backend/README.md#deliver-codes-to-a-real-inbox) before starting the console. If signing in again with the same address, wait at least 60 seconds between code requests.
 
 Select the backend run to see the server's live JSON logs, including debug events, in **Output**. Press `End` to follow the latest lines after scrolling back.
 
@@ -234,10 +234,12 @@ The console passes the exact loopback HTTPS URL, the run's certificate authority
 
 A desktop launched before the stack is ready does not pick it up later. Stopping the stack leaves the desktop running but takes its local sync endpoint offline. Every stack launch issues a new certificate authority and may use different ports. In either mode, stop and rerun clients after the new run shows **Ready**, even if the API port stayed the same.
 
-- **Situate Backend** (`S`) reuses this worktree's built image and PostgreSQL volume on the same Docker engine. It builds the image if none is cached. Use this action again after stopping the stack or reopening the console to keep using the same test store.
-- **Backend (empty DB)** (`B`) builds from the current checkout and starts an empty, separate test store. It leaves the normal image and database untouched. Sign in again and set up synchronization for a new test workspace when using the empty store.
+Press `s` on the selected backend run to stop it. Both start actions build from the current checkout using Docker's build cache. They share one PostgreSQL volume per worktree on the selected Docker engine.
 
-Press `s` on the selected backend run to stop it, then choose `S` or `B`. Stopping the run or quitting the console removes its containers and network. Only `B` also removes its database volume. The retained mode refuses to use another stack's image or volume, an attached volume, or an existing project container or network. If the console cannot confirm cleanup, check Docker for that project's resources. Neither mode removes local workspace folders or desktop profile data. The stack uses Docker configuration from `HOME`; it does not load the checkout's `.env` or inherit shell credentials.
+- **Situate Backend** (`S`) keeps the database. If the schema is incompatible, startup stops without migrating or replacing it.
+- **Reset backend DB** (`B`) asks for confirmation, including on rerun. After a successful build, it permanently deletes the database, including all test accounts and synced copies, and starts with an empty database. The next `S` uses that new database. Sign in and set up synchronization again.
+
+Stopping the backend or quitting the console removes its containers and network, not the database. Neither action deletes local workspace folders or desktop profiles. The console refuses to use another stack's volume, an attached volume, or an existing project container or network. If cleanup is unconfirmed, check Docker for that project's resources. The stack uses Docker configuration from `HOME`; it does not load the checkout's `.env` or inherit shell credentials.
 
 Press `f` in the development console to open **Fixtures**. **New workspace → Full Workspace** creates a real workspace with completed onboarding, nested notes and tasks, three conversations, and enabled sample plugins. Open the long **Spring open day** conversation to test scrolling, or open **Garden board** to try a plugin view that reads from a sample calendar connection and document source. The samples run offline and need no accounts. The console prints the new workspace path without building or starting the desktop client. Start the client separately and open that folder in Situate.
 

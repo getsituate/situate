@@ -53,6 +53,7 @@ impl Status {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dialog {
     Install(Task),
+    ResetDatabase,
     Tests,
     Fixtures,
     Releases,
@@ -279,12 +280,18 @@ impl App {
             self.notice = "Select a workflow and review its plan first.".into();
             return;
         }
-        if task.needs_client_dependencies() && !client_dependencies_ready(&self.root) {
+        let needs_install =
+            task.needs_client_dependencies() && !client_dependencies_ready(&self.root);
+        if task == Task::FreshSyncService || needs_install {
             self.notice.clear();
             if let Some(reason) = self.conflict(task) {
                 self.notice = reason.into();
             } else {
-                self.dialog = Some(Dialog::Install(task));
+                self.dialog = Some(if needs_install {
+                    Dialog::Install(task)
+                } else {
+                    Dialog::ResetDatabase
+                });
             }
             return;
         }
@@ -597,6 +604,10 @@ impl App {
                 KeyCode::Char('y') if dialog == Dialog::Quit => {
                     self.dialog = None;
                     self.stop_all();
+                }
+                KeyCode::Char('y') if dialog == Dialog::ResetDatabase => {
+                    self.dialog = None;
+                    self.launch_with_setup(Task::FreshSyncService, false);
                 }
                 KeyCode::Char('y') if dialog == Dialog::Full => {
                     self.dialog = None;

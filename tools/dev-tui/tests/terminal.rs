@@ -1032,28 +1032,22 @@ exec /bin/bash "$@""#,
 [ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}${SITUATE_DEV_SYNC_API_URL+x}${SITUATE_DEV_SYNC_API_CA+x}${SITUATE_DEV_SYNC_SERVICE_NAMESPACE+x}${situate_dev_sync_service_namespace+x}" ]
 [ -d "$HOME" ]
 case "$PATH" in */bin:*) ;; *) exit 88;; esac
-disposable=0
-case "$1" in
-  --disposable) disposable=1 ;;
-  --reuse-image) ;;
-  *) exit 88 ;;
-esac
-shift
-[ "$#" -eq 5 ] && [ "$1" = --debug-logs ] && [ "$2" = --project ] && [ "$4" = --ready-file ]
+[ "$#" -eq 5 ] || { [ "$#" -eq 6 ] && [ "$6" = --reset-database ]; }
+[ "$#" -ge 5 ] && [ "$1" = --debug-logs ] && [ "$2" = --project ] && [ "$4" = --ready-file ]
 project=$3
 receipt=$5
 printf '%s\n' "$PWD" "$HOME" > services/backend/context
 cd services/backend
 if [ -f fail ]; then echo database-start-failed >&2; exit 1; fi
 [ ! -e "$receipt" ] && [ ! -L "$receipt" ]
-if [ "$disposable" = 1 ]; then [ ! -e "$project.volume" ] || exit 89; fi
+if [ "${6:-}" = --reset-database ]; then rm -f -- "$project.volume"; fi
 if [ ! -e "$project.volume" ]; then printf 'scratch\n' > "$project.volume"; fi
 sleep 60 &
 worker=$!
 trap 'if [ -f hold-stop ]; then touch stop-requested; while :; do sleep 0.1; done; fi
       kill "$worker"; wait "$worker" || :; printf "%s\n" "$project" >> stopped;
       if [ -f fail-stop ]; then echo compose-stop-failed >&2; exit 1; fi;
-      if [ "$disposable" = 1 ]; then rm -- "$project.volume"; fi; exit 0' TERM
+      exit 0' TERM
 echo "$worker" > descendant.pid
 echo $$ > service.pid
 until [ -f endpoint ]; do sleep 0.05; done
@@ -1071,21 +1065,21 @@ fn assert_sync_launch(console: &Console, service: &Path) -> (String, std::path::
     let root = console.root.path().canonicalize().unwrap();
     let args = fs::read_to_string(service.join("args")).unwrap();
     let args: Vec<_> = args.lines().collect();
-    let project = args[4];
-    let receipt = std::path::PathBuf::from(args[6]);
+    let project = args[3];
+    let receipt = std::path::PathBuf::from(args[5]);
     assert_eq!(
         args,
         [
             "services/backend/local-stack.sh",
-            "--disposable",
             "--debug-logs",
             "--project",
             project,
             "--ready-file",
             receipt.to_str().unwrap(),
+            "--reset-database",
         ]
     );
-    let slug = project.strip_prefix("situate-sync-dev-").unwrap();
+    let slug = project.strip_prefix("situate-sync-dev-db-").unwrap();
     assert_eq!(slug.len(), 32);
     assert!(
         slug.bytes()
@@ -1117,14 +1111,13 @@ fn default_sync_reruns_with_the_retained_project_and_a_fresh_endpoint() {
     console.wait_for(|s| s.file("services/backend/service.pid") && s.text().contains("Starting"));
     let first = fs::read_to_string(service.join("args")).unwrap();
     let args: Vec<_> = first.lines().collect();
-    let project = args[4];
+    let project = args[3];
     assert!(project.starts_with("situate-sync-dev-db-"));
-    let first_receipt = Path::new(args[6]);
+    let first_receipt = Path::new(args[5]);
     assert_eq!(
         args,
         [
             "services/backend/local-stack.sh",
-            "--reuse-image",
             "--debug-logs",
             "--project",
             project,
@@ -1150,9 +1143,9 @@ fn default_sync_reruns_with_the_retained_project_and_a_fresh_endpoint() {
     console.wait_for(|s| s.file("services/backend/service.pid") && s.text().contains("Starting"));
     let rerun = fs::read_to_string(service.join("args")).unwrap();
     let rerun: Vec<_> = rerun.lines().collect();
-    assert_eq!(&rerun[..6], &args[..6]);
-    assert_ne!(rerun[6], args[6]);
-    assert!(!Path::new(rerun[6]).exists());
+    assert_eq!(&rerun[..5], &args[..5]);
+    assert_ne!(rerun[5], args[5]);
+    assert!(!Path::new(rerun[5]).exists());
     let namespace = "0123456789abcdef".repeat(4);
     fs::write(
         service.join("endpoint"),
@@ -1183,8 +1176,15 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     let service = sync_fixture(&first);
     let other_service = sync_fixture(&second);
     fs::write(service.join("emit-log"), "").unwrap();
-    first.click("[B] Backend (empty DB)");
-    second.keys(b"B");
+    first.click("[B] Reset backend DB");
+    first.wait_for(|s| s.text().contains("Permanently delete"));
+    first.keys(b"n");
+    first.wait_for(|s| !s.text().contains("Permanently delete"));
+    assert!(!first.file("services/backend/args"));
+    first.keys(b"B");
+    first.wait_for(|s| s.text().contains("Permanently delete"));
+    first.click("[y Reset and start]");
+    second.keys(b"By");
     for console in [&mut first, &mut second] {
         console
             .wait_for(|s| s.file("services/backend/service.pid") && s.text().contains("Starting"));
@@ -1214,7 +1214,7 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     let descendant = fs::read_to_string(service.join("descendant.pid")).unwrap();
     let other_pid = fs::read_to_string(other_service.join("service.pid")).unwrap();
     first.keys(b"s");
-    first.wait_for(|s| s.text().contains("Backend (empty DB) · Stopped"));
+    first.wait_for(|s| s.text().contains("Reset backend DB · Stopped"));
     assert!(!first.text().contains("API:"));
     assert!(!first.text().contains("Mailpit:"));
     assert!(process_stopped(&pid));
@@ -1226,8 +1226,8 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     );
     assert!(!other_service.join("stopped").exists());
     let volume = service.join(format!("{project}.volume"));
-    assert!(!volume.exists());
-    fs::write(&volume, "stale volume").unwrap();
+    assert_eq!(fs::read_to_string(&volume).unwrap(), "scratch\n");
+    fs::write(&volume, "saved data").unwrap();
     assert_eq!(
         fs::read_to_string(first.root.path().join("tools/dev-tui/.sync/data/database")).unwrap(),
         "legacy"
@@ -1239,9 +1239,12 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     fs::create_dir(receipt.parent().unwrap()).unwrap();
     fs::write(&receipt, FIRST_ENDPOINTS).unwrap();
     first.keys(b"\x12");
+    first.wait_for(|s| s.text().contains("Permanently delete"));
+    assert_eq!(fs::read_to_string(&volume).unwrap(), "saved data");
+    first.keys(b"y");
     first.wait_for(|s| s.file("services/backend/service.pid") && s.text().contains("Starting"));
     let (restarted_project, new_receipt) = assert_sync_launch(&first, &service);
-    assert_ne!(restarted_project, project);
+    assert_eq!(restarted_project, project);
     assert_ne!(restarted_project, other_project);
     assert_ne!(new_receipt, receipt);
     assert!(!first.text().contains("API:"));
@@ -1258,13 +1261,12 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
         fs::read_to_string(service.join("stopped")).unwrap(),
         format!("{project}\n{restarted_project}\n")
     );
-    assert_eq!(fs::read_to_string(volume).unwrap(), "stale volume");
-    assert!(!service.join(format!("{restarted_project}.volume")).exists());
+    assert_eq!(fs::read_to_string(volume).unwrap(), "scratch\n");
     second.keys(b"qy");
     second.finish();
     assert!(process_stopped(&other_pid));
     assert!(
-        !other_service
+        other_service
             .join(format!("{other_project}.volume"))
             .exists()
     );
