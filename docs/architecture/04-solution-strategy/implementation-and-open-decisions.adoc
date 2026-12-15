@@ -9,7 +9,7 @@ endif::[]
 
 The client under `client/` implements workspace entry and lifecycle, a Files view with Markdown editing, reading and history/recovery, and persistent topic tabs with pane-local navigation.
 A window-authorized bridge connects those views to path-backed Git storage, drafts, metadata and structural operations.
-Desktop filesystem and application-owned mobile folders are writable; external mobile providers remain read-only without history initialization.
+The editor can write to desktop and app-owned mobile folders. External iOS folders require coordinated access and a writable local filesystem with locking, hard links and rename support.
 An unobserved external write can still be overwritten; source integration does not establish platform durability or complete recovery.
 See link:{strategy-requirements-root}/data/foundations.md#initial-file-editor-delivery[Initial file-editor delivery], <<ui-building-blocks>> and <<current-client-packages>> for detailed mappings and limits.
 

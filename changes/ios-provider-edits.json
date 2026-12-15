@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-provider-edits",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Editing files in external folders affects only the internal iOS beta."
+}

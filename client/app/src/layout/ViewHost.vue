@@ -29,6 +29,7 @@ import type { WorkspaceUi } from "./runtime";
 import { resolveViewTarget, viewType } from "./registry";
 import { reportFailure } from "../diagnostics/failures";
 import { recoveryMode, pluginMayExecute } from "../recovery";
+import { isIosProviderWorkspace } from "../workspaces/api";
 import type ChatPane from "../components/ChatPane.vue";
 import type { ActionIssue } from "../ai/chat-recovery";
 import { guideNavigationKey } from "../user-guide/guide";
@@ -273,7 +274,7 @@ const viewProps = computed(() => {
       </h2>
       <SituateButton
         variant="plain"
-        v-if="!showAll"
+        v-if="!showAll && !isIosProviderWorkspace(ui.session.workspaceId)"
         class="new-conversation"
         type="button"
         @click="emit('newConversation')"

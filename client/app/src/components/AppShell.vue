@@ -60,7 +60,7 @@ import type { Accent, AppearanceSnapshot } from "../settings/accents";
 import { themeDefaults } from "../settings/theme-tokens";
 import { useThemeSelection } from "../settings/useThemeSelection";
 import { protectedThemeStyle } from "../settings/theme-context";
-import type { Workspace } from "../workspaces/api";
+import { isIosProviderWorkspace, type Workspace } from "../workspaces/api";
 import { workspaceUi } from "../layout/runtime";
 import { MAX_OPEN_TABS, MAX_PANES_PER_TAB } from "../layout/limits";
 import {
@@ -164,7 +164,7 @@ async function chooseAccent(accent: Accent) {
   if (await theme.select(null)) emit("accent", accent);
 }
 const conversations = computed(() =>
-  props.currentWorkspaceId
+  props.currentWorkspaceId && !isIosProviderWorkspace(props.currentWorkspaceId)
     ? workspaceConversations(props.currentWorkspaceId)
     : undefined,
 );

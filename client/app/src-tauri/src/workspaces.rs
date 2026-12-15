@@ -125,6 +125,19 @@ impl AuthorizationSession {
         &self.0.model_check
     }
 
+    #[cfg(target_os = "ios")]
+    pub(crate) fn provider(
+        &self,
+    ) -> Result<&crate::workspace_preparation::PreparedWorkspace, String> {
+        if self.0.location.kind != "ios-bookmark" {
+            return Err("native.provider.handle.unsupported".into());
+        }
+        self.0
+            .preparation
+            .as_deref()
+            .ok_or_else(|| "native.provider.access.grantAgain".into())
+    }
+
     pub(crate) fn file_context(&self) -> (Location, Arc<super::files::Session>) {
         (self.0.location.clone(), self.0.files.clone())
     }
@@ -694,6 +707,16 @@ fn prepare_session(
     prepare: impl FnOnce() -> Result<Arc<crate::workspace_preparation::PreparedWorkspace>, String>,
 ) -> Result<Option<Arc<crate::workspace_preparation::PreparedWorkspace>>, String> {
     if let Some(session) = sessions.iter().find(|s| s.location.id == location.id) {
+        // Acquire the refreshed picker grant before checking the pinned directories.
+        // Reusing the expired grant would make reauthorization impossible.
+        #[cfg(target_os = "ios")]
+        if location.kind == "ios-bookmark" {
+            let refreshed = prepare()?;
+            if let Some(previous) = &session.preparation {
+                previous.validate()?;
+            }
+            return Ok(Some(refreshed));
+        }
         if let Some(preparation) = &session.preparation {
             preparation.validate()?;
         }
@@ -804,7 +827,18 @@ fn open_with_accent(
                 Arc::new(super::files::Session::default()),
                 Arc::new(Mutex::new(())),
                 Default::default(),
-                admit_diagnostic_identity(app, &location),
+                {
+                    #[cfg(target_os = "ios")]
+                    if location.kind == "ios-bookmark" {
+                        preparation
+                            .as_ref()
+                            .and_then(|p| p.provider_identity.get().cloned())
+                    } else {
+                        admit_diagnostic_identity(app, &location)
+                    }
+                    #[cfg(not(target_os = "ios"))]
+                    admit_diagnostic_identity(app, &location)
+                },
                 crate::plugin_scheduling::now(),
             )
         };
@@ -1119,7 +1153,10 @@ pub async fn workspace_snapshot(
             mobile: cfg!(mobile),
             first_day_creation: cfg!(any(desktop, target_os = "ios")),
             workspace_context_path: current
-                .filter(|s| cfg!(desktop) || s.location.kind == "ios-documents")
+                .filter(|s| {
+                    cfg!(desktop)
+                        || matches!(s.location.kind.as_str(), "ios-documents" | "ios-bookmark")
+                })
                 .and_then(|s| s.diagnostic_identity.as_deref())
                 .map(situate_core::content::workspace_context_filename),
             known: inner.registry.known.iter().map(Entry::from).collect(),

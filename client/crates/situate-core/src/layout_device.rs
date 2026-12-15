@@ -1,6 +1,13 @@
 use super::*;
 use cap_std::fs::Dir;
 
+fn namespace(location: &[u8]) -> Result<String, String> {
+    let mut hash = Sha1CD::default();
+    hash.update(location);
+    let digest = hash.finalize_cd().map_err(|_| FAILED)?;
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn child(parent: &Dir, name: &str) -> Result<Dir, String> {
     let mut builder = cap_std::fs::DirBuilder::new();
     situate_host::fs::private_dir_builder(&mut builder);
@@ -109,6 +116,15 @@ fn archive_portable_layout_payloads(workspace: &Dir, device: &Dir) -> Result<(),
 }
 
 impl LayoutStorage {
+    /// Provider workspaces never hosted an iOS layout. Keep both locks and
+    /// navigation on this device without migrating another device's layout.
+    pub fn open_provider(scope: &str, app_data: &Path) -> Result<Self, String> {
+        let directory = crate::durable_storage::open_storage_dir(app_data).map_err(|_| FAILED)?;
+        let root = child(&directory, "workspace-layouts")?;
+        let dir = child(&root, &namespace(scope.as_bytes())?)?;
+        Ok(Self(Storage::from_dir(dir, app_data, scope)))
+    }
+
     /// The caller retains workspace preparation/access leases. Scope binds references only;
     /// the canonical location selects device-local state independently of runtime authorization.
     pub fn open_device(path: &Path, scope: &str, app_data: &Path) -> Result<Self, String> {
@@ -117,12 +133,8 @@ impl LayoutStorage {
             .map_err(|_| FAILED)?;
         let device = storage.device.as_mut().ok_or(FAILED)?;
         let root = child(&device.dir, "workspace-layouts")?;
-        let mut hash = Sha1CD::default();
         let location = path.canonicalize().map_err(|_| FAILED)?;
-        hash.update(location.as_os_str().as_encoded_bytes());
-        let digest = hash.finalize_cd().map_err(|_| FAILED)?;
-        let namespace: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        device.dir = child(&root, &namespace)?;
+        device.dir = child(&root, &namespace(location.as_os_str().as_encoded_bytes())?)?;
         Ok(Self(storage))
     }
 

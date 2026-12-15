@@ -13,7 +13,7 @@ pub use migration::{
 };
 pub use registry::MIGRATIONS;
 pub use runner::{
-    WorkspaceLease, initialize_fresh, lock_current_exclusively, prepare,
+    WorkspaceLease, initialize_fresh, inspect_provider, lock_current_exclusively, prepare,
     prepare_with_plugin_history,
 };
 

@@ -25,6 +25,7 @@ import {
 } from "@situate/localization";
 import { SituateSelect } from "@situate/ui";
 import AppearanceSettings from "./AppearanceSettings.vue";
+import { isIosProviderWorkspace } from "../workspaces/api";
 import { supportsFirstDay } from "../onboarding/platform";
 import WorkspaceContextSettings from "../onboarding/WorkspaceContextSettings.vue";
 import {
@@ -97,10 +98,14 @@ const emit = defineEmits<{
   incidentReviewed: [];
 }>();
 const id = useId();
+const providerWorkspace = computed(() =>
+  isIosProviderWorkspace(props.workspaceScope),
+);
 const hasWorkspaceContext = computed(
   () =>
     !!props.workspaceScope &&
-    supportsFirstDay(props.workspaceScope, props.mobile),
+    (providerWorkspace.value ||
+      supportsFirstDay(props.workspaceScope, props.mobile)),
 );
 const focusWorkspaceDocument = computed(() => {
   const value = props.presentation;
@@ -137,6 +142,7 @@ const selectedPage = computed(() => {
   if (
     !value ||
     (value === "context" && !hasWorkspaceContext.value) ||
+    (value === "ai" && providerWorkspace.value) ||
     (value === "shortcuts" && (props.mobile || !props.shortcuts?.platform)) ||
     (value === "updates" && !updates.supported) ||
     (value === "dictation" && !dictation.supported) ||
@@ -377,6 +383,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton
+          v-if="!providerWorkspace"
           variant="plain"
           ref="aiCategoryControl"
           type="button"
@@ -545,7 +552,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :key="workspaceScope"
             :scope="workspaceScope"
             :focus-document="focusWorkspaceDocument"
-            :start-chat="onWorkspaceContextChat"
+            :start-chat="providerWorkspace ? undefined : onWorkspaceContextChat"
             @navigate="emit('navigate', $event)"
           />
           <AppearanceSettings

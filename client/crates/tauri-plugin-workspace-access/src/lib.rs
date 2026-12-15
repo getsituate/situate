@@ -56,13 +56,15 @@ impl SessionAccess {
         })
     }
 
-    // Coordination ends before normal native reads; the security scope remains session-owned.
-    pub fn prepare<T>(
+    pub fn coordinate<T>(
         &self,
-        operation: impl FnOnce(&std::path::Path) -> Result<T, String>,
+        writing: bool,
+        paths: &[&str],
+        operation: impl FnOnce(&std::path::Path, Option<&str>) -> Result<T, String>,
     ) -> Result<T, String> {
         let response = self.app.state::<Access>().content(serde_json::json!({
-            "operation": "beginPreparation", "token": self.token
+            "operation": if writing { "beginPreparation" } else { "beginRead" },
+            "token": self.token, "paths": paths
         }))?;
         let token = response["token"]
             .as_str()
@@ -71,8 +73,7 @@ impl SessionAccess {
             app: &self.app,
             token: Some(token),
         };
-        let result = operation(&self.root);
-        // A failed coordination acknowledgement must not admit a session.
+        let result = operation(&self.root, response["readOnlyReason"].as_str());
         coordination.finish()?;
         result
     }

@@ -3,14 +3,51 @@ use situate_migrations::{MigrationError, MigrationErrorKind, WorkspaceLease};
 
 pub(crate) struct PreparedWorkspace {
     // Drop the OS lock before releasing the native access grant.
-    _lease: WorkspaceLease,
+    lease: std::sync::OnceLock<WorkspaceLease>,
     #[cfg(target_os = "ios")]
-    _access: tauri_plugin_workspace_access::SessionAccess,
+    provider: bool,
+    #[cfg(target_os = "ios")]
+    access: tauri_plugin_workspace_access::SessionAccess,
+    #[cfg(target_os = "ios")]
+    pub(crate) provider_identity: std::sync::OnceLock<String>,
 }
 
 impl PreparedWorkspace {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        self._lease.validate().map_err(localized_error)
+        #[cfg(target_os = "ios")]
+        if self.provider {
+            return self.with_provider(false, &[], |_, _| Ok(()));
+        }
+        self.lease
+            .get()
+            .ok_or("native.workspace.migration.unavailable")?
+            .validate()
+            .map_err(localized_error)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn with_provider<T>(
+        &self,
+        writing: bool,
+        paths: &[&str],
+        operation: impl FnOnce(&std::path::Path, Option<&str>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.access.coordinate(writing, paths, |root, reason| {
+            if situate_core::workspace_identity::read(root).as_ref() != self.provider_identity.get()
+            {
+                return Err("native.provider.access.grantAgain".into());
+            }
+            if let Some(current) = self.lease.get() {
+                current.validate().map_err(localized_error)?;
+            } else if writing {
+                self.lease
+                    .set(prepare_root(root)?)
+                    .map_err(|_| "native.workspace.migration.busy")?;
+            } else {
+                situate_migrations::inspect_provider(root).map_err(localized_error)?;
+            }
+            operation(root, reason)
+        })
     }
 }
 
@@ -25,10 +62,22 @@ pub(crate) fn prepare(
             serde_json::to_value(location)
                 .map_err(|_| "native.workspace.provider.invalidResponse")?,
         )?;
-        let lease = access.prepare(prepare_root)?;
+        let provider = location.kind == "ios-bookmark";
+        let (lease, provider_identity) = access.coordinate(!provider, &[], |root, _| {
+            if provider {
+                situate_migrations::inspect_provider(root).map_err(localized_error)?;
+                Ok((None, situate_core::workspace_identity::read(root)))
+            } else {
+                Ok((Some(prepare_root(root)?), None))
+            }
+        })?;
         Ok(PreparedWorkspace {
-            _lease: lease,
-            _access: access,
+            lease: lease.map(std::sync::OnceLock::from).unwrap_or_default(),
+            provider,
+            access,
+            provider_identity: provider_identity
+                .map(std::sync::OnceLock::from)
+                .unwrap_or_default(),
         })
     }
     #[cfg(not(target_os = "ios"))]
@@ -42,7 +91,7 @@ pub(crate) fn prepare(
 #[cfg(not(target_os = "ios"))]
 pub(crate) fn prepare_local(root: &std::path::Path) -> Result<PreparedWorkspace, String> {
     Ok(PreparedWorkspace {
-        _lease: prepare_root(root)?,
+        lease: std::sync::OnceLock::from(prepare_root(root)?),
     })
 }
 
@@ -224,6 +273,27 @@ mod tests {
             metadata
         );
         assert_eq!(std::fs::read_dir(managed).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn browsing_provider_metadata_neither_bootstraps_nor_bypasses_compatibility() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join(".situate");
+        std::fs::create_dir(&marker).unwrap();
+        situate_migrations::inspect_provider(root.path()).unwrap();
+        assert_eq!(std::fs::read_dir(&marker).unwrap().count(), 0);
+        std::fs::write(
+            marker.join("migrations.json"),
+            br#"{"minimumAppVersion":"9999.0.0","lastAppliedMigration":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            situate_migrations::inspect_provider(root.path())
+                .unwrap_err()
+                .kind(),
+            MigrationErrorKind::UpdateRequired
+        );
+        assert_eq!(std::fs::read_dir(&marker).unwrap().count(), 1);
     }
 
     #[test]

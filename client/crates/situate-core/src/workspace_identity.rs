@@ -1,4 +1,4 @@
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsMaybeDirExt};
 use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions},
@@ -34,11 +34,20 @@ pub fn validate(bytes: &[u8]) -> Option<String> {
 }
 
 fn root(path: &Path) -> io::Result<Dir> {
-    let parent = Dir::open_ambient_dir(
-        path.parent().ok_or_else(|| io::Error::other("root"))?,
-        ambient_authority(),
-    )?;
-    parent.open_dir_nofollow(path.file_name().ok_or_else(|| io::Error::other("root"))?)
+    // A folder grant on iOS does not include permission to open its parent.
+    let parent = path.parent().ok_or_else(|| io::Error::other("root"))?;
+    let name = path.file_name().ok_or_else(|| io::Error::other("root"))?;
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .maybe_dir(true)
+        .follow(FollowSymlinks::No);
+    situate_host::fs::nonblocking_file_options(&mut options);
+    let file = cap_primitives::fs::open_ambient(&parent.join(name), &options, ambient_authority())?;
+    if !file.metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(Dir::from_std_file(file))
 }
 
 pub(crate) fn read_marker(marker: &Dir) -> io::Result<Option<String>> {
@@ -224,6 +233,26 @@ mod tests {
         fs::create_dir(&file).unwrap();
         assert_eq!(admit(root.path()), None);
         assert!(file.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identity_access_needs_only_the_selected_folder_and_rejects_root_symlinks() {
+        use situate_host::unix_test_support::{PermissionsExt, symlink};
+        let parent = tempfile::tempdir().unwrap();
+        let selected = parent.path().join("Garden");
+        let alias = parent.path().join("Alias");
+        fs::create_dir_all(selected.join(".situate")).unwrap();
+        symlink(&selected, &alias).unwrap();
+        assert_eq!(admit(&alias), None);
+        assert!(!selected.join(".situate/workspace.json").exists());
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o100)).unwrap();
+        let id = admit(&selected);
+        let reopened = read(&selected);
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(id.is_some());
+        assert_eq!(reopened, id);
+        assert_eq!(read(&alias), None);
     }
 
     #[cfg(unix)]

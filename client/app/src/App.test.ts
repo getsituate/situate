@@ -802,6 +802,35 @@ describe("onboarding handoff", () => {
 });
 
 describe("workspace navigation", () => {
+  it("opens files in an external iOS workspace without loading chat or setup data", async () => {
+    const folder = { id: "ios:/Garden", name: "Garden", display: "/Garden" };
+    vi.mocked(snapshot).mockResolvedValue({
+      ready: true,
+      mobile: true,
+      known: [folder],
+      open: [folder],
+      current: folder,
+      failures: [],
+      error: null,
+    });
+    const wrapper = mount(App, { attachTo: document.body });
+    await settleViews();
+    const commands = vi.mocked(invoke).mock.calls.map(([command]) => command);
+    expect(commands).not.toContain("onboarding_load");
+    expect(commands).not.toContain("ai_conversations");
+    expect(commands).not.toContain("ai_conversations_activity");
+    expect(wrapper.find(".new-conversation").exists()).toBe(false);
+    await wrapper.get(".all-views").trigger("click");
+    await wrapper
+      .findAll(".choose-view")
+      .find((button) => button.text() === "⟦navigation.files⟧")!
+      .trigger("click");
+    await settleViews();
+    expect(filesRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "snapshot" }),
+    );
+  });
+
   it("retains navigation focus when the workspace layout finishes loading", async () => {
     let loaded!: () => void;
     const pending = new Promise<void>((resolve) => {

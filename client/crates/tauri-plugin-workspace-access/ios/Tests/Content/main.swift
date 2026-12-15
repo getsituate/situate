@@ -200,12 +200,16 @@ try files.createDirectory(at: workingMethod, withIntermediateDirectories: false)
 expectFailure { _ = try scoped.workingMethod() }
 try files.removeItem(at: workingMethod)
 let coordination = WorkspaceWriteCoordination()
-func beginCoordination(_ url: URL, using manager: WorkspaceWriteCoordination? = nil) throws
+func beginCoordination(
+    _ url: URL, using manager: WorkspaceWriteCoordination? = nil,
+    provider: ProviderFolder? = nil, paths: [String] = [], reading: Bool = false
+) throws
     -> String
 {
     let ready = DispatchSemaphore(value: 0)
     var result: Result<String, Error>?
-    (manager ?? coordination).begin(at: url) { value in
+    (manager ?? coordination).begin(at: url, reading: reading, provider: provider, paths: paths) {
+        value in
         result = value
         ready.signal()
     }
@@ -232,7 +236,7 @@ let accessorReleased = DispatchSemaphore(value: 0)
 let allowPhysicalStop = DispatchSemaphore(value: 0)
 let physicallyStopped = DispatchGroup()
 physicallyStopped.enter()
-let controlled = WorkspaceWriteCoordination(coordinate: { url, accessor in
+let controlled = WorkspaceWriteCoordination(coordinate: { url, _, accessor in
     accessor(url)
     accessorReleased.signal()
     allowPhysicalStop.wait()
@@ -266,6 +270,62 @@ precondition(endReturned.wait(timeout: .now() + 0.1) == .timedOut)
 allowPhysicalStop.signal()
 precondition(endWaiters.wait(timeout: .now() + 5) == .success)
 try controlled.end(controlledToken)
+let lateFailure = WorkspaceWriteCoordination(coordinate: { url, _, accessor in
+    accessor(url)
+    return CocoaError(.fileWriteUnknown)
+})
+let failedToken = try beginCoordination(root, using: lateFailure)
+expectFailure { try lateFailure.end(failedToken) }
+let provider = try ProviderFolder(root)
+try provider.validate(root)
+expectFailure { try provider.validate(secondRoot) }
+precondition(ProviderFolder.readOnlyReason(root) == nil)
+let placeholder = root.appendingPathComponent(".situate/.history.git.icloud")
+try Data().write(to: placeholder)
+precondition(ProviderFolder.readOnlyReason(root) == "native.provider.folder.downloadRequired")
+expectFailure { _ = try beginCoordination(root, provider: provider, paths: ["empty.md"]) }
+try files.removeItem(at: placeholder)
+let reading = try beginCoordination(root, provider: provider, paths: ["empty.md"], reading: true)
+try coordination.end(reading)
+let missingParent = try provider.item("Removed/Sub/note.md", at: root)
+precondition(missingParent == root.appendingPathComponent("Removed"))
+let missingToken = try beginCoordination(root, provider: provider, paths: ["Removed/Sub/note.md"])
+try coordination.end(missingToken)
+let editing = try beginCoordination(
+    root, provider: provider, paths: ["Notes", "replacement.md", "empty.md"])
+let contender = DispatchGroup()
+let attempted = DispatchSemaphore(value: 0)
+contender.enter()
+DispatchQueue.global().async {
+    defer { contender.leave() }
+    var error: NSError?
+    attempted.signal()
+    NSFileCoordinator().coordinate(writingItemAt: empty, options: [], error: &error) { url in
+        precondition(url.standardizedFileURL == empty.standardizedFileURL)
+    }
+    precondition(error == nil)
+}
+precondition(attempted.wait(timeout: .now() + 5) == .success)
+precondition(contender.wait(timeout: .now() + 0.1) == .timedOut)
+try coordination.end(editing)
+precondition(contender.wait(timeout: .now() + 5) == .success)
+for invalid in ["alias/state", "Notes/link", "../escape", ".situate/workspace.json"] {
+    expectFailure { _ = try beginCoordination(root, provider: provider, paths: [invalid]) }
+}
+let methodToken = try beginCoordination(
+    root, provider: provider, paths: [".situate/working-method.md"])
+try coordination.end(methodToken)
+let managed = root.appendingPathComponent(".situate")
+try files.moveItem(at: managed, to: root.appendingPathComponent("old"))
+try files.createDirectory(at: managed, withIntermediateDirectories: false)
+expectFailure { try provider.validate(root) }
+try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: managed.path)
+precondition(ProviderFolder.readOnlyReason(root) != nil)
+let readOnly = try ProviderFolder(root)
+expectFailure { _ = try beginCoordination(root, provider: readOnly, paths: ["empty.md"]) }
+let preview = try beginCoordination(root, provider: readOnly, paths: ["empty.md"], reading: true)
+try coordination.end(preview)
+try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: managed.path)
 var sessionStarts = 0
 var sessionStops = 0
 var sessionAllowed = false
@@ -291,6 +351,8 @@ precondition(grantedRoot == root)
 let preparing = try beginCoordination(grantedRoot)
 try coordination.end(preparing)
 precondition(sessionStarts == 2 && sessionStops == 0)
+try files.createDirectory(
+    at: secondRoot.appendingPathComponent(".situate"), withIntermediateDirectories: false)
 let independent = try sessions.begin(at: secondRoot, securityScoped: true) {}
 sessions.end(grant)
 precondition(sessionStops == 1)
@@ -321,7 +383,7 @@ let preparationReady = DispatchSemaphore(value: 0)
 let preparationFinished = DispatchSemaphore(value: 0)
 var pendingCoordination: String?
 coordination.begin(
-    at: pendingRoot,
+    at: pendingRoot.root, provider: pendingRoot.provider,
     finished: {
         sessions.end(pendingSession)
         preparationFinished.signal()

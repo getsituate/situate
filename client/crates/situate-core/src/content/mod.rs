@@ -223,6 +223,33 @@ impl ContentStore {
         Self::open_store(root, marker, &path.join(".situate"), true)
     }
 
+    /// A provider may replace a directory or lock between coordinated accesses.
+    /// Never publish into detached handles or a different history at the same path.
+    pub fn validate_location(&self, path: &Path) -> Result<()> {
+        let root = Dir::open_ambient_dir(path, ambient_authority())?;
+        let marker = child_dir(&root, ".situate")?;
+        let same = |a: File, b: File| -> io::Result<bool> {
+            Ok(same_file::Handle::from_file(a)? == same_file::Handle::from_file(b)?)
+        };
+        for (held, current) in [
+            (&self.history_dir, child_dir(&marker, "history.git")?),
+            (&self.drafts, child_dir(&marker, "drafts")?),
+            (&self.marker, marker.try_clone()?),
+            (&self.root, root),
+        ] {
+            if !same(held.try_clone()?.into_std_file(), current.into_std_file())? {
+                return Err(ContentError::InvalidPath);
+            }
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).nonblock(true).follow(FollowSymlinks::No);
+        let lock = marker.open_with("content.lock", &options)?.into_std();
+        if !same(self._ownership.0.try_clone()?, lock)? {
+            return Err(ContentError::Busy);
+        }
+        Ok(())
+    }
+
     /// Keeps code history stable when an installed code directory is replaced.
     /// Callers validate both paths and serialize publication with history recording.
     pub(crate) fn open_with_history(path: &Path, marker_path: &Path) -> Result<Self> {
@@ -342,7 +369,7 @@ impl ContentStore {
     /// Lists user content and the editable working method, excluding other internals and symlinks.
     pub fn list(&self) -> Result<Vec<ContentEntry>> {
         let mut entries = Vec::new();
-        list_dir(&self.root, "", &mut entries)?;
+        list_dir(&self.root, "", &mut entries, &mut portable_name)?;
         append_working_method_entry(&self.marker, &mut entries)?;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
@@ -915,10 +942,41 @@ fn read_working_method_file(marker: &Dir) -> Result<Option<TextVersion>> {
 
 /// Read-only navigation remains available when Git history cannot be opened.
 pub fn list_content(root: &Path) -> Result<Vec<ContentEntry>> {
+    list_workspace(root, portable_name)
+}
+
+fn portable_name(name: &str) -> bool {
+    validate_portable_path(name).is_ok()
+}
+
+#[derive(Default)]
+pub struct ProviderListing {
+    pub entries: Vec<ContentEntry>,
+    pub download_required: bool,
+}
+
+pub fn list_provider_content(root: &Path) -> Result<ProviderListing> {
+    let mut download_required = false;
+    let entries = list_workspace(root, |name| {
+        // Check before ignoring system files: the placeholder for _note.md
+        // looks like an AppleDouble file (._note.md.icloud).
+        if name.starts_with('.') && name.ends_with(".icloud") {
+            download_required = true;
+            return false;
+        }
+        validate_provider_path(name).is_ok()
+    })?;
+    Ok(ProviderListing {
+        entries,
+        download_required,
+    })
+}
+
+fn list_workspace(root: &Path, mut accept: impl FnMut(&str) -> bool) -> Result<Vec<ContentEntry>> {
     let root = Dir::open_ambient_dir(root, ambient_authority())?;
     let marker = child_dir(&root, ".situate")?;
     let mut entries = Vec::new();
-    list_dir(&root, "", &mut entries)?;
+    list_dir(&root, "", &mut entries, &mut accept)?;
     append_working_method_entry(&marker, &mut entries)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
@@ -932,7 +990,7 @@ pub fn has_saved_task(root: &Path) -> Result<Option<bool>> {
     let context = workspace_context_path(root);
     let root = Dir::open_ambient_dir(root, ambient_authority())?;
     let mut entries = Vec::new();
-    list_dir(&root, "", &mut entries)?;
+    list_dir(&root, "", &mut entries, &mut portable_name)?;
     let mut budget = SCAN_LIMIT;
     let mut incomplete = false;
     for (index, entry) in entries
@@ -1178,17 +1236,22 @@ fn temporary_file_with_permissions(
     }
     Ok(name)
 }
-fn list_dir(dir: &Dir, prefix: &str, result: &mut Vec<ContentEntry>) -> Result<()> {
+fn list_dir(
+    dir: &Dir,
+    prefix: &str,
+    result: &mut Vec<ContentEntry>,
+    accept: &mut impl FnMut(&str) -> bool,
+) -> Result<()> {
     for entry in dir.entries()? {
         let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if technical(&name) || crate::ignored_files::is_ignored(&name) {
+        if !accept(&name) || crate::ignored_files::is_ignored(&name) {
             continue;
         }
         let kind = entry.file_type()?;
-        if kind.is_symlink() {
+        if !(kind.is_file() || kind.is_dir()) {
             continue;
         }
         let path = if prefix.is_empty() {
@@ -1196,15 +1259,12 @@ fn list_dir(dir: &Dir, prefix: &str, result: &mut Vec<ContentEntry>) -> Result<(
         } else {
             format!("{prefix}/{name}")
         };
-        if validate_path(&path).is_err() || !(kind.is_file() || kind.is_dir()) {
-            continue;
-        }
         result.push(ContentEntry {
             path: path.clone(),
             is_directory: kind.is_dir(),
         });
         if kind.is_dir() {
-            list_dir(&child_dir(dir, &name)?, &path, result)?;
+            list_dir(&child_dir(dir, &name)?, &path, result, accept)?;
         }
     }
     Ok(())

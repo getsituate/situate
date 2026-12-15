@@ -87,7 +87,7 @@ Custom HTTP requires acknowledgement bound to the normalized destination; editin
 
 Desktop filesystem workspaces and mobile app-local document workspaces have a real writable root. Mobile `android-documents` and `ios-documents` use the native `localRoot` operation through [files::local_root](../../client/app/src-tauri/src/files.rs); they are not temporary copies of an external workspace.
 
-External `android-tree` and `ios-bookmark` workspaces remain read-only. They do not supply the writable root needed for conversation persistence and AI-assisted file changes. Connection configuration remains in device-local application storage, but secure-store availability alone does not qualify AI use in those locations. Writable external-document support remains a separate product gap.
+External `android-tree` and `ios-bookmark` workspaces do not supply the writable root needed for conversation persistence and AI-assisted file changes. The iOS editor’s coordinated access to external files does not extend to AI tools. Connection configuration remains in device-local application storage, but secure-store availability alone does not qualify AI use in those locations.
 
 ## OS evidence and remaining limits
 

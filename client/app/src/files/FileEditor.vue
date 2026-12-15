@@ -65,6 +65,7 @@ import {
 } from "./sessions";
 import type { PresentationValue } from "../layout/navigation";
 import { paneVisibility } from "../layout/pane-visibility";
+import { isIosProviderWorkspace } from "../workspaces/api";
 import { referenceKey } from "./content-reference";
 import {
   filePresentation,
@@ -1690,7 +1691,12 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
           </SituateButton>
           <div class="document-actions">
             <SituateIconButton
-              v-if="documentPath && !pluginId && !documentOnly"
+              v-if="
+                documentPath &&
+                !pluginId &&
+                !documentOnly &&
+                !isIosProviderWorkspace(workspaceId)
+              "
               class="document-chat"
               icon="chat"
               :label="t('files.newChatWithThisFile')"

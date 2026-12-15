@@ -23,7 +23,7 @@ fn with_storage<T>(
     workspace_id: &str,
     operation: impl Fn(&LayoutStorage) -> Result<T, String>,
 ) -> Result<T, String> {
-    crate::workspaces::with_open_storage_root(app, window, workspace_id, |root| {
+    crate::workspaces::with_open_storage(app, window, workspace_id, |location| {
         let directory = app
             .path()
             .app_data_dir()
@@ -32,7 +32,15 @@ fn with_storage<T>(
         let directory = directory
             .canonicalize()
             .map_err(|_| "native.layout.storage.failed")?;
-        let storage = LayoutStorage::open_device(root, workspace_id, &directory)?;
+        #[cfg(target_os = "ios")]
+        if location.kind == "ios-bookmark" {
+            let storage = LayoutStorage::open_provider(workspace_id, &directory)?;
+            return retry_layout_admission(|| operation(&storage));
+        }
+        let _access = crate::files::CoordinatedAccess::begin(app, location)?;
+        let root =
+            crate::files::local_root(app, location)?.ok_or("native.files.documents.unavailable")?;
+        let storage = LayoutStorage::open_device(&root, workspace_id, &directory)?;
         retry_layout_admission(|| operation(&storage))
     })
 }
@@ -80,6 +88,17 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn external_navigation_reopens_from_device_storage_without_provider_access() {
+        let device = tempfile::tempdir().unwrap();
+        let directory = device.path().canonicalize().unwrap();
+        let open = |scope| LayoutStorage::open_provider(scope, &directory).unwrap();
+        let layout = json!({"version":1,"layout":{"tabs":[]},"pinnedViews":["files"]});
+        let saved = open("ios:/Garden").save(None, layout).unwrap();
+        assert_eq!(open("ios:/Garden").load().unwrap(), saved);
+        assert!(open("ios:/Other").load().unwrap().data.is_none());
+    }
 
     #[test]
     fn layout_save_waits_for_admission_without_changing_its_expected_revision() {

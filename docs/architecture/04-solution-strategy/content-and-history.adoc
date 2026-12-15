@@ -123,7 +123,7 @@ The path-backed core embeds libgit2 through `git2` without a Git CLI or networki
 Recovery drafts remain readable independently of damaged history. Durability requires more than writing a file or advancing a Git reference, and noncooperating external writers can still race a checked replacement.
 History has no initial product-imposed retention limit, increasing storage and synchronization costs.
 See link:{strategy-requirements-root}/data/requirements/REQ-0022-explain-note-changes.md[REQ-0022], <<native-filesystem-synchronization>> and the link:{architecture-repository-root}/client/README.md#storage-api[storage API] for flushing, structural bounds, supported reference forms and reversal limits.
-Current writes support desktop filesystem workspaces and application-owned mobile folders; external mobile providers remain read-only without history initialization. Native platform qualification is separate from these source contracts.
+The editor uses the same Git writer for desktop workspaces, app-owned mobile folders and eligible external iOS folders. On iOS the session retains the picker grant, and the editor coordinates access to the folder and requested items. Browsing an external folder does not initialize history. A local commit does not confirm delivery to another device.
 
 .Selective rollback preserves independent changes and separates local recovery from external reversal.
 image::{strategy-diagrams-root}/selective-rollback.svg["The user selects rollback scope. Local changes are compensated with conflict resolution; external effects require a preview, approval and tool-owned precondition checks."]

@@ -55,8 +55,8 @@ Synchronization placement follows link:{architecture-repository-root}/requiremen
 |Data or configuration |Location |Portability and recovery boundary
 
 |Workspace content, conversations, plugins and histories
-|The workspace directory on the user's device. Versioned writes support local macOS and Windows workspaces and app-owned iOS Documents folders. External iOS provider workspaces are read-only.
-|Copying a closed workspace can produce a consistent backup; safe live snapshots remain open. External document-provider workspaces remain read-only until versioned writes are implemented and verified. A directory copy does not prove successful restoration.
+|The workspace directory on the user's device. Versioned writes support local macOS and Windows workspaces and app-owned iOS Documents folders. The iOS editor can also use existing provider workspaces that support coordinated, versioned writes.
+|Copying a closed workspace can produce a consistent backup; safe live snapshots remain open. A directory copy does not prove successful restoration.
 
 |Conversation history and metadata
 |`.situate/conversations/<id>/history.jsonl` and `metadata.json` inside the owning workspace.

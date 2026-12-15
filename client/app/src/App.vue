@@ -86,6 +86,7 @@ import {
   action,
   snapshot,
   displayWorkspaceName,
+  isIosProviderWorkspace,
   type RunAction,
   type Snapshot,
 } from "./workspaces/api";
@@ -695,9 +696,10 @@ async function readWorkspaceSnapshot(request: number): Promise<void> {
         celebrationFocus = undefined;
         handoffGeneration++;
       }
-      setupProgress.value = value.current
-        ? onboardingState?.onboardingSession(value.current.id)
-        : undefined;
+      setupProgress.value =
+        value.current && !isIosProviderWorkspace(value.current.id)
+          ? onboardingState?.onboardingSession(value.current.id)
+          : undefined;
       const progress = setupProgress.value;
       void progress?.load().catch((cause) => {
         if (alive && setupProgress.value === progress) error.value = cause;
@@ -706,7 +708,7 @@ async function readWorkspaceSnapshot(request: number): Promise<void> {
         workspaceSession(value.current.id).aboutPath =
           value.workspaceContextPath;
       state.value = value;
-      if (value.current && !value.onboarding)
+      if (progress && value.current && !value.onboarding)
         void checkPendingDevelopments(value.current.id);
       retainDiagnostics(
         value.mobile
