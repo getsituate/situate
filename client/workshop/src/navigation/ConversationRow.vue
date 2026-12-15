@@ -108,7 +108,7 @@ function paste(event: ClipboardEvent) {
       selected,
       editing,
       'reply-row': marker,
-      unread: unread && !working,
+      unread,
     }"
     @keydown="keyboard"
   >

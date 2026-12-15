@@ -466,8 +466,10 @@ const unreadChats = computed(() =>
 );
 function replyStatus(item: TopicTab) {
   if (!props.state.replyMarker) return;
-  if (hasActivity(item.id)) return copy.working;
-  if (tabUnread(props.state, item)) return copy.unread;
+  const unread = tabUnread(props.state, item);
+  if (hasActivity(item.id))
+    return unread ? copy.workingAndUnread : copy.working;
+  if (unread) return copy.unread;
 }
 defineExpose({ focusPaneHeader });
 </script>

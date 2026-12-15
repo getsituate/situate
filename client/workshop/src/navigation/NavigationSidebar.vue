@@ -188,8 +188,8 @@ async function pin(id: PinnedView) {
   root.value?.querySelector<HTMLElement>(`[data-view-pin="${id}"]`)?.focus();
 }
 function status(value: string, id: string) {
-  if (value !== "working" && props.topics?.conversations[id]?.unread)
-    return copy.unread;
+  if (props.topics?.conversations[id]?.unread)
+    return value === "working" ? copy.workingAndUnread : copy.unread;
   return props.topics
     ? value === "working"
       ? copy.working

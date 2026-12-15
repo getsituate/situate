@@ -65,6 +65,35 @@ for (const profile of ["mac", "windows", "ios"]) {
   });
 }
 
+test("a split tab shows both ongoing work and an unread reply", async ({
+  page,
+}) => {
+  const preview = await open(page, "tabs-unread");
+  const tab = preview.getByRole("tab", { name: "Print quotes" });
+  await tab.click();
+  await preview.locator(".tab-header .pane-options-trigger").click();
+  await preview
+    .getByRole("menuitem", { name: "Add pane to the right" })
+    .click();
+  await preview
+    .locator(".conversation-title")
+    .filter({ hasText: "Bike repairs" })
+    .click();
+  await expect(preview.locator(".pane-toolbar")).toHaveCount(2);
+  await preview.getByRole("tab", { name: "My week" }).click();
+  await page
+    .getByRole("button", { name: "Finish reply · Bike repairs" })
+    .click();
+  await expect(tab).toHaveAccessibleDescription("Working · Unread reply");
+  await expect(tab.locator('[data-marker="working"]')).toBeVisible();
+  await expect(tab.locator('[data-marker="bend"]')).toBeVisible();
+  await selectOption(page.locator("#reply-marker"), "dot");
+  await expect(tab.locator('[data-marker="dot"]')).toBeVisible();
+  await expect(tab.locator('[data-marker="working"]')).toBeVisible();
+  await tab.click();
+  await expect(tab).toHaveAccessibleDescription("Working");
+});
+
 test("an unread reply below the viewport stays marked until scrolled into view", async ({
   page,
 }) => {

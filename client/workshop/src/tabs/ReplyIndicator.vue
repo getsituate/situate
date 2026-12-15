@@ -8,20 +8,23 @@ defineProps<{ marker: ReplyMarker; working?: boolean; unread?: boolean }>();
 
 <template>
   <span
-    v-if="working || unread"
+    v-if="working"
     class="reply-indicator"
-    :data-marker="working ? 'working' : marker"
-    :title="working ? copy.working : copy.unread"
+    data-marker="working"
+    :title="copy.working"
     aria-hidden="true"
   >
-    <SituateLoading
-      v-if="working"
-      placement="inline"
-      :pending="true"
-      :label="copy.working"
-    />
+    <SituateLoading placement="inline" :pending="true" :label="copy.working" />
+  </span>
+  <span
+    v-if="unread"
+    class="reply-indicator"
+    :data-marker="marker"
+    :title="copy.unread"
+    aria-hidden="true"
+  >
     <svg
-      v-else-if="marker === 'bend'"
+      v-if="marker === 'bend'"
       viewBox="0 0 32 32"
       width="16"
       height="16"
