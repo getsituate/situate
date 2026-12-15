@@ -1,3 +1,5 @@
+#[path = "ai_executor_connections.rs"]
+mod connections;
 #[path = "protocols/mod.rs"]
 mod protocols;
 
@@ -103,6 +105,7 @@ struct Workspace {
     backgrounded: AtomicBool,
 }
 struct Generation {
+    connections: connections::Connections,
     id: u64,
     plugin_id: String,
     revision: Option<String>,
@@ -135,6 +138,9 @@ struct Invocation {
     caller: Option<(String, String)>,
     interactive: bool,
     check_owner: String,
+    connections: connections::Connections,
+    connection_lost: Arc<AtomicBool>,
+    origin: InvocationOrigin,
     network: network::Network,
     protocols: protocols::Protocols,
     operation_gate: tokio::sync::Mutex<()>,
@@ -148,7 +154,8 @@ struct Invocation {
 impl Invocation {
     fn stop_transports(&self, state: &mut InvocationState) {
         self.network.stop();
-        if self.protocols.stop() {
+        let interrupted = self.protocols.stop();
+        if self.finish_connections(state) || interrupted {
             state.observe(json!({"operation":"protocol","uncertain":true,"error":"native.plugins.httpUncertain"}));
         }
     }
@@ -169,7 +176,11 @@ impl Invocation {
     fn admit_host(&self, request_id: &str, request: &Value) -> Result<(), String> {
         lock(&self.state)?.admit(request_id, self.cancel.is_cancelled())?;
         // Signal a pending read before the close itself queues behind the operation gate.
-        if request["operation"] == "socketClose"
+        if request["operation"] == "connection" {
+            self.interrupt_release(&request["request"]);
+        } else if let Some(id) = request["connectionId"].as_str() {
+            self.interrupt_connection(id, request);
+        } else if request["operation"] == "socketClose"
             && let Ok(network::Request::Close { socket_id }) =
                 serde_json::from_value(request.clone())
         {
@@ -602,6 +613,7 @@ impl Generation {
                 invocation.changed.notify_waiters();
             }
         }
+        self.connections.clear();
         first
     }
     fn fail_initialization(&self, error: &Value) -> Result<(), String> {
@@ -708,6 +720,7 @@ impl Workspace {
         self.stopped.store(true, Ordering::Release);
         if let Ok(generations) = self.generations.lock() {
             for generation in generations.values() {
+                generation.revoke();
                 generation.terminated.store(true, Ordering::Release);
                 generation.changed.notify_waiters();
             }
@@ -781,6 +794,7 @@ impl Workspace {
                 existing.clone()
             } else {
                 let generation = Arc::new(Generation {
+                    connections: Default::default(),
                     id: next_generation()?,
                     plugin_id,
                     revision,
@@ -1097,7 +1111,12 @@ impl Workspace {
         }
         if matches!(
             operation,
-            "socketConnect" | "socketRead" | "socketWrite" | "socketClose" | "protocol"
+            "socketConnect"
+                | "socketRead"
+                | "socketWrite"
+                | "socketClose"
+                | "protocol"
+                | "connection"
         ) {
             let is_protocol = operation == "protocol";
             let context = self.context.clone();
@@ -1113,9 +1132,42 @@ impl Workspace {
             })
             .await
             .map_err(|_| UNAVAILABLE)??;
-            let result = if is_protocol {
-                invocation
-                    .protocols
+            if operation == "connection" {
+                return invocation.connection_control(request["request"].clone());
+            }
+            let mut request = request;
+            let id = request
+                .as_object_mut()
+                .and_then(|object| object.remove("connectionId"));
+            let id = id
+                .as_ref()
+                .map(|value| value.as_str().ok_or(INVALID))
+                .transpose()?;
+            if id.is_some()
+                && is_protocol
+                && !matches!(
+                    request["protocol"].as_str(),
+                    Some("imap" | "http" | "websocket")
+                )
+            {
+                return Err(INVALID.into());
+            }
+            let socket = if is_protocol {
+                None
+            } else {
+                Some(serde_json::from_value(request.take()).map_err(|_| INVALID)?)
+            };
+            let managed = id.map(|id| invocation.connection(id)).transpose()?;
+            let result = if let Some(socket) = socket {
+                managed
+                    .as_ref()
+                    .map_or(&invocation.network, |t| &t.network)
+                    .execute(socket, admission.responses.as_ref(), &invocation.cancel)
+                    .await
+            } else {
+                managed
+                    .as_ref()
+                    .map_or(&invocation.protocols, |t| &t.protocols)
                     .execute(
                         &self.context,
                         generation,
@@ -1124,14 +1176,18 @@ impl Workspace {
                         &invocation.cancel,
                     )
                     .await
-            } else {
-                let request = serde_json::from_value(request).map_err(|_| INVALID)?;
-                invocation
-                    .network
-                    .execute(request, admission.responses.as_ref(), &invocation.cancel)
-                    .await
             };
-            self.context.validate()?;
+            let valid = self.context.validate();
+            if let Some(id) = id {
+                invocation.connection_done(id, result.is_ok() && valid.is_ok());
+            }
+            valid?;
+            if result.as_ref().err().map(String::as_str) == Some(CANCELLED)
+                && managed.as_ref().is_some_and(|t| t.expired())
+                && !invocation.cancel.is_cancelled()
+            {
+                return Err("native.plugins.protocolTimeout".into());
+            }
             return result;
         }
         let parsed: crate::plugin_host::Request =
@@ -1530,7 +1586,9 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
                 },
             );
         }
-        "socketRead" | "socketConnect" | "socketClose" => return Some(FailureOutcome::None),
+        "connection" | "socketRead" | "socketConnect" | "socketClose" => {
+            return Some(FailureOutcome::None);
+        }
         "socketWrite" => {
             return Some(match error {
                 "ipc_invalid_arguments" | "native.plugins.networkLimit" => FailureOutcome::None,
@@ -1705,6 +1763,7 @@ fn validate_definitions(definitions: &Definitions) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum InvocationOrigin {
     Background,
     Scheduled,
@@ -1782,6 +1841,9 @@ impl CapturedPlugin {
                 })
             }),
             progress,
+            origin,
+            connections: generation.connections.clone(),
+            connection_lost: Arc::default(),
             network: network::Network::default(),
             protocols: protocols::Protocols::new(
                 matches!(

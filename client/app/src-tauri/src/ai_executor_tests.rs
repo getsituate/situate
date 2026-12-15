@@ -449,8 +449,12 @@ fn caught_fixture_host_denials_do_not_override_assertions_but_production_errors_
     assert_eq!(failed_assertion["error"], "plugins.checkAssertionFailed");
 }
 
+#[path = "ai_executor_connection_tests.rs"]
+mod connection_tests;
+
 fn generation() -> Generation {
     Generation {
+        connections: Default::default(),
         id: 1,
         plugin_id: "sample".into(),
         revision: Some("checked-revision".into()),
@@ -729,6 +733,9 @@ fn scheduling_is_optional_and_rejects_duplicate_ids() {
 
 fn invocation() -> Invocation {
     Invocation {
+        origin: InvocationOrigin::Background,
+        connections: Default::default(),
+        connection_lost: Arc::default(),
         id: uuid::Uuid::new_v4().to_string(),
         run_id: "manual-action".into(),
         cancel: CancellationToken::new(),
@@ -891,6 +898,9 @@ fn manual_invocation() -> (tempfile::TempDir, Invocation) {
         .create(&id, &fingerprint(b"workspace-session"), "demo", 7, "send")
         .unwrap();
     let invocation = Invocation {
+        origin: InvocationOrigin::Background,
+        connections: Default::default(),
+        connection_lost: Arc::default(),
         id,
         run_id: "manual-action".into(),
         cancel: CancellationToken::new(),

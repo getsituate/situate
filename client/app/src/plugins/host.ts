@@ -6,6 +6,7 @@ import type {
   PluginProcessRequest,
 } from "./types";
 import { binaryNetwork } from "./network";
+import { managedConnections } from "./managed-connections";
 import { protocolCall } from "./protocols/transport";
 import { create as httpServices } from "./protocols/http";
 import { create as oauthServices } from "./protocols/oauth";
@@ -105,6 +106,7 @@ export function createInvocationContext(
           headers: input.headers ?? {},
         }),
     },
+    ...managedConnections(call, signal),
     ...httpServices(protocolCall("http", call)),
     ...oauthServices(protocolCall("oauth", call)),
     ...imapServices(protocolCall("imap", call)),
