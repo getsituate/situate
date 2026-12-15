@@ -8,6 +8,6 @@ Use the [immutable hosting guide](../production/immutable/README.md#website-only
 
 `deploy.mjs check` remains a local build and Compose check. Shared configuration and archive helpers are still used by production tooling. The remaining preview shell scripts and Compose definition are legacy fixtures, not an active deployment path; do not recreate `/opt/situate-reboot` or restore `/config/sites/reboot.caddy` from an old backup. A restored preview snippet would conflict with the canonical redirect.
 
-The existing `reboot` CNAME points to the apex in Hetzner; host replacement does not change it. The former `dns.mjs` command rejects operations without loading credentials, and the retired preview Terraform configuration blocks initialization with released Terraform versions. Do not apply a recovered preview state.
+The existing `reboot` CNAME points to the apex in Hetzner; host replacement does not change it. Manage the record directly in Hetzner. The former `dns.mjs` command rejects operations without loading credentials. Do not apply a recovered preview state.
 
 After edge recovery or website activation, verify the reboot HTTPS response is 301 with the expected production `Location`, including a path and query string. Check that the production home page and both `/releases/current/{download,update}.json` endpoints still respond successfully.

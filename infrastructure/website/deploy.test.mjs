@@ -200,10 +200,6 @@ test("retired preview DNS commands reject operations without invoking Terraform"
     assert.match(result.stderr, /Manage the existing reboot CNAME in Hetzner/);
   }
   assert.equal(existsSync(marker), false);
-  assert.match(
-    readFileSync(new URL("./terraform/retired.tf", import.meta.url), "utf8"),
-    /required_version = "< 0\.0\.0"/,
-  );
 });
 
 test("invalid commands fail before any deployment", async () => {
