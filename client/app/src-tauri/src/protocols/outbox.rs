@@ -29,6 +29,7 @@ struct Connected {
 }
 
 pub(super) struct State {
+    pub(super) session_idle: std::time::Duration,
     sessions: Arc<Mutex<HashMap<Uuid, Connected>>>,
     connections: Arc<Semaphore>,
     pub(super) source: super::SourceActivity,
@@ -39,6 +40,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            session_idle: smtp::IDLE,
             source: super::SourceActivity::default(),
             streams: Arc::default(),
             sessions: Arc::default(),
@@ -119,7 +121,7 @@ impl State {
             return Err(super::CANCELLED.into());
         }
         streams.insert(id, spool);
-        self.expire(&self.streams, id, activity);
+        self.expire(&self.streams, id, activity, smtp::IDLE);
         Ok(Value::String(id.to_string()))
     }
 
@@ -128,12 +130,13 @@ impl State {
         store: &Arc<Mutex<HashMap<Uuid, T>>>,
         id: Uuid,
         mut activity: watch::Receiver<()>,
+        idle: std::time::Duration,
     ) {
         let weak = Arc::downgrade(store);
         let source = self.source.clone();
         tokio::spawn(async move {
             loop {
-                match tokio::time::timeout(smtp::IDLE, activity.changed()).await {
+                match tokio::time::timeout(idle, activity.changed()).await {
                     Ok(Ok(())) => continue,
                     Ok(Err(_)) => return,
                     Err(_) if source.active(smtp::IDLE) => continue,
@@ -168,7 +171,7 @@ impl State {
                 _permit: permit,
             },
         )?;
-        self.expire(&self.sessions, id, activity);
+        self.expire(&self.sessions, id, activity, self.session_idle);
         Ok(reply)
     }
 

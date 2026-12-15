@@ -169,6 +169,7 @@ struct Parked {
 }
 
 pub(super) struct State {
+    pub(super) session_idle: Duration,
     entries: Arc<Mutex<Vec<Parked>>>,
     slots: Arc<Semaphore>,
 }
@@ -176,6 +177,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            session_idle: IDLE,
             entries: Arc::default(),
             slots: Arc::new(Semaphore::new(2)),
         }
@@ -195,7 +197,7 @@ impl State {
         if self.slots.is_closed() {
             return Err(super::CANCELLED.into());
         }
-        let expires = Instant::now() + IDLE;
+        let expires = Instant::now() + self.session_idle;
         let timer = CancellationToken::new();
         entries.push(Parked {
             active,

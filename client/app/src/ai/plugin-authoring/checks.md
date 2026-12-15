@@ -10,9 +10,9 @@ Failed script results retain the successful assertions count and, for a comparis
 
 fixtures may supply files/config/data/credentials maps of flat paths/names to synthetic strings. responses maps exact 'METHOD URL' to {status,body}; unmatched requests fail without real network. processes is at most 128 exact {executable,args?,exitCode,stdout,stderr} fixtures; omitted args means [], unmatched processes never spawn. Attach fixtures to the checks item for the dependency that performs the operation, not merely its consumer. Include meaningful errors and consumer behavior, not just import success. Fixtures/scripts are temporary and never activated. Recovery permits checks and checked activation while unrelated installed plugins remain paused.
 
-For `host.http`, `host.oauth`, `host.imap`, `host.smtp` and `host.websocket`, look up the matching `context.*` group in `sdk-service` for its fixture format. For example, `host.http.request` uses `HTTP GET https://example.invalid/items` with `{status:200,body:JSON.stringify({headers:{etag:['"v1"']},bodyBase64:'b2s='})}` for the text "ok". XML, calendar, contact and MIME conversions run locally on the supplied data.
+For `host.http`, `host.oauth`, `host.imap`, `host.pop3`, `host.smtp` and `host.websocket`, look up the matching `context.*` group in `sdk-service` for its fixture format. For example, `host.http.request` uses `HTTP GET https://example.invalid/items` with `{status:200,body:JSON.stringify({headers:{etag:['"v1"']},bodyBase64:'b2s='})}` for the text "ok". XML, calendar, contact and MIME conversions run locally on the supplied data.
 
-For HTTP, check the response status and consume the body once, or close it. Use the same HTTP fixture for OAuth requests after a synthetic sign-in. Test large transfers with small blocks, including a split header, an early stop and a source failure. Pass an IMAP session's `fetchRaw(message)` to `mime.parseStream` and the result of `mime.compose` as `smtp.send`'s `raw`. A direct HTTP upload can send before its source finishes. Choose `uploadMode: "staged"` when it must not. Never repeat a write when `error.outcome` is `"unknown"`.
+For HTTP, check the response status and consume the body once, or close it. Use the same HTTP fixture for OAuth requests after a synthetic sign-in. Test large transfers with small blocks, including a split header, an early stop and a source failure. Pass `session.fetchRaw(message)` to `mime.parseStream`. For a draft, pass the output of `mime.compose` to `session.append` with the `\Draft` flag. Test saving without an SMTP fixture. For sending, pass the composed bytes as `smtp.send`'s `raw`. A direct HTTP upload can send before its source finishes. Choose `uploadMode: "staged"` when it must not. Never repeat a write when `error.outcome` is `"unknown"`.
 
 For sockets, use `TCP host:port` or `TLS host:port` with status 200 and a JSON string of ordered steps, for example:
 
@@ -25,7 +25,7 @@ For sockets, use `TCP host:port` or `TLS host:port` with status 200 and a JSON s
 }
 ```
 
-Await each host operation before starting the next, just as in live service calls. Use standard padded Base64 for fixture bytes. Here the service must write bytes 1 and 2 before reading 0 and 255. A short read leaves the remainder for the next read. Exhausted reads return null. Missing fixtures, wrong operation order and mismatched writes fail without live access.
+One read and one write may overlap. To make a read wait for a concurrent write, replace the `write` step with `waitForWrite`. At a STARTTLS upgrade, add a `tls` step with the offered `alpnProtocols`, selected `alpnProtocol` and `clientIdentity` credential names, as applicable. Use standard padded Base64 for fixture bytes. Here the service must write bytes 1 and 2 before reading 0 and 255. A short read leaves the remainder for the next read. Exhausted reads return null. Missing fixtures, wrong operation order and mismatched writes fail without live access.
 
 ## Activation outcomes
 

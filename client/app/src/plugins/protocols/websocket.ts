@@ -228,8 +228,10 @@ export function create(call: ProtocolCall): Services {
             : !options?.protocols?.includes(protocol))
         )
           throw serviceError("native.plugins.networkFailed");
-        return bindConnection(connection(call, id, limit, protocol), (request) =>
-          connection(protocolCall("websocket", request), id, limit, protocol),
+        return bindConnection(
+          connection(call, id, limit, protocol),
+          (request) =>
+            connection(protocolCall("websocket", request), id, limit, protocol),
         );
       },
     },

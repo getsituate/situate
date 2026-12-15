@@ -569,8 +569,26 @@ async fn authenticated_socket_uses_https_origin_and_blocks_token_echoes() {
 async fn negotiates_one_offered_protocol_and_sends_custom_headers() {
     use tokio_tungstenite::{
         accept_hdr_async,
-        tungstenite::handshake::server::{Request as Upgrade, Response},
+        tungstenite::handshake::server::{Callback, ErrorResponse, Request, Response},
     };
+
+    struct SelectProtocol(&'static str);
+
+    impl Callback for SelectProtocol {
+        fn on_request(
+            self,
+            req: &Request,
+            mut response: Response,
+        ) -> Result<Response, ErrorResponse> {
+            assert_eq!(req.headers()["x-room"], "green");
+            assert_eq!(req.headers()["sec-websocket-protocol"], "chat-v1, chat-v2");
+            response
+                .headers_mut()
+                .insert("sec-websocket-protocol", self.0.parse().unwrap());
+            Ok(response)
+        }
+    }
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/chat", listener.local_addr().unwrap());
     for protocol in ["chat-v2", "not-offered"] {
@@ -578,16 +596,9 @@ async fn negotiates_one_offered_protocol_and_sends_custom_headers() {
         let request = json!({"action":"open","input":{"url":url,"headers":{"X-Room":"green"},"protocols":["chat-v1","chat-v2"]}});
         let peer = async {
             let (tcp, _) = listener.accept().await.unwrap();
-            accept_hdr_async(tcp, |req: &Upgrade, mut response: Response| {
-                assert_eq!(req.headers()["x-room"], "green");
-                assert_eq!(req.headers()["sec-websocket-protocol"], "chat-v1, chat-v2");
-                response
-                    .headers_mut()
-                    .insert("sec-websocket-protocol", protocol.parse().unwrap());
-                Ok(response)
-            })
-            .await
-            .unwrap()
+            accept_hdr_async(tcp, SelectProtocol(protocol))
+                .await
+                .unwrap()
         };
         let (opened, _peer) = timeout(WAIT, async { tokio::join!(state.live(request), peer) })
             .await

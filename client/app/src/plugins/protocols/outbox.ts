@@ -15,7 +15,8 @@ import {
   type MimeStreamEvent,
   type MimeStreamHeader,
 } from "./mime-stream";
-import type { ProtocolCall } from "./transport";
+import { bindConnection } from "../connection-binding";
+import { protocolCall, type ProtocolCall } from "./transport";
 
 export interface MimeMailbox {
   readonly address: string;
@@ -180,19 +181,46 @@ function settings({
   };
 }
 
-export function create(call: ProtocolCall): Services {
-  async function submit<T>(action: string, input: unknown, raw: ByteSource) {
-    const id = await call<string>(action, input);
-    try {
-      for await (const chunk of blocks(raw)) {
-        await call<null>("writeSendStream", { id, chunk: encodeBytes(chunk) });
-      }
-    } catch (error) {
-      await call("abortSendStream", { id }).catch(() => undefined);
-      throw error;
+async function submit<T>(
+  call: ProtocolCall,
+  action: string,
+  input: unknown,
+  raw: ByteSource,
+) {
+  const id = await call<string>(action, input);
+  try {
+    for await (const chunk of blocks(raw)) {
+      await call<null>("writeSendStream", { id, chunk: encodeBytes(chunk) });
     }
-    return call<T>("finishSendStream", { id });
+  } catch (error) {
+    await call("abortSendStream", { id }).catch(() => undefined);
+    throw error;
   }
+  return call<T>("finishSendStream", { id });
+}
+
+function session(
+  call: ProtocolCall,
+  id: string,
+  capabilities: string[],
+): SmtpSession {
+  const command = (verb: string, argument?: string) =>
+    call<SmtpReply>("command", { id, verb, argument });
+  return {
+    capabilities,
+    send: ({ envelope, raw }) =>
+      submit<SmtpResult>(call, "openSessionStream", { id, envelope }, raw),
+    command,
+    verify: (mailbox) => command("VRFY", mailbox),
+    expand: (list) => command("EXPN", list),
+    help: (topic) => command("HELP", topic),
+    noop: () => call("noop", { id }),
+    reset: () => call("reset", { id }),
+    close: () => call("close", { id }),
+  };
+}
+
+export function create(call: ProtocolCall): Services {
   return {
     mime: {
       compose: (draft) => managedStream(compose(call, draft)),
@@ -224,6 +252,7 @@ export function create(call: ProtocolCall): Services {
       async send(submission) {
         const { from, to } = submission.envelope;
         await submit<null>(
+          call,
           "openSendStream",
           { ...settings(submission), envelope: { from, to } },
           submission.raw,
@@ -234,20 +263,9 @@ export function create(call: ProtocolCall): Services {
           id: string;
           capabilities: string[];
         }>("connect", settings(connection));
-        const command = (verb: string, argument?: string) =>
-          call<SmtpReply>("command", { id, verb, argument });
-        return {
-          capabilities,
-          send: ({ envelope, raw }) =>
-            submit<SmtpResult>("openSessionStream", { id, envelope }, raw),
-          command,
-          verify: (mailbox) => command("VRFY", mailbox),
-          expand: (list) => command("EXPN", list),
-          help: (topic) => command("HELP", topic),
-          noop: () => call("noop", { id }),
-          reset: () => call("reset", { id }),
-          close: () => call("close", { id }),
-        };
+        return bindConnection(session(call, id, capabilities), (request) =>
+          session(protocolCall("outbox", request), id, capabilities),
+        );
       },
     },
   };

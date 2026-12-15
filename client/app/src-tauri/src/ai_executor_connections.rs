@@ -54,7 +54,10 @@ impl Drop for Entry {
     fn drop(&mut self) {
         self.transports.network.stop();
         if let Some(error) = self.transports.protocols.stop() {
-            self.lost.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+            self.lost
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert(error);
         }
         self.changed.notify_one();
     }
@@ -148,6 +151,7 @@ impl Invocation {
                 }
                 let id = Uuid::new_v4().to_string();
                 let changed = Arc::new(Notify::new());
+                let idle = Duration::from_millis(idle_timeout_ms);
                 entries.insert(
                     id.clone(),
                     Entry {
@@ -156,8 +160,11 @@ impl Invocation {
                         caller: self.caller.clone(),
                         owner: Some(self.id.clone()),
                         lost: self.connection_lost.clone(),
-                        transports: Arc::default(),
-                        idle: Duration::from_millis(idle_timeout_ms),
+                        transports: Arc::new(Transports {
+                            protocols: protocols::Protocols::managed(idle),
+                            ..Default::default()
+                        }),
+                        idle,
                         ready: false,
                         pending: 0,
                         deadline: Some(Instant::now() + SETUP),
@@ -257,7 +264,11 @@ impl Invocation {
         let park = matches!(state.terminal, Some(Terminal::Result(_)))
             && !self.cancel.is_cancelled()
             && state.pending == 0
-            && self.connection_lost.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+            && self
+                .connection_lost
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
             && !state.has_failed_host_effect();
         self.connections
             .0
@@ -267,13 +278,20 @@ impl Invocation {
                 if entry.owner.as_ref() != Some(&self.id) {
                     return true;
                 }
-                if !park || !entry.ready || entry.pending != 0 || entry.transports.protocols.mailbox_write_pending() {
+                if !park
+                    || !entry.ready
+                    || entry.pending != 0
+                    || entry.transports.protocols.mailbox_write_pending()
+                {
                     return false;
                 }
                 entry.owner = None;
                 true
             });
-        self.connection_lost.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.connection_lost
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 }
 

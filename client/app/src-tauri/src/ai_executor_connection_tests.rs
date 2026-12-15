@@ -43,14 +43,17 @@ async fn only_the_opted_in_socket_keeps_its_position_across_invocations() {
             body: r#"[{"read":"YWI="}]"#.into(),
         },
     )]);
-    let connect = || network::Request::Connect {
-        host: "test.invalid".into(),
-        port: 1234,
-        tls: false,
+    let connect = || {
+        serde_json::from_value(json!({
+            "operation":"socketConnect","host":"test.invalid","port":1234,"tls":false
+        }))
+        .unwrap()
     };
-    let read = |result: &Value| network::Request::Read {
-        socket_id: result["socketId"].as_str().unwrap().into(),
-        max_bytes: 1,
+    let read = |result: &Value| {
+        serde_json::from_value(json!({
+            "operation":"socketRead","socketId":result["socketId"],"maxBytes":1
+        }))
+        .unwrap()
     };
     let ordinary = first
         .network

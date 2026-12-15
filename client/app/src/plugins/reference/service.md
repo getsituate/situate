@@ -196,9 +196,37 @@ Read an original during a Library document-source invocation.
 
   Read an original from an HTTP URL with supplied headers.
 
+## `context.connections`
+
+Keep a connection between calls to the same plugin service. Store only the lease in memory. It is not serializable and cannot outlive this plugin instance. Ordinary connections still end with the call.
+
+- `context.connections.open`
+
+  ```text
+  <T extends Connection>({ account, idleTimeoutMs }: ConnectionOptions, connect: (services: ConnectionOpeners) => Promise<T>) => Promise<{ lease: ConnectionLease<T>; connection: T; }>
+  ```
+
+  Supply a stable account key and a callback that opens and returns one IMAP, POP3 or SMTP session, HTTP response, WebSocket or TCP/TLS socket. The callback receives the managed openers. Setup has 60 seconds. Keep at most 16 leases. idleTimeoutMs defaults to 300000 and accepts 1–1800000. Transport timeouts and server limits still apply.
+
+- `context.connections.resume`
+
+  ```text
+  <T extends Connection>(lease: ConnectionLease<T>, account: string) => Promise<T>
+  ```
+
+  In a later call with the same account, caller and execution mode, obtain a fresh handle to the existing transport. Only one invocation can use it at a time. Resume does not reconnect or replay a request. Discard an expired lease. Check the remote state before repeating an interrupted write.
+
+- `context.connections.release`
+
+  ```text
+  (lease: ConnectionLease<Connection>, account: string) => Promise<void>
+  ```
+
+  End the lease and close its transport. Use the same account key. This does not undo earlier changes or confirm a pending write.
+
 ## `context.http`
 
-HTTP(S) and DAV. Use a URL without credentials or fragment (8192 bytes max), up to 32 request headers (16 KiB total), and HTTPS for secrets. Do not set host, framing, proxy, upgrade or method override headers. Response headers use lowercase names and arrays of values (64 KiB total). Inspect status, including 3xx and errors. Only GET and HEAD without OAuth support followSameOrigin: true (up to five redirects; off by default). Up to eight open transfers per invocation. Live requests allow 30 seconds to connect and 30 seconds without progress during I/O. For OAuth, pass auth: {type: 'oauth', connection: 'account'} instead of an Authorization header. The host checks the target and supplies the token without exposing it to the plugin. OAuth requires HTTPS and identity encoding; omit Cookie, Authorization and Accept-Encoding. No retries. If a write fails, verify the remote state before trying again. Checks never go live: use responses['HTTP METHOD URL'] = {status: 200, body: JSON.stringify({headers: {'ETag': ['v1']}, bodyBase64: 'b2s='})}. Use the exact input URL, uppercase method and standard padded Base64 for all bodies (empty: ''). Headers are optional. Provide each redirect target at its resolved URL.
+HTTP(S) and DAV. Use a URL without credentials or fragment (8192 bytes max), up to 32 request headers (16 KiB total), and HTTPS for secrets. Do not set host, framing, proxy, upgrade or method override headers. Response headers use lowercase names and arrays of values (64 KiB total). Inspect status, including 3xx and errors. Only GET and HEAD without OAuth support followSameOrigin: true (up to five redirects; off by default). Up to eight open transfers per invocation. Live requests allow 30 seconds to connect and 30 seconds without network progress by default. Set idleTimeoutMs (integer, 1–3600000) to change the I/O deadline for the request and response, not the connection or source iterator deadline. For OAuth, pass auth: {type: 'oauth', connection: 'account'} instead of an Authorization header. The host checks the target and supplies the token without exposing it to the plugin. OAuth requires HTTPS and identity encoding; omit Cookie, Authorization and Accept-Encoding. No retries. If a write fails, verify the remote state before trying again. Checks never go live: use responses['HTTP METHOD URL'] = {status: 200, body: JSON.stringify({headers: {'ETag': ['v1']}, bodyBase64: 'b2s='})}. Use the exact input URL, exact method case and standard padded Base64 for all bodies (empty: ''). Headers are optional. Provide each redirect target at its resolved URL.
 
 - `context.http.request`
 
@@ -206,11 +234,43 @@ HTTP(S) and DAV. Use a URL without credentials or fragment (8192 bytes max), up 
   (input: HttpOptions) => Promise<HttpResponse>
   ```
 
-  GET is the default. Omit body for GET and HEAD. Send UTF-8 text, a Uint8Array or an async iterable of nonempty Uint8Array chunks. Set Content-Type when needed. Streams and bodies over 1 MiB require a write method and cannot follow redirects. They have no total size limit. Direct upload (default) sends as the source yields data. Use uploadMode: 'staged' to buffer on temporary disk before sending, for example to validate the entire source or supply Content-Length. Custom iterators must yield within 30 seconds per pull. Pass SDK streams directly to use their transport progress deadlines. A direct upload can stop early on a server response. Cancellation or failure cannot undo bytes already sent. Inspect status and ok (200–299). Consume the response once: iterate body for arbitrary sizes, or await bytes(), text() (UTF-8) or json() for up to 1 MiB. Breaking iteration closes the body. Await close() to discard an unread body or cancel a pending read. Repeated close() calls are safe. Invocation end closes remaining transfers.
+  GET is the default. Method names are case-sensitive HTTP tokens, including DAV and provider extensions. CONNECT, TRACE, TRACK and PRI are unavailable in any case. Treat extensions as writes if the outcome is uncertain. Omit body for GET and HEAD. Send UTF-8 text, a Uint8Array or an async iterable of nonempty Uint8Array chunks. Set Content-Type when needed. Streams and bodies over 1 MiB work with any body-capable method, including REPORT and PROPFIND, without redirects. They have no total size limit. Direct upload (default) sends as the source yields data. Use uploadMode: 'staged' to buffer on temporary disk before sending, for example to validate the entire source or supply Content-Length. Custom iterators must yield within 30 seconds per pull. Pass SDK streams directly to use their transport progress deadlines. A direct upload can stop early on a server response. Cancellation or failure cannot undo bytes already sent. Inspect status and ok (200–299). Consume the response once: iterate body for arbitrary sizes, or await bytes(), text() (UTF-8) or json() for up to 1 MiB. Breaking iteration closes the body. Await close() to discard an unread body or cancel a pending read. Repeated close() calls are safe. Invocation end closes remaining transfers.
 
 ## `context.oauth`
 
-Register a public native OAuth 2.0 client with the provider. Supply its clientId, 1–64 scopes and trusted HTTPS endpoints without queries, fragments or credentials. No discovery, client secrets or pasted tokens. Set resourceOrigin to the trusted API origin, e.g. https://api.example. Keep the entire client configuration, including scope order, unchanged for a connection (1–110 ASCII letters, digits, dots, underscores or hyphens; not . or ..). Use a separate connection per account. After sign-in, call context.http.request({auth:{type:"oauth", connection:client.connection}, url}) with an absolute HTTPS URL on resourceOrigin. Situate refreshes expired tokens via tokenUrl before sending the request. If the refresh outcome is uncertain, revoke or remove the connection and sign in again. Check the outcome of an interrupted write before retrying. Tokens stay in this plugin's device-local credentials. To use OAuth for mail, specify up to 16 trusted mailServers before sign-in. Each must match the protocol, host (including case), port and TLS mode exactly. Omit mailServers to deny mail access. The stored client configuration and tokens together must fit in 16 KiB. Token responses must be JSON with access_token, token_type Bearer, positive integer expires_in in seconds, optional refresh_token and, if present, the requested scope set. Checks use only responses keyed by the exact normalized HTTPS URL, each {status: number, body: string}; encode JSON as text. Missing fixtures fail. No live fallback, redirects or automatic request retries.
+Register an OAuth 2.0 client with the provider. Supply its clientId, 1–64 scopes and trusted HTTPS endpoints without queries, fragments or credentials. For a confidential client, set clientAuth to {method: "client_secret_basic", credential: "app-key"} or use client_secret_post. Store the secret separately under that plugin credential name. Never include secrets or pasted tokens in the configuration. Set resourceOrigin to the trusted API origin, e.g. https://api.example. List up to 15 more trusted HTTPS origins in additionalResourceOrigins. Each origin includes the port. Keep the entire client configuration, including scope order, unchanged for a connection (1–110 ASCII letters, digits, dots, underscores or hyphens; not . or ..). Use a separate connection per account. After sign-in, call context.http.request({auth:{type:"oauth", connection:client.connection}, url}) with an absolute HTTPS URL on a trusted origin. Situate uses the refresh token, when available, to renew expired access via tokenUrl before sending the request. If the refresh outcome is uncertain, revoke or remove the connection and sign in again. Check the outcome of an interrupted write before retrying. Tokens stay in this plugin's device-local credentials. To use OAuth for mail, specify up to 16 trusted mailServers before sign-in. Each must match the protocol, host (including case), port and TLS mode exactly. Omit mailServers to deny mail access. The stored client configuration and tokens together must fit in 16 KiB. Token responses must be JSON with access_token, token_type Bearer, positive integer expires_in in seconds, optional refresh_token and, if present, the requested scope set. Checks use only responses keyed by the exact normalized HTTPS URL, each {status: number, body: string}; encode JSON as text. Missing fixtures fail. No live fallback, redirects or automatic request retries.
+
+- `context.oauth.discover`
+
+  ```text
+  (issuer: string, format?: "oauth" | "openid") => Promise<OAuthMetadata>
+  ```
+
+  Read OAuth authorization server metadata for an exact HTTPS issuer. For https://login.example/realm the default GET path is /.well-known/oauth-authorization-server/realm. Pass 'openid' for /realm/.well-known/openid-configuration. Check the returned endpoints against the provider you trust before copying them into the client. Discovery neither grants access nor changes a connection.
+
+- `context.oauth.clientCredentials`
+
+  ```text
+  (client: OAuthClient) => Promise<true>
+  ```
+
+  Use clientAuth to obtain a grant for the application on an empty connection. No browser or user sign-in. If the provider issues no refresh token, remove the expired connection before requesting a new grant.
+
+- `context.oauth.introspect`
+
+  ```text
+  (client: OAuthClient, token?: "access_token" | "refresh_token") => Promise<OAuthIntrospection>
+  ```
+
+  Check the stored access token (default) or refresh token at the configured introspectionUrl without refreshing it. Returns active and, when active and supplied, Unix timestamps in seconds. Checks need JSON text with a boolean active and optional exp, iat and nbf.
+
+- `context.oauth.exchange`
+
+  ```text
+  (source: string, client: OAuthClient, audience?: string) => Promise<true>
+  ```
+
+  Exchange the source connection's access token for a separate bearer grant (RFC 8693). Use an empty target connection with the same tokenUrl, issuer, clientId and clientAuth. The target resourceOrigin and scopes become resource and scope; pass audience separately, not in tokenParams. Checks need a distinct token and issued_token_type 'urn:ietf:params:oauth:token-type:access_token' in the tokenUrl fixture.
 
 - `context.oauth.authorize`
 
@@ -218,7 +278,7 @@ Register a public native OAuth 2.0 client with the provider. Supply its clientId
   (client: OAuthClient) => Promise<true>
   ```
 
-  From a user action on desktop, open authorizationUrl in the system browser and wait up to five minutes for sign-in. Register http://127.0.0.1:<dynamic port>/callback and enable authorization code with S256 PKCE. For providers returning iss, set issuer to its exact HTTPS value. Different authorization and token origins require iss. The connection must be empty. Checks skip the browser and loopback listener and use the tokenUrl fixture, e.g. {status:200,body:'{"access_token":"synthetic-access","token_type":"Bearer","expires_in":3600}' }.
+  From a user action on desktop, open authorizationUrl in the system browser and wait up to five minutes for sign-in. Register http://127.0.0.1:<dynamic port>/callback and enable authorization code with S256 PKCE. For providers returning iss, set issuer to its exact HTTPS value. Different authorization and token origins require iss. The connection must be empty. Set authorizationParams for browser parameters such as prompt and login_hint. Set tokenParams for provider-specific fields on token requests, including refresh. Use up to 64 non-secret parameters in total. Do not override OAuth fields such as state, scope, redirect_uri or PKCE values. Checks skip the browser and loopback listener and use the tokenUrl fixture, e.g. {status:200,body:'{"access_token":"synthetic-access","token_type":"Bearer","expires_in":3600}' }.
 
 - `context.oauth.beginDevice`
 
@@ -262,7 +322,7 @@ Register a public native OAuth 2.0 client with the provider. Supply its clientId
 
 ## `context.imap`
 
-Read IMAP mail over verified TLS or mandatory STARTTLS. Use a host name, port, username and device-local credential key, never the secret. Password authentication is the default. Use xoauth2 for a separately managed bearer token. For auth: 'oauth', credential is the connection name from context.oauth. Include the exact IMAP server in mailServers when signing in, including for synthetic sign-in during checks. Use printable ASCII for mailbox names and search strings (1–1024 bytes each).
+Access IMAP mail over verified TLS or mandatory STARTTLS. Use a host name, port, username and device-local credential key, never the secret. Password authentication is the default. Use xoauth2 for a separately managed bearer token. For auth: 'oauth', credential is the connection name from context.oauth. Include the exact IMAP server in mailServers when signing in, including for synthetic sign-in during checks. Use capabilities() before optional commands and enable() for features that require negotiation. Use modified UTF-7 names on rev1 and UTF-8 after negotiating rev2 or UTF8=ACCEPT.
 
 - `context.imap.connect`
 
@@ -270,13 +330,37 @@ Read IMAP mail over verified TLS or mandatory STARTTLS. Use a host name, port, u
   (connection: ImapConnection) => Promise<ImapSession>
   ```
 
-  Open one authenticated session. Await one operation at a time and call await session.close() in finally. Up to two sessions can stay open. Each setup step, wait for I/O and idle session expires after 60 seconds. No automatic retries. Each protocol phase allows 2 MiB and 2048 responses, at most 1088 KiB per response.
+  Open one authenticated session. Run one operation at a time and await session.close() in finally. close() drops the socket without expunging; logout() sends LOGOUT first. At most two sessions. Setup steps and stalled I/O expire after 60 seconds. idleTimeoutMs controls how long an unused session stays open (1–1800000 ms, default 60000). idle(ms) waits for input or 1–1740000 ms before sending DONE and collecting updates. Cancelling the invocation interrupts the wait. No automatic retries. If a write loses its completion, check server state before repeating it.
 
-Use session.listMailboxes() for up to 512 mailboxes with attributes. Pass names unchanged (IMAP modified UTF-7). Iterate with for await (const message of session.search({ mailbox: 'INBOX', unseen: true })) to read highest UIDs first. Optional subject, from and unseen filters combine by AND. A positive integer limit stops after that many matches; omit it for all matches. Each search covers the mailbox at opening, excluding later arrivals. An expunge invalidates the search.
+Use session.listMailboxes() for up to 512 mailboxes with attributes. Pass names unchanged (IMAP modified UTF-7). Iterate with for await (const message of session.search({ mailbox: 'INBOX', unseen: true })) to read highest UIDs first. All supplied filters combine by AND. For example, use flagged: true and deleted: false for flagged messages not marked for removal. A positive integer limit stops after that many matches; omit it for all matches. Each search covers the mailbox at opening, excluding later arrivals. An expunge invalidates the search.
 
-Inside the loop, await session.fetchMetadata(message) for flags, byte size and RFC 3339 internal date, or iterate session.fetchRaw(message) for MIME bytes in blocks of up to 512 KiB. Neither marks mail read. Finish or break the raw loop before fetching another message. Finish or break the search before changing mailboxes or starting another search. Keep the mailbox, uidValidity and uid together for this account. Discard partial data on failure. If UIDVALIDITY changes, search again in a new session.
+Inside the loop, await session.fetchMetadata(message) for flags, byte size and RFC 3339 internal date, or iterate session.fetchRaw(message) for MIME bytes in blocks of up to 512 KiB. Neither marks mail read. Finish or break the raw loop before fetching another message. Finish or break the search before changing mailboxes or starting another search. Keep the mailbox, uidValidity and uid together for this account. Discard partial data on failure. If UIDVALIDITY changes, search again in a new session. These rev1 helpers use printable ASCII inputs (1–1024 bytes), up to 2 MiB and 2048 responses per phase, 1088 KiB per response. Dates in search use IMAP format, e.g. 1-Feb-2026.
 
-Checks: set responses["imap.connect"] = {status: 200, body: "<post-authentication replies in call order>"}. Other statuses fail. For listMailboxes append "* LIST () NIL INBOX\r\nL OK done\r\n". For each search or a fetch that selects a different or first mailbox append "* 4 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\nE OK [READ-ONLY] done\r\n". For each search window (up to 4096 positions) append "* SEARCH 42\r\nS OK done\r\n". For fetchMetadata append "* 1 FETCH (UID 42 FLAGS () RFC822.SIZE 3 INTERNALDATE \"17-Jul-2025 15:10:22 +0200\")\r\nF OK done\r\n". For fetchRaw append "* 1 FETCH (UID 42 RFC822.SIZE 3 BODY[]<0> {3}\r\nabc)\r\nF OK done\r\n". Count literal lengths and subsequent offsets in bytes. No reply is needed for close.
+Use const box = await session.select("INBOX") to request writes or examine("INBOX") for read-only access. Check box.readOnly. Pass box to uidSearch, sort, thread, expunge or closeMailbox. For UID operations pass {mailbox: box.mailbox, uidValidity: box.uidValidity, uids: [42]} or one ImapMessage. The selection must match. unselect() leaves messages intact. expunge(box) and closeMailbox(box) permanently remove ALL messages flagged \\Deleted in a writable mailbox; closeMailbox also deselects the mailbox. uidExpunge limits removal to the specified UIDs. Inspect response codes such as MODIFIED before assuming a conditional STORE changed every message. COPYUID sets remain compressed strings. append("Drafts", bytes, {flags:["\\\\Draft"]}) accepts a MIME byte stream and returns message when APPENDUID is available. Sources must not use the busy session. Literals are staged in temporary files, then sent with their exact lengths.
+
+list, uidSearch, fetch and command return async iterables. Strings are quoted, {atom:"UNSEEN"} sends a token, arrays group arguments in parentheses, and {literal:bytes} streams bytes. For example, iterate session.uidSearch(box, [{atom:"FROM"}, "reader"], ["ALL"]) or session.fetch(message, [{section:"HEADER"}]). A section defaults to PEEK; markSeen requests a non-PEEK fetch. Events contain line without CRLF or data with literal bytes. continuation marks a line following a literal. Process unsolicited updates and match FETCH UIDs, not sequence numbers. Consume through the tagged completion; breaking early discards the connection. A failed operation may close the session. command("X-EXAMPLE", args) treats the operation as a possible write and clears the cached selection; reselect before typed UID operations. Extensions requiring custom continuation exchanges are not supported. Up to 64 outgoing literals, 256 KiB per line, 512 KiB per response block. For large results use a streaming command rather than a collected result (2048 parts or 2097152 UTF-16 code units).
+
+Checks: set responses["imap.connect"] = {status: 200, body: "<post-authentication replies in call order>"}. Other statuses fail. For listMailboxes append "* LIST () NIL INBOX\r\nL OK done\r\n". For each search or a fetch that selects a different or first mailbox append "* 4 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\nE OK [READ-ONLY] done\r\n". For each search window (up to 4096 positions) append "* SEARCH 42\r\nS OK done\r\n". For fetchMetadata append "* 1 FETCH (UID 42 FLAGS () RFC822.SIZE 3 INTERNALDATE \"17-Jul-2025 15:10:22 +0200\")\r\nF OK done\r\n". For fetchRaw append "* 1 FETCH (UID 42 RFC822.SIZE 3 BODY[]<0> {3}\r\nabc)\r\nF OK done\r\n". Count literal lengths and subsequent offsets in bytes. No reply is needed for close. New commands use tag X. For select use "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\nX OK [READ-WRITE] done\r\n". For append use "+ ready\r\nX OK [APPENDUID 7 42] stored\r\n".
+
+## `context.pop3`
+
+Read and manage a POP3 mailbox over verified TLS (security: 'tls') or mandatory STLS ('starttls'). Supply the host, port, username and device-local credential name. Use password authentication by default, 'xoauth2' for a separately managed bearer token or 'oauth' for a context.oauth connection. Both token modes require SASL XOAUTH2. For OAuth, include the exact POP3 server in mailServers before sign-in, including during checks.
+
+- `context.pop3.connect`
+
+  ```text
+  (connection: Pop3Connection) => Promise<Pop3Session>
+  ```
+
+  Open up to two sessions. Setup and each command or page time out after 60 seconds. Idle sessions expire after 60 seconds unless opened through context.connections. Await one operation at a time. Always call await session.disconnect() in finally. It closes the socket without committing deletions.
+
+Use capabilities() for CAPA and stat() for message count and total bytes. Iterate list() for sizes or uidl() for server IDs. Pass a positive message number to either to read just that entry. Finish listing before issuing another command. Message numbers apply only to this session. Iterate retr(message) for MIME bytes or top(message, lines) for headers and the first lines of the body. The streams preserve CRLF and remove POP3 dot stuffing. Each wire line can occupy up to 256 KiB. Discard partial data on failure. Breaking a stream with unread server data disconnects the session.
+
+Use noop() to keep the session active. dele(message) marks a message for deletion. rset() clears all marks. Only call quit() when ready to commit and close. Even a negative QUIT reply can mean some messages were removed. Check the mailbox before retrying an uncertain change.
+
+For a transaction extension, pass extension({name: 'X-INFO', args: ['1'], multiline: true}). Match multiline to the server's reply format. Use a command name starting with a letter and containing ASCII letters, digits or hyphens, and separate printable ASCII arguments without spaces. The command can occupy up to 253 bytes. Use the dedicated methods for standard commands. The result contains the text after +OK and any dot-decoded UTF-8 lines. CAPA and extensions allow 2048 lines and 128 KiB of text, up to 4096 bytes per wire line. A rejected command other than QUIT leaves the session open.
+
+Checks: set responses["pop3.connect"] = {status: 200, body: "+OK 1 5\r\n+OK\r\nabc\r\n.\r\n"} for stat() followed by retr(1). Supply post-authentication replies in call order. Append a reply for quit() but none for disconnect(). Missing fixtures and other statuses fail.
 
 ## `context.mime`
 
@@ -288,7 +372,7 @@ Create and read EML messages locally, including during checks. ByteSource accept
   (draft: MimeDraft) => ByteStream
   ```
 
-  Return a single-use EML byte stream with Date, Message-ID and encoded headers. Supply from, at least one to mailbox, subject and text or html. Supply both for multipart/alternative. Each body accepts a string or UTF-8 bytes. Use bare ASCII addresses with optional display names and at most 100 recipients including cc. Header values must not contain controls. UTF-8 byte limits: subject 512, name 256, filename 200. Supply attachments as an array or async iterable. Each needs a simple filename, a media type without parameters (not multipart or message) and raw bytes. Pass the stream directly to smtp.send as raw. Stopping iteration closes the active source.
+  Return a single-use EML byte stream with Date, Message-ID and encoded headers. Supply from, subject, to (an empty array is valid for drafts) and text or html. Drafts can retain bcc. Remove bcc before composing for SMTP and include blind recipients only in the envelope. Set dateUnixSeconds (UTC, 1970–9999), messageId, inReplyTo and references to preserve a thread. Use bare IDs such as note@example.test, without angle brackets. Supply custom headers as name/value pairs; do not override message, trace or MIME fields. For nested content, replace text, html and attachments with body. A multipart node takes a subtype such as related and a nonempty array or async iterable of parts. Nest up to 12 levels. A bytes part can omit filename and disposition. Use parameters for ASCII media type parameters such as charset or the root type of multipart/related; the composer chooses boundaries. Set disposition to inline and contentId to a bare ID for cid: links. Supply both for multipart/alternative. Each body accepts a string or UTF-8 bytes. Use bare ASCII addresses with optional display names and at most 100 recipients including cc and bcc. Header values must not contain controls. UTF-8 byte limits: subject 512, name 256, filename 200. Supply attachments as an array or async iterable. Each needs a simple filename, a media type without parameters (not multipart or message) and raw bytes. Pass the stream directly to smtp.send as raw. Stopping iteration closes the active source.
 
 - `context.mime.parse`
 
@@ -296,7 +380,7 @@ Create and read EML messages locally, including during checks. ByteSource accept
   (raw: ByteSource) => Promise<MimeMessage>
   ```
 
-  Decode up to 1 MiB of EML into mailboxes, subject, text, html and binary attachments. Use parseStream for larger messages. Missing body formats and subject are null; unnamed files have an empty filename. Treat all output as untrusted: do not render HTML or use filenames as paths. Limits: 64 KiB of top-level headers, 1024 headers, 128 parts, 32 attachments, 12 nesting levels and 100 mailboxes per returned address list. Damaged MIME structure or decoding errors can reject the message.
+  Decode up to 1 MiB of EML into mailboxes (including bcc), subject, bare thread IDs, dateUnixSeconds, unfolded headers with lowercase names, text, html and binary attachments with optional contentId. Header values retain encoded words. Use parseStream for larger messages. Missing body formats and subject are null; unnamed files have an empty filename. Treat all output as untrusted: do not render HTML or use filenames as paths. Limits: 64 KiB of top-level headers, 1024 headers, 128 parts, 32 attachments, 12 nesting levels and 100 mailboxes per returned address list. Damaged MIME structure or decoding errors can reject the message.
 
 - `context.mime.parseStream`
 
@@ -309,6 +393,14 @@ Create and read EML messages locally, including during checks. ByteSource accept
 ## `context.smtp`
 
 Submit one message to an authenticated SMTP server using verified implicit TLS (tls) or required STARTTLS (starttls). Use a bare host and explicit port. credential names a device-local plugin credential: a password by default or a bearer token for auth: 'xoauth2'. For auth: 'oauth', set credential to the context.oauth connection name and include this exact SMTP server in mailServers at sign-in. Never pass a secret directly.
+
+- `context.smtp.connect`
+
+  ```text
+  (connection: SmtpConnection) => Promise<SmtpSession>
+  ```
+
+  Authenticate once and await one operation at a time. Read capabilities as EHLO lines without the greeting. Use verify (VRFY), expand (EXPN), help, noop, reset and close. Use command(verb, argument) for a single-line extension; transport changes, authentication and message transactions use dedicated operations. Negative command replies have a code and no lines. Session send takes raw and envelope with the same staging rules as smtp.send. Use null from for a null reverse path. Set size to announce the staged byte count. DSN requires server support: set envelopeId and returnContent, and use recipient objects for notify and originalRecipient. Extra parameters use a keyword and an optional wire-encoded value. Inspect recipients in input order for RCPT codes. Unless allowPartial is true, any rejected recipient prevents DATA. accepted means the server accepted DATA for recipients with codes 250–252, not that it delivered mail. Never replay a send after interruption or an unknown outcome. Reconnect after errors. Up to four sessions per invocation expire after 60 idle seconds. Checks use the same URL and status as send, with an empty body or JSON containing optional capabilities, recipientCodes and commandLines arrays.
 
 - `context.smtp.send`
 
@@ -380,19 +472,27 @@ Read and write one VCARD with VERSION:3.0 or VERSION:4.0 locally, including duri
 
 ## `context.websocket`
 
-Await each operation before starting the next. Keep up to 8 sockets open per invocation. Closing a socket frees its slot. Allow 15 seconds to open a connection and 15 seconds without progress while sending or receiving. A timeout or transport failure drops the socket; a send may already have reached the peer. No redirects, retries or background reconnects. Checks use responses keyed by the exact URL, never live connections. Use status 101 and a body string of at most 262144 UTF-8 bytes containing a JSON array such as [{"send":{"text":"hi"}},{"receive":{"dataBase64":"AP8="}}]. Each step requires exactly one text or dataBase64 field (standard padded Base64). Steps run in order; a mismatch fails the operation. Other statuses simulate connection failure.
+Open up to 8 sockets per invocation. You can send, ping, pong or close while one receive is pending. Await each write before starting another. A timeout, cancellation or transport failure drops the socket. A completed send does not confirm delivery, and a failed send may already have reached the peer. The host never redirects, retries or reconnects.
+
+Checks use fixtures keyed by the exact URL. Set status 101 and supply a JSON array as the body (up to 262144 UTF-8 bytes). For example: [{"protocol":"chat"},{"awaitSend":{"text":"hi"}},{"receive":{"pongBase64":"Kg=="}},{"peerClose":{"code":1000,"reason":"done"}}]. Start with protocol only if the client offered protocols. Use send to expect a write in order, or awaitSend to allow a pending read to wait for that write. Each send, awaitSend or receive takes one of text, dataBase64, pingBase64 or pongBase64 (standard padded Base64). End with peerClose to simulate a peer closing or close to check the client's close code and reason. An exhausted script acts like a peer close without a code. A mismatch or unused steps at close fail the check. Other statuses simulate connection failure.
 
 - `context.websocket.connect`
 
   ```text
-  (url: string, options?: { maxMessageBytes: number; }) => Promise<WebSocketConnection>
+  (url: string, options?: WebSocketOptions) => Promise<WebSocketConnection>
   ```
 
-  Connect to a wss:// URL (or ws:// with a literal loopback IP). URLs are limited to 2048 bytes and must omit credentials and fragments. The socket lasts only for this invocation. Set options.maxMessageBytes to limit sent and assembled incoming messages to 1–1048576 bytes (default 65536, UTF-8 for text). Use await socket.send(message) for a string or Uint8Array. Completion does not confirm delivery. Await socket.receive() for one string or Uint8Array, or null when the peer closes or the check script ends. Each receive handles up to 16 ping or pong frames before a message. You can also use for await (const message of socket); breaking the loop closes the socket. Await socket.close() to send a close frame and release the socket without waiting for the peer. Repeated calls share the result. In checks, closing with unused steps fails.
+  Use wss:// or ws:// with a literal loopback IP. Omit credentials and fragments; the URL limit is 2048 bytes. Supply custom headers, but leave Host, framing, upgrade, proxy and Sec-WebSocket-* headers to the host. For OAuth, use wss:// and name a connection authorized for the corresponding HTTPS origin; omit Authorization, Cookie and Accept-Encoding. Offer distinct subprotocol tokens in preference order. If offered, the server must select one; socket.protocol is otherwise null. Supply at most 64 headers and 64 protocols (32768 bytes total for names, values and protocols).
+
+  Set maxMessageBytes to 1–1048576 (default 65536, UTF-8 for text). connectTimeoutMs and idleTimeoutMs default to 15000 ms for opening and for transport inactivity. Pass timeoutMs to receive or receiveEvent to replace the idle wait with a deadline for that read. All timeouts take 1–86400000 ms.
+
+  Use send for text or bytes. Use ping and pong for up to 125 bytes. receive returns text, bytes or null on peer close; inspect peerClose for details. It skips up to 16 control frames. receiveEvent also reports ping and pong; the host replies to pings automatically while reading. Breaking a for-await loop closes the socket. close interrupts a pending read and sends one close frame without waiting for a reply. Repeated calls share the result. Optionally supply a code (1000–1003, 1007–1014 or 3000–4999) and a reason of at most 123 UTF-8 bytes.
 
 ## `context.network`
 
-Use HTTP or outbound sockets only during this service invocation. Checks use exact synthetic responses, never live connections. Use at most eight sockets per invocation. Each socket read or write is limited to 1 MiB. Await each operation before starting the next. Allow 30 seconds to connect and 30 seconds without progress during socket I/O. Discard the socket after a failed write. Never automatically retry an uncertain write.
+Use HTTP or outbound sockets. To keep a socket for later calls, open it through context.connections. Open at most eight sockets at once. Each read or write is limited to 1 MiB. One read and one write may overlap. The default is 30 seconds to connect and 30 seconds without progress in each direction. Set timeoutMs (1–86400000) to limit total network time for a connect, upgrade, read or write instead. Discard the socket after a failed write or upgrade. Never automatically retry an uncertain write.
+
+Checks use exact synthetic responses, never live connections. For sockets, use TCP host:port or TLS host:port with status 200 and a JSON array encoded as text. Each step has one key. Use read or write for base64 bytes. Use waitForWrite with expected base64 bytes to let a read wait for a concurrent write. At the upgrade point, insert a tls step with the expected alpnProtocols, clientIdentity names and selected alpnProtocol. For direct TLS with ALPN or client authentication, put this step first.
 
 - `context.network.request`
 
@@ -408,15 +508,15 @@ Use HTTP or outbound sockets only during this service invocation. Checks use exa
   (address: PluginSocketAddress) => Promise<PluginSocket>
   ```
 
-  Open a plaintext TCP stream. Use connectTls for encrypted connections. Read up to a positive integer number of bytes; a short read is not EOF. Only null means EOF. Await writes and close in finally. Repeated closes are safe.
+  Open a plaintext TCP stream. Prefer connectTls for encrypted connections. For STARTTLS, send the protocol command, read and validate the positive reply, then await startTls(options) with no pending I/O. It verifies the original host and returns the negotiated ALPN protocol or null. Never resume plaintext on failure. Read up to a positive integer number of bytes; a short read is not EOF. Only null means EOF. Await writes and close in finally. Repeated closes are safe.
 
 - `context.network.connectTls`
 
   ```text
-  (address: PluginSocketAddress) => Promise<PluginSocket>
+  (address: PluginSocketAddress & PluginTlsOptions) => Promise<PluginSocket>
   ```
 
-  Open a TLS stream with certificate and host verification from the start. Read up to a positive integer number of bytes; only null means EOF. Await writes and close in finally. Repeated closes are safe.
+  Open a TLS stream with certificate and host verification from the start. Both connectTls and startTls accept alpnProtocols in preference order and clientIdentity naming two device credentials: the PEM certificate chain (leaf first) and unencrypted PEM private key. Check socket.alpnProtocol (null if none) before sending application data. Read up to a positive integer number of bytes; only null means EOF. Await writes and close in finally. Repeated closes are safe.
 
 ## `context.dependencies`
 
@@ -544,11 +644,48 @@ interface PluginHttpRequest {
   body?: string;
 }
 
+type Connection =
+  | ImapSession
+  | Pop3Session
+  | SmtpSession
+  | HttpResponse
+  | WebSocketConnection
+  | PluginSocket;
+
+interface ConnectionOptions {
+  account: string;
+  idleTimeoutMs?: number;
+}
+
+interface ConnectionOpeners {
+  pop3: { connect(settings: Pop3Connection): Promise<Pop3Session> };
+  smtp: { connect(settings: SmtpConnection): Promise<SmtpSession> };
+  imap: { connect(settings: ImapConnection): Promise<ImapSession> };
+  http: { request(options: HttpOptions): Promise<HttpResponse> };
+  websocket: {
+    connect(
+      url: string,
+      options?: WebSocketOptions,
+    ): Promise<WebSocketConnection>;
+  };
+  network: {
+    connectTcp(address: PluginSocketAddress): Promise<PluginSocket>;
+    connectTls(
+      address: PluginSocketAddress & PluginTlsOptions,
+    ): Promise<PluginSocket>;
+  };
+}
+
+interface ConnectionLease<T extends Connection> {
+  readonly [resource]: T;
+}
+
 interface HttpOptions {
   url: string;
   method?: HttpMethod;
   headers?: Record<string, string>;
   followSameOrigin?: boolean;
+  idleTimeoutMs?: number;
   auth?: { type: "oauth"; connection: string };
   body?: string | ByteSource;
   uploadMode?: "direct" | "staged";
@@ -565,22 +702,50 @@ interface HttpResponse {
   close(): Promise<void>;
 }
 
+interface OAuthMetadata {
+  issuer: string;
+  tokenUrl: string;
+  authorizationUrl?: string;
+  deviceUrl?: string;
+  revocationUrl?: string;
+  introspectionUrl?: string;
+  scopesSupported?: string[];
+  grantTypesSupported?: string[];
+  tokenEndpointAuthMethodsSupported?: string[];
+  codeChallengeMethodsSupported?: string[];
+}
+
 interface OAuthClient {
   connection: string;
   clientId: string;
   scopes: readonly string[];
   resourceOrigin: string;
+  additionalResourceOrigins?: readonly string[];
+  clientAuth?: {
+    method: "client_secret_basic" | "client_secret_post";
+    credential: string;
+  };
+  authorizationParams?: Readonly<Record<string, string>>;
+  tokenParams?: Readonly<Record<string, string>>;
+  introspectionUrl?: string;
   tokenUrl: string;
   authorizationUrl?: string;
   issuer?: string;
   deviceUrl?: string;
   revocationUrl?: string;
   mailServers?: readonly {
-    protocol: "imap" | "smtp";
+    protocol: "imap" | "smtp" | "pop3";
     host: string;
     port: number;
     security: "tls" | "starttls";
   }[];
+}
+
+interface OAuthIntrospection {
+  active: boolean;
+  expiresAt?: number;
+  issuedAt?: number;
+  notBefore?: number;
 }
 
 interface OAuthDevicePrompt {
@@ -595,11 +760,97 @@ interface ImapConnection {
   port: number;
   security: "tls" | "starttls";
   username: string;
+  idleTimeoutMs?: number;
   credential: string;
   auth?: "password" | "xoauth2" | "oauth";
 }
 
 interface ImapSession {
+  capabilities(): Promise<string[]>;
+  enable(capabilities: string[]): Promise<string[]>;
+  noop(): Promise<ImapResult>;
+  logout(): Promise<void>;
+  list(options?: ImapListOptions): AsyncIterable<ImapResponse>;
+  namespace(): Promise<ImapResult>;
+  status(mailbox: string, items: ImapStatusItem[]): Promise<ImapResult>;
+  subscribe(mailbox: string): Promise<ImapResult>;
+  unsubscribe(mailbox: string): Promise<ImapResult>;
+  createMailbox(mailbox: string, specialUse?: string[]): Promise<ImapResult>;
+  renameMailbox(mailbox: string, to: string): Promise<ImapResult>;
+  deleteMailbox(mailbox: string): Promise<ImapResult>;
+  select(mailbox: string, options?: ImapSelectOptions): Promise<ImapSelection>;
+  examine(mailbox: string, options?: ImapSelectOptions): Promise<ImapSelection>;
+  unselect(): Promise<ImapResult>;
+  closeMailbox(target: ImapTarget): Promise<ImapResult>;
+  expunge(target: ImapTarget): Promise<ImapResult>;
+  uidExpunge(messages: ImapMessages): Promise<ImapResult>;
+  storeFlags(
+    messages: ImapMessages,
+    change: ImapChange,
+    flags: string[],
+    unchangedSince?: string,
+  ): Promise<ImapResult>;
+  copy(messages: ImapMessages, to: string): Promise<ImapCopyResult>;
+  move(messages: ImapMessages, to: string): Promise<ImapCopyResult>;
+  append(
+    mailbox: string,
+    source: ByteSource,
+    options?: { flags?: string[]; internalDate?: string; binary?: boolean },
+  ): Promise<ImapResult & { message?: ImapMessage }>;
+  uidSearch(
+    target: ImapTarget,
+    criteria: ImapCriteria,
+    returns?: ("MIN" | "MAX" | "ALL" | "COUNT" | "SAVE")[],
+  ): AsyncIterable<ImapResponse>;
+  fetch(
+    messages: ImapMessages,
+    items: ImapFetchItem[],
+    options?: { changedSince?: string; vanished?: boolean },
+  ): AsyncIterable<ImapResponse>;
+  idle(timeoutMs: number): Promise<ImapResult>;
+  sort(
+    target: ImapTarget,
+    keys: string[],
+    criteria: ImapCriteria,
+    charset?: string,
+  ): AsyncIterable<ImapResponse>;
+  thread(
+    target: ImapTarget,
+    algorithm: "REFERENCES" | "ORDEREDSUBJECT" | "REFS",
+    criteria: ImapCriteria,
+    charset?: string,
+  ): AsyncIterable<ImapResponse>;
+  getQuota(root: string): Promise<ImapResult>;
+  getQuotaRoot(mailbox: string): Promise<ImapResult>;
+  setQuota(root: string, limits: Record<string, number>): Promise<ImapResult>;
+  getAcl(mailbox: string): Promise<ImapResult>;
+  setAcl(
+    mailbox: string,
+    identifier: string,
+    rights: string,
+  ): Promise<ImapResult>;
+  deleteAcl(mailbox: string, identifier: string): Promise<ImapResult>;
+  listRights(mailbox: string, identifier: string): Promise<ImapResult>;
+  myRights(mailbox: string): Promise<ImapResult>;
+  getMetadata(
+    mailbox: string,
+    entries: string[],
+    depth?: 0 | 1 | "infinity",
+  ): AsyncIterable<ImapResponse>;
+  setMetadata(
+    mailbox: string,
+    entries: Record<string, string | ByteSource | null>,
+  ): Promise<ImapResult>;
+  gmailSearch(target: ImapTarget, query: string): AsyncIterable<ImapResponse>;
+  storeLabels(
+    messages: ImapMessages,
+    change: ImapChange,
+    labels: string[],
+  ): Promise<ImapResult>;
+  command(
+    name: string,
+    args?: readonly ImapArgument[],
+  ): AsyncIterable<ImapResponse>;
   listMailboxes(): Promise<ImapMailbox[]>;
   search(query: ImapQuery): AsyncIterable<ImapMessage>;
   fetchMetadata(message: ImapMessage): Promise<ImapMetadata>;
@@ -607,9 +858,48 @@ interface ImapSession {
   close(): Promise<void>;
 }
 
+interface ImapMessage {
+  mailbox: string;
+  uidValidity: number;
+  uid: number;
+}
+
+interface Pop3Connection {
+  host: string;
+  port: number;
+  security: "tls" | "starttls";
+  username: string;
+  credential: string;
+  auth?: "password" | "xoauth2" | "oauth";
+}
+
+interface Pop3Session {
+  capabilities(): Promise<{ name: string; args: string[] }[]>;
+  stat(): Promise<{ count: number; size: number }>;
+  list(message?: number): AsyncIterable<{ message: number; size: number }>;
+  uidl(message?: number): AsyncIterable<{ message: number; uid: string }>;
+  top(message: number, lines: number): ByteStream;
+  retr(message: number): ByteStream;
+  dele(message: number): Promise<void>;
+  rset(): Promise<void>;
+  noop(): Promise<void>;
+  extension(
+    command: Pop3Extension,
+  ): Promise<{ status: string; lines: string[] }>;
+  quit(): Promise<void>;
+  disconnect(): Promise<void>;
+}
+
 type ByteSource = Uint8Array | ByteStream;
 
 interface MimeDraft {
+  readonly messageId?: string;
+  readonly inReplyTo?: readonly string[];
+  readonly references?: readonly string[];
+  readonly dateUnixSeconds?: number;
+  readonly headers?: readonly MimeStreamHeader[];
+  readonly bcc?: readonly MimeMailbox[];
+  readonly body?: MimePart;
   readonly from: MimeMailbox;
   readonly to: readonly MimeMailbox[];
   readonly cc?: readonly MimeMailbox[];
@@ -624,6 +914,12 @@ interface MimeDraft {
 type ByteStream = AsyncIterable<Uint8Array>;
 
 interface MimeMessage {
+  readonly messageId: string | null;
+  readonly inReplyTo: readonly string[];
+  readonly references: readonly string[];
+  readonly dateUnixSeconds: number | null;
+  readonly headers: readonly MimeStreamHeader[];
+  readonly bcc: readonly MimeMailbox[];
   readonly from: readonly MimeMailbox[];
   readonly to: readonly MimeMailbox[];
   readonly cc: readonly MimeMailbox[];
@@ -647,13 +943,31 @@ type MimeStreamEvent =
     }
   | { readonly type: "end"; readonly depth: number };
 
-interface SmtpSubmission {
+interface SmtpConnection {
   readonly host: string;
   readonly port: number;
   readonly security: "tls" | "starttls";
   readonly username: string;
   readonly credential: string;
   readonly auth?: "password" | "xoauth2" | "oauth";
+}
+
+interface SmtpSession {
+  readonly capabilities: readonly string[];
+  send(message: {
+    readonly envelope: SmtpEnvelope;
+    readonly raw: ByteSource;
+  }): Promise<SmtpResult>;
+  command(verb: string, argument?: string): Promise<SmtpReply>;
+  verify(mailbox: string): Promise<SmtpReply>;
+  expand(list: string): Promise<SmtpReply>;
+  help(topic?: string): Promise<SmtpReply>;
+  noop(): Promise<void>;
+  reset(): Promise<void>;
+  close(): Promise<void>;
+}
+
+interface SmtpSubmission extends SmtpConnection {
   readonly envelope: { readonly from: string; readonly to: readonly string[] };
   readonly raw: ByteSource;
 }
@@ -676,23 +990,49 @@ interface VCardDocument {
   properties: FormatProperty[];
 }
 
+interface WebSocketOptions {
+  maxMessageBytes?: number;
+  headers?: Record<string, string>;
+  auth?: { type: "oauth"; connection: string };
+  protocols?: readonly string[];
+  connectTimeoutMs?: number;
+  idleTimeoutMs?: number;
+}
+
 interface WebSocketConnection extends AsyncIterable<
   string | Uint8Array
 > {
+  readonly protocol: string | null;
+  readonly peerClose: { code: number | null; reason: string } | null;
   send(message: string | Uint8Array): Promise<void>;
-  receive(): Promise<string | Uint8Array | null>;
-  close(): Promise<void>;
+  ping(data?: Uint8Array): Promise<void>;
+  pong(data?: Uint8Array): Promise<void>;
+  receive(timeoutMs?: number): Promise<string | Uint8Array | null>;
+  receiveEvent(timeoutMs?: number): Promise<WebSocketEvent>;
+  close(code?: number, reason?: string): Promise<void>;
 }
 
 interface PluginSocketAddress {
   host: string;
   port: number;
+  timeoutMs?: number;
 }
 
 interface PluginSocket {
-  read(maxBytes: number): Promise<Uint8Array | null>;
-  write(bytes: Uint8Array): Promise<void>;
+  readonly alpnProtocol: string | null;
+  startTls(options?: PluginTlsOptions): Promise<string | null>;
+  read(maxBytes: number, timeoutMs?: number): Promise<Uint8Array | null>;
+  write(bytes: Uint8Array, timeoutMs?: number): Promise<void>;
   close(): Promise<void>;
+}
+
+interface PluginTlsOptions {
+  timeoutMs?: number;
+  alpnProtocols?: readonly string[];
+  clientIdentity?: {
+    certificateCredential: string;
+    privateKeyCredential: string;
+  };
 }
 
 interface PluginCommandResult {
@@ -707,7 +1047,95 @@ type PluginShellError =
   "unavailable" | "invalidRequest" | "spawnFailed" | "waitFailed";
 
 type HttpMethod =
-  "GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT" | HttpWriteMethod;
+  | "GET"
+  | "HEAD"
+  | "OPTIONS"
+  | "PROPFIND"
+  | "REPORT"
+  | "SEARCH"
+  | HttpWriteMethod
+  | (string & {});
+
+interface ImapResult {
+  lines: string[];
+  completion: string;
+}
+
+interface ImapListOptions {
+  reference?: string;
+  patterns?: string[];
+  select?: ("SUBSCRIBED" | "REMOTE" | "RECURSIVEMATCH" | "SPECIAL-USE")[];
+  return?: ("CHILDREN" | "SUBSCRIBED" | "SPECIAL-USE")[];
+  status?: ImapStatusItem[];
+}
+
+type ImapResponse =
+  | { line: string; continuation?: boolean; tagged?: boolean }
+  | { data: Uint8Array };
+
+type ImapStatusItem =
+  | "MESSAGES"
+  | "UNSEEN"
+  | "RECENT"
+  | "DELETED"
+  | "SIZE"
+  | "UIDNEXT"
+  | "UIDVALIDITY"
+  | "HIGHESTMODSEQ"
+  | "DELETED-STORAGE";
+
+interface ImapSelectOptions {
+  condstore?: boolean;
+  qresync?: { uidValidity: number; modSeq: string; knownUids?: string };
+}
+
+interface ImapSelection extends ImapTarget, ImapResult {
+  readOnly: boolean;
+  exists: number;
+  highestModSeq?: string;
+}
+
+interface ImapTarget {
+  mailbox: string;
+  uidValidity: number;
+}
+
+type ImapMessages = ImapMessage | (ImapTarget & { uids: number[] });
+
+type ImapChange = "add" | "remove" | "replace";
+
+interface ImapCopyResult extends ImapResult {
+  copyUid?: { uidValidity: number; source: string; destination: string };
+}
+
+type ImapCriteria = readonly ImapArgument[];
+
+type ImapFetchItem =
+  | "UID"
+  | "BODY"
+  | "BODYSTRUCTURE"
+  | "FLAGS"
+  | "ENVELOPE"
+  | "INTERNALDATE"
+  | "RFC822.SIZE"
+  | "MODSEQ"
+  | "X-GM-MSGID"
+  | "X-GM-THRID"
+  | "X-GM-LABELS"
+  | {
+      section: string;
+      binary?: boolean;
+      markSeen?: boolean;
+      offset?: number;
+      count?: number;
+    }
+  | { binarySize: string };
+
+type ImapArgument =
+  | string
+  | { atom: string }
+  | { literal: ByteSource; binary?: boolean }
+  | readonly ImapArgument[];
 
 interface ImapMailbox {
   name: string;
@@ -719,13 +1147,20 @@ interface ImapQuery {
   unseen?: boolean;
   subject?: string;
   from?: string;
+  to?: string;
+  cc?: string;
+  bcc?: string;
+  body?: string;
+  text?: string;
+  before?: string;
+  since?: string;
+  larger?: number;
+  smaller?: number;
+  flagged?: boolean;
+  deleted?: boolean;
+  answered?: boolean;
+  draft?: boolean;
   limit?: number;
-}
-
-interface ImapMessage {
-  mailbox: string;
-  uidValidity: number;
-  uid: number;
 }
 
 interface ImapMetadata {
@@ -734,24 +1169,62 @@ interface ImapMetadata {
   flags: string[];
 }
 
+interface Pop3Extension {
+  name: string;
+  args?: readonly string[];
+  multiline: boolean;
+}
+
+interface MimeStreamHeader {
+  readonly name: string;
+  readonly value: string;
+}
+
 interface MimeMailbox {
   readonly address: string;
   readonly name?: string;
 }
 
-interface MimeDraftAttachment {
+type MimePart =
+  | { readonly text: string | ByteSource }
+  | { readonly html: string | ByteSource }
+  | MimeContent
+  | {
+      readonly multipart: string;
+      readonly parameters?: Readonly<Record<string, string>>;
+      readonly parts: readonly MimePart[] | AsyncIterable<MimePart>;
+    };
+
+interface MimeDraftAttachment extends MimeContent {
   readonly filename: string;
-  readonly contentType: string;
-  readonly bytes: ByteSource;
 }
 
 interface MimeAttachment extends MimeDraftAttachment {
   readonly bytes: Uint8Array;
 }
 
-interface MimeStreamHeader {
-  readonly name: string;
-  readonly value: string;
+interface SmtpEnvelope {
+  readonly from: string | null;
+  readonly to: readonly (string | SmtpRecipient)[];
+  readonly returnContent?: "FULL" | "HDRS";
+  readonly envelopeId?: string;
+  readonly size?: boolean;
+  readonly smtpUtf8?: boolean;
+  readonly parameters?: readonly SmtpParameter[];
+  readonly allowPartial?: boolean;
+}
+
+interface SmtpResult {
+  readonly accepted: boolean;
+  readonly recipients: readonly {
+    readonly address: string;
+    readonly code: number;
+  }[];
+}
+
+interface SmtpReply {
+  readonly code: number;
+  readonly lines: readonly string[];
 }
 
 interface XmlAttribute {
@@ -766,6 +1239,11 @@ interface FormatProperty {
   parameters?: FormatParameter[];
   value: string;
 }
+
+type WebSocketEvent =
+  | { type: "message"; data: string | Uint8Array }
+  | { type: "ping" | "pong"; data: Uint8Array }
+  | { type: "close"; code: number | null; reason: string };
 
 interface PluginCommandOutput {
   text: string;
@@ -786,7 +1264,45 @@ type HttpWriteMethod =
   | "COPY"
   | "MOVE"
   | "LOCK"
-  | "UNLOCK";
+  | "UNLOCK"
+  | "ACL"
+  | "BIND"
+  | "REBIND"
+  | "UNBIND"
+  | "MKREDIRECTREF"
+  | "UPDATEREDIRECTREF"
+  | "ORDERPATCH"
+  | "VERSION-CONTROL"
+  | "CHECKOUT"
+  | "CHECKIN"
+  | "UNCHECKOUT"
+  | "UPDATE"
+  | "LABEL"
+  | "MERGE"
+  | "MKWORKSPACE"
+  | "MKACTIVITY"
+  | "BASELINE-CONTROL";
+
+interface MimeContent {
+  readonly filename?: string;
+  readonly parameters?: Readonly<Record<string, string>>;
+  readonly contentId?: string;
+  readonly disposition?: "inline" | "attachment";
+  readonly contentType: string;
+  readonly bytes: ByteSource;
+}
+
+interface SmtpRecipient {
+  readonly address: string;
+  readonly notify?: "NEVER" | readonly ("SUCCESS" | "FAILURE" | "DELAY")[];
+  readonly originalRecipient?: string;
+  readonly parameters?: readonly SmtpParameter[];
+}
+
+interface SmtpParameter {
+  readonly name: string;
+  readonly value?: string;
+}
 
 interface FormatParameter {
   name: string;

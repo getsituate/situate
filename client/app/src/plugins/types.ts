@@ -279,7 +279,8 @@ export interface PluginAi {
   startChat(prompt: string): Promise<PluginChatStart>;
   prompt(prompt: string, options?: PluginPromptOptions): Promise<string>;
 }
-type ManagedConnectionServices = import("./managed-connections").ManagedConnectionServices;
+type ManagedConnectionServices =
+  import("./managed-connections").ManagedConnectionServices;
 type HttpServices = import("./protocols/http").Services;
 type OauthServices = import("./protocols/oauth").Services;
 type ImapServices = import("./protocols/imap").Services;

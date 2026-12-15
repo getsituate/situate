@@ -40,6 +40,21 @@ async fn call(state: &State, id: Uuid, action: &str, mut input: Value) -> Result
     state.command(request, true, &AtomicBool::new(false)).await
 }
 
+#[tokio::test(start_paused = true)]
+async fn managed_maildrop_survives_the_default_idle_period_and_expires_without_quit() {
+    let protocols = super::super::Protocols::managed(IDLE * 2);
+    let state = &protocols.pop3;
+    let (id, reader) = transcript(state, b"+OK marked\r\n+OK waiting\r\n");
+    call(state, id, "dele", json!({"message": 1}))
+        .await
+        .unwrap();
+    tokio::time::advance(IDLE).await;
+    call(state, id, "noop", json!({})).await.unwrap();
+    tokio::time::advance(IDLE * 2).await;
+    assert!(call(state, id, "quit", json!({})).await.is_err());
+    assert_eq!(sent(reader).await, "DELE 1\r\nNOOP\r\n");
+}
+
 #[tokio::test]
 async fn synthetic_post_authentication_replies_end_without_a_live_fallback() {
     let mut session = Session::fixture(b"+OK 1 5\r\n+OK\r\nabc\r\n.\r\n".to_vec());

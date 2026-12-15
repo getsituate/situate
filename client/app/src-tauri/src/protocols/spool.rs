@@ -4,7 +4,8 @@ pub(super) const UNAVAILABLE: &str = "native.plugins.spoolUnavailable";
 fn check(available: u64, bytes: usize) -> Result<(), String> {
     // Leave room for another full block on each upload slot. This
     // snapshot cannot reserve space against other writers; writes can still fail.
-    const HEADROOM: u64 = (super::http::SLOTS + super::imap::SLOTS + super::outbox::SLOTS) as u64 * 1024 * 1024;
+    const HEADROOM: u64 =
+        (super::http::SLOTS + super::imap::SLOTS + super::outbox::SLOTS) as u64 * 1024 * 1024;
     if available.saturating_sub(bytes as u64) < HEADROOM {
         return Err(UNAVAILABLE.into());
     }

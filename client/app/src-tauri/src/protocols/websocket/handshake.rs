@@ -124,14 +124,23 @@ impl Open {
         Ok(request)
     }
 
+    pub(super) fn message_limit(&self) -> Outcome<usize> {
+        let limit = self.max_message_bytes.unwrap_or(DEFAULT_BYTES);
+        (1..=MAX_BYTES)
+            .contains(&limit)
+            .then_some(limit)
+            .ok_or(LIMIT)
+    }
+
     pub(super) async fn connect(
         &self,
         responses: Option<&Responses>,
         access: Option<&Access<'_>>,
+        limit: usize,
     ) -> Result<(Socket, Option<String>), String> {
         tokio::time::timeout(
             duration(self.connect_timeout_ms)?,
-            self.upgrade(responses, access),
+            self.upgrade(responses, access, limit),
         )
         .await
         .map_err(|_| FAILED)?
@@ -141,12 +150,9 @@ impl Open {
         &self,
         responses: Option<&Responses>,
         access: Option<&Access<'_>>,
+        limit: usize,
     ) -> Result<(Socket, Option<String>), String> {
         let idle = duration(self.idle_timeout_ms)?;
-        let limit = self.max_message_bytes.unwrap_or(DEFAULT_BYTES);
-        if !(1..=MAX_BYTES).contains(&limit) {
-            return Err(LIMIT.into());
-        }
         let url = endpoint(&self.url)?;
         let mut request = self.request(&url)?;
         let mut secrets = Vec::new();

@@ -421,8 +421,34 @@ window.runPluginChecksSmoke = async () => {
             status: 200,
             body: "connection reply",
           },
+          "pop3.connect": {
+            status: 200,
+            body: "+OK message follows\r\nMessage-ID: <order@example.invalid>\r\nFrom: sender@example.invalid\r\nSubject: Order\r\n\r\nDelivery?\r\n.\r\n",
+          },
+          "imap.connect": {
+            status: 200,
+            body: "* LIST (\\Drafts) NIL Replies\r\nL OK done\r\n+ Ready\r\nX OK [APPENDUID 12 51] saved\r\n",
+          },
         },
         script: `
+          const mail = {host:'mail.invalid',security:'tls',username:'sample',credential:'token'};
+          const source = await host.pop3.connect({...mail,port:995});
+          let original;
+          try {
+            original = await host.mime.parse(source.retr(1));
+            assert.equal(original.messageId,'order@example.invalid');
+          } finally { await source.disconnect(); }
+          const target = await host.imap.connect({...mail,port:993});
+          try {
+            const folder = (await target.listMailboxes()).find(item => item.attributes.includes('\\\\Drafts'));
+            const reply = host.mime.compose({
+              from:{address:'me@example.invalid'},to:original.from,
+              subject:'Re: '+original.subject,text:'Thursday',
+              inReplyTo:[original.messageId],references:[original.messageId]
+            });
+            const saved = await target.append(folder.name,reply,{flags:['\\\\Draft']});
+            assert.equal(saved.message,{mailbox:'Replies',uidValidity:12,uid:51});
+          } finally { await target.close(); }
           const value = await plugin.invokeExport('read',{fixture:true});
           assert.equal(value,{version:${JSON.stringify(providerVersion)},config:'connection config',data:'connection data',credential:'connection credential',reply:'connection reply'});
           assert.equal((await host.files.read('connection-trial.txt')).text,'synthetic connection');

@@ -1148,7 +1148,7 @@ impl Workspace {
                 && is_protocol
                 && !matches!(
                     request["protocol"].as_str(),
-                    Some("imap" | "http" | "websocket")
+                    Some("imap" | "http" | "websocket" | "pop3" | "outbox")
                 )
             {
                 return Err(INVALID.into());

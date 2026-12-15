@@ -52,6 +52,7 @@ Compare the result with your email app. Did Situate use the right message? Does 
 
 Once the first version works, ask Situate to add something you’d use regularly:
 
+* Save replies in your mailbox. Ask Situate to save each reply as an editable draft in the same account over IMAP, without adding a send action. If your provider doesn’t identify the drafts folder, tell Situate which folder your email app uses. Open the first draft there and check that you can edit it. If Situate can’t confirm that a reply was saved, check that folder before asking it to try again.
 * Search from chat. Find recent messages from a particular sender, or ask which threads are still unread.
 * Send replies from chat. If you want to send as well as draft, ask Situate to add sending. IMAP can access your mailbox but cannot send mail. Sending needs SMTP or another method your provider supports.
 * Archive messages. Give the plugin a way to archive messages you name in chat, so they leave the inbox without being deleted.

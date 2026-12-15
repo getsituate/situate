@@ -1,8 +1,8 @@
 mod formats;
 mod http;
 mod imap;
-mod pop3;
 mod oauth;
+mod pop3;
 pub(super) use oauth::invalidate_scope;
 mod outbox;
 mod spool;
@@ -178,6 +178,13 @@ impl Protocols {
             interactive,
             ..Self::default()
         }
+    }
+
+    pub(super) fn managed(idle: Duration) -> Self {
+        let mut protocols = Self::default();
+        protocols.pop3.session_idle = idle;
+        protocols.outbox.session_idle = idle;
+        protocols
     }
 
     pub(super) fn interrupt(&self, message: &Value) {

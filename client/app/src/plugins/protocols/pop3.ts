@@ -1,6 +1,7 @@
 import { decodeBytes, managedStream, type ByteStream } from "./bytes";
 import { serviceError } from "./errors";
-import type { ProtocolCall } from "./transport";
+import { bindConnection } from "../connection-binding";
+import { protocolCall, type ProtocolCall } from "./transport";
 
 export interface Pop3Connection {
   host: string;
@@ -144,7 +145,9 @@ export function create(call: ProtocolCall): Services {
             ...(auth === undefined ? {} : { auth }),
           },
         });
-        return session(call, id);
+        return bindConnection(session(call, id), (request) =>
+          session(protocolCall("pop3", request), id),
+        );
       },
     },
   };

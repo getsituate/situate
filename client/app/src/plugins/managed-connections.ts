@@ -5,17 +5,64 @@ import {
 } from "./connection-binding";
 import { binaryNetwork } from "./network";
 import { serviceError } from "./protocols/errors";
-import { create as httpServices, type HttpResponse } from "./protocols/http";
-import { create as imapServices, type ImapSession } from "./protocols/imap";
+import {
+  create as httpServices,
+  type HttpOptions,
+  type HttpResponse,
+} from "./protocols/http";
+import {
+  create as imapServices,
+  type ImapConnection,
+  type ImapSession,
+} from "./protocols/imap";
+import {
+  create as pop3Services,
+  type Pop3Connection,
+  type Pop3Session,
+} from "./protocols/pop3";
+import {
+  create as outboxServices,
+  type SmtpConnection,
+  type SmtpSession,
+} from "./protocols/outbox";
 import { protocolCall } from "./protocols/transport";
 import {
   create as websocketServices,
+  type WebSocketOptions,
   type WebSocketConnection,
 } from "./protocols/websocket";
-import type { PluginSocket } from "./types";
+import type {
+  PluginSocket,
+  PluginSocketAddress,
+  PluginTlsOptions,
+} from "./types";
+
+export interface ConnectionOpeners {
+  pop3: { connect(settings: Pop3Connection): Promise<Pop3Session> };
+  smtp: { connect(settings: SmtpConnection): Promise<SmtpSession> };
+  imap: { connect(settings: ImapConnection): Promise<ImapSession> };
+  http: { request(options: HttpOptions): Promise<HttpResponse> };
+  websocket: {
+    connect(
+      url: string,
+      options?: WebSocketOptions,
+    ): Promise<WebSocketConnection>;
+  };
+  network: {
+    connectTcp(address: PluginSocketAddress): Promise<PluginSocket>;
+    connectTls(
+      address: PluginSocketAddress & PluginTlsOptions,
+    ): Promise<PluginSocket>;
+  };
+}
 
 type Connection =
-  ImapSession | HttpResponse | WebSocketConnection | PluginSocket;
+  | ImapSession
+  | Pop3Session
+  | SmtpSession
+  | HttpResponse
+  | WebSocketConnection
+  | PluginSocket;
 
 declare const resource: unique symbol;
 export interface ConnectionLease<T extends Connection> {
@@ -40,7 +87,13 @@ function binding<T extends Connection>(lease: ConnectionLease<T>): Binding<T> {
   return entry as Binding<T>;
 }
 
-function openers(request: ConnectionRequest, signal: AbortSignal, idleTimeoutMs: number) {
+function openers(
+  request: ConnectionRequest,
+  signal: AbortSignal,
+  idleTimeoutMs: number,
+) {
+  const { pop3 } = pop3Services(protocolCall("pop3", request));
+  const { smtp } = outboxServices(protocolCall("outbox", request));
   const { imap } = imapServices(protocolCall("imap", request));
   const { websocket } = websocketServices(protocolCall("websocket", request));
   const { http } = httpServices(protocolCall("http", request));
@@ -58,8 +111,10 @@ function openers(request: ConnectionRequest, signal: AbortSignal, idleTimeoutMs:
   }
   return {
     services: {
+      pop3: { connect: once(pop3.connect) },
+      smtp: { connect: once(smtp.connect) },
       imap: {
-        connect: once((settings: Parameters<typeof imap.connect>[0]) =>
+        connect: once((settings: ImapConnection) =>
           imap.connect({ idleTimeoutMs, ...settings }),
         ),
       },
@@ -90,9 +145,7 @@ export function managedConnections(
     connections: {
       async open<T extends Connection>(
         { account, idleTimeoutMs = 300_000 }: ConnectionOptions,
-        connect: (
-          services: ReturnType<typeof openers>["services"],
-        ) => Promise<T>,
+        connect: (services: ConnectionOpeners) => Promise<T>,
       ) {
         const id = await control<string>({
           action: "open",
@@ -100,7 +153,11 @@ export function managedConnections(
           idleTimeoutMs,
         });
         try {
-          const { services, opened } = openers(scoped(id), signal, idleTimeoutMs);
+          const { services, opened } = openers(
+            scoped(id),
+            signal,
+            idleTimeoutMs,
+          );
           const connection = await connect(services);
           const rebind = connectionBinding(connection);
           if (!rebind || connection !== (await opened()))

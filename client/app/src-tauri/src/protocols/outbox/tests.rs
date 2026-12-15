@@ -438,6 +438,24 @@ async fn smtp_checks_distinguish_partial_acceptance_and_consume_uncertain_transa
 }
 
 #[tokio::test(start_paused = true)]
+async fn managed_smtp_uses_the_lease_idle_period_between_submissions() {
+    let protocols = super::super::Protocols::managed(smtp::IDLE * 2);
+    let state = &protocols.outbox;
+    let id = session(state, 250);
+    tokio::task::yield_now().await;
+    tokio::time::advance(smtp::IDLE).await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        send_fixture(state, id, true).await.unwrap()["accepted"],
+        true
+    );
+    tokio::task::yield_now().await;
+    tokio::time::advance(smtp::IDLE * 2).await;
+    tokio::task::yield_now().await;
+    assert!(state.touch(id, true).is_err());
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancelled_commands_and_idle_sessions_drop_the_authenticated_connection() {
     let state = State::default();
     let active = session(&state, 250);

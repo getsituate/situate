@@ -1,3 +1,4 @@
+import { bindConnection, type ConnectionRequest } from "./connection-binding";
 import { serviceError } from "./protocols/errors";
 import type {
   PluginHostServices,
@@ -45,10 +46,7 @@ function negotiated(result: Negotiation, options: PluginTlsOptions) {
   return protocol;
 }
 
-export function binaryNetwork(
-  request: <T>(request: Record<string, unknown>) => Promise<T>,
-  signal: AbortSignal,
-): Omit<PluginHostServices["network"], "request"> {
+function socketCaller(request: ConnectionRequest, signal: AbortSignal) {
   async function call<T>(input: Record<string, unknown>) {
     const result = await request<T>(input);
     if (signal.aborted && input.operation === "socketWrite")
@@ -56,6 +54,14 @@ export function binaryNetwork(
     signal.throwIfAborted();
     return result;
   }
+  return call;
+}
+
+export function binaryNetwork(
+  request: <T>(request: Record<string, unknown>) => Promise<T>,
+  signal: AbortSignal,
+): Omit<PluginHostServices["network"], "request"> {
+  const call = socketCaller(request, signal);
 
   async function connect(
     address: PluginSocketAddress & PluginTlsOptions,
@@ -73,91 +79,104 @@ export function binaryNetwork(
     const { socketId } = result;
     if (typeof socketId !== "string" || !socketId)
       throw serviceError("native.plugins.networkFailed");
-    let alpnProtocol = negotiated(result, options);
-    let closing: Promise<void> | undefined;
-    let reading = false;
-    let writing = false;
-    let upgrading = false;
-    let failed = false;
-
-    function requireOpen(busy: boolean) {
-      if (closing || failed || upgrading || busy)
-        throw serviceError("native.plugins.networkFailed");
-    }
-
-    return Object.freeze<PluginSocket>({
-      get alpnProtocol() {
-        return alpnProtocol;
-      },
-      async startTls(input = {}) {
-        requireOpen(reading || writing || tls);
-        upgrading = true;
-        try {
-          const options = tlsOptions(input);
-          const result = await call<Negotiation>({
-            operation: "socketStartTls",
-            socketId,
-            ...deadline(input.timeoutMs),
-            ...options,
-          });
-          alpnProtocol = negotiated(result, options);
-          tls = true;
-          return alpnProtocol;
-        } catch (error) {
-          failed = true;
-          throw error;
-        } finally {
-          upgrading = false;
-        }
-      },
-      async read(maxBytes, timeoutMs) {
-        requireOpen(reading);
-        if (!Number.isInteger(maxBytes) || maxBytes <= 0)
-          throw serviceError("ipc_invalid_arguments");
-        if (maxBytes > blockSize)
-          throw serviceError("native.plugins.networkLimit");
-        reading = true;
-        try {
-          const { dataBase64 } = await call<{ dataBase64: string | null }>({
-            operation: "socketRead",
-            socketId,
-            maxBytes,
-            ...deadline(timeoutMs),
-          });
-          return dataBase64 === null ? null : decodeBytes(dataBase64, maxBytes);
-        } finally {
-          reading = false;
-        }
-      },
-      async write(bytes, timeoutMs) {
-        requireOpen(writing);
-        const input = {
-          operation: "socketWrite",
-          socketId,
-          dataBase64: encodeBytes(bytes),
-          ...deadline(timeoutMs),
-        };
-        writing = true;
-        try {
-          await call(input);
-        } catch (error) {
-          failed = true;
-          throw error;
-        } finally {
-          writing = false;
-        }
-      },
-      async close() {
-        closing ??= call<null>({ operation: "socketClose", socketId }).then(
-          () => undefined,
-        );
-        return closing;
-      },
-    });
+    const state = { socketId, tls, alpnProtocol: negotiated(result, options) };
+    return bindConnection(
+      socketHandle(request, signal, state),
+      (next, nextSignal) => socketHandle(next, nextSignal, state),
+    );
   }
 
   return {
     connectTcp: (address) => connect(address, false),
     connectTls: (address) => connect(address, true),
   };
+}
+
+function socketHandle(
+  request: ConnectionRequest,
+  signal: AbortSignal,
+  state: { socketId: string; tls: boolean; alpnProtocol: string | null },
+) {
+  const { socketId } = state;
+  const call = socketCaller(request, signal);
+  let closing: Promise<void> | undefined;
+  let reading = false;
+  let writing = false;
+  let upgrading = false;
+  let failed = false;
+
+  function requireOpen(busy: boolean) {
+    if (closing || failed || upgrading || busy)
+      throw serviceError("native.plugins.networkFailed");
+  }
+
+  return Object.freeze<PluginSocket>({
+    get alpnProtocol() {
+      return state.alpnProtocol;
+    },
+    async startTls(input = {}) {
+      requireOpen(reading || writing || state.tls);
+      upgrading = true;
+      try {
+        const options = tlsOptions(input);
+        const result = await call<Negotiation>({
+          operation: "socketStartTls",
+          socketId,
+          ...deadline(input.timeoutMs),
+          ...options,
+        });
+        state.alpnProtocol = negotiated(result, options);
+        state.tls = true;
+        return state.alpnProtocol;
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        upgrading = false;
+      }
+    },
+    async read(maxBytes, timeoutMs) {
+      requireOpen(reading);
+      if (!Number.isInteger(maxBytes) || maxBytes <= 0)
+        throw serviceError("ipc_invalid_arguments");
+      if (maxBytes > blockSize)
+        throw serviceError("native.plugins.networkLimit");
+      reading = true;
+      try {
+        const { dataBase64 } = await call<{ dataBase64: string | null }>({
+          operation: "socketRead",
+          socketId,
+          maxBytes,
+          ...deadline(timeoutMs),
+        });
+        return dataBase64 === null ? null : decodeBytes(dataBase64, maxBytes);
+      } finally {
+        reading = false;
+      }
+    },
+    async write(bytes, timeoutMs) {
+      requireOpen(writing);
+      const input = {
+        operation: "socketWrite",
+        socketId,
+        dataBase64: encodeBytes(bytes),
+        ...deadline(timeoutMs),
+      };
+      writing = true;
+      try {
+        await call(input);
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        writing = false;
+      }
+    },
+    async close() {
+      closing ??= call<null>({ operation: "socketClose", socketId }).then(
+        () => undefined,
+      );
+      return closing;
+    },
+  });
 }
