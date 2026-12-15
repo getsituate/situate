@@ -162,6 +162,75 @@ test("read-only settings stay visible without issuing writes", async ({
   ).toEqual([]);
 });
 
+test.describe("Sound settings", () => {
+  test.use({ localizationMode: "real" });
+
+  test(
+    "previews each sound and retains individual choices when muted",
+    { tag: ["@visual-desktop", "@visual-mobile"] },
+    async ({ page, visual }) => {
+      await workspaceFixture(page, shellState);
+      await page.addInitScript(() => {
+        const start = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function (...args) {
+          start.apply(this, args);
+          if (this.buffer)
+            document.documentElement.dataset.lastCue = String(
+              this.buffer.duration,
+            );
+        };
+      });
+      await page.goto("/");
+      const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+      const settings = button("Settings");
+      const navigation = button("Open navigation");
+      await expect(settings.or(navigation).first()).toBeVisible();
+      if (!(await settings.isVisible())) await navigation.click();
+      await settings.click();
+      await button("Sounds").click();
+      const master = page.getByRole("switch", { name: "Sound effects" });
+      const reply = page.getByRole("switch", { name: "Reply ready" });
+      const background = page.getByRole("switch", {
+        name: "Only for chats in the background",
+      });
+      await expect(master).toBeChecked();
+      await expect(reply).toBeChecked();
+      await expect(background).not.toBeChecked();
+      await visual.capture("settings.sounds");
+      const previews = page.getByRole("button", { name: /^Play sound:/ });
+      await expect(previews).toHaveCount(7);
+      for (const preview of await previews.all()) {
+        await page.evaluate(() => {
+          delete document.documentElement.dataset.lastCue;
+        });
+        await preview.click();
+        await expect(page.locator("html")).toHaveAttribute(
+          "data-last-cue",
+          /^0\.[1-9]/,
+        );
+      }
+      await reply.click();
+      await background.click();
+      await master.click();
+      await expect(previews.first()).toBeDisabled();
+      await expect(reply).toBeDisabled();
+      await master.click();
+      await expect(reply).not.toBeChecked();
+      await expect(background).toBeChecked();
+      await page.reload();
+      await expect(settings.or(navigation).first()).toBeVisible();
+      if (!(await reply.isVisible())) {
+        if (!(await settings.isVisible())) await navigation.click();
+        await settings.click();
+        await button("Sounds").click();
+      }
+      await expect(reply).not.toBeChecked();
+      await expect(background).toBeChecked();
+    },
+  );
+});
+
 test.describe("Privacy and troubleshooting settings", () => {
   test.use({ localizationMode: "real" });
 

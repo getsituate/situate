@@ -52,6 +52,8 @@ import {
   type ConversationInput,
   type ConversationAction,
 } from "./native-conversation";
+import { conversationFeedback } from "./chat-feedback";
+import { unreadReplies } from "./unread-replies";
 import { ownsDictation } from "../dictation/runtime";
 import type { DictationDraft } from "../dictation/draft";
 import { captureIncident } from "../errors/runtime";
@@ -100,6 +102,7 @@ export interface ChatState extends DictationDraft {
 
 interface Session {
   state: ChatState;
+  notify: ReturnType<typeof conversationFeedback>;
   record?: ConversationRecord;
   historyPrefix?: {
     record: ConversationRecord;
@@ -198,6 +201,7 @@ function connectionInventory(scope: string) {
   };
 }
 interface WorkspaceChats {
+  unread: ReturnType<typeof unreadReplies>;
   archiveChanges: Map<string, ArchiveChange>;
   connectionInventory: ReturnType<typeof connectionInventory>;
   state: {
@@ -229,6 +233,7 @@ function workspace(scope: string): WorkspaceChats {
   let value = workspaces.get(scope);
   if (!value) {
     value = {
+      unread: unreadReplies(scope),
       state: reactive({
         conversations: [],
         activeConversationIds: new Set<string>(),
@@ -559,6 +564,14 @@ export function workspaceConversations(scope: string) {
         if (current()) captureIncident("conversation", error, scope, false);
       }
     },
+    unread(id: string): boolean {
+      return owner.unread.replies.has(id);
+    },
+    get hasUnread() {
+      return owner.state.conversations.some(
+        (item) => !item.archived && owner.unread.replies.has(item.id),
+      );
+    },
     running(id: string): boolean {
       return owner.state.activeConversationIds.has(id);
     },
@@ -627,6 +640,9 @@ export function workspaceChat(
     });
     session = {
       state,
+      notify: conversationFeedback(state, (token) =>
+        owner.unread.update(conversation, token),
+      ),
       runtime: emptyRuntime(),
       draftBase: recordInput(),
       draftVersion: 0,
@@ -939,6 +955,16 @@ export function workspaceChat(
           durationMs: result?.durationMs,
         };
       });
+    if (!hydrating) {
+      const questionId = pendingQuestion()?.id;
+      const previous = owner.unread.replies.get(conversation);
+      if (
+        previous?.startsWith("question:") &&
+        previous !== `question:${questionId}`
+      )
+        owner.unread.update(conversation);
+      current.notify(snapshot, questionId);
+    }
     if (replaceDraft) setInput(current.draftBase);
     current.state.hydrated = true;
     updateSummary(owner, record, current.creationAttempted);
@@ -1528,6 +1554,15 @@ export function workspaceChat(
   }
   return {
     state: current.state,
+    get unreadReply() {
+      return current.state.hydrated
+        ? owner.unread.replies.get(conversation)
+        : undefined;
+    },
+    markRead(token: string) {
+      if (live() && owner.unread.replies.get(conversation) === token)
+        owner.unread.update(conversation);
+    },
     async loadOlder(): Promise<void> {
       const snapshot = current.client.snapshot;
       const before = current.state.historyBefore;
@@ -1589,6 +1624,7 @@ export function workspaceChat(
         current.stopWatching?.();
         owner.sessions.delete(conversation);
         owner.state.deletedConversationIds.add(conversation);
+        owner.unread.update(conversation);
         ++owner.listVersion;
         ++owner.archiveVersion;
         owner.state.loading = false;

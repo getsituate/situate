@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 2,
+  "id": "sound-effects",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "unread-replies",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Unread replies",
+          "paragraphs": [
+            "A dot next to a chat or tab marks a new reply. If several chats share a tab, the dot stays until you’ve seen the last reply in each chat."
+          ]
+        },
+        {
+          "id": "sound-effects",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Sounds for chat and dictation",
+          "paragraphs": [
+            "Situate now plays a sound when a reply is ready or a recording starts or stops. In Settings → Sounds, you can preview each sound, turn it off or limit chat sounds to chats in the background."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "unread-replies",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Ungelesene Antworten",
+          "paragraphs": [
+            "Ein Punkt neben einem Chat oder Tab zeigt eine neue Antwort an. Bei mehreren Chats im selben Tab bleibt der Punkt, bis du in jedem Chat die letzte Antwort gesehen hast."
+          ]
+        },
+        {
+          "id": "sound-effects",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Töne für Chat und Diktat",
+          "paragraphs": [
+            "Situate spielt jetzt einen Ton ab, wenn eine Antwort fertig ist oder eine Aufnahme beginnt oder endet. Unter Einstellungen → Töne kannst du die Töne einzeln anhören und ausschalten oder die Chat-Töne auf Chats im Hintergrund beschränken."
+          ]
+        }
+      ]
+    }
+  }
+}

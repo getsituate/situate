@@ -974,6 +974,7 @@ const sidebar = computed(() => ({
   archive: conversations.value?.state.archive,
   conversationCreating: !!conversations.value?.state.creating,
   conversationRunning: conversations.value?.running,
+  conversationUnread: conversations.value?.unread,
   filesActive:
     activeTarget.value?.kind === "view" &&
     activeTarget.value.viewId === "files",
@@ -1398,6 +1399,8 @@ const sidebarActions = {
         :run-action="runLayoutAction"
         :shortcut="shortcut"
         :has-activity="hasActivity"
+        :conversation-unread="conversations?.unread"
+        :has-unread="conversations?.hasUnread"
         :show-navigation="!wide || sidebarCollapsed"
         :navigation-id="navigationId"
         :navigation-open="navigationOpen"

@@ -50,6 +50,7 @@ const props = withDefaults(
     };
     conversationCreating?: boolean;
     conversationRunning?: (id: string) => boolean;
+    conversationUnread?: (id: string) => boolean;
     availableViews?: { id: string; title: string; icon: IconName }[];
     pinnedViews?: readonly string[];
     activeView?: string;
@@ -476,6 +477,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
               :scope="currentWorkspaceId"
               :selected="selectedConversation === item.id"
               :running="!!conversationRunning?.(item.id)"
+              :unread="conversationUnread?.(item.id)"
               @open="emit('conversation', item.id)"
               @open-in-new-tab="emit('conversationInNewTab', item.id)"
               @archive="emit('archive', item.id, $event)"
@@ -535,6 +537,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
                 :scope="currentWorkspaceId"
                 :selected="selectedConversation === item.id"
                 :running="!!conversationRunning?.(item.id)"
+                :unread="conversationUnread?.(item.id)"
                 @open="emit('conversation', item.id)"
                 @open-in-new-tab="emit('conversationInNewTab', item.id)"
                 @archive="emit('archive', item.id, $event)"

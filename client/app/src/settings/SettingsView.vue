@@ -14,6 +14,7 @@ import {
   SituateLoading,
 } from "@situate/ui";
 import ShortcutSettings from "./ShortcutSettings.vue";
+import SoundSettings from "../sounds/SoundSettings.vue";
 import type { WorkspaceShortcuts } from "../layout/workspace-shortcuts";
 import type { PresentationValue } from "../layout/navigation";
 import {
@@ -118,6 +119,7 @@ const focusWorkspaceDocument = computed(() => {
 const headings = computed(() => ({
   formats: t("settings.formats.title"),
   appearance: t("settings.appearance.title"),
+  sounds: t("sounds.title"),
   context: t("firstSteps.contextTitle"),
   shortcuts: t("shortcuts.title"),
   ai: t("settings.ai.title"),
@@ -199,6 +201,10 @@ const appearanceCategoryControl = useTemplateRef<
 const appearanceCategory = computed(
   () => appearanceCategoryControl.value?.element,
 );
+const soundCategoryControl = useTemplateRef<InstanceType<typeof SituateButton>>(
+  "soundCategoryControl",
+);
+const soundCategory = computed(() => soundCategoryControl.value?.element);
 const shortcutCategoryControl = useTemplateRef<
   InstanceType<typeof SituateButton>
 >("shortcutCategoryControl");
@@ -259,6 +265,7 @@ watch(
     const selected = {
       formats: category,
       appearance: appearanceCategory,
+      sounds: soundCategory,
       context: contextCategory,
       shortcuts: shortcutCategory,
       ai: aiCategory,
@@ -345,6 +352,32 @@ function change(field: "language" | keyof Formats, event: Event): void {
             t("settings.appearance.symbol")
           }}</span>
           <span>{{ t("settings.appearance.title") }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
+        </SituateButton>
+        <SituateButton
+          variant="plain"
+          ref="soundCategoryControl"
+          type="button"
+          :aria-current="page === 'sounds' ? 'page' : undefined"
+          @click="openPage('sounds')"
+        >
+          <svg
+            class="category-symbol"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 9h4l5-4v14l-5-4H3zM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12"
+            />
+          </svg>
+          <span>{{ t("sounds.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton
@@ -546,6 +579,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :plugins="plugins"
             :on-migrate-gmail="onMigrateGmail"
           />
+          <SoundSettings v-if="page === 'sounds'" />
           <DictationSettings v-if="page === 'dictation'" />
           <WorkspaceContextSettings
             v-if="page === 'context' && workspaceScope"

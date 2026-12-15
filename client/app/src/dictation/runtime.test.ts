@@ -1,5 +1,10 @@
 import { beforeEach, afterEach, expect, test, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { dictationSound, setRecording } from "../sounds/runtime";
+vi.mock("../sounds/runtime", () => ({
+  dictationSound: vi.fn(),
+  setRecording: vi.fn(),
+}));
 import { flushPromises, mount } from "@vue/test-utils";
 import DictationSettings from "./DictationSettings.vue";
 import { dictateDraft, type DictationDraft } from "./draft";
@@ -54,6 +59,30 @@ beforeEach(async () => {
 afterEach(() => {
   stopDictationListeners();
   events.clear();
+});
+
+test("dictation sounds follow confirmed capture transitions once, not permission or transcription results", async () => {
+  await startDictation("scope", "chat", vi.fn());
+  expect(setRecording).toHaveBeenLastCalledWith(true);
+  expect(dictationSound).not.toHaveBeenCalled();
+  dictation.owner = { ...dictation.owner!, phase: "recording" };
+  await refreshDictation();
+  await refreshDictation();
+  expect(dictationSound).toHaveBeenCalledExactlyOnceWith("start");
+  dictation.owner = { ...dictation.owner, phase: "transcribing" };
+  await refreshDictation();
+  expect(setRecording).toHaveBeenLastCalledWith(false);
+  result("hello");
+  expect(vi.mocked(dictationSound).mock.calls).toEqual([["start"], ["stop"]]);
+});
+
+test("an interruption sounds once for the owning recording, never as a normal stop", async () => {
+  await startDictation("scope", "chat", vi.fn());
+  const id = dictation.owner!.id;
+  result(undefined, "interrupted", "unrelated");
+  result(undefined, "interrupted", id);
+  result(undefined, "interrupted", id);
+  expect(dictationSound).toHaveBeenCalledExactlyOnceWith("interrupted");
 });
 
 test("offers the mobile-data override only when the download is waiting for it", async () => {

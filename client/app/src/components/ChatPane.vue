@@ -12,6 +12,7 @@ import {
   useId,
   useTemplateRef,
   watch,
+  watchPostEffect,
 } from "vue";
 import { workspaceChat, workspaceChatConnections } from "../ai/chat";
 import { modelRequestError } from "../ai/request-errors";
@@ -43,6 +44,7 @@ import {
   workspaceReferenceLabel,
 } from "../settings/workspace-context";
 import type { PresentationValue, ViewTarget } from "../layout/navigation";
+import { showChat } from "../sounds/runtime";
 import { paneVisibility } from "../layout/pane-visibility";
 import { openInNewTabKey } from "../layout/tab-navigation";
 import {
@@ -122,6 +124,13 @@ const chat = computed(() =>
   props.workspaceScope
     ? workspaceChat(props.workspaceScope, props.conversationId)
     : undefined,
+);
+watch(
+  [chat, visible],
+  ([current, shown], _, cleanup) => {
+    if (current && shown) cleanup(showChat(current.state));
+  },
+  { immediate: true },
 );
 function retiredSetupQuestion(question: ConversationQuestion) {
   return (
@@ -542,6 +551,43 @@ const showModel = computed(
 const root = useTemplateRef<HTMLElement>("root");
 const scroll = useTemplateRef<HTMLElement>("scroll");
 const transcriptContent = useTemplateRef<HTMLElement>("transcriptContent");
+const replyEnd = useTemplateRef<HTMLElement>("replyEnd");
+const questionBody = useTemplateRef<HTMLElement>("questionBody");
+watchPostEffect((cleanup) => {
+  const current = chat.value;
+  const token = current?.unreadReply;
+  if (!token || !visible.value || typeof IntersectionObserver === "undefined")
+    return;
+  const target = token.startsWith("question:")
+    ? activeQuestion.value && !questionCollapsed.value && questionBody.value
+    : replyEnd.value;
+  if (!target) return;
+  const observer = new IntersectionObserver(([entry]) => {
+    if (
+      entry?.isIntersecting &&
+      visible.value &&
+      target.isConnected &&
+      !document.hidden &&
+      document.hasFocus() &&
+      !document.querySelector("dialog[open]")
+    )
+      current.markRead(token);
+  });
+  const check = () => {
+    observer.disconnect();
+    observer.observe(target);
+  };
+  check();
+  window.addEventListener("focus", check);
+  document.addEventListener("visibilitychange", check);
+  document.addEventListener("close", check, true);
+  cleanup(() => {
+    observer.disconnect();
+    window.removeEventListener("focus", check);
+    document.removeEventListener("visibilitychange", check);
+    document.removeEventListener("close", check, true);
+  });
+});
 const composer = useTemplateRef<InstanceType<typeof ChatComposer>>("composer");
 const canDictate = computed(
   () =>
@@ -1393,6 +1439,7 @@ defineExpose({
                 :running="chat.state.running"
                 :scope="workspaceScope!"
               />
+              <div v-if="chat.unreadReply" ref="replyEnd" class="reply-end" />
             </div>
           </div>
           <div
@@ -1601,6 +1648,7 @@ defineExpose({
               <div
                 v-show="!activeQuestion || !questionCollapsed"
                 :id="questionPanelId"
+                ref="questionBody"
                 class="composer-body"
                 :class="{ 'question-body': activeQuestion }"
               >
@@ -2209,6 +2257,10 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--situate-space-7) 38px;
+}
+.reply-end {
+  height: 1px;
+  margin-top: -1px;
 }
 .transcript-scroll :deep(.messages) {
   max-width: 640px;

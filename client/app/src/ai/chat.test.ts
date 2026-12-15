@@ -24,6 +24,8 @@ import { workspaceAiSettings } from "./settings";
 import { onboardingSession, retainOnboarding } from "../onboarding/session";
 import { newOnboardingRecord } from "../onboarding/types";
 import { setupQuestion } from "../onboarding/questions";
+import { chatSound } from "../sounds/runtime";
+vi.mock("../sounds/runtime", () => ({ chatSound: vi.fn() }));
 const mock = vi.hoisted(() => ({
   invoke: vi.fn(),
   dictation: vi.fn(),
@@ -345,6 +347,7 @@ async function native(
 }
 beforeEach(() => {
   resetIncidents();
+  localStorage.clear();
   closeChats([]);
   vi.clearAllMocks();
   snapshots.clear();
@@ -391,6 +394,162 @@ async function started(task: Promise<void>) {
   expect(actionCalls("submit").length).toBeGreaterThan(0);
   return { task };
 }
+
+test("a reply stays unread across views and reopening until that reply is seen", async () => {
+  const chat = await ready();
+  const list = workspaceConversations("scope");
+  async function reply(text: string) {
+    chat.state.draft = text;
+    const send = chat.send();
+    await started(send);
+    finish();
+    await send;
+  }
+  await reply("First");
+  const first = chat.unreadReply!;
+  expect(first).toBeTruthy();
+  expect(list.unread("chat")).toBe(true);
+  expect(workspaceConversations("other").unread("chat")).toBe(false);
+  await reply("Next");
+  const next = chat.unreadReply!;
+  expect(next).not.toBe(first);
+  workspaceChat("scope", "chat").markRead(first);
+  expect(list.unread("chat")).toBe(true);
+  closeChats([]);
+  expect(workspaceConversations("scope").unread("chat")).toBe(true);
+  const reopened = await ready();
+  expect(reopened.unreadReply).toBe(next);
+  reopened.markRead(next);
+  publish(ensure());
+  expect(workspaceConversations("scope").unread("chat")).toBe(false);
+  closeChats([]);
+  expect((await ready()).unreadReply).toBeUndefined();
+});
+
+test("deletion removes a stored unread reply", async () => {
+  const chat = await ready();
+  chat.state.draft = "Summarize";
+  const send = chat.send();
+  await started(send);
+  finish();
+  await send;
+  expect(chat.unreadReply).toBeTruthy();
+  await chat.deleteConversation();
+  closeChats([]);
+  expect(workspaceConversations("scope").unread("chat")).toBe(false);
+});
+
+test("only the final live reply sounds, not hydration, queued work or repeated projections", async () => {
+  finish();
+  const chat = await ready();
+  const snapshot = ensure();
+  publish(snapshot);
+  chat.state.draft = "Summarize";
+  const send = chat.send();
+  await started(send);
+  chat.state.draft = "Include dates";
+  await chat.send("followUp");
+  finish();
+  await send;
+  expect(chatSound).not.toHaveBeenCalled();
+  expect(chat.unreadReply).toBeUndefined();
+  snapshot.record.runtime!.pending = [];
+  chat.state.draft = "One more";
+  publish(snapshot);
+  const last = chat.send();
+  await started(last);
+  finish();
+  await last;
+  publish(snapshot);
+  await chat.refresh();
+  expect(chatSound).toHaveBeenCalledExactlyOnceWith("reply", chat.state);
+});
+
+test.each([true, false])(
+  "development completion checks activation (activated: %s)",
+  async (activated) => {
+    const id = crypto.randomUUID();
+    const chat = await ready("scope", id);
+    chat.state.draft = "Create a schedule";
+    const send = chat.send();
+    await started(send);
+    const snapshot = ensure("scope", id);
+    const runId = snapshot.actionId!;
+    snapshot.record.development = { version: 2 };
+    snapshot.record.runtime!.events.push(
+      {
+        id: "intent",
+        runId,
+        sequence: 1,
+        type: "tool_intent",
+        data: {
+          name: "activate_plugin_changes",
+          toolCallId: "activate",
+          args: {},
+        },
+      },
+      {
+        id: "end",
+        runId,
+        sequence: 2,
+        type: "tool_execution_end",
+        data: {
+          toolCallId: "activate",
+          isError: !activated,
+          result: { details: { activated }, content: [] },
+        },
+      },
+    );
+    publish(snapshot);
+    expect(chatSound).not.toHaveBeenCalled();
+    finish("scope", id);
+    await send;
+    expect(chatSound).toHaveBeenCalledExactlyOnceWith(
+      activated ? "plugin" : "reply",
+      chat.state,
+    );
+  },
+);
+
+test.each(["error", "interrupted"] as const)(
+  "terminal %s does not announce a reply",
+  async (state) => {
+    const chat = await ready();
+    chat.state.draft = "Summarize";
+    const send = chat.send();
+    await started(send);
+    const snapshot = ensure();
+    snapshot.record.runtime!.runs.at(-1)!.state = state;
+    snapshot.phase = "interrupted";
+    snapshot.taskActive = false;
+    publish(snapshot);
+    await send;
+    expect(chat.unreadReply).toBeUndefined();
+    if (state === "error")
+      expect(chatSound).toHaveBeenCalledExactlyOnceWith("error", chat.state);
+    else expect(chatSound).not.toHaveBeenCalled();
+  },
+);
+
+test("a new pending question replaces the ordinary reply cue", async () => {
+  const chat = await ready();
+  chat.state.draft = "Organize my notes";
+  const send = chat.send();
+  await started(send);
+  const snapshot = ensure();
+  snapshot.record.runtime!.events.push({
+    id: "ask",
+    runId: snapshot.actionId!,
+    sequence: 1,
+    type: "question_presented",
+    data: { id: "choose", prompt: "Which folder?", timestamp: 1 },
+  });
+  publish(snapshot);
+  finish();
+  await send;
+  expect(chatSound).toHaveBeenCalledExactlyOnceWith("question", chat.state);
+  expect(chat.unreadReply).toBe("question:choose");
+});
 
 test("deletion stops observing running work and removes only the selected conversation", async () => {
   const chat = await ready();

@@ -15,11 +15,12 @@ import {
 import { t } from "@situate/localization";
 import PaneControls from "./PaneControls.vue";
 import type { Pane } from "../model";
+import UnreadDot from "../../components/UnreadDot.vue";
 import type { ShortcutLookup } from "../shortcuts";
 
 const props = defineProps<{
   pane: Pane;
-  panes: { id: string; title: string }[];
+  panes: { id: string; title: string; unread?: boolean }[];
   optionsId: string;
   optionsOpen: boolean;
   shortcut?: ShortcutLookup;
@@ -144,10 +145,14 @@ onBeforeUnmount(() => dialog.value?.close());
             variant="plain"
             type="button"
             :aria-current="item.id === pane.id ? 'true' : undefined"
+            :aria-description="
+              item.unread ? t('navigation.unreadReply') : undefined
+            "
             @click="select(item.id)"
           >
             <span class="pane-number">{{ index + 1 }}</span>
             <span data-localization-content="user">{{ item.title }}</span>
+            <UnreadDot v-if="item.unread" />
             <small v-if="item.id === pane.id">{{
               t("layoutUi.currentPane")
             }}</small>
