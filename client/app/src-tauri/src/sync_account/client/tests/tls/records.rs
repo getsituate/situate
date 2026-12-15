@@ -118,6 +118,75 @@ fn record_reply(body: &[u8]) -> Vec<u8> {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn local_preparation_releases_the_account_and_cannot_switch_bearers() {
+    use situate_sync_protocol::{ReservationRequest, ReservationResponse};
+
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let scope = Scope::decode(&unhex(vector("scope"))).unwrap();
+    let device = UuidV4::from_bytes(unhex(DEVICE).try_into().unwrap()).unwrap();
+    let identify = ReservationRequest::Identify {
+        service: scope.service,
+    };
+    let identity = ReservationResponse::Identity(SessionIdentity {
+        account: scope.account,
+        device,
+    });
+    let packet: String = identify
+        .encode()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let records = exchange_record(
+        &mut tls,
+        &packet,
+        &record_reply(&identity.encode(identify).unwrap()),
+        client
+            .records(data.path(), vault.clone(), ADDRESS)
+            .unwrap()
+            .select_owner(scope, device),
+    )
+    .await
+    .unwrap();
+
+    let result = records
+        .prepare_unlocked(|| {
+            let _other = client
+                .lock(data.path())
+                .expect("foreground action can acquire the account");
+            Ok::<_, ()>(42)
+        })
+        .await;
+    assert_eq!(result, Ok(Ok(42)));
+    assert!(matches!(client.lock(data.path()), Err(Reason::Busy)));
+
+    let key = format!(
+        "{}:bearer",
+        client.account_scope(&canonical_email(ADDRESS).unwrap())
+    );
+    let replacement = [9; 32];
+    let result = records
+        .prepare_unlocked(|| {
+            let _other = client.lock(data.path()).unwrap();
+            vault.write(&key, &replacement).unwrap();
+            Ok::<_, ()>(())
+        })
+        .await;
+    assert_eq!(result, Err(RecordError::SessionExpired));
+    assert_eq!(vault.read(&key).unwrap(), Some(replacement));
+    assert!(client.lock(data.path()).is_ok());
+    tls.stop().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn dispatch_guard_rechecks_an_already_selected_owner() {
     use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -25,6 +25,8 @@ use super::{client::RecordSession, local_http::LocalHttp};
 #[cfg(target_os = "macos")]
 pub(super) mod account_deletion;
 mod catalog;
+#[cfg(target_os = "macos")]
+pub(crate) mod labels;
 #[allow(dead_code, reason = "Copy management has no app interface caller yet.")]
 mod management;
 mod pairing;
@@ -98,6 +100,15 @@ struct Admission {
     // A started blocking write may outlive its cancelled caller.
     _binding_lease: Option<Arc<File>>,
     permit: OwnedSemaphorePermit,
+}
+
+#[cfg(target_os = "macos")]
+impl Admission {
+    fn bearer_binding(&self) -> Digest {
+        use sha2::{Digest as _, Sha256};
+
+        Sha256::digest(self.bearer.as_bytes()).into()
+    }
 }
 
 struct QueuedAdmission(Arc<Mutex<Option<Admission>>>);
@@ -207,6 +218,36 @@ impl<'a> Records<'a> {
         let (admission, owner) = self.identify_admitted(admission).await?;
         self.selected = Some(tokio::sync::Mutex::new(Some(admission)));
         Ok((self, owner))
+    }
+
+    /// Local capture must not keep other account actions from reading their session.
+    #[cfg(target_os = "macos")]
+    pub(super) async fn prepare_unlocked<T, E>(
+        &self,
+        prepare: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Result<T, E>, RecordError> {
+        let mut slot = self
+            .selected
+            .as_ref()
+            .ok_or(RecordError::InvalidInput)?
+            .lock()
+            .await;
+        let admission = slot.take().ok_or(RecordError::SessionExpired)?;
+        let bearer = admission.bearer_binding();
+        drop(admission);
+        let prepared = prepare();
+        if prepared.is_err() {
+            return Ok(prepared);
+        }
+        if self.dispatch_allowed.is_some_and(|check| !check()) {
+            return Err(RecordError::AdmissionClosed);
+        }
+        let admission = self.admit(self.http.service_namespace()).await?;
+        if admission.bearer_binding() != bearer {
+            return Err(RecordError::SessionExpired);
+        }
+        *slot = Some(admission);
+        Ok(prepared)
     }
 
     pub(super) async fn prepare_selected<T: Send + 'static>(

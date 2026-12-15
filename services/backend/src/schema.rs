@@ -7,8 +7,8 @@ use crate::{Digest, Error, Limits, Result, read_digest, units::STAGING_GRACE_SEC
 
 const VERSION: i32 = 16;
 const V16_FINGERPRINTS: &[&str] = &[
-    "f7701c4ca3a1bd38a3b536bebce8fb6ee4acbdf7919d276d0c7b5a37b2d4b983",
-    "7b54043073b326aacd0469368e7527d9724ad13978d1492a64e9c5cddab0a861",
+    "e8025282050155bbdaf28da2e2aac51ffa54fc4a0626ff91b8307a4f1d6e3c20",
+    "198d5032bbde4a3bb1800802e8ecbe78191f69c8e7a9075c74a8a68d5600974d",
 ];
 const V15_FINGERPRINTS: &[&str] = &[
     "694356186a94fbc256363b707b5f9f13fb8ae80ddf8573cabdd371c686c2c4db",
@@ -657,10 +657,66 @@ mod tests {
     }
 
     #[test]
+    fn v16_without_display_names_is_not_upgraded_or_replaced() {
+        let db = TestDatabase::new();
+        let namespace = Store::open(db.url(), true).unwrap().v1_service_namespace();
+        let mut pg = connect(db.url());
+        pg.batch_execute(
+            "DROP TABLE public.v1_device_hostnames, public.v1_workspace_names;
+             UPDATE public.store_format SET fingerprint = decode(CASE
+                 WHEN current_setting('server_version_num')::integer >= 180000
+                   THEN '7b54043073b326aacd0469368e7527d9724ad13978d1492a64e9c5cddab0a861'
+                 ELSE 'f7701c4ca3a1bd38a3b536bebce8fb6ee4acbdf7919d276d0c7b5a37b2d4b983' END, 'hex');
+             INSERT INTO public.accounts VALUES ('existing-test-account');",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            Store::open(db.url(), false),
+            Err(Error::IncompatibleStore)
+        ));
+        assert!(matches!(
+            Store::open(db.url(), true),
+            Err(Error::NonEmptyDatabase)
+        ));
+
+        let row = pg
+            .query_one(
+                "SELECT namespace,
+                    (SELECT version = 16 FROM public.store_format),
+                    to_regclass('public.v1_device_hostnames') IS NULL
+                    AND to_regclass('public.v1_workspace_names') IS NULL,
+                    EXISTS (SELECT FROM public.accounts WHERE id = 'existing-test-account')
+             FROM public.v1_deployment WHERE id = 1",
+                &[],
+            )
+            .unwrap();
+        assert_eq!(row.get::<_, &[u8]>(0), namespace);
+        assert!(row.get::<_, bool>(1));
+        assert!(row.get::<_, bool>(2));
+        assert!(row.get::<_, bool>(3));
+    }
+
+    #[test]
     fn earlier_v2_upgrades_only_explicitly_and_rejects_self_certified_drift() {
         let db = TestDatabase::new();
-        drop(Store::open(db.url(), true).unwrap());
         let mut pg = connect(db.url());
+        {
+            let mut tx = super::startup(&mut pg).unwrap();
+            tx.batch_execute(V1_SCHEMA).unwrap();
+            tx.batch_execute(
+                "INSERT INTO limits VALUES (1, 1000000000, 12);
+                              INSERT INTO auth_clock VALUES (1, 0)",
+            )
+            .unwrap();
+            let fingerprint = install_v2(&mut tx).unwrap();
+            tx.execute(
+                "INSERT INTO store_format VALUES (1, 2, $1)",
+                &[&fingerprint.as_slice()],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
         pg.batch_execute("SET search_path TO pg_catalog, public, pg_temp")
             .unwrap();
         let set_marker = |pg: &mut postgres::Client, ddl: &str| {
@@ -675,20 +731,7 @@ mod tests {
             tx.commit().unwrap();
             fingerprint
         };
-        let earlier = set_marker(
-            &mut pg,
-            "DROP TABLE v1_download_leases, account_deletion_challenges, deleted_accounts, account_deleted_copies;
-             DROP TABLE v1_recovery_replacements, v1_genesis_recovery_records;
-             DROP TABLE v1_deleted_copies, v1_deletion_verifications, v1_management_receipts;
-             DROP TABLE v1_pairing_phases, v1_pairing_admissions, v1_pairing_receipts, v1_pairing_attempts;
-             DROP TABLE v1_restart_supersession_members, v1_restart_cutovers, v1_restart_reservation_rejections;
-             DROP TABLE v1_restart_verifications, v1_restarts;
-             DROP TABLE v1_following_publications, v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
-             DROP TABLE v1_first_publications, v1_staged_units, v1_genesis_rejections, v1_genesis, v1_reservations, v1_deployment;
-             DROP INDEX revision_units_reference;
-             UPDATE store_format SET version = 2;
-             UPDATE limits SET staging_bytes = 12",
-        );
+        let earlier = set_marker(&mut pg, "DROP INDEX revision_units_reference");
         assert!(matches!(
             Store::open(db.url(), false),
             Err(Error::IncompatibleStore)

@@ -90,7 +90,7 @@ pub(super) async fn dispatch(
             } else {
                 None
             };
-            let copies = page
+            let copies: Vec<_> = page
                 .rows
                 .into_iter()
                 .filter_map(|row| match row.state {
@@ -98,12 +98,14 @@ pub(super) async fn dispatch(
                     CopyCatalogState::Superseded { .. } => None,
                 })
                 .collect();
+            let names = records.names_for(identity, &copies, &[]).await;
             Reply::Account(CatalogReply::Catalog {
                 owner: Owner {
                     account: to_uuid(identity.account),
                     device: to_uuid(identity.device),
                 },
                 copies,
+                names,
                 next,
             })
         }

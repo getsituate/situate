@@ -53,6 +53,8 @@ pub(crate) enum Reply {
     #[cfg(target_os = "macos")]
     Offers {
         offers: Vec<Offer>,
+        #[serde(flatten)]
+        names: super::records::labels::DisplayNames,
         next: Option<[u8; 32]>,
     },
     #[cfg(target_os = "macos")]

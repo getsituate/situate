@@ -7,6 +7,7 @@ mod schema;
 mod units;
 mod v1_catalog;
 mod v1_download;
+mod v1_labels;
 mod v1_management;
 mod v1_pairing;
 mod v1_publication;

@@ -16,7 +16,7 @@ function example() {
 }
 
 describe("settings within the pane history", () => {
-  it("restores pages without restoring the account task or its email draft", () => {
+  it("restores pages without resending a sign-in code or reopening verification", () => {
     const { current, send } = example();
     const id = syncPaneAddress(current().tabs)!.id;
     const history = (delta: -1 | 1) =>
@@ -31,13 +31,24 @@ describe("settings within the pane history", () => {
       "settings:synchronization",
       syncAccountTarget("sample-1"),
     ]);
-    send({ type: "sync-action", paneId: id, action: { type: "change-email" } });
     send({
       type: "sync-action",
       paneId: id,
-      action: { type: "request-email-change", email: "draft@example.com" },
+      action: {
+        type: "account-action",
+        email: "private@example.com",
+        operation: "reauthenticate",
+      },
     });
-    expect(current().synchronization?.step).toBe("verify-email");
+    send({
+      type: "sync-action",
+      paneId: id,
+      action: { type: "request-code", email: "private@example.com" },
+    });
+    expect(current().synchronization).toMatchObject({
+      step: "reauthenticate",
+      email: "private@example.com",
+    });
     history(-1);
     expect(current().synchronization?.step).toBe("overview");
     history(-1);
@@ -50,7 +61,10 @@ describe("settings within the pane history", () => {
       confirmation: null,
       account: "private@example.com",
     });
-    expect(current().sync.accounts).not.toContain("draft@example.com");
+    expect(current().sync.accounts).toEqual([
+      "private@example.com",
+      "work@example.com",
+    ]);
   });
 
   it("uses the addressed pane history and leaves other panes at their targets", () => {

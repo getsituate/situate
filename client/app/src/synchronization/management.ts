@@ -1,3 +1,4 @@
+import type { DisplayNames } from "./display-names";
 import { invoke } from "@tauri-apps/api/core";
 
 export type ManagementOperation = {
@@ -27,7 +28,7 @@ export type ManagementRequest =
     }>
   | { action: "cancel"; id: string };
 
-export type DevicesReply = {
+export type DevicesReply = DisplayNames & {
   kind: "devices";
   copyId: string;
   currentDeviceId: string;

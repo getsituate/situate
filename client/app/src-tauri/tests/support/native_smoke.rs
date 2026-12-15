@@ -509,6 +509,8 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             if directory.join("smoke-dictation.pcm16").is_file() {
                 crate::dictation::setup(app.handle());
             }
+            #[cfg(desktop)]
+            crate::sync_account::resume_sign_outs(app.handle());
             super::workspaces::setup(app.handle())?;
             crate::plugin_scheduling::start(app.handle().clone());
             crate::updates::setup(app.handle());

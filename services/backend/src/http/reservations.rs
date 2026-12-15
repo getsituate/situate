@@ -15,12 +15,13 @@ use situate_backend::{
 use situate_sync_protocol::{
     AccountScope, CopyCatalogRequest, CopyManagementReply, CopyManagementRequest,
     DownloadLeaseRequest, EntryReceipt, GenesisAttachment, GenesisReceipt, GenesisRequest,
-    MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PairingAction, PairingCancellationReceipt,
-    PairingLogRequest, PairingRequest, PairingResponse, PublicationRequest,
-    RecoveryAdmissionRequest, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening,
-    RecoveryReplacementRequest, ReservationReceipt, ReservationRejection, ReservationRequest,
-    ReservationResponse, RestartReceipt, RestartRequest, RestartVerificationReply,
-    RestartVerificationRequest, RetainedUnitRequest, SessionIdentity, StagedUnitRequest, UuidV4,
+    LabelRequest, MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PairingAction,
+    PairingCancellationReceipt, PairingLogRequest, PairingRequest, PairingResponse,
+    PublicationRequest, RecoveryAdmissionRequest, RecoveryLogPage, RecoveryLogRequest,
+    RecoveryOpening, RecoveryReplacementRequest, ReservationReceipt, ReservationRejection,
+    ReservationRequest, ReservationResponse, RestartReceipt, RestartRequest,
+    RestartVerificationReply, RestartVerificationRequest, RetainedUnitRequest, SessionIdentity,
+    StagedUnitRequest, UuidV4,
 };
 use tokio::sync::Semaphore;
 
@@ -210,6 +211,20 @@ fn dispatch(
             }
         }
         return reply.encode(input).map_err(encoding_error);
+    }
+    if let Ok(request) = LabelRequest::decode(bytes) {
+        operation(match &request {
+            LabelRequest::Read { .. } => "read_display_names",
+            LabelRequest::Update { .. } => "update_display_names",
+        });
+        require_deployment(store, request.scope().service)?;
+        return match store
+            .v1_labels(session, &request)
+            .map_err(|error| record_error(store, bearer, error))?
+        {
+            Some(labels) => labels.encode(&request).map_err(encoding_error),
+            None => Ok(Vec::new()),
+        };
     }
     if let Ok(request) = CopyCatalogRequest::decode(bytes) {
         operation("list_copies");

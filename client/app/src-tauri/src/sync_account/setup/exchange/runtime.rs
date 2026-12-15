@@ -86,7 +86,10 @@ pub(crate) struct Status {
 impl Status {
     fn allows_retirement(self, reason: PreviousReason) -> bool {
         self.phase == Phase::Unavailable
-            && reason != PreviousReason::ServiceChanged
+            && !matches!(
+                reason,
+                PreviousReason::ServiceChanged | PreviousReason::FolderChanged
+            )
             && self.reason == Some(reason)
     }
 }
@@ -1123,6 +1126,7 @@ fn classify(error: &ExchangeError) -> Phase {
             RecordError::Rejected(reqwest::StatusCode::INSUFFICIENT_STORAGE) => {
                 Phase::ServiceStorageFull
             }
+            RecordError::Busy => Phase::Checking,
             _ => Phase::Unavailable,
         },
         ExchangeError::Publication(PublicationError::Rejected(ReservationRejection::Capacity)) => {
@@ -1209,7 +1213,7 @@ mod tests {
             assert_eq!(access_reason(&ExchangeError::Records(rejected)), None);
         }
         for (error, phase) in [
-            (RecordError::Busy, Phase::Unavailable),
+            (RecordError::Busy, Phase::Checking),
             (RecordError::ReadFailed, Phase::Unavailable),
             (RecordError::ReadTimeout, Phase::Unavailable),
             (

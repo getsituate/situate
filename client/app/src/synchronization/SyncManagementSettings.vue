@@ -24,7 +24,7 @@ import {
   type ManagementResult,
 } from "./management";
 import type { RestoreCopy } from "./restore";
-import { syncName } from "./sync-names";
+import { deviceLabel } from "./display-names";
 
 const props = defineProps<
   | { scope: string; workspaceName: string; chooser?: never }
@@ -57,7 +57,7 @@ let active = true;
 let returnTo: HTMLElement | null = null;
 
 function deviceName(device: string) {
-  return syncName(device, devices.value?.devices);
+  return deviceLabel(device, devices.value);
 }
 
 function requestManagement(request: ManagementRequest) {
@@ -244,6 +244,8 @@ function downloadFirst() {
     ...chooser.owner,
     email: chooser.email,
     copy: chooser.copyId,
+    name: listed.workspaceNames?.[chooser.copyId] ?? props.workspaceName,
+    deviceNames: listed.deviceNames,
     devices: listed.devices.filter((device) => device !== chooser.owner.device),
   });
 }

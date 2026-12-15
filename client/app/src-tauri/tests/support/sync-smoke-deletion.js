@@ -147,7 +147,8 @@ window.syncSmokeDeletion = async ({
   await click("Application actions");
   if (accountDeletion) {
     await click("Situate account");
-    await signIn(false, { advance: false });
+    await click("Sign in");
+    await signIn(false, { accountPage: true });
   } else {
     await click("Synchronization");
     await heading("Synchronization");
@@ -161,7 +162,7 @@ window.syncSmokeDeletion = async ({
       enabled("Choose a sign-in", chooser()),
     );
   }
-  const workspaceName = /^[A-Za-z]+ [A-Za-z]+ [A-Za-z]+$/u;
+  const copyName = "Garden";
   const displayName = (root) =>
     root?.querySelector(".sync-identity-name")?.textContent.trim();
   if (reopening) {
@@ -179,7 +180,7 @@ window.syncSmokeDeletion = async ({
         enabled("Done", recovery()) &&
         shows(".sync-chooser p", "No synced workspaces for this account."),
     );
-    check(workspaceName.test(displayName(recovery())));
+    check(displayName(recovery()) === "Unnamed workspace");
     check(
       recovery().querySelector('[role="status"]')?.textContent.trim() ===
         deleted,
@@ -210,10 +211,14 @@ window.syncSmokeDeletion = async ({
   const { owner, copies } = await catalog();
   check(copies.length === 1 && uuid.test(copies[0]));
   const [copy] = copies;
-  let copyName;
 
   if (accountDeletion) {
-    await click(action, openDialog());
+    const actions = await wait(
+      () => button(`Account actions for ${email}`),
+      "Account was not listed",
+    );
+    actions.click();
+    await click(action);
     await heading(title);
     await wait(
       noActionError(() => {
@@ -223,7 +228,7 @@ window.syncSmokeDeletion = async ({
         if (!entries?.length) return false;
         check(
           entries.length === 1 &&
-            workspaceName.test(displayName(entries[0])) &&
+            displayName(entries[0]) === copyName &&
             !entries[0].textContent.includes(copy),
         );
         check(
@@ -239,12 +244,7 @@ window.syncSmokeDeletion = async ({
       const selected = await ready("deletion-copy-selection-ready", () =>
         enabled("Manage", document.querySelector(".sync-chooser-copies")),
       );
-      const selectedName = displayName(selected.closest("li"));
-      check(
-        workspaceName.test(selectedName) &&
-          (!copyName || copyName === selectedName),
-      );
-      copyName = selectedName;
+      check(displayName(selected.closest("li")) === copyName);
       selected.click();
       await heading("Synced copy");
       if (locked) {

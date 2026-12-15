@@ -1,9 +1,10 @@
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, Write};
 
 use super::{
-    Attachment, Attachments, Conversation, MAX_ATTACHMENT_METADATA, MAX_HISTORY, MAX_METADATA,
-    Storage, attachment, invalid, io, portable_ids, portable_root, read_attachment,
-    read_conversation, text, validate_portable_id,
+    Attachment, Attachments, Dir, MAX_ATTACHMENT_METADATA, MAX_JSON_VALUES, MAX_METADATA, Storage,
+    attachment, file, graph::Graph, invalid, io, open_dir, parse, portable_ids, portable_root,
+    read, read_archive, read_attachment, text, validate_line, validate_metadata,
+    validate_portable_id, verify_graph, work_history, write_metadata,
 };
 
 const MAGIC: &[u8] = b"SITUCNV2";
@@ -27,28 +28,15 @@ pub(super) fn view_digest(
     ids: Option<&[String]>,
     byte_limit: u64,
 ) -> io::Result<[u8; 32]> {
-    let mut hash = DigestWriter(ring::digest::Context::new(&ring::digest::SHA256));
-    write_view(storage, root, ids, &mut hash, byte_limit)?;
-    Ok(hash.0.finish().as_ref().try_into().expect("SHA-256 digest"))
+    let mut meter = Meter::new(io::sink());
+    write_view(storage, root, ids, &mut meter, byte_limit)?;
+    Ok(meter.finish().1)
 }
 
 pub(crate) fn digest(storage: &Storage, byte_limit: u64) -> io::Result<[u8; 32]> {
     let root = portable_root(storage)?;
     let ids = view_ids(root.as_ref())?;
     view_digest(storage, root.as_ref(), ids.as_deref(), byte_limit)
-}
-
-struct DigestWriter(ring::digest::Context);
-
-impl Write for DigestWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 fn write_view(
@@ -74,22 +62,13 @@ fn write_view(
             .collect::<Vec<_>>();
         order.sort_unstable();
         for (id, physical) in order {
-            let mut chat = read_conversation(root, physical, &mut read_budget)?;
+            let mut chat = Chat::read(root, physical, &mut read_budget)?;
             if identities.is_mapped() {
-                chat.id = id.to_owned();
                 super::identities::reidentify(&mut chat.metadata, |id| {
                     identities.wire(id).to_owned()
                 })?;
             }
-            chat.history = super::work_history::project(&chat.history)?;
-            chat.validate_profile(&mut attachments, true)?;
-            if attachments.len() > MAX_ATTACHMENTS {
-                return Err(too_large());
-            }
-            out.write_all(&[b'C', archive_byte(chat.archive)])?;
-            write_field(&mut out, id.as_bytes())?;
-            write_field(&mut out, chat.metadata.as_bytes())?;
-            write_field(&mut out, chat.history.as_bytes())?;
+            chat.write(id, &mut attachments, &mut out)?;
         }
         for (id, expected) in attachments {
             let attachment = read_attachment(storage, id, &expected, &mut read_budget)?;
@@ -146,19 +125,31 @@ pub(crate) fn restore(source: impl Read, storage: &Storage, byte_limit: u64) -> 
         if id <= previous {
             return Err(invalid());
         }
-        let chat = Conversation {
-            id,
-            metadata: string(&mut input, MAX_METADATA)?,
-            history: string(&mut input, MAX_HISTORY)?,
-            archive,
-        };
-        chat.validate_profile(&mut attachments, true)?;
-        if attachments.len() > MAX_ATTACHMENTS {
-            return Err(too_large());
+        let metadata = string(&mut input, MAX_METADATA)?;
+        let length = field_length(&mut input)? as u64;
+        if length >= input.limit() {
+            return Err(invalid());
         }
-        chat.write_to_fresh_stage(storage)
-            .map_err(io::Error::other)?;
-        previous = chat.id;
+        let dir = storage
+            .conversation_dir(&id, true)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        let history = file(&dir, "history.jsonl", true, true)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        let mut output = BufWriter::new(history);
+        validate_history(
+            &id,
+            &metadata,
+            Lines::new(&mut input, length),
+            &mut attachments,
+            false,
+            &mut output,
+        )?;
+        output.flush()?;
+        output.get_ref().sync_all()?;
+        write_metadata(&dir, &metadata, archive).map_err(io::Error::other)?;
+        previous = id;
         tag = byte(&mut input)?;
     }
     previous.clear();
@@ -196,6 +187,263 @@ pub(crate) fn restore(source: impl Read, storage: &Storage, byte_limit: u64) -> 
     Ok(())
 }
 
+const MAX_ENTRY_BYTES: u64 = 4 * 1024 * 1024;
+
+pub(super) fn history_file(dir: &Dir) -> io::Result<(cap_std::fs::File, u64)> {
+    let history = file(dir, "history.jsonl", false, false)
+        .map_err(io::Error::other)?
+        .ok_or_else(invalid)?;
+    let info = history.metadata()?;
+    if situate_host::fs::executable(&info)
+        || !situate_host::fs::enforce_single_link_on_write(&history)?
+    {
+        return Err(invalid());
+    }
+    Ok((history, info.len()))
+}
+
+pub(super) struct Chat {
+    pub(super) metadata: String,
+    pub(super) archive: Option<bool>,
+    pub(super) history: cap_std::fs::File,
+    pub(super) length: u64,
+}
+
+impl Chat {
+    pub(super) fn read(root: &Dir, id: &str, remaining: &mut usize) -> io::Result<Self> {
+        let dir = open_dir(root, id, false)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        let archive = read_archive(&dir, remaining)?;
+        let metadata = text(read(&dir, "metadata.json", MAX_METADATA, remaining)?)?;
+        let (history, length) = history_file(&dir)?;
+        let bytes = u32::try_from(length).map_err(|_| too_large())? as usize;
+        *remaining = remaining.checked_sub(bytes).ok_or_else(too_large)?;
+        Ok(Self {
+            metadata,
+            archive,
+            history,
+            length,
+        })
+    }
+
+    pub(super) fn lines(&mut self) -> io::Result<Lines<&mut cap_std::fs::File>> {
+        self.history.rewind()?;
+        Ok(Lines::new(&mut self.history, self.length))
+    }
+
+    pub(super) fn validate(&mut self, id: &str, attachments: &mut Attachments) -> io::Result<()> {
+        self.history.rewind()?;
+        validate_history(
+            id,
+            &self.metadata,
+            Lines::new(&mut self.history, self.length),
+            attachments,
+            false,
+            io::sink(),
+        )?;
+        Ok(())
+    }
+
+    fn write(
+        &mut self,
+        id: &str,
+        attachments: &mut Attachments,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        let mut measured = Meter::new(io::sink());
+        let projected = validate_history(
+            id,
+            &self.metadata,
+            Lines::new(&mut self.history, self.length),
+            attachments,
+            true,
+            &mut measured,
+        )?;
+        let (length, expected) = measured.finish();
+        out.write_all(&[b'C', archive_byte(self.archive)])?;
+        write_field(out, id.as_bytes())?;
+        write_field(out, self.metadata.as_bytes())?;
+        out.write_all(
+            &u32::try_from(length)
+                .map_err(|_| too_large())?
+                .to_be_bytes(),
+        )?;
+        let mut output = BoundedWriter {
+            out: Meter::new(out),
+            remaining: length,
+        };
+        self.history.rewind()?;
+        // The V2 length precedes the history. Check that the second read emits the bytes measured above.
+        if projected {
+            let mut lines = Lines::new(&mut self.history, self.length);
+            let mut projected = Vec::new();
+            while let Some(line) = lines.next()? {
+                let mut value = parse_line(line)?;
+                let changed = work_history::project(&mut value)?;
+                output.write_all(projected_bytes(line, changed, &value, &mut projected)?)?;
+            }
+        } else {
+            io::copy(&mut (&mut self.history).take(self.length), &mut output)?;
+        }
+        if output.out.finish() != (length, expected)
+            || self.history.metadata()?.len() != self.length
+        {
+            return Err(io::Error::other(
+                "Conversation history changed during capture",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn copy_into(mut self, storage: &Storage, id: &str) -> io::Result<()> {
+        let dir = storage
+            .conversation_dir(id, true)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        let mut history = file(&dir, "history.jsonl", true, true)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        self.history.rewind()?;
+        if io::copy(&mut self.history.take(self.length), &mut history)? != self.length {
+            return Err(invalid());
+        }
+        history.sync_all()?;
+        write_metadata(&dir, &self.metadata, self.archive).map_err(io::Error::other)
+    }
+}
+
+pub(super) struct Lines<R> {
+    input: BufReader<io::Take<R>>,
+    line: Vec<u8>,
+}
+
+impl<R: Read> Lines<R> {
+    pub(super) fn new(input: R, length: u64) -> Self {
+        Self {
+            input: BufReader::new(input.take(length)),
+            line: Vec::new(),
+        }
+    }
+
+    // Unlike lines(), keep the terminator so exact snapshots also preserve original formatting.
+    pub(super) fn next(&mut self) -> io::Result<Option<&[u8]>> {
+        self.line.clear();
+        if (&mut self.input)
+            .take(MAX_ENTRY_BYTES + 1)
+            .read_until(b'\n', &mut self.line)?
+            == 0
+        {
+            return if self.input.get_ref().limit() == 0 {
+                Ok(None)
+            } else {
+                Err(invalid())
+            };
+        }
+        if self.line.len() as u64 > MAX_ENTRY_BYTES {
+            return Err(too_large());
+        }
+        if self.line.last() != Some(&b'\n') {
+            return Err(invalid());
+        }
+        Ok(Some(&self.line))
+    }
+}
+
+fn parse_line(line: &[u8]) -> io::Result<super::Value> {
+    let mut values = MAX_JSON_VALUES;
+    parse(
+        std::str::from_utf8(line).map_err(|_| invalid())?,
+        &mut values,
+    )
+}
+
+fn projected_bytes<'a>(
+    line: &'a [u8],
+    changed: bool,
+    value: &super::Value,
+    buffer: &'a mut Vec<u8>,
+) -> io::Result<&'a [u8]> {
+    if !changed {
+        return Ok(line);
+    }
+    buffer.clear();
+    serde_json::to_writer(&mut *buffer, value).map_err(io::Error::other)?;
+    buffer.push(b'\n');
+    if buffer.len() as u64 > MAX_ENTRY_BYTES {
+        return Err(too_large());
+    }
+    Ok(buffer)
+}
+
+fn validate_history(
+    id: &str,
+    metadata: &str,
+    mut lines: Lines<impl Read>,
+    attachments: &mut Attachments,
+    project: bool,
+    mut out: impl Write,
+) -> io::Result<bool> {
+    let mut budget = MAX_JSON_VALUES;
+    let metadata = validate_metadata(id, metadata, attachments, true, &mut budget)?;
+    let mut graph = Graph::default();
+    let mut changed = false;
+    let mut buffer = Vec::new();
+    while let Some(line) = lines.next()? {
+        let mut value = parse_line(line)?;
+        let projected = project && work_history::project(&mut value)?;
+        out.write_all(projected_bytes(line, projected, &value, &mut buffer)?)?;
+        changed |= projected;
+        validate_line(value, &mut graph, attachments, true)?;
+    }
+    verify_graph(&graph, &metadata)?;
+    if attachments.len() > MAX_ATTACHMENTS {
+        return Err(too_large());
+    }
+    Ok(changed)
+}
+
+struct Meter<W> {
+    out: W,
+    digest: ring::digest::Context,
+    length: u64,
+}
+
+impl<W> Meter<W> {
+    fn new(out: W) -> Self {
+        Self {
+            out,
+            digest: ring::digest::Context::new(&ring::digest::SHA256),
+            length: 0,
+        }
+    }
+
+    fn finish(self) -> (u64, [u8; 32]) {
+        (
+            self.length,
+            self.digest
+                .finish()
+                .as_ref()
+                .try_into()
+                .expect("SHA-256 digest"),
+        )
+    }
+}
+
+impl<W: Write> Write for Meter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = self.out.write(bytes)?;
+        self.length += count as u64;
+        self.digest.update(&bytes[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
 fn archive_byte(archive: Option<bool>) -> u8 {
     match archive {
         None => 0,
@@ -210,10 +458,14 @@ fn byte(input: &mut impl Read) -> io::Result<u8> {
     Ok(value[0])
 }
 
-fn field(input: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
+fn field_length(input: &mut impl Read) -> io::Result<u32> {
     let mut length = [0; 4];
     input.read_exact(&mut length)?;
-    let length = u32::from_be_bytes(length) as usize;
+    Ok(u32::from_be_bytes(length))
+}
+
+fn field(input: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
+    let length = field_length(input)? as usize;
     if length > max {
         return Err(too_large());
     }
@@ -269,6 +521,6 @@ pub(crate) fn is_limit_error(error: &io::Error) -> bool {
         .is_some_and(|source| source.is::<StreamLimitExceeded>())
 }
 
-fn too_large() -> io::Error {
+pub(super) fn too_large() -> io::Error {
     io::Error::new(io::ErrorKind::FileTooLarge, StreamLimitExceeded)
 }

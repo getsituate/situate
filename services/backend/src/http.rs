@@ -136,7 +136,8 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
         .route("/v1/account/email-code", post(request_code::<M>))
         .route("/v1/account/verify-code", post(verify_code::<M>))
         .route("/v1/account/confirm-creation", post(confirm_creation::<M>))
-        .route("/v1/account/sign-out-all", post(sign_out_all::<M>))
+        .route("/v1/account/sign-out", post(sign_out::<M, false>))
+        .route("/v1/account/sign-out-all", post(sign_out::<M, true>))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .with_state(state.clone())
         .merge(account_deletion::routes(state.clone()))
@@ -365,7 +366,7 @@ fn bearer_token(headers: &HeaderMap) -> HttpResult<&str> {
         })
 }
 
-async fn sign_out_all<M: MailDelivery + Send + 'static>(
+async fn sign_out<M: MailDelivery + Send + 'static, const ALL_DEVICES: bool>(
     State(state): State<AccountState<M>>,
     request: Request,
 ) -> HttpResult<StatusCode> {
@@ -395,7 +396,12 @@ async fn sign_out_all<M: MailDelivery + Send + 'static>(
             other => HttpError::from(other),
         };
         let session = store.authenticate(&bearer).map_err(auth_error)?;
-        store.sign_out_all(&session).map_err(auth_error)?;
+        if ALL_DEVICES {
+            store.sign_out_all(&session)
+        } else {
+            store.sign_out(&session)
+        }
+        .map_err(auth_error)?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

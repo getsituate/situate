@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { ref, useId, useTemplateRef, watch } from "vue";
 import { localizeError, t } from "@situate/localization";
-import { SituateButton, SituateSelect } from "@situate/ui";
+import { SituateButton, SituateLoading, SituateSelect } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
-import SyncIdentity from "./SyncIdentity.vue";
 import SyncPairingCode from "./SyncPairingCode.vue";
-import { syncName } from "./sync-names";
+import { deviceLabel, type DisplayNames } from "./display-names";
 import { usePairingAttempt } from "./usePairingAttempt";
 import type { CopySelection } from "./restore";
 
@@ -13,15 +12,18 @@ const props = defineProps<{
   email: string;
   selected: CopySelection;
   devices: readonly string[];
+  names?: DisplayNames;
 }>();
 const emit = defineEmits<{ admitted: [] }>();
 const id = useId();
 const codeHeading = useTemplateRef<HTMLElement>("codeHeading");
 const approver = ref("");
-const { phase, code, requestId, busy, error, begin, advance } =
-  usePairingAttempt("admitted", (result) => {
+const { phase, code, busy, error, begin, advance } = usePairingAttempt(
+  "admitted",
+  (result) => {
     if (result === "admitted") emit("admitted");
-  });
+  },
+);
 watch(
   phase,
   (value) => {
@@ -43,12 +45,6 @@ function start() {
 
 <template>
   <div class="pairing-chooser">
-    <SyncIdentity
-      v-if="requestId"
-      kind="device"
-      :name="syncName(selected.device)"
-      :detail="t('syncPairing.requestName', { name: syncName(requestId) })"
-    />
     <div v-if="phase === 'idle'" class="pairing-device">
       <label :for="id">{{ t("syncPairing.approvingDevice") }}</label>
       <SituateSelect :id="id" v-model="approver" :disabled="busy">
@@ -59,7 +55,7 @@ function start() {
           :value="device"
           data-localization-content="user"
         >
-          {{ syncName(device, devices) }}
+          {{ deviceLabel(device, names) }}
         </option>
       </SituateSelect>
       <SituateButton :busy="busy" :disabled="!approver" @click="start">{{
@@ -85,13 +81,23 @@ function start() {
       </div>
     </template>
     <template v-else>
-      <p role="status">
+      <p v-if="phase === 'waitingForCode'">
         {{
-          phase === "waitingForCode"
-            ? t("syncPairing.requestSent", { device: syncName(approver) })
-            : t("syncPairing.waitingForApproval")
+          t("syncPairing.requestSent", { device: deviceLabel(approver, names) })
         }}
       </p>
+      <SituateLoading
+        pending
+        immediate
+        placement="inline"
+        :label="
+          phase === 'waitingForCode'
+            ? t('syncPairing.waitingForApproval')
+            : t('syncPairing.waitingForConfirmation', {
+                device: deviceLabel(approver, names),
+              })
+        "
+      />
       <SituateButton
         variant="secondary"
         :disabled="busy"

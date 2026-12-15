@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
-import { syncName } from "../../src/synchronization/sync-names";
+
 import { expect, test } from "./test";
-import { workspaceFixture } from "./workspace-fixture";
+import { shellState, workspaceFixture } from "./workspace-fixture";
 
 test.use({ localizationMode: "real" });
 
@@ -49,17 +49,26 @@ async function start(
     error: null,
   });
   await page.addInitScript((answers) => {
+    const saved = new Set<string>();
+    Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+      kind: "savedAccounts",
+      emails: [...saved],
+    }));
     Reflect.set(
       window,
       "__syncAccountInvoke",
-      (request: { action: string }) => {
+      (request: { action: string; email: string }) => {
         const answer =
           request.action === "session" && !answers.session
             ? { reply: { kind: "session", hasSavedSession: false } }
             : answers[request.action]?.shift();
         if (!answer)
           throw new Error(`Unexpected sync action: ${request.action}`);
-        if ("error" in answer) throw answer.error;
+        if ("error" in answer) {
+          if (Reflect.get(answer.error, "reason") === "sessionExpired")
+            saved.delete(request.email);
+          throw answer.error;
+        }
         if ("defer" in answer) {
           return new Promise((resolve) => {
             Reflect.set(window, "__finishSyncRequest", () =>
@@ -67,6 +76,13 @@ async function start(
             );
           });
         }
+        if (
+          Reflect.get(answer.reply, "kind") === "signedIn" ||
+          Reflect.get(answer.reply, "hasSavedSession")
+        )
+          saved.add(request.email);
+        if (Reflect.get(answer.reply, "kind") === "signedOutAll")
+          saved.delete(request.email);
         return answer.reply;
       },
     );
@@ -102,7 +118,14 @@ async function openDeletion(
         (request: { action: string }) => {
           switch (request.action) {
             case "review":
-              return { kind: "review", account, device, copies: [copy], flow };
+              return {
+                kind: "review",
+                account,
+                device,
+                copies: [copy],
+                flow,
+                workspaceNames: { [copy]: "Garden log" },
+              };
             case "sendCode":
               return { kind: "codeSent" };
             case "verifyCode":
@@ -110,6 +133,10 @@ async function openDeletion(
             case "confirm":
               if (outcome === "sessionExpired")
                 throw { reason: "sessionExpired" };
+              Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+                kind: "savedAccounts",
+                emails: [],
+              }));
               return { kind: "deleted", credentialCleanupPending: false };
             case "cancel":
               return { kind: "cancelled" };
@@ -125,7 +152,13 @@ async function openDeletion(
           if (request.action === "availability")
             return { kind: "availability", available: true };
           if (request.action === "catalog")
-            return { kind: "catalog", account, device, copies: [copy] };
+            return {
+              kind: "catalog",
+              account,
+              device,
+              copies: [copy],
+              workspaceNames: { [copy]: "Garden log" },
+            };
           throw new Error("Unexpected restore action");
         },
       );
@@ -143,8 +176,8 @@ async function openDeletion(
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Sign in").click();
-  await button(page, "Delete account").click();
+  await button(page, "Send code").click();
+  await chooseAction(page, "Delete account");
 }
 
 async function deletionRequests(page: Page, command = "sync_account_deletion") {
@@ -171,7 +204,7 @@ for (const outcome of ["deleted", "sessionExpired"] as const) {
     await expect(review).toContainText(email);
     await expect(
       review.getByRole("list", { name: "Workspaces that will stop syncing" }),
-    ).toContainText(syncName(deletionCopy));
+    ).toContainText("Garden log");
     await expect(review).not.toContainText(deletionCopy);
     await expect(review).toContainText(
       "Local workspace folders and changes stay",
@@ -196,8 +229,16 @@ for (const outcome of ["deleted", "sessionExpired"] as const) {
       );
       await expect(button(page, "Delete account")).not.toBeVisible();
       await page.keyboard.press("Escape");
-      await expect(dialog(page, "Situate account")).toBeVisible();
-    } else await expect(menu(page)).toBeFocused();
+      await expect(
+        page.getByRole("status").filter({ hasText: "was deleted" }),
+      ).toHaveCount(0);
+      await expect(actions(page)).toBeFocused();
+    } else {
+      await expect(
+        page.getByText(`${email} was deleted.`, { exact: false }),
+      ).toBeVisible();
+      await expect(button(page, "Sign in")).toBeFocused();
+    }
     expect(
       (await deletionRequests(page)).filter(
         ({ action }) => action === "confirm",
@@ -237,14 +278,17 @@ async function experimental(page: Page) {
   return dialog(page, "Experimental Features");
 }
 
+const actions = (page: Page, address = email) =>
+  button(page, `Account actions for ${address}`);
+async function chooseAction(page: Page, name: string, address = email) {
+  await actions(page, address).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
 async function signIn(page: Page) {
   await menu(page).click();
   await page.getByRole("menuitem", { name: "Situate account" }).click();
-  const field = page.getByLabel("Email address");
-  await expect(field).toHaveAccessibleDescription(
-    "We’ll email you a code if you aren’t already signed in on this device.",
-  );
-  await field.fill(email);
+  await button(page, "Sign in").click();
+  await page.getByLabel("Email address").fill(email);
 }
 
 async function enable(page: Page) {
@@ -291,6 +335,245 @@ test(
   },
 );
 
+test("account settings return to the signed-in addresses without starting sync @visual-desktop", async ({
+  page,
+  visual,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await workspaceFixture(page, shellState);
+  await page.addInitScript(() => {
+    const saved = new Set<string>();
+    Reflect.set(window, "__syncPilotPreference", () => true);
+    Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+      kind: "savedAccounts",
+      emails: [...saved],
+    }));
+    Reflect.set(
+      window,
+      "__syncAccountInvoke",
+      (request: { action: string; email: string }) => {
+        switch (request.action) {
+          case "session":
+            return {
+              kind: "session",
+              hasSavedSession: saved.has(request.email),
+            };
+          case "requestCode":
+            return { kind: "codeSent", challengeId: "a".repeat(32) };
+          case "verifyCode":
+            saved.add(request.email);
+            return { kind: "signedIn" };
+          case "signOut":
+            saved.delete(request.email);
+            return { kind: "signedOut" };
+          case "signOutAll":
+            saved.delete(request.email);
+            return { kind: "signedOutAll" };
+          default:
+            throw new Error("Unexpected account request");
+        }
+      },
+    );
+    Reflect.set(
+      window,
+      "__syncAccountDeletionInvoke",
+      ({ action }: { action: string }) => {
+        if (action === "review")
+          return { kind: "review", flow: "review", copies: [] };
+        if (action === "cancel") return { kind: "cancelled" };
+        throw new Error("Unexpected deletion request");
+      },
+    );
+  });
+  await page.goto("/");
+  await button(page, "Settings").click();
+  await button(page, "Situate account").click();
+  const list = page.getByRole("region", { name: "Situate account" });
+  await expect(button(page, "Sign in")).toBeVisible();
+  await visual.capture("account.signed-out");
+  const other = "work@example.test";
+  for (const address of [email, other]) {
+    await button(
+      page,
+      address === email ? "Sign in" : "Add another account",
+    ).click();
+    await page.getByLabel("Email address").fill(address);
+    await button(page, "Send code").click();
+    const code = page.getByLabel("Email code");
+    await expect(code).toBeFocused();
+    await code.fill("123456");
+    await button(page, "Verify code").click();
+    await expect(actions(page, address)).toBeFocused();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    if (address === email) await visual.capture("account.signed-in");
+  }
+  await expect(list.getByRole("listitem")).toHaveText([email, other]);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem")).toHaveText([
+    "Sign in with a new code",
+    "Sign out on this device",
+    "Sign out on all devices",
+    "Delete account",
+  ]);
+  await expect(page.getByRole("menuitem").first()).toBeFocused();
+  await visual.capture("account.actions");
+  await page.keyboard.press("Escape");
+  await expect(actions(page, other)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(
+    page.getByRole("menuitem", { name: "Delete account" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog(page, "Delete Situate account?")).toContainText(other);
+  await button(page, "Cancel").click();
+  await expect(actions(page, other)).toBeFocused();
+  expect(await deletionRequests(page)).toEqual([
+    { action: "review", email: other },
+    { action: "cancel", flow: "review" },
+  ]);
+  expect(
+    await page.evaluate(() =>
+      Reflect.get(window, "__ipcCalls")
+        .filter(
+          (call: { command: string }) =>
+            call.command === "sync_account_deletion",
+        )
+        .map((call: { args: { scope: string } }) => call.args.scope),
+    ),
+  ).toEqual([shellState.current!.id, shellState.current!.id]);
+  await chooseAction(page, "Sign in with a new code", other);
+  await button(page, "Can’t access your email?").click();
+  await expect(dialog(page, "Recover account access")).toContainText(
+    "Don’t share sign-in codes or recovery keys.",
+  );
+  await page.keyboard.press("Escape");
+  expect(await requests(page)).toHaveLength(6);
+  await button(page, "Send code").click();
+  await page.getByLabel("Email code").fill("654321");
+  await button(page, "Verify code").click();
+  await expect(actions(page, other)).toBeFocused();
+  expect((await requests(page)).slice(6)).toMatchObject([
+    { action: "requestCode", email: other },
+    { action: "verifyCode", email: other },
+  ]);
+  await chooseAction(page, "Sign out on all devices", other);
+  await button(page, "Cancel").click();
+  await expect(actions(page, other)).toBeFocused();
+  await chooseAction(page, "Sign out on this device", email);
+  await expect(button(page, "Add another account")).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(list.getByRole("listitem")).toHaveText([other]);
+  await chooseAction(page, "Sign out on all devices", other);
+  await button(page, "Sign out on all devices").click();
+  await expect(button(page, "Sign in")).toBeFocused();
+  expect((await requests(page)).slice(8)).toEqual([
+    { action: "signOut", email },
+    { action: "signOutAll", email: other },
+  ]);
+  expect(
+    (await deletionRequests(page, "workspace_sync_setup")).filter(
+      ({ action }) => action !== "status",
+    ),
+  ).toEqual([]);
+});
+
+test("German account actions stay reachable beside a long address in a narrow pane", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await workspaceFixture(page, shellState, {
+    localization: {
+      language: "de",
+      formats: { time: "24", date: "dmy-dot", number: "comma-dot" },
+      writable: true,
+    },
+  });
+  const address =
+    "a.long.address.for.personal.projects.and.reading.notes@example.test";
+  await page.addInitScript((address) => {
+    Reflect.set(window, "__syncPilotPreference", () => true);
+    Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+      kind: "savedAccounts",
+      emails: [address],
+    }));
+  }, address);
+  await page.goto("/");
+  await button(page, "Navigation öffnen").click();
+  await button(page, "Einstellungen").click();
+  await button(page, "Situate-Konto").click();
+  const trigger = button(page, `Kontoaktionen für ${address}`);
+  await expect(trigger).toBeInViewport();
+  await expect(page.getByText(address, { exact: true })).toBeInViewport();
+  expect(
+    await page
+      .locator(".settings-content")
+      .evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  await trigger.press("ArrowDown");
+  await expect(
+    page.getByRole("menuitem", { name: "Mit neuem Code anmelden" }),
+  ).toBeFocused();
+  await expect(
+    page.getByRole("menuitem", { name: "Auf diesem Gerät abmelden" }),
+  ).toBeInViewport();
+  await expect(
+    page.getByRole("menuitem", { name: "Konto löschen" }),
+  ).toBeInViewport();
+  await page.screenshot({ path: info.outputPath("account-german.png") });
+});
+
+test("opening Situate account in an existing workspace needs no configured service", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState);
+  await page.addInitScript(() => {
+    Reflect.set(window, "__syncPilotPreference", () => true);
+    Reflect.set(window, "__syncSavedAccountsInvoke", () => {
+      throw { reason: "notConfigured" };
+    });
+  });
+  await page.goto("/");
+  await button(page, "Settings").click();
+  await button(page, "Situate account").click();
+  await expect(button(page, "Sign in")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await button(page, "Sign in").click();
+  const signIn = dialog(page, "Sign in to Situate");
+  await expect(
+    signIn.getByRole("textbox", { name: "Email address" }),
+  ).toBeVisible();
+  await signIn.getByRole("button", { name: "Close" }).click();
+  await expect(button(page, "Sign in")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await requests(page)).toEqual([]);
+});
+
+test("an unreadable sign-in list is not mistaken for a signed-out device", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState);
+  await page.addInitScript(() => {
+    Reflect.set(window, "__syncPilotPreference", () => true);
+    let failed = false;
+    Reflect.set(window, "__syncSavedAccountsInvoke", () => {
+      if (failed) return { kind: "savedAccounts", emails: [] };
+      failed = true;
+      throw { reason: "storage" };
+    });
+  });
+  await page.goto("/");
+  await button(page, "Settings").click();
+  await button(page, "Situate account").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn’t check your saved sign-ins.",
+  );
+  await button(page, "Dismiss").click();
+  await expect(button(page, "Sign in")).toHaveCount(0);
+  await button(page, "Check again").click();
+  await expect(button(page, "Sign in")).toBeVisible();
+  expect(await requests(page)).toEqual([]);
+});
+
 test("enables the pilot without a configured service and explains why sign-in cannot start", async ({
   page,
 }) => {
@@ -299,7 +582,7 @@ test("enables the pilot without a configured service and explains why sign-in ca
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Sign in").click();
+  await button(page, "Send code").click();
   await expect(page.getByRole("alert")).toHaveText(
     "Synchronization is unavailable on this device.",
   );
@@ -395,7 +678,7 @@ test("submits an email address without checking its format in the dialog", async
   await signIn(page);
   const field = page.getByLabel("Email address");
   await field.fill(submitted);
-  await button(page, "Sign in").click();
+  await button(page, "Send code").click();
   await expect(page.getByRole("alert")).toContainText(
     "Could not confirm that the sign-in code was sent.",
   );
@@ -417,13 +700,15 @@ test("reuses a saved sign-in without sending email and can request a new code ex
   });
   await enable(page);
   await signIn(page);
-  await expect(
-    dialog(page, "Sign in to Situate").getByRole("button"),
-  ).toHaveCount(2);
-  await button(page, "Sign in").click();
-  await expect(dialog(page, "Situate account")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await button(page, "Send code").click();
+  await expect(actions(page)).toBeFocused();
   expect(await requests(page)).toEqual([{ action: "session", email }]);
-  await button(page, "Sign in with a new code").click();
+  await chooseAction(page, "Sign in with a new code");
+  await expect(dialog(page, "Sign in with a new code")).toContainText(email);
+  await expect(page.getByLabel("Email address")).toHaveCount(0);
+  expect(await requests(page)).toEqual([{ action: "session", email }]);
+  await button(page, "Send code").click();
   await expect(dialog(page, "Check your email")).toBeVisible();
   expect((await requests(page)).map(({ action }) => action)).toEqual([
     "session",
@@ -449,7 +734,7 @@ test("verifies a code before asking to create an account; Back cancels the chall
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Sign in").click();
+  await button(page, "Send code").click();
   await expect(dialog(page, "Check your email")).toBeVisible();
   const field = page.getByLabel("Email code");
   await field.fill("001234");
@@ -470,17 +755,13 @@ test("verifies a code before asking to create an account; Back cancels the chall
   ).toBe(false);
   await button(page, "Back").click();
   await expect(dialog(page, "Sign in to Situate")).toBeVisible();
-  await button(page, "Sign in").click();
+  await button(page, "Send code").click();
   await page.getByLabel("Email code").fill("003456");
   await button(page, "Verify code").click();
   await button(page, "Create account").click();
-  const account = dialog(page, "Situate account");
-  await expect(account).toContainText(
-    `A sign-in for ${email} is saved on this device.`,
-  );
-  await expect(account).toContainText(
-    "Signing in here does not set up synchronization for any workspace.",
-  );
+  await expect(actions(page)).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("listitem")).toHaveText([email]);
   await button(page, "Close").click();
   await expect(menu(page)).toBeFocused();
   const calls = await requests(page);
@@ -511,17 +792,18 @@ test("cancels a pending code request without advancing after a late response", a
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Sign in").click();
-  await expect(button(page, "Sign in")).toBeDisabled();
+  await button(page, "Send code").click();
+  await expect(button(page, "Send code")).toBeDisabled();
   await page.waitForFunction(
     () => typeof Reflect.get(window, "__finishSyncRequest") === "function",
   );
   await page.keyboard.press("Escape");
   await expect(dialog(page, "Sign in to Situate")).not.toBeVisible();
   await page.evaluate(() => Reflect.get(window, "__finishSyncRequest")());
-  await signIn(page);
-  await expect(dialog(page, "Sign in to Situate")).toBeVisible();
   await button(page, "Sign in").click();
+  await page.getByLabel("Email address").fill(email);
+  await expect(dialog(page, "Sign in to Situate")).toBeVisible();
+  await button(page, "Send code").click();
   await expect(dialog(page, "Check your email")).toBeVisible();
   const calls = await requests(page);
   const first = calls[1]?.attemptId;
@@ -554,7 +836,7 @@ test("an expired code returns to the email step; an existing account signs in wi
   await enable(page);
   await signIn(page);
   for (const code of ["123456", "234567"]) {
-    await button(page, "Sign in").click();
+    await button(page, "Send code").click();
     await page.getByLabel("Email code").fill(code);
     await button(page, "Verify code").click();
     if (code === "123456") {
@@ -565,7 +847,7 @@ test("an expired code returns to the email step; an existing account signs in wi
       await expect(page.getByLabel("Email address")).toHaveValue(email);
     }
   }
-  await expect(dialog(page, "Situate account")).toBeVisible();
+  await expect(actions(page)).toBeFocused();
   await expect(button(page, "Create account")).toHaveCount(0);
 });
 
@@ -579,7 +861,7 @@ test("requires a fresh code when account creation cannot be confirmed", async ({
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Sign in").click();
+  await button(page, "Send code").click();
   await page.getByLabel("Email code").fill("123456");
   await button(page, "Verify code").click();
   await button(page, "Create account").click();
@@ -587,8 +869,30 @@ test("requires a fresh code when account creation cannot be confirmed", async ({
     "could not confirm account creation. Request a new code",
   );
   await page.keyboard.press("Escape");
-  await expect(button(page, "Sign in")).toBeEnabled();
+  await expect(button(page, "Send code")).toBeEnabled();
   await expect(button(page, "Create account")).toHaveCount(0);
+});
+
+test("a failed local sign-out keeps the address and never requests global sign-out", async ({
+  page,
+}) => {
+  await start(page, true, {
+    session: [{ reply: { kind: "session", hasSavedSession: true } }],
+    signOut: [{ error: { reason: "storage" } }],
+  });
+  await enable(page);
+  await signIn(page);
+  await button(page, "Send code").click();
+  await chooseAction(page, "Sign out on this device");
+  await expect(page.getByRole("alert")).toContainText(
+    "could not confirm sign-out on this device",
+  );
+  await page.keyboard.press("Escape");
+  await expect(actions(page)).toBeVisible();
+  expect(await requests(page)).toEqual([
+    { action: "session", email },
+    { action: "signOut", email },
+  ]);
 });
 
 for (const [outcome, answer, message, next] of [
@@ -602,7 +906,7 @@ for (const [outcome, answer, message, next] of [
     "expired session with cleanup pending",
     { error: { reason: "sessionExpired", credentialCleanupPending: true } },
     "could not confirm sign-out on all devices or remove",
-    "Sign in to Situate",
+    null,
   ],
   [
     "confirmed sign-out with cleanup pending",
@@ -620,16 +924,16 @@ for (const [outcome, answer, message, next] of [
     });
     await enable(page);
     await signIn(page);
-    await button(page, "Sign in").click();
-    await expect(dialog(page, "Situate account")).toBeVisible();
-    await button(page, "Sign out on all devices").click();
+    await button(page, "Send code").click();
+    await expect(actions(page)).toBeFocused();
+    await chooseAction(page, "Sign out on all devices");
     await expect(dialog(page, "Sign out on all devices")).toContainText(email);
     expect(await requests(page)).toEqual([{ action: "session", email }]);
     await button(page, "Sign out on all devices").click();
     await expect(page.getByRole("alert")).toContainText(message);
     await page.keyboard.press("Escape");
     if (next) await expect(dialog(page, next)).toBeVisible();
-    else await expect(menu(page)).toBeFocused();
+    else await expect(button(page, "Sign in")).toBeFocused();
     expect(await requests(page)).toEqual([
       { action: "session", email },
       { action: "signOutAll", email },

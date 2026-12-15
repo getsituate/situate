@@ -161,15 +161,15 @@ impl BindingStore {
 
     pub(super) fn load(&self) -> io::Result<Option<Binding>> {
         let binding = self.read_active()?;
-        if binding
-            .as_ref()
-            .is_some_and(|binding| binding.service != self.service)
-        {
+        if binding.as_ref().is_some_and(|binding| {
+            binding.service != self.service || !binding.source.matches(&self.source)
+        }) {
             return Err(invalid());
         }
         Ok(binding)
     }
 
+    // Inspection may see a replacement copy. Only load() admits a binding for synchronization.
     fn read_active(&self) -> io::Result<Option<Binding>> {
         let dir = match self.directory(false) {
             Ok(dir) => dir,
@@ -210,7 +210,9 @@ impl BindingStore {
             return Err(invalid());
         }
         let binding: Binding = serde_json::from_slice(&bytes)?;
-        if !binding.source.matches(&self.source)
+        if binding.source.workspace != self.source.workspace
+            || (binding.source.directory == self.source.directory
+                && !binding.source.matches(&self.source))
             || binding.service == [0; 32]
             || UuidV4::from_bytes(*binding.id.as_bytes()).is_err()
             || match binding.origin {
@@ -622,7 +624,18 @@ mod tests {
         workspaces,
     };
 
-    use crate::sync_account::setup_ipc::PreviousReason::{AccessUnknown, ServiceChanged};
+    use crate::sync_account::setup_ipc::{
+        Previous,
+        PreviousReason::{self, AccessUnknown, ServiceChanged},
+    };
+
+    fn previous(binding_id: Uuid, reason: PreviousReason) -> Previous {
+        Previous {
+            binding_id,
+            reason,
+            folder_check: None,
+        }
+    }
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use situate_sync_protocol::{EntryBody, Head, Transition, UnitRef};
 
@@ -666,7 +679,7 @@ mod tests {
         let written = original.create(owner, [3; 32]).unwrap();
         let reopened = store(&first, owner.service);
         assert!(reopened.create(owner, [4; 32]).is_err());
-        assert_eq!(reopened.load().unwrap(), Some(written));
+        assert_eq!(reopened.load().unwrap().as_ref(), Some(&written));
         assert!(store(&clone, owner.service).load().unwrap().is_none());
         assert!(store(&first, [4; 32]).load().is_err());
         fs::rename(&first, data.join("original")).unwrap();
@@ -675,6 +688,58 @@ mod tests {
         assert_eq!(replacement.source.workspace, reopened.source.workspace);
         assert_ne!(replacement.source.directory, reopened.source.directory);
         assert!(replacement.load().is_err());
+        let PreviousBinding::Unavailable(review) = replacement.previous_binding().unwrap() else {
+            panic!("expected a changed folder");
+        };
+        assert_eq!(review.reason, PreviousReason::FolderChanged);
+        assert_eq!(review.binding_id, written.id());
+        assert!(review.folder_check.is_some());
+        let foreign = store(&first, [4; 32]);
+        assert!(foreign.load().is_err());
+        let PreviousBinding::Unavailable(other_review) = foreign.previous_binding().unwrap() else {
+            panic!("a changed folder takes precedence over a changed service");
+        };
+        assert_eq!(other_review.reason, PreviousReason::FolderChanged);
+        let retire = |choice: &Previous| foreign.use_local(&data, &first, choice, || false);
+        assert!(retire(&review).is_err());
+        assert!(retire(&previous(written.id(), ServiceChanged)).is_err());
+        assert!(retire(&previous(written.id(), PreviousReason::FolderChanged)).is_err());
+        assert!(original.use_local(&data, &first, &review, || true).is_err());
+
+        fs::rename(&first, &clone).unwrap();
+        workspace(&first);
+        let unrelated = store(&first, [4; 32]);
+        assert!(unrelated.previous_binding().is_err());
+        fs::copy(clone.join(marker), first.join(marker)).unwrap();
+        let swapped = store(&first, [4; 32]);
+        assert!(retire(&other_review).is_err());
+        assert!(
+            swapped
+                .use_local(&data, &first, &other_review, || true)
+                .is_err()
+        );
+        fs::remove_dir_all(&first).unwrap();
+        fs::rename(&clone, &first).unwrap();
+        fs::write(first.join("Note.md"), "unsynced").unwrap();
+        let bytes = fs::read(data.join(BINDINGS).join(&foreign.file)).unwrap();
+        retire(&other_review).unwrap();
+        retire(&other_review).unwrap();
+        let archived = format!(".previous-{}-{}", foreign.file, written.id());
+        assert_eq!(fs::read(data.join(BINDINGS).join(archived)).unwrap(), bytes);
+        assert_eq!(
+            fs::read_to_string(first.join("Note.md")).unwrap(),
+            "unsynced"
+        );
+        let local = store(&first, owner.service);
+        assert!(matches!(
+            local.previous_binding().unwrap(),
+            PreviousBinding::Retired
+        ));
+        assert!(local.load().unwrap().is_none());
+        let new = local.create(owner, [5; 32]).unwrap();
+        assert_ne!(new.id(), written.id());
+        assert!(retire(&other_review).is_err());
+        assert_eq!(local.load().unwrap(), Some(new));
     }
 
     #[test]
@@ -761,28 +826,48 @@ mod tests {
         let foreign = open(other);
         assert!(foreign.load().is_err());
         assert!(
-            matches!(foreign.previous_binding().unwrap(), PreviousBinding::OtherService(id) if id == binding.id())
+            matches!(foreign.previous_binding().unwrap(), PreviousBinding::Unavailable(review) if review == previous(binding.id(), ServiceChanged))
         );
-        let retire_foreign =
-            || foreign.use_local(&data, &root, binding.id(), ServiceChanged, || false);
+        let retire_foreign = || {
+            foreign.use_local(
+                &data,
+                &root,
+                &previous(binding.id(), ServiceChanged),
+                || false,
+            )
+        };
         assert!(
             original
-                .use_local(&data, &root, binding.id(), AccessUnknown, || false)
+                .use_local(&data, &root, &previous(binding.id(), AccessUnknown), || {
+                    false
+                })
                 .is_err()
         );
         assert!(
             original
-                .use_local(&data, &root, binding.id(), ServiceChanged, || true)
+                .use_local(
+                    &data,
+                    &root,
+                    &previous(binding.id(), ServiceChanged),
+                    || true
+                )
                 .is_err()
         );
         assert!(
             foreign
-                .use_local(&data, &root, binding.id(), AccessUnknown, || true)
+                .use_local(&data, &root, &previous(binding.id(), AccessUnknown), || {
+                    true
+                })
                 .is_err()
         );
         assert!(
             foreign
-                .use_local(&data, &root, Uuid::new_v4(), ServiceChanged, || false)
+                .use_local(
+                    &data,
+                    &root,
+                    &previous(Uuid::new_v4(), ServiceChanged),
+                    || false
+                )
                 .is_err()
         );
         let dispatch = stale_runtime.dispatch_lease().unwrap();
@@ -810,7 +895,9 @@ mod tests {
         drop(cursor_lock);
 
         original
-            .use_local(&data, &root, binding.id(), AccessUnknown, || true)
+            .use_local(&data, &root, &previous(binding.id(), AccessUnknown), || {
+                true
+            })
             .unwrap();
         assert!(stale_runtime.dispatch_lease().is_err());
         for namespace in [owner.service, other] {
@@ -821,7 +908,9 @@ mod tests {
                 PreviousBinding::Retired
             ));
             reopened
-                .use_local(&data, &root, binding.id(), AccessUnknown, || false)
+                .use_local(&data, &root, &previous(binding.id(), AccessUnknown), || {
+                    false
+                })
                 .unwrap();
         }
         assert!(pins.load().unwrap() == pin);
@@ -876,7 +965,14 @@ mod tests {
             data.join(BINDINGS)
                 .join(format!(".previous-{}-{}", store.file, binding.id()));
         fs::write(&archive, "untouched").unwrap();
-        let retire = || foreign.use_local(&data, &root, binding.id(), ServiceChanged, || false);
+        let retire = || {
+            foreign.use_local(
+                &data,
+                &root,
+                &previous(binding.id(), ServiceChanged),
+                || false,
+            )
+        };
         assert_eq!(retire().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&archive).unwrap(), "untouched");
         assert_eq!(store.load().unwrap().as_ref(), Some(&binding));
@@ -933,7 +1029,7 @@ mod tests {
             PreviousBinding::Retired
         ));
         reopened
-            .use_local(&data, &root, binding.id(), AccessUnknown, || {
+            .use_local(&data, &root, &previous(binding.id(), AccessUnknown), || {
                 panic!("completed retirement must not need runtime proof")
             })
             .unwrap();

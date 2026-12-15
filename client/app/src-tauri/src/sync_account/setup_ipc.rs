@@ -12,10 +12,7 @@ use zeroize::Zeroizing;
 )]
 pub(crate) enum Request {
     Status,
-    UseLocal {
-        binding_id: Uuid,
-        reason: PreviousReason,
-    },
+    UseLocal(Previous),
     Prepare {
         email: String,
         attempt_id: Uuid,
@@ -83,18 +80,20 @@ pub(crate) enum Status {
     LocalAfterPrevious,
 }
 
-#[cfg(target_os = "macos")]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Previous {
     pub binding_id: Uuid,
     pub reason: PreviousReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_check: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum PreviousReason {
     ServiceChanged,
+    FolderChanged,
     AccountChanged,
     AccessUnknown,
     AccountDeleted,
@@ -164,8 +163,8 @@ pub(crate) async fn workspace_sync_setup<R: tauri::Runtime>(
         let _ = (webview, scope);
         match request {
             Request::Status => Ok(Reply::Status { status: None }),
-            Request::UseLocal { binding_id, reason } => {
-                let _ = (binding_id, reason);
+            Request::UseLocal(previous) => {
+                let _ = previous;
                 Err("syncSetup.useLocalFailed".into())
             }
             Request::Prepare { email, attempt_id }

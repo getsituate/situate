@@ -13,6 +13,7 @@ import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncRecoveryKeyValue from "./SyncRecoveryKeyValue.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import SyncUploadProgress from "./SyncUploadProgress.vue";
+import { showSetupIncident } from "./setup-incident";
 import { syncStatusLabel } from "./status-label";
 import {
   workspaceSyncSetup,
@@ -70,7 +71,7 @@ async function close() {
   clearDraft();
   step.value = undefined;
   await nextTick();
-  if (!error.value) (action.value?.element ?? heading.value)?.focus();
+  if (!error.value) focusAction();
 }
 
 onBeforeUnmount(() => {
@@ -109,26 +110,25 @@ async function prepare(address: string) {
     } else throw new Error();
   } catch (cause) {
     if (!active || attemptId !== id) return;
-    error.value = problem(cause, "syncSetup.prepareFailed");
+    error.value = problem(cause);
     await close();
+    if (active && !error.value)
+      showSetupIncident(props.scope, "syncSetup.prepareFailed");
     await refresh().catch(() => {});
   }
 }
 
-function problem(cause: unknown, fallback: MessageKey): MessageKey {
+function problem(cause: unknown) {
   switch (cause) {
+    case "syncSetup.connectionFailed":
+    case "syncSetup.signInAgain":
     case "syncSetup.otherAccount":
-      return "syncSetup.otherAccount";
     case "syncSetup.capacity":
-      return "syncSetup.capacity";
     case "syncSetup.workspaceBusy":
-      return "syncSetup.workspaceBusy";
     case "syncSetup.unsupportedWorkspace":
     case "syncSetup.fileHistoryUnavailable":
     case "syncSetup.workspacePreparationFailed":
       return cause;
-    default:
-      return fallback;
   }
 }
 
@@ -157,17 +157,39 @@ async function upload() {
     emit("status", "published");
   } catch (cause) {
     if (!active) return;
-    error.value = problem(cause, "syncSetup.uploadUnconfirmed");
+    error.value = problem(cause) ?? "syncSetup.uploadUnconfirmed";
     await refresh().catch(() => {});
   } finally {
     if (active) await close();
   }
 }
 
+const reportable = computed(() => {
+  const code = error.value;
+  return code === "syncSetup.fileHistoryUnavailable" ||
+    code === "syncSetup.unsupportedWorkspace" ||
+    code === "syncSetup.uploadUnconfirmed"
+    ? code
+    : undefined;
+});
+
+async function report() {
+  const code = reportable.value;
+  if (!code) return;
+  await dismissError();
+  if (active) showSetupIncident(props.scope, code, "report");
+}
+
+function focusAction() {
+  const target = action.value?.element ?? heading.value;
+  target?.scrollIntoView({ block: "nearest" });
+  target?.focus();
+}
+
 async function dismissError() {
   error.value = undefined;
   await nextTick();
-  (action.value?.element ?? heading.value)?.focus();
+  focusAction();
 }
 defineExpose({ focusStatus: () => heading.value?.focus() });
 </script>
@@ -277,7 +299,13 @@ defineExpose({ focusStatus: () => heading.value?.focus() });
     :open="!!error"
     :message="error ? localizeError(error) : ''"
     @dismiss="dismissError"
-  />
+  >
+    <template #actions>
+      <SituateButton v-if="reportable" variant="secondary" @click="report">{{
+        t("errorRecovery.report")
+      }}</SituateButton>
+    </template>
+  </ErrorDialog>
 </template>
 
 <style scoped>

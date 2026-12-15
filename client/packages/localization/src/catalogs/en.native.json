@@ -530,7 +530,7 @@
   "native.history.createFolder": "Create folder",
   "native.history.deleteContent": "Delete content",
   "native.unavailable": "This action is unavailable. Try again.",
-  "syncSetup.useLocalFailed": "Couldn’t confirm the switch to local use. Your files are unchanged. Try again.",
+  "syncSetup.useLocalFailed": "Couldn’t confirm the switch to local use. Your files are unchanged.",
   "native.history.editFile": "Edit file",
   "native.history.createFile": "Create file",
   "native.history.copyContent": "Copy content",

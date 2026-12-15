@@ -61,6 +61,8 @@ pub(crate) enum Reply {
         copy_id: Uuid,
         current_device_id: Uuid,
         devices: Vec<Uuid>,
+        #[serde(flatten)]
+        names: super::records::labels::DisplayNames,
     },
     #[cfg(target_os = "macos")]
     FencePrepared {
@@ -188,7 +190,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn devices_reply_identifies_the_calling_device_without_naming_devices() {
+    fn devices_reply_keeps_hostnames_separate_from_device_ids() {
         let copy = Uuid::new_v4();
         let current = Uuid::new_v4();
         let other = Uuid::new_v4();
@@ -196,11 +198,16 @@ mod tests {
             copy_id: copy,
             current_device_id: current,
             devices: vec![other],
+            names: super::super::records::labels::DisplayNames {
+                device_names: [(other, "garden-mac.local".into())].into(),
+                ..Default::default()
+            },
         };
         assert_eq!(
             serde_json::to_value(reply).unwrap(),
             json!({
                 "kind": "devices", "copyId": copy, "currentDeviceId": current, "devices": [other],
+                "workspaceNames": {}, "deviceNames": { (other.to_string()): "garden-mac.local" },
             })
         );
     }

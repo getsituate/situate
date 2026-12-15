@@ -1,3 +1,4 @@
+import type { DisplayNames } from "./display-names";
 import { invoke } from "@tauri-apps/api/core";
 
 interface Owner {
@@ -16,6 +17,8 @@ export interface CopySelection extends Owner {
 export interface RestoreCopy extends RestoreAccount {
   copy: string;
   devices: readonly string[];
+  name?: string;
+  deviceNames?: DisplayNames["deviceNames"];
 }
 
 type Request =
@@ -32,12 +35,13 @@ type Request =
       destination: string;
     };
 
-export type Catalog = Owner & {
-  kind: "catalog";
-  copies: string[];
-  next: string | null;
-  approvingDevices: Record<string, string[]>;
-};
+export type Catalog = Owner &
+  DisplayNames & {
+    kind: "catalog";
+    copies: string[];
+    next: string | null;
+    approvingDevices: Record<string, string[]>;
+  };
 
 type Reply =
   | { kind: "availability"; available: boolean }

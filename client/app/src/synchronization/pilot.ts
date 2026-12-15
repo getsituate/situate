@@ -49,7 +49,7 @@ export function useSyncPilot(desktop: () => boolean) {
 type Request =
   | { action: "cancel"; attemptId: string }
   | { action: "requestCode"; email: string; attemptId: string }
-  | { action: "session" | "signOutAll"; email: string }
+  | { action: "session" | "signOut" | "signOutAll"; email: string }
   | { action: "savedAccounts"; scope?: string }
   | { action: "verifyCode"; email: string; challengeId: string; code: string }
   | { action: "confirmCreation"; email: string; challengeId: string };
@@ -58,9 +58,25 @@ type Reply =
   | { kind: "session"; hasSavedSession: boolean }
   | { kind: "savedAccounts"; emails: string[] }
   | { kind: "codeSent"; challengeId: string }
-  | { kind: "creationRequired" | "signedIn" | "cancelled" }
+  | { kind: "creationRequired" | "signedIn" | "cancelled" | "signedOut" }
   | { kind: "signedOutAll"; credentialCleanupPending?: boolean };
 
 export function syncAccount(request: Request) {
   return invoke<Reply>("sync_account", { request });
+}
+
+export async function savedSignIns(scope?: string): Promise<string[]> {
+  try {
+    const reply = await syncAccount({
+      action: "savedAccounts",
+      ...(scope === undefined ? {} : { scope }),
+    });
+    if (reply.kind !== "savedAccounts") throw new Error();
+    return reply.emails;
+  } catch (cause) {
+    // Sign-ins belong to a service. Without one, none can be selected.
+    if ((cause as { reason?: unknown } | null)?.reason === "notConfigured")
+      return [];
+    throw cause;
+  }
 }

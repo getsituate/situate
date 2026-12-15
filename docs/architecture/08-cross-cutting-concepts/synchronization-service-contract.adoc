@@ -5,14 +5,19 @@ endif::[]
 [[synchronization-service-contract]]
 === Synchronization service contract
 
-The official client uses the bearer-authenticated CBOR records endpoint, `POST /v1/sync/records`. Email-code sign-in uses separate account routes. The service derives the account and device from the session; client-supplied scope is not proof of identity. The records endpoint is distinct from the separate JSON and opaque byte transfer routes in the local service. See the link:{architecture-repository-root}/services/backend/src/http.rs[account routes], link:{architecture-repository-root}/services/backend/src/http/reservations.rs[records dispatcher] and link:{architecture-repository-root}/services/backend/sync-protocol[protocol code] for the implemented interface; <<synchronization-key-protocol-v1>> describes the design.
+The official client uses the bearer-authenticated CBOR records endpoint, `POST /v1/sync/records`. Email-code sign-in and sign-out use separate account routes. The service derives the account and device from the session; client-supplied scope is not proof of identity. The records endpoint is distinct from the separate JSON and opaque byte transfer routes in the local service. See the link:{architecture-repository-root}/services/backend/src/http.rs[account routes], link:{architecture-repository-root}/services/backend/src/http/reservations.rs[records dispatcher] and link:{architecture-repository-root}/services/backend/sync-protocol[protocol code] for the implemented interface; <<synchronization-key-protocol-v1>> describes the design.
+
+Account sessions do not expire automatically. Both sign-out routes require a bearer and an empty request body. Neither changes device credentials, workspace grants or encryption keys.
+
+* `POST /v1/account/sign-out` revokes only the supplied session. A pending local sign-out stores a fingerprint, not the bearer. The client uses the matching credential from the device vault only for revocation. A 204 confirms revocation; a 401 means that credential is already unusable. A new sign-in on the same device replaces the session, so delayed requests cannot revoke the replacement. The client checks the fingerprint and credential again before cleanup.
+* `POST /v1/account/sign-out-all` revokes all current sessions for the authenticated account. A 401 does not prove that the other sessions ended. The client never retries this operation automatically.
 
 [cols="1,3",options="header"]
 |===
 |Service operation |Implemented boundary
 
 |List and manage
-|Account-level operations can list published copies and manage grants without decrypting a workspace. A local path, workspace name or diagnostic identifier is not a server-copy binding. A new copy is reserved but not listed as available to restore until its first publication.
+|Account-level operations can list published copies and manage grants without decrypting a workspace. A local path, workspace name or diagnostic identifier is not a server-copy binding. A new copy is reserved but not listed as available to restore until its first publication. The creator can set the workspace's display name, and a device can set its own hostname. The service stores these labels in plaintext and returns them only within the authenticated account. Local paths, synchronization content, and keys are not part of the labels. Labels are not authorization or verification evidence.
 
 |Admit a device
 |For an existing copy, the service checks a scoped pairing or recovery proof before admitting the recipient. The proof is not a client assertion that decryption succeeded. See <<authorizing-a-synchronization-device>>.

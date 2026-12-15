@@ -1,20 +1,40 @@
 use super::*;
-use crate::sync_account::{setup::exchange::cursor::Store, setup_ipc::PreviousReason};
+use crate::sync_account::{
+    setup::exchange::cursor::Store,
+    setup_ipc::{Previous, PreviousReason},
+};
 
 pub(in crate::sync_account::setup) enum PreviousBinding {
     None,
     Current(Box<Binding>),
-    OtherService(Uuid),
+    Unavailable(Previous),
     Retired,
 }
 
 impl BindingStore {
+    fn unavailable(&self, binding: &Binding) -> io::Result<Option<Previous>> {
+        let binding_id = binding.id;
+        if !binding.source.matches(&self.source) {
+            // Bind the confirmation to both the archived record and the copy shown in Settings.
+            let check = Sha256::digest(serde_json::to_vec(&(binding, &self.source, self.service))?);
+            return Ok(Some(Previous {
+                binding_id,
+                reason: PreviousReason::FolderChanged,
+                folder_check: Some(format!("{check:x}")),
+            }));
+        }
+        Ok((binding.service != self.service).then_some(Previous {
+            binding_id,
+            reason: PreviousReason::ServiceChanged,
+            folder_check: None,
+        }))
+    }
+
     pub(in crate::sync_account::setup) fn previous_binding(&self) -> io::Result<PreviousBinding> {
         if let Some(binding) = self.read_active()? {
-            return Ok(if binding.service == self.service {
-                PreviousBinding::Current(Box::new(binding))
-            } else {
-                PreviousBinding::OtherService(binding.id)
+            return Ok(match self.unavailable(&binding)? {
+                Some(previous) => PreviousBinding::Unavailable(previous),
+                None => PreviousBinding::Current(Box::new(binding)),
             });
         }
         let dir = match self.directory(false) {
@@ -80,10 +100,10 @@ impl BindingStore {
         &self,
         data: &Path,
         workspace: &Path,
-        binding_id: Uuid,
-        reason: PreviousReason,
+        previous: &Previous,
         same_service_is_blocked: impl FnOnce() -> bool,
     ) -> io::Result<()> {
+        let binding_id = previous.binding_id;
         let _lease = self.lease(true)?;
         let dir = self.directory(false)?;
         let archived = format!("{}{binding_id}", self.retired_prefix());
@@ -99,17 +119,33 @@ impl BindingStore {
         let Some(binding) = self.read_record(&dir, &self.file)? else {
             // Retrying an uncertain outcome may acknowledge the same rename, but not a new binding.
             return match self.read_record(&dir, &archived)? {
-                Some(previous) if previous.id == binding_id => Ok(()),
+                Some(saved)
+                    if saved.id == binding_id
+                        && (previous.reason != PreviousReason::FolderChanged
+                            || self.unavailable(&saved)?.as_ref() == Some(previous)) =>
+                {
+                    Ok(())
+                }
                 _ => Err(invalid()),
             };
         };
         if binding.id != binding_id {
             return Err(invalid());
         }
-        let foreign = binding.service != self.service;
-        if foreign != (reason == PreviousReason::ServiceChanged)
-            || (!foreign && (!self.sync_enabled(binding.id)? || !same_service_is_blocked()))
-        {
+        let unavailable = self.unavailable(&binding)?;
+        let allowed = match &unavailable {
+            Some(expected) => previous == expected,
+            None => {
+                previous.folder_check.is_none()
+                    && !matches!(
+                        previous.reason,
+                        PreviousReason::ServiceChanged | PreviousReason::FolderChanged
+                    )
+                    && self.sync_enabled(binding.id)?
+                    && same_service_is_blocked()
+            }
+        };
+        if !allowed {
             return Err(invalid());
         }
         let journal = MutationJournal::open(data, binding.id)?;
@@ -145,7 +181,7 @@ impl BindingStore {
                             return Err(invalid());
                         };
                         Some(binding.pin_scope(Uuid::from_bytes(*copy.as_bytes())))
-                    } else if foreign {
+                    } else if unavailable.is_some() {
                         None
                     } else {
                         return Err(invalid());

@@ -19,8 +19,8 @@
 <!-- review -->
 <g id="node2" class="node">
 <title>review</title>
-<path fill="#f6f3ee" stroke="#6a5c70" stroke-width="1.2" d="M338.67,-345.37C338.67,-345.37 153.75,-345.37 153.75,-345.37 147.75,-345.37 141.75,-339.37 141.75,-333.37 141.75,-333.37 141.75,-308.59 141.75,-308.59 141.75,-302.59 147.75,-296.59 153.75,-296.59 153.75,-296.59 338.67,-296.59 338.67,-296.59 344.67,-296.59 350.67,-302.59 350.67,-308.59 350.67,-308.59 350.67,-333.37 350.67,-333.37 350.67,-339.37 344.67,-345.37 338.67,-345.37"/>
-<text xml:space="preserve" text-anchor="middle" x="246.21" y="-322.48" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">Review the named request</text>
+<path fill="#f6f3ee" stroke="#6a5c70" stroke-width="1.2" d="M344.67,-345.37C344.67,-345.37 147.75,-345.37 147.75,-345.37 141.75,-345.37 135.75,-339.37 135.75,-333.37 135.75,-333.37 135.75,-308.59 135.75,-308.59 135.75,-302.59 141.75,-296.59 147.75,-296.59 147.75,-296.59 344.67,-296.59 344.67,-296.59 350.67,-296.59 356.67,-302.59 356.67,-308.59 356.67,-308.59 356.67,-333.37 356.67,-333.37 356.67,-339.37 350.67,-345.37 344.67,-345.37"/>
+<text xml:space="preserve" text-anchor="middle" x="246.21" y="-322.48" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">Review the requesting device</text>
 <text xml:space="preserve" text-anchor="middle" x="246.21" y="-306.73" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">on the connected computer</text>
 </g>
 <!-- request&#45;&gt;review -->

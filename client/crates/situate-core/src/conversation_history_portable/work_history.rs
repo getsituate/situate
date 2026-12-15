@@ -4,90 +4,68 @@ use serde_json::json;
 use super::*;
 
 // Keep display and history links, not provider continuation or executable tool payloads.
-pub(super) fn project(history: &str) -> io::Result<String> {
-    if !history.is_empty() && !history.ends_with('\n') {
-        return Err(invalid());
-    }
-    let mut budget = MAX_JSON_VALUES;
-    let mut output = String::new();
-    for line in history.split_terminator('\n') {
-        let mut value = parse(line, &mut budget)?;
-        let mut changed = false;
-        match value["type"].as_str() {
-            Some("message") => {
-                let message = &mut value["data"]["message"];
-                match message["role"].as_str() {
-                    Some("assistant") => {
-                        changed |=
-                            remove(message, &["responseId", "rawStopReason", "continuation"])?;
-                        if let Some(content) = message["content"].as_array_mut() {
-                            for block in content {
-                                changed |= remove(
-                                    block,
-                                    &[
-                                        "continuation",
-                                        "thinkingSignature",
-                                        "textSignature",
-                                        "thoughtSignature",
-                                    ],
-                                )?;
-                                if block["type"] == "toolCall" {
-                                    changed |= remove(block, &["namespace"])?;
-                                    let args =
-                                        block["arguments"].as_object_mut().ok_or_else(invalid)?;
-                                    changed |= !args.is_empty();
-                                    args.clear();
-                                } else if block["type"] == "thinking"
-                                    && block["redacted"] == true
-                                    && block["thinking"] != ""
-                                {
-                                    block["thinking"] = json!("");
-                                    changed = true;
-                                }
+pub(super) fn project(value: &mut Value) -> io::Result<bool> {
+    let mut changed = false;
+    match value["type"].as_str() {
+        Some("message") => {
+            let message = &mut value["data"]["message"];
+            match message["role"].as_str() {
+                Some("assistant") => {
+                    changed |= remove(message, &["responseId", "rawStopReason", "continuation"])?;
+                    if let Some(content) = message["content"].as_array_mut() {
+                        for block in content {
+                            changed |= remove(
+                                block,
+                                &[
+                                    "continuation",
+                                    "thinkingSignature",
+                                    "textSignature",
+                                    "thoughtSignature",
+                                ],
+                            )?;
+                            if block["type"] == "toolCall" {
+                                changed |= remove(block, &["namespace"])?;
+                                let args =
+                                    block["arguments"].as_object_mut().ok_or_else(invalid)?;
+                                changed |= !args.is_empty();
+                                args.clear();
+                            } else if block["type"] == "thinking"
+                                && block["redacted"] == true
+                                && block["thinking"] != ""
+                            {
+                                block["thinking"] = json!("");
+                                changed = true;
                             }
                         }
                     }
-                    Some("toolResult") => {
-                        changed |=
-                            remove(message, &["details", "structuredContent", "nestedCalls"])?;
-                    }
-                    _ => {}
                 }
-            }
-            Some("event") => {
-                let event = &mut value["data"];
-                let fields: &[&str] = match event["type"].as_str() {
-                    Some("tool_intent") => &["args", "definition", "provenance"],
-                    Some("tool_execution_start") => &["args"],
-                    _ => &[],
-                };
-                let data = &mut event["data"];
-                changed |= remove(data, fields)?;
-                if event["type"] == "tool_execution_end" {
-                    if let Some(result) = event["data"].get_mut("result") {
-                        changed |=
-                            remove(result, &["details", "structuredContent", "nestedCalls"])?;
-                    }
-                } else if event["type"] == "execution_finished"
-                    && event["data"]["error"].is_string()
-                {
-                    event["data"]["error"] = Value::Null;
-                    changed = true;
+                Some("toolResult") => {
+                    changed |= remove(message, &["details", "structuredContent", "nestedCalls"])?;
                 }
+                _ => {}
             }
-            _ => {}
         }
-        if changed {
-            output.push_str(&serde_json::to_string(&value).map_err(|_| invalid())?);
-        } else {
-            output.push_str(line);
+        Some("event") => {
+            let event = &mut value["data"];
+            let fields: &[&str] = match event["type"].as_str() {
+                Some("tool_intent") => &["args", "definition", "provenance"],
+                Some("tool_execution_start") => &["args"],
+                _ => &[],
+            };
+            let data = &mut event["data"];
+            changed |= remove(data, fields)?;
+            if event["type"] == "tool_execution_end" {
+                if let Some(result) = event["data"].get_mut("result") {
+                    changed |= remove(result, &["details", "structuredContent", "nestedCalls"])?;
+                }
+            } else if event["type"] == "execution_finished" && event["data"]["error"].is_string() {
+                event["data"]["error"] = Value::Null;
+                changed = true;
+            }
         }
-        output.push('\n');
-        if output.len() > MAX_HISTORY {
-            return Err(invalid());
-        }
+        _ => {}
     }
-    Ok(output)
+    Ok(changed)
 }
 
 fn remove(value: &mut Value, fields: &[&str]) -> io::Result<bool> {
@@ -128,13 +106,13 @@ pub(super) fn validate_development(metadata: &Value) -> io::Result<()> {
 
 pub(super) fn validate_entry(
     entry: &mut HistoryEntry,
-    entries: &Entries,
+    links: &mut graph::Links<'_>,
     attachments: &mut Attachments,
 ) -> io::Result<bool> {
     let data = &entry.data;
     let recognized = match entry.kind.as_str() {
         "message" if data["message"]["role"] != "user" => message(data, attachments)?,
-        "event" => event(entry, entries, attachments)?,
+        "event" => event(entry, links, attachments)?,
         "action"
             if matches!(
                 data["action"]["type"].as_str(),
@@ -153,14 +131,12 @@ pub(super) fn validate_entry(
             }
             let action = &data["action"];
             if action["type"] == "answerQuestion" {
-                let original =
-                    ancestor(entry, entries, &data["inputEntryId"]).ok_or_else(invalid)?;
-                if original.kind != "message"
-                    || original.data["input"]["id"] != data["actionId"]
-                    || original.data["input"]["timestamp"] != action["timestamp"]
-                {
-                    return Err(invalid());
-                }
+                links.original_input(
+                    &data["inputEntryId"],
+                    &data["actionId"],
+                    None,
+                    &action["timestamp"],
+                )?;
             } else if data.get("inputEntryId").is_some() {
                 return Err(invalid());
             }
@@ -170,11 +146,11 @@ pub(super) fn validate_entry(
         "compaction" => {
             keys(data, &["firstKeptEntryId", "summary", "runId"])?;
             let kept = &data["firstKeptEntryId"];
-            if !data["summary"].is_string()
-                || !identity(&data["runId"])
-                || (kept != &entry.id && ancestor(entry, entries, kept).is_none())
-            {
+            if !data["summary"].is_string() || !identity(&data["runId"]) {
                 return Err(invalid());
+            }
+            if kept != &entry.id {
+                links.ancestor(kept)?;
             }
             true
         }
@@ -304,7 +280,7 @@ fn check_image(block: &Value, attachments: &mut Attachments) -> io::Result<()> {
 
 fn event(
     entry: &HistoryEntry,
-    entries: &Entries,
+    links: &mut graph::Links<'_>,
     attachments: &mut Attachments,
 ) -> io::Result<bool> {
     let event: Event = serde_json::from_value(entry.data.clone()).map_err(|_| invalid())?;
@@ -348,11 +324,10 @@ fn event(
                 ],
             )?;
             let valid_result = match (data.get("resultEntryId"), data.get("result")) {
-                (Some(id), None) => ancestor(entry, entries, id).is_some_and(|result| {
-                    result.kind == "message"
-                        && result.data["message"]["role"] == "toolResult"
-                        && result.data["message"]["toolCallId"] == data["toolCallId"]
-                }),
+                (Some(id), None) => {
+                    links.tool_result(id, &data["toolCallId"])?;
+                    true
+                }
                 (None, Some(result)) => {
                     keys(result, &["content"])?;
                     for block in result["content"].as_array().ok_or_else(invalid)? {
@@ -389,9 +364,8 @@ fn event(
         }
         "input_consumed" => {
             keys(data, &["inputId"])?;
+            links.require_input(&data["inputId"], true)?;
             identity(&data["inputId"])
-                && (input_ancestor(entry, &data["inputId"], entries)
-                    || legacy_input_ancestor(entry, entries, &data["inputId"]))
         }
         "input_accepted" if data.get("input").is_some() => {
             keys(data, &["input"])?;
@@ -523,39 +497,6 @@ fn input_payload(value: &Value, attachments: &mut Attachments) -> io::Result<()>
             .map_err(|_| invalid())?;
     }
     check_attachments(value, attachments)
-}
-
-fn ancestor<'a>(
-    entry: &HistoryEntry,
-    entries: &'a Entries,
-    id: &Value,
-) -> Option<&'a HistoryEntry> {
-    let wanted = id.as_str()?;
-    let mut parent = entry.parent_id.as_ref();
-    while let Some(node) = parent {
-        let candidate = &entries.get(node)?.0;
-        if node == wanted {
-            return Some(candidate);
-        }
-        parent = candidate.parent_id.as_ref();
-    }
-    None
-}
-
-fn legacy_input_ancestor(entry: &HistoryEntry, entries: &Entries, id: &Value) -> bool {
-    let mut parent = entry.parent_id.as_ref();
-    while let Some(node) = parent {
-        let earlier = &entries[node].0;
-        if earlier.kind == "event"
-            && earlier.data["type"] == "input_accepted"
-            && earlier.data["runId"] == *id
-            && earlier.data["data"].get("input").is_some()
-        {
-            return true;
-        }
-        parent = earlier.parent_id.as_ref();
-    }
-    false
 }
 
 fn identity(value: &Value) -> bool {

@@ -38,6 +38,57 @@ fn list(
 }
 
 #[test]
+fn labels_identify_published_workspaces_and_only_the_callers_device_can_set_its_hostname() {
+    use situate_sync_protocol::{LabelRequest, Labels};
+
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let other = support::register(&mut store, "other@example.test");
+    let peer = sign_in(&db, &mut store, &support::fresh_device());
+    let scope = account_scope(&mut store, &owner);
+    let other_scope = account_scope(&mut store, &other);
+    let device = owner.device_id().parse().unwrap();
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    let write = LabelRequest::Update {
+        scope,
+        device,
+        hostname: Some("garden-mac.local".into()),
+        workspace: Some((copy.scope.copy, "Garden log".into())),
+    };
+    assert!(matches!(store.v1_labels(&peer, &write), Err(Error::Denied)));
+    store.v1_labels(&owner, &write).unwrap();
+    let read = LabelRequest::Read {
+        scope,
+        copies: vec![copy.scope.copy],
+        devices: vec![device],
+    };
+    let loaded = store.v1_labels(&peer, &read).unwrap().unwrap();
+    assert!(loaded.copies.is_empty());
+    assert_eq!(loaded.devices[&device], "garden-mac.local");
+    publish(&copy, &mut store, &owner);
+    drop(store);
+    let mut store = Store::open(db.url(), false).unwrap();
+    let loaded = store.v1_labels(&peer, &read).unwrap().unwrap();
+    let wire = loaded.encode(&read).unwrap();
+    let decoded = Labels::decode(&read, &wire).unwrap();
+    assert_eq!(decoded.copies[&copy.scope.copy], "Garden log");
+    assert_eq!(decoded.devices[&device], "garden-mac.local");
+    assert!(matches!(store.v1_labels(&other, &read), Err(Error::Denied)));
+    let foreign = LabelRequest::Read {
+        scope: other_scope,
+        copies: vec![copy.scope.copy],
+        devices: vec![device],
+    };
+    let foreign = store.v1_labels(&other, &foreign).unwrap().unwrap();
+    assert!(foreign.copies.is_empty() && foreign.devices.is_empty());
+    assert!(matches!(
+        store.read_v1_retained_unit(&peer, copy.scope, copy.manifest.reference.id),
+        Err(Error::Denied)
+    ));
+}
+
+#[test]
 fn catalog_lists_verified_publications_without_granting_a_candidate_access() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();

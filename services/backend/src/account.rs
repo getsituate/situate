@@ -347,6 +347,17 @@ impl Store {
         })
     }
 
+    pub fn sign_out(&mut self, session: &Session) -> Result<()> {
+        let mut tx = self.write()?;
+        check_session(&mut tx, session)?;
+        tx.execute(
+            "DELETE FROM sessions WHERE digest = $1",
+            &[&session.digest.as_slice()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Revokes all current bearers for the authenticated account, without changing workspace grants.
     pub fn sign_out_all(&mut self, session: &Session) -> Result<()> {
         let mut tx = self.write()?;

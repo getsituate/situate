@@ -16,6 +16,7 @@ mod copy_management_wire;
 mod creator_log_wire;
 mod download_lease_wire;
 mod genesis_wire;
+mod labels_wire;
 mod log;
 #[cfg(feature = "client")]
 pub mod manifest;
@@ -60,6 +61,7 @@ pub use genesis_wire::{
     EntryReceipt, GenesisReceipt, GenesisRequest, GenesisSubmission, MAX_GENESIS_REQUEST_BYTES,
     ProvisionalLogRequest,
 };
+pub use labels_wire::{LabelRequest, Labels, MAX_LABEL_IDS, MAX_LABEL_REPLY_BYTES};
 pub use log::{
     DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES, MAX_PAYLOAD_REFS,
     RECOVERY_CIPHERTEXT_BYTES, RecoveryAttachment, RecoveryRecord, RestartBinding, SignedEntry,

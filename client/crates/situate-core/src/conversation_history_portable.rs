@@ -12,10 +12,10 @@ use std::{collections::btree_map::Entry, fmt, io};
 mod addition;
 pub(crate) use addition::{Addition, conversation_addition};
 #[cfg(target_os = "macos")]
-pub(crate) use addition::{Continuation, history_extension, retained_history};
+pub(crate) use addition::{Continuation, copy_retained_history, history_extension};
 
 const MAX_RECORDS: usize = 64;
-const MAX_ENTRIES: usize = 1024;
+const MAX_V1_ENTRIES: usize = 1024;
 const MAX_JSON_VALUES: usize = 128 * 1024;
 const MAX_METADATA: usize = 64 * 1024;
 const MAX_HISTORY: usize = 4 * 1024 * 1024;
@@ -209,6 +209,8 @@ fn text(bytes: Vec<u8>) -> io::Result<String> {
 #[cfg(target_os = "macos")]
 #[path = "conversation_history_portable/fork.rs"]
 pub(crate) mod fork;
+#[path = "conversation_history_portable/graph.rs"]
+mod graph;
 #[path = "conversation_history_portable/identities.rs"]
 pub(crate) mod identities;
 #[path = "conversation_history_portable/stream.rs"]
@@ -437,126 +439,139 @@ impl AttachmentUse {
     }
 }
 
-type Entries = HashMap<String, (HistoryEntry, Counts)>;
+fn read_archive(dir: &Dir, remaining: &mut usize) -> io::Result<Option<bool>> {
+    match dir.symlink_metadata(ARCHIVE) {
+        Ok(_) => Ok(Some(match read(dir, ARCHIVE, 5, remaining)?.as_slice() {
+            b"true" => true,
+            b"false" => false,
+            _ => return Err(invalid()),
+        })),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
 
-#[derive(Clone, Copy, Default)]
-struct Counts {
-    messages: usize,
-    events: usize,
+fn validate_metadata(
+    id: &str,
+    record: &str,
+    attachments: &mut Attachments,
+    work_history: bool,
+    values: &mut usize,
+) -> io::Result<ConversationMetadata> {
+    validate_portable_id(id)?;
+    if record.len() > MAX_METADATA {
+        return Err(invalid());
+    }
+    let value = parse(record, values)?;
+    let mut metadata_keys = vec![
+        "version",
+        "id",
+        "title",
+        "titleInput",
+        "revision",
+        "selectedEntryId",
+        "messageCount",
+        "eventCount",
+        "lastUserMessageAt",
+        "legacyDraft",
+    ];
+    if work_history {
+        metadata_keys.extend(["development", "pluginDevelopmentPaused"]);
+        work_history::validate_development(&value)?;
+    }
+    keys(&value, &metadata_keys)?;
+    if ["selectedEntryId", "messageCount", "eventCount"]
+        .iter()
+        .any(|key| value.get(*key).is_none())
+    {
+        return Err(invalid());
+    }
+    let mut metadata: ConversationMetadata =
+        serde_json::from_value(value).map_err(|_| invalid())?;
+    if metadata.version != 3
+        || metadata.id != id
+        || metadata
+            .last_user_message_at
+            .is_some_and(|at| !at.is_finite() || at < 0.0)
+    {
+        return Err(invalid());
+    }
+    if let Some(draft) = &metadata.legacy_draft {
+        keys(draft, &["text", "attachments", "references"])?;
+        if !draft["text"].is_string() {
+            return Err(invalid());
+        }
+        check_attachments(draft, attachments)?;
+    }
+    metadata_references(&mut metadata, "portable-validation", false).map_err(|_| invalid())?;
+    Ok(metadata)
+}
+
+fn validate_line(
+    value: Value,
+    graph: &mut graph::Graph,
+    attachments: &mut Attachments,
+    work_history: bool,
+) -> io::Result<()> {
+    keys(&value, &["version", "id", "parentId", "type", "data"])?;
+    if value.get("parentId").is_none() {
+        return Err(invalid());
+    }
+    let mut entry: HistoryEntry = serde_json::from_value(value).map_err(|_| invalid())?;
+    if entry.version != 1 || !entry_identity(&entry.id) {
+        return Err(invalid());
+    }
+    let mut links = graph.links();
+    if !work_history || !work_history::validate_entry(&mut entry, &mut links, attachments)? {
+        validate_entry(&mut entry, &mut links, attachments)?;
+    }
+    let proof = links.finish();
+    graph.insert(entry, proof)
+}
+
+fn verify_graph(graph: &graph::Graph, metadata: &ConversationMetadata) -> io::Result<()> {
+    graph.verify(
+        metadata.selected_entry_id.as_deref(),
+        metadata.message_count,
+        metadata.event_count,
+    )
+}
+
+fn write_metadata(dir: &Dir, metadata: &str, archive: Option<bool>) -> Result<(), String> {
+    replace_metadata_bytes(dir, metadata.as_bytes())?;
+    if let Some(archived) = archive {
+        replace_archive(dir, if archived { b"true" } else { b"false" })?;
+    }
+    Ok(())
 }
 
 impl Conversation {
     fn read(id: &str, dir: &Dir, remaining: &mut usize) -> io::Result<Self> {
-        let archive = match dir.symlink_metadata(ARCHIVE) {
-            Ok(_) => Some(match read(dir, ARCHIVE, 5, remaining)?.as_slice() {
-                b"true" => true,
-                b"false" => false,
-                _ => return Err(invalid()),
-            }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
         Ok(Self {
             id: id.into(),
+            archive: read_archive(dir, remaining)?,
             metadata: text(read(dir, "metadata.json", MAX_METADATA, remaining)?)?,
             history: text(read(dir, "history.jsonl", MAX_HISTORY, remaining)?)?,
-            archive,
         })
     }
 
     fn validate(&self, attachments: &mut Attachments) -> io::Result<()> {
-        self.validate_profile(attachments, false)
-    }
-
-    fn validate_profile(
-        &self,
-        attachments: &mut Attachments,
-        work_history: bool,
-    ) -> io::Result<()> {
-        validate_portable_id(&self.id)?;
-        if self.metadata.len() > MAX_METADATA
-            || self.history.len() > MAX_HISTORY
+        if self.history.len() > MAX_HISTORY
             || (!self.history.is_empty() && !self.history.ends_with('\n'))
         {
             return Err(invalid());
         }
         let mut values = MAX_JSON_VALUES;
-        let value = parse(&self.metadata, &mut values)?;
-        let mut metadata_keys = vec![
-            "version",
-            "id",
-            "title",
-            "titleInput",
-            "revision",
-            "selectedEntryId",
-            "messageCount",
-            "eventCount",
-            "lastUserMessageAt",
-            "legacyDraft",
-        ];
-        if work_history {
-            metadata_keys.extend(["development", "pluginDevelopmentPaused"]);
-            work_history::validate_development(&value)?;
-        }
-        keys(&value, &metadata_keys)?;
-        if ["selectedEntryId", "messageCount", "eventCount"]
-            .iter()
-            .any(|key| value.get(*key).is_none())
-        {
-            return Err(invalid());
-        }
-        let mut metadata: ConversationMetadata =
-            serde_json::from_value(value).map_err(|_| invalid())?;
-        if metadata.version != 3
-            || metadata.id != self.id
-            || metadata
-                .last_user_message_at
-                .is_some_and(|at| !at.is_finite() || at < 0.0)
-        {
-            return Err(invalid());
-        }
-        if let Some(draft) = &metadata.legacy_draft {
-            keys(draft, &["text", "attachments", "references"])?;
-            if !draft["text"].is_string() {
+        let metadata =
+            validate_metadata(&self.id, &self.metadata, attachments, false, &mut values)?;
+        let mut graph = graph::Graph::default();
+        for (index, line) in self.history.split_terminator('\n').enumerate() {
+            if index == MAX_V1_ENTRIES {
                 return Err(invalid());
             }
-            check_attachments(draft, attachments)?;
+            validate_line(parse(line, &mut values)?, &mut graph, attachments, false)?;
         }
-        metadata_references(&mut metadata, "portable-validation", false).map_err(|_| invalid())?;
-
-        let mut entries = Entries::new();
-        for line in self.history.split_terminator('\n') {
-            if entries.len() == MAX_ENTRIES {
-                return Err(invalid());
-            }
-            let value = parse(line, &mut values)?;
-            keys(&value, &["version", "id", "parentId", "type", "data"])?;
-            if value.get("parentId").is_none() {
-                return Err(invalid());
-            }
-            let mut entry: HistoryEntry = serde_json::from_value(value).map_err(|_| invalid())?;
-            if entry.version != 1 || !entry_identity(&entry.id) || entries.contains_key(&entry.id) {
-                return Err(invalid());
-            }
-            let mut counts = match &entry.parent_id {
-                Some(parent) => entries.get(parent).ok_or_else(invalid)?.1,
-                None => Counts::default(),
-            };
-            if !work_history || !work_history::validate_entry(&mut entry, &entries, attachments)? {
-                validate_entry(&mut entry, &entries, attachments)?;
-            }
-            counts.messages += usize::from(entry.kind == "message");
-            counts.events += usize::from(entry.kind == "event");
-            entries.insert(entry.id.clone(), (entry, counts));
-        }
-        let counts = match &metadata.selected_entry_id {
-            Some(tip) => entries.get(tip).ok_or_else(invalid)?.1,
-            None => Counts::default(),
-        };
-        if counts.messages != metadata.message_count || counts.events != metadata.event_count {
-            return Err(invalid());
-        }
-        Ok(())
+        verify_graph(&graph, &metadata)
     }
 
     fn write_to_fresh_stage(&self, storage: &Storage) -> Result<(), String> {
@@ -565,17 +580,13 @@ impl Conversation {
         // Replay would change revision and selection, or normalize retained fields.
         append_lines(&mut history, &[self.history.as_bytes()])?;
         history.sync_all().map_err(|_| DURABILITY)?;
-        replace_metadata_bytes(&dir, self.metadata.as_bytes())?;
-        if let Some(archived) = self.archive {
-            replace_archive(&dir, if archived { b"true" } else { b"false" })?;
-        }
-        Ok(())
+        write_metadata(&dir, &self.metadata, self.archive)
     }
 }
 
 fn validate_entry(
     entry: &mut HistoryEntry,
-    entries: &Entries,
+    links: &mut graph::Links<'_>,
     attachments: &mut Attachments,
 ) -> io::Result<()> {
     let data = &entry.data;
@@ -639,7 +650,6 @@ fn validate_entry(
                     || !matches!(input["state"].as_str(), Some("waiting" | "pending"))
                     || !input["timestamp"].is_u64()
                     || !input["attachments"].is_array()
-                    || input_ancestor(entry, &input["id"], entries)
                 {
                     return Err(invalid());
                 }
@@ -653,39 +663,25 @@ fn validate_entry(
                     data["state"].as_str(),
                     Some("waiting" | "pending" | "consumed" | "recalled" | "cancelled")
                 )
-                || !input_ancestor(entry, &data["inputId"], entries)
             {
                 return Err(invalid());
             }
+            links.require_input(&data["inputId"], false)?;
         }
-        "action" => check_action_receipt(entry, entries)?,
+        "action" => check_action_receipt(data, links)?,
         "run" => check_run(data)?,
-        "event" => check_event(entry, entries)?,
+        "event" => check_event(entry, links)?,
         "legacy" if *data == serde_json::json!({"scope":"record","field":"version","value":2}) => {}
         _ => return Err(invalid()),
     }
     entry_references(entry, "portable-validation", false).map_err(|_| invalid())
 }
 
-fn input_ancestor(entry: &HistoryEntry, id: &Value, entries: &Entries) -> bool {
-    let mut parent = entry.parent_id.as_ref();
-    while let Some(node) = parent {
-        let entry = &entries[node].0;
-        if entry.kind == "message" && entry.data["input"]["id"] == *id {
-            return true;
-        }
-        parent = entry.parent_id.as_ref();
-    }
-    false
-}
-
-fn check_action_receipt(entry: &HistoryEntry, entries: &Entries) -> io::Result<()> {
-    let data = &entry.data;
+fn check_action_receipt(data: &Value, links: &mut graph::Links<'_>) -> io::Result<()> {
     keys(data, &["actionId", "action", "inputEntryId"])?;
-    let id = data["actionId"]
-        .as_str()
-        .filter(|id| entry_identity(id))
-        .ok_or_else(invalid)?;
+    if !data["actionId"].as_str().is_some_and(entry_identity) {
+        return Err(invalid());
+    }
     let action = &data["action"];
     if action
         .get("version")
@@ -693,18 +689,7 @@ fn check_action_receipt(entry: &HistoryEntry, entries: &Entries) -> io::Result<(
     {
         return Err(invalid());
     }
-    let mut parent = entry.parent_id.as_ref();
-    let mut original = None;
-    while let Some(node) = parent {
-        let earlier = &entries[node].0;
-        if earlier.kind == "action" && earlier.data["actionId"] == id {
-            return Err(invalid());
-        }
-        if earlier.kind == "message" && data["inputEntryId"] == earlier.id {
-            original = earlier.data.get("input");
-        }
-        parent = earlier.parent_id.as_ref();
-    }
+    links.unique_action();
     match action["type"].as_str() {
         Some(kind @ ("enqueue" | "submit")) => {
             let input_kind = if kind == "enqueue" {
@@ -714,18 +699,16 @@ fn check_action_receipt(entry: &HistoryEntry, entries: &Entries) -> io::Result<(
                 keys(action, &["version", "type", "timestamp"])?;
                 "steering"
             };
-            let input = original.ok_or_else(invalid)?;
-            if input["id"] != id
-                || input["kind"] != input_kind
-                || input["timestamp"] != action["timestamp"]
-            {
-                return Err(invalid());
-            }
+            links.original_input(
+                &data["inputEntryId"],
+                &data["actionId"],
+                Some(input_kind),
+                &action["timestamp"],
+            )
         }
-        Some("recall") if data.get("inputEntryId").is_none() => keys(action, &["version", "type"])?,
-        _ => return Err(invalid()),
+        Some("recall") if data.get("inputEntryId").is_none() => keys(action, &["version", "type"]),
+        _ => Err(invalid()),
     }
-    Ok(())
 }
 
 fn check_run(data: &Value) -> io::Result<()> {
@@ -753,7 +736,7 @@ fn check_run(data: &Value) -> io::Result<()> {
     Ok(())
 }
 
-fn check_event(entry: &HistoryEntry, entries: &Entries) -> io::Result<()> {
+fn check_event(entry: &HistoryEntry, links: &mut graph::Links<'_>) -> io::Result<()> {
     keys(&entry.data, &["id", "runId", "sequence", "type", "data"])?;
     let event: Event = serde_json::from_value(entry.data.clone()).map_err(|_| invalid())?;
     if !entry_identity(&event.id) || !entry_identity(&event.run_id) || event.sequence == 0 {
@@ -763,7 +746,8 @@ fn check_event(entry: &HistoryEntry, entries: &Entries) -> io::Result<()> {
     let valid = match event.kind.as_str() {
         "input_accepted" => {
             keys(data, &["inputId"])?;
-            data["inputId"] == event.run_id && input_ancestor(entry, &data["inputId"], entries)
+            links.require_input(&data["inputId"], false)?;
+            data["inputId"] == event.run_id
         }
         "work_block_start" => {
             keys(data, &["workId", "startMessageCount", "startedAt"])?;

@@ -86,7 +86,11 @@ describe("unavailable previous connection", () => {
     page.intent = "account";
     page.step = "account-settings";
     page.account = personalAccount;
-    send({ type: "confirm", confirmation: { kind: "delete-account" } });
+    send({
+      type: "account-action",
+      email: personalAccount,
+      operation: "delete-account",
+    });
     send({ type: "accept-confirm" });
     send({ type: "verify-code", code: emailCode });
     expect(linkedRemote(store, fieldNotes.id)).toEqual(previous);
@@ -220,8 +224,12 @@ describe("synchronization account context", () => {
     expect(page.step).toBe("next");
     send({ type: "pair" });
     send({ type: "pair-side" });
-    send({ type: "approve", requestId: page.pairing!.id });
+    const requestId = page.pairing!.id;
+    send({ type: "approve", requestId });
+    send({ type: "approve", requestId });
+    expect(page.step).toBe("pair");
     send({ type: "pair-side" });
+    send({ type: "confirm-match", requestId });
     expect(page.step).toBe("reconnect-copy");
     send({ type: "download-separate-copy" });
     send({ type: "download", folder: "/Example/Workspaces" });
@@ -498,6 +506,10 @@ describe("synchronization account context", () => {
         act({ type: "pair" });
         const requestId = reconnect.pairing!.id;
         act({ type: "pair-side" });
+        act({ type: "pair-side" });
+        act({ type: "confirm-match", requestId });
+        expect(reconnect.step).toBe("pair");
+        act({ type: "pair-side" });
         act({ type: "approve", requestId });
       }
       expect(reconnect.problem).toBe("copy-needs-reconciliation");
@@ -607,29 +619,54 @@ describe("synchronization account context", () => {
     expect(store.accounts).toEqual([personalAccount, workAccount]);
   });
 
-  it("requires a verified replacement address and confirmed sign-out", () => {
+  it("signs out locally without removing the account or its workspace access", () => {
     const { store, page, send } = example("sync-settings-two-accounts");
-    send({ type: "account-settings" });
-    send({ type: "change-email" });
-    send({ type: "request-email-change", email: workAccount });
-    expect(page.step).toBe("change-email");
-    const nextEmail = "updated@example.com";
-    send({ type: "request-email-change", email: nextEmail });
-    send({ type: "verify-code", code: "000000" });
-    expect(linkedRemote(store, fieldNotes.id)?.account).toBe(personalAccount);
-    send({ type: "verify-code", code: emailCode });
     const linked = linkedRemote(store, fieldNotes.id)!;
-    expect(linked.account).toBe(nextEmail);
+    send({ type: "account-settings" });
+    send({
+      type: "account-action",
+      email: personalAccount,
+      operation: "sign-out-here",
+    });
+    expect(page.confirmation).toBeNull();
+    expect(store.accounts).toEqual([workAccount]);
+    expect(store.registered).toContain(personalAccount);
+    expect(linkedRemote(store, fieldNotes.id)).toBe(linked);
     expect(linked.devices).toContain("This device");
+  });
+
+  it("only requests a new code for the selected sign-in and keeps the link on sign-out", () => {
+    const { store, page, send } = example("sync-settings-two-accounts");
+    const linked = linkedRemote(store, fieldNotes.id)!;
+    send({ type: "account-settings" });
+    send({ type: "account-action", email: workAccount, operation: "sign-out" });
+    expect(page.confirmation).toBeNull();
+    send({
+      type: "account-action",
+      email: personalAccount,
+      operation: "reauthenticate",
+    });
+    send({ type: "request-code", email: workAccount });
+    send({ type: "verify-code", code: emailCode });
+    expect(page.email).toBeNull();
+    expect(page.step).toBe("reauthenticate");
+    send({ type: "request-code", email: personalAccount });
+    send({ type: "verify-code", code: "000000" });
+    expect(page.step).toBe("reauthenticate");
+    send({ type: "verify-code", code: emailCode });
+    expect(page.step).toBe("account-settings");
+    expect(page.email).toBeNull();
+    expect(store.accounts).toEqual([personalAccount, workAccount]);
 
     const signOut = {
-      type: "confirm",
-      confirmation: { kind: "sign-out" },
+      type: "account-action",
+      operation: "sign-out",
+      email: personalAccount,
     } as const;
     send(signOut);
     send({ type: "accept-confirm", unconfirmed: true });
     expect(page.problem).toBe("sign-out-unconfirmed");
-    expect(store.accounts).toEqual([nextEmail, workAccount]);
+    expect(store.accounts).toEqual([personalAccount, workAccount]);
     send({ type: "dismiss-confirm" });
     send(signOut);
     send({ type: "accept-confirm" });
@@ -707,7 +744,11 @@ describe("synchronization account context", () => {
     expect(canSimulateManagementOutcome(page)).toBe(false);
     send({ type: "dismiss-confirm" });
     send({ type: "account-settings" });
-    send({ type: "confirm", confirmation: { kind: "delete-account" } });
+    send({
+      type: "account-action",
+      email: personalAccount,
+      operation: "delete-account",
+    });
     send({ type: "accept-confirm" });
     send({ type: "verify-code", code: fieldNotesCode });
     expect(page.step).toBe("delete-account-code");
@@ -733,7 +774,11 @@ describe("synchronization account context", () => {
       applySyncAction(account, store, action, [fieldNotes]);
     manage({ type: "choose-account", email: personalAccount });
     manage({ type: "account-settings" });
-    manage({ type: "confirm", confirmation: { kind: "delete-account" } });
+    manage({
+      type: "account-action",
+      email: personalAccount,
+      operation: "delete-account",
+    });
     expect(canSimulateManagementOutcome(account)).toBe(false);
     manage({ type: "accept-confirm" });
     expect(page.workspaceId).toBe(fieldNotes.id);
@@ -746,7 +791,11 @@ describe("synchronization account context", () => {
     expect(store.accounts).toEqual([personalAccount, workAccount]);
     expect(store.remotes).toHaveLength(3);
     manage({ type: "dismiss-confirm" });
-    manage({ type: "confirm", confirmation: { kind: "delete-account" } });
+    manage({
+      type: "account-action",
+      email: personalAccount,
+      operation: "delete-account",
+    });
     manage({ type: "accept-confirm" });
     expect(account.step).toBe("delete-account-code");
     manage({ type: "verify-code", code: emailCode });

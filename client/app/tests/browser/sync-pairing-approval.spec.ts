@@ -18,18 +18,11 @@ const button = (page: Page, name: string) =>
 async function review(
   page: Page,
   hasOffers: boolean,
-  busyOnFirstConfirmation = false,
+  blockedAction?: "join" | "confirmMatch",
 ) {
   await workspaceFixture(page, shellState);
   await page.addInitScript(
-    ({
-      hasOffers,
-      first,
-      second,
-      attempt,
-      requesters,
-      busyOnFirstConfirmation,
-    }) => {
+    ({ hasOffers, first, second, attempt, requesters, blockedAction }) => {
       Reflect.set(window, "__syncPilotPreference", () => true);
       Reflect.set(window, "__syncSetupInvoke", () => ({
         kind: "status",
@@ -42,11 +35,16 @@ async function review(
       }));
       let compared = false;
       let confirmed = false;
-      let busy = busyOnFirstConfirmation;
       Reflect.set(
         window,
         "__syncPairingInvoke",
         (request: { action: string }) => {
+          if (
+            request.action === blockedAction &&
+            !Reflect.get(window, "__approvalAccountReleased")
+          ) {
+            return { kind: "accountBusy" };
+          }
           switch (request.action) {
             case "references":
               return {
@@ -57,6 +55,10 @@ async function review(
             case "inbox":
               return {
                 kind: "offers",
+                deviceNames: {
+                  [requesters[0]]: "desk.example.test",
+                  [requesters[1]]: "garden-mac.local",
+                },
                 offers: hasOffers
                   ? [
                       { attempt: first, requester: requesters[0] },
@@ -73,10 +75,6 @@ async function review(
               compared = true;
               return { kind: "comparing", code: "731204" };
             case "confirmMatch":
-              if (busy) {
-                busy = false;
-                return { kind: "accountBusy" };
-              }
               confirmed = true;
               return { kind: "waitingForPeer" };
             case "decline":
@@ -87,20 +85,14 @@ async function review(
         },
       );
     },
-    { hasOffers, first, second, attempt, requesters, busyOnFirstConfirmation },
+    { hasOffers, first, second, attempt, requesters, blockedAction },
   );
   await page.goto("/");
   if ((page.viewportSize()?.width ?? 0) <= 540)
     await button(page, "Open navigation").click();
   await button(page, "Settings").click();
   await button(page, "Synchronization").click();
-  await expect(
-    page.getByText("Flora Jade Iris", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Mira Dune Amber", { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText("This Mac", { exact: true })).toBeVisible();
+  await expect(page.getByText("This Mac", { exact: true })).toHaveCount(0);
   await expect(
     page.getByText(/f73f286f|c1c6bda8|f73f 286f|c1c6 bda8/),
   ).toHaveCount(0);
@@ -109,7 +101,6 @@ async function review(
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(email);
   await button(page, "Sign in").click();
-  await button(page, "Continue").click();
   await expect(
     page.getByRole("dialog", { name: "Device requests" }),
   ).toBeVisible();
@@ -128,7 +119,7 @@ function requests(page: Page) {
   );
 }
 
-test("shows workspace and Mac names before any device has requested access", async ({
+test("offers to review requests without displaying identity cards in settings", async ({
   page,
 }) => {
   await review(page, false);
@@ -143,38 +134,165 @@ test("shows workspace and Mac names before any device has requested access", asy
   expect((await requests(page)).slice(2)).toEqual([
     { action: "inbox", email, scope: garden.id, after: null },
   ]);
+  const inbox = page.getByRole("dialog", { name: "Device requests" });
+  await inbox.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(inbox).toBeHidden();
 });
 
-test("retains the exact comparison while a blocked confirmation awaits another click", async ({
+const selectedRequest = {
+  action: "join",
+  email,
+  scope: garden.id,
+  offer: second,
+  after: null,
+};
+
+test("opens only the selected request when the account becomes available", async ({
   page,
 }) => {
-  await review(page, true, true);
-  await button(
-    page,
-    "Review request from Terra Cedar Gaia: Aurora Poppy Sora",
-  ).click();
+  await review(page, true, "join");
+  await button(page, "Review request from garden-mac.local").click();
+  const dialog = page.getByRole("dialog", { name: "Approve device access" });
+  await expect(dialog.getByRole("status")).toHaveText(
+    "Opening device request…",
+  );
+  await expect
+    .poll(async () => (await requests(page)).slice(2).length)
+    .toBeGreaterThan(1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(button(page, "Approve: codes match")).toHaveCount(0);
+
+  await page.evaluate(() =>
+    Reflect.set(window, "__approvalAccountReleased", true),
+  );
+  await expect(dialog.getByText("731204", { exact: true })).toBeVisible();
+  const calls = (await requests(page)).slice(2);
+  expect(calls.slice(0, -1)).toEqual(
+    calls.slice(0, -1).map(() => selectedRequest),
+  );
+  expect(calls.at(-1)).toEqual({ action: "poll", attempt });
+});
+
+test("closing the request stops waiting for the account", async ({ page }) => {
+  await review(page, true, "join");
+  await page.clock.install();
+  await button(page, "Review request from garden-mac.local").click();
+  const dialog = page.getByRole("dialog", { name: "Approve device access" });
+  await expect(dialog.getByRole("status")).toHaveText(
+    "Opening device request…",
+  );
+  await button(page, "Close").click();
+  await expect(dialog).toBeHidden();
+  const calls = await requests(page);
+  await page.evaluate(() =>
+    Reflect.set(window, "__approvalAccountReleased", true),
+  );
+  await page.clock.fastForward(2_000);
+  await expect(button(page, "Review device requests")).toBeEnabled();
+  expect(await requests(page)).toEqual(calls);
+});
+
+test("finishes an explicitly confirmed comparison after temporary contention", async ({
+  page,
+}) => {
+  await review(page, true, "confirmMatch");
+  await button(page, "Review request from garden-mac.local").click();
   const dialog = page.getByRole("dialog", { name: "Approve device access" });
   const code = dialog.getByText("731204", { exact: true });
   await expect(code).toBeVisible();
   await button(page, "Approve: codes match").click();
-  await expect(page.getByRole("alert")).toContainText(
-    "Another sync action is in progress.",
-  );
-  await button(page, "Dismiss").click();
   await expect
-    .poll(async () => (await requests(page)).slice(4))
-    .toEqual([
-      { action: "confirmMatch", attempt },
-      { action: "poll", attempt },
-    ]);
+    .poll(async () => (await requests(page)).slice(4).length)
+    .toBeGreaterThan(1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(code).toBeVisible();
-  await button(page, "Approve: codes match").click();
+  await page.evaluate(() =>
+    Reflect.set(window, "__approvalAccountReleased", true),
+  );
   await expect(dialog.getByRole("status")).toContainText("Approval sent");
+  const calls = (await requests(page)).slice(4);
+  expect(calls.slice(0, -1)).toEqual(
+    calls.slice(0, -1).map(() => ({ action: "confirmMatch", attempt })),
+  );
+  expect(calls.at(-1)).toEqual({ action: "poll", attempt });
+});
+
+test("Decline stays available during approval checks and cannot undo a completed grant", async ({
+  page,
+}) => {
+  await review(page, true);
+  await button(page, "Review request from garden-mac.local").click();
+  await expect(page.getByText("731204", { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const pairing = Reflect.get(window, "__syncPairingInvoke");
+    Reflect.set(
+      window,
+      "__syncPairingInvoke",
+      (request: { action: string }) => {
+        if (request.action !== "poll") return pairing(request);
+        return new Promise((resolve) => {
+          Reflect.set(window, "__finishGrant", () => resolve(pairing(request)));
+        });
+      },
+    );
+  });
+  await button(page, "Approve: codes match").click();
+  const dialog = page.getByRole("dialog", { name: "Approve device access" });
+  const waiting = dialog.getByRole("status");
+  await expect(waiting).toHaveText(
+    "Waiting for confirmation on garden-mac.local.",
+  );
+  await expect(dialog.getByRole("heading")).toBeFocused();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(waiting.locator("svg .rest")).not.toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  const decline = button(page, "Decline");
+  await decline.focus();
+  await page.waitForFunction(() => Reflect.has(window, "__finishGrant"));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(waiting.locator("svg .rest")).toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  expect(await decline.isEnabled()).toBe(true);
+  await expect(decline).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(decline).toBeDisabled();
+  await page.evaluate(() => Reflect.get(window, "__finishGrant")());
+  await expect(dialog.getByRole("status")).toContainText("Approval sent");
+  await expect(dialog.locator(".situate-loading")).toHaveCount(0);
   expect((await requests(page)).slice(4)).toEqual([
     { action: "confirmMatch", attempt },
     { action: "poll", attempt },
+  ]);
+});
+
+test("does not resend a comparison whose result is unknown", async ({
+  page,
+}) => {
+  await review(page, true);
+  await page.evaluate(() => {
+    const pairing = Reflect.get(window, "__syncPairingInvoke");
+    Reflect.set(
+      window,
+      "__syncPairingInvoke",
+      (request: { action: string }) => {
+        if (request.action === "confirmMatch") throw "syncPairing.unconfirmed";
+        return pairing(request);
+      },
+    );
+  });
+  await button(page, "Review request from garden-mac.local").click();
+  await expect(page.getByText("731204", { exact: true })).toBeVisible();
+  await page.clock.install();
+  await button(page, "Approve: codes match").click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await page.clock.fastForward(2_000);
+  expect((await requests(page)).slice(4)).toEqual([
     { action: "confirmMatch", attempt },
-    { action: "poll", attempt },
+    { action: "close", attempt },
   ]);
 });
 
@@ -185,18 +303,16 @@ for (const matches of [true, false]) {
     if (!matches) await page.setViewportSize({ width: 540, height: 680 });
     await review(page, true);
     await expect(
-      button(page, "Review request from Flora Lima Aster: Aurora Dalia Echo"),
+      button(page, "Review request from desk.example.test"),
     ).toBeVisible();
-    await button(
-      page,
-      "Review request from Terra Cedar Gaia: Aurora Poppy Sora",
-    ).click();
+    await button(page, "Review request from garden-mac.local").click();
     const dialog = page.getByRole("dialog", { name: "Approve device access" });
     await expect(
       dialog.getByText(`A device is requesting access to ${garden.name}.`),
     ).toBeVisible();
     await expect(dialog.getByText("731204", { exact: true })).toBeVisible();
     await expect(dialog.getByRole("heading")).toBeFocused();
+    await expect(dialog.locator(".situate-loading")).toHaveCount(0);
     expect(
       await dialog.evaluate(
         (element) => element.scrollWidth <= element.clientWidth,

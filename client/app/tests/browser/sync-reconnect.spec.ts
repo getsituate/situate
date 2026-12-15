@@ -74,7 +74,6 @@ async function prepare(page: Page) {
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(email);
   await button(page, "Sign in").click();
-  await button(page, "Continue").click();
 }
 
 function requests(page: Page) {
@@ -105,11 +104,7 @@ test("reconnects a paused workspace only after reviewing its exact folder and sy
   await prepare(page);
   const dialog = page.getByRole("dialog", { name: "Reconnect this copy" });
   await expect(dialog.getByText(folder, { exact: true })).toBeVisible();
-  await expect(
-    dialog.getByText("Flora Jade Iris", {
-      exact: true,
-    }),
-  ).toBeVisible();
+  await expect(dialog.getByText("Flora Jade Iris")).toHaveCount(0);
   expect(await requests(page)).toEqual([
     reconnect({ action: "prepare", email }),
   ]);

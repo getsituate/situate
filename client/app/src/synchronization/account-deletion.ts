@@ -12,10 +12,11 @@ type Reply =
       account: string;
       device: string;
       copies: string[];
+      workspaceNames?: Record<string, string>;
     }
   | { kind: "codeSent" | "verified" | "cancelled" }
   | { kind: "deleted"; credentialCleanupPending: boolean };
 
-export function syncAccountDeletion(request: Request) {
-  return invoke<Reply>("sync_account_deletion", { request });
+export function syncAccountDeletion(request: Request, scope?: string) {
+  return invoke<Reply>("sync_account_deletion", { request, scope });
 }

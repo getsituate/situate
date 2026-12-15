@@ -25,7 +25,7 @@ import WorkspaceCreateForm from "./WorkspaceCreateForm.vue";
 import WorkspaceRow from "./WorkspaceRow.vue";
 import { analyticsPreference } from "../analytics/runtime";
 import ExperimentalFeatures from "../synchronization/ExperimentalFeatures.vue";
-import SyncSignIn from "../synchronization/SyncSignIn.vue";
+import SyncAccountSettings from "../synchronization/SyncAccountSettings.vue";
 import SyncRestore from "../synchronization/SyncRestore.vue";
 import {
   syncRestore,
@@ -125,10 +125,11 @@ const {
 } = useSyncPilot(() => !props.state.mobile);
 const restoreAvailable = ref(false);
 const restoring = ref(false);
-const managingCopy = ref(false);
+const management = ref<"account" | "copy">();
+const accountFocus = ref<string>();
+const accountHeading = useTemplateRef<HTMLElement>("accountHeading");
 const restoreAccount = shallowRef<RestoreAccount | RestoreCopy>();
 function downloadBeforeDeletion(account: RestoreAccount | RestoreCopy) {
-  appDialog.value = null;
   restoreAccount.value = account;
   restoring.value = true;
 }
@@ -141,7 +142,7 @@ watch(
   async (enabled, _, onCleanup) => {
     restoreAvailable.value = false;
     if (!enabled) {
-      managingCopy.value = false;
+      management.value = undefined;
       return;
     }
     let current = true;
@@ -160,24 +161,20 @@ async function closeRestore() {
   restoring.value = false;
   restoreAccount.value = undefined;
   await nextTick();
-  if (!managingCopy.value) restoreButton.value?.focus();
+  if (!management.value) restoreButton.value?.focus();
+  else accountHeading.value?.focus();
 }
-function openCopyManagement() {
+async function openManagement(page: "account" | "copy", email?: string) {
+  accountFocus.value = email;
   closeAppMenu();
-  managingCopy.value = true;
-}
-async function closeCopyManagement() {
-  managingCopy.value = false;
+  management.value = page;
   await nextTick();
-  appMenuTrigger.value?.focus();
+  accountHeading.value?.focus();
 }
-const appDialog = ref<"experimental" | "sync" | null>(null);
-function openAppDialog(dialog: NonNullable<typeof appDialog.value>) {
-  closeAppMenu();
-  appDialog.value = dialog;
-}
-async function closeAppDialog() {
-  appDialog.value = null;
+const experimental = ref(false);
+async function closeSettings() {
+  if (experimental.value) experimental.value = false;
+  else management.value = undefined;
   await nextTick();
   appMenuTrigger.value?.focus();
 }
@@ -447,7 +444,10 @@ defineExpose({ back });
               role="menuitem"
               tabindex="-1"
               aria-haspopup="dialog"
-              @click="openAppDialog('experimental')"
+              @click="
+                closeAppMenu();
+                experimental = true;
+              "
             >
               {{ t("syncPilot.experimentalFeatures") }}
             </SituateButton>
@@ -457,8 +457,7 @@ defineExpose({ back });
               type="button"
               role="menuitem"
               tabindex="-1"
-              aria-haspopup="dialog"
-              @click="openAppDialog('sync')"
+              @click="openManagement('account')"
             >
               {{ t("syncPilot.account") }}
             </SituateButton>
@@ -468,7 +467,7 @@ defineExpose({ back });
               type="button"
               role="menuitem"
               tabindex="-1"
-              @click="openCopyManagement"
+              @click="openManagement('copy')"
               >{{ t("syncSetup.title") }}</SituateButton
             >
             <SituateButton
@@ -491,14 +490,36 @@ defineExpose({ back });
         @close="closeRestore"
         @opened="
           restoring = false;
-          managingCopy = false;
+          management = undefined;
           restoreAccount = undefined;
           emit('opened');
         "
       />
+      <section
+        v-else-if="management === 'account' && pilotEnabled"
+        class="entry-account"
+      >
+        <header>
+          <h2 tabindex="-1" ref="accountHeading">
+            {{ t("syncPilot.account") }}
+          </h2>
+          <SituateButton
+            size="small"
+            variant="secondary"
+            @click="closeSettings"
+            >{{ t("workspace.close") }}</SituateButton
+          >
+        </header>
+        <SyncAccountSettings
+          :initial-email="accountFocus"
+          :can-download="restoreAvailable"
+          @download="downloadBeforeDeletion"
+        />
+      </section>
       <SyncChooserManagement
-        v-else-if="managingCopy && restoreAvailable"
-        @close="closeCopyManagement"
+        v-else-if="management === 'copy' && restoreAvailable"
+        @close="closeSettings"
+        @account="openManagement('account', $event)"
         @download="downloadBeforeDeletion"
       />
       <div v-else class="entry-layout" :class="{ 'without-list': empty }">
@@ -693,16 +714,10 @@ defineExpose({ back });
       </p>
     </div>
     <ExperimentalFeatures
-      v-if="appDialog === 'experimental' && syncAvailable"
+      v-if="experimental && syncAvailable"
       :enabled="pilotEnabled"
       :set-enabled="setPilotEnabled"
-      @close="closeAppDialog"
-    />
-    <SyncSignIn
-      v-else-if="appDialog === 'sync' && pilotEnabled"
-      :account-deletion="restoreAvailable"
-      @close="closeAppDialog"
-      @download="downloadBeforeDeletion"
+      @close="closeSettings"
     />
     <SituateDialog
       ref="confirmationControl"
@@ -774,6 +789,23 @@ defineExpose({ back });
 </template>
 
 <style scoped>
+.entry-account {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--situate-space-4);
+  padding: var(--situate-space-5);
+  overflow: auto;
+}
+.entry-account header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--situate-space-3);
+}
+.entry-account h2 {
+  margin: 0;
+}
 .setup-entry-host {
   container-type: size;
   padding-bottom: var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px));

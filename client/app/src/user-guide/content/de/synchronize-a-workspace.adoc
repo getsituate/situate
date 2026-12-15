@@ -25,12 +25,12 @@ Situate verschlüsselt den synchronisierten Arbeitsbereich so, dass der Synchron
 [[connect-another-device]]
 == Den Arbeitsbereich auf einem anderen Mac öffnen
 
-Lass den Arbeitsbereich auf dem ersten Mac geöffnet, wenn du dort die Freigabe erteilen willst. Notiere dir unter *Einstellungen → Synchronisierung* die angezeigten Namen für den Arbeitsbereich auf anderen Geräten und für diesen Mac. Mit den Namen von Situate findest du die passenden Einträge, ohne den lokalen Ordnernamen oder den Computernamen aus macOS zu verwenden.
+Lass den Arbeitsbereich auf dem ersten Mac geöffnet, wenn du dort die Freigabe erteilen willst.
 
 . Aktiviere den Pilotbetrieb auf deinem zweiten Mac. Wähle in der Arbeitsbereichsauswahl *Synchronisierten Arbeitsbereich herunterladen*, nutze dasselbe Situate-Konto und wähle den Arbeitsbereich anhand des Namens vom ersten Mac aus.
-. Wenn der zweite Mac noch keinen Zugriff hat, wähle den angezeigten Namen des ersten Macs und dann *Anfrage senden*. Stattdessen kannst du *Wiederherstellungsschlüssel verwenden* wählen und den Arbeitsbereich mit deinem gespeicherten Schlüssel entsperren.
-. Wähle auf dem ersten Mac unter *Synchronisierung* die Aktion *Geräteanfragen prüfen*. Wähle *Anfrage prüfen* bei dem Gerät und der Anfrage, deren Namen der zweite Mac anzeigt.
-. Vergleiche den Bestätigungscode auf beiden Macs. Nur wenn die Codes übereinstimmen, wähle auf dem zweiten Mac *Codes stimmen überein* und auf dem ersten *Bestätigen: Codes stimmen überein*. Wenn die Codes nicht übereinstimmen, wähle *Codes stimmen nicht überein* oder *Ablehnen*. Die lesbaren Namen für Arbeitsbereich, Gerät und Anfrage helfen dir bei der Auswahl. Ob die Anfrage echt ist, prüfst du mit dem Code. Der Bestätigungscode gilt nur für diese Anfrage. Er ist weder der Anmeldecode aus der E-Mail noch der Wiederherstellungsschlüssel.
+. Wenn der zweite Mac noch keinen Zugriff hat, wähle den Hostnamen des ersten Macs und dann *Anfrage senden*. Stattdessen kannst du *Wiederherstellungsschlüssel verwenden* wählen und den Arbeitsbereich mit deinem gespeicherten Schlüssel entsperren.
+. Wähle auf dem ersten Mac unter *Synchronisierung* die Aktion *Geräteanfragen prüfen*. Wähle *Anfrage prüfen* neben dem Hostnamen des zweiten Macs.
+. Vergleiche den Bestätigungscode auf beiden Macs. Nur wenn die Codes übereinstimmen, wähle auf dem zweiten Mac *Codes stimmen überein* und auf dem ersten *Bestätigen: Codes stimmen überein*. Wenn die Codes nicht übereinstimmen, wähle *Codes stimmen nicht überein* oder *Ablehnen*. Der Bestätigungscode gilt nur für diese Anfrage. Er ist weder der Anmeldecode aus der E-Mail noch der Wiederherstellungsschlüssel.
 . Wähle auf dem zweiten Mac einen Speicherort für den neuen Arbeitsbereichsordner und dann *Herunterladen und öffnen*. Prüfe nach dem Öffnen, ob eine Notiz oder Datei vorhanden ist, die bereits synchronisiert wurde. Der Download überschreibt keine vorhandenen Arbeitsbereichsordner.
 
 Wenn die Freigabe noch nicht bestätigt ist, wähle denselben Arbeitsbereich erneut und nutze *Freigabe prüfen*, sobald die Aktion verfügbar ist. Sende nicht gleich eine neue Anfrage. Falls der Download unterbrochen wurde, kannst du ihn mit *Download fortsetzen* am selben Ort fortführen.
@@ -52,6 +52,13 @@ Beim Schließen versucht Situate, die Synchronisierung abzuschließen. Sobald si
 [[manage-synchronization]]
 == Synchronisierung verwalten
 
+Unter *Einstellungen → Situate-Konto* siehst du, mit welchen Konten du auf diesem Mac angemeldet bist. In der Arbeitsbereichsauswahl findest du dieselbe Liste unter *App-Aktionen → Situate-Konto*. Im Menü neben der Adresse kannst du dich mit einem neuen Code anmelden oder abmelden.
+
+* *Auf diesem Gerät abmelden* pausiert die Synchronisierung für dieses Konto auf diesem Mac, auch ohne Internetverbindung. Auf anderen Geräten bleibst du angemeldet. Wenn du offline bist, beendet Situate die Sitzung auf dem Server, sobald wieder eine Verbindung möglich ist.
+* *Auf allen Geräten abmelden* beendet nach deiner Bestätigung alle Sitzungen für dieses Konto.
+
+In beiden Fällen bleiben deine lokalen Arbeitsbereiche und ausstehenden Änderungen erhalten. Melde dich mit demselben Konto wieder an, um die Synchronisierung für die Arbeitsbereiche fortzusetzen, auf die dieser Mac noch Zugriff hat.
+
 * Wenn du die Synchronisierung auf diesem Mac unterbrechen möchtest, wähle *Synchronisierung auf diesem Gerät stoppen*. Lokale Dateien und ausstehende Änderungen bleiben hier. Andere Macs können weiter synchronisieren. Um denselben Ordner später wieder zu synchronisieren, wähle *Diese Kopie erneut verbinden*, falls die Aktion verfügbar ist. Vor dem Hochladen prüft Situate beide Kopien auf Änderungen.
 * Um einem anderen Mac den Zugriff auf die synchronisierte Kopie zu entziehen, wähle *Synchronisierte Kopie verwalten* und beim entsprechenden Gerät *Zugriff entfernen*. Das löscht keine Dateien, die bereits auf diesem Mac liegen, und ändert seinen Zugriff auf andere Arbeitsbereiche nicht.
 * Um die Synchronisierung für diesen Arbeitsbereich auf allen Macs zu beenden, wähle *Synchronisierte Kopie verwalten* und dann *Synchronisierte Kopie löschen*. Prüfe vor dem Löschen, ob eine lokale Kopie alles enthält, was du behalten möchtest. Du kannst die synchronisierte Kopie auch ohne lokalen Ordner verwalten: Öffne dazu in der Arbeitsbereichsauswahl *App-Aktionen → Synchronisierung*. Wähle *Zuerst eine Kopie herunterladen*, falls die Aktion verfügbar ist. Deine lokalen Ordner und noch nicht synchronisierten Änderungen bleiben auf den jeweiligen Macs. Was nur in der synchronisierten Kopie liegt, ist danach nicht mehr verfügbar. Verifiziere die Löschung mit einem neuen Code aus der E-Mail und bestätige sie anschließend separat. Ist das Ergebnis unklar, wähle *Ergebnis prüfen*, bevor du es erneut versuchst.
@@ -61,6 +68,7 @@ Beim Schließen versucht Situate, die Synchronisierung abzuschließen. Sobald si
 
 * Wenn die Synchronisierung nicht verfügbar ist, prüfe deine Verbindung und wähle *Erneut prüfen*, falls die Aktion verfügbar ist. Meldet Situate zu wenig Speicherplatz auf dem Mac, gib vor einem neuen Versuch Speicherplatz frei. Deine gespeicherten lokalen Änderungen bleiben verfügbar.
 * Wenn Situate eine erneute Anmeldung verlangt, nutze das Konto, das mit dem Arbeitsbereich verbunden ist. Wenn sich der Zugriff auf die bisherige Verbindung nicht prüfen lässt, wähle *Zugriff prüfen*, falls die Aktion verfügbar ist. Eine fehlgeschlagene Prüfung bedeutet nicht, dass die synchronisierte Kopie gelöscht wurde.
+* Wenn du den Ordner eines Arbeitsbereichs durch eine Kopie ersetzt, kann die Kopie die bisherige Sync-Verbindung nicht nutzen. Das gilt auch am selben Speicherort.
 * Ist die bisherige Verbindung nicht verfügbar, behältst du mit *Lokal weiterarbeiten* diesen Ordner samt noch nicht synchronisierten Änderungen. Die synchronisierte Kopie wird dabei nicht gelöscht. *Synchronisierung neu einrichten* erstellt eine separate Kopie aus diesem Ordner. Änderungen, die nur in der bisherigen synchronisierten Kopie liegen, holt Situate so nicht zurück.
 * Wenn du die synchronisierte Kopie weder mit einem verbundenen Mac noch mit dem Schlüssel entsperren kannst, aber noch eine nutzbare lokale Kopie hast, öffne sie. Wähle, falls angeboten, in den Einstellungen zur Synchronisierung *Synchronisierung von einer lokalen Kopie neu starten*. Prüfe zuerst, welcher Ordner als Grundlage dient. Speichere einen neuen Schlüssel, verifiziere den Neustart mit einem neuen Code aus der E-Mail und bestätige das Ersetzen. Dadurch wird die bisherige synchronisierte Kopie durch den Inhalt des gewählten Ordners ersetzt. Änderungen, die nur in der alten synchronisierten Kopie liegen, lassen sich so nicht wiederherstellen.
 

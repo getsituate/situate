@@ -81,23 +81,12 @@ window.syncSmokePair = (() => {
     );
   const toHex = (bytes) =>
     Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const packNames = (...names) =>
-    toHex(new TextEncoder().encode(names.join(":")));
-  const unpackNames = (value) =>
-    new TextDecoder()
-      .decode(
-        Uint8Array.from(value.match(/../gu), (byte) =>
-          Number.parseInt(byte, 16),
-        ),
-      )
-      .split(":");
-  const requestLabel = (root) =>
-    displayed(".sync-identity-detail", root)?.replace(/^Request: /u, "");
-  const compare = async (channel, request, root = document) => {
+  const compare = async (channel, request, root) => {
     const code = await wait(
       () => displayed(".pairing-code", root),
       "Verification code not visible",
     );
+    require(!root.querySelector(".situate-loading"));
     await channel.publish("code", `${request}:${code}`);
     require(
       (await wait(
@@ -500,15 +489,9 @@ window.syncSmokePair = (() => {
     });
     require(enrolled.kind === "references");
     const [copy, device] = [compact(enrolled.copy), compact(enrolled.device)];
-    const [workspaceName, deviceName] = aliases(
-      document.querySelector(".pairing-names"),
-    );
-    require(
-      workspaceName &&
-        deviceName &&
-        !workspaceName.includes(copy) &&
-        !deviceName.includes(device),
-    );
+    require(!document.querySelector(".pairing-names"));
+    require(state.current.name === "Garden");
+    const hostname = await fixture("hostname");
     await mark("approver-inbox-with-occupied-account");
     await wait(async () => (await fixture("holdPairingAccount")) === "held");
     try {
@@ -534,16 +517,19 @@ window.syncSmokePair = (() => {
     await mark("approver-empty-inbox-with-saved-account");
     await click("Review device requests");
     await heading("Device requests");
-    const inbox = document.querySelector("dialog[open]");
-    await wait(() => inbox.textContent.includes("No device requests."));
+    const inbox = await wait(() =>
+      [...document.querySelectorAll("dialog[open]")].find((dialog) =>
+        dialog.textContent.includes("No device requests."),
+      ),
+    );
     await click("Close", inbox);
+    await mark("share-publisher-references");
     await channel.publish("references", `${copy}:${device}`);
-    await channel.publish("names", packNames(workspaceName, deviceName));
+    const waitingForPeer = `Waiting for confirmation on ${hostname}.`;
     const review = async (field, timeout) => {
       const [, request] = (await channel.take(field, timeout)).split(":");
-      const [requesterName, requestName] = unpackNames(
-        await channel.take(`${field}Names`, timeout),
-      );
+      // Both device profiles run on the same VM.
+      const requesterName = hostname;
       await mark(`approver-review-${field}`);
       await click("Review device requests");
       await heading("Device requests");
@@ -552,115 +538,82 @@ window.syncSmokePair = (() => {
           [...document.querySelectorAll(".pairing-requests button")].find(
             (button) =>
               button.getAttribute("aria-label") ===
-              `Review request from ${requesterName}: ${requestName}`,
+              `Review request from ${requesterName}`,
           ),
         "Matching device request not listed",
       );
       const probe = field === "deniedOffer";
       const send = window.fetch;
-      let firstPoll;
+      const blocked = new Map([
+        ["join", "accountBusy"],
+        ["poll", "waitingForCode"],
+        ["confirmMatch", "accountBusy"],
+      ]);
+      const observed = new Map();
       if (probe) {
         const endpoint = window.__TAURI_INTERNALS__.convertFileSrc(
           "sync_pairing",
           "ipc",
         );
         window.fetch = async (url, options) => {
-          if (
-            url !== endpoint ||
-            JSON.parse(options.body).request.action !== "poll"
-          )
+          const action =
+            url === endpoint && JSON.parse(options.body).request.action;
+          if (!blocked.has(action) || observed.has(action))
             return send.call(window, url, options);
-          window.fetch = send;
+          observed.set(action, false);
           await wait(
             async () => (await fixture("holdPairingAccount")) === "held",
           );
           try {
-            await mark("approver-poll-with-occupied-account");
+            await mark(`approver-${action}-with-occupied-account`);
             const response = await send.call(window, url, options);
-            firstPoll = {
-              status: response.headers.get("Tauri-Response"),
-              reply: await response.clone().json(),
-            };
+            observed.set(
+              action,
+              response.headers.get("Tauri-Response") === "ok" &&
+                (await response.clone().json()).kind === blocked.get(action),
+            );
             return response;
           } finally {
             await fixture("releasePairingAccount");
           }
         };
       }
-      let dialog;
       try {
         candidate.click();
         await heading("Approve device access");
-        dialog = document.querySelector("dialog[open]");
+        const dialog = document.querySelector("dialog[open]");
         require(aliases(dialog)[0] === requesterName);
-        require(requestLabel(dialog) === requestName);
+        if (probe)
+          require(
+            displayed("[role=status]", dialog) === "Opening device request…",
+          );
+        await compare(channel, request, dialog);
+        if (probe)
+          require(
+            observed.get("join") === true && observed.get("poll") === true,
+          );
+        await click("Approve: codes match", dialog);
         if (probe) {
           await wait(
-            () => firstPoll,
-            "The approver did not poll under the lease",
+            () =>
+              displayed(".situate-loading[role=status]", dialog) ===
+              waitingForPeer,
+            "The comparison did not continue after local contention",
           );
-          if (firstPoll.reply === "syncManagement.busy")
-            await mark("approver-poll-discarded-comparison");
-          require(
-            firstPoll.status === "ok" &&
-              firstPoll.reply.kind === "waitingForCode",
-          );
+          require(observed.get("confirmMatch") === true);
+          require(!document.querySelector("dialog.error-dialog[open]"));
         }
-        await compare(channel, request, dialog);
+        return { request, dialog };
       } finally {
         if (probe) window.fetch = send;
       }
-      if (probe) {
-        await mark("approver-confirm-with-occupied-account");
-        const code = displayed(".pairing-code", dialog);
-        await wait(
-          async () => (await fixture("holdPairingAccount")) === "held",
-        );
-        const endpoint = window.__TAURI_INTERNALS__.convertFileSrc(
-          "sync_pairing",
-          "ipc",
-        );
-        let pendingDecision;
-        window.fetch = async (url, options) => {
-          const response = await send.call(window, url, options);
-          if (
-            url === endpoint &&
-            JSON.parse(options.body).request.action === "poll"
-          ) {
-            pendingDecision = (await response.clone().json()).kind;
-          }
-          return response;
-        };
-        try {
-          try {
-            await click("Approve: codes match", dialog);
-            const error = await wait(() =>
-              document.querySelector("dialog.error-dialog[open]"),
-            );
-            require(
-              displayed("[role=alert]", error) ===
-                "Another sync action is in progress. Try again when it’s finished.",
-            );
-            await click("Dismiss", error);
-          } finally {
-            await fixture("releasePairingAccount");
-          }
-          await wait(() => pendingDecision === "awaitingDecision");
-          await wait(() => displayed(".pairing-code", dialog) === code);
-          require(requestLabel(dialog) === requestName);
-        } finally {
-          window.fetch = send;
-        }
-      }
-      await click("Approve: codes match", dialog);
-      return { request, dialog };
     };
     const denied = await review("deniedOffer", 125000);
     await mark("approver-await-denial");
     const grantSent = "Approval sent. Finish connecting on the other device.";
     const status = (dialog) => displayed("[role=status]", dialog);
     await wait(
-      () => status(denied.dialog) === "Waiting for approval.",
+      () => status(denied.dialog) === waitingForPeer,
       "Approving device did not wait for the other comparison",
     );
     await channel.publish("awaitDenial", denied.request);
@@ -1032,6 +985,11 @@ window.syncSmokePair = (() => {
     await channel.take("waitCloseDone", 120000);
     await mixedSettled(sync, reconnected);
     await read(scope, waitClosePath, waitCloseNote);
+    await channel.take("signOutDone", 90000);
+    await mark("verify-other-device-still-signed-in");
+    const checkAfterSignOut = await sync("syncNow");
+    require(Number.isSafeInteger(checkAfterSignOut.checkId));
+    await quiet(sync, (status) => status.checkId === checkAfterSignOut.checkId);
   }
 
   async function chooser({
@@ -1044,11 +1002,10 @@ window.syncSmokePair = (() => {
     observeSyncIpc,
   }) {
     const channel = wire(fixture);
-    await mark("await-publisher-names");
+    await mark("await-publisher-references");
     const [copy, device] = (await channel.take("references", 75000)).split(":");
-    const [workspaceName, deviceName] = unpackNames(
-      await channel.take("names"),
-    );
+    const workspaceName = "Garden";
+    const deviceName = await fixture("hostname");
     await openCatalog({ allowCooldown: true });
     const catalogCopy = await wait(
       () =>
@@ -1092,7 +1049,7 @@ window.syncSmokePair = (() => {
         message ===
           "Another sync action is in progress. Try again when it’s finished.",
       );
-      require(!requestLabel(document.querySelector(".pairing-chooser")));
+      require(!displayed(".pairing-code"));
       await click("Dismiss", dialog);
     } finally {
       await fixture("releasePairingAccount");
@@ -1112,20 +1069,15 @@ window.syncSmokePair = (() => {
       );
       const requester = compact(started.request.selected.device);
       const request = toHex(started.reply.request);
-      const requestName = await wait(
-        () => requestLabel(chooser),
-        "No request name displayed",
-      );
-      const [requesterName] = aliases(chooser);
-      require(
-        requester !== device && requesterName !== deviceName && requestName,
+      require(requester !== device);
+      await wait(
+        () =>
+          displayed(".situate-loading[role=status]", chooser) ===
+          "Waiting for approval.",
+        "The requesting device did not show the pending approval",
       );
       await channel.publish(field, `${requester}:${request}`);
-      await channel.publish(
-        `${field}Names`,
-        packNames(requesterName, requestName),
-      );
-      await compare(channel, request);
+      await compare(channel, request, chooser);
       return request;
     };
     const denied = await requestAccess("deniedOffer");
@@ -1138,10 +1090,7 @@ window.syncSmokePair = (() => {
       return displayed(".pairing-device [role=combobox]");
     }, "The locked workspace did not offer a fresh request after rejection");
     await heading("Unlock this workspace");
-    require(
-      !requestLabel(document.querySelector(".pairing-chooser")) &&
-        !displayed(".pairing-code"),
-    );
+    require(!displayed(".pairing-code"));
     const snapshot = await invoke("workspace_snapshot");
     require(
       snapshot.ready &&
@@ -1164,6 +1113,16 @@ window.syncSmokePair = (() => {
       await click("Application actions");
       await click("Situate account");
       await heading("Situate account");
+      const email = await fixture("email");
+      const actions = await wait(
+        () =>
+          document
+            .querySelector(".sign-ins button")
+            ?.getAttribute("aria-label") === `Account actions for ${email}` &&
+          document.querySelector(".sign-ins button"),
+        "Account was not listed",
+      );
+      actions.click();
       await click("Sign out on all devices");
       await heading("Sign out on all devices");
       const dialog = document.querySelector("dialog[open]");
@@ -1197,10 +1156,7 @@ window.syncSmokePair = (() => {
     const [copy, publisher] = (await channel.take("references")).split(":");
     const [peer] = (await channel.take("offer")).split(":");
     const device = owner ? publisher : peer;
-    const [workspaceName, publisherName] = unpackNames(
-      await channel.take("names"),
-    );
-    const [peerName] = unpackNames(await channel.take("offerNames"));
+    const hostname = await fixture("hostname");
     if (!owner) await settings();
     const checkIdentity = async () => {
       await heading("Connect another device");
@@ -1212,13 +1168,7 @@ window.syncSmokePair = (() => {
           compact(identity.copy) === copy &&
           compact(identity.device) === device,
       );
-      const [localWorkspace, localDevice] = aliases(
-        document.querySelector(".pairing-names"),
-      );
-      require(
-        localWorkspace === workspaceName &&
-          localDevice === (owner ? publisherName : peerName),
-      );
+      require(!document.querySelector(".pairing-names"));
       require((await invoke("workspace_snapshot")).current?.id === scope);
     };
     await mark("authorization-baseline");
@@ -1277,15 +1227,15 @@ window.syncSmokePair = (() => {
       const self = rows.find(
         (row) => displayed(".sync-identity-detail", row) === "This Mac",
       );
-      require(self && aliases(self)[0] === publisherName);
-      await click(`Remove access for ${peerName}`);
+      require(self && aliases(self)[0] === hostname);
+      await click(`Remove access for ${hostname}`);
       await heading("Remove device access?");
       const dialog = document.querySelector("dialog[open]");
       require(
         dialog.querySelector(".sync-management-scope strong").textContent ===
           name,
       );
-      require(aliases(dialog)[0] === peerName);
+      require(aliases(dialog)[0] === hostname);
       await click("Remove access", dialog);
       await wait(
         () =>
@@ -1295,11 +1245,12 @@ window.syncSmokePair = (() => {
             (node) =>
               visible(node) &&
               node.textContent.trim() ===
-                `${peerName} can no longer sync this workspace.`,
+                `${hostname} can no longer sync this workspace.`,
           ),
         "The exact peer fence was not confirmed",
       );
       await channel.publish("fenced");
+      await mark("authorization-await-fenced-peer-check");
       await channel.take("peerTried", 90000);
       await mark("authorization-owner-publish");
       await read(scope, gate, seed);
@@ -1316,15 +1267,18 @@ window.syncSmokePair = (() => {
       await channel.take("fenced");
       await mark("authorization-peer-publication-denied");
       const checkAgain = async () => {
-        await heading("Synchronization unavailable", 90000);
+        await heading("Previous synchronization unavailable", 90000);
         const before = await sync();
-        await click("Check again");
+        require(before.reason === "accessUnknown");
+        await mark("authorization-check-fenced-access");
+        await click("Check access");
         sameCursor(
           await wait(
             async () => {
               const status = await sync();
               return (
                 status.phase === "unavailable" &&
+                status.reason === "accessUnknown" &&
                 Number.isSafeInteger(status.checkId) &&
                 status.checkId !== before.checkId &&
                 status
@@ -1334,6 +1288,15 @@ window.syncSmokePair = (() => {
             { timeout: 60000 },
           ),
         );
+        const error = await wait(
+          () => document.querySelector("dialog.error-dialog[open]"),
+          "The access check did not report the refusal",
+        );
+        require(
+          displayed("[role=alert]", error) ===
+            "Couldn’t check whether you can still sync this workspace.",
+        );
+        await click("Dismiss", error);
         require((await invoke("workspace_snapshot")).current?.id === scope);
         await read(scope, gate, peerEdit);
       };
@@ -1452,7 +1415,6 @@ window.syncSmokePair = (() => {
     binding,
   }) {
     const { id: scope, display } = state.current;
-    const [workspaceName] = unpackNames(await channel.take("names"));
     const review = async () => {
       await click("Reconnect this copy");
       const dialog = await wait(() => {
@@ -1464,7 +1426,6 @@ window.syncSmokePair = (() => {
       }, "Reconnect review did not open with the saved account");
       await heading("Reconnect this copy");
       require(displayed(".reconnect-folder dd", dialog) === display);
-      require(aliases(dialog)[0] === workspaceName);
       return dialog;
     };
     const assertPaused = async () => {
@@ -1610,6 +1571,47 @@ window.syncSmokePair = (() => {
         require(reopened.bindingId === binding);
         await read(scope, waitClosePath, waitCloseNote);
         if (await channel.request("unreadableClosed")) {
+          await quiet(sync);
+          await click("Situate account");
+          const email = await fixture("email");
+          const actions = await wait(
+            () => document.querySelector(".sign-ins button"),
+            "Missing saved account",
+          );
+          require(
+            actions.getAttribute("aria-label") ===
+              `Account actions for ${email}`,
+          );
+          await channel.publish("signOutOffline");
+          await mark("sign-out-on-this-device-offline");
+          actions.click();
+          await click("Sign out on this device");
+          await wait(() => {
+            require(!document.querySelector("dialog[open]"));
+            return displayed(".sync-account-view button") === "Sign in";
+          }, "The signed-out account was still listed");
+          const session = await invoke("sync_account", {
+            request: { action: "session", email },
+          });
+          require(session.kind === "session" && !session.hasSavedSession);
+          await mark("verify-local-session-retired");
+          const blocked = await wait(
+            async () => {
+              const status = await sync();
+              return status.phase === "signInRequired" && status;
+            },
+            "The local workspace did not pause after sign-out",
+            { timeout: 60000 },
+          );
+          require(
+            blocked.bindingId === binding &&
+              blocked.lastIntegratedAt === reopened.lastIntegratedAt,
+          );
+          await read(scope, waitClosePath, waitCloseNote);
+          await channel.publish("signOutOnline");
+          await mark("await-device-session-revocation");
+          await channel.take("signOutCleared");
+          await channel.publish("signOutDone");
           await invoke("finish_smoke_test", { error: null });
           return;
         }

@@ -3,7 +3,7 @@ import type {
   ManagementOperation,
   ManagementRequest,
 } from "../../src/synchronization/management";
-import { syncName } from "../../src/synchronization/sync-names";
+
 import { expect, test } from "./test";
 import { shellState, workspaceFixture } from "./workspace-fixture";
 
@@ -17,7 +17,7 @@ const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 const errorDialog = (page: Page) =>
   page.getByRole("dialog", { name: "Action could not be completed" });
-const revokeLabel = `Remove access for ${syncName(other)}`;
+const revokeLabel = `Remove access for ${"garden-mac.local"}`;
 
 test.use({ localizationMode: "real" });
 
@@ -91,6 +91,10 @@ async function settings(
                 devices,
                 copyId: copy,
                 currentDeviceId: current,
+                deviceNames: {
+                  [current]: "desk.example.test",
+                  [other]: "garden-mac.local",
+                },
               };
             case "prepareFence":
               check(
@@ -196,7 +200,6 @@ async function manage(page: Page) {
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(email);
   await button(page, "Sign in").click();
-  await button(page, "Continue").click();
   await expect(
     page.getByRole("heading", { name: "Connected devices" }),
   ).toBeVisible();
@@ -221,6 +224,30 @@ test("copy management is absent until the workspace has a synced copy", async ({
   await settings(page, "local");
   await expect(button(page, "Set up synchronization")).toBeVisible();
   await expect(button(page, "Manage synced copy")).toHaveCount(0);
+  expect(await requests(page)).toEqual([]);
+});
+
+test("Manage account focuses the linked address without hiding other sign-ins", async ({
+  page,
+}) => {
+  const another = "another@example.test";
+  await page.addInitScript(
+    ({ scope, email, another }) => {
+      Reflect.set(
+        window,
+        "__syncSavedAccountsInvoke",
+        (request: { scope?: string }) => ({
+          kind: "savedAccounts",
+          emails: request.scope === scope ? [email] : [another, email],
+        }),
+      );
+    },
+    { scope: shellState.current!.id, email, another },
+  );
+  await settings(page);
+  await button(page, "Manage account").click();
+  await expect(button(page, `Account actions for ${email}`)).toBeFocused();
+  await expect(button(page, `Account actions for ${another}`)).toBeVisible();
   expect(await requests(page)).toEqual([]);
 });
 
@@ -308,7 +335,7 @@ test("an exact remote device can be removed only after confirmation, never the c
   await manage(page);
   const self = page
     .getByRole("listitem")
-    .filter({ hasText: syncName(current) });
+    .filter({ hasText: "desk.example.test" });
   await expect(self.getByText("This Mac", { exact: true })).toBeVisible();
   await expect(self.getByRole("button")).toHaveCount(0);
   const revoke = button(page, revokeLabel);
@@ -316,7 +343,7 @@ test("an exact remote device can be removed only after confirmation, never the c
   const confirmation = page.getByRole("dialog", {
     name: "Remove device access?",
   });
-  await expect(confirmation).toContainText(syncName(other));
+  await expect(confirmation).toContainText("garden-mac.local");
   await expect(confirmation).not.toContainText(other);
   expect(
     (await requests(page)).filter(({ action }) => action === "confirmFence"),
@@ -329,7 +356,9 @@ test("an exact remote device can be removed only after confirmation, never the c
   await confirmation
     .getByRole("button", { name: "Remove access", exact: true })
     .click();
-  await expect(page.getByText(syncName(other), { exact: true })).toHaveCount(0);
+  await expect(page.getByText("garden-mac.local", { exact: true })).toHaveCount(
+    0,
+  );
   await expect(page.getByText("This Mac", { exact: true })).toBeVisible();
   await button(page, "Done").click();
   await expect(button(page, "Done")).toHaveCount(0);
@@ -434,7 +463,7 @@ test("an uncertain removal uses the standard error dialog and never blindly rese
   await button(page, "Check outcome").click();
   await expect(
     page.getByRole("status").filter({
-      hasText: `Couldn’t confirm that ${syncName(other)} lost access.`,
+      hasText: `Couldn’t confirm that ${"garden-mac.local"} lost access.`,
     }),
   ).toBeVisible();
   expect((await requests(page)).map(({ action }) => action)).toEqual([

@@ -55,7 +55,7 @@
   const signIn = async (
     creator,
     {
-      advance = true,
+      accountPage = false,
       emailAction = "email",
       codeAction = "code",
       allowCooldown = false,
@@ -66,10 +66,14 @@
       'dialog[open] input[inputmode="email"]',
       await fixture(emailAction),
     );
-    await click("Sign in");
+    const send = () =>
+      click(
+        accountPage ? "Send code" : "Sign in",
+        document.querySelector("dialog[open]"),
+      );
+    await send();
     const signInResult = () =>
       button("Verify code") ||
-      button("Sign in with a new code") ||
       document.querySelector("dialog.error-dialog[open]");
     const result = await wait(signInResult, "No sign-in result");
     if (result.matches("dialog.error-dialog")) {
@@ -90,12 +94,7 @@
       await new Promise((resolve) => {
         setTimeout(resolve, 61_000);
       });
-      await click("Sign in");
-    }
-    if (button("Sign in with a new code")) {
-      if (creator)
-        throw new Error("Expected an account without a saved sign-in");
-      await click("Sign in with a new code");
+      await send();
     }
     await mark("sign-in-mail");
     await heading("Check your email");
@@ -123,9 +122,11 @@
       await mark("sign-in-create");
       await click("Create account");
     }
-    await mark("sign-in-continue");
-    if (advance) await click("Continue");
-    else await heading("Situate account");
+    await wait(() => {
+      if (document.querySelector("dialog.error-dialog[open]"))
+        throw new Error("Sign-in was not confirmed");
+      return !document.querySelector("dialog[open] .sync-sign-in");
+    }, "Sign-in did not return to the original task");
   };
   const settings = async () => {
     checkpoint = "workspace navigation";
@@ -181,8 +182,10 @@
           "Device management requested an email for a saved sign-in",
         );
       return [
-        ...document.querySelectorAll(".sync-management-devices strong"),
-      ].some((node) => visible(node) && text(node) === "This device");
+        ...document.querySelectorAll(
+          ".sync-management-devices .sync-identity-detail",
+        ),
+      ].some((node) => visible(node) && text(node) === "This Mac");
     }, "The service did not list the current device");
   };
   const verifyLegacySignIn = async () => {
@@ -207,15 +210,33 @@
           throw new Error(
             "A saved sign-in must not fail or request another code",
           );
-        return button("Continue");
+        return !document.querySelector("dialog[open] .sync-sign-in");
       }, "Saved sign-in was not available");
     } finally {
       await fixture("releaseLegacySignIn");
     }
     await mark("manage-devices-after-legacy-sign-in");
-    await click("Continue");
     await devices();
     await fixture("assertSignInCount");
+    await mark("review-account-from-workspace");
+    await click("Manage account");
+    const email = await fixture("email");
+    const actions = await wait(
+      () => button(`Account actions for ${email}`),
+      "Linked account was not listed",
+    );
+    actions.click();
+    await click("Delete account");
+    await wait(() => {
+      if (document.querySelector("dialog.error-dialog[open]"))
+        throw new Error("Account review failed");
+      return document.querySelector("dialog[open] .affected-workspaces li");
+    }, "The review did not list the published copy");
+    await click("Cancel", document.querySelector("dialog[open]"));
+    await wait(
+      () => button(`Account actions for ${email}`),
+      "Cancelled review did not return to the account",
+    );
   };
   const listenForPublication = async (receive) => {
     const event = "workspace-sync-published";
@@ -306,15 +327,25 @@
       document.querySelector(".unfolding-place button.skip")?.click();
       return document.querySelector(".workspace-entry");
     }, "Workspace chooser did not open");
-    await click("Bring a workspace from sync");
     if (window.syncSmokeStep === "restore") {
-      await signIn(false, { advance: false, allowCooldown: true });
+      await click("Application actions");
+      await click("Situate account");
+      await click("Sign in");
+      await signIn(false, { accountPage: true, allowCooldown: true });
+      const address = await fixture("email");
+      await wait(
+        () => button(`Account actions for ${address}`),
+        "Account did not appear after sign-in",
+      );
+      await click("Close", document.querySelector(".entry-account"));
       if ((await fixture("holdLegacySignIn")) !== "held")
         throw new Error("Could not hold the receiver account lease");
       let dialog;
       try {
         await mark("restore-catalog-with-account-busy");
-        await click("Continue");
+        await click("Bring a workspace from sync");
+        await fill('dialog[open] input[inputmode="email"]', address);
+        await click("Sign in");
         dialog = await wait(
           () => document.querySelector("dialog.error-dialog[open]"),
           "The occupied account did not report a catalog blockage",
@@ -347,19 +378,32 @@
       await click("Back");
       await mark("restore-change-account");
       await click("Change account");
-      await click("Use another email");
+      await click("Add another account");
       await signIn(true, {
-        advance: false,
         emailAction: "otherEmail",
         codeAction: "otherCode",
       });
 
+      const selected = await fixture("otherEmail");
+      await wait(
+        () =>
+          document.querySelector(".restore-account")?.textContent.trim() ===
+            selected &&
+          button("Change account") &&
+          !button("Change account").disabled,
+        "New sign-in did not open its own catalog",
+      );
+      await click("Change account");
+      const choice = await wait(
+        () => button(selected),
+        "The second sign-in was not listed",
+      );
       await mark("restore-expire-selected-account");
       await fixture("expireOtherSession");
-      await click("Continue");
+      choice.click();
       const expired = await wait(
         () => document.querySelector("dialog.error-dialog[open]"),
-        "The first catalog request did not report the lost sign-in",
+        "The catalog request did not report the lost sign-in",
       );
       if (
         !expired
@@ -369,7 +413,7 @@
       )
         throw new Error("Restore did not report the lost sign-in");
       await click("Sign in to Situate", expired);
-      await click("Use another email");
+      await click("Add another account");
       await signIn(false, {
         emailAction: "otherEmail",
         codeAction: "otherFreshCode",
@@ -408,6 +452,7 @@
       await fixture("assertSignInCount");
       return original;
     }
+    await click("Bring a workspace from sync");
     if (window.syncSmokeStep === "resume-restore") {
       await click(await fixture("email"));
     } else await signIn(false, { allowCooldown });
@@ -474,6 +519,7 @@
     const deletion = step === "copy-deletion" || step === "account-deletion";
     const reopening =
       step === "returning-chooser" ||
+      step === "folder-chooser" ||
       step === "receiver-resume-chooser" ||
       step === "resume-setup-chooser" ||
       step === "quota-check-chooser" ||
@@ -497,11 +543,13 @@
     await invoke("smoke_window_state", { focus: true });
     if (reopening) {
       const name =
-        step === "receiver-resume-chooser"
-          ? "Paired garden"
-          : step === "quota-local-chooser"
-            ? "Restored garden"
-            : "Garden";
+        step === "folder-chooser" && state.known.length === 1
+          ? state.known[0].name
+          : step === "receiver-resume-chooser"
+            ? "Paired garden"
+            : step === "quota-local-chooser"
+              ? "Restored garden"
+              : "Garden";
       if (!state.open.some((workspace) => workspace.name === name)) {
         await mark("open-remembered-workspace");
         const remembered = state.known.filter(
@@ -670,26 +718,29 @@
       await verifyLegacySignIn();
     } else if (step === "replace-key") {
       await settings();
-      await mark("wait-for-reopened-copy-before-replacement");
-      await wait(async () => {
-        const { status } = await invoke("workspace_sync_runtime", {
-          scope: state.current.id,
-          request: { action: "status" },
-        });
-        return status?.phase === "quiet" && !status.knownPending;
-      }, "The reopened workspace did not settle before replacing its key");
       await mark("prepare-replacement-key");
-      await click("Replace recovery key");
+      let preparing = false;
+      let retried = false;
       const form = await wait(async () => {
         const dialog = document.querySelector("dialog.error-dialog[open]");
         if (dialog) {
           const message = dialog.querySelector('[role="alert"]')?.textContent;
-          await mark(
-            message?.includes("Synchronization is busy for this workspace.")
-              ? "replacement-blocked-by-sync"
-              : "replacement-prepare-error",
-          );
-          throw new Error("Could not prepare key replacement");
+          if (
+            retried ||
+            !message?.includes("Synchronization is busy for this workspace.")
+          )
+            throw new Error("Could not prepare key replacement");
+          await mark("replacement-blocked-by-sync");
+          await click("Dismiss", dialog);
+          retried = true;
+          preparing = false;
+          return false;
+        }
+        if (!preparing) {
+          const { status } = await runtimeStatus(state.current.id);
+          if (status?.phase !== "quiet" || status.knownPending) return false;
+          await click("Replace recovery key");
+          preparing = true;
         }
         return document.querySelector("dialog[open] .replacement-key");
       }, "The replacement key did not become available");
@@ -720,17 +771,25 @@
       );
       await fixture("assertSignInCount");
     } else if (
+      step === "previous-folder" ||
+      step === "local-after-folder" ||
       step === "previous-connection" ||
       step === "local-after-previous"
     ) {
       const scope = state.current.id;
       const previous = await setupStatus(scope);
       await settings();
-      if (step === "previous-connection") {
-        await mark("review-unavailable-connection");
+      if (step === "previous-connection" || step === "previous-folder") {
+        const replaced = step === "previous-folder";
+        await mark(
+          replaced ? "review-replaced-folder" : "review-unavailable-connection",
+        );
         if (
           previous.status !== "previousUnavailable" ||
-          previous.previous?.reason !== "serviceChanged" ||
+          previous.previous?.reason !==
+            (replaced ? "folderChanged" : "serviceChanged") ||
+          (replaced && !previous.previous.folderCheck) ||
+          button("Continue setup") ||
           (await runtimeStatus(scope)).status
         )
           throw new Error("The previous connection did not remain inactive");
@@ -741,7 +800,8 @@
         const unchanged = await setupStatus(scope);
         if (
           unchanged.status !== "previousUnavailable" ||
-          unchanged.previous?.bindingId !== previous.previous.bindingId
+          unchanged.previous?.bindingId !== previous.previous.bindingId ||
+          unchanged.previous?.folderCheck !== previous.previous.folderCheck
         )
           throw new Error("Cancelling changed the workspace connection");
         await mark("confirm-local-use-with-service-offline");
@@ -960,17 +1020,21 @@
             );
           await wait(
             () =>
-              document.querySelector(".restore input")?.value ===
-              `Workspace ${selected.name}`,
+              document.querySelector(".restore input")?.value === selected.name,
             "The default folder name does not identify the selected copy",
           );
           await fixture("assertSignInCount");
           await download(undefined, true);
           return;
         }
-        const { copy: displayed } = await selectCatalogCopy();
+        const { copy: displayed, name: displayedName } =
+          await selectCatalogCopy();
         if (step === "restore") {
           await mark("restore-verify-original-copy");
+          if (displayedName !== "Garden")
+            throw new Error(
+              "The locked copy did not show the source workspace name",
+            );
           if (displayed !== original)
             throw new Error(
               "The original account catalog changed after switching accounts",

@@ -13,6 +13,8 @@ image::{architecture-diagrams-root}/device-provisioning.svg["An account session 
 
 Account sign-in allows catalog and account management operations, not payload reads. The service admits a new device only for the selected copy. In pairing, both devices compare independently derived evidence; an approval delivers an HPKE-sealed key envelope, not permission to read the revision. In recovery, the client opens the sealed record locally and proves access with a signature bound to the current recovery generation, copy and recipient. The service needs neither the recovery secret nor the content key. See the link:{architecture-repository-root}/client/app/src-tauri/src/sync_account/pairing/admission.rs[pairing client] and link:{architecture-repository-root}/services/backend/src/v1_recovery.rs[recovery admission].
 
+If another action temporarily holds the local account session, opening a selected device request or confirming a comparison waits for that session. Situate retries only when it knows the pairing message was not sent, and it keeps the original request and comparison. The user must still compare the codes and confirm the match before approval.
+
 A fresh device can authenticate an offered revision but cannot prove it is the newest ever published. A returning device checks the signed chain against its saved pin. Neither route restores account access after <<recover-account-access,losing the sign-in inbox>>.
 
 If the recipient loses the admission response, selecting the same workspace checks the original operation's receipt with the selected account and device. An exact committed receipt and the verified chain let Situate finish securing the original key. A missing receipt is not a rejection and does not authorize resending the admission.

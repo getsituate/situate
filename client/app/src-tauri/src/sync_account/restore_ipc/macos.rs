@@ -96,11 +96,20 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 None
             };
             let (copies, approving_devices) = project_active_copies(page.rows, owner.device);
+            let devices: Vec<_> = approving_devices
+                .values()
+                .flatten()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let names = records.names_for(owner, &copies, &devices).await;
             Ok(Reply::Catalog {
                 account: current.0,
                 device: current.1,
                 copies,
                 approving_devices,
+                names,
                 next,
             })
         }

@@ -23,7 +23,7 @@ import {
 } from "./model";
 
 const props = defineProps<{
-  workspace: Workspace;
+  workspace?: Workspace;
   store: SyncStore;
   page: SyncPage;
 }>();
@@ -41,8 +41,7 @@ const open = computed(
       "overview",
       "conflicts",
       "account-settings",
-      "change-email",
-      "verify-email",
+      "reauthenticate",
       "delete-account-code",
     ].includes(step.value),
 );
@@ -64,18 +63,19 @@ const item = computed(() =>
   props.store.remotes.find(({ id }) => id === props.page.remoteId),
 );
 const matching = computed(() =>
-  syncedWorkspaces(props.store, props.page.account).filter((remote) =>
-    matchesLocalCopy(remote, props.workspace.id),
+  syncedWorkspaces(props.store, props.page.account).filter(
+    (remote) => props.workspace && matchesLocalCopy(remote, props.workspace.id),
   ),
 );
 const keyStep = computed(() => step.value === "next" && !reconnecting.value);
 const settingUpAgain = computed(
   () =>
     props.page.intent === "setup" &&
+    props.workspace &&
     props.store.unavailableBindings[props.workspace.id]?.localOnly,
 );
 const primary = computed(() => {
-  if (step.value === "sign-in") return "Send code";
+  if (step.value === "sign-in") return copy.sendCode;
   if (step.value === "verify") return "Verify code";
   if (step.value === "account") return "Continue";
   if (step.value === "restart-key") return copy.restartUploadAction;
@@ -222,12 +222,13 @@ function advance() {
         v-else-if="step === 'verify'"
         :id="formId"
         :email="page.email"
+        :focus-on-mount="page.intent === 'account'"
         @verify="emit('action', { type: 'verify-code', code: $event })"
       />
       <p v-else-if="step === 'create-account'">
         Create an account for {{ page.email }}?
       </p>
-      <template v-else-if="keyStep">
+      <template v-else-if="keyStep && workspace">
         <div v-if="settingUpAgain" data-dialog-help>
           <p>
             {{ copy.setUpAgainSource.replace("{folder}", workspace.display) }}

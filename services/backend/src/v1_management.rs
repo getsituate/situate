@@ -226,6 +226,10 @@ fn tombstone(tx: &mut Transaction<'_>, copy: &str) -> Result<()> {
     )?.into_iter().map(|row| row.try_get::<_, String>(0))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     tx.execute(
+        "DELETE FROM v1_workspace_names WHERE copy_id = $1 OR copy_id = ANY($2)",
+        &[&copy, &successors],
+    )?;
+    tx.execute(
         "UPDATE v1_restart_verifications SET verifier = NULL, attempts_left = 0
          WHERE successor_id = ANY($1)",
         &[&successors],

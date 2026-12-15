@@ -4,6 +4,7 @@ import {
   SituateButton,
   SituateDialog,
   SituateInput,
+  SituateLoading,
   SituateProgress,
 } from "../ui";
 import type { Workspace } from "../workspaces/api";
@@ -84,12 +85,10 @@ const problem = computed(() => {
       return null;
   }
 });
-const approvalInstructions = computed(
+const comparing = computed(
   () =>
-    props.page.pairing &&
-    copy.approvalInstructions
-      .replace("{device}", props.page.pairing.approver)
-      .replace("{workspace}", props.page.pairing.workspace),
+    props.page.pairing?.comparison === "ready" ||
+    props.page.pairing?.comparison === "approverConfirmed",
 );
 async function chooseFolder() {
   const chosen = await folders.chooseParent(true);
@@ -145,10 +144,47 @@ function verifyKey() {
       </div>
     </template>
     <template v-else-if="page.step === 'pair' && page.pairing">
-      <h3>{{ copy.approvalPending }}</h3>
-      <p>{{ approvalInstructions }}</p>
-      <SyncPairingCode class="sync-waiting-code" :code="page.pairing.code" />
+      <template v-if="comparing">
+        <p>
+          {{ copy.compareOnDevice.replace("{device}", page.pairing.approver) }}
+        </p>
+        <SyncPairingCode
+          class="sync-pairing-feedback"
+          :code="page.pairing.code"
+        />
+      </template>
+      <template v-else>
+        <p v-if="page.pairing.comparison === 'requested'">
+          {{
+            copy.approvalInstructions.replace("{device}", page.pairing.approver)
+          }}
+        </p>
+        <SituateLoading
+          class="sync-pairing-feedback"
+          pending
+          placement="inline"
+          :label="
+            page.pairing.comparison === 'requested'
+              ? copy.approvalPending
+              : copy.waitingForConfirmation.replace(
+                  '{device}',
+                  page.pairing.approver,
+                )
+          "
+        />
+      </template>
       <div class="sync-access-actions">
+        <SituateButton
+          v-if="comparing"
+          size="small"
+          @click="
+            emit('action', {
+              type: 'confirm-match',
+              requestId: page.pairing.id,
+            })
+          "
+          >{{ copy.codesMatch }}</SituateButton
+        >
         <SituateButton
           size="small"
           variant="secondary"
@@ -341,7 +377,7 @@ function verifyKey() {
   inline-size: 100%;
   max-inline-size: none;
 }
-.sync-waiting-code {
+.sync-pairing-feedback {
   margin-block: var(--situate-space-4);
 }
 .sync-download-field,

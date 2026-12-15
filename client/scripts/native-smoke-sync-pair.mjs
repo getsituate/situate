@@ -101,6 +101,7 @@ export async function pairBridge(
     verifyWriteReceived,
     observeReconnect,
     observeWaitClose,
+    signOutPending,
   },
 ) {
   const messages = new Map();
@@ -110,9 +111,6 @@ export async function pairBridge(
   const attempt = "[0-9a-f]{64}";
   const request = new RegExp(`^${attempt}$`, "u");
   const offer = new RegExp(`^${reference}:${attempt}$`, "u");
-  const nickname = "[A-Za-z]{2,6}(?: [A-Za-z]{2,6}){2}";
-  const namePair = new RegExp(`^${nickname}:${nickname}$`, "u");
-  const encodedNames = /^(?:[0-9a-f]{2}){17,41}$/u;
   const anchors = /^[0-9a-f]{40}:[0-9a-f]{40}$/u;
   const bindingId = /^[a-f0-9-]{36}$/u;
   const authorizationFields = {
@@ -130,10 +128,7 @@ export async function pairBridge(
   };
   const fields = {
     references: ["publisher", new RegExp(`^${reference}:${reference}$`)],
-    names: ["publisher", encodedNames],
     deniedOffer: ["receiver", offer],
-    deniedOfferNames: ["receiver", encodedNames],
-    offerNames: ["receiver", encodedNames],
     awaitDenial: ["publisher", request],
     denied: ["receiver", request],
     denialSeen: ["publisher", request],
@@ -201,6 +196,9 @@ export async function pairBridge(
     waitCloseDone: ["receiver", /^1$/],
     unreadableSync: ["receiver", /^1$/],
     unreadableClosed: ["receiver", /^1$/],
+    signOutOffline: ["receiver", /^1$/],
+    signOutOnline: ["receiver", /^1$/],
+    signOutDone: ["receiver", /^1$/],
   };
   async function exchange(line) {
     const [role, key, value, ...extra] = line.split(" ");
@@ -223,6 +221,13 @@ export async function pairBridge(
       messages.set(key, value);
       return "";
     }
+    if (
+      key === "signOutCleared" &&
+      role === "receiver" &&
+      value === undefined &&
+      messages.has("signOutOnline")
+    )
+      return (await signOutPending()) ? "" : "1";
     if (key === "receiveCut")
       return role === "publisher" && value === undefined
         ? (messages.get(key) ?? "")
@@ -253,11 +258,6 @@ export async function pairBridge(
     if (value === undefined) return messages.get(key) ?? "";
     const [writer, pattern] = fields[key];
     if (role !== writer || !pattern.test(value) || messages.has(key))
-      return "!";
-    if (
-      (key === "names" || key === "deniedOfferNames" || key === "offerNames") &&
-      !namePair.test(Buffer.from(value, "hex").toString("utf8"))
-    )
       return "!";
     if (key === "deniedOffer" || key === "offer") {
       const [requester, id] = value.split(":");
@@ -369,6 +369,9 @@ export async function pairBridge(
       waitCloseDone: "waitCloseOnline",
       unreadableSync: "waitCloseDone",
       unreadableClosed: "unreadableSync",
+      signOutOffline: "unreadableClosed",
+      signOutOnline: "signOutOffline",
+      signOutDone: "signOutOnline",
     };
     if (Object.hasOwn(requires, key) && !messages.has(requires[key]))
       return "!";
@@ -406,6 +409,12 @@ export async function pairBridge(
       }
     }
     if (key === "readyToWait" && !reconnectOnly) return "!";
+    if (key === "signOutOffline") receiver.setOnline(false);
+    if (key === "signOutOnline") {
+      if (!(await signOutPending())) return "!";
+      receiver.setOnline(true);
+    }
+    if (key === "signOutDone" && (await signOutPending())) return "!";
     if (
       [
         "waitCloseOffline",
@@ -832,6 +841,10 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
           : undefined,
         reconnectOnly,
         observeReconnect: reconnectOnly ? reconnect.observe : undefined,
+        signOutPending: async () =>
+          (await readdir(join(root, "receiver", "sync-account-local-v1"))).some(
+            (name) => name.startsWith("device-signout-"),
+          ),
         observeWaitClose: reconnectOnly
           ? reconnect.observeWaitClose
           : undefined,

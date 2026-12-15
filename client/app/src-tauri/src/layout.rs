@@ -2,6 +2,8 @@ use serde_json::Value;
 use situate_core::layout_storage::{Incarnations, LayoutStorage, Snapshot};
 use tauri::Manager;
 
+use crate::workspaces::with_open_storage_root_without_sync_write;
+
 fn retry_layout_admission<T>(
     mut operation: impl FnMut() -> Result<T, String>,
 ) -> Result<T, String> {
@@ -23,7 +25,7 @@ fn with_storage<T>(
     workspace_id: &str,
     operation: impl Fn(&LayoutStorage) -> Result<T, String>,
 ) -> Result<T, String> {
-    crate::workspaces::with_open_storage_root(app, window, workspace_id, |root| {
+    with_open_storage_root_without_sync_write(app, window, workspace_id, |root| {
         let directory = app
             .path()
             .app_data_dir()

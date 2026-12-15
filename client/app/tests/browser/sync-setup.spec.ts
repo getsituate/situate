@@ -118,7 +118,6 @@ async function useAccount(page: Page, start: string) {
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(email);
   await button(page, "Sign in").click();
-  await button(page, "Continue").click();
 }
 
 async function actions(page: Page) {
@@ -731,6 +730,81 @@ test("an attached copy is not offered a second setup", async ({ page }) => {
   await expect(button(page, "Continue setup")).toHaveCount(0);
 });
 
+test("an unexpected setup failure opens the shared report flow without private details or an automatic retry", async ({
+  page,
+}) => {
+  await settings(page, true, true);
+  await button(page, "Synchronization").click();
+  await page.evaluate(() => {
+    const setup = Reflect.get(window, "__syncSetupInvoke");
+    let attempts = 0;
+    Reflect.set(
+      window,
+      "__syncSetupInvoke",
+      (args: { request: { action: string } }) => {
+        if (args.request.action === "prepare") {
+          attempts++;
+          throw attempts === 1
+            ? "syncSetup.prepareFailed"
+            : "PRIVATE_FAILURE /private/path";
+        }
+        return setup(args);
+      },
+    );
+  });
+  const action = "Set up synchronization";
+  await useAccount(page, action);
+  const failure = page.getByRole("dialog", {
+    name: "Oops. Something went wrong.",
+  });
+  await expect(failure).toContainText(
+    "Situate couldn’t finish setting up synchronization. You can still work locally.",
+  );
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await button(page, "Report a problem").click();
+  const report = page.getByRole("dialog", { name: "Review problem report" });
+  await report.getByText("Technical details", { exact: true }).click();
+  await expect(report).toContainText("Code: syncSetup.prepareFailed");
+  await expect(report).not.toContainText(email);
+  await expect(report).not.toContainText(garden.display);
+  await button(page, "Keep working").click();
+  await expect(button(page, action)).toBeFocused();
+  expect((await actions(page)).filter((a) => a === "prepare")).toHaveLength(1);
+  await useAccount(page, action);
+  await expect(failure).toBeVisible();
+  await button(page, "Report a problem").click();
+  await report.getByText("Technical details", { exact: true }).click();
+  await expect(report).not.toContainText("PRIVATE_FAILURE");
+  await expect(report).not.toContainText("/private/path");
+  await expect(report).toContainText("Code: syncSetup.prepareFailed");
+  expect(await actions(page)).not.toContain("startUpload");
+});
+
+test("a lost connection during setup gives a concrete next step", async ({
+  page,
+}) => {
+  await settings(page, true, true);
+  await button(page, "Synchronization").click();
+  await page.evaluate(() => {
+    const setup = Reflect.get(window, "__syncSetupInvoke");
+    Reflect.set(
+      window,
+      "__syncSetupInvoke",
+      (args: { request: { action: string } }) => {
+        if (args.request.action === "prepare")
+          throw "syncSetup.connectionFailed";
+        return setup(args);
+      },
+    );
+  });
+  await useAccount(page, "Set up synchronization");
+  await expect(page.getByRole("alert")).toHaveText(
+    "Couldn’t reach the sync service. Check your connection and try again.",
+  );
+  await button(page, "Dismiss").click();
+  await expect(button(page, "Set up synchronization")).toBeFocused();
+});
+
 test("explains a file history failure without claiming that the upload completed", async ({
   page,
 }) => {
@@ -739,7 +813,12 @@ test("explains a file history failure without claiming that the upload completed
   await expect(
     page.getByRole("dialog", { name: "Action could not be completed" }),
   ).toContainText("Situate could not verify the file history for upload.");
-  await button(page, "Dismiss").click();
+  await button(page, "Report a problem").click();
+  const report = page.getByRole("dialog", { name: "Review problem report" });
+  await report.getByText("Technical details", { exact: true }).click();
+  await expect(report).toContainText("Code: syncSetup.fileHistoryUnavailable");
+  await expect(report).not.toContainText(key);
+  await button(page, "Keep working").click();
   await expect(button(page, "Continue setup")).toBeVisible();
   await expect(page.getByText("First upload complete")).toHaveCount(0);
 });

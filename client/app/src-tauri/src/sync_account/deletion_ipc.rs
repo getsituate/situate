@@ -27,6 +27,9 @@ pub(crate) enum Reply {
         account: Uuid,
         device: Uuid,
         copies: Vec<Uuid>,
+        #[cfg(target_os = "macos")]
+        #[serde(flatten)]
+        names: super::records::labels::DisplayNames,
     },
     CodeSent,
     Verified,
@@ -40,6 +43,7 @@ pub(crate) enum Reply {
 pub(crate) async fn sync_account_deletion(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
+    scope: Option<String>,
     request: Action,
 ) -> Result<Reply, Failure> {
     #[cfg(target_os = "macos")]
@@ -47,20 +51,38 @@ pub(crate) async fn sync_account_deletion(
         use std::sync::Arc;
         use tauri::Manager;
         let label = window.label();
-        let allowed = || crate::workspaces::is_sync_chooser(&app, label);
+        use crate::workspaces;
+        let authorization = scope
+            .as_deref()
+            .map(|scope| workspaces::control_authorization_session(&app, label, scope))
+            .transpose()
+            .map_err(|_| Reason::Unavailable)?;
+        let origin = macos::Origin {
+            window: label.to_owned(),
+            generation: authorization
+                .as_ref()
+                .map(workspaces::AuthorizationSession::generation),
+        };
+        let allowed = || match &authorization {
+            Some(session) => workspaces::authorize_sync_setup(&app, label, session).is_ok(),
+            None => workspaces::is_sync_chooser(&app, label),
+        };
         let service = app.state::<super::Service>();
         let client = service.client.as_deref().ok_or(Reason::Unavailable)?;
         let data = app
             .path()
             .app_local_data_dir()
             .map_err(|_| Reason::Storage)?;
+        if !crate::sync_pilot::preference(&data, None).map_err(|_| Reason::Storage)? {
+            return Err(Reason::Unavailable.into());
+        }
         client
             .deletion
             .perform(
                 client,
                 &data,
                 Arc::new(super::client::VAULT),
-                label,
+                origin,
                 &allowed,
                 request,
             )
@@ -69,7 +91,7 @@ pub(crate) async fn sync_account_deletion(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, window, request);
+        let _ = (app, window, scope, request);
         Err(Reason::Unavailable.into())
     }
 }
@@ -80,6 +102,8 @@ mod macos;
 pub(super) mod proof;
 #[cfg(target_os = "macos")]
 pub(super) use macos::Flow;
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use macos::Origin;
 
 #[cfg(test)]
 mod tests {

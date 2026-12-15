@@ -5,7 +5,7 @@ import NavigationSidebar from "../navigation/NavigationSidebar.vue";
 import { createNavigationState } from "../navigation/model";
 import TabsView from "../tabs/TabsView.vue";
 import { reduceTabs, type TabsAction } from "../tabs/model";
-import { SituateButton, SituateDialog } from "../ui";
+import { SituateButton, SituateDialog, SituateLoading } from "../ui";
 import copy from "../localization/en.synchronization.json";
 import SyncPairingCode from "./SyncPairingCode.vue";
 import type { PairingRequest } from "./model";
@@ -27,6 +27,9 @@ const title = useId();
 const summary = useId();
 const pending = computed(() => props.request.status === "pending");
 const dialogOpen = computed(() => props.visible && pending.value);
+const waiting = computed(
+  () => props.request.comparison === "approverConfirmed",
+);
 const outcome = computed(() =>
   (props.request.status === "approved"
     ? copy.approvalGranted
@@ -44,6 +47,13 @@ watch(dialogOpen, async (open, wasOpen) => {
   if (open) heading.value?.focus();
   else if (wasOpen && props.visible) result.value?.focus();
 });
+watch(
+  waiting,
+  (value) => {
+    if (value && dialogOpen.value) heading.value?.focus();
+  },
+  { flush: "post" },
+);
 function decline() {
   emit("decision", "reject", props.request.id);
 }
@@ -97,13 +107,24 @@ function act(action: TabsAction) {
         </h2>
       </template>
       <p :id="summary">{{ description }}</p>
-      <p>{{ copy.approvalGuidance }}</p>
-      <SyncPairingCode :code="request.approvalCode" />
+      <SituateLoading
+        v-if="waiting"
+        pending
+        placement="inline"
+        :label="
+          copy.waitingForConfirmation.replace('{device}', request.requester)
+        "
+      />
+      <template v-else>
+        <p>{{ copy.approvalGuidance }}</p>
+        <SyncPairingCode :code="request.approvalCode" />
+      </template>
       <template #actions>
         <SituateButton size="small" variant="secondary" @click="decline">{{
           copy.declineDevice
         }}</SituateButton>
         <SituateButton
+          v-if="!waiting"
           size="small"
           @click="emit('decision', 'approve', request.id)"
           >{{ copy.approveDevice }}</SituateButton

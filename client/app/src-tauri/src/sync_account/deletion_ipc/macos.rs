@@ -20,9 +20,15 @@ const MAX_CATALOG_ROWS: usize = 8192;
 #[derive(Default)]
 pub(in crate::sync_account) struct Flow(Mutex<Option<Selection>>);
 
+#[derive(PartialEq)]
+pub(in crate::sync_account) struct Origin {
+    pub(in crate::sync_account) window: String,
+    pub(in crate::sync_account) generation: Option<crate::workspaces::SessionGeneration>,
+}
+
 struct Selection {
     flow: Uuid,
-    window: String,
+    origin: Origin,
     email: String,
     owner: SessionIdentity,
     binding: [u8; 32],
@@ -47,7 +53,7 @@ impl Flow {
         client: &Client,
         data: &Path,
         vault: Arc<dyn Vault>,
-        window: &str,
+        origin: Origin,
         allowed: &(dyn Fn() -> bool + Sync),
         request: Action,
     ) -> Result<Reply, Reason> {
@@ -87,10 +93,14 @@ impl Flow {
                             .then(|| Uuid::from_bytes(*row.copy.as_bytes()))
                     }));
                     if end {
+                        let names = records
+                            .display_names(owner, &copies, &[])
+                            .await
+                            .unwrap_or_default();
                         let flow = Uuid::new_v4();
                         *slot = Some(Selection {
                             flow,
-                            window: window.to_owned(),
+                            origin,
                             email,
                             owner,
                             binding,
@@ -101,6 +111,7 @@ impl Flow {
                             account: Uuid::from_bytes(*owner.account.as_bytes()),
                             device: Uuid::from_bytes(*owner.device.as_bytes()),
                             copies,
+                            names,
                         });
                     }
                 }
@@ -109,7 +120,7 @@ impl Flow {
             Action::Cancel { flow } => {
                 if slot
                     .as_ref()
-                    .is_some_and(|s| s.flow == flow && s.window == window)
+                    .is_some_and(|s| s.flow == flow && s.origin == origin)
                 {
                     *slot = None;
                 }
@@ -121,7 +132,7 @@ impl Flow {
         };
         let selection = slot
             .as_ref()
-            .filter(|s| s.flow == flow && s.window == window)
+            .filter(|s| s.flow == flow && s.origin == origin)
             .ok_or(Reason::Expired)?;
         if !matches!(
             (&request, &selection.step),

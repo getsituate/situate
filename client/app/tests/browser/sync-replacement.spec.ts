@@ -86,7 +86,6 @@ async function useAccount(page: Page, action: string) {
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(email);
   await button(page, "Sign in").click();
-  await button(page, "Continue").click();
 }
 
 async function requests(page: Page) {

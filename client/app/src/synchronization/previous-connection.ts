@@ -1,13 +1,19 @@
 import { t } from "@situate/localization";
 
 export type PreviousReason =
-  "serviceChanged" | "accountChanged" | "accessUnknown" | "accountDeleted";
+  | "folderChanged"
+  | "serviceChanged"
+  | "accountChanged"
+  | "accessUnknown"
+  | "accountDeleted";
 
 export function previousConnectionDescription(
   reason: PreviousReason | undefined,
   workspace: string,
 ) {
   switch (reason) {
+    case "folderChanged":
+      return t("syncConnection.folderChanged");
     case "serviceChanged":
       return t("syncConnection.serviceChanged", { workspace });
     case "accountChanged":

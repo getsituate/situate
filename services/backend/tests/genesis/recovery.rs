@@ -537,6 +537,7 @@ fn v7_to_v8_preserves_existing_published_recovery_material_and_receipts() {
         "CREATE TEMP TABLE staged_fixture ON COMMIT DROP AS
              SELECT copy_id, id, byte_length, digest, expires_at, unit, retained FROM v1_staged_units;
          CREATE TEMP TABLE first_fixture ON COMMIT DROP AS SELECT * FROM v1_first_publications;
+         DROP TABLE v1_device_hostnames, v1_workspace_names;
          DROP TABLE v1_download_leases, account_deletion_challenges, deleted_accounts, account_deleted_copies;
          DROP TABLE v1_recovery_replacements, v1_genesis_recovery_records;
          DROP TABLE v1_deleted_copies, v1_deletion_verifications, v1_management_receipts;

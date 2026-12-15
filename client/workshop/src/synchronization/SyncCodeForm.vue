@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { nextTick, ref, useId } from "vue";
+import { nextTick, onMounted, ref, useId } from "vue";
 import { SituateInput } from "../ui";
 import copy from "../localization/en.synchronization.json";
 import { emailCode } from "./model";
 
 const props = withDefaults(
-  defineProps<{ id: string; email: string | null; expectedCode?: string }>(),
+  defineProps<{
+    id: string;
+    email: string | null;
+    expectedCode?: string;
+    focusOnMount?: boolean;
+  }>(),
   { expectedCode: emailCode },
 );
 const emit = defineEmits<{ attempt: [code: string]; verify: [code: string] }>();
@@ -15,6 +20,10 @@ const error = useId();
 const input = ref<InstanceType<typeof SituateInput>>();
 const code = ref("");
 const rejected = ref(false);
+
+onMounted(() => {
+  if (props.focusOnMount) void nextTick(() => input.value?.focus());
+});
 
 async function verify() {
   emit("attempt", code.value);

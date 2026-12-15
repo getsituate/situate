@@ -117,13 +117,34 @@ pub(crate) struct SyncCaptureStamp {
     pub(crate) files: super::files::FileCaptureStamp,
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub(crate) struct SessionGeneration(std::sync::Weak<Mutex<u64>>);
+
+#[cfg(target_os = "macos")]
+impl PartialEq for SessionGeneration {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 impl AuthorizationSession {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn generation(&self) -> SessionGeneration {
+        SessionGeneration(Arc::downgrade(&self.0.operations))
+    }
+
     pub(crate) fn identity(&self) -> usize {
         Arc::as_ptr(&self.0.operations) as usize
     }
 
     pub(crate) fn workspace_id(&self) -> &str {
         &self.0.location.id
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn workspace_name(&self) -> &str {
+        &self.0.location.name
     }
 
     pub(crate) fn opened_at(&self) -> i64 {
@@ -2157,11 +2178,11 @@ pub(crate) fn with_open_storage_root<T>(
     })
 }
 
-pub(crate) fn read_open_storage_root<T>(
+pub(crate) fn with_open_storage_root_without_sync_write<T>(
     app: &tauri::AppHandle,
     window: &str,
     workspace_id: &str,
-    read: impl FnOnce(&Path) -> Result<T, String>,
+    operation: impl FnOnce(&Path) -> Result<T, String>,
 ) -> Result<T, String> {
     app.state::<Workspaces>().with_open_storage_access(
         window,
@@ -2171,7 +2192,7 @@ pub(crate) fn read_open_storage_root<T>(
             let _access = crate::files::CoordinatedAccess::begin(app, location)?;
             let root = crate::files::local_root(app, location)?
                 .ok_or("native.files.documents.unavailable")?;
-            read(&root)
+            operation(&root)
         },
     )
 }
@@ -2872,6 +2893,16 @@ mod scope_tests {
         );
         drop(held);
         thread.join().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn generation_identifies_only_the_original_open_session() {
+        let first = AuthorizationSession(session("one", "main"));
+        let generation = first.generation();
+        assert!(first.clone().generation() == generation);
+        drop(first);
+        assert!(AuthorizationSession(session("one", "main")).generation() != generation);
     }
 
     #[test]

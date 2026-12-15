@@ -322,7 +322,9 @@ const contextCategoryControl = useTemplateRef<
   InstanceType<typeof SituateButton>
 >("contextCategoryControl");
 const contextCategory = computed(() => contextCategoryControl.value?.element);
-function openPage(value: SettingsPage) {
+const focusLinkedAccount = ref(false);
+function openPage(value: SettingsPage, linkedAccount = false) {
+  focusLinkedAccount.value = linkedAccount;
   if (detail.value && props.contentId === value) {
     title.value?.focus();
     return;
@@ -656,7 +658,10 @@ function change(field: "language" | keyof Formats, event: Event): void {
             @reviewed="emit('incidentReviewed')"
           />
           <SyncAccountSettings
-            v-if="page === 'situate-account' && syncEnabled"
+            v-if="page === 'situate-account' && syncEnabled && workspaceScope"
+            :key="workspaceScope"
+            :scope="workspaceScope"
+            :focus-linked="focusLinkedAccount"
           />
           <div v-if="page === 'sync' && workspaceScope" class="sync-settings">
             <div v-if="sync" class="sync-status-card">
@@ -685,7 +690,8 @@ function change(field: "language" | keyof Formats, event: Event): void {
                 <div class="sync-recovery-actions">
                   <SyncLocalOnly
                     v-if="sync.previous"
-                    :key="sync.previous.bindingId"
+                    :key="sync.previous.folderCheck ?? sync.previous.bindingId"
+                    :folder-check="sync.previous.folderCheck"
                     :scope="workspaceScope"
                     :name="workspaceName || t('syncManagement.thisWorkspace')"
                     :folder="workspaceDisplay"
@@ -712,7 +718,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
                 :exchange="sync.exchange"
                 :workspace-display="workspaceDisplay"
                 @local="useLocal"
-                @account="openPage('situate-account')"
+                @account="openPage('situate-account', true)"
               >
                 <template #help>
                   <SyncSettingsHelp
@@ -791,6 +797,17 @@ function change(field: "language" | keyof Formats, event: Event): void {
                     />
                   </template>
                 </SyncManagementSettings>
+                <div v-if="syncEnabled && linked" class="sync-utility">
+                  <div class="sync-utility-heading">
+                    <h4>{{ t("syncPilot.account") }}</h4>
+                  </div>
+                  <SituateButton
+                    variant="secondary"
+                    size="small"
+                    @click="openPage('situate-account', true)"
+                    >{{ t("syncConnection.manageAccount") }}</SituateButton
+                  >
+                </div>
                 <SyncRestartSettings
                   v-if="!mobile && linked"
                   :key="`restart:${workspaceScope}`"

@@ -632,6 +632,152 @@ fn streams_an_existing_large_store_and_restores_exact_records() {
 }
 
 #[test]
+fn streams_and_restores_long_conversation_history_without_truncating_it() {
+    use crate::conversation_history::HistoryEntry;
+
+    let source = Fixture::new();
+    let storage = source.storage();
+    let chat = storage
+        .create_conversation("garden-log", "Garden log")
+        .unwrap();
+    let note = "Watered the seedlings.\n".repeat(50);
+    let mut entries: Vec<_> = (1..=5000)
+        .map(|day| {
+            HistoryEntry::new(
+                format!("log-{day}"),
+                (day > 1).then(|| format!("log-{}", day - 1)),
+                "message",
+                json!({"message": {"role": "user", "timestamp": day, "content": note}}),
+            )
+        })
+        .collect();
+    entries[0].data["input"] = json!({
+        "id": "water", "kind": "steering", "timestamp": 1, "state": "waiting", "attachments": []
+    });
+    entries.push(HistoryEntry::new(
+        "done",
+        Some("log-5000".into()),
+        "inputStatus",
+        json!({"inputId":"water", "state":"consumed"}),
+    ));
+    let saved = storage
+        .append_conversation_entries("garden-log", chat.revision, &entries, Some("done"))
+        .unwrap();
+    assert_eq!(saved.message_count, 5000);
+    assert!(
+        fs::metadata(source.marker.join("conversations/garden-log/history.jsonl"))
+            .unwrap()
+            .len()
+            > 4 * 1024 * 1024
+    );
+
+    let mut stream = Vec::new();
+    let limit = 8 * 1024 * 1024;
+    capture_stream(&storage, &mut stream, limit).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let restored = reconstruct_stream(stream.as_slice(), parent.path(), limit).unwrap();
+    for record in ["metadata.json", "history.jsonl"] {
+        let path = PathBuf::from("conversations/garden-log").join(record);
+        assert_eq!(
+            fs::read(restored.path().join(&path)).unwrap(),
+            fs::read(source.marker.join(&path)).unwrap(),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let digest = |bytes| {
+            ring::digest::digest(&ring::digest::SHA256, bytes)
+                .as_ref()
+                .try_into()
+                .unwrap()
+        };
+        let next = HistoryEntry::new(
+            "follow-up",
+            Some("done".into()),
+            "message",
+            json!({"message":{"role":"user","timestamp":5001,"content":"Check the soil tomorrow."}}),
+        );
+        storage
+            .append_conversation_entries("garden-log", saved.revision, &[next], Some("follow-up"))
+            .unwrap();
+        let mut continued = Vec::new();
+        capture_stream(&storage, &mut continued, limit).unwrap();
+        let next = reconstruct_stream(continued.as_slice(), parent.path(), limit).unwrap();
+        let receiver = open_records(&restored, "receiver").unwrap();
+        next.plan_live_change(&restored, digest(&stream), digest(&continued), limit)
+            .unwrap()
+            .expect("a long history can receive a continuation")
+            .install(&receiver)
+            .unwrap();
+        let path = "conversations/garden-log/history.jsonl";
+        assert_eq!(
+            fs::read(restored.path().join(path)).unwrap(),
+            fs::read(source.marker.join(path)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn historical_v2_stream_keeps_branch_links_local_to_their_own_ancestry() {
+    let metadata = br#"{"version":3,"id":"garden","title":"Garden","revision":4,"selectedEntryId":"receipt","messageCount":2,"eventCount":0}"#;
+    let history = concat!(
+        "{\"version\":1,\"id\":\"root\",\"parentId\":null,\"type\":\"message\",\"data\":{\"message\":{\"role\":\"user\",\"timestamp\":1,\"content\":\"Plan a garden\"}}}\n",
+        "{\"version\":1,\"id\":\"left\",\"parentId\":\"root\",\"type\":\"message\",\"data\":{\"message\":{\"role\":\"user\",\"timestamp\":2,\"content\":\"Peas\"},\"input\":{\"id\":\"plant\",\"kind\":\"steering\",\"state\":\"waiting\",\"timestamp\":2,\"attachments\":[]}}}\n",
+        "{\"version\":1,\"id\":\"right\",\"parentId\":\"root\",\"type\":\"message\",\"data\":{\"message\":{\"role\":\"user\",\"timestamp\":2,\"content\":\"Beans\"},\"input\":{\"id\":\"plant\",\"kind\":\"steering\",\"state\":\"waiting\",\"timestamp\":2,\"attachments\":[]}}}\n",
+        "{\"version\":1,\"id\":\"receipt\",\"parentId\":\"right\",\"type\":\"action\",\"data\":{\"actionId\":\"plant\",\"action\":{\"type\":\"submit\",\"timestamp\":2},\"inputEntryId\":\"right\"}}\n",
+    );
+    let wire = |history: &str| {
+        let mut wire = b"SITUCNV2\x01C\x00".to_vec();
+        for field in [b"garden".as_slice(), metadata, history.as_bytes()] {
+            wire.extend((field.len() as u32).to_be_bytes());
+            wire.extend(field);
+        }
+        wire.push(b'E');
+        wire
+    };
+    let parent = tempfile::tempdir().unwrap();
+    let valid = wire(history);
+    let restored = reconstruct_stream(valid.as_slice(), parent.path(), STREAM_LIMIT).unwrap();
+    assert_eq!(
+        snapshot(&open_records(&restored, "fixture").unwrap()).0,
+        valid
+    );
+    drop(restored);
+    let foreign = wire(&history.replace("\"inputEntryId\":\"right\"", "\"inputEntryId\":\"left\""));
+    assert!(reconstruct_stream(foreign.as_slice(), parent.path(), STREAM_LIMIT).is_err());
+    assert_eq!(parent.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn a_single_oversized_history_record_is_rejected_without_leaving_a_stage() {
+    let source = Fixture::new();
+    let metadata = fs::read(source.chat.join("metadata.json")).unwrap();
+    let history = [
+        HISTORY.trim_end_matches('\n').as_bytes(),
+        &vec![b' '; 4 * 1024 * 1024],
+        b"\n",
+    ]
+    .concat();
+    fs::write(source.chat.join("history.jsonl"), &history).unwrap();
+    let limit = 8 * 1024 * 1024;
+    assert!(is_stream_limit_error(
+        &capture_stream(&source.storage(), io::sink(), limit).unwrap_err()
+    ));
+
+    let parent = tempfile::tempdir().unwrap();
+    let mut wire = b"SITUCNV2\x01C\x01".to_vec();
+    for value in [b"retained".as_slice(), &metadata, &history] {
+        wire.extend((value.len() as u32).to_be_bytes());
+        wire.extend(value);
+    }
+    wire.push(b'E');
+    assert!(is_stream_limit_error(
+        &reconstruct_stream(wire.as_slice(), parent.path(), limit).unwrap_err()
+    ));
+    assert_eq!(parent.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
 fn interrupted_and_noncanonical_streams_never_leave_restored_records() {
     let source = Fixture::new();
     let mut bytes = vec![];

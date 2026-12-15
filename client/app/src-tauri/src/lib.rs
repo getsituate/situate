@@ -344,6 +344,8 @@ pub fn run() {
                 document_thumbnails::setup(app.handle());
                 dictation::setup(app.handle());
                 ai::setup_model_metadata(app.handle());
+                #[cfg(desktop)]
+                sync_account::resume_sign_outs(app.handle());
                 workspaces::setup(app.handle())?;
                 plugin_scheduling::start(app.handle().clone());
                 updates::setup(app.handle());

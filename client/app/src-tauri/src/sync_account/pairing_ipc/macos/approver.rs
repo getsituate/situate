@@ -202,7 +202,7 @@ impl Approver {
         email: &str,
         after: Option<Id>,
     ) -> Result<Reply, String> {
-        let (pairing, _, check) = self.context(service, email)?;
+        let (pairing, target, check) = self.context(service, email)?;
         let offers = pairing
             .inbox(after, PAGE)
             .await
@@ -215,7 +215,30 @@ impl Approver {
         } else {
             None
         };
+        let devices: Vec<_> = offers
+            .iter()
+            .map(|offer| Uuid::from_bytes(*offer.requester().as_bytes()))
+            .collect();
+        let owner = situate_sync_protocol::SessionIdentity {
+            account: target.scope.account,
+            device: self.held.linked.actor(),
+        };
+        let mut names = Default::default();
+        if let Ok(records) = service
+            .records(self.held.linked.data(), email)
+            .map_err(|_| CLOSED)?
+            .with_dispatch_check(&*check)
+            .map_err(|_| CLOSED)?
+            .select_owner(target.scope, owner.device)
+            .await
+        {
+            names = records.names_for(owner, &[], &devices).await;
+        }
+        if !check() {
+            return Err(CLOSED.into());
+        }
         Ok(Reply::Offers {
+            names,
             offers: offers
                 .into_iter()
                 .map(|offer| Offer {

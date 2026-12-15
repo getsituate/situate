@@ -56,6 +56,8 @@ pub(crate) enum Reply {
         copies: Vec<Uuid>,
         #[serde(rename = "approvingDevices")]
         approving_devices: std::collections::BTreeMap<Uuid, Vec<Uuid>>,
+        #[serde(flatten)]
+        names: super::records::labels::DisplayNames,
         next: Option<Uuid>,
     },
     #[cfg(target_os = "macos")]

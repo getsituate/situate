@@ -94,12 +94,9 @@ const upload = computed(() =>
   signedIn.value ? bound.value?.upload : undefined,
 );
 const accountDetail = computed(() =>
-  [
-    "account-settings",
-    "change-email",
-    "verify-email",
-    "delete-account-code",
-  ].includes(props.page.step),
+  ["account-settings", "reauthenticate", "delete-account-code"].includes(
+    props.page.step,
+  ),
 );
 const signingIn = computed(() =>
   ["sign-in", "verify", "create-account"].includes(props.page.step),
@@ -162,6 +159,7 @@ watch(
       (previous === "recovery-options" && step === "next")
     )
       return;
+    if (props.page.intent === "account" || accountDetail.value) return;
     if (step === "sign-in") email.value = props.page.email ?? "";
     await nextTick();
     if (
@@ -180,23 +178,8 @@ watch(
     v-if="page.mode === 'settings' && workspace"
     class="settings-group sync-settings"
   >
-    <template v-if="page.intent === 'account'">
-      <SyncAccountView
-        :page="page"
-        :store="store"
-        :active="active ?? true"
-        @action="emit('action', $event)"
-      />
-      <SyncSetupDialog
-        v-if="signingIn"
-        :workspace="workspace"
-        :store="store"
-        :page="page"
-        @action="emit('action', $event)"
-      />
-    </template>
     <SyncAccountView
-      v-else-if="accountDetail"
+      v-if="page.intent === 'account' || accountDetail"
       :page="page"
       :store="store"
       :active="active ?? true"
@@ -449,7 +432,7 @@ watch(
     class="settings-group sync-settings"
   >
     <SyncAccountView
-      v-if="accountDetail"
+      v-if="page.intent === 'account' || accountDetail"
       :page="page"
       :store="store"
       active

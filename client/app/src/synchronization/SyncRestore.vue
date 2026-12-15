@@ -14,7 +14,7 @@ import { chooseParent, nameError, type Workspace } from "../workspaces/api";
 import SyncIdentity from "./SyncIdentity.vue";
 import SyncPairingChooser from "./SyncPairingChooser.vue";
 import SyncSignIn from "./SyncSignIn.vue";
-import { syncName } from "./sync-names";
+import { workspaceLabel } from "./display-names";
 import {
   syncRestore,
   type Catalog,
@@ -73,7 +73,9 @@ onMounted(() => {
 });
 
 function copyName(copy: string) {
-  return syncName(copy, catalog.value?.copies);
+  return initialCopy?.copy === copy && initialCopy.name
+    ? initialCopy.name
+    : workspaceLabel(copy, catalog.value ?? undefined);
 }
 const path = computed(() =>
   parent.value && name.value && !nameError(name.value)
@@ -122,6 +124,8 @@ async function loadCatalog(address: string, more = false) {
     catalog.value = {
       ...reply,
       copies: [...(previous?.copies ?? []), ...reply.copies],
+      workspaceNames: { ...previous?.workspaceNames, ...reply.workspaceNames },
+      deviceNames: { ...previous?.deviceNames, ...reply.deviceNames },
       approvingDevices: {
         ...previous?.approvingDevices,
         ...reply.approvingDevices,
@@ -144,9 +148,8 @@ async function selectCopy(copy: string, event: MouseEvent) {
 async function openCopy(selection: CopySelection) {
   selected.value = selection;
   parent.value = null;
-  name.value = t("syncRestore.suggestedFolder", {
-    id: syncName(selection.copy),
-  });
+  const suggested = copyName(selection.copy);
+  name.value = nameError(suggested) ? "" : suggested;
   invalidName.value = false;
   await access(false);
 }
@@ -385,6 +388,7 @@ defineExpose({ back });
         :email="email"
         :selected="selected"
         :devices="approvingDevices"
+        :names="catalog ?? initialCopy"
         @admitted="admitted"
       />
       <SituateButton

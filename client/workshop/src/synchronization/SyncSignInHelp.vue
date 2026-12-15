@@ -28,9 +28,8 @@ function show(event: MouseEvent) {
     <template #header
       ><h2 :id="title">{{ copy.noInboxTitle }}</h2></template
     >
-    <p>{{ copy.noInboxSignedIn }}</p>
     <p>
-      {{ copy.noInboxSignedOut }}
+      {{ copy.noInboxSupport }}
       <strong>{{ copy.accountSupportAddress }}</strong>
     </p>
     <p>{{ copy.noInboxSupportLimits }}</p>

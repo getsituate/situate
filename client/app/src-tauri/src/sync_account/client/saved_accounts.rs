@@ -24,13 +24,8 @@ impl Client {
         required_locator: Option<[u8; 32]>,
     ) -> Result<Vec<String>, Reason> {
         // This is a snapshot for account selection. Requests check the session under their own lease.
-        let (directory, name) = match self.saved_accounts_file(data, false) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(_) => return Err(Reason::Storage),
-        };
         let mut active = Vec::new();
-        for email in read(&directory, &name)? {
+        for email in self.account_emails(data)? {
             let locator = self.account_locator(&email);
             if required_locator.is_some_and(|required| required != locator) {
                 continue;
@@ -114,7 +109,19 @@ impl Client {
         write(&directory, &name, &entries)
     }
 
-    fn saved_accounts_file(&self, data: &Path, create: bool) -> io::Result<(Dir, String)> {
+    pub(super) fn account_emails(&self, data: &Path) -> Result<BTreeSet<String>, Reason> {
+        match self.saved_accounts_file(data, false) {
+            Ok((directory, name)) => read(&directory, &name),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(_) => Err(Reason::Storage),
+        }
+    }
+
+    pub(super) fn saved_accounts_file(
+        &self,
+        data: &Path,
+        create: bool,
+    ) -> io::Result<(Dir, String)> {
         let root = Dir::open_ambient_dir(data, ambient_authority())?;
         let directory = match root.open_dir_nofollow("sync-account-local-v1") {
             Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
@@ -157,12 +164,27 @@ fn lock_index(directory: &Dir, name: &str) -> Result<std::fs::File, Reason> {
 }
 
 fn read(directory: &Dir, name: &str) -> Result<BTreeSet<String>, Reason> {
+    let Some(bytes) = read_private(directory, name)? else {
+        return Ok(BTreeSet::new());
+    };
+    let accounts: BTreeSet<String> = serde_json::from_slice(&bytes).map_err(|_| Reason::Storage)?;
+    if accounts.len() > MAX_ACCOUNTS
+        || accounts
+            .iter()
+            .any(|email| canonical_email(email).as_ref() != Ok(email))
+    {
+        return Err(Reason::Storage);
+    }
+    Ok(accounts)
+}
+
+pub(super) fn read_private(directory: &Dir, name: &str) -> Result<Option<Vec<u8>>, Reason> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     situate_host::fs::nonblocking_file_options(&mut options);
     let file = match directory.open_with(name, &options) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(Reason::Storage),
     };
     let metadata = file.metadata().map_err(|_| Reason::Storage)?;
@@ -176,15 +198,7 @@ fn read(directory: &Dir, name: &str) -> Result<BTreeSet<String>, Reason> {
     if bytes.len() as u64 > MAX_CATALOG_BYTES {
         return Err(Reason::Storage);
     }
-    let accounts: BTreeSet<String> = serde_json::from_slice(&bytes).map_err(|_| Reason::Storage)?;
-    if accounts.len() > MAX_ACCOUNTS
-        || accounts
-            .iter()
-            .any(|email| canonical_email(email).as_ref() != Ok(email))
-    {
-        return Err(Reason::Storage);
-    }
-    Ok(accounts)
+    Ok(Some(bytes))
 }
 
 fn write(directory: &Dir, name: &str, accounts: &BTreeSet<String>) -> Result<(), Reason> {
@@ -192,6 +206,10 @@ fn write(directory: &Dir, name: &str, accounts: &BTreeSet<String>) -> Result<(),
     if bytes.len() as u64 > MAX_CATALOG_BYTES {
         return Err(Reason::Storage);
     }
+    write_private(directory, name, &bytes)
+}
+
+pub(super) fn write_private(directory: &Dir, name: &str, bytes: &[u8]) -> Result<(), Reason> {
     let staged = format!(".accounts-{}.tmp", uuid::Uuid::new_v4());
     let mut options = OpenOptions::new();
     options
@@ -203,7 +221,7 @@ fn write(directory: &Dir, name: &str, accounts: &BTreeSet<String>) -> Result<(),
         .open_with(&staged, &options)
         .map_err(|_| Reason::Storage)?;
     let result = (|| -> io::Result<()> {
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         directory.rename(&staged, directory, name)?;
