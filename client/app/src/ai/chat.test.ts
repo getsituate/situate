@@ -1,3 +1,4 @@
+import { webcrypto } from "node:crypto";
 import { beforeEach, afterEach, expect, test, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
 import {
@@ -366,6 +367,7 @@ beforeEach(() => {
 afterEach(() => {
   closeChats([]);
   retainOnboarding([]);
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 function actionCalls(type?: string) {
@@ -396,6 +398,7 @@ async function started(task: Promise<void>) {
 }
 
 test("a reply stays unread across views and reopening until that reply is seen", async () => {
+  vi.stubGlobal("crypto", webcrypto);
   const chat = await ready();
   const list = workspaceConversations("scope");
   async function reply(text: string) {
@@ -408,6 +411,10 @@ test("a reply stays unread across views and reopening until that reply is seen",
   await reply("First");
   const first = chat.unreadReply!;
   expect(first).toBeTruthy();
+  expect(Object.keys(localStorage)).toContainEqual(
+    expect.stringMatching(/^situate\.unread\.v1:[a-f0-9]{64}$/),
+  );
+  expect(JSON.stringify(localStorage)).not.toContain("scope");
   expect(list.unread("chat")).toBe(true);
   expect(workspaceConversations("other").unread("chat")).toBe(false);
   await reply("Next");
@@ -416,7 +423,9 @@ test("a reply stays unread across views and reopening until that reply is seen",
   workspaceChat("scope", "chat").markRead(first);
   expect(list.unread("chat")).toBe(true);
   closeChats([]);
-  expect(workspaceConversations("scope").unread("chat")).toBe(true);
+  const restored = workspaceConversations("scope");
+  await restored.refresh();
+  expect(restored.unread("chat")).toBe(true);
   const reopened = await ready();
   expect(reopened.unreadReply).toBe(next);
   reopened.markRead(next);
@@ -427,6 +436,7 @@ test("a reply stays unread across views and reopening until that reply is seen",
 });
 
 test("deletion removes a stored unread reply", async () => {
+  vi.stubGlobal("crypto", webcrypto);
   const chat = await ready();
   chat.state.draft = "Summarize";
   const send = chat.send();
@@ -436,7 +446,9 @@ test("deletion removes a stored unread reply", async () => {
   expect(chat.unreadReply).toBeTruthy();
   await chat.deleteConversation();
   closeChats([]);
-  expect(workspaceConversations("scope").unread("chat")).toBe(false);
+  const restored = workspaceConversations("scope");
+  await restored.refresh();
+  expect(restored.unread("chat")).toBe(false);
 });
 
 test("only the final live reply sounds, not hydration, queued work or repeated projections", async () => {
@@ -530,6 +542,38 @@ test.each(["error", "interrupted"] as const)(
     else expect(chatSound).not.toHaveBeenCalled();
   },
 );
+
+test("a failed question action sounds once per attempt without a new run", async () => {
+  const chat = await ready();
+  await chat.presentQuestion({
+    id: "choose",
+    prompt: "Which folder?",
+    context: { kind: "fixture" },
+  });
+  vi.mocked(chatSound).mockClear();
+  const snapshot = ensure();
+  snapshot.record.runtime!.events.push({
+    id: "answered",
+    runId: "answer",
+    sequence: 2,
+    type: "question_answered",
+    data: { questionId: "choose", answer: { text: "Notes" } },
+  });
+  for (const action of ["answer", "retry"]) {
+    snapshot.actionId = action;
+    snapshot.questionBusy = true;
+    publish(snapshot);
+    snapshot.error = "native.ai.request.failed";
+    snapshot.questionBusy = false;
+    publish(snapshot);
+    publish(snapshot);
+  }
+  expect(chatSound).toHaveBeenCalledTimes(2);
+  expect(chatSound).toHaveBeenCalledWith("error", chat.state);
+  closeChats([]);
+  await ready();
+  expect(chatSound).toHaveBeenCalledTimes(2);
+});
 
 test("a new pending question replaces the ordinary reply cue", async () => {
   const chat = await ready();

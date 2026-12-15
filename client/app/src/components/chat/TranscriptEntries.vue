@@ -105,6 +105,11 @@ async function followLink(event: MouseEvent): Promise<void> {
           :image="part"
         />
       </template>
+      <span
+        v-if="entry.role === 'assistant'"
+        :data-reply-end="entry.messageIndex"
+        aria-hidden="true"
+      />
     </article>
     <div
       v-else-if="entry.kind === 'reasoning'"
@@ -153,6 +158,15 @@ async function followLink(event: MouseEvent): Promise<void> {
   font-size: var(--situate-text-body);
   line-height: var(--situate-leading-reading);
   overflow-wrap: anywhere;
+}
+.message.assistant {
+  position: relative;
+}
+[data-reply-end] {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
 }
 .message.user {
   align-self: flex-end;

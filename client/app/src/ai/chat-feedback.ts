@@ -25,13 +25,28 @@ export function conversationFeedback(
   let generation: string | undefined;
   let settled: string | undefined;
   let question: string | undefined;
+  let failedAction: string | null | undefined;
   return (snapshot: ConversationSnapshot, pendingQuestion?: string) => {
     const run = snapshot.record.runtime?.runs.at(-1);
     if (generation !== snapshot.generation) {
       generation = snapshot.generation;
       settled = run?.state === "running" ? undefined : run?.id;
       question = pendingQuestion;
+      failedAction = snapshot.questionBusy ? undefined : snapshot.actionId;
       return;
+    }
+    const { actionId, error, questionBusy } = snapshot;
+    if (
+      chat.questionActionPending &&
+      actionId &&
+      actionId !== run?.id &&
+      actionId !== failedAction &&
+      !questionBusy &&
+      error &&
+      error !== "native.ai.response.stopped"
+    ) {
+      failedAction = actionId;
+      chatSound("error", chat);
     }
     const asked = pendingQuestion && pendingQuestion !== question;
     question = pendingQuestion;
@@ -59,9 +74,12 @@ export function conversationFeedback(
       chat.pending.some((input) => input.state === "pending")
     )
       return;
-    const last = chat.messages.at(-1);
-    if (last?.role === "assistant" && last.text.trim())
-      unread(`reply:${run.id}`);
+    const messages = snapshot.record.messages;
+    const last = messages.at(-1);
+    if (last?.role === "assistant" && chat.messages.at(-1)?.text.trim()) {
+      const index = (snapshot.messageOffset ?? 0) + messages.length - 1;
+      unread(`reply:${index}:${last.timestamp}:${run.id}`);
+    }
     chatSound(
       chat.toolActivity.some((tool) => activatedPlugin(tool, run.id))
         ? "plugin"

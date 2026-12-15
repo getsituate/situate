@@ -551,20 +551,40 @@ const showModel = computed(
 const root = useTemplateRef<HTMLElement>("root");
 const scroll = useTemplateRef<HTMLElement>("scroll");
 const transcriptContent = useTemplateRef<HTMLElement>("transcriptContent");
-const replyEnd = useTemplateRef<HTMLElement>("replyEnd");
 const questionBody = useTemplateRef<HTMLElement>("questionBody");
 watchPostEffect((cleanup) => {
   const current = chat.value;
   const token = current?.unreadReply;
   if (!token || !visible.value || typeof IntersectionObserver === "undefined")
     return;
-  const target = token.startsWith("question:")
-    ? activeQuestion.value && !questionCollapsed.value && questionBody.value
-    : replyEnd.value;
-  if (!target) return;
-  const observer = new IntersectionObserver(([entry]) => {
+  let target: Element | undefined | null;
+  if (token.startsWith("question:")) {
     if (
-      entry?.isIntersecting &&
+      questionCollapsed.value ||
+      token !== `question:${activeQuestion.value?.id}`
+    )
+      return;
+    target = questionBody.value?.querySelector(".question-text");
+  } else {
+    const [, position, timestamp] = token.split(":");
+    const index = Number(position) - (current.state.messageOffset ?? 0);
+    const message = current.state.transcript[index];
+    if (
+      message?.role !== "assistant" ||
+      String(message.timestamp) !== timestamp
+    )
+      return;
+    const ends = transcriptContent.value?.querySelectorAll(
+      `[data-reply-end="${index}"]`,
+    );
+    target = ends?.item(ends.length - 1);
+  }
+  if (!target) return;
+  let observing = true;
+  const observer = new IntersectionObserver((entries) => {
+    if (
+      observing &&
+      entries.at(-1)?.isIntersecting &&
       visible.value &&
       target.isConnected &&
       !document.hidden &&
@@ -582,6 +602,7 @@ watchPostEffect((cleanup) => {
   document.addEventListener("visibilitychange", check);
   document.addEventListener("close", check, true);
   cleanup(() => {
+    observing = false;
     observer.disconnect();
     window.removeEventListener("focus", check);
     document.removeEventListener("visibilitychange", check);
@@ -1439,7 +1460,6 @@ defineExpose({
                 :running="chat.state.running"
                 :scope="workspaceScope!"
               />
-              <div v-if="chat.unreadReply" ref="replyEnd" class="reply-end" />
             </div>
           </div>
           <div
@@ -2257,10 +2277,6 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--situate-space-7) 38px;
-}
-.reply-end {
-  height: 1px;
-  margin-top: -1px;
 }
 .transcript-scroll :deep(.messages) {
   max-width: 640px;

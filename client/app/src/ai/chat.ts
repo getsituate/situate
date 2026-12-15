@@ -467,6 +467,7 @@ export function workspaceConversations(scope: string) {
     async refresh(): Promise<void> {
       if (owner.state.creating) return;
       await Promise.allSettled([
+        owner.unread.ready,
         loadPage(false, "refresh"),
         ...(owner.state.archive.open ? [loadPage(true, "refresh")] : []),
       ]);
@@ -1014,6 +1015,7 @@ export function workspaceChat(
         }
       }),
       load(),
+      owner.unread.ready,
     ]);
     if (!live() || version !== current.statusVersion) return;
     if (results.some((result) => result.status === "rejected")) {

@@ -191,6 +191,35 @@ for (const duplicate of [false, true]) {
   });
 }
 
+test("scrolling to the end of a later request does not read an earlier reply", async ({
+  page,
+}) => {
+  await openSplit(page);
+  await start(page, "legacy");
+  await page.getByRole("tab", { name: "Book club" }).click();
+  await finish(page, "legacy", "Sam will open the gate at nine.");
+  const marker = row(page, "Garden day").locator(".unread-dot");
+  await expect(marker).toBeVisible();
+  await start(page, "legacy", "New schedule. ".repeat(600));
+  await page.getByRole("tab").first().click();
+  const scroll = page.locator(".transcript-scroll").first();
+  await expect(scroll).toContainText("New schedule.");
+  await expect
+    .poll(() => scroll.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(300);
+  const reply = page.getByText("Sam will open the gate at nine.");
+  await expect(reply).not.toBeInViewport();
+  await expect(page.getByRole("button", { name: "Scroll to end" })).toHaveCount(
+    0,
+  );
+  await expect(marker).toBeVisible();
+  await scroll.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect(reply).toBeInViewport();
+  await expect(marker).toHaveCount(0);
+});
+
 test("two panes showing the same chat share one marker even after reloading", async ({
   page,
 }) => {
@@ -216,6 +245,7 @@ test("an unfocused window keeps both a question and a reply unread until focus r
   page,
 }) => {
   await openSplit(page);
+  await page.setViewportSize({ width: 1440, height: 540 });
   await page.evaluate(async () => {
     Object.defineProperty(document, "hasFocus", {
       configurable: true,
@@ -228,12 +258,25 @@ test("an unfocused window keeps both a question and a reply unread until focus r
     await native.accept("garden", "legacy", "present", {
       version: 1,
       type: "presentQuestion",
-      question: { id: "gate", prompt: "Who has a key?" },
+      question: {
+        id: "gate",
+        prompt: "Who has a key?",
+        suggestions: Array.from({ length: 6 }, (_, i) => ({
+          id: String(i),
+          label: `Contact volunteer number ${i + 1} and confirm when they can arrive.`,
+        })),
+      },
     });
   });
   await start(page, "report");
   await finish(page, "report", "Delivery is included.");
-  await expect(page.getByText("Who has a key?").first()).toBeVisible();
+  const prompt = page.locator(".question-body .question-text");
+  const dock = page.locator(".question-body .question-prompt");
+  await expect(prompt).toBeVisible();
+  await dock.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(prompt).not.toBeInViewport();
   await expect(page.getByText("Delivery is included.")).toBeInViewport();
   await expect(
     page.locator(".conversation-destination .unread-dot"),
@@ -243,6 +286,12 @@ test("an unfocused window keeps both a question and a reply unread until focus r
     Reflect.deleteProperty(document, "hasFocus");
     window.dispatchEvent(new Event("focus"));
   });
+  await expect(row(page, "Print quotes").locator(".unread-dot")).toHaveCount(0);
+  await expect(row(page, "Garden day").locator(".unread-dot")).toBeVisible();
+  await dock.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect(prompt).toBeInViewport();
   await expect(page.locator(".unread-dot")).toHaveCount(0);
 });
 
