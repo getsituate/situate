@@ -17,7 +17,11 @@ import wordmark from "../../../../design/brand/assets/wordmark.svg";
 import lightWordmark from "../../../../design/brand/assets/wordmark-light.svg";
 import type { BrandAssets } from "../settings/theme-tokens";
 import { viewActionId, type BuiltinActionId } from "../layout/shortcuts";
-import { displayWorkspaceName, type Workspace } from "../workspaces/api";
+import {
+  displayWorkspaceName,
+  isIosProviderWorkspace,
+  type Workspace,
+} from "../workspaces/api";
 
 const props = withDefaults(
   defineProps<{
@@ -429,6 +433,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
       </section>
 
       <section
+        v-if="!isIosProviderWorkspace(currentWorkspaceId)"
         class="conversations"
         :aria-label="t('navigation.conversations')"
       >

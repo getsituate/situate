@@ -12,6 +12,8 @@ use serde::Deserialize;
 #[path = "files_contract.rs"]
 mod contracts;
 use contracts::Choice;
+#[cfg(any(target_os = "ios", test))]
+mod provider;
 #[path = "files_contract_reply.rs"]
 mod replies;
 use serde_json::{Value, json};
@@ -39,6 +41,8 @@ pub struct Session {
 #[derive(Default)]
 struct ContentSession {
     store: Option<ContentStore>,
+    #[cfg(any(target_os = "ios", test))]
+    provider_store: Option<ContentStore>,
     root: Option<PathBuf>,
     reviews: HashMap<String, ReviewInfo>,
     paused: Option<String>,
@@ -282,19 +286,17 @@ async fn execute_request(
 ) -> Result<replies::Reply, String> {
     #[cfg(feature = "native-smoke")]
     let authorization_started = std::time::Instant::now();
-    let (authorization, ownership) = if matches!(
+    let authorization = if matches!(
         request.operation,
         Operation::QuitReady | Operation::CancelQuit
     ) {
-        (None, None)
+        None
     } else {
-        let ownership = super::workspaces::control_authorization_session(
+        Some(super::workspaces::control_authorization_session(
             &app,
             window.label(),
             &request.workspace_id,
-        )?;
-        let session = ownership.file_context();
-        (Some(session), Some(ownership))
+        )?)
     };
     #[cfg(feature = "native-smoke")]
     crate::diagnostics::smoke::record_file_stage(
@@ -304,7 +306,6 @@ async fn execute_request(
     #[cfg(feature = "native-smoke")]
     let queued = std::time::Instant::now();
     tauri::async_runtime::spawn_blocking(move || {
-        let _ownership = ownership;
         #[cfg(feature = "native-smoke")]
         let started = std::time::Instant::now();
         #[cfg(feature = "native-smoke")]
@@ -332,7 +333,7 @@ fn dispatch(
     app: &tauri::AppHandle,
     window: &str,
     request: Request,
-    authorization: Option<(Location, Arc<Session>)>,
+    authorization: Option<crate::workspaces::AuthorizationSession>,
 ) -> Result<Value, String> {
     if request.operation == Operation::CancelQuit {
         return crate::lifecycle::cancel_quit(
@@ -348,7 +349,8 @@ fn dispatch(
             required(&request.token, "native.files.quit.tokenMissing")?,
         );
     }
-    let (location, session) = authorization.ok_or("native.files.workspace.sessionRequired")?;
+    let authorization = authorization.ok_or("native.files.workspace.sessionRequired")?;
+    let (location, session) = authorization.file_context();
     if session.detached.load(Ordering::Acquire) {
         return if request.operation == Operation::Detach {
             Ok(json!({"status":"ok"}))
@@ -389,6 +391,16 @@ fn dispatch(
     if request.operation == Operation::Detach {
         prepare_close(&session, &content, request.force)?;
         return Ok(json!({"status":"ok"}));
+    }
+    #[cfg(target_os = "ios")]
+    if location.kind == "ios-bookmark" && request.operation != Operation::OpenExternal {
+        return provider::dispatch(
+            app,
+            &location,
+            authorization.provider()?,
+            &mut content,
+            request,
+        );
     }
     if matches!(
         location.kind.as_str(),
@@ -511,16 +523,12 @@ fn dispatch(
             let version = if let Some(store) = &content.store {
                 store.read_text(&target).map_err(err)?
             } else {
-                TextVersion {
-                    text: String::from_utf8(read_bytes(
-                        app,
-                        &location,
-                        content.root.as_deref(),
-                        &target,
-                    )?)
-                    .map_err(err)?,
-                    revision: "provider-read-only".into(),
-                }
+                unrecorded_text(read_bytes(
+                    app,
+                    &location,
+                    content.root.as_deref(),
+                    &target,
+                )?)?
             };
             return Ok(
                 json!({"status":"ok","document":document(app,&location,content.root.as_deref(),&target,version,None)}),
@@ -537,6 +545,14 @@ fn dispatch(
         return Ok(json!({"status":"ok"}));
     }
     execute(app, &location, &mut content, request)
+}
+
+fn unrecorded_text(bytes: Vec<u8>) -> Result<TextVersion, String> {
+    let text = String::from_utf8(bytes).map_err(err)?;
+    Ok(TextVersion {
+        revision: situate_core::content::revision_for_text(&text).map_err(err)?,
+        text,
+    })
 }
 
 fn text_from_bytes(bytes: &[u8]) -> Result<Option<&str>, String> {
@@ -771,12 +787,23 @@ pub fn complete_close(session: &Session) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     session.detached.store(true, Ordering::Release);
-    content.store = None;
+    content.release_stores();
 }
+
+impl ContentSession {
+    fn release_stores(&mut self) {
+        self.store = None;
+        #[cfg(any(target_os = "ios", test))]
+        {
+            self.provider_store = None;
+        }
+    }
+}
+
 fn detach(session: &Session, content: &mut ContentSession) -> Result<(), String> {
     ensure_secured(content)?;
     session.detached.store(true, Ordering::Release);
-    content.store = None;
+    content.release_stores();
     Ok(())
 }
 
@@ -932,7 +959,7 @@ fn execute(
             if reference.workspace_id() != location.id {
                 return Err("native.content.reference.invalid".into());
             }
-            let selected = if request.render {
+            let selected = if request.render && location.kind != "ios-bookmark" {
                 store.observe_reference(reference)
             } else {
                 store.resolve_reference(reference)
@@ -985,11 +1012,7 @@ fn execute(
             let version = if let Some(store) = &mut session.store {
                 store.observe_text(path).map_err(err)?
             } else {
-                let text = String::from_utf8(bytes).map_err(err)?;
-                TextVersion {
-                    revision: "provider-read-only".into(),
-                    text,
-                }
+                unrecorded_text(bytes)?
             };
             if request.operation == Operation::InspectTasks {
                 let tasks = metadata::inspect_tasks(&version.text)?;
@@ -2308,7 +2331,7 @@ pub(crate) fn commit_quit(sessions: &[Arc<Session>], force: bool) -> Result<(), 
     for (session, content) in sessions.iter().zip(contents.iter_mut()) {
         if force {
             session.detached.store(true, Ordering::Release);
-            content.store = None;
+            content.release_stores();
         } else {
             detach(session, content)?;
         }

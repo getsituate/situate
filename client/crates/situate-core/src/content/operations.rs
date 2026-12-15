@@ -351,10 +351,27 @@ impl ContentStore {
         self.publish_image(destination, image, "native.history.restoreContent")
     }
 
+    /// A reversal can move an entire directory even when selected through a child.
+    /// Providers need both endpoints before requesting coordinated access.
+    pub fn reversal_move(&self, path: &str, revision: &str) -> Result<Option<(String, String)>> {
+        let commit = self.validated_revision(revision)?;
+        if let Some(Operation::Move {
+            source,
+            destination,
+        }) = super::lineage::completed_operation(&self.repo, &commit)?
+            && (path == source
+                || path == destination
+                || path.starts_with(&format!("{destination}/")))
+        {
+            return Ok(Some((destination, source)));
+        }
+        Ok(None)
+    }
+
     pub fn reverse_entry_change(&mut self, path: &str, revision: &str) -> Result<ReversalOutcome> {
         validate_path(path)?;
         self.validated_history()?;
-        let (parent_revision, operation, before, after) = {
+        let (parent_revision, before, after) = {
             let commit = self.validated_revision(revision)?;
             if matches!(Envelope::read(&commit)?.fact, Fact::Boundary { .. }) {
                 return Err(ContentError::InvalidReview);
@@ -371,19 +388,11 @@ impl ContentStore {
                 } else {
                     parent.id().to_string()
                 },
-                super::lineage::completed_operation(&self.repo, &commit)?,
                 before,
                 after,
             )
         };
-        if let Some(Operation::Move {
-            source,
-            destination,
-        }) = operation
-            && (path == source
-                || path == destination
-                || path.starts_with(&format!("{destination}/")))
-        {
+        if let Some((destination, source)) = self.reversal_move(path, revision)? {
             let expected = self.revision_image(&destination, revision)?;
             self.ensure_reversal_continuity(&destination, revision, &expected)?;
             let current = self.capture(&destination)?;

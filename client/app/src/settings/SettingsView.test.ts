@@ -142,31 +142,36 @@ it("routes workspace context actions and returns focus to the category on Back",
   }
 });
 
-it("opens Workspace context for an iOS Documents workspace", () => {
-  const wrapper = mount(SettingsView, {
-    props: {
-      ...props,
-      mobile: true,
-      workspaceScope: "ios-documents:Garden",
-      contentId: "context",
-    },
-    global: { stubs: { WorkspaceContextSettings: true } },
-  });
-  try {
-    expect(wrapper.getComponent(WorkspaceContextSettings).props("scope")).toBe(
-      "ios-documents:Garden",
-    );
-    expect(wrapper.get(".settings-page-heading").text()).toBe(
-      "Workspace context",
-    );
-  } finally {
-    wrapper.unmount();
-  }
-});
+it.each(["ios-documents:Garden", "ios:/external"])(
+  "opens Workspace context for %s",
+  (workspaceScope) => {
+    const wrapper = mount(SettingsView, {
+      props: {
+        ...props,
+        mobile: true,
+        workspaceScope,
+        onWorkspaceContextChat: vi.fn(),
+        contentId: "context",
+      },
+      global: { stubs: { WorkspaceContextSettings: true } },
+    });
+    try {
+      const context = wrapper.getComponent(WorkspaceContextSettings);
+      expect(context.props("scope")).toBe(workspaceScope);
+      expect(!!context.props("startChat")).toBe(
+        workspaceScope === "ios-documents:Garden",
+      );
+      expect(wrapper.get(".settings-page-heading").text()).toBe(
+        "Workspace context",
+      );
+    } finally {
+      wrapper.unmount();
+    }
+  },
+);
 
 it.each([
   { mobile: true, workspaceScope: "android-documents:Garden" },
-  { mobile: true, workspaceScope: "ios:/external" },
   { mobile: false, workspaceScope: undefined },
 ])("rejects workspace context outside a supported workspace: %j", (options) => {
   const wrapper = mount(SettingsView, {

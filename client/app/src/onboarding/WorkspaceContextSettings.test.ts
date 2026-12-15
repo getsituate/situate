@@ -65,6 +65,7 @@ function load(
 }
 function show(
   props: {
+    scope?: string;
     focusDocument?: WorkspaceDocument;
     startChat?: (request: WorkspaceContextChat) => Promise<void>;
   } = {},
@@ -91,6 +92,61 @@ beforeEach(() => {
   files.mockReset();
 });
 afterEach(() => releaseWorkspace(workspaceSession(scope)));
+
+it("uses the external workspace identity without starting setup or initializing files", async () => {
+  const provider = workspaceSession("ios:/Garden");
+  try {
+    provider.aboutPath = about;
+    load("Garden notes", "Friday review");
+    const wrapper = show({ scope: provider.id });
+    await flushPromises();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(files.mock.calls.map(([request]) => request.operation)).toEqual([
+      "snapshot",
+      "read",
+      "read",
+    ]);
+    await wrapper.get(edit).trigger("click");
+    expect(wrapper.getComponent(FileEditor).props("target")).toEqual({
+      contentId: about,
+    });
+  } finally {
+    releaseWorkspace(provider);
+  }
+});
+
+it("defers a missing provider identity until creating About you", async () => {
+  const provider = workspaceSession("ios:/Legacy");
+  try {
+    files
+      .mockResolvedValueOnce(snapshot())
+      .mockResolvedValueOnce({ status: "deleted" });
+    const wrapper = show({ scope: provider.id });
+    await flushPromises();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(files).toHaveBeenLastCalledWith({
+      workspaceId: provider.id,
+      operation: "read",
+      path: method,
+    });
+    files
+      .mockResolvedValueOnce(snapshot())
+      .mockResolvedValueOnce({ status: "saved", document: file(about, "") });
+    await wrapper.get('[aria-label="Create About you"]').trigger("click");
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("workspace_context_document", {
+      scope: provider.id,
+    });
+    expect(files).toHaveBeenLastCalledWith({
+      workspaceId: provider.id,
+      operation: "create",
+      path: about,
+      text: "",
+    });
+  } finally {
+    releaseWorkspace(provider);
+  }
+});
 
 it("focuses the requested document, follows preview links and reloads edits before returning focus", async () => {
   load("Garden notes");

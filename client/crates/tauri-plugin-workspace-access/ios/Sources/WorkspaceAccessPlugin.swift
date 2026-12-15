@@ -29,6 +29,7 @@ private struct ContentArgs: Decodable {
     var operation: String
     var location: Location?
     var path: String?
+    var paths: [String]?
     var text: String?
     var token: String?
 }
@@ -77,14 +78,23 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                     invoke.resolve([:])
                     return
                 }
-                if args.operation == "beginPreparation" {
+                if args.operation == "beginPreparation" || args.operation == "beginRead" {
                     let sessionToken = args.token ?? ""
-                    let root = try self.sessionGrants.retain(sessionToken)
+                    let grant = try self.sessionGrants.retain(sessionToken)
+                    let reading = args.operation == "beginRead"
                     self.coordinations.begin(
-                        at: root, finished: { self.sessionGrants.end(sessionToken) }
+                        at: grant.root, reading: reading, provider: grant.provider,
+                        paths: args.paths ?? [],
+                        finished: { self.sessionGrants.end(sessionToken) }
                     ) { result in
                         switch result {
-                        case .success(let token): invoke.resolve(["token": token])
+                        case .success(let token):
+                            var response = ["token": token]
+                            if reading && grant.provider != nil {
+                                response["readOnlyReason"] = ProviderFolder.readOnlyReason(
+                                    grant.root)
+                            }
+                            invoke.resolve(response)
                         case .failure(let error): invoke.reject(error.localizedDescription)
                         }
                     }
@@ -106,7 +116,7 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                     let token = try self.sessionGrants.begin(
                         at: root, securityScoped: location.kind == "ios-bookmark"
                     ) {
-                        try self.requireDirectory(root)
+                        try self.requireDirectory(root, writable: location.kind != "ios-bookmark")
                     }
                     invoke.resolve(["token": token, "path": root.path])
                     return
@@ -303,7 +313,34 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                     throw AccessError(message: "native.provider.access.grantAgain")
                 }
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if scoped && args.operation == "inspect" {
+                    var error: NSError?
+                    var result: Result<Location, Error>?
+                    NSFileCoordinator(filePresenter: nil).coordinate(
+                        readingItemAt: url, options: [], error: &error
+                    ) { folder in
+                        result = Result {
+                            try self.requireDirectory(folder, writable: false)
+                            guard (try? ProviderFolder(folder)) != nil else {
+                                throw AccessError(message: "native.workspace.folder.notWorkspace")
+                            }
+                            guard folder.standardizedFileURL == url.standardizedFileURL else {
+                                throw AccessError(message: "native.provider.access.grantAgain")
+                            }
+                            return try self.location(url)
+                        }
+                    }
+                    guard error == nil, let result else {
+                        throw AccessError(message: "native.provider.coordination.failed")
+                    }
+                    invoke.resolve(["location": try result.get().json])
+                    return
+                }
                 if args.operation == "identity" {
+                    guard !scoped else {
+                        invoke.resolve([:])
+                        return
+                    }
                     var identity: String?
                     var coordinationError: NSError?
                     NSFileCoordinator(filePresenter: nil).coordinate(
@@ -338,7 +375,7 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
             defer { if granted { url.stopAccessingSecurityScopedResource() } }
             do {
                 if localParent { try self.requireLocalCreationParent(url) }
-                try self.requireDirectory(url)
+                try self.requireDirectory(url, writable: localParent)
                 invoke.resolve(["location": try self.location(url).json])
             } catch { invoke.reject(error.localizedDescription) }
         }
@@ -363,7 +400,7 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                 kind: "ios-documents", handle: relative.isEmpty ? "." : relative)
         }
         // iOS bookmarks carry the picker grant; macOS-only .withSecurityScope is not available here.
-        let data = try url.bookmarkData(
+        let data = try input.bookmarkData(
             options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
         return Location(
             id: "ios:" + url.path, name: url.lastPathComponent,
@@ -384,9 +421,11 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
         }
         var stale = false
         do {
-            return try URL(
+            let url = try URL(
                 resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil,
                 bookmarkDataIsStale: &stale)
+            guard !stale else { throw AccessError(message: "native.provider.access.grantAgain") }
+            return url
         } catch {
             throw AccessError(message: "native.provider.access.grantAgain")
         }

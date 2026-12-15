@@ -109,6 +109,25 @@ pub(crate) async fn workspace_context_document(
     window: tauri::WebviewWindow,
     scope: String,
 ) -> Result<String, String> {
+    #[cfg(target_os = "ios")]
+    if scope.starts_with("ios:") {
+        let label = window.label().to_owned();
+        return tauri::async_runtime::spawn_blocking(move || {
+            let session = crate::workspaces::storage_authorization_session(&app, &label, &scope)?;
+            let provider = session.provider()?;
+            crate::workspaces::with_retained_session(&app, &label, &session, |_| {
+                crate::updates::ensure_mutation_admitted(&app)?;
+                provider.with_provider(true, &[], |root, _| {
+                    let id = situate_core::workspace_identity::admit(root).ok_or(FAILED)?;
+                    let path = content::workspace_context_filename(&id);
+                    let _ = provider.provider_identity.set(id);
+                    Ok(path)
+                })
+            })
+        })
+        .await
+        .map_err(|_| FAILED.to_owned())?;
+    }
     authorized(
         app,
         window.label().to_owned(),

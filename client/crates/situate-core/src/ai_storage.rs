@@ -83,7 +83,11 @@ impl Drop for StorageLock {
 impl Storage {
     pub fn open(path: &Path, scope: &str) -> Result<Self, String> {
         let dir = crate::durable_storage::open_workspace_marker(path).map_err(|_| ERROR)?;
-        Ok(Self {
+        Ok(Self::from_dir(dir, path, scope))
+    }
+
+    pub(crate) fn from_dir(dir: Dir, path: &Path, scope: &str) -> Self {
+        Self {
             dir,
             scope: scope.into(),
             conversation_indexes: Default::default(),
@@ -92,7 +96,7 @@ impl Storage {
             device: None,
             access_guard: None,
             conversation_lock_wait: Mutex::default(),
-        })
+        }
     }
     pub fn with_conversation_cache(mut self, cache: ConversationCache) -> Self {
         self.conversation_indexes = cache.indexes;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isIosProviderWorkspace } from "../workspaces/api";
 import {
   inject,
   nextTick,
@@ -62,13 +63,15 @@ async function load() {
   const pending = ++loadSequence;
   loading.value = true;
   try {
-    paths.about ||= await resolveWorkspaceContextPath(props.scope);
+    paths.about ||= isIosProviderWorkspace(props.scope)
+      ? (session.aboutPath ?? "")
+      : await resolveWorkspaceContextPath(props.scope);
     if (!live || pending !== loadSequence) return;
-    session.aboutPath = paths.about;
+    if (paths.about) session.aboutPath = paths.about;
     await loadWorkspace(session);
     if (session.error) throw session.error;
     const [about, method] = await Promise.all([
-      readWorkspaceDocument(session, paths.about),
+      paths.about ? readWorkspaceDocument(session, paths.about) : null,
       readWorkspaceDocument(session, paths.method),
     ]);
     if (!live || pending !== loadSequence) return;
@@ -109,13 +112,18 @@ async function beginEdit(kind: WorkspaceDocument) {
   if (loading.value || starting.value || openingEdit.value || edit.value)
     return;
   openingEdit.value = true;
-  const path = paths[kind];
   const current = () => live && (visibility?.value ?? true);
   try {
     if (!session.snapshot?.writable)
       throw new Error(
         session.snapshot?.reason ?? "native.files.provider.readOnly",
       );
+    if (kind === "about" && !paths.about) {
+      paths.about = await resolveWorkspaceContextPath(props.scope);
+      if (!current()) return;
+      session.aboutPath = paths.about;
+    }
+    const path = paths[kind];
     if (!canEditSource(kind)) {
       await loadWorkspace(session);
       if (!current()) return;

@@ -6,6 +6,10 @@ export interface Workspace {
   name: string;
   display: string;
 }
+export function isIosProviderWorkspace(scope?: string): boolean {
+  return scope?.startsWith("ios:") ?? false;
+}
+
 export function displayWorkspaceName(workspace: Workspace): string {
   return workspace.id === "ios-documents:" ||
     workspace.id === "android-documents:"

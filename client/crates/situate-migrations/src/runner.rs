@@ -60,6 +60,21 @@ fn current(managed: &Dir, control: &Dir, migrations: &[MigrationDescriptor]) -> 
     Ok(position >= migrations.last().map_or(0, |m| m.version.0) && !backup::pending(control)?)
 }
 
+/// Check a coordinated provider read without creating locks, running migrations
+/// or attempting recovery. A write still requires a prepared workspace lease.
+pub fn inspect_provider(root: &Path) -> Result<()> {
+    registry::validate(registry::MIGRATIONS)?;
+    let root = Dir::open_ambient_dir(root, ambient_authority())?;
+    let managed = fs::child(&root, ".situate")?;
+    if fs::exists(&managed, fs::CONTROL)? && backup::pending(&fs::child(&managed, fs::CONTROL)?)? {
+        return Err(MigrationError::new(MigrationErrorKind::Busy));
+    }
+    if let Some(value) = metadata::load(&managed)? {
+        metadata::require_reader(&value, registry::MIGRATIONS)?;
+    }
+    Ok(())
+}
+
 /// Prepare an authorized workspace root before any normal managed-data access.
 /// Lock contention fails busy; this call never waits for another workspace owner.
 /// Existing metadata-free markers are legacy input, not empty workspaces.

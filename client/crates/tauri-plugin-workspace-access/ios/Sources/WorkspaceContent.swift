@@ -43,18 +43,137 @@ struct WorkspaceContentSnapshot {
     let identity: String
 }
 
+final class ProviderFolder {
+    private let root: DirectoryHandle
+    private let marker: DirectoryHandle
+
+    init(_ url: URL) throws {
+        root = try DirectoryHandle(at: url.path)
+        marker = try DirectoryHandle(at: ".situate", relativeTo: root.fd)
+    }
+
+    func validate(_ url: URL) throws {
+        do {
+            try root.requireAt(url.path)
+            try marker.requireAt(".situate", relativeTo: root.fd)
+        } catch {
+            throw WorkspaceContentError(message: "native.provider.access.grantAgain")
+        }
+    }
+
+    func item(_ path: String, at url: URL) throws -> URL {
+        let parts =
+            path == ".situate/working-method.md"
+            ? [".situate", "working-method.md"] : try contentComponents(path)
+        var parent = root
+        var ancestor = url
+        for part in parts.dropLast() {
+            ancestor.appendPathComponent(part)
+            var info = stat()
+            if fstatat(parent.fd, part, &info, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT {
+                // Claim the missing ancestor so the editor can recover an external deletion.
+                return ancestor
+            }
+            parent = try DirectoryHandle(at: part, relativeTo: parent.fd)
+        }
+        var info = stat()
+        if fstatat(parent.fd, parts.last!, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+            let kind = info.st_mode & S_IFMT
+            guard kind == S_IFREG || kind == S_IFDIR else {
+                throw WorkspaceContentError(message: "native.provider.file.openUnsafe")
+            }
+        } else if errno != ENOENT {
+            throw WorkspaceContentError(message: "native.provider.folder.checkLocal")
+        }
+        return url.appendingPathComponent(path)
+    }
+
+    func requireCurrent(_ items: [URL]) throws {
+        for item in items {
+            var info = stat()
+            guard lstat(item.path, &info) == 0 else {
+                if errno == ENOENT { continue }
+                throw WorkspaceContentError(message: "native.provider.folder.checkLocal")
+            }
+            let values = try URL(fileURLWithPath: item.path).resourceValues(forKeys: [
+                .ubiquitousItemDownloadingStatusKey, .ubiquitousItemHasUnresolvedConflictsKey,
+                .ubiquitousItemUploadingErrorKey, .ubiquitousItemDownloadingErrorKey,
+            ])
+            if let status = values.ubiquitousItemDownloadingStatus, status != .current {
+                throw WorkspaceContentError(message: "native.provider.folder.downloadRequired")
+            }
+            if values.ubiquitousItemHasUnresolvedConflicts == true {
+                throw WorkspaceContentError(message: "native.provider.file.conflict")
+            }
+            if values.ubiquitousItemUploadingError != nil
+                || values.ubiquitousItemDownloadingError != nil
+            {
+                throw WorkspaceContentError(message: "native.provider.content.failed")
+            }
+        }
+    }
+
+    static func readOnlyReason(_ url: URL) -> String? {
+        do {
+            for directory in [url, url.appendingPathComponent(".situate", isDirectory: true)] {
+                let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                if names.contains(where: { $0.hasPrefix(".") && $0.hasSuffix(".icloud") }) {
+                    return "native.provider.folder.downloadRequired"
+                }
+                let values = try URL(fileURLWithPath: directory.path).resourceValues(forKeys: [
+                    .isWritableKey, .volumeIsLocalKey, .volumeIsReadOnlyKey,
+                    .volumeSupportsAdvisoryFileLockingKey, .volumeSupportsExclusiveRenamingKey,
+                    .volumeSupportsSwapRenamingKey, .volumeSupportsHardLinksKey,
+                    .ubiquitousItemDownloadingStatusKey, .ubiquitousItemHasUnresolvedConflictsKey,
+                    .ubiquitousItemUploadingErrorKey, .ubiquitousItemDownloadingErrorKey,
+                ])
+                if let status = values.ubiquitousItemDownloadingStatus, status != .current {
+                    return "native.provider.folder.downloadRequired"
+                }
+                if values.ubiquitousItemHasUnresolvedConflicts == true
+                    || values.ubiquitousItemUploadingError != nil
+                    || values.ubiquitousItemDownloadingError != nil
+                {
+                    return "native.provider.content.failed"
+                }
+                guard values.isWritable == true, values.volumeIsReadOnly == false,
+                    values.volumeIsLocal == true, values.volumeSupportsAdvisoryFileLocking == true,
+                    values.volumeSupportsExclusiveRenaming == true,
+                    values.volumeSupportsSwapRenaming == true,
+                    values.volumeSupportsHardLinks == true
+                else { return "native.provider.workspace.readOnly" }
+            }
+            return nil
+        } catch {
+            return "native.provider.content.failed"
+        }
+    }
+}
+
 final class WorkspaceWriteCoordination {
     private let queue = DispatchQueue(
         label: "dev.situate.workspace-coordination", attributes: .concurrent)
     private let lock = NSLock()
-    private let coordinate: (URL, (URL) -> Void) -> Error?
-    private var active: [String: (release: DispatchSemaphore, finished: DispatchGroup)] = [:]
+    private let coordinate: (URL, Bool, (URL) -> Void) -> Error?
+    private let accessQueue = OperationQueue()
+    private final class Entry {
+        let release = DispatchSemaphore(value: 0)
+        let finished = DispatchGroup()
+        var error: Error?
+    }
+    private var active: [String: Entry] = [:]
 
     init(
-        coordinate: @escaping (URL, (URL) -> Void) -> Error? = { root, accessor in
+        coordinate: @escaping (URL, Bool, (URL) -> Void) -> Error? = { root, reading, accessor in
             var error: NSError?
-            NSFileCoordinator(filePresenter: nil).coordinate(
-                writingItemAt: root, options: [], error: &error, byAccessor: accessor)
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            if reading {
+                coordinator.coordinate(
+                    readingItemAt: root, options: [], error: &error, byAccessor: accessor)
+            } else {
+                coordinator.coordinate(
+                    writingItemAt: root, options: [], error: &error, byAccessor: accessor)
+            }
             return error
         }
     ) {
@@ -62,31 +181,84 @@ final class WorkspaceWriteCoordination {
     }
 
     func begin(
-        at root: URL, finished: @escaping () -> Void = {},
+        at root: URL, reading: Bool = false, provider: ProviderFolder? = nil,
+        paths: [String] = [], finished: @escaping () -> Void = {},
         started: @escaping (Result<String, Error>) -> Void
     ) {
         queue.async {
             defer { finished() }
-            var completion: DispatchGroup?
-            let error = self.coordinate(root) { coordinated in
-                guard coordinated.standardizedFileURL == root.standardizedFileURL else { return }
-                let id = UUID().uuidString
-                let release = DispatchSemaphore(value: 0)
-                let finished = DispatchGroup()
-                finished.enter()
-                self.lock.lock()
-                self.active[id] = (release, finished)
-                self.lock.unlock()
-                completion = finished
-                started(.success(id))
-                release.wait()
+            func targets() throws -> [URL] {
+                try paths.compactMap { try provider?.item($0, at: root) }
             }
-            if let completion = completion {
-                completion.leave()
+            let items: [URL]
+            do {
+                items = try targets()
+            } catch {
+                started(.failure(error))
+                return
+            }
+            let entry = Entry()
+            var admitted = false
+            let accessor: (URL) -> Void = { coordinated in
+                guard coordinated.standardizedFileURL == root.standardizedFileURL else { return }
+                do {
+                    try provider?.validate(coordinated)
+                    guard try targets() == items else {
+                        throw WorkspaceContentError(message: "native.provider.folder.changed")
+                    }
+                    if provider != nil && !reading,
+                        let reason = ProviderFolder.readOnlyReason(coordinated)
+                    {
+                        throw WorkspaceContentError(message: reason)
+                    }
+                    if !reading { try provider?.requireCurrent(items) }
+                    let id = UUID().uuidString
+                    entry.finished.enter()
+                    self.lock.lock()
+                    self.active[id] = entry
+                    self.lock.unlock()
+                    admitted = true
+                    started(.success(id))
+                    entry.release.wait()
+                    try provider?.validate(coordinated)
+                    if !reading { try provider?.requireCurrent(items) }
+                } catch { entry.error = error }
+            }
+            let error: Error?
+            if items.isEmpty {
+                error = self.coordinate(root, reading, accessor)
+            } else {
+                // A directory claim alone does not exclude writers of its children.
+                let urls = [root] + items
+                let intents = urls.map { url in
+                    reading
+                        ? NSFileAccessIntent.readingIntent(with: url, options: [])
+                        : NSFileAccessIntent.writingIntent(with: url, options: [])
+                }
+                let done = DispatchSemaphore(value: 0)
+                let coordinator = NSFileCoordinator(filePresenter: nil)
+                coordinator.coordinate(with: intents, queue: self.accessQueue) { failure in
+                    defer { done.signal() }
+                    guard failure == nil,
+                        zip(urls, intents).allSatisfy({
+                            $0.standardizedFileURL == $1.url.standardizedFileURL
+                        })
+                    else { return }
+                    accessor(intents[0].url)
+                }
+                done.wait()
+                error = nil
+            }
+            if admitted {
+                if error != nil || entry.error != nil {
+                    entry.error = WorkspaceContentError(
+                        message: "native.provider.coordination.failed")
+                }
+                entry.finished.leave()
             } else {
                 started(
                     .failure(
-                        error
+                        entry.error
                             ?? WorkspaceContentError(
                                 message: "native.provider.coordination.failed")))
             }
@@ -103,6 +275,7 @@ final class WorkspaceWriteCoordination {
         lock.lock()
         active.removeValue(forKey: token)
         lock.unlock()
+        if let error = entry.error { throw error }
     }
 }
 
@@ -114,7 +287,7 @@ struct WorkspaceSecurityScope {
 final class WorkspaceSessionGrants {
     private let lock = NSLock()
     private let scope: WorkspaceSecurityScope
-    private var grants: [String: (root: URL, scoped: Bool, references: Int)] = [:]
+    private var grants: [String: (root: URL, provider: ProviderFolder?, references: Int)] = [:]
 
     init(scope: WorkspaceSecurityScope = WorkspaceSecurityScope()) {
         self.scope = scope
@@ -124,13 +297,17 @@ final class WorkspaceSessionGrants {
         if securityScoped && !scope.start(root) {
             throw WorkspaceContentError(message: "native.provider.access.grantAgain")
         }
-        do { try validate() } catch {
+        let provider: ProviderFolder?
+        do {
+            try validate()
+            provider = securityScoped ? try ProviderFolder(root) : nil
+        } catch {
             if securityScoped { scope.stop(root) }
             throw error
         }
         let token = UUID().uuidString
         lock.lock()
-        grants[token] = (root, securityScoped, 1)
+        grants[token] = (root, provider, 1)
         lock.unlock()
         return token
     }
@@ -144,7 +321,7 @@ final class WorkspaceSessionGrants {
         return grant.root
     }
 
-    func retain(_ token: String) throws -> URL {
+    func retain(_ token: String) throws -> (root: URL, provider: ProviderFolder?) {
         lock.lock()
         defer { lock.unlock() }
         guard var grant = grants[token] else {
@@ -152,7 +329,7 @@ final class WorkspaceSessionGrants {
         }
         grant.references += 1
         grants[token] = grant
-        return grant.root
+        return (grant.root, grant.provider)
     }
 
     func end(_ token: String) {
@@ -168,11 +345,11 @@ final class WorkspaceSessionGrants {
             grants[token] = grant
         }
         lock.unlock()
-        if grant.references == 0 && grant.scoped { scope.stop(grant.root) }
+        if grant.references == 0 && grant.provider != nil { scope.stop(grant.root) }
     }
 
     deinit {
-        for grant in grants.values where grant.scoped { scope.stop(grant.root) }
+        for grant in grants.values where grant.provider != nil { scope.stop(grant.root) }
     }
 }
 
