@@ -12,7 +12,8 @@ export async function observeMusic(page: Page) {
       if (!(output instanceof GainNode) || output.gain.value !== 0)
         throw new Error("Expected silent test audio.");
       start.apply(this, args);
-      events.push(this.buffer!.duration);
+      // Resampling to the output rate can shift the decoded length by one sample.
+      events.push(Math.round(this.buffer!.duration * 1000) / 1000);
     };
     prototype.stop = function (...args) {
       stop.apply(this, args);
