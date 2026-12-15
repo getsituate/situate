@@ -37,6 +37,9 @@ export interface Conversation {
   draft: string;
   workspaceReference?: WorkspaceDocument;
   activity: "working" | "ready";
+  replies?: Record<number, string>;
+  unread?: boolean;
+  pendingReply?: string;
   tabIds: string[];
   messages: string[];
   archived: boolean;
@@ -104,7 +107,9 @@ export interface TopicTab {
   active: string;
   maximized: string | null;
 }
+export type ReplyMarker = "bend" | "dot";
 export interface TabsState {
+  replyMarker?: ReplyMarker;
   tabs: TopicTab[];
   closedTabs: TopicTab[];
   active: string;
@@ -117,6 +122,9 @@ export interface TabsState {
   dashboardCompleted: boolean[];
 }
 export type TabsAction =
+  | { type: "reply-marker"; value: ReplyMarker }
+  | { type: "finish-reply"; id: string }
+  | { type: "read-reply"; id: string; index: number }
   | { type: "new-tab" }
   | { type: "reopen-tab" }
   | { type: "select-tab"; id: string }
@@ -181,6 +189,7 @@ export const tabScenarios = [
     label: "Multiple tabs with one pane",
     group: "Tabs and panes",
   },
+  { id: "tabs-unread", label: "Unread replies", group: "Tabs and panes" },
   { id: "tabs-empty", label: "New tab", group: "Tabs and panes" },
   {
     id: "tabs-archive-pagination",
@@ -267,6 +276,14 @@ export const hasActivity = (state: TabsState, tabId: string) =>
   Object.values(state.conversations).some(
     (item) => item.activity === "working" && item.tabIds.includes(tabId),
   );
+export function tabUnread(state: TabsState, tab: TopicTab) {
+  return (
+    !!state.replyMarker &&
+    Object.values(tab.panes).some(
+      (pane) => state.conversations[conversationId(pane)]?.unread,
+    )
+  );
+}
 function visit(state: TabsState, tab: TopicTab, pane: Pane, view: ViewTarget) {
   if (
     (view === "chat" && !state.conversations.garden) ||
@@ -411,6 +428,35 @@ export function createTabsState(scenario = "tabs-overview"): TabsState {
     completed: [],
     dashboardCompleted: [false, false, false],
   };
+  if (scenario === "tabs-unread") {
+    state.replyMarker = "bend";
+    state.conversations = {};
+    for (const [index, example] of copy.replyExamples.entries()) {
+      const chat: Conversation = {
+        ...conversationPresentation(index),
+        id: example.id,
+        title: example.title,
+        draft: "",
+        tabIds: [],
+        archived: false,
+        activity: "ready",
+        messages: [example.prompt],
+        replies: {},
+        unread: example.state === "unread",
+      };
+      if (example.state === "working") {
+        chat.pendingReply = example.reply;
+        setActivity(chat, "working");
+      } else chat.replies = { 0: example.reply };
+      state.conversations[chat.id] = chat;
+      if (index < 4) {
+        const tab = addTab(state);
+        visit(state, tab, tab.panes[tab.active]!, `conversation:${chat.id}`);
+      }
+    }
+    state.active = state.tabs[0]!.id;
+    return state;
+  }
   if (scenario === "tabs-archive-pagination") {
     state.archiveLimit = archivePageSize;
     for (const [index, title] of archiveTitles.entries()) {
@@ -524,6 +570,25 @@ export function reduceTabs(previous: TabsState, action: TabsAction): TabsState {
   const state: TabsState = JSON.parse(JSON.stringify(previous));
   const tab = activeTab(state);
   switch (action.type) {
+    case "reply-marker":
+      if (state.replyMarker) state.replyMarker = action.value;
+      break;
+    case "finish-reply": {
+      const chat = state.conversations[action.id];
+      if (!chat?.pendingReply || chat.activity !== "working") break;
+      chat.replies ??= {};
+      chat.replies[chat.messages.length - 1] = chat.pendingReply;
+      delete chat.pendingReply;
+      setActivity(chat, "ready");
+      chat.unread = true;
+      break;
+    }
+    case "read-reply": {
+      const chat = state.conversations[action.id];
+      if (chat?.unread && action.index === chat.messages.length - 1)
+        chat.unread = false;
+      break;
+    }
     case "new-tab":
       addTab(state);
       break;
@@ -671,6 +736,17 @@ export function reduceTabs(previous: TabsState, action: TabsAction): TabsState {
       break;
     }
     case "navigate": {
+      if (state.replyMarker && action.view.startsWith("conversation:")) {
+        for (const existing of state.tabs) {
+          const pane = Object.values(existing.panes).find(
+            (p) => currentTarget(p) === action.view,
+          );
+          if (!pane) continue;
+          state.active = existing.id;
+          visit(state, existing, pane, action.view);
+          return state;
+        }
+      }
       const owner = tab ?? addTab(state);
       visit(state, owner, owner.panes[owner.active]!, action.view);
       break;

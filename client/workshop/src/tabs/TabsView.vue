@@ -20,6 +20,7 @@ import SituateSelect from "../ui/SituateSelect.vue";
 import MaximizedPaneHeader from "./MaximizedPaneHeader.vue";
 import copy from "../localization/en.tabs.json";
 import SplitLayout from "./SplitLayout.vue";
+import ReplyIndicator from "./ReplyIndicator.vue";
 import PaneTile from "./PaneTile.vue";
 import PaneControls from "./PaneControls.vue";
 import PaneHistory from "./PaneHistory.vue";
@@ -28,6 +29,8 @@ import TabActions from "./TabActions.vue";
 import {
   activeTab,
   currentView,
+  tabUnread,
+  type TopicTab,
   paneTitle as titleForPane,
   hasActivity as tabHasActivity,
   dimensions,
@@ -61,7 +64,12 @@ const emit = defineEmits<{
 const tab = computed(() => activeTab(props.state));
 const paneTitle = (pane: Pane) => titleForPane(pane, props.state);
 const tabName = (tab: Parameters<typeof titleForTab>[0]) =>
-  titleForTab(tab, props.conversationTabTitles ? props.state : undefined);
+  titleForTab(
+    tab,
+    props.conversationTabTitles || props.state.replyMarker
+      ? props.state
+      : undefined,
+  );
 const paneMenuId = useId();
 const paneMenu = ref<{
   id: string;
@@ -207,7 +215,10 @@ watch(
     narrow,
     () =>
       props.state.tabs
-        .map((item) => `${item.id}:${tabName(item)}:${hasActivity(item.id)}`)
+        .map(
+          (item) =>
+            `${item.id}:${tabName(item)}:${hasActivity(item.id)}:${tabUnread(props.state, item)}`,
+        )
         .join("|"),
   ],
   async () => {
@@ -448,6 +459,16 @@ function createTab() {
 function hasActivity(id: string) {
   return tabHasActivity(props.state, id);
 }
+const unreadChats = computed(() =>
+  Object.values(props.state.conversations).some(
+    (chat) => chat.unread && !chat.archived,
+  ),
+);
+function replyStatus(item: TopicTab) {
+  if (!props.state.replyMarker) return;
+  if (hasActivity(item.id)) return copy.working;
+  if (tabUnread(props.state, item)) return copy.unread;
+}
 defineExpose({ focusPaneHeader });
 </script>
 
@@ -462,6 +483,8 @@ defineExpose({ focusPaneHeader });
       <SituateIconButton
         v-if="showNavigation || narrow"
         icon="menu"
+        :class="{ 'unread-navigation': unreadChats }"
+        :aria-description="unreadChats ? copy.unreadChats : undefined"
         :label="`${copy.navigation}: ${workspaceName}`"
         data-guide-anchor="workspace-navigation"
         :aria-controls="navigationId"
@@ -493,6 +516,7 @@ defineExpose({ focusPaneHeader });
               :aria-controls="`panel-${item.id}`"
               :tabindex="state.active === item.id ? 0 : -1"
               :title="tabName(item)"
+              :aria-description="replyStatus(item)"
               @click="selectTab(item.id)"
               @dblclick="
                 renameTab(
@@ -508,8 +532,16 @@ defineExpose({ focusPaneHeader });
                   viewIcons[currentView(item.panes[leaves(item.layout)[0]!]!)]
                 "
               />
-              <span>{{ tabName(item) }}</span>
-              <small v-if="hasActivity(item.id)" class="tab-activity">{{
+              <span :class="{ 'unread-title': tabUnread(state, item) }">{{
+                tabName(item)
+              }}</span>
+              <ReplyIndicator
+                v-if="state.replyMarker"
+                :marker="state.replyMarker"
+                :working="hasActivity(item.id)"
+                :unread="tabUnread(state, item)"
+              />
+              <small v-else-if="hasActivity(item.id)" class="tab-activity">{{
                 copy.working
               }}</small>
             </SituateButton>
@@ -549,6 +581,7 @@ defineExpose({ focusPaneHeader });
           :aria-controls="multipleTabs ? undefined : `panel-${tab.id}`"
           :aria-haspopup="multipleTabs ? 'dialog' : undefined"
           :title="tabName(tab)"
+          :aria-description="replyStatus(tab)"
           @click="multipleTabs ? open('all', $event) : selectTab(tab.id)"
         >
           <span id="mobile-active-tab">{{ tabName(tab) }}</span>
@@ -556,8 +589,14 @@ defineExpose({ focusPaneHeader });
             ><small>{{ tabCount }}</small
             ><SituateIcon name="chevron"
           /></template>
+          <ReplyIndicator
+            v-if="state.replyMarker"
+            :marker="state.replyMarker"
+            :working="hasActivity(tab.id)"
+            :unread="tabUnread(state, tab)"
+          />
           <span
-            v-if="hasActivity(tab.id)"
+            v-else-if="hasActivity(tab.id)"
             class="mobile-activity"
             role="status"
             >{{ copy.working }}</span
@@ -872,22 +911,33 @@ defineExpose({ focusPaneHeader });
           <SituateButton
             variant="plain"
             class="tab-sheet-select"
+            :aria-description="replyStatus(item)"
             :aria-current="item.id === state.active ? 'true' : undefined"
             @click="act({ type: 'select-tab', id: item.id })"
           >
             <span class="tab-sheet-copy">
-              <span class="tab-sheet-title">{{ tabName(item) }}</span>
+              <span
+                class="tab-sheet-title"
+                :class="{ 'unread-title': tabUnread(state, item) }"
+                >{{ tabName(item) }}</span
+              >
               <span class="tab-sheet-meta">
                 {{ leaves(item.layout).length }}
                 {{
                   leaves(item.layout).length === 1
                     ? copy.paneSingular
                     : copy.paneCount
-                }}<template v-if="hasActivity(item.id)">
+                }}<template v-if="!state.replyMarker && hasActivity(item.id)">
                   · {{ copy.working }}</template
                 >
               </span>
             </span>
+            <ReplyIndicator
+              v-if="state.replyMarker"
+              :marker="state.replyMarker"
+              :working="hasActivity(item.id)"
+              :unread="tabUnread(state, item)"
+            />
             <SituateIcon
               v-if="item.id === state.active"
               name="check"
@@ -1069,6 +1119,24 @@ defineExpose({ focusPaneHeader });
   width: 16px;
   height: 16px;
   flex-shrink: 0;
+}
+.tab-sheet-title.unread-title,
+.unread-title {
+  color: var(--situate-ink);
+  font-weight: 650;
+}
+.unread-navigation {
+  position: relative;
+}
+.unread-navigation::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 5px;
+  inset-inline-end: 5px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--situate-accent-strong, var(--situate-violet-deep));
 }
 .tab-activity {
   font-size: 10px;

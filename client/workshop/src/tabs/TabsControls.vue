@@ -13,6 +13,7 @@ import {
   paneTitle,
   conversationId,
   type Conversation,
+  type ReplyMarker,
   type Availability,
   type TabsAction,
   type TabsState,
@@ -26,6 +27,11 @@ const conversation = computed(
       tab.value ? conversationId(tab.value.panes[tab.value.active]!) : ""
     ] ?? props.state.conversations.garden,
 );
+const pending = computed(() =>
+  Object.values(props.state.conversations).filter(
+    (chat) => chat.activity === "working" && chat.pendingReply,
+  ),
+);
 function modelOutcome(id: string) {
   if (!conversation.value || !props.modelChoices) return;
   const value = cloneAiState(conversation.value.ai);
@@ -35,7 +41,39 @@ function modelOutcome(id: string) {
 </script>
 
 <template>
-  <div class="tabs-controls">
+  <div v-if="state.replyMarker" class="tabs-controls">
+    <label for="reply-marker">{{ copy.indicator }}</label>
+    <SituateSelect
+      id="reply-marker"
+      :value="state.replyMarker"
+      @change="
+        emit('action', {
+          type: 'reply-marker',
+          value: ($event.target as HTMLSelectElement).value as ReplyMarker,
+        })
+      "
+    >
+      <option value="bend">{{ copy.bend }}</option>
+      <option value="dot">{{ copy.dot }}</option>
+    </SituateSelect>
+    <p>
+      Switch indicators to compare the same chats without changing which replies
+      are unread.
+    </p>
+    <SituateButton
+      v-for="chat in pending"
+      :key="chat.id"
+      variant="secondary"
+      @click="emit('action', { type: 'finish-reply', id: chat.id })"
+    >
+      {{ copy.finishReply.replace("{title}", chat.title) }}
+    </SituateButton>
+    <p>
+      Open a chat and scroll to the end of the reply to clear its indicator. On
+      a phone, tap the tab title to see all tabs.
+    </p>
+  </div>
+  <div v-else class="tabs-controls">
     <p>
       Proposal · window tabs contain pane arrangements. All content and outcomes
       are synthetic; no files or AI services are connected.

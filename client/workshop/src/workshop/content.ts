@@ -18,6 +18,7 @@ export const scenarioBrowser = {
     "tabs-overview": "Three tabs with a three-pane arrangement",
     "tabs-single-topic": "One tab with three panes",
     "tabs-multiple-topics": "Single-pane tab selected",
+    "tabs-unread": "Unread replies · Mini Bend or dot",
     "tabs-empty": "Empty tab",
     "tabs-no-pins": "Empty tab without pinned views",
     "tabs-all-pins": "All views pinned",

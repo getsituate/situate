@@ -39,13 +39,52 @@ const empty = computed(
 );
 const guard = computed(() => chatGuard(props.conversation.ai));
 const events = computed(() =>
-  props.conversation.messages.map((text, index): Event => ({
-    kind: "message",
-    id: `message-${index}`,
-    speaker: "user",
-    text,
-  })),
+  props.conversation.messages.flatMap((text, index): Event[] => {
+    const reply = props.conversation.replies?.[index];
+    const turn: Event[] = [
+      { kind: "message", id: `message-${index}`, speaker: "user", text },
+    ];
+    if (reply)
+      turn.push({
+        kind: "message",
+        id: `reply-${index}`,
+        speaker: "assistant",
+        text: reply,
+      });
+    return turn;
+  }),
 );
+const replyEnd = ref<HTMLElement>();
+watch(replyEnd, (target, _, cleanup) => {
+  if (!target || typeof IntersectionObserver === "undefined") return;
+  const { id, messages } = props.conversation;
+  const index = messages.length - 1;
+  let visible = false;
+  function read() {
+    if (
+      visible &&
+      !document.hidden &&
+      document.hasFocus() &&
+      !document.querySelector(":modal")
+    ) {
+      emit("action", { type: "read-reply", id, index });
+    }
+  }
+  const observer = new IntersectionObserver(([entry]) => {
+    visible = !!entry?.isIntersecting;
+    read();
+  });
+  observer.observe(target);
+  window.addEventListener("focus", read);
+  document.addEventListener("visibilitychange", read);
+  document.addEventListener("close", read, true);
+  cleanup(() => {
+    observer.disconnect();
+    window.removeEventListener("focus", read);
+    document.removeEventListener("visibilitychange", read);
+    document.removeEventListener("close", read, true);
+  });
+});
 const composer = ref<InstanceType<typeof NavigationComposer>>();
 const welcome = ref<InstanceType<typeof ChatWelcome>>();
 function focus() {
@@ -151,14 +190,24 @@ onMounted(() => {
             :aria-label="copy.conversationHistory"
           >
             <div class="chat-thread">
-              <article
-                v-for="(message, index) in conversation.messages"
-                :key="index"
-                class="chat-message user sent-message"
-              >
-                <span class="speaker">{{ copy.chatYou }}</span>
-                <p>{{ message }}</p>
-              </article>
+              <template v-if="conversation.replies">
+                <ChatTranscript :events="events" />
+                <div
+                  v-if="conversation.unread"
+                  ref="replyEnd"
+                  class="reply-end"
+                />
+              </template>
+              <template v-else>
+                <article
+                  v-for="(message, index) in conversation.messages"
+                  :key="index"
+                  class="chat-message user sent-message"
+                >
+                  <span class="speaker">{{ copy.chatYou }}</span>
+                  <p>{{ message }}</p>
+                </article>
+              </template>
               <ChatTranscript
                 v-if="developmentEvents.length"
                 :events="developmentEvents"
@@ -226,6 +275,9 @@ onMounted(() => {
 
 <style scoped src="../chat/chat.css"></style>
 <style scoped>
+.reply-end {
+  height: 1px;
+}
 .workspace-reference {
   display: inline-flex;
   align-items: stretch;
