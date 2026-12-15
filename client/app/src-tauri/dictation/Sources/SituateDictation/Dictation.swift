@@ -182,7 +182,9 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
                 observers.append(
                     center.addObserver(forName: name, object: nil, queue: .main) { _ in
                         MainActor.assumeIsolated {
-                            if self.phase == "recording" { self.discard(notice: "interrupted") }
+                            if self.phase == "recording" || self.phase == "starting" {
+                                self.discard(notice: "interrupted")
+                            }
                         }
                     })
             }
@@ -200,10 +202,13 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
                             notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                             == AVAudioSession.InterruptionType.began.rawValue
                         MainActor.assumeIsolated {
-                            guard self.phase == "recording" else { return }
+                            guard self.phase == "recording" || self.phase == "starting" else {
+                                return
+                            }
                             if name == UIApplication.protectedDataWillBecomeUnavailableNotification
                                 || began
                                 || (name == UIApplication.didBecomeActiveNotification
+                                    && self.phase == "recording"
                                     && self.recorder?.isRecording != true)
                             {
                                 self.discard(notice: "interrupted")
@@ -281,7 +286,7 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
     }
 
     func start(_ id: String) {
-        guard operation == nil, manager != nil, directory != nil else {
+        guard operation == nil, manager != nil, let directory else {
             emit(["id": id, "phase": "finished", "notice": "failed"])
             return
         }
@@ -304,29 +309,34 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
                     finish(id, notice: "denied")
                     return
                 }
+                phase = "starting"
                 #if os(iOS)
-                    let audioSession = AVAudioSession.sharedInstance()
-                    try audioSession.setCategory(.record, mode: .measurement)
-                    try audioSession.setActive(true)
+                    try await activateRecordingSession()
                     audioSessionActive = true
+                    try Task.checkCancellation()
                 #endif
-                let url = directory!.appendingPathComponent("recording.caf")
-                let recorder = try AVAudioRecorder(
-                    url: url,
-                    settings: [
-                        AVFormatIDKey: kAudioFormatLinearPCM,
-                        AVSampleRateKey: 16000,
-                        AVNumberOfChannelsKey: 1,
-                        AVLinearPCMBitDepthKey: 16,
-                        AVLinearPCMIsFloatKey: false,
-                        AVLinearPCMIsBigEndianKey: false,
-                    ])
-                await media?.begin(id)
-                guard operation == id, phase == "permission" else { return }
+                let url = directory.appendingPathComponent("recording.caf")
+                let recorder = try await startRecording(after: media?.begin(id)) {
+                    let device = try AVAudioRecorder(
+                        url: url,
+                        settings: [
+                            AVFormatIDKey: kAudioFormatLinearPCM,
+                            AVSampleRateKey: 16000,
+                            AVNumberOfChannelsKey: 1,
+                            AVLinearPCMBitDepthKey: 16,
+                            AVLinearPCMIsFloatKey: false,
+                            AVLinearPCMIsBigEndianKey: false,
+                        ])
+                    device.isMeteringEnabled = true
+                    return device
+                }
+                guard phase == "starting" else {
+                    recorder.stop()
+                    return
+                }
                 self.recorder = recorder
                 recorder.delegate = self
-                recorder.isMeteringEnabled = true
-                guard recorder.record() else { throw CocoaError(.fileWriteUnknown) }
+                guard recorder.isRecording else { throw CocoaError(.fileWriteUnknown) }
                 phase = "recording"
                 emit(["id": id, "phase": phase])
                 metering = Task {
@@ -407,13 +417,26 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
 
     private func finish(_ id: String, notice: String? = nil, text: String? = nil) {
         guard operation == id, phase != "finishing" else { return }
+        let setup = phase == "starting" ? starting : nil
         starting?.cancel()
         starting = nil
+        phase = "finishing"
+        discarding = false
+        if let setup {
+            media?.end(id)
+            Task {
+                await setup.value
+                complete(id, notice: notice, text: text)
+            }
+        } else {
+            complete(id, notice: notice, text: text)
+        }
+    }
+
+    private func complete(_ id: String, notice: String?, text: String?) {
         recorder?.stop()
         releaseRecording(id)
         recorder = nil
-        phase = "finishing"
-        discarding = false
         var event: [String: Any] = ["id": id, "phase": "finished"]
         if let notice { event["notice"] = notice }
         if let text { event["text"] = text }

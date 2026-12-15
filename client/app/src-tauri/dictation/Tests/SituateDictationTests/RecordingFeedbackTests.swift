@@ -20,7 +20,7 @@ import Testing
         commands.append("\(action):\(pid)")
         return action == "pause" ? 42 : 0
     }
-    await media.begin("first")
+    await media.begin("first").value
     media.end("stale")
     media.end("first")
     media.end("first")
@@ -36,7 +36,7 @@ import Testing
             commands.append(action)
             return result
         }
-        await media.begin("first")
+        await media.begin("first").value
         media.end("first")
         await media.settle()
         #expect(commands == ["pause"])
@@ -58,12 +58,12 @@ import Testing
         }
         return action == "pause" ? 84 : 0
     }
-    let first = Task { await media.begin("first") }
+    let first = media.begin("first")
     await withCheckedContinuation { continuation in
         if release != nil { continuation.resume() } else { started = continuation }
     }
     media.end("first")
-    let second = Task { await media.begin("second") }
+    let second = media.begin("second")
     release?.resume(returning: 42)
     await first.value
     await second.value
