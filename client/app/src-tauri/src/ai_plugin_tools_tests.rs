@@ -313,6 +313,7 @@ fn sdk_index_lists_topics_and_exact_lookup_returns_their_contract() {
         ("sdk-service", "context.http.request"),
         ("sdk-service", "context.oauth.authorize"),
         ("sdk-service", "context.imap.connect"),
+        ("sdk-service", "context.pop3.connect"),
         ("sdk-service", "context.mime.parse"),
         ("sdk-service", "context.smtp.send"),
         ("sdk-service", "context.websocket.connect"),

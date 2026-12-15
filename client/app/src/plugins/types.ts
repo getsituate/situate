@@ -271,6 +271,7 @@ export interface PluginAi {
 type HttpServices = import("./protocols/http").Services;
 type OauthServices = import("./protocols/oauth").Services;
 type ImapServices = import("./protocols/imap").Services;
+type Pop3Services = import("./protocols/pop3").Services;
 type OutboxServices = import("./protocols/outbox").Services;
 type FormatsServices = import("./protocols/formats").Services;
 type WebsocketServices = import("./protocols/websocket").Services;
@@ -280,6 +281,7 @@ export interface PluginHostServices
     HttpServices,
     OauthServices,
     ImapServices,
+    Pop3Services,
     OutboxServices,
     FormatsServices,
     WebsocketServices {

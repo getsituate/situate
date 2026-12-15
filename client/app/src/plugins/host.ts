@@ -10,6 +10,7 @@ import { protocolCall } from "./protocols/transport";
 import { create as httpServices } from "./protocols/http";
 import { create as oauthServices } from "./protocols/oauth";
 import { create as imapServices } from "./protocols/imap";
+import { create as pop3Services } from "./protocols/pop3";
 import { create as outboxServices } from "./protocols/outbox";
 import { create as formatsServices } from "./protocols/formats";
 import { create as websocketServices } from "./protocols/websocket";
@@ -107,6 +108,7 @@ export function createInvocationContext(
     ...httpServices(protocolCall("http", call)),
     ...oauthServices(protocolCall("oauth", call)),
     ...imapServices(protocolCall("imap", call)),
+    ...pop3Services(protocolCall("pop3", call)),
     ...outboxServices(protocolCall("outbox", call)),
     ...formatsServices(protocolCall("formats", call)),
     ...websocketServices(protocolCall("websocket", call)),

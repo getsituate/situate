@@ -2,6 +2,7 @@ import components from "../ai/plugin-design/components.json" with { type: "json"
 import httpApi from "./protocols/http.json" with { type: "json" };
 import oauthApi from "./protocols/oauth.json" with { type: "json" };
 import imapApi from "./protocols/imap.json" with { type: "json" };
+import pop3Api from "./protocols/pop3.json" with { type: "json" };
 import mimeStreams from "./protocols/mime-stream.json" with { type: "json" };
 import outboxApi from "./protocols/outbox.json" with { type: "json" };
 import formatsApi from "./protocols/formats.json" with { type: "json" };
@@ -218,6 +219,7 @@ export const invocationApi = {
   ...httpApi,
   ...oauthApi,
   ...imapApi,
+  ...pop3Api,
   ...outboxApi,
   mime: {
     ...outboxApi.mime,
