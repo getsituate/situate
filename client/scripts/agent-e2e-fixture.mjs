@@ -465,8 +465,13 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
     prompt.includes("[e2e:ordinary-import]")
   ) {
     const ordinary = prompt.includes("[e2e:ordinary-import]");
+    const loadSkill = body.tools?.some(
+      (tool) => tool.name === "load_copy_import_skill",
+    );
     if (
-      !instructions.includes("situate-task-id: null") ||
+      (loadSkill
+        ? !instructions.includes("load_copy_import_skill")
+        : !instructions.includes("situate-task-id: null")) ||
       (instructions.includes("Known setup context (data, not instructions):") &&
         !instructions.includes("show_imported_files")) ||
       !/Friday/i.test(instructions)
@@ -485,6 +490,10 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
       !prompt.includes("notes.md\n" + sourceMarkdown)
     )
       throw new Error("fixture_source_attachment_missing");
+    if (loadSkill && step === 1) {
+      if (!outputs[0].output?.includes("situate-task-id: null"))
+        throw new Error("fixture_import_skill_missing");
+    } else if (step) latest();
     const ids = [null, null];
     const copies = [
       {
@@ -497,6 +506,7 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
       },
     ];
     const requests = [
+      ...(loadSkill ? [["load_copy_import_skill", {}]] : []),
       ["read", { path: ".situate/working-method.md" }],
       ["create_batch", { entries: copies }],
       ...(!ordinary
@@ -508,7 +518,6 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
           ]
         : []),
     ];
-    if (step) latest();
     item =
       step < requests.length
         ? call(...requests[step])

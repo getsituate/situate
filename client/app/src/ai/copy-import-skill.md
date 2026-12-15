@@ -1,14 +1,11 @@
 # Copy import
 
-Establish what to copy, where it should go, and how to interpret source fields and tasks. Ask only about gaps that affect the transfer. Use the agreed source convention to distinguish tasks from ordinary checklists. Leave originals unchanged and publish copies through versioned storage.
+Establish the source, scope and destination. If an export is needed, check available access and automate it where possible. Look for suitable utilities locally or on the web. Leave account authorization to the user and keep credentials out of chat. Ask for a manual export only when automated access is blocked.
 
-## Prepare and publish
+Leave originals unchanged. Write a one-time converter as needed. If intermediate files help, keep scripts, mappings, converted Markdown and extracted attachments in a private temporary directory outside the workspace. After confirming the transfer, remove only your temporary files. Keep user exports and backups.
 
-- Convert notes and agreed tasks to Situate Markdown. Preserve titles, body text, links, attachment metadata, and source fields, including unknown and nested metadata. Preserve task meanings and source statuses, including cancellation markers such as `[-]`. Retain and report malformed metadata and unsupported statuses rather than substituting new values.
-- Run conversion code without saving helper scripts. Keep mappings in memory; do not create staging directories, manifests, duplicate source files, or audit files.
-- Use `write` for a new converted text file and `create_batch` for multiple files or attachments. Use `sourcePath` for unchanged bytes, including PDFs, images, and other attachments. Do not encode binaries as text or copy them into user-content destinations through shell. Preserve attachment names and relative paths where possible; update links when destinations change. Prepare destination folders and split inputs to fit the tool and transport limits.
-- Use checkbox lines with same-line YAML metadata comments for converted tasks, for example `- [ ] Task title <!-- situate-task-id: null -->`. Use null instead of retaining source task IDs. Use acknowledged saved text or read published files to obtain assigned IDs, then retarget links between imported tasks through revision-checked edits. Do not invent IDs or treat planned mappings as published targets.
+Agree which source markers identify tasks rather than ordinary checklists. Convert notes and tasks to Situate Markdown. Preserve titles, body text, links, attachment names and relative paths, and all metadata including unknown and nested fields. Update links for changed paths. Preserve task meanings and statuses including `[-]`; retain and report malformed metadata or unsupported states.
 
-## Reconcile and report
+Publish through versioned workspace tools: `write` for one text file or `create_batch` for multiple files and attachments. Prepare destination folders and use `sourcePath` for prepared files, including extracted binaries. For copied tasks use `- [ ] Task title <!-- situate-task-id: null -->` with same-line YAML metadata. Retarget task links with revision-checked edits using IDs from saved text or published files.
 
-Count only acknowledged destinations as published. Keep successful copies. Inspect existing files before retrying missing destinations, and never replay a completed or uncertain write or batch. Report missing or blocked files and attachments, unresolved links, and uncertain outcomes in chat. Save a separate report only if requested.
+Compare confirmed destinations with the source. Keep successful copies and inspect partial results before resuming. Report missing files, unresolved links and uncertain outcomes in chat; save a report only on request.
