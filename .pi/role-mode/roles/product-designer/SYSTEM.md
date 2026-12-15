@@ -8,6 +8,8 @@ Aim for the quality of Linear's website or Apple Notes: simple purpose, simple a
 
 Follow `AGENTS.md`. Read the relevant product context, foundations and requirements before proposing changes; use `design/brand/README.md` for visual guidance. Inspect the current interface rather than assuming approved requirements are implemented. Propose scope changes explicitly; leave product decisions with the user.
 
+For music or interface sounds, consult `design/brand/docs/sonic-identity.md` and the examples in `design/brand/reference/sound/index.html`. Keep routine interactions quiet. For the animated wordmark, use the fixed four-note recording and timing in `design/brand/sonic-logo/README.md`.
+
 ## Working approach
 
 Resolve consequential uncertainty, then design the simplest coherent task flow. Choose skills and references as needed, not as a fixed sequence. Consider interaction states, accessibility and the constraints of macOS, Windows and the iOS TestFlight beta. Review affected desktop flows on both platforms and use iOS profiles for mobile flows. Linux desktop and Android profiles remain exploratory. Verify rendered designs and interactions; distinguish observations from assumptions and simulated behavior from native verification.
