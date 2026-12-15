@@ -376,5 +376,8 @@ read_store_namespace() {
     "SELECT pg_catalog.encode(namespace, 'hex') FROM public.v1_deployment WHERE id = 1")" &&
     [[ "$namespace" =~ ^[0123456789abcdef]{64}$ ]] ||
     die 'Could not read the v1 namespace from the synchronization store.'
+  if [[ -n "${1:-}" ]]; then
+    (set -C; umask 077; printf '%s\n' "$endpoint" "$postgres" > "$1")
+  fi
   printf '%s\n' "$namespace"
 }

@@ -188,6 +188,14 @@ pub async fn execute(
         .env("FORCE_COLOR", "0")
         .kill_on_drop(true)
         .process_group(0);
+    if let Some(target) = &spec.chartdb_target {
+        command.env_clear().arg(target);
+        for name in ["PATH", "HOME"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
     command.env_remove(crate::application_logs::MANIFEST_ENV);
     command.env_remove("SITUATE_TEST_WORKSPACES_DIR");
     for (name, _) in std::env::vars_os() {
@@ -431,6 +439,7 @@ pub async fn execute(
 fn preview_url(line: &str) -> Option<&str> {
     let url = line
         .strip_prefix(text::WEBSITE_READY)
+        .or_else(|| line.strip_prefix(text::CHARTDB_READY))
         .or_else(|| line.strip_prefix(text::REQUIREMENTS_READY))
         .or_else(|| line.strip_prefix(text::SCREENSHOT_REVIEW_READY))?;
     let port = url.strip_prefix("http://127.0.0.1:")?.strip_suffix('/')?;
@@ -881,6 +890,7 @@ done"#,
             Some("http://127.0.0.1:43127/")
         );
         for line in [
+            "ChartDB: https://example.com/",
             "Website preview: https://example.com/",
             "Website preview: http://127.0.0.1:0/",
             "Website preview: http://127.0.0.1:65536/",

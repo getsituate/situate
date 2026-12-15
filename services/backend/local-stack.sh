@@ -90,7 +90,7 @@ main() {
   if (( debug_logs )); then export SITUATE_BACKEND_LOG_LEVEL=debug; fi
   start_dependencies
   start_backend
-  namespace="$(read_store_namespace)"
+  namespace="$(read_store_namespace "${SITUATE_DEV_CHARTDB_TARGET:-}")"
   if (( debug_logs )); then follow_sync_logs; fi
   ca_der="$(openssl x509 -in "$SYNC_STACK_TLS_DIR/ca.crt" -outform DER | openssl base64 -A)"
   printf '%s\n' "$api_url" "$mail_url" "$ca_der" "$namespace" > "$ready_tmp"

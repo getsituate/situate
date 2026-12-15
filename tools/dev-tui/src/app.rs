@@ -316,6 +316,18 @@ impl App {
         } else {
             task.command(&self.root)
         };
+        if task == Task::ChartDb {
+            let Some(endpoints) = self
+                .runs
+                .iter()
+                .filter(|run| run.task.is_sync_service() && run.status == Status::Ready)
+                .find_map(|run| run.sync_endpoints.as_ref())
+            else {
+                self.notice = text::CHARTDB_NEEDS_BACKEND.into();
+                return;
+            };
+            spec.chartdb_target = Some(endpoints.chartdb_target.clone());
+        }
         let mut after_success = if install {
             Some(task.command(&self.root))
         } else {
@@ -395,6 +407,7 @@ impl App {
             .map(|command| {
                 let mut recorded = command.clone();
                 recorded.sync_service = None;
+                recorded.chartdb_target = None;
                 recorded.desktop = None;
                 recorded
             })
@@ -696,6 +709,7 @@ impl App {
             KeyCode::Char('f') => self.open_fixtures(),
             KeyCode::Char('S') => self.launch(Task::SyncService),
             KeyCode::Char('B') => self.launch(Task::FreshSyncService),
+            KeyCode::Char('D') => self.launch(Task::ChartDb),
             KeyCode::Char('a') => self.launch(Task::Docs),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Tab => self.output_focus = !self.output_focus,
@@ -711,6 +725,7 @@ impl App {
                     8 => self.launch(Task::ScreenshotReview),
                     9 => self.launch(Task::SyncService),
                     10 => self.launch(Task::FreshSyncService),
+                    11 => self.launch(Task::ChartDb),
                     _ => {
                         self.notice.clear();
                         self.dialog = Some(Dialog::Releases);
@@ -844,6 +859,7 @@ pub(crate) mod tests {
             (8, 'v', Task::ScreenshotReview),
             (9, 'S', Task::SyncService),
             (10, 'B', Task::FreshSyncService),
+            (11, 'D', Task::ChartDb),
         ] {
             let mut app = app();
             app.runs.push(fake_run(task));
@@ -857,6 +873,17 @@ pub(crate) mod tests {
             assert_eq!(app.notice, text::DUPLICATE, "action {index}");
             assert_eq!(app.runs.len(), 1);
         }
+    }
+    #[tokio::test]
+    async fn chartdb_requires_a_ready_backend() {
+        let mut app = app();
+        app.key(key('D'));
+        assert_eq!(app.notice, text::CHARTDB_NEEDS_BACKEND);
+        assert!(app.runs.is_empty());
+        app.runs.push(fake_run(Task::SyncService));
+        app.key(key('D'));
+        assert_eq!(app.notice, text::CHARTDB_NEEDS_BACKEND);
+        assert_eq!(app.runs.len(), 1);
     }
     #[test]
     fn release_shortcut_uses_shift_and_retired_bindings_do_not_start_tasks() {

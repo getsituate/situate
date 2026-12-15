@@ -1051,6 +1051,7 @@ trap 'if [ -f hold-stop ]; then touch stop-requested; while :; do sleep 0.1; don
 echo "$worker" > descendant.pid
 echo $$ > service.pid
 until [ -f endpoint ]; do sleep 0.05; done
+printf '%s\n' "$project" > "$SITUATE_DEV_CHARTDB_TARGET"
 cp endpoint "$receipt.tmp"
 mv "$receipt.tmp" "$receipt"
 if [ -f emit-log ]; then printf '%s\n' '{"level":"DEBUG","event":"server_live_log"}'; fi
@@ -1101,6 +1102,40 @@ fn assert_sync_launch(console: &Console, service: &Path) -> (String, std::path::
         format!("{}\n{}\n", root.display(), home.display())
     );
     (project.into(), receipt)
+}
+
+#[test]
+fn chartdb_opens_the_ready_backends_private_target() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    let root = console.root.path();
+    script(
+        &root.join("bin/python3"),
+        r#"set -eu
+[ "$1" = tools/chartdb/preview.py ]
+[ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}" ]
+cp "$2" chartdb.project
+echo 'ChartDB: http://127.0.0.1:41234/'
+sleep 60"#,
+    );
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.text().contains("Situate Backend · Ready"));
+    console.keys(b"D");
+    console.wait_for(|s| s.file("browser.opened"));
+    let args = fs::read_to_string(service.join("args")).unwrap();
+    assert_eq!(
+        fs::read_to_string(console.root.path().join("chartdb.project"))
+            .unwrap()
+            .trim(),
+        args.lines().nth(3).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(console.root.path().join("browser.args")).unwrap(),
+        "http://127.0.0.1:41234/\n"
+    );
+    console.keys(b"qy");
+    console.finish();
 }
 
 #[test]

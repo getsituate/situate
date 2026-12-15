@@ -34,6 +34,7 @@ pub struct DesktopApi {
 pub struct Endpoints {
     pub api: DesktopApi,
     pub mailpit: String,
+    pub chartdb_target: PathBuf,
 }
 
 pub fn prepare(root: &Path, reset_database: bool) -> io::Result<CommandSpec> {
@@ -79,7 +80,13 @@ impl Launch {
     }
 
     pub fn configure(&self, command: &mut Command) {
-        command.env_clear().env("COMPOSE_DISABLE_ENV_FILE", "1");
+        command
+            .env_clear()
+            .env("COMPOSE_DISABLE_ENV_FILE", "1")
+            .env(
+                "SITUATE_DEV_CHARTDB_TARGET",
+                self.ready_dir.path().join("postgres"),
+            );
         for name in ["PATH", "HOME", "SITUATE_SYNC_LOCAL_SMTP_FILE"] {
             if let Some(value) = env::var_os(name) {
                 command.env(name, value);
@@ -131,6 +138,7 @@ impl Launch {
                 namespace: namespace.into(),
             },
             mailpit: mailpit.into(),
+            chartdb_target: self.ready_dir.path().join("postgres"),
         }))
     }
 }

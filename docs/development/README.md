@@ -216,6 +216,7 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 - `r`: build the requirements viewer, serve the generated files locally and open the browser.
 - `v`: [review screenshot changes](#review-screenshot-changes) in the browser.
 - `S` (Shift+s): build and start the backend with this worktree's database.
+- `D` (Shift+d): open this worktree’s PostgreSQL schema in ChartDB once the backend is ready.
 - `B` (Shift+b): confirm deletion of that database, then build and start the backend with an empty replacement.
 - `R` (Shift+r): workflow menu (`1`: create a macOS GitHub Release, `2`: publish an exact GitHub Release, `3`: verify source, `4`: read-only retained artifacts and drafts).
 - `Tab`: switch focus; arrows or `j`/`k`: select or scroll.
@@ -227,6 +228,8 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 Click an action to run it, a run to inspect it, or the visible buttons to stop, rerun, switch results/logs, and confirm dialogs. The mouse wheel scrolls the pane under the pointer; scrolling logs pauses following until **Follow** is clicked. Process and application logs wrap to the pane width. Use the left and right arrow keys to scroll results horizontally. On narrow terminals, use **Actions** and **Output** to switch views. Dialog text scrolls with the wheel or Page Up/Down. On macOS, drag within the visible logs to select text, then click **Copy** to copy only the selection. The log view stays still during selection while tasks and log recording continue. **Esc**, a click, or scrolling clears the selection; changing views or resizing also clears it. **Cmd-C** copies if the terminal forwards it to the console. Most terminals also allow their native text selection with Shift held while dragging.
 
 Under **Experimental Features**, you can enable the **Synchronization pilot** in a desktop development build without starting the service. To sign in and sync, start Docker with the Compose plugin and select a local Docker context. Press `S` to start the sync API, PostgreSQL, and Mailpit. Once the service shows **Ready**, press `C` for each client you want to connect to it. Use `example.test` addresses and read the sign-in codes in **Mailpit**. For a real inbox, [configure the local stack's SMTP relay](../../services/backend/README.md#deliver-codes-to-a-real-inbox) before starting the console. If signing in again with the same address, wait at least 60 seconds between code requests.
+
+ChartDB runs locally. The first launch downloads and builds [ChartDB](https://github.com/chartdb/chartdb/tree/v1.21.0) with Docker. It reads schema metadata, not table rows. Diagram edits do not change PostgreSQL. To refresh the snapshot, stop the ChartDB run with `s` and press `D` again. Export any diagrams you want to keep before stopping the preview or backend.
 
 Select the backend run to see the server's live JSON logs, including debug events, in **Output**. Press `End` to follow the latest lines after scrolling back.
 
