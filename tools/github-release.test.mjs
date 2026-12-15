@@ -659,6 +659,69 @@ test("planning and migration history fetch sealed metadata but never historical 
   );
 });
 
+const timeout = "dial tcp 192.0.2.1:443: connect: operation timed out\n";
+
+test("release reads retry a gh connection timeout against the same release", async () => {
+  const calls = [];
+  const delays = [];
+  const github = readOnlyGitHubAdapter({
+    delay: (ms) => delays.push(ms),
+    execute: (command, args) => {
+      calls.push([command, ...args]);
+      if (calls.length === 1)
+        throw Object.assign(new Error("gh failed"), { stderr: timeout });
+      return '{"id":42}';
+    },
+  });
+  assert.deepEqual(await github.getRelease("getsituate/situate", 42), {
+    id: 42,
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].at(-1), "repos/getsituate/situate/releases/42");
+  assert.deepEqual(calls[1], calls[0]);
+  assert.deepEqual(delays, [1000]);
+});
+
+test("persistent timeouts fail the asset download after three attempts", async () => {
+  const delays = [];
+  let downloads = 0;
+  const github = readOnlyGitHubAdapter({
+    delay: (ms) => delays.push(ms),
+    execute: (_, args) => {
+      if (args.at(-1).endsWith("/releases/42")) return '{"assets":[{"id":7}]}';
+      downloads++;
+      throw Object.assign(new Error(`download ${downloads}`), {
+        stderr: Buffer.from(timeout),
+      });
+    },
+  });
+  await assert.rejects(
+    github.downloadAsset("getsituate/situate", 42, 7),
+    /download 3$/,
+  );
+  assert.equal(downloads, 3);
+  assert.deepEqual(delays, [1000, 2000]);
+});
+
+test("gh does not retry permission errors or uncertain release writes", async () => {
+  const repo = "getsituate/situate";
+  const methods = [];
+  const github = githubAdapter({
+    delay: () => assert.fail("Unexpected retry"),
+    execute: (_, args) => {
+      const method = args[args.indexOf("--method") + 1];
+      methods.push(method);
+      throw Object.assign(new Error("gh failed"), {
+        stderr: method === "GET" ? "gh: Forbidden (HTTP 403)" : timeout,
+      });
+    },
+  });
+  await assert.rejects(github.listReleases(repo), /gh failed/);
+  await assert.rejects(github.createDraft(repo, {}), /gh failed/);
+  await assert.rejects(github.finalize(repo, 42), /gh failed/);
+  assert.deepEqual(methods, ["GET", "POST", "PATCH"]);
+});
+
 test("gh boundary uses exact repository API and isolates credentials; publisher exposes no writes", async () => {
   const calls = [];
   const adapter = githubAdapter({

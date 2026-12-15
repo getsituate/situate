@@ -477,6 +477,11 @@ test("delivery contracts have one owner and explicit consumer rules", () => {
         .map((suite) => suite.id),
       ["delivery-unit"],
     );
+  assert.ok(
+    suites(planPaths(["infrastructure/releases/github.mjs"])).includes(
+      "delivery-unit",
+    ),
+  );
   const plan = planPaths(["tools/pipeline.mjs"]);
   assert.ok(suites(plan).includes("delivery-unit"));
   assert.ok(!suites(plan).includes("runner-unit"));
