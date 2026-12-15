@@ -2,19 +2,38 @@ import { serviceError } from "./errors";
 import { decodeBytes, encodeBytes } from "./bytes";
 import type { ProtocolCall } from "./transport";
 
+export interface WebSocketOptions {
+  maxMessageBytes?: number;
+  headers?: Record<string, string>;
+  auth?: { type: "oauth"; connection: string };
+  protocols?: readonly string[];
+  connectTimeoutMs?: number;
+  idleTimeoutMs?: number;
+}
+
+export type WebSocketEvent =
+  | { type: "message"; data: string | Uint8Array }
+  | { type: "ping" | "pong"; data: Uint8Array }
+  | { type: "close"; code: number | null; reason: string };
+
 export interface WebSocketConnection extends AsyncIterable<
   string | Uint8Array
 > {
+  readonly protocol: string | null;
+  readonly peerClose: { code: number | null; reason: string } | null;
   send(message: string | Uint8Array): Promise<void>;
-  receive(): Promise<string | Uint8Array | null>;
-  close(): Promise<void>;
+  ping(data?: Uint8Array): Promise<void>;
+  pong(data?: Uint8Array): Promise<void>;
+  receive(timeoutMs?: number): Promise<string | Uint8Array | null>;
+  receiveEvent(timeoutMs?: number): Promise<WebSocketEvent>;
+  close(code?: number, reason?: string): Promise<void>;
 }
 
 export interface Services {
   readonly websocket: {
     connect(
       url: string,
-      options?: { maxMessageBytes: number },
+      options?: WebSocketOptions,
     ): Promise<WebSocketConnection>;
   };
 }
@@ -61,30 +80,109 @@ function decode(message: WebsocketPayload, limit: number): string | Uint8Array {
   throw serviceError("native.plugins.networkFailed");
 }
 
+type Outgoing =
+  WebsocketPayload | { pingBase64: string } | { pongBase64: string };
+
+type Incoming = Outgoing | { close: { code: number; reason: string } } | null;
+
+function checkTimeout(value?: number) {
+  if (
+    value !== undefined &&
+    (!Number.isInteger(value) || value < 1 || value > 86400000)
+  )
+    throw serviceError("native.plugins.networkLimit");
+}
+
 function connection(
   call: ProtocolCall,
   socketId: number,
   limit: number,
+  protocol: string | null,
 ): WebSocketConnection {
   let closing: Promise<void> | undefined;
+  let peerClose: WebSocketConnection["peerClose"] = null;
+  let reading = false;
 
-  async function close() {
-    closing ??= call("close", { socketId }).then(() => undefined);
+  async function close(code?: number, reason?: string) {
+    if (closing) return closing;
+    if (
+      (code === undefined && reason !== undefined) ||
+      (code !== undefined &&
+        (!Number.isInteger(code) ||
+          !(
+            (code >= 1000 && code <= 1003) ||
+            (code >= 1007 && code <= 1014) ||
+            (code >= 3000 && code <= 4999)
+          )))
+    )
+      throw serviceError("native.plugins.networkFailed");
+    if (reason !== undefined)
+      checkSize(new TextEncoder().encode(reason).length, 123);
+    closing = call("close", {
+      socketId,
+      ...(code === undefined ? {} : { code }),
+      ...(reason === undefined ? {} : { reason }),
+    }).then(() => undefined);
     return closing;
   }
 
-  async function receive() {
+  async function read(
+    controls: boolean,
+    timeoutMs?: number,
+  ): Promise<WebSocketEvent> {
+    if (closing || reading) throw serviceError("native.plugins.networkFailed");
+    checkTimeout(timeoutMs);
+    reading = true;
+    try {
+      const value = await call<Incoming>("receive", {
+        socketId,
+        ...(controls ? { controls } : {}),
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      });
+      if (value === null || "close" in value) {
+        peerClose = Object.freeze(value?.close ?? { code: null, reason: "" });
+        closing ??= Promise.resolve();
+        return { type: "close", ...peerClose };
+      }
+      if ("pingBase64" in value)
+        return { type: "ping", data: decodeBytes(value.pingBase64, 125) };
+      if ("pongBase64" in value)
+        return { type: "pong", data: decodeBytes(value.pongBase64, 125) };
+      return { type: "message", data: decode(value, limit) };
+    } finally {
+      reading = false;
+    }
+  }
+
+  async function receive(timeoutMs?: number) {
+    const event = await read(false, timeoutMs);
+    if (event.type === "close") return null;
+    if (event.type !== "message")
+      throw serviceError("native.plugins.networkFailed");
+    return event.data;
+  }
+
+  async function send(message: Outgoing) {
     if (closing) throw serviceError("native.plugins.networkFailed");
-    const value = await call<WebsocketPayload | null>("receive", { socketId });
-    if (value !== null) return decode(value, limit);
-    closing ??= Promise.resolve();
-    return null;
+    await call("send", { socketId, message });
   }
 
   return Object.freeze({
+    protocol,
+    get peerClose() {
+      return peerClose;
+    },
     async send(message: string | Uint8Array) {
-      if (closing) throw serviceError("native.plugins.networkFailed");
-      await call("send", { socketId, message: encode(message, limit) });
+      await send(encode(message, limit));
+    },
+    async ping(data = new Uint8Array()) {
+      await send({ pingBase64: encodeBytes(data, 125) });
+    },
+    async pong(data = new Uint8Array()) {
+      await send({ pongBase64: encodeBytes(data, 125) });
+    },
+    receiveEvent(timeoutMs?: number) {
+      return read(true, timeoutMs);
     },
     receive,
     close,
@@ -111,17 +209,25 @@ export function create(call: ProtocolCall): Services {
   return {
     websocket: {
       async connect(url, options) {
-        const limit =
-          options === undefined ? defaultBytes : options.maxMessageBytes;
+        checkTimeout(options?.connectTimeoutMs);
+        checkTimeout(options?.idleTimeoutMs);
+        const limit = options?.maxMessageBytes ?? defaultBytes;
         if (!Number.isInteger(limit) || limit < 1 || limit > maxBytes)
           throw serviceError("native.plugins.networkLimit");
-        const id = await call<number>(
-          "open",
-          options === undefined ? { url } : { url, maxMessageBytes: limit },
-        );
-        if (!Number.isSafeInteger(id) || id < 1)
+        const opened = await call<
+          number | { socketId: number; protocol: string }
+        >("open", { ...options, url });
+        const id = typeof opened === "number" ? opened : opened?.socketId;
+        const protocol = typeof opened === "number" ? null : opened?.protocol;
+        if (
+          !Number.isSafeInteger(id) ||
+          id < 1 ||
+          (protocol === null
+            ? options?.protocols?.length
+            : !options?.protocols?.includes(protocol))
+        )
           throw serviceError("native.plugins.networkFailed");
-        return connection(call, id, limit);
+        return connection(call, id, limit, protocol);
       },
     },
   };
