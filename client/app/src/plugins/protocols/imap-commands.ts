@@ -72,7 +72,15 @@ function mode(change: ImapChange, field: string) {
 }
 
 function item(value: ImapFetchItem) {
-  if (typeof value === "string") return atom(value);
+  if (typeof value === "string") {
+    if (
+      !/^(?:UID|BODY|BODYSTRUCTURE|FLAGS|ENVELOPE|INTERNALDATE|RFC822\.SIZE|MODSEQ|X-GM-(?:MSGID|THRID|LABELS))$/i.test(
+        value,
+      )
+    )
+      invalid();
+    return atom(value);
+  }
   if ("binarySize" in value) return atom(`BINARY.SIZE[${value.binarySize}]`);
   const { section, markSeen, binary, offset, count } = value;
   if (

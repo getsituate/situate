@@ -85,6 +85,7 @@ pub(super) struct Exchange {
     literal: u64,
     continuation: bool,
     logout: bool,
+    partial_on_no: bool,
     select: Option<String>,
     awaiting: bool,
     early: std::collections::VecDeque<Value>,
@@ -123,7 +124,18 @@ impl Command {
             session.mailbox = None;
             session.validity = None;
         }
+        let mut tokens = first.split_ascii_whitespace();
+        let verb = match tokens.next() {
+            Some(uid) if uid.eq_ignore_ascii_case("UID") => tokens.next(),
+            verb => verb,
+        };
         let mut exchange = Exchange {
+            partial_on_no: self.write
+                && verb.is_some_and(|verb| {
+                    ["MOVE", "STORE", "EXPUNGE", "CLOSE"]
+                        .iter()
+                        .any(|op| verb.eq_ignore_ascii_case(op))
+                }),
             pending: None,
             literal: 0,
             continuation: false,
@@ -248,6 +260,10 @@ impl Exchange {
                 "*" if kind == "BYE" && !self.logout => return Err(FAILED.into()),
                 "*" => (),
                 "X" if matches!(kind.as_str(), "OK" | "NO" | "BAD") => {
+                    // A tagged NO can follow successful changes to part of the message set.
+                    if kind == "NO" && self.partial_on_no && self.pending.is_some() {
+                        return Err(UNCERTAIN.into());
+                    }
                     if let Some(writes) = self.pending.take() {
                         writes.lock().map_err(|_| FAILED)?.pending -= 1;
                     }

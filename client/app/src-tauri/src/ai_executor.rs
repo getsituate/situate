@@ -316,6 +316,11 @@ impl InvocationState {
             .or_else(|| self.observed_gmail_error())
             .or(fallback)
     }
+    fn successful_result(&self) -> bool {
+        matches!(&self.terminal, Some(Terminal::Result(value)) if value["isError"] != true)
+            && !self.has_failed_host_effect()
+    }
+
     fn has_failed_host_effect(&self) -> bool {
         self.observations
             .iter()
@@ -965,6 +970,7 @@ impl Workspace {
                         workspace.revoke(&generation);
                         Err(UNAVAILABLE.into())
                     });
+                    outcome = normalize_host_outcome(&request, outcome);
                     let receipt = ledger_receipt(&request, &outcome);
                     if let Err(error) =
                         save_manual(&invocation, move |record| record.observe_host(receipt)).await
@@ -1158,7 +1164,12 @@ impl Workspace {
             } else {
                 Some(serde_json::from_value(request.take()).map_err(|_| INVALID)?)
             };
-            let managed = id.map(|id| invocation.connection(id)).transpose()?;
+            let managed = match id.map(|id| invocation.connection(id)).transpose() {
+                Err(error) if connections::already_closed(&request, &error) => {
+                    return Ok(Value::Null);
+                }
+                result => result?,
+            };
             let result = if let Some(socket) = socket {
                 managed
                     .as_ref()
@@ -1187,13 +1198,13 @@ impl Workspace {
                         generation,
                         request,
                         admission.responses.as_ref(),
-                        &invocation.cancel,
+                        invocation,
                     )
                     .await
             };
             let valid = self.context.validate();
             if let Some(id) = id {
-                invocation.connection_done(id, result.is_ok() && valid.is_ok());
+                invocation.connection_done(id, valid.is_ok() && connections::reusable(&result));
             }
             valid?;
             if result.as_ref().err().map(String::as_str) == Some(CANCELLED)
@@ -1478,11 +1489,7 @@ async fn finalize_manual(invocation: &Invocation) -> Result<(), String> {
     let (status, uncertain) = {
         let state = lock(&invocation.state)?;
         let status = match state.terminal.as_ref().ok_or(INVALID)? {
-            Terminal::Result(value)
-                if value["isError"] != true && !state.has_failed_host_effect() =>
-            {
-                ActionStatus::Completed
-            }
+            Terminal::Result(_) if state.successful_result() => ActionStatus::Completed,
             Terminal::Disconnected => ActionStatus::Disconnected,
             _ => ActionStatus::Failed,
         };
@@ -1507,6 +1514,20 @@ async fn finalize_manual(invocation: &Invocation) -> Result<(), String> {
     })
     .await
 }
+fn normalize_host_outcome(
+    request: &Value,
+    outcome: Result<Value, String>,
+) -> Result<Value, String> {
+    if outcome.is_err()
+        && request["operation"] == "connection"
+        && request["request"]["action"] == "ready"
+        && request["httpWrite"] == true
+    {
+        return Err("native.plugins.httpUncertain".into());
+    }
+    outcome
+}
+
 fn ledger_receipt(request: &Value, outcome: &Result<Value, String>) -> Value {
     let mut receipt = json!({"success":outcome.is_ok(),"uncertain":uncertain(request, outcome)});
     match outcome {
@@ -1549,8 +1570,10 @@ fn ledger_receipt(request: &Value, outcome: &Result<Value, String>) -> Value {
 fn observation(request_id: &str, request: &Value, outcome: &Result<Value, String>) -> Value {
     let observed = outcome.as_ref().ok().map(|value| {
         let mut summary = json!({"completed":true});
+        if let Some(status) = value.get("status").filter(|v| v.is_u64()) {
+            summary["status"] = status.clone();
+        }
         for field in [
-            "status",
             "revision",
             "isError",
             "commandResult",
@@ -1600,6 +1623,9 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
                 },
             );
         }
+        "connection" if error == "native.plugins.httpUncertain" => {
+            return Some(FailureOutcome::Unknown);
+        }
         "connection" | "socketRead" | "socketConnect" | "socketStartTls" | "socketClose" => {
             return Some(FailureOutcome::None);
         }
@@ -1622,6 +1648,14 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
         | "native.plugins.imapUncertain"
         | "native.plugins.pop3Uncertain"
         | "native.plugins.smtpUncertain" => FailureOutcome::Unknown,
+        "native.plugins.pop3Rejected"
+            if matches!(
+                action,
+                Some("capabilities" | "stat" | "list" | "uidl" | "top" | "retr" | "noop")
+            ) =>
+        {
+            FailureOutcome::None
+        }
         "native.plugins.smtpFailed" | "native.plugins.pop3Rejected" => FailureOutcome::Failed,
         "ipc_invalid_arguments"
         | "native.plugins.checkInvalid"
@@ -1636,6 +1670,9 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
         | "native.plugins.networkLimit"
         | "native.plugins.testNetworkBlocked" => FailureOutcome::None,
         _ => match (protocol, action) {
+            (Some("imap"), Some("command")) if call["input"]["command"]["write"] == false => {
+                FailureOutcome::None
+            }
             (Some("imap"), Some("command")) | (Some("pop3"), Some("quit" | "extension"))
                 if matches!(
                     error,
@@ -1671,7 +1708,9 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
             (Some("oauth"), Some("revoke")) if error == "native.plugins.oauthFailed" => {
                 FailureOutcome::Failed
             }
-            (Some("oauth"), Some("beginDevice" | "cancelDevice")) => FailureOutcome::None,
+            (Some("oauth"), Some("beginDevice" | "cancelDevice" | "discover" | "introspect")) => {
+                FailureOutcome::None
+            }
             _ => FailureOutcome::Unknown,
         },
     })

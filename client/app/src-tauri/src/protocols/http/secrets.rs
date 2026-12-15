@@ -1,5 +1,6 @@
 // Keep the longest suffix that could still become a token. Prefix links let
 // overlapping matches span arbitrarily many frames without rescanning old bytes.
+#[derive(Clone)]
 pub(in super::super) struct Secret {
     bytes: Vec<u8>,
     prefix: Vec<usize>,

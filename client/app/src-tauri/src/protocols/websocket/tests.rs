@@ -530,6 +530,85 @@ async fn rejects_unsafe_handshakes_before_network_or_credentials() {
 }
 
 #[tokio::test]
+async fn authenticated_reads_withhold_split_echoes_without_combining_safe_messages() {
+    for controls in [false, true] {
+        for suffix in ["ken", "ast"] {
+            let check = Check::new(json!([
+                {"receive":{"text":"prefix:to"}},
+                {"receive":{"pingBase64":"YQ=="}},
+                {"receive":{"text":suffix}}
+            ]));
+            check.run(open(URL)).await.unwrap();
+            let socket = check.state.current.lock().unwrap().open[&1].clone();
+            socket
+                .reader
+                .lock()
+                .await
+                .protect(vec![Secret::new("token".into())]);
+            let call = if controls { event } else { receive };
+            let first = check.run(call()).await;
+            if suffix == "ken" {
+                assert_eq!(first, Err("native.plugins.oauthFailed".into()));
+            } else {
+                assert_eq!(first.unwrap(), json!({"text":"prefix:to"}));
+                if controls {
+                    assert_eq!(
+                        check.run(event()).await.unwrap(),
+                        json!({"pingBase64":"YQ=="})
+                    );
+                }
+                assert_eq!(check.run(call()).await.unwrap(), json!({"text":"ast"}));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_token_prefix_does_not_hold_a_previous_safe_message() {
+    let check = Check::new(json!([
+        {"receive":{"text":"first:to"}},
+        {"receive":{"text":"second:to"}},
+        {"awaitSend":{"text":"ack"}},
+        {"receive":{"text":"ken"}}
+    ]));
+    check.run(open(URL)).await.unwrap();
+    let socket = check.state.current.lock().unwrap().open[&1].clone();
+    socket
+        .reader
+        .lock()
+        .await
+        .protect(vec![Secret::new("token".into())]);
+    assert_eq!(
+        check.run(event()).await.unwrap(),
+        json!({"text":"first:to"})
+    );
+    check.run(send(json!({"text":"ack"}))).await.unwrap();
+    assert_eq!(
+        check.run(receive()).await,
+        Err("native.plugins.oauthFailed".into())
+    );
+}
+
+#[tokio::test]
+async fn authenticated_socket_can_acknowledge_before_the_next_message() {
+    let check = Check::new(json!([
+        {"receive":{"text":"request"}},
+        {"awaitSend":{"text":"ack"}},
+        {"receive":{"text":"done"}}
+    ]));
+    check.run(open(URL)).await.unwrap();
+    let socket = check.state.current.lock().unwrap().open[&1].clone();
+    socket
+        .reader
+        .lock()
+        .await
+        .protect(vec![Secret::new("token".into())]);
+    assert_eq!(check.run(event()).await.unwrap(), json!({"text":"request"}));
+    check.run(send(json!({"text":"ack"}))).await.unwrap();
+    assert_eq!(check.run(receive()).await.unwrap(), json!({"text":"done"}));
+}
+
+#[tokio::test]
 async fn authenticated_socket_uses_https_origin_and_blocks_token_echoes() {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let url = Url::parse("wss://chat.example.test:8443/path?q=1").unwrap();
@@ -552,7 +631,7 @@ async fn authenticated_socket_uses_https_origin_and_blocks_token_echoes() {
         );
         check.run(open(URL)).await.unwrap();
         let socket = check.state.current.lock().unwrap().open[&1].clone();
-        socket.reader.lock().await.secrets = secrets;
+        socket.reader.lock().await.protect(secrets);
         assert_eq!(
             check.run(receive()).await.unwrap(),
             json!({"text":"prefix:"})

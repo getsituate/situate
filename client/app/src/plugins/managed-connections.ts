@@ -99,6 +99,7 @@ function openers(
   const { http } = httpServices(protocolCall("http", request));
   const network = binaryNetwork(request, signal);
   let opening: Promise<Connection> | undefined;
+  let completedHttpWrite = false;
   function once<Args extends unknown[], T extends Connection>(
     connect: (...args: Args) => Promise<T>,
   ) {
@@ -119,13 +120,28 @@ function openers(
         ),
       },
       websocket: { connect: once(websocket.connect) },
-      http: { request: once(http.request) },
+      http: {
+        request: once(async (options: HttpOptions) => {
+          const method = options.method ?? "GET";
+          const response = await http.request(options);
+          completedHttpWrite = ![
+            "GET",
+            "HEAD",
+            "OPTIONS",
+            "PROPFIND",
+            "REPORT",
+            "SEARCH",
+          ].includes(method);
+          return response;
+        }),
+      },
       network: {
         connectTcp: once(network.connectTcp),
         connectTls: once(network.connectTls),
       },
     },
     opened: () => opening,
+    completedHttpWrite: () => completedHttpWrite,
   };
 }
 
@@ -152,17 +168,21 @@ export function managedConnections(
           account,
           idleTimeoutMs,
         });
+        const { services, opened, completedHttpWrite } = openers(
+          scoped(id),
+          signal,
+          idleTimeoutMs,
+        );
         try {
-          const { services, opened } = openers(
-            scoped(id),
-            signal,
-            idleTimeoutMs,
-          );
           const connection = await connect(services);
           const rebind = connectionBinding(connection);
           if (!rebind || connection !== (await opened()))
             throw serviceError("ipc_invalid_arguments");
-          await control({ action: "ready", id });
+          await call({
+            operation: "connection",
+            request: { action: "ready", id },
+            ...(completedHttpWrite() && { httpWrite: true }),
+          });
           const lease = Object.freeze({}) as ConnectionLease<T>;
           leases.set(lease, { id, rebind });
           return { lease, connection };
@@ -170,6 +190,8 @@ export function managedConnections(
           await control({ action: "release", id, account }).catch(
             () => undefined,
           );
+          if (completedHttpWrite())
+            throw serviceError("native.plugins.httpUncertain", "unknown");
           throw error;
         }
       },

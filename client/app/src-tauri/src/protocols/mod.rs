@@ -137,7 +137,7 @@ struct ReadState {
     completed: Option<tokio::time::Instant>,
 }
 
-struct Reading(SourceActivity);
+pub(super) struct Reading(SourceActivity);
 
 impl SourceActivity {
     fn begin(&self) -> Reading {
@@ -157,6 +157,36 @@ impl Drop for Reading {
         state.pending -= 1;
         state.completed = Some(tokio::time::Instant::now());
     }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn upstream_activity_reaches_only_transfers_owned_by_the_current_call() {
+    let first = super::tests::invocation();
+    let mut other = super::tests::invocation();
+    other.connections = first.connections.clone();
+    let open = |owner: &super::Invocation| {
+        let id = owner
+            .connection_control(
+                serde_json::json!({"action":"open","account":"mail","idleTimeoutMs":300000}),
+            )
+            .unwrap();
+        let lease = owner.connection(id.as_str().unwrap()).unwrap();
+        owner.connection_done(id.as_str().unwrap(), true);
+        lease
+    };
+    let managed = open(&first);
+    let unrelated = open(&other);
+    let guard = first.source_reads();
+    let idle = Duration::from_secs(30);
+    tokio::time::advance(idle).await;
+    assert!(first.protocols.http.source.active(idle));
+    assert!(managed.protocols.http.source.active(idle));
+    assert!(managed.protocols.outbox.source.active(idle));
+    assert!(!unrelated.protocols.outbox.source.active(idle));
+    drop(guard);
+    tokio::time::advance(idle).await;
+    assert!(!managed.protocols.http.source.active(idle));
 }
 
 #[derive(Default)]
@@ -212,14 +242,19 @@ impl Protocols {
         }
     }
 
+    pub(super) fn begin_read(&self) -> [Reading; 2] {
+        [self.http.source.begin(), self.outbox.source.begin()]
+    }
+
     pub(super) async fn execute(
         &self,
         context: &Context,
         generation: &Arc<Generation>,
         message: Value,
         responses: Option<&HashMap<String, HttpFixture>>,
-        cancel: &CancellationToken,
+        invocation: &super::Invocation,
     ) -> Result<Value, String> {
+        let cancel = &invocation.cancel;
         let RequestEnvelope::Protocol { protocol, request } =
             serde_json::from_value(message).map_err(|_| INVALID)?;
         let _read = matches!(
@@ -228,7 +263,7 @@ impl Protocols {
                 | (Protocol::Imap, Some("fetchRaw" | "next"))
                 | (Protocol::Pop3, Some("retr" | "top" | "next"))
         )
-        .then(|| (self.http.source.begin(), self.outbox.source.begin()));
+        .then(|| invocation.source_reads());
         let token = cancel.child_token();
         let access = Access {
             context,

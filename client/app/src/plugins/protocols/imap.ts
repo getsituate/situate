@@ -314,7 +314,7 @@ export function session(call: ProtocolCall, id: string): ImapSession {
       }
     } finally {
       if (!complete) {
-        failed = true;
+        closed = true;
         await call("close", { id }).catch(() => undefined);
       }
       busy = false;

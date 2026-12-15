@@ -1125,16 +1125,11 @@ async fn large_uploads_reach_a_slow_reader_once_in_order() {
                 .await
                 .unwrap();
         };
-        let client = async {
-            let id = if direct {
-                call(&state, "openStream", json!({"url":url,"method":"PUT"}))
-                    .await
-                    .unwrap()
-            } else {
-                call(&state, "openUpload", json!({"url":url,"method":"PUT"}))
-                    .await
-                    .unwrap()
-            };
+        let open = if direct { "openStream" } else { "openUpload" };
+        let id = call(&state, open, json!({"url":url,"method":"PUT"}))
+            .await
+            .unwrap();
+        let write_blocks = || async {
             for i in 0..33_u8 {
                 let result = call(
                     &state,
@@ -1144,6 +1139,15 @@ async fn large_uploads_reach_a_slow_reader_once_in_order() {
                 .await
                 .unwrap();
                 assert_eq!(result, Value::Null);
+            }
+        };
+        // A staged upload cannot connect until all 33 MiB have been spooled.
+        if !direct {
+            write_blocks().await;
+        }
+        let client = async {
+            if direct {
+                write_blocks().await;
             }
             let finish = if direct { "finishStream" } else { "finish" };
             assert_eq!(

@@ -373,6 +373,64 @@ fn a_mailbox_read_cannot_clear_an_unconfirmed_mailbox_write() {
 }
 
 #[test]
+fn recoverable_read_errors_allow_fallback_without_hiding_uncertain_effects() {
+    let mut state = InvocationState::default();
+    for (protocol, action, error) in [
+        ("pop3", "top", "native.plugins.pop3Rejected"),
+        ("imap", "command", "native.plugins.protocolTimeout"),
+        ("oauth", "discover", "native.plugins.oauthFailed"),
+        ("oauth", "introspect", CANCELLED),
+    ] {
+        let request = json!({"operation":"protocol","protocol":protocol,"request":{"action":action,"input":{"command":{"write":false}}}});
+        let receipt = observation("read", &request, &Err(error.into()));
+        assert_eq!(receipt["uncertain"], false);
+        state.observe(receipt);
+        assert_eq!(state.host_error_preventing_result(None), None);
+        assert!(uncertain(
+            &request,
+            &Err("native.plugins.oauthRefreshUncertain".into())
+        ));
+    }
+    let request = json!({"operation":"protocol","protocol":"pop3","request":{"action":"dele"}});
+    state.observe(observation(
+        "write",
+        &request,
+        &Err("native.plugins.pop3Rejected".into()),
+    ));
+    assert!(state.host_error_preventing_result(None).is_some());
+}
+
+#[test]
+fn failed_lease_setup_after_an_http_write_reports_uncertainty_to_the_caller() {
+    let request = json!({"operation":"connection","request":{"action":"ready"},"httpWrite":true});
+    let failure = normalize_host_outcome(&request, Err("native.plugins.protocolTimeout".into()));
+    assert_eq!(ledger_receipt(&request, &failure)["uncertain"], true);
+    let mut state = InvocationState::default();
+    state.observe(observation("ready", &request, &failure));
+    assert_eq!(
+        state.host_error_preventing_result(None).as_deref(),
+        Some("native.plugins.httpUncertain")
+    );
+    assert_eq!(
+        state.observed_failure().as_deref(),
+        Some("native.plugins.httpUncertain")
+    );
+}
+
+#[test]
+fn extension_status_text_never_enters_failure_details() {
+    let request =
+        json!({"operation":"protocol","protocol":"pop3","request":{"action":"extension"}});
+    let result = Ok(json!({"status":"private server reply","lines":["mail data"]}));
+    let receipt = observation("id", &request, &result);
+    assert_eq!(receipt["result"], json!({"completed":true}));
+    assert_eq!(
+        ledger_receipt(&request, &result),
+        json!({"success":true,"uncertain":false})
+    );
+}
+
+#[test]
 fn protocol_receipts_exclude_payloads_and_distinguish_rejected_from_uncertain_delivery() {
     let request = |protocol: &str, action: &str| json!({"operation":"protocol","protocol":protocol,"request":{"action":action,"input":"private-synthetic"}});
     let mut state = InvocationState::default();
@@ -731,7 +789,7 @@ fn scheduling_is_optional_and_rejects_duplicate_ids() {
     assert!(validate_definitions(&service).is_err());
 }
 
-fn invocation() -> Invocation {
+pub(super) fn invocation() -> Invocation {
     Invocation {
         origin: InvocationOrigin::Background,
         connections: Default::default(),

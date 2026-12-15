@@ -90,6 +90,24 @@ async fn stale_epoch_prevents_uid_mutation_before_dispatch() {
 }
 
 #[tokio::test]
+async fn a_negative_move_completion_does_not_rule_out_partial_changes() {
+    for line in ["UID MOVE 1,2 Archive", "move 1:2 Archive"] {
+        let state = State::default();
+        let reply = b"* 1 EXPUNGE\r\nX NO destination full\r\n";
+        let key = open(&state, join(&reply[..], tokio::io::sink()));
+        let page = command(&state, key, json!({"lines":[line],"write":true}))
+            .await
+            .unwrap();
+        assert_eq!(page["value"]["line"], "* 1 EXPUNGE");
+        assert_eq!(
+            finish(&state, page).await.unwrap_err(),
+            "native.plugins.imapUncertain"
+        );
+        assert!(state.stop());
+    }
+}
+
+#[tokio::test]
 async fn only_unconfirmed_writes_report_uncertainty() {
     for (reply, write, expected) in [
         ("X NO denied\r\n", true, FAILED),

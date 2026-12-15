@@ -195,7 +195,12 @@ impl Open {
         {
             return Err(FAILED.into());
         }
-        let reader = AsyncMutex::new(Reader { stream, secrets });
+        let mut reader = Reader {
+            stream,
+            ..Reader::default()
+        };
+        reader.protect(secrets);
+        let reader = AsyncMutex::new(reader);
         Ok((
             Socket {
                 reader,

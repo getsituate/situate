@@ -375,9 +375,77 @@ struct Socket {
     limit: usize,
 }
 
+#[derive(Default)]
 struct Reader {
     stream: Option<SplitStream<Stream>>,
-    secrets: Vec<Secret>,
+    events: Vec<Secret>,
+    data: Vec<Secret>,
+    pending: VecDeque<Message>,
+    buffered: usize,
+    buffered_data: usize,
+    data_prefix: usize,
+    event_prefix: usize,
+}
+
+impl Reader {
+    fn protect(&mut self, secrets: Vec<Secret>) {
+        self.events = secrets.clone();
+        self.data = secrets;
+    }
+
+    fn scan(secrets: &mut [Secret], bytes: &[u8]) -> Outcome<usize> {
+        let mut prefix = 0;
+        for secret in secrets {
+            prefix = prefix.max(secret.scan(bytes).ok_or("native.plugins.oauthFailed")?);
+        }
+        Ok(prefix)
+    }
+
+    fn data_len(message: &Message) -> usize {
+        match message {
+            Message::Ping(_) | Message::Pong(_) => 0,
+            _ => message.len(),
+        }
+    }
+
+    fn enqueue(&mut self, message: Message) -> Outcome<()> {
+        if self.pending.len() >= 256 || self.buffered + message.len() > 2 * MAX_BYTES {
+            return Err(LIMIT);
+        }
+        if !self.events.is_empty() {
+            let bytes = message.clone().into_data();
+            self.event_prefix = Self::scan(&mut self.events, &bytes)?;
+            // Control frames can interrupt an echo without being part of its payload.
+            if !matches!(message, Message::Ping(_) | Message::Pong(_)) {
+                self.data_prefix = Self::scan(&mut self.data, &bytes)?;
+            }
+            if matches!(message, Message::Close(_)) {
+                self.data_prefix = 0;
+                self.event_prefix = 0;
+            }
+        }
+        self.buffered += message.len();
+        self.buffered_data += Self::data_len(&message);
+        self.pending.push_back(message);
+        Ok(())
+    }
+
+    fn ready(&mut self) -> Option<Message> {
+        // A single matching byte is common at the end of an acknowledgment request.
+        // Keep scanning across messages, but only hold multi-byte prefixes.
+        let first = self.pending.front()?;
+        let data_len = Self::data_len(first);
+        if (self.event_prefix > 1 && self.buffered - first.len() < self.event_prefix)
+            || (self.data_prefix > 1
+                && data_len > 0
+                && self.buffered_data - data_len < self.data_prefix)
+        {
+            return None;
+        }
+        self.buffered -= first.len();
+        self.buffered_data -= data_len;
+        self.pending.pop_front()
+    }
 }
 
 enum Writer {
@@ -482,21 +550,24 @@ impl Socket {
     ) -> Outcome<Message> {
         let read = async {
             for count in 0..=CONTROLS {
-                let message = self.next(reader, timeout.unwrap_or(self.idle)).await?;
-                if matches!(message, Message::Ping(_) | Message::Close(_)) {
-                    self.write(None).await?;
-                }
+                let message = loop {
+                    if let Some(message) = reader.ready() {
+                        break message;
+                    }
+                    let message = self.next(reader, timeout.unwrap_or(self.idle)).await?;
+                    if matches!(message, Message::Ping(_) | Message::Close(_)) {
+                        self.write(None).await?;
+                    }
+                    if !controls && matches!(message, Message::Ping(_) | Message::Pong(_)) {
+                        break message;
+                    }
+                    reader.enqueue(message)?;
+                };
                 if !controls && matches!(message, Message::Ping(_) | Message::Pong(_)) {
                     if count == CONTROLS {
                         return Err(LIMIT);
                     }
                     continue;
-                }
-                if !reader.secrets.is_empty() {
-                    let data = message.clone().into_data();
-                    for secret in &mut reader.secrets {
-                        secret.scan(&data).ok_or("native.plugins.oauthFailed")?;
-                    }
                 }
                 return Ok(message);
             }

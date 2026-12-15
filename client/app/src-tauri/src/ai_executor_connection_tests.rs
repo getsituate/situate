@@ -180,6 +180,35 @@ async fn setup_and_idle_expire_without_a_new_request_but_not_during_active_reads
 }
 
 #[tokio::test]
+async fn rejected_pop3_read_preserves_the_lease_but_transport_failure_retires_it() {
+    let owner = owner(&generation());
+    let id = open(&owner);
+    owner.connection(&id).unwrap();
+    owner.connection_done(
+        &id,
+        connections::reusable(&Err("native.plugins.pop3Rejected".into())),
+    );
+    assert!(owner.connection(&id).is_ok());
+    owner.connection_done(
+        &id,
+        connections::reusable(&Err("native.plugins.pop3Failed".into())),
+    );
+    let error = owner.connection(&id).err().unwrap();
+    for (protocol, action, safe) in [
+        ("outbox", "close", true),
+        ("imap", "close", true),
+        ("pop3", "disconnect", true),
+        ("pop3", "quit", false),
+        ("outbox", "finishSendStream", false),
+        ("imap", "command", false),
+    ] {
+        let request =
+            json!({"operation":"protocol","protocol":protocol,"request":{"action":action}});
+        assert_eq!(connections::already_closed(&request, &error), safe);
+    }
+}
+
+#[tokio::test]
 async fn release_can_stop_an_owned_read_before_the_gate_without_crossing_accounts() {
     let generation = generation();
     let first = owner(&generation);
@@ -198,7 +227,14 @@ async fn release_can_stop_an_owned_read_before_the_gate_without_crossing_account
 
 #[tokio::test]
 async fn cancellation_failure_pending_work_and_revocation_discard_leases() {
-    for cause in ["cancel", "failure", "pending", "revoke", "unknown"] {
+    for cause in [
+        "cancel",
+        "failure",
+        "pending",
+        "revoke",
+        "unknown",
+        "toolError",
+    ] {
         let generation = generation();
         let first = owner(&generation);
         let id = open(&first);
@@ -227,7 +263,9 @@ async fn cancellation_failure_pending_work_and_revocation_discard_leases() {
                 ));
                 assert_eq!(state.observations[0]["uncertain"], true);
             }
-            state.complete(Terminal::Result(Value::Null)).unwrap();
+            state
+                .complete(Terminal::Result(json!({"isError": cause == "toolError"})))
+                .unwrap();
             next.stop_transports(&mut state);
         }
         assert!(resume(&owner(&generation), &id).is_err(), "{cause}");

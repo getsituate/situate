@@ -230,6 +230,71 @@ it("does not retry a failed setup or hide its uncertain outcome when cleanup fai
   });
 });
 
+it.each(["POST", "X-CUSTOM", "GET", "REPORT"])(
+  "distinguishes completed %s requests from lease setup failure without replay",
+  async (method) => {
+    const { connections, send } = invocation();
+    const timeout = serviceError("native.plugins.protocolTimeout");
+    send
+      .mockResolvedValueOnce("id")
+      .mockResolvedValueOnce({ id: "response", status: 200, headers: {} })
+      .mockRejectedValueOnce(timeout)
+      .mockRejectedValueOnce(timeout);
+    const opening = connections.open({ account: "one" }, ({ http }) =>
+      http.request({ url: "https://test.invalid/", method }),
+    );
+    if (method === "GET" || method === "REPORT") {
+      await expect(opening).rejects.toBe(timeout);
+    } else {
+      await expect(opening).rejects.toMatchObject({
+        message: "native.plugins.httpUncertain",
+        outcome: "unknown",
+      });
+      expect(send.mock.calls[2][0].httpWrite).toBe(true);
+    }
+    expect(send.mock.calls.map(([r]) => r.operation)).toEqual([
+      "connection",
+      "protocol",
+      "connection",
+      "connection",
+    ]);
+  },
+);
+
+it("preserves an uncertain append when the host already discarded the lease", async () => {
+  const { connections, send } = invocation();
+  const failure = serviceError("native.plugins.imapUncertain", "unknown");
+  send
+    .mockResolvedValueOnce("id")
+    .mockResolvedValueOnce({ id: "imap" })
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(failure)
+    .mockRejectedValue(serviceError("native.plugins.protocolTimeout"));
+  const { connection } = await connections.open(
+    { account: "one" },
+    ({ imap }) =>
+      imap.connect({
+        host: "mail.invalid",
+        port: 993,
+        security: "tls",
+        credential: "test",
+        username: "test",
+      }),
+  );
+  async function save() {
+    try {
+      await connection.append("Drafts", Uint8Array.of(1), {
+        flags: ["\\Draft"],
+      });
+    } finally {
+      await connection.close();
+    }
+  }
+  await expect(save()).rejects.toBe(failure);
+  expect(send).toHaveBeenCalledTimes(6);
+});
+
 it("keeps the transport outcome when cancellation also blocks cleanup", async () => {
   const { connections, controller, send } = invocation();
   const failure = serviceError("native.plugins.httpUncertain", "unknown");

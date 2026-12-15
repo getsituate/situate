@@ -217,6 +217,18 @@ impl State {
         Ok(reply)
     }
 
+    async fn close(&self, id: Uuid, check: bool) -> Result<Value, String> {
+        let entry = self.sessions.lock().map_err(|_| smtp::FAILED)?.remove(&id);
+        let Some(mut entry) = entry else {
+            // A failed command already discarded the transport.
+            return Ok(Value::Null);
+        };
+        if entry.session.check() != check {
+            return Err(INVALID.into());
+        }
+        entry.session.control("QUIT").await
+    }
+
     fn take(&self, id: Uuid, check: bool) -> Result<smtp::Spool, String> {
         self.streams
             .lock()
@@ -277,16 +289,7 @@ impl State {
                 })
                 .await
             }
-            Request::Close { id } => {
-                let mut entry = self
-                    .sessions
-                    .lock()
-                    .map_err(|_| smtp::FAILED)?
-                    .remove(&id)
-                    .filter(|entry| entry.session.check() == check)
-                    .ok_or(INVALID)?;
-                entry.session.control("QUIT").await
-            }
+            Request::Close { id } => self.close(id, check).await,
             Request::OpenSendStream(settings) => self.open(settings, check),
             Request::WriteSendStream { id, chunk } => {
                 self.write(id, check, &chunk)?;

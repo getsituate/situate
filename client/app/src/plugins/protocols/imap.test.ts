@@ -257,6 +257,7 @@ it("never dispatches a truncated APPEND or retries an uncertain one", async () =
   await expect(
     second.session.append("Drafts", Uint8Array.of(1)),
   ).rejects.toMatchObject({ outcome: "unknown" });
+  await second.session.close();
   await expect(second.session.noop()).rejects.toThrow(
     "native.plugins.imapFailed",
   );
@@ -265,6 +266,16 @@ it("never dispatches a truncated APPEND or retries an uncertain one", async () =
     "command",
     "close",
   ]);
+});
+
+it("does not let raw fetch strings mark mail read without write tracking", async () => {
+  for (const raw of ["BODY[]", "binary[1]", "RFC822.TEXT"]) {
+    const { session, calls } = await open();
+    expect(() => session.fetch(message, [raw as "BODY"])).toThrow(
+      "ipc_invalid_arguments",
+    );
+    expect(calls()).toEqual([]);
+  }
 });
 
 it("streams a binary section without interpreting the payload as a tagged response", async () => {

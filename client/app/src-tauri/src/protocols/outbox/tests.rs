@@ -433,6 +433,8 @@ async fn smtp_checks_distinguish_partial_acceptance_and_consume_uncertain_transa
         "native.plugins.smtpUncertain"
     );
     assert!(state.touch(id, true).is_err());
+    assert_eq!(state.close(id, true).await.unwrap(), Value::Null);
+    assert_eq!(state.close(id, true).await.unwrap(), Value::Null);
     state.stop();
     assert_eq!(state.connections.available_permits(), SLOTS);
 }

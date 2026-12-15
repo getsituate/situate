@@ -676,6 +676,8 @@ interface ConnectionOpeners {
   };
 }
 
+declare const resource: unique symbol;
+
 interface ConnectionLease<T extends Connection> {
   readonly [resource]: T;
 }

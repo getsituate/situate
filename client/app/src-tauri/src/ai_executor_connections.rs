@@ -1,6 +1,5 @@
 use super::{
-    CANCELLED, INVALID, Invocation, InvocationOrigin, InvocationState, Terminal, lock, network,
-    protocols,
+    CANCELLED, INVALID, Invocation, InvocationOrigin, InvocationState, lock, network, protocols,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -122,7 +121,36 @@ impl Connections {
     }
 }
 
+pub(super) fn reusable(result: &Result<Value, String>) -> bool {
+    result.is_ok()
+        || result.as_ref().err().map(String::as_str) == Some("native.plugins.pop3Rejected")
+}
+
+pub(super) fn already_closed(request: &Value, error: &str) -> bool {
+    error == EXPIRED
+        && request["operation"] == "protocol"
+        && matches!(
+            (
+                request["protocol"].as_str(),
+                request["request"]["action"].as_str()
+            ),
+            (Some("imap" | "outbox"), Some("close")) | (Some("pop3"), Some("disconnect"))
+        )
+}
+
 impl Invocation {
+    pub(super) fn source_reads(&self) -> Vec<[protocols::Reading; 2]> {
+        let entries = self.connections.0.lock().unwrap_or_else(|e| e.into_inner());
+        std::iter::once(self.protocols.begin_read())
+            .chain(
+                entries
+                    .values()
+                    .filter(|entry| entry.owner.as_ref() == Some(&self.id))
+                    .map(|entry| entry.transports.protocols.begin_read()),
+            )
+            .collect()
+    }
+
     fn connection_active(&self) -> Result<std::sync::MutexGuard<'_, InvocationState>, String> {
         let state = lock(&self.state)?;
         if state.terminal.is_some() || self.cancel.is_cancelled() {
@@ -261,15 +289,14 @@ impl Invocation {
     }
 
     pub(super) fn finish_connections(&self, state: &InvocationState) -> Option<&'static str> {
-        let park = matches!(state.terminal, Some(Terminal::Result(_)))
+        let park = state.successful_result()
             && !self.cancel.is_cancelled()
             && state.pending == 0
             && self
                 .connection_lost
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .is_none()
-            && !state.has_failed_host_effect();
+                .is_none();
         self.connections
             .0
             .lock()
