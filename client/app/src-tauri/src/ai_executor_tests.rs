@@ -350,6 +350,29 @@ fn read_failures_are_recoverable_without_erasing_uncertain_effects() {
 }
 
 #[test]
+fn a_mailbox_read_cannot_clear_an_unconfirmed_mailbox_write() {
+    for (protocol, action, error) in [
+        ("imap", "command", "native.plugins.imapUncertain"),
+        ("pop3", "quit", "native.plugins.pop3Uncertain"),
+    ] {
+        let request =
+            json!({"operation":"protocol","protocol":protocol,"request":{"action":action}});
+        let mut state = InvocationState::default();
+        for failure in [error, CANCELLED] {
+            let receipt = observation("write", &request, &Err(failure.to_owned()));
+            assert_eq!(receipt["uncertain"], true);
+            state.observe(receipt);
+        }
+        let read = json!({"operation":"protocol","protocol":protocol,"request":{"action":"next"}});
+        state.observe(observation("read", &read, &Ok(Value::Null)));
+        assert_eq!(
+            state.host_error_preventing_result(None).as_deref(),
+            Some(error)
+        );
+    }
+}
+
+#[test]
 fn protocol_receipts_exclude_payloads_and_distinguish_rejected_from_uncertain_delivery() {
     let request = |protocol: &str, action: &str| json!({"operation":"protocol","protocol":protocol,"request":{"action":action,"input":"private-synthetic"}});
     let mut state = InvocationState::default();

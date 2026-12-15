@@ -1212,6 +1212,11 @@ fn protocol_error(value: &Value) -> Option<String> {
             | "native.plugins.imapFailed"
             | "native.plugins.imapAuthFailed"
             | "native.plugins.imapIdentityChanged"
+            | "native.plugins.imapUncertain"
+            | "native.plugins.pop3AuthFailed"
+            | "native.plugins.pop3Failed"
+            | "native.plugins.pop3Rejected"
+            | "native.plugins.pop3Uncertain"
             | "native.plugins.mimeInvalid"
             | "native.plugins.formatLimit"
             | "native.plugins.formatInvalid"
@@ -1514,11 +1519,16 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
     let operation = request["operation"].as_str()?;
     match operation {
         "dependenciesInvoke" if protocol_error(&json!(error)).is_some() => {
-            return Some(if error == "native.plugins.smtpFailed" {
-                FailureOutcome::Failed
-            } else {
-                FailureOutcome::Unknown
-            });
+            return Some(
+                if matches!(
+                    error,
+                    "native.plugins.smtpFailed" | "native.plugins.pop3Rejected"
+                ) {
+                    FailureOutcome::Failed
+                } else {
+                    FailureOutcome::Unknown
+                },
+            );
         }
         "socketRead" | "socketConnect" | "socketClose" => return Some(FailureOutcome::None),
         "socketWrite" => {
@@ -1537,8 +1547,10 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
         "native.plugins.oauthRefreshUncertain"
         | "native.plugins.oauthRevokeUncertain"
         | "native.plugins.httpUncertain"
+        | "native.plugins.imapUncertain"
+        | "native.plugins.pop3Uncertain"
         | "native.plugins.smtpUncertain" => FailureOutcome::Unknown,
-        "native.plugins.smtpFailed" => FailureOutcome::Failed,
+        "native.plugins.smtpFailed" | "native.plugins.pop3Rejected" => FailureOutcome::Failed,
         "ipc_invalid_arguments"
         | "native.plugins.checkInvalid"
         | "native.plugins.mimeInvalid"
@@ -1552,7 +1564,15 @@ fn service_failure(request: &Value, error: &str) -> Option<FailureOutcome> {
         | "native.plugins.networkLimit"
         | "native.plugins.testNetworkBlocked" => FailureOutcome::None,
         _ => match (protocol, action) {
-            (Some("formats" | "imap"), _) => FailureOutcome::None,
+            (Some("imap"), Some("command")) | (Some("pop3"), Some("quit" | "extension"))
+                if matches!(
+                    error,
+                    CANCELLED | UNAVAILABLE | "native.plugins.protocolTimeout"
+                ) =>
+            {
+                FailureOutcome::Unknown
+            }
+            (Some("formats" | "imap" | "pop3"), _) => FailureOutcome::None,
             (Some("websocket"), Some("send")) => FailureOutcome::Unknown,
             (Some("websocket"), _) => FailureOutcome::None,
             (Some("outbox"), Some("finishSendStream")) => FailureOutcome::Unknown,
