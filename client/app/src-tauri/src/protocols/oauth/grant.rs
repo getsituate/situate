@@ -76,19 +76,15 @@ impl Tokens {
         })
     }
 
-    pub async fn refresh(http: &Http<'_>, client: &Client, refresh: &str) -> Result<Self, String> {
+    pub async fn refresh(http: &Http<'_>, auth: &Auth<'_>, refresh: &str) -> Result<Self, String> {
         let started = now()?;
         let (status, body) = http
-            .form(
-                &client.token_url,
-                &[
-                    ("grant_type", "refresh_token"),
-                    ("client_id", &client.client_id),
-                    ("refresh_token", refresh),
-                ],
+            .token(
+                auth,
+                &[("grant_type", "refresh_token"), ("refresh_token", refresh)],
             )
             .await?;
-        let mut tokens = Self::parse(client, status, &body, started)?;
+        let mut tokens = Self::parse(auth.client, status, &body, started)?;
         tokens.refresh.get_or_insert_with(|| refresh.into());
         Ok(tokens)
     }
@@ -96,10 +92,10 @@ impl Tokens {
     pub async fn revoke(
         &self,
         http: &Http<'_>,
-        client: &Client,
+        auth: &Auth<'_>,
         store: &impl Credentials,
     ) -> Result<(), String> {
-        let url = client.revocation_url.as_ref().ok_or(INVALID)?;
+        let url = auth.client.revocation_url.as_ref().ok_or(INVALID)?;
         let (token, hint) = match &self.refresh {
             Some(refresh) => (refresh, "refresh_token"),
             None => (&self.access, "access_token"),
@@ -107,12 +103,9 @@ impl Tokens {
         let status = http
             .revoke_status(
                 store,
+                auth,
                 url,
-                &[
-                    ("token", token),
-                    ("token_type_hint", hint),
-                    ("client_id", &client.client_id),
-                ],
+                &[("token", token), ("token_type_hint", hint)],
             )
             .await?;
         if status >= 500 || status == 408 {
@@ -145,17 +138,12 @@ pub(super) struct Device {
 }
 
 impl Device {
-    pub async fn begin(http: &Http<'_>, client: &Client) -> Result<Self, String> {
+    pub async fn begin(http: &Http<'_>, auth: &Auth<'_>) -> Result<Self, String> {
         let started = Instant::now();
+        let client = auth.client;
         let url = client.device_url.as_ref().ok_or(INVALID)?;
         let (status, body) = http
-            .form(
-                url,
-                &[
-                    ("client_id", &client.client_id),
-                    ("scope", &client.scopes.join(" ")),
-                ],
-            )
+            .form(auth, url, &[("scope", &client.scopes.join(" "))])
             .await?;
         if status != 200 {
             return Err(FAILED.into());
@@ -165,6 +153,8 @@ impl Device {
             || !secret(&reply.user_code)
             || reply.user_code.len() > 128
             || https(&reply.verification_uri).is_err()
+            || auth.echoes_secret(&reply.user_code)
+            || auth.echoes_secret(&reply.verification_uri)
             || reply.user_code.contains(&reply.device_code)
             || reply.verification_uri.contains(&reply.device_code)
         {
@@ -189,7 +179,7 @@ impl Device {
         json!({"attempt":self.attempt,"verificationUrl":self.reply.verification_uri,"userCode":self.reply.user_code,"expiresIn":self.deadline.saturating_duration_since(Instant::now()).as_secs()})
     }
 
-    pub async fn poll(mut self, http: &Http<'_>, client: &Client) -> Result<Tokens, String> {
+    pub async fn poll(mut self, http: &Http<'_>, auth: &Auth<'_>) -> Result<Tokens, String> {
         loop {
             if http.responses.is_none() {
                 tokio::time::sleep_until(self.next).await;
@@ -199,17 +189,16 @@ impl Device {
             }
             let started = now()?;
             let (status, body) = http
-                .form(
-                    &client.token_url,
+                .token(
+                    auth,
                     &[
-                        ("client_id", &client.client_id),
                         ("device_code", &self.reply.device_code),
                         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                     ],
                 )
                 .await?;
             if status != 400 {
-                return Tokens::parse(client, status, &body, started);
+                return Tokens::parse(auth.client, status, &body, started);
             }
             let error: Value = serde_json::from_slice(&body).map_err(|_| FAILED)?;
             match error["error"].as_str() {

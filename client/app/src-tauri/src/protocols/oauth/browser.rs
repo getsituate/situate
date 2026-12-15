@@ -15,43 +15,51 @@ fn challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-pub(super) async fn authorize(http: &Http<'_>, client: &Client) -> Result<Tokens, String> {
+pub(super) async fn authorize(http: &Http<'_>, credentials: &Auth<'_>) -> Result<Tokens, String> {
+    let client = credentials.client;
     let mut auth = https(client.authorization_url.as_ref().ok_or(INVALID)?)?;
     if client.issuer.is_none() && auth.origin() != https(&client.token_url)?.origin() {
         return Err(INVALID.into());
     }
     let state = nonce()?;
     let verifier = nonce()?;
-    let (redirect, code) = if http.responses.is_some() {
-        ("http://127.0.0.1:49152/callback".into(), "synthetic".into())
+    let listener = if http.responses.is_some() {
+        None
     } else {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|_| FAILED)?;
-        let host = listener.local_addr().map_err(|_| FAILED)?.to_string();
-        let redirect = format!("http://{host}/callback");
-        auth.query_pairs_mut()
-            .append_pair("response_type", "code")
-            .append_pair("client_id", &client.client_id)
-            .append_pair("redirect_uri", &redirect)
-            .append_pair("scope", &client.scopes.join(" "))
-            .append_pair("state", &state)
-            .append_pair("code_challenge", &challenge(&verifier))
-            .append_pair("code_challenge_method", "S256");
-        if auth.as_str().len() > 8192 {
-            return Err(INVALID.into());
-        }
+        Some(listener)
+    };
+    let host = match &listener {
+        Some(socket) => socket.local_addr().map_err(|_| FAILED)?.to_string(),
+        None => "127.0.0.1:49152".to_owned(),
+    };
+    let redirect = format!("http://{host}/callback");
+    auth.query_pairs_mut()
+        .extend_pairs(&client.authorization_params)
+        .append_pair("response_type", "code")
+        .append_pair("client_id", &client.client_id)
+        .append_pair("redirect_uri", &redirect)
+        .append_pair("scope", &client.scopes.join(" "))
+        .append_pair("state", &state)
+        .append_pair("code_challenge", &challenge(&verifier))
+        .append_pair("code_challenge_method", "S256");
+    if auth.as_str().len() > 8192 {
+        return Err(INVALID.into());
+    }
+    let code = if let Some(listener) = listener {
         crate::external_links::open_web_link(auth.into()).await?;
-        let code = receive(listener, &host, &state, client.issuer.as_deref()).await?;
-        (redirect, code)
+        receive(listener, &host, &state, client.issuer.as_deref()).await?
+    } else {
+        "synthetic".into()
     };
     let started = now()?;
     let (status, body) = http
-        .form(
-            &client.token_url,
+        .token(
+            credentials,
             &[
                 ("grant_type", "authorization_code"),
-                ("client_id", &client.client_id),
                 ("redirect_uri", &redirect),
                 ("code", &code),
                 ("code_verifier", &verifier),

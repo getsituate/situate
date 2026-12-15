@@ -14,9 +14,17 @@ struct Store {
     refreshing: std::sync::atomic::AtomicBool,
     revoking: std::sync::atomic::AtomicBool,
     removal: Removal,
+    password: Option<&'static str>,
+    pending_write: bool,
     replace_during_refresh: Option<&'static str>,
 }
 impl Credentials for Store {
+    async fn password(&self, name: &str) -> Result<String, String> {
+        self.password
+            .filter(|_| name == "app-key")
+            .map(String::from)
+            .ok_or(MISSING.into())
+    }
     fn set_revoking(&self, pending: bool) {
         self.revoking
             .store(pending, std::sync::atomic::Ordering::Relaxed);
@@ -40,6 +48,9 @@ impl Credentials for Store {
             .ok_or(MISSING.into())
     }
     async fn write(&self, name: &str, value: &str) -> Result<(), String> {
+        if self.pending_write {
+            std::future::pending::<()>().await;
+        }
         self.entries
             .lock()
             .unwrap()
@@ -56,6 +67,8 @@ impl Credentials for Store {
         Ok(())
     }
 }
+
+mod extensions;
 
 const DEVICE: &str = "https://login.example/device";
 const TOKEN: &str = "https://login.example/token";
