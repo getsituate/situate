@@ -155,34 +155,96 @@ test("rejects malformed chunks without retry and preserves the error if cleanup 
   ]);
 });
 
-test("stages a large byte buffer without a size field and reads the resulting body", async () => {
-  const call = vi
-    .fn()
-    .mockResolvedValueOnce("u")
-    .mockResolvedValueOnce(null)
-    .mockResolvedValueOnce(null)
-    .mockResolvedValueOnce(reply)
-    .mockResolvedValueOnce("b2s=")
-    .mockResolvedValueOnce(null);
-  const result = await create(call).http.request({
-    url,
-    method: "PUT",
-    uploadMode: "staged",
-    auth,
-    body: new Uint8Array(limit + 1),
-  });
-  expect(await result.text()).toBe("ok");
-  expect(call.mock.calls).toEqual([
-    ["openUpload", { url, method: "PUT", auth }],
-    ["write", { id: "u", chunk: btoa("\0".repeat(limit)) }],
-    ["write", { id: "u", chunk: "AA==" }],
-    ["finish", { id: "u" }],
-    ["read", { id: "response" }],
-    ["read", { id: "response" }],
-  ]);
+test.each(["PUT", "REPORT", "PROPFIND"])(
+  "stages a large %s body without a size field and reads the response",
+  async (method) => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce("u")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValueOnce("b2s=")
+      .mockResolvedValueOnce(null);
+    const result = await create(call).http.request({
+      url,
+      method,
+      uploadMode: "staged",
+      auth,
+      body: new Uint8Array(limit + 1),
+    });
+    expect(await result.text()).toBe("ok");
+    expect(call.mock.calls).toEqual([
+      ["openUpload", { url, method, auth }],
+      ["write", { id: "u", chunk: btoa("\0".repeat(limit)) }],
+      ["write", { id: "u", chunk: "AA==" }],
+      ["finish", { id: "u" }],
+      ["read", { id: "response" }],
+      ["read", { id: "response" }],
+    ]);
+  },
+);
+
+test.each(["REPORT", "PROPFIND", "SEARCH", "X-Sync.v2"])(
+  "streams %s with the original method, headers and idle deadline",
+  async (method) => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce("u")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...reply, status: 207 })
+      .mockResolvedValueOnce(null);
+    async function* xml() {
+      yield new TextEncoder().encode("<doc/>");
+    }
+    const input = {
+      url,
+      method,
+      headers: { Depth: "1", "Content-Type": "application/xml" },
+      idleTimeoutMs: 120_000,
+    };
+    const result = await create(call).http.request({ ...input, body: xml() });
+    expect(result.status).toBe(207);
+    await result.close();
+    expect(call.mock.calls).toEqual([
+      ["openStream", input],
+      ["writeStream", { id: "u", chunk: "PGRvYy8+" }],
+      ["finishStream", { id: "u" }],
+      ["abort", { id: "response" }],
+    ]);
+  },
+);
+
+test("rejects malformed or blocked methods and invalid deadlines before pulling data", async () => {
+  const call = vi.fn();
+  const { http } = create(call);
+  const next = vi.fn();
+  const body = { [Symbol.asyncIterator]: () => ({ next }) };
+  for (const method of [
+    "",
+    "cOnNeCt",
+    "trace",
+    "TRACK",
+    "Pri",
+    "A B",
+    "A/B",
+    "A\n",
+    "head",
+  ]) {
+    await expect(http.request({ url, method, body })).rejects.toThrow(
+      "ipc_invalid_arguments",
+    );
+  }
+  for (const idleTimeoutMs of [0, -1, 0.1, 3_600_001, Infinity, NaN]) {
+    await expect(http.request({ url, idleTimeoutMs })).rejects.toThrow(
+      "ipc_invalid_arguments",
+    );
+  }
+  expect(next).not.toHaveBeenCalled();
+  expect(call).not.toHaveBeenCalled();
 });
 
-test("invalid sources, empty chunks, redirects and non-write uploads fail before sending", async () => {
+test("invalid sources, empty chunks, redirects and HEAD uploads fail before sending", async () => {
   const call = vi.fn();
   const { http } = create(call);
   async function* emptyChunk() {
@@ -197,7 +259,7 @@ test("invalid sources, empty chunks, redirects and non-write uploads fail before
     "ipc_invalid_arguments",
   );
   await expect(
-    http.request({ url, method: "REPORT", body: new Uint8Array(limit + 1) }),
+    http.request({ url, method: "HEAD", body: new Uint8Array(limit + 1) }),
   ).rejects.toThrow("ipc_invalid_arguments");
   await expect(
     http.request({

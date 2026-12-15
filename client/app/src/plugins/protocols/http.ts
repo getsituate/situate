@@ -23,30 +23,41 @@ export type HttpWriteMethod =
   | "COPY"
   | "MOVE"
   | "LOCK"
-  | "UNLOCK";
-
-const uploadMethods: ReadonlySet<string> = new Set<HttpWriteMethod>([
-  "POST",
-  "PUT",
-  "PATCH",
-  "DELETE",
-  "PROPPATCH",
-  "MKCOL",
-  "MKCALENDAR",
-  "COPY",
-  "MOVE",
-  "LOCK",
-  "UNLOCK",
-]);
+  | "UNLOCK"
+  | "ACL"
+  | "BIND"
+  | "REBIND"
+  | "UNBIND"
+  | "MKREDIRECTREF"
+  | "UPDATEREDIRECTREF"
+  | "ORDERPATCH"
+  | "VERSION-CONTROL"
+  | "CHECKOUT"
+  | "CHECKIN"
+  | "UNCHECKOUT"
+  | "UPDATE"
+  | "LABEL"
+  | "MERGE"
+  | "MKWORKSPACE"
+  | "MKACTIVITY"
+  | "BASELINE-CONTROL";
 
 export type HttpMethod =
-  "GET" | "HEAD" | "OPTIONS" | "PROPFIND" | "REPORT" | HttpWriteMethod;
+  | "GET"
+  | "HEAD"
+  | "OPTIONS"
+  | "PROPFIND"
+  | "REPORT"
+  | "SEARCH"
+  | HttpWriteMethod
+  | (string & {});
 
 export interface HttpOptions {
   url: string;
   method?: HttpMethod;
   headers?: Record<string, string>;
   followSameOrigin?: boolean;
+  idleTimeoutMs?: number;
   auth?: { type: "oauth"; connection: string };
   body?: string | ByteSource;
   uploadMode?: "direct" | "staged";
@@ -190,23 +201,35 @@ export function create(call: ProtocolCall): Services {
         headers,
         auth,
         followSameOrigin,
+        idleTimeoutMs,
         body,
         uploadMode,
       }) {
         const target = {
           url,
           ...(method !== undefined && { method }),
+          ...(idleTimeoutMs !== undefined && { idleTimeoutMs }),
           ...(headers !== undefined && { headers }),
           ...(auth !== undefined && { auth }),
         };
+        if (
+          (idleTimeoutMs !== undefined &&
+            (!Number.isInteger(idleTimeoutMs) ||
+              idleTimeoutMs < 1 ||
+              idleTimeoutMs > 3_600_000)) ||
+          (method !== undefined &&
+            (typeof method !== "string" ||
+              !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method) ||
+              /^(CONNECT|TRACE|TRACK|PRI)$/i.test(method)))
+        )
+          throw serviceError("ipc_invalid_arguments");
         const source =
           typeof body === "string" ? new TextEncoder().encode(body) : body;
         if (
           (uploadMode !== undefined &&
             uploadMode !== "direct" &&
             uploadMode !== "staged") ||
-          (source !== undefined &&
-            (!method || method === "GET" || method === "HEAD"))
+          (source !== undefined && (!method || /^(GET|HEAD)$/i.test(method)))
         )
           throw serviceError("ipc_invalid_arguments");
         if (
@@ -222,8 +245,7 @@ export function create(call: ProtocolCall): Services {
             }),
           );
         }
-        if (!method || !uploadMethods.has(method) || followSameOrigin)
-          throw serviceError("ipc_invalid_arguments");
+        if (followSameOrigin) throw serviceError("ipc_invalid_arguments");
         return response(
           call,
           await upload(target, source, uploadMode === "staged"),
