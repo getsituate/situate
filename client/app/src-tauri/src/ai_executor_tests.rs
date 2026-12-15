@@ -1486,7 +1486,32 @@ fn executor_controls_remain_authorized_while_lifecycle_admission_is_held() {
 }
 
 #[tokio::test]
-async fn plugin_host_socket_close_interrupts_a_serialized_read_and_revocation_drops_idle_sockets() {
+async fn pending_socket_reads_allow_writes_but_writes_remain_serialized() {
+    let owner = invocation();
+    for (read, write) in [
+        (
+            json!({"operation":"socketRead"}),
+            json!({"operation":"socketWrite"}),
+        ),
+        (
+            json!({"operation":"protocol","protocol":"websocket","request":{"action":"receive"}}),
+            json!({"operation":"protocol","protocol":"websocket","request":{"action":"send"}}),
+        ),
+    ] {
+        let _read = owner.operation_permit(&read).await;
+        let mut first = Box::pin(owner.operation_permit(&write));
+        let std::task::Poll::Ready(permit) = futures_util::poll!(&mut first) else {
+            panic!("write blocked behind receive");
+        };
+        let mut second = Box::pin(owner.operation_permit(&write));
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(permit);
+        assert!(futures_util::poll!(&mut second).is_ready());
+    }
+}
+
+#[tokio::test]
+async fn plugin_host_socket_close_interrupts_a_read_and_revocation_drops_idle_sockets() {
     use tokio::io::AsyncReadExt;
     let generation = generation();
     let owner = Arc::new(invocation());
@@ -1504,7 +1529,7 @@ async fn plugin_host_socket_close_interrupts_a_serialized_read_and_revocation_dr
     let (_peer, _) = listener.accept().await.unwrap();
     let read = json!({"operation":"socketRead","socketId":id,"maxBytes":1});
     owner.admit_host("1", &read).unwrap();
-    let gate = owner.operation_gate.lock().await;
+    let gate = owner.operation_permit(&read).await;
     let mut pending = Box::pin(owner.network.execute(
         serde_json::from_value(read).unwrap(),
         None,

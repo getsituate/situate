@@ -153,6 +153,19 @@ impl Invocation {
         }
     }
 
+    async fn operation_permit(&self, request: &Value) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        // A peer may wait for a write before replying. Socket readers synchronize
+        // on their transport, not on the gate that would also block that write.
+        if request["operation"] == "socketRead"
+            || (request["operation"] == "protocol"
+                && request["protocol"] == "websocket"
+                && request["request"]["action"] == "receive")
+        {
+            return None;
+        }
+        Some(self.operation_gate.lock().await)
+    }
+
     fn admit_host(&self, request_id: &str, request: &Value) -> Result<(), String> {
         lock(&self.state)?.admit(request_id, self.cancel.is_cancelled())?;
         // Signal a pending read before the close itself queues behind the operation gate.
@@ -925,7 +938,7 @@ impl Workspace {
                 let workspace = self.clone();
                 tauri::async_runtime::spawn(async move {
                     let request = message["request"].clone();
-                    let _operation_gate = invocation.operation_gate.lock().await;
+                    let _operation_gate = invocation.operation_permit(&request).await;
                     use futures_util::FutureExt;
                     let mut outcome = std::panic::AssertUnwindSafe(workspace.host_request(
                         &generation,
