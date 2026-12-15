@@ -1,6 +1,9 @@
 use super::{
-    CHANGED, FAILED, Filters, IDLE, LIMIT, Message, MessageDataItem, NonZeroU32, Request, Result,
-    STANDARD, Session, Value, json, session::Stream,
+    CHANGED, FAILED, Filters, LIMIT, Message, MessageDataItem, NonZeroU32, Request, Result,
+    STANDARD, Session, Value,
+    exchange::{Exchange, Staging, Writes},
+    json,
+    session::Stream,
 };
 use base64::Engine as _;
 use imap_codec::imap_types::response::Data;
@@ -14,6 +17,7 @@ const BLOCK: u32 = 512 * 1024;
 const WINDOW: u32 = 4096;
 
 enum Cursor {
+    Exchange(Exchange),
     Raw {
         uid: NonZeroU32,
         size: Option<u32>,
@@ -50,6 +54,7 @@ impl Cursor {
     async fn read(&mut self, session: &mut Session<Stream>) -> Result<(Value, bool)> {
         session.reset_budget();
         match self {
+            Self::Exchange(exchange) => exchange.page(session).await,
             Self::Raw { uid, size, offset } => {
                 let (total, bytes) = partial(session, *uid, *offset).await?;
                 if size.replace(total).is_some_and(|prior| prior != total) {
@@ -140,9 +145,11 @@ async fn partial(
 struct Active {
     id: Uuid,
     _permit: OwnedSemaphorePermit,
+    timeout: std::time::Duration,
     check: bool,
     session: Session<Stream>,
     cursors: Vec<(Uuid, Cursor)>,
+    staging: Staging,
 }
 
 impl Active {
@@ -181,13 +188,15 @@ struct Parked {
 pub(super) struct Streams {
     active: Arc<Mutex<Vec<Parked>>>,
     slots: Arc<Semaphore>,
+    writes: Arc<Mutex<Writes>>,
 }
 
 impl Default for Streams {
     fn default() -> Self {
         Self {
             active: Arc::default(),
-            slots: Arc::new(Semaphore::new(2)),
+            slots: Arc::new(Semaphore::new(super::SLOTS)),
+            writes: Arc::default(),
         }
     }
 }
@@ -205,11 +214,16 @@ impl Streams {
             .map_err(|_| LIMIT.into())
     }
 
-    pub(super) fn stop(&self) {
+    pub(super) fn write_pending(&self) -> bool {
+        self.writes.lock().map_or(true, |state| state.pending())
+    }
+
+    pub(super) fn stop(&self) -> bool {
         self.slots.close();
         if let Ok(mut active) = self.active.lock() {
             active.clear();
         }
+        self.writes.lock().map_or(true, |mut state| state.stop())
     }
 
     pub(super) fn open(
@@ -217,6 +231,7 @@ impl Streams {
         session: Session<Stream>,
         check: bool,
         permit: OwnedSemaphorePermit,
+        timeout: std::time::Duration,
     ) -> Result<Value> {
         let id = Uuid::new_v4();
         self.park(Active {
@@ -224,7 +239,9 @@ impl Streams {
             session,
             check,
             _permit: permit,
+            timeout,
             cursors: Vec::new(),
+            staging: Staging::default(),
         })?;
         Ok(json!({"id":id}))
     }
@@ -265,6 +282,10 @@ impl Streams {
             .position(|(key, _)| *key == id)
             .ok_or(FAILED)?;
         let (_, cursor) = active.cursors.swap_remove(index);
+        if release && matches!(cursor, Cursor::Exchange(_)) {
+            // An unread response may contain a literal or a tagged failure.
+            return Ok(Value::Null);
+        }
         let value = if release {
             Value::Null
         } else {
@@ -280,7 +301,9 @@ impl Streams {
             Request::Next { id } => return self.next(*id, check).await,
             Request::Release { id } => return self.advance(*id, check, true).await,
             Request::Close { id } => return self.close(*id, check),
-            Request::Search { id, .. }
+            Request::Stage { id, .. }
+            | Request::Command { id, .. }
+            | Request::Search { id, .. }
             | Request::FetchRaw { id, .. }
             | Request::ListMailboxes { id }
             | Request::FetchMetadata { id, .. } => *id,
@@ -289,7 +312,33 @@ impl Streams {
         // a pending read discards the socket and any remaining response bytes.
         let mut active = self.take(check, |entry| entry.id == id)?;
         active.session.reset_budget();
+        if active
+            .cursors
+            .iter()
+            .any(|(_, c)| matches!(c, Cursor::Exchange(_)))
+        {
+            return Err(LIMIT.into());
+        }
         let value = match request {
+            Request::Stage {
+                index, start, data, ..
+            } => {
+                if !active.cursors.is_empty() {
+                    return Err(LIMIT.into());
+                }
+                active.staging.push(index, start, data).await?;
+                Value::Null
+            }
+            Request::Command { command, .. } => {
+                if !active.cursors.is_empty() {
+                    return Err(LIMIT.into());
+                }
+                let staging = std::mem::take(&mut active.staging);
+                let exchange = command
+                    .start(&mut active.session, staging, &self.writes)
+                    .await?;
+                active.page(Cursor::Exchange(exchange)).await?
+            }
             Request::ListMailboxes { .. } => super::list(&mut active.session).await?,
             Request::Search { query, .. } => {
                 if !active.cursors.is_empty() {
@@ -318,7 +367,7 @@ impl Streams {
             return Err(super::super::CANCELLED.into());
         }
         let id = entry.id;
-        let expires = Instant::now() + IDLE;
+        let expires = Instant::now() + entry.timeout;
         let timer = CancellationToken::new();
         active.push(Parked {
             active: entry,

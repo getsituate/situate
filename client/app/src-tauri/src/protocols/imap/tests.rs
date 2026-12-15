@@ -1,3 +1,5 @@
+mod exchange;
+
 use super::*;
 use base64::Engine as _;
 use tokio::io::join;
@@ -26,6 +28,7 @@ fn open(state: &State, io: impl session::Transport + 'static) -> Uuid {
             Session::new(Box::new(io)),
             true,
             state.streams.reserve().unwrap(),
+            IDLE,
         )
         .unwrap())
 }

@@ -1,5 +1,10 @@
 import { expect, it, vi } from "vitest";
-import { create, type ImapConnection, type ImapMessage } from "./imap";
+import {
+  create,
+  session as resume,
+  type ImapConnection,
+  type ImapMessage,
+} from "./imap";
 import { protocolCall } from "./transport";
 import { create as createMail } from "./outbox";
 
@@ -47,7 +52,7 @@ it("awaits cursor release before reusing a session after a bounded parse fails",
 });
 
 async function open() {
-  const request = vi.fn().mockResolvedValueOnce({ id });
+  const request = vi.fn().mockResolvedValue(null).mockResolvedValueOnce({ id });
   const { imap } = create(protocolCall("imap", request));
   const options = { ...connection, password: "discard" };
   const session = await imap.connect(options);
@@ -62,6 +67,246 @@ async function open() {
     calls: () => request.mock.calls.slice(1).map(([call]) => call.request),
   };
 }
+
+function replies(request: ReturnType<typeof vi.fn>, ...lines: string[]) {
+  for (const [index, line] of lines.entries()) {
+    request.mockResolvedValueOnce({
+      id: index === lines.length - 1 ? null : "page",
+      value: { line },
+    });
+  }
+}
+
+it("resumes a leased session by id and bounds both idle periods", async () => {
+  const request = vi.fn().mockResolvedValueOnce({ id });
+  const call = protocolCall("imap", request);
+  const { imap } = create(call);
+  await expect(
+    imap.connect({ ...connection, idleTimeoutMs: 1800001 }),
+  ).rejects.toThrow();
+  await imap.connect({ ...connection, idleTimeoutMs: 1800000 });
+  expect(request.mock.calls[0]![0].request.input.connection.idleTimeoutMs).toBe(
+    1800000,
+  );
+  const session = resume(call, id);
+  replies(request, "* 5 EXISTS", "X OK done");
+  expect(await session.idle(1740000)).toEqual({
+    lines: ["* 5 EXISTS"],
+    completion: "X OK done",
+  });
+  expect(request.mock.calls[1]![0].request.input).toMatchObject({
+    id,
+    command: { lines: ["IDLE"], idleMs: 1740000 },
+  });
+  expect(() => session.idle(1740001)).toThrow();
+});
+
+it("uses the selected UID epoch and distinguishes UNSELECT, CLOSE and UID EXPUNGE", async () => {
+  const { session, request, calls } = await open();
+  replies(
+    request,
+    "* 5 EXISTS",
+    "* OK [UIDVALIDITY 7] valid",
+    "* OK [HIGHESTMODSEQ 9007199254740993] modseq",
+    "X OK [READ-WRITE] done",
+  );
+  const selected = await session.select("INBOX", { condstore: true });
+  expect(selected).toMatchObject({
+    readOnly: false,
+    uidValidity: 7,
+    exists: 5,
+    highestModSeq: "9007199254740993",
+  });
+  for (let i = 0; i < 3; i++) replies(request, "X OK done");
+  await session.storeFlags(
+    message,
+    "add",
+    ["\\Deleted"],
+    selected.highestModSeq,
+  );
+  await session.uidExpunge(message);
+  await session.unselect();
+  replies(
+    request,
+    "* 1 EXISTS",
+    "* OK [UIDVALIDITY 7] valid",
+    "X OK [READ-ONLY] done",
+  );
+  const commands = () =>
+    calls()
+      .filter((r) => r.action === "command")
+      .map((r) => r.input.command);
+  expect(commands().map((c) => c.lines[0])).toEqual([
+    'SELECT "INBOX" (CONDSTORE)',
+    "UID STORE 42 (UNCHANGEDSINCE 9007199254740993) +FLAGS (\\Deleted)",
+    "UID EXPUNGE 42",
+    "UNSELECT",
+  ]);
+  expect(commands()[1].target).toEqual({ mailbox: "INBOX", uidValidity: 7 });
+  const examined = await session.examine("INBOX");
+  expect(examined.readOnly).toBe(true);
+  replies(request, "X OK done");
+  await session.closeMailbox(examined);
+  expect(commands().at(-1)).toMatchObject({
+    lines: ["CLOSE"],
+    write: true,
+    invalidate: true,
+  });
+});
+
+it("retains compact COPYUID ranges and never widens a missing expunge target", async () => {
+  const { session, request, calls } = await open();
+  replies(
+    request,
+    "* OK [COPYUID 9 42:43 88:89] moved",
+    "* 3 EXPUNGE",
+    "X OK done",
+  );
+  const target = { mailbox: "INBOX", uidValidity: 7, uids: [42, 43] };
+  expect(await session.move(target, "Archive")).toMatchObject({
+    copyUid: { uidValidity: 9, source: "42:43", destination: "88:89" },
+  });
+  expect(calls()[0].input.command.lines).toEqual(['UID MOVE 42,43 "Archive"']);
+  await expect(session.expunge(undefined!)).rejects.toThrow();
+  expect(calls().map((r) => r.action)).toEqual([
+    "command",
+    "next",
+    "next",
+    "close",
+  ]);
+});
+
+it("negotiates optional features and issues extended LIST and UID SEARCH", async () => {
+  const { session, request, calls } = await open();
+  replies(request, "* CAPABILITY IMAP4rev2 ENABLE QRESYNC", "X OK done");
+  replies(request, "* ENABLED QRESYNC", "X OK done");
+  replies(request, "X OK done");
+  replies(request, '* ESEARCH (TAG "X") UID ALL 42:43', "X OK done");
+  expect(await session.capabilities()).toEqual([
+    "IMAP4rev2",
+    "ENABLE",
+    "QRESYNC",
+  ]);
+  expect(await session.enable(["QRESYNC"])).toEqual(["QRESYNC"]);
+  const results = [];
+  for await (const response of session.list({
+    select: ["SPECIAL-USE"],
+    status: ["MESSAGES", "UIDNEXT"],
+  }))
+    results.push(response);
+  for await (const response of session.uidSearch(
+    message,
+    [{ atom: "OR" }, { atom: "UNSEEN" }, { atom: "FROM" }, "reader"],
+    ["ALL"],
+  ))
+    results.push(response);
+  expect(results[1]).toEqual({ line: '* ESEARCH (TAG "X") UID ALL 42:43' });
+  expect(
+    calls()
+      .filter((r) => r.action === "command")
+      .map((r) => r.input.command.lines[0]),
+  ).toEqual([
+    "CAPABILITY",
+    "ENABLE QRESYNC",
+    'LIST (SPECIAL-USE) "" "*" RETURN (STATUS (MESSAGES UIDNEXT))',
+    'UID SEARCH RETURN (ALL) OR UNSEEN FROM "reader"',
+  ]);
+});
+
+it("stages MIME bytes before APPEND and returns the UIDPLUS identity", async () => {
+  const { session, request, calls } = await open();
+  request.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+  replies(request, "X OK [APPENDUID 7 42] stored");
+  async function* source() {
+    yield Uint8Array.of(255, 13);
+    yield Uint8Array.of(10);
+  }
+  expect(
+    await session.append("INBOX", source(), { flags: ["\\Draft"] }),
+  ).toMatchObject({ message });
+  expect(calls()).toEqual([
+    { action: "stage", input: { id, index: 0, start: true, data: "/w0=" } },
+    { action: "stage", input: { id, index: 0, start: false, data: "Cg==" } },
+    {
+      action: "command",
+      input: {
+        id,
+        command: { lines: ['APPEND "INBOX" (\\Draft) ', ""], write: true },
+      },
+    },
+  ]);
+});
+
+it("never dispatches a truncated APPEND or retries an uncertain one", async () => {
+  const { session, request, calls } = await open();
+  request.mockResolvedValue(null);
+  async function* broken() {
+    yield Uint8Array.of(1);
+    throw new Error("producer stopped");
+  }
+  await expect(session.append("Drafts", broken())).rejects.toThrow(
+    "producer stopped",
+  );
+  expect(calls().map((r) => r.action)).toEqual(["stage", "close"]);
+  const second = await open();
+  second.request.mockResolvedValueOnce(null).mockRejectedValueOnce(
+    Object.assign(new Error("native.plugins.imapUncertain"), {
+      outcome: "unknown",
+    }),
+  );
+  await expect(
+    second.session.append("Drafts", Uint8Array.of(1)),
+  ).rejects.toMatchObject({ outcome: "unknown" });
+  await expect(second.session.noop()).rejects.toThrow(
+    "native.plugins.imapFailed",
+  );
+  expect(second.calls().map((r) => r.action)).toEqual([
+    "stage",
+    "command",
+    "close",
+  ]);
+});
+
+it("streams a binary section without interpreting the payload as a tagged response", async () => {
+  const { session, request, calls } = await open();
+  request
+    .mockResolvedValueOnce({
+      id: "p",
+      value: { line: "* 1 FETCH (BINARY[1] ~{2}" },
+    })
+    .mockResolvedValueOnce({ id: "q", value: { data: "AP8=" } });
+  replies(request, " UID 42)", "X OK done");
+  const events = [];
+  for await (const event of session.fetch(message, [
+    { section: "1", binary: true, offset: 0, count: 2 },
+  ]))
+    events.push(event);
+  expect(events).toEqual([
+    { line: "* 1 FETCH (BINARY[1] ~{2}" },
+    { data: Uint8Array.of(0, 255) },
+    { line: " UID 42)" },
+    { line: "X OK done", tagged: true },
+  ]);
+  expect(calls()[0].input.command.lines).toEqual([
+    "UID FETCH 42 (BINARY.PEEK[1]<0.2>)",
+  ]);
+});
+
+it("quotes extension arguments, rejects injected commands and closes abandoned streams", async () => {
+  const { session, request, calls } = await open();
+  replies(request, "* X-REPLY yes", "X OK done");
+  const events = session.command("X-TEST", [[{ atom: "TOKEN" }, 'a"b']]);
+  const iterator = events[Symbol.asyncIterator]();
+  expect((await iterator.next()).value).toEqual({ line: "* X-REPLY yes" });
+  await iterator.return!();
+  expect(calls()[0].input.command.lines).toEqual(['X-TEST (TOKEN "a\\"b")']);
+  expect(calls()[1].action).toBe("close");
+  await expect(session.noop()).rejects.toThrow();
+  const next = await open();
+  const injected = next.session.command("X-BAD", [{ atom: "ok\r\nX EXPUNGE" }]);
+  await expect(injected[Symbol.asyncIterator]().next()).rejects.toThrow();
+  expect(next.calls().map((r) => r.action)).toEqual(["close"]);
+});
 
 it("uses one authenticated session for a paged search with nested reads", async () => {
   const { session, request, calls } = await open();

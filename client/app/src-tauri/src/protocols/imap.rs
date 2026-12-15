@@ -1,3 +1,4 @@
+mod exchange;
 mod session;
 mod stream;
 #[cfg(test)]
@@ -20,6 +21,7 @@ const CHANGED: &str = "native.plugins.imapIdentityChanged";
 const AUTH: &str = "native.plugins.imapAuthFailed";
 const TLS: &str = "native.plugins.tlsFailed";
 const LIMIT: &str = "native.plugins.networkLimit";
+pub(super) const SLOTS: usize = 2;
 const MAX_RAW: usize = 1_048_576;
 const TIMEOUT: &str = "native.plugins.protocolTimeout";
 const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -44,14 +46,43 @@ pub(super) struct State {
     deny_unknown_fields
 )]
 enum Request {
-    Connect { connection: Connection },
-    ListMailboxes { id: Uuid },
-    Search { id: Uuid, query: Filters },
-    FetchMetadata { id: Uuid, message: Message },
-    FetchRaw { id: Uuid, message: Message },
-    Next { id: Uuid },
-    Release { id: Uuid },
-    Close { id: Uuid },
+    Connect {
+        connection: Connection,
+    },
+    Stage {
+        id: Uuid,
+        index: usize,
+        start: bool,
+        data: String,
+    },
+    Command {
+        id: Uuid,
+        command: exchange::Command,
+    },
+    ListMailboxes {
+        id: Uuid,
+    },
+    Search {
+        id: Uuid,
+        query: Filters,
+    },
+    FetchMetadata {
+        id: Uuid,
+        message: Message,
+    },
+    FetchRaw {
+        id: Uuid,
+        message: Message,
+    },
+    Next {
+        id: Uuid,
+    },
+    Release {
+        id: Uuid,
+    },
+    Close {
+        id: Uuid,
+    },
 }
 
 #[derive(Deserialize)]
@@ -62,6 +93,8 @@ struct Connection {
     security: Security,
     username: String,
     credential: String,
+    #[serde(rename = "idleTimeoutMs")]
+    idle_timeout_ms: Option<u64>,
     #[serde(default)]
     auth: Auth,
 }
@@ -83,6 +116,19 @@ struct Filters {
     unseen: bool,
     subject: Option<String>,
     from: Option<String>,
+    to: Option<String>,
+    cc: Option<String>,
+    bcc: Option<String>,
+    body: Option<String>,
+    text: Option<String>,
+    before: Option<String>,
+    since: Option<String>,
+    smaller: Option<u32>,
+    larger: Option<u32>,
+    flagged: Option<bool>,
+    deleted: Option<bool>,
+    answered: Option<bool>,
+    draft: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -110,10 +156,48 @@ fn quoted(value: &str) -> Result<String> {
 impl Filters {
     fn validate(&self) -> Result<()> {
         quoted(&self.mailbox)?;
-        for field in [&self.subject, &self.from].into_iter().flatten() {
-            quoted(field)?;
-        }
+        self.criteria()?;
         Ok(())
+    }
+
+    fn criteria(&self) -> Result<String> {
+        let mut command = String::new();
+        if self.unseen {
+            command.push_str(" UNSEEN");
+        }
+        for (key, value) in [
+            (" SUBJECT ", &self.subject),
+            (" FROM ", &self.from),
+            (" TO ", &self.to),
+            (" CC ", &self.cc),
+            (" BCC ", &self.bcc),
+            (" BODY ", &self.body),
+            (" TEXT ", &self.text),
+            (" BEFORE ", &self.before),
+            (" SINCE ", &self.since),
+        ] {
+            if let Some(value) = value {
+                command.push_str(key);
+                command.push_str(&quoted(value)?);
+            }
+        }
+        for (key, size) in [("SMALLER", self.smaller), ("LARGER", self.larger)] {
+            if let Some(size) = size {
+                command.push_str(&format!(" {key} {size}"));
+            }
+        }
+        for (key, flag) in [
+            ("FLAGGED", self.flagged),
+            ("DELETED", self.deleted),
+            ("ANSWERED", self.answered),
+            ("DRAFT", self.draft),
+        ] {
+            if let Some(set) = flag {
+                command.push_str(if set { " " } else { " UN" });
+                command.push_str(key);
+            }
+        }
+        Ok(command)
     }
 
     async fn search<S: AsyncRead + AsyncWrite + Unpin>(
@@ -122,16 +206,7 @@ impl Filters {
         low: u32,
         high: u32,
     ) -> Result<Vec<NonZeroU32>> {
-        let mut command = format!("S UID SEARCH {low}:{high}");
-        if self.unseen {
-            command.push_str(" UNSEEN");
-        }
-        for (key, value) in [(" SUBJECT ", &self.subject), (" FROM ", &self.from)] {
-            if let Some(value) = value {
-                command.push_str(key);
-                command.push_str(&quoted(value)?);
-            }
-        }
+        let command = format!("S UID SEARCH {low}:{high}{}", self.criteria()?);
         let mut matches = None;
         session
             .command(&command, |data| {
@@ -154,6 +229,12 @@ impl Filters {
 impl Connection {
     fn validate(&self) -> Result<()> {
         ServerName::try_from(self.host.as_str()).map_err(|_| TLS)?;
+        if self
+            .idle_timeout_ms
+            .is_some_and(|ms| !(1..=1_800_000).contains(&ms))
+        {
+            return Err(LIMIT.into());
+        }
         if self.username.is_empty()
             || self.username.len() > 1024
             || self.username.contains(char::is_control)
@@ -250,8 +331,12 @@ fn fetch<'a>(
 }
 
 impl State {
-    pub(super) fn stop(&self) {
-        self.streams.stop();
+    pub(super) fn write_pending(&self) -> bool {
+        self.streams.write_pending()
+    }
+
+    pub(super) fn stop(&self) -> bool {
+        self.streams.stop()
     }
 
     pub(super) async fn execute(
@@ -267,6 +352,9 @@ impl State {
         };
         connection.validate()?;
         let permit = self.streams.reserve()?;
+        let timeout = connection
+            .idle_timeout_ms
+            .map_or(IDLE, std::time::Duration::from_millis);
         let security = match connection.security {
             Security::Tls => "tls",
             Security::StartTls => "starttls",
@@ -296,10 +384,12 @@ impl State {
                 std::io::Cursor::new(response.body.clone().into_bytes()),
                 tokio::io::sink(),
             );
-            return self.streams.open(Session::new(Box::new(io)), true, permit);
+            return self
+                .streams
+                .open(Session::new(Box::new(io)), true, permit, timeout);
         }
         let secret = bounded(credential()).await??;
         let session = session::connect(&connection, &secret).await?;
-        self.streams.open(session, false, permit)
+        self.streams.open(session, false, permit, timeout)
     }
 }
