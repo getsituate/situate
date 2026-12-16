@@ -24,12 +24,24 @@
 name: {{app.name}}
 options:
   bundleIdPrefix: {{app.identifier}}
+  postGenCommand: |
+    set -e
+    settings="{{app.name}}.xcodeproj/project.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings"
+    if [ -f "$settings" ] && [ "$(plutil -extract BuildSystemType raw "$settings" 2>/dev/null)" = Original ]; then
+      plutil -remove BuildSystemType "$settings"
+      if plutil -extract DisableBuildSystemDeprecationDiagnostic raw "$settings" >/dev/null 2>&1; then
+        plutil -remove DisableBuildSystemDeprecationDiagnostic "$settings"
+      fi
+    fi
   deploymentTarget:
     iOS: {{apple.ios-version}}
 fileGroups: [{{join file-groups}}]
 configs:
   debug: debug
   release: release
+settings:
+  base:
+    CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED: YES
 settingGroups:
   app:
     base:
@@ -110,12 +122,8 @@ targets:
     settings:
       base:
         ENABLE_BITCODE: false
-        ARCHS: [{{join ios-valid-archs}}]
-        VALID_ARCHS: {{~#each ios-valid-archs}} {{this}} {{/each}}
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
         LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
-        ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
-        EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
       groups: [app]
     dependencies:
       - framework: {{ lib-output-file-name }}

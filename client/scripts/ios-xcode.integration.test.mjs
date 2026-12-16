@@ -23,6 +23,54 @@ function fixture(t) {
   return sessionPaths(root);
 }
 
+test(
+  "project generation clears Tauri's legacy build system without resetting workspace preferences",
+  { skip: process.platform !== "darwin" },
+  (t) => {
+    const { root } = fixture(t);
+    const shared = join(root, "app.xcodeproj/project.xcworkspace/xcshareddata");
+    mkdirSync(shared, { recursive: true });
+    const file = join(shared, "WorkspaceSettings.xcsettings");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        BuildSystemType: "Original",
+        DisableBuildSystemDeprecationDiagnostic: true,
+        DerivedDataCustomLocation: "Build",
+      }),
+    );
+    const template = readFileSync(
+      new URL("../app/src-tauri/ios-project.yml.template", import.meta.url),
+      "utf8",
+    );
+    const hook = template.match(
+      /^ {2}postGenCommand: \|\n((?: {4}.*\n)+)/m,
+    )?.[1];
+    assert.ok(hook);
+    for (let i = 0; i < 2; i++) {
+      const result = spawnSync(
+        "/bin/sh",
+        ["-c", hook.replace("{{app.name}}", "app")],
+        {
+          cwd: root,
+          encoding: "utf8",
+        },
+      );
+      assert.equal(result.status, 0, result.stderr);
+    }
+    const settings = spawnSync(
+      "plutil",
+      ["-convert", "json", "-o", "-", file],
+      {
+        encoding: "utf8",
+      },
+    );
+    assert.deepEqual(JSON.parse(settings.stdout), {
+      DerivedDataCustomLocation: "Build",
+    });
+  },
+);
+
 test("frontend servers hold distinct loopback ports with matching HMR transport", async (t) => {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const paths = sessionPaths(root);
