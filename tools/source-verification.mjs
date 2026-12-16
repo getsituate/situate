@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { aggregateReceipts, validatePlan } from "./pipeline-state.mjs";
-import { validateSourceVerificationReuse } from "./source-verification-evidence.mjs";
+import {
+  nativeSourceReceipts,
+  validateSourceVerificationReuse,
+} from "./source-verification-evidence.mjs";
 
 const revision = /^[a-f0-9]{40}$/;
 const sha256 = /^[a-f0-9]{64}$/;
@@ -12,6 +15,29 @@ const sameKeys = (value, keys) =>
 
 export function buildSourceVerification(plan, receipts) {
   const aggregate = aggregateReceipts(plan, receipts);
+  const native = receipts.find(
+    (receipt) => receipt.kind === "pull-request-coverage",
+  );
+  if (native) {
+    return validateSourceVerification(
+      {
+        ...aggregate,
+        schemaVersion: 3,
+        plan,
+        pullRequestCoverage: native.coverage,
+        results: receipts.map((receipt) => ({
+          id: receipt.lane,
+          status: receipt.status,
+          exitCode: 0,
+          coverage:
+            receipt.kind === "pull-request-coverage"
+              ? "pull-requests"
+              : "executed",
+        })),
+      },
+      { source: plan.source },
+    );
+  }
   const reuse = receipts.filter(
     (receipt) => receipt.kind === "source-verification-reuse",
   );
@@ -50,7 +76,8 @@ export function validateSourceVerification(
 ) {
   try {
     const mixed = verification?.schemaVersion === 2;
-    assert(mixed || verification?.schemaVersion === 1);
+    const perPull = verification?.schemaVersion === 3;
+    assert(mixed || perPull || verification?.schemaVersion === 1);
     sameKeys(verification, [
       "schemaVersion",
       "status",
@@ -59,6 +86,7 @@ export function validateSourceVerification(
       "lanes",
       "results",
       ...(mixed ? ["plan", "reuse"] : []),
+      ...(perPull ? ["plan", "pullRequestCoverage"] : []),
       ...(releaseInputsSha256 === undefined ? [] : ["releaseInputsSha256"]),
     ]);
     assert(
@@ -87,7 +115,7 @@ export function validateSourceVerification(
         .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
       [...lanes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
     );
-    if (mixed) {
+    if (mixed || perPull) {
       validatePlan(verification.plan);
       assert(
         verification.plan.source === source &&
@@ -99,6 +127,14 @@ export function validateSourceVerification(
           .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
         [...lanes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
       );
+    }
+    const native = perPull
+      ? nativeSourceReceipts(
+          verification.plan,
+          verification.pullRequestCoverage,
+        )
+      : [];
+    if (mixed) {
       assert(
         Array.isArray(verification.reuse) &&
           verification.reuse.length > 0 &&
@@ -117,8 +153,16 @@ export function validateSourceVerification(
         "status",
         "exitCode",
         ...(mixed ? ["coverage", "testedSHA"] : []),
+        ...(perPull ? ["coverage"] : []),
       ]);
       assert(result.status === "passed" && result.exitCode === 0);
+      if (perPull)
+        assert.equal(
+          result.coverage,
+          native.some(({ lane }) => lane === result.id)
+            ? "pull-requests"
+            : "executed",
+        );
       if (!mixed) continue;
       const reused = verification.reuse.filter(
         ({ lane }) => lane === result.id,

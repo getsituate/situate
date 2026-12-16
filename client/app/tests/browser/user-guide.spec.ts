@@ -281,6 +281,9 @@ test(
       },
     });
     await page.goto("/");
+    await expect(
+      page.getByRole("textbox", { name: "Nachricht", exact: true }),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Navigation öffnen" }).click();
     await page
       .getByRole("button", { name: "Einstellungen", exact: true })

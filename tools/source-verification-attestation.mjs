@@ -40,16 +40,17 @@ const executeDefault = (command, args, options) => {
  * identity. Workflow-authored predicate metadata is not an identity authority.
  * JSON field names follow gh 2.104.0 and sigstore-go's certificate.Summary.
  */
-export function verifySourceVerificationAttestation(
+export function verifyReleaseAttestation(
   jsonBytes,
-  {
-    runId,
-    runAttempt,
-    pullNumber,
-    environment = process.env,
-    execute = executeDefault,
-  } = {},
+  identity,
+  { environment = process.env, execute = executeDefault } = {},
 ) {
+  const match = /^actions-([1-9]\d*)-([1-9]\d*)$/.exec(identity.operationId);
+  assert(match, "Missing release workflow run and attempt.");
+  const runId = decimal(match[1]);
+  const runAttempt = decimal(match[2]);
+  const subject = `github-release-${decimal(identity.releaseId)}.json`;
+  const ref = "refs/heads/main";
   let directory;
   try {
     assert(
@@ -57,9 +58,6 @@ export function verifySourceVerificationAttestation(
         jsonBytes.length > 0 &&
         jsonBytes.length <= MAX_SOURCE_EVIDENCE_BYTES,
     );
-    runId = decimal(runId);
-    runAttempt = decimal(runAttempt);
-    pullNumber = decimal(pullNumber);
     const token = environment.GH_TOKEN ?? environment.GITHUB_TOKEN;
     assert(
       typeof token === "string" && token.length > 0 && !/[\r\n]/.test(token),
@@ -74,10 +72,9 @@ export function verifySourceVerificationAttestation(
     );
     for (const name of ["config", "home", "cache"])
       mkdirSync(join(directory, name), { mode: 0o700 });
-    const file = join(directory, "evidence.json");
+    const file = join(directory, subject);
     writeFileSync(file, jsonBytes, { mode: 0o600, flag: "wx" });
-    const ref = `refs/pull/${pullNumber}/merge`;
-    const signer = `${repository}/.github/workflows/verify.yml@${ref}`;
+    const signer = `${repository}/.github/workflows/release-macos.yml@${ref}`;
     const signerURI = `https://github.com/${signer}`;
     const invocationURI = `${repositoryURI}/actions/runs/${runId}/attempts/${runAttempt}`;
     const stdout = execute(
@@ -136,7 +133,7 @@ export function verifySourceVerificationAttestation(
         entries.length <= maxAttestations,
     );
     const subjectDigest = digest(jsonBytes);
-    const matches = [];
+    let matches = 0;
     for (const entry of entries) {
       try {
         const verified = entry.verificationResult;
@@ -151,19 +148,18 @@ export function verifySourceVerificationAttestation(
         );
         assert.equal(certificate.sourceRepositoryVisibilityAtSigning, "public");
         assert.equal(certificate.sourceRepositoryRef, ref);
-        assert.equal(certificate.buildTrigger, "pull_request");
+        assert.equal(certificate.buildTrigger, "push");
         assert.equal(certificate.runnerEnvironment, "github-hosted");
         assert.equal(certificate.runInvocationURI, invocationURI);
         assert.equal(certificate.buildConfigURI, signerURI);
         assert.equal(certificate.buildSignerURI, signerURI);
-        assert(
-          sha.test(certificate.sourceRepositoryDigest) &&
-            sha.test(certificate.buildConfigDigest),
-        );
+        assert(sha.test(identity.sourceRevision));
         assert.equal(
-          certificate.buildSignerDigest,
-          certificate.buildConfigDigest,
+          certificate.sourceRepositoryDigest,
+          identity.sourceRevision,
         );
+        assert.equal(certificate.buildConfigDigest, identity.sourceRevision);
+        assert.equal(certificate.buildSignerDigest, identity.sourceRevision);
         assert(
           Array.isArray(verified.verifiedTimestamps) &&
             verified.verifiedTimestamps.length > 0 &&
@@ -175,22 +171,18 @@ export function verifySourceVerificationAttestation(
         assert(
           Array.isArray(statement.subject) && statement.subject.length === 1,
         );
+        assert.equal(statement.subject[0].name, subject);
         assert.equal(statement.subject[0].digest?.sha256, subjectDigest);
-        matches.push({
-          checkedSHA: certificate.sourceRepositoryDigest,
-          workflowSHA: certificate.buildConfigDigest,
-          subjectDigest,
-          runId,
-          runAttempt,
-        });
+        matches++;
       } catch {
         // Other verified attestations do not authorize this particular producer.
       }
     }
-    assert.equal(matches.length, 1);
-    return matches[0];
+    assert.equal(matches, 1);
   } catch {
-    return null;
+    throw new Error(
+      "No verified release attestation for this GitHub Release and commit.",
+    );
   } finally {
     if (directory) rmSync(directory, { recursive: true, force: true });
   }

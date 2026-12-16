@@ -136,7 +136,7 @@ export function verifySourceEvidence(
 ) {
   const verification = manifest.sourceVerification;
   assert(
-    [1, 2].includes(verification?.schemaVersion) &&
+    [1, 2, 3].includes(verification?.schemaVersion) &&
       verification.status === "passed" &&
       verification.source === manifest.revision &&
       verification.releaseInputsSha256 === manifest.releaseInputs?.sha256 &&

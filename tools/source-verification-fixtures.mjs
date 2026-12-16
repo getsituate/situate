@@ -2,8 +2,36 @@ import { aggregateReceipts, sealPlan } from "./pipeline-state.mjs";
 import {
   createSourceVerificationEvidence,
   createSourceVerificationReuseReceipt,
+  nativeSourceReceipts,
   selectSourceVerificationEvidence,
 } from "./source-verification-evidence.mjs";
+
+export function pullRequestCoverageFixture() {
+  const { plan, source, fresh } = sourceVerificationFixture();
+  const coverage = {
+    baseline: plan.baseline.source,
+    source,
+    planDigest: plan.authorizationDigest,
+    pulls: [
+      {
+        commit: source,
+        parent: plan.baseline.source,
+        number: 43,
+        appImpact: true,
+        headSHA: "e".repeat(40),
+        runId: 101,
+        runAttempt: 1,
+        lanes: ["macos-native"],
+      },
+    ],
+  };
+  return {
+    plan,
+    source,
+    coverage,
+    receipts: [fresh[0], ...nativeSourceReceipts(plan, coverage)],
+  };
+}
 
 export function sourceVerificationFixture() {
   const source = "a".repeat(40),

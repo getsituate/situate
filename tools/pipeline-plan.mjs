@@ -184,22 +184,18 @@ function select(paths, { mode, inventory, appImpact }) {
   }
   const full = mode === "release" && appImpact;
   const selected = mandatory.flatMap((suite) => {
-    // The current release workflow only publishes macOS.
     if (mode === "release" && suiteHost(suite) === "windows") return [];
     const reasons = suiteSelectionReasons(suite, paths);
     const family = families.find(([, , ids]) => ids.includes(suite.id))[0];
     if (
+      appImpact &&
+      ["macos-code", "macos-native", "macos-compatibility"].includes(family)
+    )
+      reasons.push("Complete native verification for a desktop release.");
+    else if (
       full &&
       suite.id !== "design-website-browser" &&
-      ([
-        "frontend",
-        "rust",
-        "browser",
-        "browser-webkit",
-        "macos-code",
-        "macos-native",
-        "macos-compatibility",
-      ].includes(family) ||
+      (["frontend", "rust", "browser", "browser-webkit"].includes(family) ||
         [
           "root-rust",
           "root-swift",

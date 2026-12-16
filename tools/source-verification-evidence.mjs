@@ -498,6 +498,95 @@ export function selectSourceVerificationEvidence({
   return miss(reason ?? "no-matching-evidence");
 }
 
+// GitHub reports jobs and steps, not individual suite results. Keep that
+// distinction when recording PR coverage in the release manifest.
+export function nativeSourceReceipts(plan, coverage) {
+  verificationTargetPlan(plan);
+  assert.equal(plan.workflow, "create");
+  fields(coverage, ["baseline", "source", "planDigest", "pulls"]);
+  assert.equal(coverage.baseline, plan.baseline.source);
+  assert.equal(coverage.source, plan.source);
+  assert.equal(coverage.planDigest, plan.authorizationDigest);
+  assert(Array.isArray(coverage.pulls) && coverage.pulls.length);
+  const targets = plan.lanes.filter((lane) => lane.host === "macos");
+  assert(targets.length);
+  const seen = new Set([coverage.baseline]);
+  const numbers = new Set();
+  const runs = new Set();
+  let previous = coverage.baseline;
+  for (const pull of coverage.pulls) {
+    fields(pull, [
+      "commit",
+      "parent",
+      "number",
+      "appImpact",
+      "headSHA",
+      "runId",
+      "runAttempt",
+      "lanes",
+    ]);
+    assert.equal(pull.parent, previous, "Gap in verified PR history");
+    assert(sha.test(pull.commit) && sha.test(pull.headSHA));
+    for (const id of [pull.number, pull.runId, pull.runAttempt])
+      assert(Number.isSafeInteger(id) && id > 0);
+    assert(
+      !seen.has(pull.commit) &&
+        !numbers.has(pull.number) &&
+        !runs.has(pull.runId),
+      "Duplicate verified PR or run",
+    );
+    seen.add(pull.commit);
+    numbers.add(pull.number);
+    runs.add(pull.runId);
+    previous = pull.commit;
+    assert.equal(typeof pull.appImpact, "boolean");
+    assert(
+      Array.isArray(pull.lanes) &&
+        pull.lanes.every((id) =>
+          [
+            "tooling-macos",
+            "macos-code",
+            "macos-native",
+            "macos-compatibility",
+          ].includes(id),
+        ),
+    );
+    if (pull.appImpact)
+      for (const { id } of targets)
+        if (id !== "tooling-macos")
+          assert(
+            pull.lanes.includes(id),
+            `Missing ${id} status for PR #${pull.number}`,
+          );
+  }
+  assert.equal(
+    previous,
+    plan.source,
+    "PR history does not reach the release commit",
+  );
+  if (plan.appImpact)
+    assert(
+      coverage.pulls.some((pull) => pull.appImpact),
+      "Missing app PR coverage",
+    );
+  return targets.map(({ id }) => {
+    assert(
+      coverage.pulls.some((pull) => pull.lanes.includes(id)),
+      `Missing PR coverage for ${id}`,
+    );
+    return {
+      schemaVersion: 1,
+      kind: "pull-request-coverage",
+      source: plan.source,
+      planDigest: plan.authorizationDigest,
+      lane: id,
+      host: "macos",
+      status: "passed",
+      coverage,
+    };
+  });
+}
+
 function reuseReceipt(plan, selection) {
   assert.equal(selection?.action, "reuse");
   const lane = plan.lanes.find(({ id }) => id === selection.binding.lane);
@@ -537,7 +626,7 @@ export function createSourceVerificationReuseReceipt(plan, selection) {
 
 /**
  * Validate an offline receipt from the trusted main-lane controller. Its observation
- * must already have been independently resolved by selectActionsSourceEvidence;
+ * must already have been independently verified by the producer;
  * this consistency check does not authenticate artifact-supplied observations.
  */
 export function validateSourceVerificationReuse(plan, receipt) {

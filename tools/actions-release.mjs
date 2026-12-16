@@ -313,16 +313,19 @@ export async function runReleaseStage(
     const operation = readOperation(root, plan.operation);
     const completed = operation.stages.at(-1);
     const releaseId = String(completed?.output?.releaseId ?? "");
+    const evidence = completed?.output?.evidenceSha256;
     if (
       operation.status !== "paused" ||
       operation.stages.some(({ status }) => status !== "passed") ||
       operation.plan.authorizationDigest !== plan.authorizationDigest ||
       completed?.name !== "github" ||
       completed.status !== "passed" ||
-      !positive.test(releaseId)
+      !positive.test(releaseId) ||
+      typeof evidence !== "string" ||
+      !/^[a-f0-9]{64}$/.test(evidence)
     )
       throw new Error("Missing completed GitHub Release identity.");
-    return { release_id: releaseId };
+    return { release_id: releaseId, evidence_sha256: evidence };
   }
 }
 export async function prepareReleaseDependencies(
