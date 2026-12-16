@@ -12,6 +12,7 @@ import {
   useId,
   useTemplateRef,
   watch,
+  watchPostEffect,
 } from "vue";
 import { workspaceChat, workspaceChatConnections } from "../ai/chat";
 import { modelRequestError } from "../ai/request-errors";
@@ -43,6 +44,7 @@ import {
   workspaceReferenceLabel,
 } from "../settings/workspace-context";
 import type { PresentationValue, ViewTarget } from "../layout/navigation";
+import { showChat } from "../sounds/runtime";
 import { paneVisibility } from "../layout/pane-visibility";
 import { openInNewTabKey } from "../layout/tab-navigation";
 import {
@@ -122,6 +124,13 @@ const chat = computed(() =>
   props.workspaceScope
     ? workspaceChat(props.workspaceScope, props.conversationId)
     : undefined,
+);
+watch(
+  [chat, visible],
+  ([current, shown], _, cleanup) => {
+    if (current && shown) cleanup(showChat(current.state));
+  },
+  { immediate: true },
 );
 function retiredSetupQuestion(question: ConversationQuestion) {
   return (
@@ -542,6 +551,64 @@ const showModel = computed(
 const root = useTemplateRef<HTMLElement>("root");
 const scroll = useTemplateRef<HTMLElement>("scroll");
 const transcriptContent = useTemplateRef<HTMLElement>("transcriptContent");
+const questionBody = useTemplateRef<HTMLElement>("questionBody");
+watchPostEffect((cleanup) => {
+  const current = chat.value;
+  const token = current?.unreadReply;
+  if (!token || !visible.value || typeof IntersectionObserver === "undefined")
+    return;
+  let target: Element | undefined | null;
+  if (token.startsWith("question:")) {
+    if (
+      questionCollapsed.value ||
+      token !== `question:${activeQuestion.value?.id}`
+    )
+      return;
+    target = questionBody.value?.querySelector(".question-text");
+  } else {
+    const [, position, timestamp] = token.split(":");
+    const index = Number(position) - (current.state.messageOffset ?? 0);
+    const message = current.state.transcript[index];
+    if (
+      message?.role !== "assistant" ||
+      String(message.timestamp) !== timestamp
+    )
+      return;
+    const ends = transcriptContent.value?.querySelectorAll(
+      `[data-reply-end="${index}"]`,
+    );
+    target = ends?.item(ends.length - 1);
+  }
+  if (!target) return;
+  let observing = true;
+  const observer = new IntersectionObserver((entries) => {
+    if (
+      observing &&
+      entries.at(-1)?.isIntersecting &&
+      visible.value &&
+      target.isConnected &&
+      !document.hidden &&
+      document.hasFocus() &&
+      !document.querySelector("dialog[open]")
+    )
+      current.markRead(token);
+  });
+  const check = () => {
+    observer.disconnect();
+    observer.observe(target);
+  };
+  check();
+  window.addEventListener("focus", check);
+  document.addEventListener("visibilitychange", check);
+  document.addEventListener("close", check, true);
+  cleanup(() => {
+    observing = false;
+    observer.disconnect();
+    window.removeEventListener("focus", check);
+    document.removeEventListener("visibilitychange", check);
+    document.removeEventListener("close", check, true);
+  });
+});
 const composer = useTemplateRef<InstanceType<typeof ChatComposer>>("composer");
 const canDictate = computed(
   () =>
@@ -1601,6 +1668,7 @@ defineExpose({
               <div
                 v-show="!activeQuestion || !questionCollapsed"
                 :id="questionPanelId"
+                ref="questionBody"
                 class="composer-body"
                 :class="{ 'question-body': activeQuestion }"
               >

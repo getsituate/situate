@@ -94,6 +94,57 @@
   "unavailable": "This view isn’t available",
   "unavailableHelp": "The content may have moved or its view may no longer be available. Open another view, or go back.",
   "working": "Working",
+  "unread": "Unread reply",
+  "workingAndUnread": "Working · Unread reply",
+  "unreadChats": "Chats with unread replies",
+  "indicator": "Unread reply indicator",
+  "bend": "Mini Bend",
+  "dot": "Dot",
+  "finishReply": "Finish reply · {title}",
+  "replyExamples": [
+    {
+      "id": "week",
+      "title": "My week",
+      "prompt": "What needs my attention before I leave on Thursday?",
+      "reply": "The printer needs the final poster by Tuesday at noon. On Wednesday, pick up the bike and leave the spare keys with Sam. The seed order can wait until you’re back.",
+      "state": "read"
+    },
+    {
+      "id": "rail",
+      "title": "Trains to Lyon",
+      "prompt": "Which of the trains in my notes would get me to Lyon in time for lunch?",
+      "reply": "Take the 08:42. It arrives at Lyon Part-Dieu at 11:56, a fifteen-minute walk from the restaurant. The next train arrives at 13:15.",
+      "state": "unread"
+    },
+    {
+      "id": "posters",
+      "title": "Print quotes",
+      "prompt": "Compare the two quotes for 80 posters, including delivery.",
+      "reply": "North Street Print comes to €96 including delivery. Paper Mill quoted €88 plus €14 for delivery, so North Street is €6 cheaper.",
+      "state": "working"
+    },
+    {
+      "id": "garden-day",
+      "title": "Garden day",
+      "prompt": "Is anyone still missing from the volunteer rota?",
+      "reply": "Who can open the gate at nine? Both afternoon shifts are covered, but nobody has signed up for the first hour.",
+      "state": "unread"
+    },
+    {
+      "id": "bike",
+      "title": "Bike repairs",
+      "prompt": "Which repairs did the shop recommend for this month?",
+      "reply": "Replace the rear brake pads and check the chain. The front tyre can wait until autumn.",
+      "state": "working"
+    },
+    {
+      "id": "books",
+      "title": "Book club",
+      "prompt": "Where did we agree to meet next time?",
+      "reply": "In the upstairs room at the library, Thursday at seven.",
+      "state": "read"
+    }
+  ],
   "ready": "Ready",
   "reply": "Message",
   "replyPlaceholder": "What would you like to work on?",

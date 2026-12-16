@@ -3,22 +3,112 @@ import { selectOption } from "./select";
 import { selectScenario } from "./scenarios";
 import { expectDialogTitle } from "./dialog-typography";
 
-async function open(controls: Page, scenario = "tabs-overview") {
-  await controls.goto(`/?workshop=controls&scenario=${scenario}`);
+async function open(
+  controls: Page,
+  scenario = "tabs-overview",
+  profile?: string,
+) {
+  await controls.goto(
+    `/?workshop=controls&scenario=${scenario}${profile ? `&profile=${profile}` : ""}`,
+  );
   const popup = controls.waitForEvent("popup");
   await controls
     .getByRole("button", { name: "Open preview", exact: true })
     .click();
   const preview = await popup;
-  await preview.setViewportSize({ width: 1440, height: 920 });
-  await expect(
-    preview.locator(
-      scenario.startsWith("tabs-") ? ".topic-window" : ".chat-screen",
-    ),
-  ).toBeVisible();
-  await expect(preview.locator(".desktop-sidebar")).toBeVisible();
+  const phone = profile === "ios";
+  await preview.setViewportSize(
+    phone ? { width: 390, height: 844 } : { width: 1440, height: 920 },
+  );
+  await preview
+    .locator(scenario.startsWith("tabs-") ? ".topic-window" : ".chat-screen")
+    .waitFor();
+  if (!phone) await expect(preview.locator(".desktop-sidebar")).toBeVisible();
   return preview;
 }
+
+for (const profile of ["mac", "windows", "ios"]) {
+  test(`unread replies share one status across navigation and tabs on ${profile}`, async ({
+    page,
+  }) => {
+    const phone = profile === "ios";
+    const preview = await open(page, "tabs-unread", profile);
+    const tabs = preview.locator(
+      phone ? ".tab-sheet-select" : ".topic-tab-select",
+    );
+    const toggle = preview.locator(".mobile-tab-trigger");
+    if (phone) await toggle.click();
+    await expect(tabs.locator('[data-marker="bend"]')).toHaveCount(2);
+    await expect(tabs.locator('[data-marker="working"]')).toHaveCount(1);
+    await selectOption(page.locator("#reply-marker"), "dot");
+    await expect(tabs.locator('[data-marker="dot"]')).toHaveCount(2);
+    await tabs.filter({ hasText: "Trains to Lyon" }).click();
+    await expect(preview.getByText(/Take the 08:42/)).toBeVisible();
+    if (phone) await preview.locator(".unread-navigation").click();
+    const list = preview.locator(".conversation-list:visible");
+    await expect(list.locator('[data-marker="dot"]')).toHaveCount(1);
+    await expect(list.locator('[data-marker="working"]')).toHaveCount(2);
+    await page
+      .getByRole("button", { name: "Finish reply · Print quotes" })
+      .click();
+    await expect(list.locator('[data-marker="dot"]')).toHaveCount(2);
+    await selectOption(page.locator("#reply-marker"), "bend");
+    await expect(list.locator('[data-marker="bend"]')).toHaveCount(2);
+    await list
+      .locator(".conversation-title")
+      .filter({ hasText: "Print quotes" })
+      .click();
+    await expect(preview.getByText(/North Street Print comes/)).toBeVisible();
+    if (phone) await toggle.click();
+    await expect(tabs.locator('[data-marker="bend"]')).toHaveCount(1);
+    await expect(tabs.locator('[data-marker="working"]')).toHaveCount(0);
+  });
+}
+
+test("a split tab shows both ongoing work and an unread reply", async ({
+  page,
+}) => {
+  const preview = await open(page, "tabs-unread");
+  const tab = preview.getByRole("tab", { name: "Print quotes" });
+  await tab.click();
+  await preview.locator(".tab-header .pane-options-trigger").click();
+  await preview
+    .getByRole("menuitem", { name: "Add pane to the right" })
+    .click();
+  await preview
+    .locator(".conversation-title")
+    .filter({ hasText: "Bike repairs" })
+    .click();
+  await expect(preview.locator(".pane-toolbar")).toHaveCount(2);
+  await preview.getByRole("tab", { name: "My week" }).click();
+  await page
+    .getByRole("button", { name: "Finish reply · Bike repairs" })
+    .click();
+  await expect(tab).toHaveAccessibleDescription("Working · Unread reply");
+  await expect(tab.locator('[data-marker="working"]')).toBeVisible();
+  await expect(tab.locator('[data-marker="bend"]')).toBeVisible();
+  await selectOption(page.locator("#reply-marker"), "dot");
+  await expect(tab.locator('[data-marker="dot"]')).toBeVisible();
+  await expect(tab.locator('[data-marker="working"]')).toBeVisible();
+  await tab.click();
+  await expect(tab).toHaveAccessibleDescription("Working");
+});
+
+test("an unread reply below the viewport stays marked until scrolled into view", async ({
+  page,
+}) => {
+  const preview = await open(page, "tabs-unread");
+  await preview.setViewportSize({ width: 1440, height: 390 });
+  const train = preview.getByRole("tab", { name: "Trains to Lyon" });
+  await train.click();
+  const end = preview.locator(".reply-end");
+  await expect(end).toBeAttached();
+  await expect(end).not.toBeInViewport();
+  await expect(train).toHaveAttribute("aria-description", "Unread reply");
+  await end.scrollIntoViewIfNeeded();
+  await expect(train.locator(".reply-indicator")).toHaveCount(0);
+});
+
 test("tab focus and active pane contours stay inside their surfaces", async ({
   page,
 }) => {

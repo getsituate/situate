@@ -32,6 +32,7 @@ import {
 } from "./files/sessions";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { listenInWindow } from "./window-events";
+import { listenForSounds } from "./sounds/runtime";
 import { onBackButtonPress } from "@tauri-apps/api/app";
 const DictationConfirmation = defineAsyncComponent(
   () => import("./dictation/DictationConfirmation.vue"),
@@ -948,6 +949,7 @@ function routeFileDrop({
     ?.dispatchEvent(new CustomEvent("chat-file-drop", { detail: payload.id }));
 }
 onMounted(async () => {
+  lifecycleListeners.push(listenForSounds());
   window.addEventListener("dragover", preventFileDropNavigation, true);
   window.addEventListener("drop", preventFileDropNavigation, true);
   if (!isTauri()) {

@@ -331,6 +331,43 @@ test("embedded question choices and written answers share the real draft and ful
   wrapper.unmount();
 });
 
+test("a queued visibility event cannot mark a collapsed question as read", async () => {
+  const chat = service();
+  chat.state.questions = [
+    { id: "where", prompt: "Which folder?", status: "pending", timestamp: 1 },
+  ];
+  const markRead = vi.fn();
+  mocks.chat.mockReturnValue({
+    ...chat,
+    unreadReply: "question:where",
+    markRead,
+  });
+  let reportVisible: () => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(
+        private callback: (entries: { isIntersecting: boolean }[]) => void,
+      ) {}
+      observe() {
+        reportVisible = () => this.callback([{ isIntersecting: true }]);
+      }
+      disconnect() {}
+    },
+  );
+  const wrapper = pane();
+  await flushPromises();
+  const toggle = wrapper.get<HTMLButtonElement>(".question-disclosure");
+  toggle.element.focus();
+  const delayed = reportVisible!;
+  await toggle.trigger("click");
+  delayed();
+  expect(markRead).not.toHaveBeenCalled();
+  await toggle.trigger("click");
+  reportVisible!();
+  expect(markRead).toHaveBeenCalledExactlyOnceWith("question:where");
+});
+
 test("collapsing a question preserves the draft and attachments, and a new question opens expanded", async () => {
   const chat = service();
   chat.state.questions = [

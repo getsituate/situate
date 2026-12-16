@@ -9,12 +9,16 @@ import {
 } from "../ui";
 import copy from "../localization/en.conversation-list.json";
 import NavigationIcon from "./NavigationIcon.vue";
+import ReplyIndicator from "../tabs/ReplyIndicator.vue";
+import type { ReplyMarker } from "../tabs/model";
 
 const props = withDefaults(
   defineProps<{
     title: string;
     status: string;
     working?: boolean;
+    unread?: boolean;
+    marker?: ReplyMarker;
     needsApproval?: boolean;
     selected?: boolean;
     archived?: boolean;
@@ -100,7 +104,12 @@ function paste(event: ClipboardEvent) {
 <template>
   <div
     class="conversation-row"
-    :class="{ selected, editing }"
+    :class="{
+      selected,
+      editing,
+      'reply-row': marker,
+      unread,
+    }"
     @keydown="keyboard"
   >
     <template v-if="editing">
@@ -150,6 +159,12 @@ function paste(event: ClipboardEvent) {
         @click="emit('open')"
         >{{ title }}<span class="sr-only"> · {{ status }}</span></component
       >
+      <ReplyIndicator
+        v-if="marker"
+        :marker="marker"
+        :working="working"
+        :unread="unread"
+      />
       <SituateIconButton
         v-if="!archived"
         class="quick-archive"
@@ -176,7 +191,7 @@ function paste(event: ClipboardEvent) {
       >!</span
     >
     <span
-      v-if="working"
+      v-if="working && !marker"
       class="conversation-activity"
       role="img"
       :aria-label="status"
@@ -261,6 +276,17 @@ function paste(event: ClipboardEvent) {
   text-align: start;
   color: inherit;
   font: inherit;
+}
+.reply-row.unread :deep(.conversation-title) {
+  font-weight: 650;
+}
+.reply-row .reply-indicator {
+  margin-inline-start: var(--situate-space-2);
+}
+@media (hover: hover) and (pointer: fine) {
+  .reply-row:not(:hover, :focus-within) .quick-archive.situate-icon-button {
+    display: none;
+  }
 }
 .conversation-title .sr-only {
   inset-inline-start: var(--situate-space-3);

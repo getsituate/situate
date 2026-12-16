@@ -6,12 +6,39 @@ import {
   leaves,
   reduceTabs,
   tabName,
+  tabUnread,
   type TabsAction,
 } from "./model";
 import { createSimulation, reduceSimulation } from "../workshop/simulation";
 import { screenControls } from "../workshop/screen-controls";
 
 describe("topic tabs", () => {
+  it("preserves unread replies when changing markers and ignores stale read receipts", () => {
+    const initial = createSimulation("tabs-unread").tabs;
+    expect(initial.replyMarker).toBe("bend");
+    const done = reduceTabs(initial, { type: "finish-reply", id: "posters" });
+    const changed = reduceTabs(done, { type: "reply-marker", value: "dot" });
+    const opened = reduceTabs(changed, {
+      type: "navigate",
+      view: "conversation:posters",
+    });
+    expect(tabName(activeTab(opened)!, opened)).toBe("Print quotes");
+    expect(tabUnread(opened, activeTab(opened)!)).toBe(true);
+    const stale = reduceTabs(opened, {
+      type: "read-reply",
+      id: "posters",
+      index: 3,
+    });
+    expect(stale.conversations.posters!.unread).toBe(true);
+    const read = reduceTabs(stale, {
+      type: "read-reply",
+      id: "posters",
+      index: 0,
+    });
+    expect(tabUnread(read, activeTab(read)!)).toBe(false);
+    expect(read.conversations.rail!.unread).toBe(true);
+    expect(read.conversations.bike!.activity).toBe("working");
+  });
   it("renames a conversation without changing its execution or presentation", () => {
     const state = createTabsState();
     const next = reduceTabs(state, {

@@ -24,6 +24,7 @@ import {
 import { diagnosticsFor, type Context } from "../../diagnostics";
 import { layoutAction } from "../../diagnostics/actions";
 import WorkingIndicator from "../../components/WorkingIndicator.vue";
+import UnreadDot from "../../components/UnreadDot.vue";
 import ErrorDialog from "../../errors/ErrorDialog.vue";
 import MaximizedPaneHeader from "./MaximizedPaneHeader.vue";
 import { t } from "@situate/localization";
@@ -61,6 +62,8 @@ const props = defineProps<{
     isCurrent?: () => boolean,
   ) => Promise<LayoutActionResult>;
   hasActivity?: (tabId: string) => boolean;
+  conversationUnread?: (id: string) => boolean;
+  hasUnread?: boolean;
   shortcut?: (id: BuiltinActionId) => ShortcutHint | undefined;
   showNavigation?: boolean;
   navigationId?: string;
@@ -120,13 +123,28 @@ const width = ref(1200);
 const narrow = computed(() => props.mobile || width.value < 660);
 const multipleTabs = computed(() => props.state.tabs.length > 1);
 const paneIds = computed(() => (tab.value ? paneOrder(tab.value.layout) : []));
+function paneUnread(pane: Pane) {
+  const target = currentEntry(pane.navigation).target;
+  return (
+    target.kind === "conversation" &&
+    !!props.conversationUnread?.(target.conversationId)
+  );
+}
+const unreadTabs = computed(
+  () =>
+    new Set(
+      props.state.tabs
+        .filter((item) => item.panes.some(paneUnread))
+        .map((item) => item.id),
+    ),
+);
 const pagerPanes = computed(() => {
   const current = tab.value;
   return current
-    ? paneIds.value.map((id) => ({
-        id,
-        title: paneTitle(current.panes.find((pane) => pane.id === id)!),
-      }))
+    ? paneIds.value.map((id) => {
+        const pane = current.panes.find((pane) => pane.id === id)!;
+        return { id, title: paneTitle(pane), unread: paneUnread(pane) };
+      })
     : [];
 });
 function displayedPaneId(item: LayoutState["tabs"][number]) {
@@ -242,7 +260,10 @@ watch(
     narrow,
     () =>
       props.state.tabs
-        .map((item) => `${item.id}:${tabName(item)}:${tabHasActivity(item.id)}`)
+        .map(
+          (item) =>
+            `${item.id}:${tabName(item)}:${tabHasActivity(item.id)}:${unreadTabs.value.has(item.id)}`,
+        )
         .join("|"),
   ],
   async () => {
@@ -744,6 +765,8 @@ defineExpose({
       <SituateIconButton
         v-if="showNavigation"
         class="open-navigation"
+        :class="{ 'has-unread': hasUnread }"
+        :aria-description="hasUnread ? t('navigation.unreadChats') : undefined"
         :aria-controls="navigationId"
         :aria-expanded="navigationOpen"
         icon="menu"
@@ -777,6 +800,12 @@ defineExpose({
               variant="plain"
               :id="`${instanceId}-topic-${item.id}`"
               class="topic-tab-select"
+              :class="{ 'has-unread': unreadTabs.has(item.id) }"
+              :aria-description="
+                unreadTabs.has(item.id)
+                  ? t('navigation.unreadReply')
+                  : undefined
+              "
               role="tab"
               :aria-selected="state.activeTabId === item.id"
               :aria-controls="`${instanceId}-panel-${item.id}`"
@@ -796,6 +825,7 @@ defineExpose({
               @keydown="tabKey($event, index)"
             >
               <span data-localization-content="user">{{ tabName(item) }}</span>
+              <UnreadDot v-if="unreadTabs.has(item.id)" />
               <WorkingIndicator
                 v-if="tabHasActivity(item.id)"
                 :label="t('layoutUi.working')"
@@ -840,6 +870,10 @@ defineExpose({
           variant="plain"
           :id="multipleTabs ? undefined : `${instanceId}-topic-${tab.id}`"
           class="mobile-tab-trigger"
+          :class="{ 'has-unread': unreadTabs.has(tab.id) }"
+          :aria-description="
+            unreadTabs.has(tab.id) ? t('navigation.unreadReply') : undefined
+          "
           :role="multipleTabs ? undefined : 'tab'"
           :aria-selected="multipleTabs ? undefined : true"
           :aria-controls="
@@ -859,6 +893,7 @@ defineExpose({
             ><small>{{ tabCount }}</small
             ><SituateIcon name="chevron"
           /></template>
+          <UnreadDot v-if="unreadTabs.has(tab.id)" />
           <WorkingIndicator
             v-if="tabHasActivity(tab.id)"
             :label="t('layoutUi.working')"
@@ -1278,6 +1313,10 @@ defineExpose({
           <SituateButton
             variant="plain"
             class="tab-sheet-select"
+            :class="{ 'has-unread': unreadTabs.has(item.id) }"
+            :aria-description="
+              unreadTabs.has(item.id) ? t('navigation.unreadReply') : undefined
+            "
             :aria-current="item.id === state.activeTabId ? 'true' : undefined"
             @click="act({ type: 'select-tab', tabId: item.id })"
           >
@@ -1297,6 +1336,7 @@ defineExpose({
                 >
               </span>
             </span>
+            <UnreadDot v-if="unreadTabs.has(item.id)" />
             <SituateIcon
               v-if="item.id === state.activeTabId"
               name="check"
@@ -1407,6 +1447,25 @@ defineExpose({
   color: var(--situate-muted);
   font-size: var(--situate-text-small);
   position: relative;
+}
+.open-navigation.has-unread {
+  position: relative;
+}
+.open-navigation.has-unread::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 5px;
+  inset-inline-end: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--situate-accent-strong, var(--situate-violet-deep));
+}
+.topic-tab-select.has-unread > span:first-child,
+.mobile-tab-trigger.has-unread > span:first-child,
+.has-unread .tab-sheet-title {
+  color: var(--situate-ink);
+  font-weight: 650;
 }
 .topic-tab-select {
   display: flex;

@@ -10,6 +10,7 @@ import {
   SituateDialog,
 } from "@situate/ui";
 import WorkingIndicator from "./WorkingIndicator.vue";
+import UnreadDot from "./UnreadDot.vue";
 import { workspaceChat } from "../ai/chat";
 import { ownsDictation } from "../dictation/runtime";
 import type { ConversationSummary } from "../ai/conversation-record";
@@ -19,6 +20,7 @@ const props = defineProps<{
   scope: string;
   selected: boolean;
   running: boolean;
+  unread?: boolean;
   archiveRetry?: boolean;
 }>();
 const emit = defineEmits<{
@@ -201,6 +203,7 @@ async function save() {
           :aria-describedby="`${inputId}-help${error ? ` ${inputId}-error` : ''}`"
           @paste="paste"
         />
+        <UnreadDot v-if="unread" />
         <WorkingIndicator v-if="running" :label="t('navigation.responding')" />
         <SituateIconButton
           class="save-title"
@@ -242,6 +245,8 @@ async function save() {
           v-bind="triggerAttrs"
           variant="plain"
           class="conversation-destination"
+          :class="{ unread }"
+          :aria-description="unread ? t('navigation.unreadReply') : undefined"
           :aria-current="selected ? 'page' : undefined"
           @click="emit('open')"
           @mousedown.middle.prevent="emit('openInNewTab')"
@@ -251,6 +256,7 @@ async function save() {
             :data-localization-content="item.title ? 'user' : undefined"
             >{{ title }}</span
           >
+          <UnreadDot v-if="unread" />
           <WorkingIndicator
             v-if="running"
             class="conversation-activity"
@@ -392,6 +398,9 @@ async function save() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.conversation-destination.unread .conversation-title {
+  font-weight: 650;
 }
 .selected .conversation-destination {
   color: var(--situate-accent-strong, var(--situate-violet-deep));

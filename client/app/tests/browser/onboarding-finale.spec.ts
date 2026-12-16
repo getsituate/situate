@@ -77,6 +77,10 @@ async function noOutgoingDom(page: Page) {
 test("the celebration plays one score, stopping on pause and on entry", async ({
   page,
 }) => {
+  // Chat cues and the score both use Web Audio.
+  await page.addInitScript(() => {
+    localStorage.setItem("situate.sounds.enabled", "false");
+  });
   const music = await observeMusic(page);
   await readyToFinish(page);
   await finish(page).click();

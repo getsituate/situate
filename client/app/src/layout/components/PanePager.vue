@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { SituateButton } from "@situate/ui";
+import UnreadDot from "../../components/UnreadDot.vue";
 import {
   computed,
   nextTick,
@@ -11,7 +12,7 @@ import {
 import { t } from "@situate/localization";
 
 const props = defineProps<{
-  panes: { id: string; title: string }[];
+  panes: { id: string; title: string; unread?: boolean }[];
   active: string;
 }>();
 const emit = defineEmits<{ select: [id: string] }>();
@@ -190,9 +191,13 @@ onBeforeUnmount(() => {
           :aria-hidden="Math.abs(at - index) > 1 ? true : undefined"
           :tabindex="at === index ? 0 : -1"
           :aria-label="position(at)"
+          :aria-description="
+            pane.unread ? t('navigation.unreadReply') : undefined
+          "
           :title="t('layoutUi.title', { title: pane.title })"
           @click="click($event, at)"
         >
+          <UnreadDot v-if="pane.unread && at > index" />
           <span data-localization-content="user">{{ pane.title }}</span
           ><small
             v-if="at === index"
@@ -205,6 +210,7 @@ onBeforeUnmount(() => {
               })
             }}</small
           >
+          <UnreadDot v-if="pane.unread && at <= index" />
         </SituateButton>
       </div>
     </div>

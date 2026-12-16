@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { dictationSound, setRecording } from "../sounds/runtime";
 import { listenInWindow } from "../window-events";
 import { t, type MessageKey } from "@situate/localization";
 import { shallowReactive, shallowRef } from "vue";
@@ -65,7 +66,11 @@ export function modelLabel(): string {
 }
 
 let binding:
-  | { id: string; complete: (text?: string, notice?: Notice) => void }
+  | {
+      id: string;
+      phase: Phase;
+      complete: (text?: string, notice?: Notice) => void;
+    }
   | undefined;
 let initialization: Promise<void> | undefined;
 let listeners: UnlistenFn[] = [];
@@ -82,6 +87,14 @@ export async function refreshDictation(): Promise<void> {
     )
       dictationLevel.value = 0;
     Object.assign(dictation, snapshot);
+    const owner = snapshot.owner;
+    // Other windows see only busy, never the microphone owner's identity.
+    setRecording(snapshot.busy && owner?.phase !== "transcribing");
+    if (owner && binding?.id === owner.id && binding.phase !== owner.phase) {
+      binding.phase = owner.phase;
+      if (owner.phase === "recording") dictationSound("start");
+      if (owner.phase === "transcribing") dictationSound("stop");
+    }
   }
 }
 export function initializeDictation(): Promise<void> {
@@ -123,6 +136,14 @@ export function initializeDictation(): Promise<void> {
         if (binding && binding.id === payload.id) {
           const current = binding;
           binding = undefined;
+          setRecording(false);
+          if (notice === "interrupted") dictationSound("interrupted");
+          // Short recordings can finish before the transcribing snapshot arrives.
+          else if (
+            current.phase === "recording" &&
+            (payload.text || payload.notice === "noSpeech")
+          )
+            dictationSound("stop");
           current.complete(payload.text, notice);
         }
         if (dictation.owner?.id === payload.id) {
@@ -150,6 +171,7 @@ export function stopDictationListeners(): void {
   listeners = [];
   initialization = undefined;
   binding = undefined;
+  setRecording(false);
   dictationLevel.value = 0;
   confirmation.value?.decide(false);
   noticePresentation.value = null;
@@ -164,7 +186,8 @@ export async function startDictation(
   if (!live() || dictation.busy || dictation.model !== "ready") return;
   const id = crypto.randomUUID();
   ++version;
-  binding = { id, complete };
+  binding = { id, phase: "permission", complete };
+  setRecording(true);
   dictationLevel.value = 0;
   dictation.owner = { id, scope, conversation, phase: "permission" };
   dictation.busy = true;

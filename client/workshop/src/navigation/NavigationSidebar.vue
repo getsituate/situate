@@ -187,7 +187,9 @@ async function pin(id: PinnedView) {
   await nextTick();
   root.value?.querySelector<HTMLElement>(`[data-view-pin="${id}"]`)?.focus();
 }
-function status(value: string) {
+function status(value: string, id: string) {
+  if (props.topics?.conversations[id]?.unread)
+    return value === "working" ? copy.workingAndUnread : copy.unread;
   return props.topics
     ? value === "working"
       ? copy.working
@@ -314,7 +316,9 @@ function status(value: string) {
           <ConversationRow
             :title="item.title"
             :navigable="!!topics"
-            :status="status(item.status)"
+            :status="status(item.status, item.id)"
+            :marker="topics?.replyMarker"
+            :unread="topics?.conversations[item.id]?.unread"
             :working="item.status === 'working'"
             :needs-approval="item.status === 'approval'"
             :selected="selected === conversationTarget(item.id)"
@@ -349,7 +353,9 @@ function status(value: string) {
             <ConversationRow
               :title="item.title"
               :navigable="!!topics"
-              :status="status(item.status)"
+              :status="status(item.status, item.id)"
+              :marker="topics?.replyMarker"
+              :unread="topics?.conversations[item.id]?.unread"
               :working="item.status === 'working'"
               :needs-approval="item.status === 'approval'"
               :selected="selected === conversationTarget(item.id)"
