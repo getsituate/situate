@@ -112,9 +112,15 @@ test("simulates folder validation and creation without native services", async (
   await expect(preview.locator("output")).toHaveText(
     "/Example/Selected folder/Book list",
   );
+  await selectOption(page.getByLabel("Action result"), "wait");
   await preview
     .getByRole("button", { name: "Create workspace", exact: true })
     .click();
+  await expect(
+    preview.locator(".workspace-action-status").getByRole("status"),
+  ).toHaveText("Creating workspace…");
+  await page.getByRole("button", { name: "Complete", exact: true }).click();
+  await expect(preview.locator(".workspace-action-status")).toHaveCount(0);
   await expect(
     preview.getByRole("heading", { name: "Choose a provider" }),
   ).toBeVisible();
@@ -132,10 +138,25 @@ test("holds, fails, retries and resets interactive actions", async ({
   await selectOption(page.getByLabel("Workspace examples"), "empty");
   const preview = await openPreview(page);
   await selectOption(page.getByLabel("Action result"), "wait");
-  await preview.getByRole("button", { name: /Open a workspace/ }).click();
-  await expect(preview.getByRole("status")).toHaveText("Working…");
+  const layout = preview.locator(".entry-layout");
+  const open = preview.getByRole("button", { name: /Open a workspace/ });
+  await expect(open).toBeVisible();
+  const before = await layout.boundingBox();
+  await open.click();
+  const status = preview.getByRole("status");
+  await expect(status).toHaveText("Opening workspace…");
+  await expect(status.locator(".loading-symbol")).toBeVisible();
+  await expect(preview.locator(".scene-content")).toHaveJSProperty(
+    "inert",
+    true,
+  );
+  expect(await layout.boundingBox()).toEqual(before);
+  expect(
+    await preview.locator(".workspace-action-status").boundingBox(),
+  ).toEqual(await preview.locator(".workspace-entry").boundingBox());
   await expect(page.getByText("Waiting: pick", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Fail action", exact: true }).click();
+  await expect(status).toHaveCount(0);
   await expect(preview.getByRole("alert")).toContainText(
     "The workspace could not be opened.",
   );
@@ -158,6 +179,49 @@ test("holds, fails, retries and resets interactive actions", async ({
   await expect(
     page.getByRole("button", { name: "Complete", exact: true }),
   ).toHaveCount(0);
+});
+
+test("shows a still opening status on a phone with reduced motion", async ({
+  page,
+}) => {
+  await page.goto("/?workshop=controls&scenario=opening&profile=ios");
+  const preview = await openPreview(page);
+  await preview.setViewportSize({ width: 390, height: 844 });
+  await preview.emulateMedia({ reducedMotion: "reduce" });
+  const status = preview.getByRole("status");
+  await expect(status).toHaveText("Opening workspace…");
+  await expect(status.locator(".loading-symbol .rest")).toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  const overlay = preview.locator(".workspace-action-status");
+  await expect(overlay).toHaveJSProperty("offsetWidth", 390);
+  expect(
+    await overlay.evaluate(
+      (el) => getComputedStyle(el, "::before").animationName,
+    ),
+  ).toBe("none");
+  await page.getByRole("button", { name: "Complete", exact: true }).click();
+  await expect(overlay).toHaveCount(0);
+  await expect(preview.locator(".app-shell")).toBeVisible();
+});
+
+test("restores removal confirmation after a failed workspace action", async ({
+  page,
+}) => {
+  await page.goto("/?workshop=controls&scenario=remove&profile=windows");
+  const preview = await openPreview(page);
+  await selectOption(page.getByLabel("Action result"), "wait");
+  const dialog = preview.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Remove from list" }).click();
+  await expect(preview.getByRole("status")).toHaveText(
+    "Removing workspace from your list…",
+  );
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Fail action", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await dialog.getByRole("button", { name: "Keep in list" }).click();
+  await expect(preview.locator(".workspace-select").first()).toBeEnabled();
 });
 
 test("reports actual viewport size and keeps platform independent", async ({

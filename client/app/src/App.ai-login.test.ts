@@ -206,7 +206,7 @@ test("shows native window closure before any file preparation and through its ha
   await flushPromises();
   const progress = (payload: string) =>
     events.get("workspace-window-close-progress")?.({ payload });
-  const status = wrapper.get(".workspace-closing");
+  const status = wrapper.get(".workspace-progress");
 
   progress("started");
   progress("started");

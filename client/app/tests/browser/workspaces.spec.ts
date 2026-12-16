@@ -1,5 +1,10 @@
 import { expect, test, keyLabel } from "./test";
-import { garden, reading, workspaceFixture } from "./workspace-fixture";
+import {
+  garden,
+  holdNextWorkspaceAction,
+  reading,
+  workspaceFixture,
+} from "./workspace-fixture";
 import type { Snapshot } from "../../src/workspaces/api";
 
 const initial = (): Snapshot => ({
@@ -122,12 +127,20 @@ test("removal has modal focus, preserves the open row and distinguishes close", 
   await page
     .getByRole("menuitem", { name: keyLabel("workspace.removeFromList") })
     .click();
+  const finishRemoval = await holdNextWorkspaceAction(page);
   await page
     .getByRole("button", {
       name: keyLabel("workspace.removeFromList"),
       exact: true,
     })
     .click();
+  await expect(dialog).toBeHidden();
+  const progress = page.locator(".workspace-progress");
+  await expect(progress).toHaveText(keyLabel("workspace.removingFromList"));
+  await expect(progress.locator(".loading-symbol")).toBeVisible();
+  await finishRemoval();
+  await expect(progress).toBeHidden();
+  await expect(actions).toBeFocused();
   await expect(
     page
       .getByRole("region", { name: keyLabel("workspace.openWorkspaces") })

@@ -177,6 +177,9 @@ async function open(
   } else if (props.error) {
     openingFailure.value = { error: props.error, action, id };
     openingErrorOpen.value = true;
+  } else {
+    await nextTick();
+    openOrigin?.focus({ preventScroll: true });
   }
 }
 async function askRemoval(workspace: Workspace): Promise<void> {
@@ -192,12 +195,12 @@ function cancelRemoval(): void {
 }
 async function remove(): Promise<void> {
   if (!removing.value) return;
+  const id = removing.value.id;
   const index = sections.value
     .flatMap((section) => section.items)
-    .findIndex((item) => item.id === removing.value?.id);
-  if (await props.run("remove", removing.value.id)) {
-    const id = removing.value.id;
-    confirmation.value?.close();
+    .findIndex((item) => item.id === id);
+  confirmation.value?.close();
+  if (await props.run("remove", id)) {
     removing.value = null;
     await nextTick();
     const remaining = sections.value.flatMap((section) => section.items);
@@ -205,6 +208,9 @@ async function remove(): Promise<void> {
     const row = rows.get(id) ?? (neighbor ? rows.get(neighbor.id) : undefined);
     if (row) row.focus();
     else createButton.value?.focus();
+  } else {
+    await nextTick();
+    confirmation.value?.showModal();
   }
 }
 function closeAppMenu(): void {
@@ -337,7 +343,10 @@ defineExpose({ back });
               :disabled="busy"
               role="menuitem"
               tabindex="-1"
-              @click="run('quit')"
+              @click="
+                closeAppMenu();
+                run('quit');
+              "
             >
               {{ t("workspace.quitSituate") }}
             </SituateButton>
@@ -535,9 +544,6 @@ defineExpose({ back });
           </section>
         </section>
       </div>
-      <p class="operation-status" role="status">
-        {{ busy ? t("workspace.working") : "" }}
-      </p>
     </div>
     <SituateDialog
       :id="syncDialogId"

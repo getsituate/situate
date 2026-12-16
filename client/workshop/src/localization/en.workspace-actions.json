@@ -1,0 +1,12 @@
+{
+  "entry": "Opening workspace list…",
+  "create": "Creating workspace…",
+  "pick": "Opening workspace…",
+  "open": "Opening workspace…",
+  "remove": "Removing workspace from your list…",
+  "close": "Closing workspace…",
+  "regrant": "Restoring workspace access…",
+  "reload": "Opening workspaces…",
+  "background": "Moving Situate to the background…",
+  "quit": "Quitting Situate…"
+}

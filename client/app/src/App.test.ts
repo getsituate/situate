@@ -221,6 +221,43 @@ it.each([null, true])(
   },
 );
 
+it("delays workspace entry feedback and clears it on picker cancellation", async () => {
+  vi.mocked(snapshot).mockResolvedValue({
+    ...(await snapshot()),
+    current: null,
+  });
+  const wrapper = mount(App, { attachTo: document.body });
+  await settleViews();
+  const trigger = wrapper.findAll(".entry-action")[1]!;
+  const progress = wrapper.get(".workspace-progress");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    let finish!: (changed: boolean) => void;
+    vi.mocked(action).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await trigger.trigger("click");
+    await vi.advanceTimersByTimeAsync(199);
+    expect(progress.text()).toBe("");
+    expect(wrapper.get(".workspace-entry").attributes("inert")).toBeDefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(progress.text()).toBe("⟦workspace.openingWorkspace⟧");
+    finish(false);
+    await flushPromises();
+    expect(progress.text()).toBe("");
+    expect(wrapper.get(".workspace-entry").attributes("inert")).toBeUndefined();
+
+    vi.mocked(action).mockResolvedValueOnce(false);
+    await trigger.trigger("click");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(progress.text()).toBe("");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each([false, true])(
   "shows failed workspace opening in a dismissible, retryable dialog (mobile: %s)",
   async (mobile) => {

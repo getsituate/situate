@@ -288,6 +288,26 @@ interface FixtureOptions {
     reconnect: boolean;
   };
 }
+export async function holdNextWorkspaceAction(page: Page) {
+  const release = await page.evaluateHandle(() => {
+    const host = Reflect.get(window, "__TAURI_INTERNALS__");
+    const invoke = host.invoke.bind(host);
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    host.invoke = async (command: string, args: Record<string, unknown>) => {
+      if (command === "workspace_action") {
+        host.invoke = invoke;
+        await pending;
+      }
+      return invoke(command, args);
+    };
+    return resume;
+  });
+  return () => release.evaluate((resume) => resume());
+}
+
 export async function workspaceFixture(
   page: Page,
   initial: Snapshot,
