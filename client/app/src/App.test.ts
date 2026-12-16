@@ -85,6 +85,7 @@ async function settleViews(): Promise<void> {
   await flushPromises();
 }
 afterEach(() => {
+  vi.useRealTimers();
   retainWorkspaceUi([]);
   closeChats([]);
   retainedWorkspaces().forEach(releaseWorkspace);
@@ -221,6 +222,33 @@ it.each([null, true])(
   },
 );
 
+async function openRemovalConfirmation(wrapper: ReturnType<typeof mount>) {
+  await openEntry(wrapper);
+  await wrapper.get(".row-actions").trigger("click");
+  await flushPromises();
+  await openMenu(wrapper)
+    .findAll('[role="menuitem"]')
+    .find((item) => item.text() === "⟦workspace.removeFromList⟧")!
+    .trigger("click");
+  await settleViews();
+  const dialog = wrapper.get<HTMLDialogElement>(".removal-dialog");
+  expect(dialog.element.open).toBe(true);
+  return dialog;
+}
+
+function holdWorkspaceAction() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let finish!: (changed: boolean) => void;
+  let fail!: (error: Error) => void;
+  vi.mocked(action).mockReturnValueOnce(
+    new Promise((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    }),
+  );
+  return { finish, fail };
+}
+
 it("delays workspace entry feedback and clears it on picker cancellation", async () => {
   vi.mocked(snapshot).mockResolvedValue({
     ...(await snapshot()),
@@ -230,32 +258,79 @@ it("delays workspace entry feedback and clears it on picker cancellation", async
   await settleViews();
   const trigger = wrapper.findAll(".entry-action")[1]!;
   const progress = wrapper.get(".workspace-progress");
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    let finish!: (changed: boolean) => void;
-    vi.mocked(action).mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    );
-    await trigger.trigger("click");
-    await vi.advanceTimersByTimeAsync(199);
-    expect(progress.text()).toBe("");
-    expect(wrapper.get(".workspace-entry").attributes("inert")).toBeDefined();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(progress.text()).toBe("⟦workspace.openingWorkspace⟧");
-    finish(false);
-    await flushPromises();
-    expect(progress.text()).toBe("");
-    expect(wrapper.get(".workspace-entry").attributes("inert")).toBeUndefined();
+  const { finish } = holdWorkspaceAction();
+  await trigger.trigger("click");
+  await vi.advanceTimersByTimeAsync(199);
+  expect(progress.text()).toBe("");
+  expect(wrapper.get(".workspace-entry").attributes("inert")).toBeDefined();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(progress.text()).toBe("⟦workspace.openingWorkspace⟧");
+  finish(false);
+  await flushPromises();
+  expect(progress.text()).toBe("");
+  expect(wrapper.get(".workspace-entry").attributes("inert")).toBeUndefined();
+  expect(document.activeElement).toBe(trigger.element);
 
-    vi.mocked(action).mockResolvedValueOnce(false);
-    await trigger.trigger("click");
-    await vi.advanceTimersByTimeAsync(250);
-    expect(progress.text()).toBe("");
-  } finally {
-    vi.useRealTimers();
-  }
+  vi.mocked(action).mockResolvedValueOnce(false);
+  await trigger.trigger("click");
+  await vi.advanceTimersByTimeAsync(250);
+  expect(progress.text()).toBe("");
+});
+
+it("restores removal confirmation with the error after a slow failure", async () => {
+  const wrapper = mount(App, { attachTo: document.body });
+  await settleViews();
+  const dialog = await openRemovalConfirmation(wrapper);
+  const { fail } = holdWorkspaceAction();
+  await dialog
+    .findAll("button")
+    .find((button) => button.text() === "⟦workspace.removeFromList⟧")!
+    .trigger("click");
+  await vi.advanceTimersByTimeAsync(200);
+  expect(dialog.element.open).toBe(false);
+  const progress = wrapper.get(".workspace-progress");
+  expect(progress.text()).toBe("⟦workspace.removingFromList⟧");
+  fail(new Error("native.workspace.registry.saveFailed"));
+  await flushPromises();
+  expect(progress.text()).toBe("");
+  expect(dialog.element.open).toBe(true);
+  expect(dialog.get('[role="alert"]').text()).toBe(
+    "⟦native.workspace.registry.saveFailed⟧",
+  );
+  await dialog.trigger("cancel");
+  expect(document.activeElement).toBe(wrapper.get(".row-actions").element);
+});
+
+it("distinguishes restoring workspace access from opening a workspace", async () => {
+  const initial = await snapshot();
+  vi.mocked(snapshot).mockResolvedValue({
+    ...initial,
+    current: null,
+    open: [],
+    failures: [
+      {
+        location: initial.known[0]!,
+        message: "native.workspace.folder.accessFailed",
+      },
+    ],
+  });
+  const wrapper = mount(App, { attachTo: document.body });
+  await settleViews();
+  await wrapper.get("summary").trigger("click");
+  const grant = wrapper
+    .get(".restore-failure")
+    .findAll("button")
+    .find((button) => button.text() === "⟦workspace.grantAccess⟧")!;
+  const { finish } = holdWorkspaceAction();
+  await grant.trigger("click");
+  await vi.advanceTimersByTimeAsync(200);
+  expect(wrapper.get(".workspace-progress").text()).toBe(
+    "⟦workspace.restoringAccess⟧",
+  );
+  finish(false);
+  await flushPromises();
+  expect(wrapper.get(".workspace-progress").text()).toBe("");
+  expect(document.activeElement).toBe(grant.element);
 });
 
 it.each([false, true])(
@@ -1322,17 +1397,9 @@ describe("Android Back", () => {
   it("keeps removal confirmation above a background workspace actions menu", async () => {
     const wrapper = mount(App, { attachTo: document.body });
     await settleViews();
-    await openEntry(wrapper);
+    const confirmation = await openRemovalConfirmation(wrapper);
     await wrapper.get(".row-actions").trigger("click");
     await flushPromises();
-    await openMenu(wrapper)
-      .findAll('[role="menuitem"]')
-      .find((item) => item.text() === "⟦workspace.removeFromList⟧")!
-      .trigger("click");
-    await settleViews();
-    await wrapper.get(".row-actions").trigger("click");
-    await flushPromises();
-    const confirmation = wrapper.get<HTMLDialogElement>(".removal-dialog");
     expect(confirmation.element.open).toBe(true);
     expect(
       wrapper.get(".workspace-action-menu").element.matches(":popover-open"),
@@ -1376,16 +1443,7 @@ describe("Android Back", () => {
   it("cancels removal before leaving the entry, then focuses Open navigation on return", async () => {
     const wrapper = mount(App, { attachTo: document.body });
     await settleViews();
-    await openEntry(wrapper);
-    await wrapper.get(".row-actions").trigger("click");
-    await flushPromises();
-    const remove = openMenu(wrapper)
-      .findAll('[role="menuitem"]')
-      .find((item) => item.text() === "⟦workspace.removeFromList⟧")!;
-    await remove.trigger("click");
-    await settleViews();
-    const confirmation = wrapper.get<HTMLDialogElement>(".removal-dialog");
-    expect(confirmation.element.open).toBe(true);
+    const confirmation = await openRemovalConfirmation(wrapper);
 
     await pressBack();
     expect(confirmation.element.open).toBe(false);
