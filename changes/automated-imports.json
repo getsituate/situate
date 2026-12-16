@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "automated-imports",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "automated-imports",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Importing notes from other apps",
+          "paragraphs": [
+            "When you ask Situate to import notes, it looks for ways to automate the export before asking you to do it manually. You may still need to sign in to the other app."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "automated-imports",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Notizen aus anderen Apps importieren",
+          "paragraphs": [
+            "Wenn du Situate mit einem Import beauftragst, prüft es zuerst, ob es den Export für dich übernehmen kann. Möglicherweise musst du dich dafür in der anderen App anmelden."
+          ]
+        }
+      ]
+    }
+  }
+}

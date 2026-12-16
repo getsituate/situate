@@ -573,6 +573,10 @@ for (const [mobile, width] of [
       });
       await page.setViewportSize({ width, height: 800 });
       await page.goto("/");
+      if (mobile)
+        await expect(
+          page.getByRole("textbox", { name: "Message", exact: true }),
+        ).toBeEditable({ timeout: 15_000 });
       if (width < 1184)
         await page.getByRole("button", { name: "Open navigation" }).click();
       if (mobile) {

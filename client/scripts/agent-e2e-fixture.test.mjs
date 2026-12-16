@@ -61,13 +61,25 @@ const methodExcerpt =
 const workingMethod =
   "# Working method\n\nReview tasks each Friday. Keep notes and tasks in Markdown with task identities. Preserve task metadata and keep created and due dates distinct. Never change source originals.\n";
 
+const workspaceChat = readFileSync(
+  new URL("../app/src/ai/workspace-chat-instructions.md", import.meta.url),
+  "utf8",
+);
+const importSkill = readFileSync(
+  new URL("../app/src/ai/copy-import-skill.md", import.meta.url),
+  "utf8",
+);
+
 function conversation(prompt, tools = [], support = false) {
+  const ordinary = prompt.includes("[e2e:ordinary-import]");
   const input = [
     {
       role: "developer",
       content:
         workingMethod +
-        " Use situate-task-id: null and show_imported_files." +
+        (ordinary
+          ? workspaceChat
+          : " Use situate-task-id: null and show_imported_files.") +
         (support
           ? " Propose at most three useful optional plugins directly in chat."
           : ""),
@@ -81,9 +93,7 @@ function conversation(prompt, tools = [], support = false) {
     tools = [
       ...tools,
       { name: "write" },
-      ...(!prompt.includes("[e2e:ordinary-import]")
-        ? [{ name: "show_imported_files" }]
-        : []),
+      { name: ordinary ? "load_copy_import_skill" : "show_imported_files" },
       { name: "create_batch" },
     ];
   const calls = [];
@@ -95,15 +105,18 @@ function conversation(prompt, tools = [], support = false) {
     input.push(item, {
       type: "function_call_output",
       call_id: item.call_id,
-      output: JSON.stringify(
-        completeImport
-          ? {
-              complete: true,
-              missing: [],
-              next: "Discuss optional plugins in chat.",
-            }
-          : { ok: true },
-      ),
+      output:
+        item.name === "load_copy_import_skill"
+          ? importSkill
+          : JSON.stringify(
+              completeImport
+                ? {
+                    complete: true,
+                    missing: [],
+                    next: "Discuss optional plugins in chat.",
+                  }
+                : { ok: true },
+            ),
     });
     if (completeImport) {
       tools = [];
@@ -296,18 +309,34 @@ test("retained imports continue after guidance ends without setup-only instructi
   );
 });
 
+test("an ordinary import needs the loaded skill before publishing", () => {
+  const request = importRequest(
+    importPrompt.replace("[e2e:onboarding-import]", "[e2e:ordinary-import]"),
+  );
+  request.input[0].content = workingMethod + workspaceChat;
+  request.tools.push({ name: "load_copy_import_skill" });
+  const { item } = fixtureTurn(request);
+  assert.equal(item.name, "load_copy_import_skill");
+  request.input.push(item, {
+    type: "function_call_output",
+    call_id: item.call_id,
+    output: JSON.stringify({ isError: true }),
+  });
+  assert.throws(() => fixtureTurn(request), /fixture_import_skill_missing/);
+});
+
 test("ordinary chats publish converted copies without setup tools or model UUIDs", () => {
   const calls = conversation(
     importPrompt.replace("[e2e:onboarding-import]", "[e2e:ordinary-import]"),
   );
   assert.deepEqual(
     calls.map((call) => call.name),
-    ["read", "create_batch"],
+    ["load_copy_import_skill", "read", "create_batch"],
   );
-  assert.equal(calls[0].arguments.path, ".situate/working-method.md");
-  assert.equal(calls[1].arguments.prepareCopy, undefined);
-  assert.equal(calls[1].arguments.manifestPath, undefined);
-  const copies = calls[1].arguments.entries;
+  assert.equal(calls[1].arguments.path, ".situate/working-method.md");
+  assert.equal(calls[2].arguments.prepareCopy, undefined);
+  assert.equal(calls[2].arguments.manifestPath, undefined);
+  const copies = calls[2].arguments.entries;
   assert.deepEqual(
     copies.map((copy) => copy.path),
     ["later-imported-tasks.md", "later-imported-notes.md"],

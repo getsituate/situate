@@ -300,6 +300,12 @@ fn native_tool_reference_uses_the_captured_definitions() {
         .find(|tool| tool["name"] == "start_plugin_development")
         .unwrap();
     assert!(start["parameters"]["properties"].get("placement").is_none());
+    assert!(
+        start["description"]
+            .as_str()
+            .unwrap()
+            .contains("excluding credentials and unrelated personal content")
+    );
 }
 
 #[test]
