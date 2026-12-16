@@ -234,6 +234,19 @@ test("generated Xcode integration is deterministic and quotes executable paths",
   );
 });
 
+test("Xcode selects architectures and Swift embedding for both iOS configurations", () => {
+  const template = readFileSync(
+    new URL("../app/src-tauri/ios-project.yml.template", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    template,
+    /^\s*(?:ARCHS|VALID_ARCHS|EXCLUDED_ARCHS|EMBEDDED_CONTENT_CONTAINS_SWIFT|ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES)\b/m,
+  );
+  assert.match(template, /CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED: YES/);
+  assert.match(template, /\$\{ARCHS:\?\}/);
+});
+
 test("the standard iOS project links the SDK libraries needed by libgit2", () => {
   const template = readFileSync(
     new URL("../app/src-tauri/ios-project.yml.template", import.meta.url),

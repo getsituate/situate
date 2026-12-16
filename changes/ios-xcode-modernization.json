@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-xcode-modernization",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Changes are limited to iOS project generation, static analysis and Simulator testing."
+}

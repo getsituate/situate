@@ -1110,6 +1110,35 @@ export function firstBackgroundDue({ due, followingDue }, homeAt) {
   );
 }
 
+export async function enterBackground(
+  { apple, container, launchId },
+  phase,
+  signal,
+  setStage,
+  pause = delay,
+) {
+  const marker = join(container, `.native-ios-smoke-background-${launchId}`);
+  const generation = () => {
+    if (!existsSync(marker)) return null;
+    const value = regularBytes(marker, 36).toString();
+    if (!UUID.test(value)) fail("Invalid iOS background notification.");
+    return value;
+  };
+  const previous = generation();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    signal.throwIfAborted();
+    setStage(`${phase}-home`);
+    await apple.pressHome(signal);
+    setStage(`${phase}-wait-background`);
+    for (let poll = 0; poll <= 20; poll++) {
+      if (poll) await pause(100, undefined, { signal });
+      const current = generation();
+      if (current && current !== previous) return;
+    }
+  }
+  fail("The smoke app did not confirm entering the background.");
+}
+
 async function backgroundActivity(
   { apple, container, runId, launchId, simulatorId, pid, execute },
   signal,
@@ -1128,8 +1157,12 @@ async function backgroundActivity(
     signal,
     AbortSignal.timeout(60000),
   ]);
-  setStage("schedule-home");
-  await apple.pressHome(transitionDeadline);
+  await enterBackground(
+    { apple, container, launchId },
+    "schedule",
+    transitionDeadline,
+    setStage,
+  );
   const due = firstBackgroundDue(occurrence, Date.now());
   setStage("schedule-wait-due");
   await delay(due - Date.now() + 50, undefined, { signal: transitionDeadline });
@@ -1155,8 +1188,12 @@ async function backgroundShell(
     regularBytes(checkpoint, 256).toString() !== "entered\n"
   )
     await delay(50, undefined, { signal: waitSignal });
-  setStage("shell-home");
-  await apple.pressHome(waitSignal);
+  await enterBackground(
+    { apple, container, launchId },
+    "shell",
+    waitSignal,
+    setStage,
+  );
   setStage("shell-history");
   for (;;) {
     waitSignal.throwIfAborted();
@@ -1467,6 +1504,10 @@ export function smokeProjectSpec(source, paths, shellKit, shellWorker = false) {
     source = source.replace(pattern, "$1" + key + ': "' + BUNDLE + '"');
   }
   source = prepareProjectSpec(source, paths);
+  source = source.replace(
+    /^ {6}- path: Externals$/m,
+    "      - path: ../../../../scripts/native-ios-background.m\n$&",
+  );
   if (shellKit) source = shellProjectSpec(source, paths, shellKit, shellWorker);
   const signing =
     /^([ \t]+)"?CODE_SIGNING_ALLOWED\[sdk=iphonesimulator\*\]"?:[^\r\n]*$/gm;
