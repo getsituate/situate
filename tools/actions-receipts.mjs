@@ -6,7 +6,7 @@ const maximumWireBytes = 8 * 1024;
 const maximumReceiptBytes = 256 * 1024;
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
-export function encodeActionsReceipt(receipt) {
+export function encodeActionsReceipt(receipt, wireLimit = maximumWireBytes) {
   const bytes = Buffer.from(JSON.stringify(receipt));
   assert(
     bytes.length <= maximumReceiptBytes,
@@ -19,13 +19,13 @@ export function encodeActionsReceipt(receipt) {
     data: deflateRawSync(bytes).toString("base64"),
   };
   assert(
-    Buffer.byteLength(JSON.stringify(envelope)) <= maximumWireBytes,
+    Buffer.byteLength(JSON.stringify(envelope)) <= wireLimit,
     "Lane receipt exceeds its job output limit",
   );
   return envelope;
 }
 
-export function decodeActionsReceipt(value) {
+export function decodeActionsReceipt(value, wireLimit = maximumWireBytes) {
   assert(
     typeof value === "string" &&
       Buffer.byteLength(value) <= maximumReceiptBytes,
@@ -38,7 +38,7 @@ export function decodeActionsReceipt(value) {
       Object.keys(envelope)
         .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
         .join() === "data,encoding,sha256,size" &&
-      Buffer.byteLength(value) <= maximumWireBytes &&
+      Buffer.byteLength(value) <= wireLimit &&
       Number.isSafeInteger(envelope.size) &&
       envelope.size > 0 &&
       envelope.size <= maximumReceiptBytes &&

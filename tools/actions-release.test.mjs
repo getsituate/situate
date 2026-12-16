@@ -22,6 +22,7 @@ import {
   stageEnvironment,
 } from "./actions-release.mjs";
 import { digest, laneHosts, main } from "./actions-adapter.mjs";
+import { pullRequestCoverageFixture } from "./source-verification-fixtures.mjs";
 import { encodeActionsReceipt } from "./actions-receipts.mjs";
 import { operationDirectory, sealPlan } from "./pipeline-state.mjs";
 
@@ -152,7 +153,12 @@ test("legacy recovery metadata remains readable without validating operational r
   assert.equal(readFileSync(configuration, "utf8"), bytes);
 });
 
-function recordGitHubStage(root, plan, status = "passed") {
+function recordGitHubStage(
+  root,
+  plan,
+  status = "passed",
+  evidenceSha256 = "d".repeat(64),
+) {
   const directory = operationDirectory(root, plan.operation);
   mkdirSync(directory, { recursive: true });
   writeFileSync(
@@ -162,46 +168,45 @@ function recordGitHubStage(root, plan, status = "passed") {
       operationId: plan.operation,
       plan,
       status: "paused",
-      stages: [{ name: "github", status, output: { releaseId: 314 } }],
+      stages: [
+        { name: "github", status, output: { releaseId: 314, evidenceSha256 } },
+      ],
     }),
   );
 }
 
-test("CD requires both ARM64 lane receipts and retains them for staged creation", async (t) => {
+test("an app release cannot omit native verification by skipping the evidence job", async (t) => {
   const env = environment(t);
-  const selected = sealPlan({
-    ...sourcePlan,
-    lanes: [
-      { id: "macos-code", suites: ["client-rust"] },
-      { id: "macos-native", suites: ["client-native"] },
-    ].map((lane) => ({ ...lane, host: "macos", reasons: [] })),
+  env.PIPELINE_PLAN_DIGEST = digest(sourcePlan);
+  env.PIPELINE_NEEDS = JSON.stringify({
+    "native-evidence": { result: "skipped" },
   });
-  const receipts = selected.lanes.map(({ id, host, suites }) => ({
-    schemaVersion: 1,
-    source,
-    planDigest: selected.authorizationDigest,
-    lane: id,
-    host,
-    status: "passed",
-    results: [{ id: suites[0], status: "passed", exitCode: 0 }],
-  }));
-  const outputs = {
-    "tooling-macos-result": "skipped",
-    "macos-code-result": "success",
-    "macos-code-receipt": JSON.stringify(encodeActionsReceipt(receipts[0])),
-    "macos-native-result": "success",
-    "macos-native-receipt": JSON.stringify(encodeActionsReceipt(receipts[1])),
-  };
+  await assert.rejects(
+    main(["aggregate", "--workflow", "create"], env),
+    /lacks native macOS checks/,
+  );
+});
+
+test("CD requires the authenticated native job output and retains PR receipts for staged creation", async (t) => {
+  const env = environment(t);
+  const {
+    plan: selected,
+    receipts,
+    coverage: candidate,
+  } = pullRequestCoverageFixture();
+  const outputs = { evidence: JSON.stringify(encodeActionsReceipt(candidate)) };
   const needs = {
     plan: { result: "success" },
     ...Object.fromEntries(
       Object.keys(laneHosts)
-        .filter(
-          (id) => !["tooling-macos", "macos-code", "macos-native"].includes(id),
-        )
+        .filter((id) => laneHosts[id] === "linux")
         .map((id) => [id, { result: "skipped" }]),
     ),
-    "macos-arm64": { result: "success", outputs },
+    policy: {
+      result: "success",
+      outputs: { receipt: JSON.stringify(encodeActionsReceipt(receipts[0])) },
+    },
+    "native-evidence": { result: "success", outputs },
   };
   env.PIPELINE_PLAN = JSON.stringify(selected);
   env.PIPELINE_PLAN_DIGEST = digest(selected);
@@ -226,13 +231,22 @@ test("CD requires both ARM64 lane receipts and retains them for staged creation"
   };
   for (const command of ["aggregate", "create-prepare"]) {
     for (const [invalidJob, error] of [
-      [{ result: "cancelled", outputs }, /Unexpected macos-arm64 job result/],
+      [
+        { result: "cancelled", outputs },
+        /Unexpected native-evidence job result/,
+      ],
+      [{ result: "success", outputs: {} }, /Invalid lane receipt/],
       [
         {
           result: "success",
-          outputs: { ...outputs, "macos-native-receipt": "" },
+          outputs: {
+            evidence: JSON.stringify({
+              ...candidate,
+              pulls: [{ ...candidate.pulls[0], parent: "0".repeat(40) }],
+            }),
+          },
         },
-        /Missing or unexpected lane receipts/,
+        /Gap in verified PR history/,
       ],
     ])
       await assert.rejects(
@@ -242,7 +256,7 @@ test("CD requires both ARM64 lane receipts and retains them for staged creation"
             ...env,
             PIPELINE_NEEDS: JSON.stringify({
               ...needs,
-              "macos-arm64": invalidJob,
+              "native-evidence": invalidJob,
             }),
           },
           () =>
@@ -255,7 +269,7 @@ test("CD requires both ARM64 lane receipts and retains them for staged creation"
   }
   assert.deepEqual(
     (await main(["aggregate", "--workflow", "create"], env)).lanes,
-    ["macos-code", "macos-native"],
+    ["macos-native", "policy"],
   );
   const { state } = await main(["create-prepare"], env, execute);
   assert.deepEqual(
@@ -269,7 +283,7 @@ test("CD requires both ARM64 lane receipts and retains them for staged creation"
     );
   assert.deepEqual(
     await runReleaseStage(env, "create", "github", execute, env.RUNNER_TEMP),
-    { release_id: "314" },
+    { release_id: "314", evidence_sha256: "d".repeat(64) },
   );
   assert.equal(calls.length, 5);
   for (const args of calls.slice(1)) {
@@ -279,6 +293,11 @@ test("CD requires both ARM64 lane receipts and retains them for staged creation"
       sealed.authorizationDigest,
     );
   }
+  recordGitHubStage(env.RUNNER_TEMP, sealed, "passed", "invalid");
+  await assert.rejects(
+    runReleaseStage(env, "create", "github", () => {}, env.RUNNER_TEMP),
+    /Missing completed GitHub Release identity/,
+  );
   recordGitHubStage(env.RUNNER_TEMP, sealed, "failed");
   await assert.rejects(
     runReleaseStage(env, "create", "github", () => {}, env.RUNNER_TEMP),

@@ -17,6 +17,7 @@ import {
   encodeActionsReceipt,
   decodeActionsReceipt,
 } from "./actions-receipts.mjs";
+const nativeEvidenceWireLimit = 48 * 1024;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sha = /^[a-f0-9]{40}$/;
 const planWireLimit = 24 * 1024;
@@ -111,7 +112,45 @@ export function matrices(plan) {
     ]),
   );
 }
+async function collectReceipts(plan, jobs) {
+  const needs = verificationNeeds(plan, jobs);
+  let native = [];
+  if (plan.workflow === "create") {
+    const job = jobs["native-evidence"];
+    const selected = plan.lanes.some(({ host }) => host === "macos");
+    if (plan.appImpact && !selected)
+      throw new Error("App release plan lacks native macOS checks.");
+    if (job?.result !== (selected ? "success" : "skipped"))
+      throw new Error("Unexpected native-evidence job result.");
+    if (selected) {
+      const { nativeSourceReceipts } =
+        await import("./source-verification-evidence.mjs");
+      native = nativeSourceReceipts(
+        plan,
+        decodeActionsReceipt(job.outputs?.evidence, nativeEvidenceWireLimit),
+      );
+    }
+    for (const [id, host] of Object.entries(laneHosts)) {
+      if (host === "macos")
+        needs[id] = {
+          result: native.some(({ lane }) => lane === id)
+            ? "success"
+            : "skipped",
+        };
+    }
+  }
+  const receipts = plan.lanes.map(
+    ({ id }) =>
+      native.find(({ lane }) => lane === id) ??
+      decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
+  );
+  aggregate(plan, receipts.filter(Boolean), needs);
+  const { aggregateReceipts } = await import("./pipeline-state.mjs");
+  return { receipts, summary: aggregateReceipts(plan, receipts) };
+}
+
 export function verificationNeeds(plan, jobs) {
+  if (plan.workflow === "create") return { ...jobs };
   const shared = jobs[verifyMacosJob];
   const iosSelected = plan.workflow === "verify" && plan.iosSimulator === true;
   if (iosSelected && shared?.outputs?.["ios-simulator-result"] !== "success")
@@ -455,14 +494,7 @@ export async function main(
     return prepareCreate(env, execute, async (plan, jobs) => {
       if (digest(plan) !== env.PIPELINE_PLAN_DIGEST)
         throw new Error("Workflow plan digest mismatch.");
-      const needs = verificationNeeds(plan, jobs);
-      const receipts = plan.lanes.map(({ id }) =>
-        decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
-      );
-      aggregate(plan, receipts.filter(Boolean), needs);
-      const { aggregateReceipts } = await import("./pipeline-state.mjs");
-      aggregateReceipts(plan, receipts);
-      return receipts;
+      return (await collectReceipts(plan, jobs)).receipts;
     });
   }
   if (["prepare-release", "prepare-release-toolchain"].includes(command)) {
@@ -480,7 +512,7 @@ export async function main(
       values.stage,
       execute,
     );
-    if (result?.release_id) output({ release_id: result.release_id }, env);
+    if (result?.release_id) output(result, env);
     return result;
   }
   if (command === "publish-prepare") {
@@ -707,6 +739,22 @@ export async function main(
   const plan = validatePlan(decodeWorkflowPlan(env.PIPELINE_PLAN));
   if (digest(plan) !== env.PIPELINE_PLAN_DIGEST)
     throw new Error("Workflow plan digest mismatch.");
+  if (command === "native-source-reuse") {
+    const { requireNativeSourceEvidence } =
+      await import("./source-verification-actions.mjs");
+    const candidate = await requireNativeSourceEvidence(root, {
+      plan,
+      environment: env,
+    });
+    output(
+      { evidence: encodeActionsReceipt(candidate, nativeEvidenceWireLimit) },
+      env,
+    );
+    return {
+      source: candidate.source,
+      verifiedPullRequests: candidate.pulls.map(({ number }) => number),
+    };
+  }
   if (command === "source-reuse") {
     const { selectActionsSourceEvidence, createSourceVerificationApi } =
       await import("./source-verification-actions.mjs");
@@ -842,6 +890,8 @@ export async function main(
       throw new Error(
         "Hosted macOS compatibility checks require an Intel runner.",
       );
+    if (verifyMacosLanes.includes(lane.id) && process.arch !== "arm64")
+      throw new Error("Hosted Apple Silicon checks require an ARM64 runner.");
     const { prepareLane } = await import("./pipeline-setup.mjs");
     return prepareLane(lane, { environment: env, execute });
   }
@@ -908,6 +958,8 @@ export async function main(
           "browser-webkit",
           "macos-code",
           "macos-native",
+          "macos-compatibility",
+          "tooling-macos",
         ].includes(values.lane)
       ) {
         const { captureLaneEvidence } =
@@ -924,7 +976,7 @@ export async function main(
         try {
           metadata = encodeActionsReceipt(evidence);
         } catch {
-          /* Metadata is optional; execution receipts remain required. */
+          /* The PR gate checks for missing native captures before attestation. */
         }
       }
       output(
@@ -936,15 +988,9 @@ export async function main(
       );
       return result;
     }
-    if (command === "aggregate") {
-      const needs = verificationNeeds(plan, JSON.parse(env.PIPELINE_NEEDS));
-      const receipts = plan.lanes.map(({ id }) =>
-        decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
-      );
-      aggregate(plan, receipts.filter(Boolean), needs);
-      const { aggregateReceipts } = await import("./pipeline-state.mjs");
-      return aggregateReceipts(plan, receipts);
-    }
+    if (command === "aggregate")
+      return (await collectReceipts(plan, JSON.parse(env.PIPELINE_NEEDS)))
+        .summary;
     throw new Error("Unknown Actions adapter command.");
   } finally {
     rmSync(directory, { recursive: true, force: true });

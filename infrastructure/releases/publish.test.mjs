@@ -1442,7 +1442,10 @@ test("publication without operational recovery evidence still requires immutable
     /exact GitHub Release, immutable inputs and qualification/,
   );
   assert.deepEqual(
-    verifyPublicationInputs(directory, manifest, { action: "reconcile" }),
+    verifyPublicationInputs(directory, manifest, {
+      action: "reconcile",
+      platform: "darwin",
+    }),
     {},
   );
   manifest.releaseInputs = { sha256: "a".repeat(64) };
@@ -1518,7 +1521,11 @@ test("immutable input and download receipts bind public files without operationa
   writeFileSync(releaseReceipt, receiptBytes);
   for (const action of ["publish", "reconcile"])
     assert.deepEqual(
-      verifyPublicationInputs(directory, manifest, { action, releaseReceipt }),
+      verifyPublicationInputs(directory, manifest, {
+        action,
+        releaseReceipt,
+        platform: "darwin",
+      }),
       {
         releaseIdentity: receipt.identity,
         releaseReceiptSha256: sha256(receiptBytes),

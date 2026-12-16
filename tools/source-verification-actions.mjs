@@ -13,11 +13,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { inflateRawSync } from "node:zlib";
 import { verifyMacosJob, verifyMacosLanes } from "./actions-adapter.mjs";
 import { ordinaryEnvironment } from "./pipeline-environment.mjs";
+import { prerequisites } from "./pipeline-setup.mjs";
+import { planPaths } from "./pipeline-plan.mjs";
 import { aggregateReceipts, digest, validatePlan } from "./pipeline-state.mjs";
 import { suiteInventory } from "./test.mjs";
 import { verifySourceVerificationAttestation } from "./source-verification-attestation.mjs";
 import {
   createSourceVerificationEvidence,
+  nativeSourceReceipts,
   MAX_SOURCE_EVIDENCE_BYTES,
   MAX_SOURCE_EVIDENCE_CANDIDATES,
   sanitizeSourceVerificationReceipts,
@@ -39,6 +42,8 @@ const families = [
   "browser-webkit",
   "macos-code",
   "macos-native",
+  "tooling-macos",
+  "macos-compatibility",
 ];
 const artifactName = (attempt) => `source-verification-${attempt}`;
 const executeDefault = (command, args, options) => {
@@ -84,6 +89,51 @@ function localCommit(root, source, execute) {
   const values = parents.split(" ").filter(Boolean);
   assert(values.length <= 2 && values.every((entry) => revision.test(entry)));
   return { tree, parents: values };
+}
+
+function suiteCommands(root, plan, platform, execute) {
+  const files = git(
+    root,
+    execute,
+    "ls-tree",
+    "-r",
+    "--name-only",
+    plan.source,
+    "--",
+  ).split("\n");
+  const inventory = suiteInventory(files, platform);
+  const normalized = (value) =>
+    value === process.execPath
+      ? "$NODE"
+      : isAbsolute(value)
+        ? (() => {
+            const path = relative(resolve(root), value);
+            assert(path && !path.startsWith("..") && !isAbsolute(path));
+            return `$ROOT/${path}`;
+          })()
+        : value;
+
+  return (lane) =>
+    lane.suites.map((id) => {
+      const suite = inventory.find((entry) => entry.id === id);
+      assert(suite);
+      assert(!isAbsolute(suite.cwd) && !suite.cwd.split("/").includes(".."));
+      return {
+        id,
+        commandDigest: digest({
+          ...suite,
+          covers: undefined,
+          command: normalized(suite.command),
+          args: suite.args.map(normalized),
+          timeoutSeconds: lane.timeoutSeconds ?? 600,
+          features: {
+            execution:
+              lane.execution ??
+              (lane.host === "macos" ? "native" : "container"),
+          },
+        }),
+      };
+    });
 }
 
 /** Capture after a successful runLane, or before preparation when considering reuse. */
@@ -191,18 +241,19 @@ export function captureLaneEvidence(
       parallelism: availableParallelism(),
     };
     assert.equal(tools.npm, pins.npm);
-    if (["rust", "macos-code", "macos-native"].includes(laneId)) {
+    if (laneId === "rust" || prerequisites(lane).rust) {
+      const project = laneId === "tooling-macos" ? "tools/dev-tui" : "client";
       tools.rustPin = git(
         root,
         execute,
         "show",
-        `${plan.source}:client/rust-toolchain.toml`,
+        `${plan.source}:${project}/rust-toolchain.toml`,
       );
       const channel = tools.rustPin.match(
         /^[\t ]*channel[\t ]*=[\t ]*"(\d+\.\d+\.\d+)"[\t ]*$/m,
       )?.[1];
       assert(channel, "An exact Rust release pin is required");
-      const cwd = join(root, "client");
+      const cwd = join(root, project);
       const rustc = probe("rustup", ["which", "rustc"], cwd);
       const cargo = probe("rustup", ["which", "cargo"], cwd);
       assert(isAbsolute(rustc) && isAbsolute(cargo));
@@ -215,26 +266,6 @@ export function captureLaneEvidence(
       tools.xcode = probe("xcodebuild", ["-version"]);
       tools.sdk = probe("xcrun", ["--sdk", "macosx", "--show-sdk-version"]);
     }
-    const files = git(
-      root,
-      execute,
-      "ls-tree",
-      "-r",
-      "--name-only",
-      plan.source,
-      "--",
-    ).split("\n");
-    const inventory = suiteInventory(files, process.platform);
-    const normalized = (value) =>
-      value === process.execPath
-        ? "$NODE"
-        : isAbsolute(value)
-          ? (() => {
-              const path = relative(resolve(root), value);
-              assert(path && !path.startsWith("..") && !isAbsolute(path));
-              return `$ROOT/${path}`;
-            })()
-          : value;
     const contract = {
       schemaVersion: 1,
       toolsDigest: digest({
@@ -245,26 +276,7 @@ export function captureLaneEvidence(
         profile: "supported",
         jobs: 1,
       }),
-      suites: lane.suites.map((id) => {
-        const suite = inventory.find((entry) => entry.id === id);
-        assert(suite);
-        assert(!isAbsolute(suite.cwd) && !suite.cwd.split("/").includes(".."));
-        return {
-          id,
-          commandDigest: digest({
-            ...suite,
-            covers: undefined,
-            command: normalized(suite.command),
-            args: suite.args.map(normalized),
-            timeoutSeconds: lane.timeoutSeconds ?? 600,
-            features: {
-              execution:
-                lane.execution ??
-                (lane.host === "macos" ? "native" : "container"),
-            },
-          }),
-        };
-      }),
+      suites: suiteCommands(root, plan, process.platform, execute)(lane),
     };
     checkout(root, plan.source, execute);
     return {
@@ -469,7 +481,26 @@ function controller(environment) {
   assert.equal(environment.GITHUB_REPOSITORY_ID, String(repositoryId));
 }
 
-async function producerMetadata(api, runId, attempt, completed) {
+function mergedPull(pull) {
+  assert(
+    pull.state === "closed" &&
+      (pull.merged === undefined || pull.merged === true) &&
+      typeof pull.merged_at === "string" &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(pull.merged_at) &&
+      Number.isFinite(Date.parse(pull.merged_at)) &&
+      typeof pull.merge_commit_sha === "string" &&
+      pull.merge_commit_sha.length === 40 &&
+      revision.test(pull.merge_commit_sha),
+  );
+
+  assert.equal(pull.base?.ref, "main");
+  assert.equal(pull.base.repo?.id, repositoryId);
+  assert.equal(pull.head?.repo?.id, repositoryId);
+  assert(revision.test(pull.head.sha));
+  positiveId(pull.number);
+}
+
+async function producerMetadata(api, runId, attempt, completed, merged) {
   positiveId(runId);
   positiveId(attempt);
   const workflow = await api(`/actions/workflows/${workflowId}`);
@@ -501,21 +532,12 @@ async function producerMetadata(api, runId, attempt, completed) {
   if (completed && run.pull_requests.length === 0) {
     // GitHub may clear a completed run's PR snapshot after the pull request merges.
     assert(revision.test(run.head_sha));
-    const associated = await api(`/commits/${run.head_sha}/pulls?per_page=100`);
+    const associated = merged
+      ? [merged]
+      : await api(`/commits/${run.head_sha}/pulls?per_page=100`);
     assert(Array.isArray(associated) && associated.length === 1);
     pull = associated[0];
-    assert(
-      pull.state === "closed" &&
-        (pull.merged === undefined || pull.merged === true) &&
-        typeof pull.merged_at === "string" &&
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(
-          pull.merged_at,
-        ) &&
-        Number.isFinite(Date.parse(pull.merged_at)) &&
-        typeof pull.merge_commit_sha === "string" &&
-        pull.merge_commit_sha.length === 40 &&
-        revision.test(pull.merge_commit_sha),
-    );
+    mergedPull(pull);
   } else {
     assert.equal(run.pull_requests.length, 1);
     pull = run.pull_requests[0];
@@ -676,7 +698,10 @@ export async function publishSourceVerificationEvidence(
       assert.equal(needs[lane.id]?.result, "success");
       const jobId = laneJob(metadata.jobs, lane.id);
       const raw = needs[lane.id]?.outputs?.evidence;
-      if (!raw) continue;
+      if (!raw) {
+        if (lane.host === "macos") return { reason: "lane-capture-absent" };
+        continue;
+      }
       reason = "lane-capture-invalid";
       assert(
         typeof raw === "string" &&
@@ -689,7 +714,6 @@ export async function publishSourceVerificationEvidence(
       );
       lanes.push({ lane: lane.id, jobId, ...capture });
     }
-    if (!lanes.length) return { reason: "lane-capture-absent" };
     reason = "workflow-definition-unavailable";
     const workflowDigest = await definition(root, plan.source, api, execute);
     reason = "evidence-validation";
@@ -723,6 +747,141 @@ export async function publishSourceVerificationEvidence(
   }
 }
 
+function verifiedPullRequest(
+  integration,
+  jobs,
+  commands,
+  evidence,
+  observation,
+  evidenceSha256,
+) {
+  const { pull, commit, parent, targets } = integration;
+  assert.deepEqual(evidence.origin, observation.origin);
+  assert.equal(evidence.tree, observation.tree);
+  assert.equal(evidence.plan.base, evidence.origin.baseSHA);
+  assert.equal(evidence.origin.headSHA, pull.head.sha);
+  const armRunner = evidence.plan.iosSimulator ? "xcode-27" : "macos-latest";
+  const lanes = targets.map((target) => {
+    const { id } = target;
+    const intel = id === "macos-compatibility";
+    const job = jobs.find(({ name }) => name === (intel ? id : verifyMacosJob));
+    assert.deepEqual(job?.labels, [intel ? "macos-15-intel" : armRunner]);
+    const entry = evidence.lanes.find(({ lane }) => lane === id);
+    assert.equal(entry?.jobId, String(job.id));
+    assert.equal(entry.host.arch, intel ? "x64" : "arm64");
+    const producer = evidence.plan.lanes.find((lane) => lane.id === id);
+    assert.equal(producer.host, "macos");
+    assert.equal(producer.execution, target.execution);
+    assert.equal(producer.timeoutSeconds, target.timeoutSeconds);
+    for (const command of commands(target))
+      assert.deepEqual(
+        entry.contract.suites.find(({ id }) => id === command.id),
+        command,
+      );
+    return {
+      id,
+      suites: target.suites,
+      jobId: entry.jobId,
+      arch: entry.host.arch,
+      contractDigest: digest(entry.contract),
+    };
+  });
+  const { headSHA, baseSHA, runId, runAttempt, workflowDefinitionDigest } =
+    evidence.origin;
+  return {
+    commit,
+    parent,
+    number: pull.number,
+    appImpact: integration.appImpact,
+    headSHA,
+    baseSHA,
+    testedSHA: evidence.testedSHA,
+    tree: evidence.tree,
+    runId,
+    runAttempt,
+    workflowDefinitionDigest,
+    evidenceSha256,
+    lanes,
+  };
+}
+
+export async function requireNativeSourceEvidence(root, options) {
+  const {
+    plan,
+    execute = executeDefault,
+    environment = process.env,
+    api = createSourceVerificationApi({
+      token: environment.GH_TOKEN,
+      signal: AbortSignal.timeout(25 * 60_000),
+    }),
+  } = options;
+  validatePlan(plan);
+  controller(environment);
+  assert.equal(plan.workflow, "create");
+  const baseline = plan.baseline.source;
+  assert(revision.test(baseline));
+  checkout(root, plan.source, execute);
+  const history = git(
+    root,
+    execute,
+    "rev-list",
+    "--first-parent",
+    "--reverse",
+    "--parents",
+    `${baseline}..${plan.source}`,
+  );
+  const pulls = [];
+  let previous = baseline;
+  for (const line of history.split("\n")) {
+    const [commit, parent, ...other] = line.split(" ");
+    assert(
+      revision.test(commit) && parent === previous && !other.length,
+      "Expected contiguous squash merges since the completed release",
+    );
+    const matches = await api(`/commits/${commit}/pulls?per_page=100`);
+    assert(
+      Array.isArray(matches) && matches.length === 1,
+      `Missing or ambiguous merged PR for ${commit}`,
+    );
+    const [pull] = matches;
+    mergedPull(pull);
+    assert.equal(
+      pull.merge_commit_sha,
+      commit,
+      "PR does not identify this squash commit",
+    );
+    const paths = execute(
+      "git",
+      ["diff", "--name-only", "--no-renames", "-z", parent, commit, "--"],
+      { cwd: root },
+    )
+      .split("\0")
+      .filter(Boolean);
+    const { appImpact, lanes } = planPaths(paths);
+    const targets = lanes.filter(({ host }) => host === "macos");
+    const result = await selectActionsSourceEvidence(root, {
+      ...options,
+      api,
+      integration: { pull, commit, parent, appImpact, targets },
+    });
+    if (result.action !== "reuse")
+      throw new Error(
+        `No verified PR evidence for #${pull.number} (${commit}): ${result.stage ?? result.reason} (${JSON.stringify(result.diagnostics)}).`,
+      );
+    pulls.push(result.pull);
+    previous = commit;
+  }
+  assert.equal(previous, plan.source);
+  const coverage = {
+    baseline,
+    source: plan.source,
+    planDigest: plan.authorizationDigest,
+    pulls,
+  };
+  nativeSourceReceipts(plan, coverage);
+  return coverage;
+}
+
 export async function selectActionsSourceEvidence(
   root,
   {
@@ -731,6 +890,7 @@ export async function selectActionsSourceEvidence(
     environment = process.env,
     api = createSourceVerificationApi({ token: environment.GITHUB_TOKEN }),
     execute = executeDefault,
+    integration,
     capture = captureLaneEvidence,
     verifyAttestation = verifySourceVerificationAttestation,
   },
@@ -759,21 +919,26 @@ export async function selectActionsSourceEvidence(
       "getsituate/situate/.github/workflows/release-macos.yml@refs/heads/main",
     );
     assert.equal(environment.GITHUB_SHA, plan.source);
-    const measured = capture(root, { plan, lane, environment, execute });
-    if (!measured) return miss("unresolved-target");
+    const measured = integration
+      ? null
+      : capture(root, { plan, lane, environment, execute });
+    if (!integration && !measured) return miss("unresolved-target");
     stage = "consumer-checkout";
     const checked = checkout(root, plan.source, execute);
     const source = { sha: plan.source, tree: checked.tree, clean: true };
     stage = "workflow-definition-unavailable";
     const reviewedWorkflowDigest = await definition(
       root,
-      plan.source,
+      integration?.commit ?? plan.source,
       api,
       execute,
     );
+    const commands = integration
+      ? suiteCommands(root, { source: integration.commit }, "darwin", execute)
+      : null;
     stage = "candidate-list-unavailable";
     const response = await api(
-      `/actions/workflows/${workflowId}/runs?event=pull_request&status=completed&per_page=${MAX_SOURCE_EVIDENCE_CANDIDATES}`,
+      `/actions/workflows/${workflowId}/runs?event=pull_request&status=completed&per_page=${MAX_SOURCE_EVIDENCE_CANDIDATES}${integration ? `&head_sha=${integration.pull.head.sha}` : ""}`,
     );
     assert(
       Array.isArray(response.workflow_runs) &&
@@ -793,7 +958,20 @@ export async function selectActionsSourceEvidence(
           positiveId(listed.id),
           positiveId(listed.run_attempt),
           true,
+          integration?.pull,
         );
+        if (integration) {
+          assert.equal(metadata.pull.number, integration.pull.number);
+          assert.equal(metadata.run.head_sha, integration.pull.head.sha);
+          git(
+            root,
+            execute,
+            "merge-base",
+            "--is-ancestor",
+            metadata.pull.base.sha,
+            integration.parent,
+          );
+        }
         stage = "artifact-list-unavailable";
         const response = await api(
           `/actions/runs/${metadata.run.id}/artifacts?per_page=100`,
@@ -895,6 +1073,19 @@ export async function selectActionsSourceEvidence(
           }),
         };
         stage = "candidate-validation";
+        if (integration) {
+          const pull = verifiedPullRequest(
+            integration,
+            metadata.jobs,
+            commands,
+            evidence,
+            observation,
+            proof.subjectDigest,
+          );
+          stage = "consumer-checkout";
+          assert.deepEqual(checkout(root, plan.source, execute), checked);
+          return { action: "reuse", pull, diagnostics };
+        }
         const result = selectSourceVerificationEvidence({
           candidates: [{ evidence, observation }],
           plan,

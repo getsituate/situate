@@ -11,18 +11,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { crc32, deflateRawSync } from "node:zlib";
-import { root, sourceFiles } from "./test.mjs";
+import { root, sourceFiles, suiteInventory } from "./test.mjs";
+import { planPaths } from "./pipeline-plan.mjs";
+import {
+  encodeActionsReceipt,
+  decodeActionsReceipt,
+} from "./actions-receipts.mjs";
 import { aggregateReceipts, digest, sealPlan } from "./pipeline-state.mjs";
 import {
   createSourceVerificationEvidence,
   createSourceVerificationReuseReceipt,
   MAX_SOURCE_EVIDENCE_BYTES,
+  nativeSourceReceipts,
   validateSourceVerificationReuse,
 } from "./source-verification-evidence.mjs";
 import {
   captureLaneEvidence,
   createSourceVerificationApi,
   publishSourceVerificationEvidence,
+  requireNativeSourceEvidence,
   readSourceVerificationArchive,
   readSourceVerificationArchiveMember,
   selectActionsSourceEvidence,
@@ -100,12 +107,18 @@ function zip(
   ]);
 }
 
-function fixture() {
+function fixture({
+  runId = 123,
+  number = 31,
+  head = headSHA,
+  tested = testedSHA,
+  checkoutTree = tree,
+} = {}) {
   const plan = sealPlan({
     schemaVersion: 1,
     workflow: "verify",
     repository: "getsituate/situate",
-    source: testedSHA,
+    source: tested,
     base: baseSHA,
     appImpact: true,
     reasons: [],
@@ -137,7 +150,7 @@ function fixture() {
   const receipts = [
     {
       schemaVersion: 1,
-      source: testedSHA,
+      source: tested,
       planDigest: plan.authorizationDigest,
       lane: "macos-native",
       host: "macos",
@@ -160,43 +173,43 @@ function fixture() {
       repositoryId: "1455575895",
       workflowId: "417380313",
       workflowPath: ".github/workflows/verify.yml",
-      runId: "123",
+      runId: String(runId),
       runAttempt: "2",
       aggregateJobId: "456",
       workflowDefinitionDigest: digest(workflow),
       baseSHA,
-      headSHA,
+      headSHA: head,
     },
-    testedSHA,
-    tree,
+    testedSHA: tested,
+    tree: checkoutTree,
     plan,
     aggregate: aggregateReceipts(plan, receipts),
     receipts,
     lanes: [{ lane: "macos-native", jobId: "789", ...measured }],
   });
   const run = {
-    id: 123,
+    id: runId,
     run_attempt: 2,
     workflow_id: 417380313,
     path: ".github/workflows/verify.yml",
     event: "pull_request",
     status: "completed",
     conclusion: "success",
-    head_sha: headSHA,
+    head_sha: head,
     repository: { id: 1455575895, full_name: "getsituate/situate" },
     head_repository: { id: 1455575895, full_name: "getsituate/situate" },
     pull_requests: [
       {
-        number: 31,
+        number,
         base: { ref: "main", sha: baseSHA, repo: { id: 1455575895 } },
-        head: { sha: headSHA, repo: { id: 1455575895 } },
+        head: { sha: head, repo: { id: 1455575895 } },
       },
     ],
   };
   const jobs = [
     {
       id: 456,
-      run_id: 123,
+      run_id: runId,
       run_attempt: 2,
       name: "PR verification",
       status: "completed",
@@ -204,7 +217,7 @@ function fixture() {
     },
     {
       id: 789,
-      run_id: 123,
+      run_id: runId,
       run_attempt: 2,
       name: "macos-native",
       status: "completed",
@@ -219,10 +232,10 @@ function fixture() {
     size_in_bytes: bytes.length,
     digest: `sha256:${digest(bytes)}`,
     workflow_run: {
-      id: 123,
+      id: runId,
       repository_id: 1455575895,
       head_repository_id: 1455575895,
-      head_sha: headSHA,
+      head_sha: head,
     },
   };
   const data = {
@@ -237,10 +250,10 @@ function fixture() {
     bytes,
     listed: [run],
     proof: {
-      checkedSHA: testedSHA,
-      workflowSHA: testedSHA,
+      checkedSHA: tested,
+      workflowSHA: tested,
       subjectDigest: digest(Buffer.from(JSON.stringify(evidence))),
-      runId: "123",
+      runId: String(runId),
       runAttempt: "2",
     },
     associated: [
@@ -253,9 +266,9 @@ function fixture() {
     ],
     producerDefinition: workflow,
     producerCommit: {
-      sha: testedSHA,
-      tree: { sha: tree },
-      parents: [{ sha: baseSHA }, { sha: headSHA }],
+      sha: tested,
+      tree: { sha: checkoutTree },
+      parents: [{ sha: baseSHA }, { sha: head }],
     },
   };
   const requests = [];
@@ -271,24 +284,24 @@ function fixture() {
         total_count: data.listed.length,
         workflow_runs: structuredClone(data.listed),
       };
-    if (path === "/actions/runs/123/attempts/2")
+    if (path === `/actions/runs/${runId}/attempts/2`)
       return structuredClone(data.run);
-    if (path === `/commits/${headSHA}/pulls?per_page=100`)
+    if (path === `/commits/${head}/pulls?per_page=100`)
       return structuredClone(data.associated);
-    if (path === "/actions/runs/123/attempts/2/jobs?per_page=100")
+    if (path === `/actions/runs/${runId}/attempts/2/jobs?per_page=100`)
       return {
         total_count: data.jobs.length,
         jobs: structuredClone(data.jobs),
       };
-    if (path === "/actions/runs/123/artifacts?per_page=100")
+    if (path === `/actions/runs/${runId}/artifacts?per_page=100`)
       return {
         total_count: data.artifacts.length,
         artifacts: structuredClone(data.artifacts),
       };
     if (path === "/actions/artifacts/987/zip") return Buffer.from(data.bytes);
-    if (path === `/git/commits/${testedSHA}`)
+    if (path === `/git/commits/${tested}`)
       return structuredClone(data.producerCommit);
-    if (path === `/contents/.github/workflows/verify.yml?ref=${testedSHA}`)
+    if (path === `/contents/.github/workflows/verify.yml?ref=${tested}`)
       return {
         type: "file",
         path: ".github/workflows/verify.yml",
@@ -303,11 +316,11 @@ function fixture() {
     if (args.join(" ") === "rev-parse HEAD") return mainSHA;
     if (args[0] === "status") return "";
     if (args[0] === "show" && args.includes("--no-patch")) {
-      if (args.includes(testedSHA))
+      if (args.includes(tested))
         throw new Error("Producer commit not in local checkout");
       return `${tree}\n${baseSHA}\n`;
     }
-    if (args.join(" ") === `show ${testedSHA}:.github/workflows/verify.yml`)
+    if (args.join(" ") === `show ${tested}:.github/workflows/verify.yml`)
       throw new Error("Producer definition not in local checkout");
     if (args.join(" ") === `show ${mainSHA}:.github/workflows/verify.yml`)
       return workflow;
@@ -338,9 +351,9 @@ function fixture() {
     execute,
     capture: () => structuredClone(measured),
     verifyAttestation: async (_jsonBytes, context) => {
-      assert.equal(context.runId, 123);
+      assert.equal(context.runId, runId);
       assert.equal(context.runAttempt, 2);
-      assert.equal(context.pullNumber, 31);
+      assert.equal(context.pullNumber, number);
       return structuredClone(data.proof);
     },
   };
@@ -356,6 +369,287 @@ function fixture() {
     requests,
   };
 }
+
+function nativeFixture(
+  identity,
+  paths = ["client/app/src/App.vue", "tools/dev-tui/src/app.rs"],
+) {
+  const f = fixture(identity);
+  const plan = sealPlan({ ...f.plan, ...planPaths(paths), iosSimulator: true });
+  const targets = plan.lanes.filter(({ host }) => host === "macos");
+  const inventory = suiteInventory(files, "darwin");
+  const receipts = plan.lanes.map(({ id, host, suites }) => ({
+    ...f.receipts[0],
+    lane: id,
+    host,
+    executionHost: host,
+    planDigest: plan.authorizationDigest,
+    results: suites.map((id) => ({ id, status: "passed", exitCode: 0 })),
+  }));
+  const lanes = targets.map((lane) => {
+    const intel = lane.id === "macos-compatibility";
+    return {
+      ...f.measured,
+      lane: lane.id,
+      jobId: intel ? "790" : "789",
+      host: { ...f.measured.host, arch: intel ? "x64" : "arm64" },
+      contract: {
+        ...f.measured.contract,
+        suites: lane.suites.map((id) => {
+          const suite = inventory.find((entry) => entry.id === id);
+          return {
+            id,
+            commandDigest: digest({
+              ...suite,
+              covers: undefined,
+              command:
+                suite.command === process.execPath ? "$NODE" : suite.command,
+              timeoutSeconds: lane.timeoutSeconds,
+              features: { execution: "native" },
+            }),
+          };
+        }),
+      },
+    };
+  });
+  const evidence = createSourceVerificationEvidence({
+    ...f.evidence,
+    plan,
+    receipts,
+    lanes,
+    aggregate: aggregateReceipts(plan, receipts),
+  });
+  const job = f.data.jobs[1];
+  f.data.jobs.push({
+    ...job,
+    id: 790,
+    name: "macos-compatibility",
+    labels: ["macos-15-intel"],
+  });
+  Object.assign(job, {
+    name: "macos-arm64",
+    labels: ["xcode-27"],
+    steps: targets
+      .filter((lane) => lane.id !== "macos-compatibility")
+      .map(({ id }) => ({
+        name: id,
+        status: "completed",
+        conclusion: "success",
+      })),
+  });
+  f.options.plan = sealPlan({
+    ...f.options.plan,
+    ...planPaths(paths, { mode: "release" }),
+  });
+  f.options.execute = (command, args) => {
+    if (args[0] === "rev-list") return `${mainSHA} ${baseSHA}`;
+    if (args[0] === "diff") return paths.join("\0") + "\0";
+    if (args[0] === "merge-base") return "";
+    if (args[0] === "ls-tree") return files.join("\n");
+    return f.execute(command, args);
+  };
+  f.options.api = (path, options) => {
+    if (path === `/commits/${mainSHA}/pulls?per_page=100`)
+      return structuredClone(f.data.associated);
+    return f.api(path.replace(`&head_sha=${f.data.run.head_sha}`, ""), options);
+  };
+  f.options.capture = () =>
+    assert.fail("Linux cannot measure a local macOS toolchain");
+  return {
+    ...f,
+    evidence,
+    sign() {
+      f.data.bytes = zip(evidence);
+      f.data.artifacts[0].digest = "sha256:" + digest(f.data.bytes);
+      f.data.proof.subjectDigest = digest(JSON.stringify(evidence));
+    },
+  };
+}
+
+test("one attested PR merge covers the full native release plan on a different commit with the same tree", async () => {
+  const f = nativeFixture();
+  f.sign();
+  const candidate = await requireNativeSourceEvidence(root, f.options);
+  const wire = JSON.stringify(encodeActionsReceipt(candidate, 48 * 1024));
+  const receipts = nativeSourceReceipts(
+    f.options.plan,
+    decodeActionsReceipt(wire, 48 * 1024),
+  );
+  assert.deepEqual(
+    candidate.pulls[0].lanes.map((lane) => [lane.id, lane.arch]),
+    [
+      ["tooling-macos", "arm64"],
+      ["macos-code", "arm64"],
+      ["macos-native", "arm64"],
+      ["macos-compatibility", "x64"],
+    ],
+  );
+  assert.equal(
+    f.requests.filter(({ path }) => path.endsWith("/zip")).length,
+    1,
+  );
+  for (const receipt of receipts) {
+    assert.equal(receipt.source, mainSHA);
+    assert.equal(receipt.coverage.pulls[0].testedSHA, testedSHA);
+    assert.equal(receipt.kind, "pull-request-coverage");
+  }
+});
+
+test("parallel PRs use their own signed test merges even when main advanced before the second squash", async () => {
+  const first = nativeFixture({
+    runId: 124,
+    number: 30,
+    head: "1".repeat(40),
+    tested: "2".repeat(40),
+    checkoutTree: "3".repeat(40),
+  });
+  const last = nativeFixture();
+  const prior = "4".repeat(40);
+  first.data.associated[0].merge_commit_sha = prior;
+  first.sign();
+  last.sign();
+  const options = { ...last.options };
+  let active;
+  options.api = (path, request) => {
+    if (path.startsWith("/commits/")) {
+      active = path.includes(prior) ? first : last;
+      return structuredClone(active.data.associated);
+    }
+    return active.options.api(path, request);
+  };
+  options.verifyAttestation = (...args) =>
+    active.options.verifyAttestation(...args);
+  options.execute = (command, args) => {
+    if (args[0] === "rev-list") {
+      assert.equal(args.at(-1), `${baseSHA}..${mainSHA}`);
+      return `${prior} ${baseSHA}\n${mainSHA} ${prior}`;
+    }
+    if (args[0] === "merge-base") assert.equal(args[2], baseSHA);
+    if (args[0] === "show" && args[1].startsWith(prior + ":")) return workflow;
+    if (args.includes(mainSHA) && args.includes("--no-patch"))
+      return `${"5".repeat(40)}\n${prior}`;
+    return (active ?? last).options.execute(command, args);
+  };
+  const chain = await requireNativeSourceEvidence(root, options);
+  assert.deepEqual(
+    chain.pulls.map(({ number, commit, baseSHA, runId }) => [
+      number,
+      commit,
+      baseSHA,
+      runId,
+    ]),
+    [
+      [30, prior, baseSHA, "124"],
+      [31, mainSHA, baseSHA, "123"],
+    ],
+  );
+  assert.throws(
+    () =>
+      nativeSourceReceipts(options.plan, {
+        ...chain,
+        pulls: chain.pulls.slice(1),
+      }),
+    /Gap/,
+  );
+  const incomplete = structuredClone(chain);
+  incomplete.pulls[0].lanes.pop();
+  assert.throws(
+    () => nativeSourceReceipts(options.plan, incomplete),
+    /Incomplete native coverage for PR #30/,
+  );
+  first.data.artifacts = [];
+  await assert.rejects(
+    requireNativeSourceEvidence(root, options),
+    /evidence for #30/,
+  );
+});
+
+test("a successful PR without native changes can attest its aggregate with no Mac allocation", () => {
+  const { evidence } = nativeFixture(undefined, [
+    "docs/development/testing.md",
+  ]);
+  assert.equal(evidence.plan.appImpact, false);
+  assert.deepEqual(evidence.lanes, []);
+  assert.equal(evidence.aggregate.status, "passed");
+});
+
+test("a direct push, ambiguous association or unrelated squash cannot supply PR coverage", async () => {
+  for (const change of [
+    (f) => {
+      f.data.associated = [];
+    },
+    (f) => {
+      f.data.associated.push(f.data.associated[0]);
+    },
+    (f) => {
+      f.data.associated[0].merge_commit_sha = baseSHA;
+    },
+    (f) => {
+      f.data.associated[0].head.sha = baseSHA;
+    },
+    (f) => {
+      f.data.associated[0].base.ref = "feature";
+    },
+    (f) => {
+      f.data.associated[0].number = 32;
+    },
+    (f) => {
+      f.data.associated[0].head.repo.id = 999;
+    },
+  ]) {
+    const f = nativeFixture();
+    f.sign();
+    change(f);
+    await assert.rejects(requireNativeSourceEvidence(root, f.options));
+  }
+});
+
+test("native release verification blocks absent, incomplete, untrusted or mismatched PR results", async () => {
+  for (const change of [
+    (f) => {
+      f.data.listed = [];
+    },
+    (f) => {
+      f.data.proof = null;
+    },
+    (f) => {
+      f.data.jobs[1].steps.pop();
+    },
+    (f) => {
+      f.data.jobs[2].labels = ["macos-latest"];
+    },
+    (f) => {
+      f.evidence.lanes.at(-1).host.arch = "arm64";
+    },
+    (f) => {
+      f.evidence.lanes[1].host.arch = "x64";
+    },
+    (f) => {
+      f.evidence.lanes.pop();
+    },
+    (f) => {
+      f.evidence.lanes[1].contract.suites[0].commandDigest = "0".repeat(64);
+    },
+    (f) => {
+      f.evidence.tree = "0".repeat(40);
+    },
+    (f) => {
+      f.data.run.conclusion = "failure";
+    },
+    (f) => {
+      f.data.producerCommit.tree.sha = "0".repeat(40);
+    },
+  ]) {
+    const f = nativeFixture();
+    change(f);
+    if (f.data.proof) f.sign();
+    await assert.rejects(
+      requireNativeSourceEvidence(root, f.options),
+      /No verified PR evidence/,
+      String(change),
+    );
+  }
+});
 
 test("consumer retrieves an attempt-bound artifact and independently resolves source provenance", async () => {
   const f = fixture();

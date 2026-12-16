@@ -5,7 +5,10 @@ import {
   buildSourceVerification,
   validateSourceVerification,
 } from "./source-verification.mjs";
-import { sourceVerificationFixture } from "./source-verification-fixtures.mjs";
+import {
+  pullRequestCoverageFixture,
+  sourceVerificationFixture,
+} from "./source-verification-fixtures.mjs";
 import { qualificationFixture } from "./release-qualification-fixture.mjs";
 import { verifySourceEvidence } from "./release-qualification.mjs";
 
@@ -36,6 +39,60 @@ test("mixed source verification records equivalence separately from executed tes
     validateSourceVerification(summary, { source: f.source }),
     summary,
   );
+});
+
+test("signed packages distinguish PR coverage from checks executed on main", (t) => {
+  const { plan, source, receipts, coverage } = pullRequestCoverageFixture();
+  const summary = buildSourceVerification(plan, receipts);
+  assert.equal(summary.schemaVersion, 3);
+  assert.deepEqual(summary.pullRequestCoverage, coverage);
+  assert.deepEqual(summary.results, [
+    { id: "policy", status: "passed", exitCode: 0, coverage: "executed" },
+    {
+      id: "macos-native",
+      status: "passed",
+      exitCode: 0,
+      coverage: "pull-requests",
+    },
+  ]);
+  const { manifest } = qualificationFixture(t);
+  manifest.sourceVerification = {
+    ...summary,
+    releaseInputsSha256: manifest.releaseInputs.sha256,
+  };
+  manifest.artifacts[0].buildConfiguration.sourceVerification = structuredClone(
+    manifest.sourceVerification,
+  );
+  assert.equal(verifySourceEvidence(manifest), manifest.sourceVerification);
+  for (const mutate of [
+    (v) => {
+      v.pullRequestCoverage.pulls = [];
+    },
+    (v) => {
+      v.pullRequestCoverage.pulls[0].lanes[0].suites.pop();
+    },
+    (v) => {
+      v.pullRequestCoverage.pulls[0].lanes[0].arch = "x64";
+    },
+    (v) => {
+      v.pullRequestCoverage.pulls[0].evidenceSha256 = "";
+    },
+    (v) => {
+      v.pullRequestCoverage.pulls[0].commit = plan.base;
+    },
+    (v) => {
+      v.results[1].coverage = "executed";
+    },
+    (v) => {
+      v.results[0].coverage = "pull-requests";
+    },
+  ]) {
+    const changed = structuredClone(summary);
+    mutate(changed);
+    assert.throws(() => validateSourceVerification(changed, { source }));
+  }
+  manifest.sourceVerification.pullRequestCoverage.pulls[0].number++;
+  assert.throws(() => verifySourceEvidence(manifest), /signed configuration/);
 });
 
 test("all executed receipts retain the original verification schema", () => {

@@ -3,7 +3,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { qualificationFixture } from "./release-qualification-fixture.mjs";
-import { verifyDownloadReceipt } from "../infrastructure/releases/publish.mjs";
+import {
+  verifyAttestedInventory,
+  verifyDownloadReceipt,
+  verifyPublicationInputs,
+} from "../infrastructure/releases/publish.mjs";
 import {
   createEvidenceFromDirectory,
   createGitHubRelease,
@@ -219,6 +223,26 @@ test("one GitHub draft seals both Windows installers alongside the macOS package
     verifyDownloadReceipt(destination, downloaded.manifest, downloaded.receipt),
     result.identity,
   );
+  for (const action of ["check", "publish"])
+    assert.throws(
+      () =>
+        verifyPublicationInputs(destination, downloaded.manifest, {
+          action,
+          platform: "linux",
+          releaseReceipt: join(destination, "github-release-receipt.json"),
+        }),
+      /Missing release workflow run and attempt/,
+    );
+  const inventory = readFileSync(join(destination, "github-release.json"));
+  for (const suffix of [".dmg", ".exe", "release-qualification.json"]) {
+    const changed = structuredClone(downloaded.receipt);
+    changed.assets.find(({ name }) => name.endsWith(suffix)).sha256 =
+      "0".repeat(64);
+    assert.throws(
+      () => verifyAttestedInventory(inventory, changed),
+      /differ from the release inventory/,
+    );
+  }
 });
 
 test("published notes can be edited without changing the retained evidence or release history", async (t) => {

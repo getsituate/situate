@@ -698,16 +698,14 @@ test("verification delegates selected lanes directly from planning without optio
     for (const lane of [
       "policy",
       "tooling",
-      "tooling-macos",
       "docker-integration",
       "frontend",
       "rust",
-      "macos-code",
       "browser",
       "browser-webkit",
-      "macos-native",
-      "macos-compatibility",
-      ...(name === "verify" ? ["windows-native"] : []),
+      ...(name === "verify"
+        ? [...arm64Lanes, "macos-compatibility", "windows-native"]
+        : []),
     ]) {
       const job = arm64Lanes.includes(lane) ? "macos-arm64" : lane;
       const block = source
@@ -757,15 +755,7 @@ test("verification delegates selected lanes directly from planning without optio
       const optional = steps.filter((step) =>
         step.includes("continue-on-error"),
       );
-      if (name === "release-macos" && lane === "macos-compatibility") {
-        for (const step of optional)
-          assert.match(
-            step,
-            /(?:node tools\/release-build-cache\.mjs (?:prepare|plan|start|report)\b|uses: actions\/cache\/(?:restore|save)@)/,
-          );
-      } else {
-        assert.equal(optional.length, 0, `${name}: ${lane}`);
-      }
+      assert.equal(optional.length, 0, `${name}: ${lane}`);
     }
     const required = source
       .split("  required:\n")[1]
@@ -779,8 +769,9 @@ test("verification delegates selected lanes directly from planning without optio
         .filter(Boolean)
         .sort(),
       [
-        ...(name === "verify" ? ["architecture"] : []),
-        "macos-arm64",
+        ...(name === "verify"
+          ? ["architecture", "macos-arm64", "macos-compatibility"]
+          : ["native-evidence"]),
         "plan",
         "policy",
         "tooling",
@@ -789,7 +780,6 @@ test("verification delegates selected lanes directly from planning without optio
         "rust",
         "browser",
         "browser-webkit",
-        "macos-compatibility",
         ...(name === "verify"
           ? ["windows-native", "windows-arm64-native"]
           : []),

@@ -35,12 +35,32 @@ const executeDefault = (command, args, options) => {
   return result.stdout;
 };
 
+export function verifySourceVerificationAttestation(jsonBytes, options) {
+  return verifyWorkflowAttestation(jsonBytes, options);
+}
+
+export function verifyReleaseAttestation(jsonBytes, identity, options = {}) {
+  const match = /^actions-([1-9]\d*)-([1-9]\d*)$/.exec(identity.operationId);
+  assert(match, "Missing release workflow run and attempt.");
+  const verified = verifyWorkflowAttestation(
+    jsonBytes,
+    { ...options, runId: match[1], runAttempt: match[2] },
+    decimal(identity.releaseId),
+  );
+  assert(
+    verified &&
+      verified.checkedSHA === identity.sourceRevision &&
+      verified.workflowSHA === identity.sourceRevision,
+    "No verified release attestation for this GitHub Release and commit.",
+  );
+}
+
 /**
  * Only gh's successfully verified certificate extensions establish execution
  * identity. Workflow-authored predicate metadata is not an identity authority.
  * JSON field names follow gh 2.104.0 and sigstore-go's certificate.Summary.
  */
-export function verifySourceVerificationAttestation(
+function verifyWorkflowAttestation(
   jsonBytes,
   {
     runId,
@@ -49,6 +69,7 @@ export function verifySourceVerificationAttestation(
     environment = process.env,
     execute = executeDefault,
   } = {},
+  releaseId,
 ) {
   let directory;
   try {
@@ -59,7 +80,13 @@ export function verifySourceVerificationAttestation(
     );
     runId = decimal(runId);
     runAttempt = decimal(runAttempt);
-    pullNumber = decimal(pullNumber);
+    const ref = releaseId
+      ? "refs/heads/main"
+      : `refs/pull/${decimal(pullNumber)}/merge`;
+    const workflow = releaseId ? "release-macos" : "verify";
+    const subject = releaseId
+      ? `github-release-${releaseId}.json`
+      : "evidence.json";
     const token = environment.GH_TOKEN ?? environment.GITHUB_TOKEN;
     assert(
       typeof token === "string" && token.length > 0 && !/[\r\n]/.test(token),
@@ -74,10 +101,9 @@ export function verifySourceVerificationAttestation(
     );
     for (const name of ["config", "home", "cache"])
       mkdirSync(join(directory, name), { mode: 0o700 });
-    const file = join(directory, "evidence.json");
+    const file = join(directory, subject);
     writeFileSync(file, jsonBytes, { mode: 0o600, flag: "wx" });
-    const ref = `refs/pull/${pullNumber}/merge`;
-    const signer = `${repository}/.github/workflows/verify.yml@${ref}`;
+    const signer = `${repository}/.github/workflows/${workflow}.yml@${ref}`;
     const signerURI = `https://github.com/${signer}`;
     const invocationURI = `${repositoryURI}/actions/runs/${runId}/attempts/${runAttempt}`;
     const stdout = execute(
@@ -151,7 +177,10 @@ export function verifySourceVerificationAttestation(
         );
         assert.equal(certificate.sourceRepositoryVisibilityAtSigning, "public");
         assert.equal(certificate.sourceRepositoryRef, ref);
-        assert.equal(certificate.buildTrigger, "pull_request");
+        assert.equal(
+          certificate.buildTrigger,
+          releaseId ? "push" : "pull_request",
+        );
         assert.equal(certificate.runnerEnvironment, "github-hosted");
         assert.equal(certificate.runInvocationURI, invocationURI);
         assert.equal(certificate.buildConfigURI, signerURI);
@@ -175,6 +204,7 @@ export function verifySourceVerificationAttestation(
         assert(
           Array.isArray(statement.subject) && statement.subject.length === 1,
         );
+        if (releaseId) assert.equal(statement.subject[0].name, subject);
         assert.equal(statement.subject[0].digest?.sha256, subjectDigest);
         matches.push({
           checkedSHA: certificate.sourceRepositoryDigest,

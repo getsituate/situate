@@ -6,13 +6,13 @@ Unattended operation is not qualified or provisioned by these scripts. Repositor
 
 ## Prerequisites
 
-- Use the [Volta toolchain](../../docs/development/README.md#install-volta), macOS, Python 3.12 or newer and Apple verification tools. Keep the release source and required published compatibility commits available locally; missing history fails rather than being fetched implicitly.
+- Use the [Volta toolchain](../../docs/development/README.md#install-volta), Python 3.12 or newer and GitHub CLI. Linux publication needs `gh attestation verify` and a token with read access to attestations. Native verification requires macOS and Apple verification tools. Keep the release source and required published compatibility commits available locally; missing history fails rather than being fetched implicitly.
 - Complete [declaration review](../../docs/development/release-preparation.md) and create the qualified release through the [shared workflow](../../client/README.md#build-and-verify). Do not publish from an arbitrary build directory or an Actions artifact.
 - Publication selects the numeric GitHub Release ID in exactly `getsituate/situate`, not `latest`, a moving branch or a tag reservation. GitHub access for the publisher is read-only. It needs no Apple or updater signing private key.
 - Keep a reviewed private release configuration with mode `0600`; see [configuration](../../client/README.md#release-workflow-configuration). Legacy `recoveryEvidence` metadata remains readable but is not required or validated. Configure and independently verify the SSH host key in `known_hosts`; acceptance is never automatic. Set `SITUATE_RELEASE_SSH_PRIVATE_KEY` and `SITUATE_RELEASE_SSH_KNOWN_HOSTS` to the key and verified host-key contents, using the same names in local `.env` and hosted environments. The shared release runner materializes private temporary files for the operation and removes them afterward. Existing `WEBSITE_SSH_IDENTITY`, `WEBSITE_SSH_KNOWN_HOSTS`, `sshIdentity` and `sshKnownHosts` file paths remain supported; do not combine them with inline credentials. Neither inline credential is available to qualification.
 - Provision `/opt/situate` for the release operator with mode `0755` so the web-server user can traverse it. The host needs Python 3, POSIX locking and space for incoming and immutable copies. Restrict write access to release operators; website deployment must not write here.
 
-New public versions use `YYYY.M.N` CalVer. Historical numeric versions, routes, signatures and finalized catalogs remain readable. The publisher requires the exact source, version, reserved tag, generated inputs, package hashes and final-artifact qualification recorded by the completed GitHub Release. It verifies universal architecture, production HTTPS configuration, updater signatures, signed bundle identity, DMG/archive equality, notarization tickets and Gatekeeper assessment on macOS. The publication checkout need not match the artifact source; publication never checks out, resets or rebuilds that source.
+New public versions use `YYYY.M.N` CalVer. Historical numeric versions, routes, signatures and finalized catalogs remain readable. The publisher requires the exact source, version, reserved tag, generated inputs, package hashes and final-artifact qualification recorded by the completed GitHub Release. The macOS creator verifies the universal app, signed bundle identity, DMG/archive equality, notarization tickets and Gatekeeper assessment. After completing the GitHub Release, it attests the SHA-256 of `github-release.json` under the subject name `github-release-<release ID>.json`. The publication checkout need not match the artifact source; publication never checks out, resets or rebuilds that source.
 
 ## Plan and run publication
 
@@ -23,15 +23,19 @@ node tools/pipeline.mjs plan publish --repository getsituate/situate --release-i
 node tools/pipeline.mjs run publish --plan /PATH/TO/publish-plan.json --confirm PLAN_AUTHORIZATION_DIGEST
 ```
 
-Local and CI execution use the same gates. The publisher obtains `release-inputs.json`, `situate-release-history.json`, `manifest.json`, `release-qualification.json` and the declared package assets from that release. `github-release.json` supplies external evidence; `github-release-receipt.json` is a local download receipt binding the exact repository, release and asset IDs and hashes. Keep the local receipt and private journals out of public assets. Cached assets are valid only after the same exact-release checks; a local directory alone is not publication authority.
+The publisher obtains `release-inputs.json`, `situate-release-history.json`, `manifest.json`, `release-qualification.json` and the declared package assets from that release. `github-release.json` supplies external evidence; `github-release-receipt.json` is a local download receipt binding the exact repository, release and asset IDs and hashes. Keep the local receipt and private journals out of public assets. Cached assets are valid only after the same exact-release checks; a local directory alone is not publication authority.
+
+The automatic and manual publishers default to Ubuntu. Before promotion, Linux verifies the inventory attestation against the `Release macOS` push to `main`, including the source commit, workflow revision, run, attempt and release ID. It checks every downloaded file against that inventory and verifies the updater signatures and production endpoints. Missing or invalid evidence stops publication.
 
 `manifest.json` points to the sealed release inputs and qualification evidence. File SHA-256 values identify exact bytes, including generated catalog bytes; the signed app also retains its existing canonical catalog digest. Publication copies those assets without regenerating notes or modifying the app.
 
 ## When a hosted release fails
 
-Use a new `Release macOS` run for the current protected `main`. A reserved tag, a partial draft, or an unfinished notarization does not prevent a new attempt. Tags are immutable: a new attempt chooses new version and build numbers rather than rebuilding under a reserved tag.
+If `native-evidence` fails, check the [PR verification requirements](../../docs/development/testing.md#ci-gates) for the reported squash commit. Every PR since the last completed GitHub Release needs its own signed Verify result. A later successful PR cannot replace an earlier missing artifact.
 
-If the GitHub Release already completed, dispatch `Publish macOS` with its numeric release ID instead of building again. If a publish run loses its acknowledgement, check both public manifests. Repeating publication for the same release is safe: the publisher verifies existing bytes and never moves the feed to an older version.
+For a transient failure before GitHub publication, use a new `Release macOS` run for the current protected `main`. A reserved tag, a partial draft, or an unfinished notarization does not prevent a new attempt. Tags are immutable: a new attempt chooses new version and build numbers rather than rebuilding under a reserved tag.
+
+If the GitHub Release already completed, dispatch `Publish macOS` with its numeric release ID instead of building again. For an older release without an attestation, select `verify_on_macos` to repeat the native Apple checks instead. A failed Linux verification never triggers this option automatically. If a publish run loses its acknowledgement, check both public manifests. Repeating publication for the same release is safe: the publisher verifies existing bytes and never moves the feed to an older version.
 
 Only one production delivery run may own private qualification or publication at a time. Do not run the legacy local write commands against production while GitHub Actions owns delivery. Older checkpoints and journals are not consumed by hosted runs. An old claim can still matter to the separate hosting cutover runbook; do not remove records merely to retry app delivery.
 
@@ -54,7 +58,7 @@ node infrastructure/releases/publish.mjs check --release /PATH/TO/DOWNLOADED_REL
 node infrastructure/releases/publish.mjs stage --release /PATH/TO/DOWNLOADED_RELEASE --reviewed-revision FULL_SHA --stage /PATH/TO/NEW_STAGE
 ```
 
-`check` makes no network requests or remote writes. `stage` creates local copies and coherent metadata only. Both require real Apple verification; neither makes incomplete or external builds publishable.
+`check` and `stage` make no remote writes. On macOS they verify the Apple packages locally. On Linux they contact GitHub to verify the inventory attestation and require `--release-receipt /PATH/TO/DOWNLOADED_RELEASE/github-release-receipt.json`. Use the hosted publisher to stage a combined desktop release.
 
 ## Publisher transaction reference
 

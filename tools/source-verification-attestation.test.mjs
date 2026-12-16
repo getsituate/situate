@@ -3,7 +3,10 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { digest } from "./pipeline-state.mjs";
-import { verifySourceVerificationAttestation } from "./source-verification-attestation.mjs";
+import {
+  verifyReleaseAttestation,
+  verifySourceVerificationAttestation,
+} from "./source-verification-attestation.mjs";
 
 const sourceSHA = "a".repeat(40);
 const workflowSHA = "b".repeat(40);
@@ -131,6 +134,72 @@ test("official gh receives exact raw bytes and isolated credentials; identity co
   });
   assert.equal(calls, 1);
   assert(!existsSync(directory));
+});
+
+test("release provenance must bind the inventory to the exact main push, release ID and producer attempt", () => {
+  const identity = {
+    operationId: "actions-123-2",
+    sourceRevision: sourceSHA,
+    releaseId: 314,
+  };
+  const entry = verifiedEntry();
+  const signer =
+    "getsituate/situate/.github/workflows/release-macos.yml@refs/heads/main";
+  const uri = `https://github.com/${signer}`;
+  const certificate = entry.verificationResult.signature.certificate;
+  Object.assign(certificate, {
+    subjectAlternativeName: uri,
+    buildConfigURI: uri,
+    buildSignerURI: uri,
+    buildSignerDigest: sourceSHA,
+    buildConfigDigest: sourceSHA,
+    sourceRepositoryRef: "refs/heads/main",
+    buildTrigger: "push",
+  });
+  entry.verificationResult.statement.subject[0].name =
+    "github-release-314.json";
+  const input = options((_command, args) => {
+    assert.equal(args[args.indexOf("--signer-workflow") + 1], signer);
+    assert.equal(args[args.indexOf("--source-ref") + 1], "refs/heads/main");
+    return JSON.stringify([entry]);
+  });
+  verifyReleaseAttestation(bytes, identity, input);
+  for (const patch of [
+    { releaseId: 315 },
+    { operationId: "actions-123-1" },
+    { operationId: "actions-124-2" },
+    { sourceRevision: workflowSHA },
+  ])
+    assert.throws(() =>
+      verifyReleaseAttestation(bytes, { ...identity, ...patch }, input),
+    );
+  assert.throws(() =>
+    verifyReleaseAttestation(Buffer.from("changed"), identity, input),
+  );
+  assert.throws(() =>
+    verifyReleaseAttestation(
+      bytes,
+      identity,
+      options(() => "[]"),
+    ),
+  );
+  for (const patch of [
+    { buildTrigger: "workflow_dispatch" },
+    { sourceRepositoryRef: "refs/heads/other" },
+    { buildSignerDigest: workflowSHA, buildConfigDigest: workflowSHA },
+    { sourceRepositoryDigest: workflowSHA },
+    { subjectAlternativeName: signerURI },
+  ]) {
+    const changed = structuredClone(entry);
+    Object.assign(changed.verificationResult.signature.certificate, patch);
+    assert.throws(() =>
+      verifyReleaseAttestation(
+        bytes,
+        identity,
+        options(() => JSON.stringify([changed])),
+      ),
+    );
+  }
 });
 
 test("wrong certificate identity/context cannot borrow workflow-authored provenance claims", () => {

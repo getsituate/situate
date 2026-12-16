@@ -17,7 +17,13 @@ const eligible = {
   ],
   browser: ["client-browser-chromium", "client-executor-integration"],
   "browser-webkit": ["client-browser-webkit-smoke"],
+  "tooling-macos": ["dev-tui-macos"],
+  "macos-compatibility": [
+    "client-native-compatibility",
+    "client-dictation-recognition",
+  ],
   "macos-code": [
+    "client-browser-msedge",
     "client-core-macos",
     "client-host",
     "client-host-clippy",
@@ -135,7 +141,9 @@ const sourcePlanFields = [
 
 function publicPlan(plan) {
   validatePlan(plan);
-  fields(plan, sourcePlanFields);
+  fields(plan, [...sourcePlanFields, "iosSimulator"]);
+  if (Object.hasOwn(plan, "iosSimulator"))
+    assert.equal(typeof plan.iosSimulator, "boolean");
   assert.equal(plan.workflow, "verify");
   assert.equal(plan.repository, "getsituate/situate");
   assert.equal(typeof plan.appImpact, "boolean");
@@ -264,7 +272,8 @@ export function validateSourceVerificationEvidence(input) {
   );
   assert(
     Array.isArray(value.lanes) &&
-      value.lanes.length > 0 &&
+      (value.lanes.length > 0 ||
+        !value.plan.lanes.some(({ host }) => host === "macos")) &&
       value.lanes.length <= 16,
   );
   const seen = new Set();
@@ -314,7 +323,7 @@ function verificationTargetPlan(plan) {
   assert(["verify", "create"].includes(plan.workflow));
   fields(plan, [
     ...sourcePlanFields,
-    ...(plan.workflow === "create" ? ["baseline"] : []),
+    ...(plan.workflow === "create" ? ["baseline"] : ["iosSimulator"]),
   ]);
   assert.equal(plan.repository, "getsituate/situate");
   if (plan.workflow === "create") {
@@ -372,7 +381,12 @@ export function selectSourceVerificationEvidence({
       lane.suites.some((id) => !eligible[laneId].includes(id))
     )
       return miss("lane-ineligible");
-    assert.equal(lane.host, laneId.startsWith("macos-") ? "macos" : "linux");
+    assert.equal(
+      lane.host,
+      laneId.startsWith("macos-") || laneId === "tooling-macos"
+        ? "macos"
+        : "linux",
+    );
     assert(
       lane.execution === undefined ||
         lane.execution === (lane.host === "macos" ? "native" : "container"),
@@ -496,6 +510,137 @@ export function selectSourceVerificationEvidence({
     }
   }
   return miss(reason ?? "no-matching-evidence");
+}
+
+// The protected Linux job authenticates each artifact. Later stages check
+// continuity and coverage without claiming that a Mac tested the final tree.
+export function nativeSourceReceipts(plan, coverage) {
+  verificationTargetPlan(plan);
+  assert.equal(plan.workflow, "create");
+  fields(coverage, ["baseline", "source", "planDigest", "pulls"]);
+  assert.equal(coverage.baseline, plan.baseline.source);
+  assert.equal(coverage.source, plan.source);
+  assert.equal(coverage.planDigest, plan.authorizationDigest);
+  assert(Array.isArray(coverage.pulls) && coverage.pulls.length);
+  const targets = plan.lanes.filter(({ host }) => host === "macos");
+  assert(targets.length);
+  if (plan.appImpact)
+    assert(
+      coverage.pulls.some((pull) => pull.appImpact === true),
+      "Missing app PR coverage",
+    );
+  const seen = new Set([coverage.baseline]);
+  const numbers = new Set();
+  const runs = new Set();
+  const suites = new Set();
+  let previous = coverage.baseline;
+  for (const pull of coverage.pulls) {
+    fields(pull, [
+      "commit",
+      "parent",
+      "number",
+      "appImpact",
+      "headSHA",
+      "baseSHA",
+      "testedSHA",
+      "tree",
+      "runId",
+      "runAttempt",
+      "workflowDefinitionDigest",
+      "evidenceSha256",
+      "lanes",
+    ]);
+    assert.equal(pull.parent, previous, "Gap in verified PR history");
+    for (const value of [
+      pull.commit,
+      pull.headSHA,
+      pull.baseSHA,
+      pull.testedSHA,
+      pull.tree,
+    ])
+      assert(sha.test(value));
+    assert(
+      !seen.has(pull.commit) &&
+        !numbers.has(pull.number) &&
+        !runs.has(pull.runId),
+      "Duplicate verified PR or run",
+    );
+    assert(Number.isSafeInteger(pull.number) && pull.number > 0);
+    for (const id of [pull.runId, pull.runAttempt])
+      assert(/^[1-9]\d{0,15}$/.test(id));
+    assert(
+      hash.test(pull.workflowDefinitionDigest) &&
+        hash.test(pull.evidenceSha256),
+    );
+    seen.add(pull.commit);
+    numbers.add(pull.number);
+    runs.add(pull.runId);
+    previous = pull.commit;
+    assert.equal(typeof pull.appImpact, "boolean");
+    assert(Array.isArray(pull.lanes));
+    if (pull.appImpact)
+      for (const target of targets) {
+        if (target.id === "tooling-macos") continue;
+        const entry = pull.lanes.find((lane) => lane.id === target.id);
+        assert(
+          entry && target.suites.every((id) => entry.suites.includes(id)),
+          `Incomplete native coverage for PR #${pull.number}`,
+        );
+      }
+    const lanes = new Set();
+    for (const lane of pull.lanes) {
+      fields(lane, ["id", "suites", "jobId", "arch", "contractDigest"]);
+      assert(
+        !lanes.has(lane.id) &&
+          (lane.id === "tooling-macos" || lane.id.startsWith("macos-")) &&
+          Object.hasOwn(eligible, lane.id),
+      );
+      lanes.add(lane.id);
+      assert.equal(
+        lane.arch,
+        lane.id === "macos-compatibility" ? "x64" : "arm64",
+      );
+      assert(
+        /^[1-9]\d{0,15}$/.test(lane.jobId) && hash.test(lane.contractDigest),
+      );
+      assert(
+        Array.isArray(lane.suites) &&
+          lane.suites.length &&
+          new Set(lane.suites).size === lane.suites.length,
+      );
+      for (const id of lane.suites) {
+        assert(eligible[lane.id].includes(id));
+        suites.add(id);
+      }
+    }
+  }
+  assert.equal(
+    previous,
+    plan.source,
+    "PR history does not reach the release commit",
+  );
+  return targets.map((lane) => {
+    assert(
+      lane.suites.every((id) => suites.has(id)),
+      `Missing PR coverage for ${lane.id}`,
+    );
+    return {
+      schemaVersion: 1,
+      kind: "pull-request-coverage",
+      source: plan.source,
+      planDigest: plan.authorizationDigest,
+      lane: lane.id,
+      host: "macos",
+      status: "passed",
+      coverage,
+      results: lane.suites.map((id) => ({
+        id,
+        status: "passed",
+        exitCode: 0,
+        coverage: "pull-requests",
+      })),
+    };
+  });
 }
 
 function reuseReceipt(plan, selection) {

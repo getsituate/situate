@@ -13,7 +13,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { validateSourceVerificationReuse } from "./source-verification-evidence.mjs";
+import {
+  nativeSourceReceipts,
+  validateSourceVerificationReuse,
+} from "./source-verification-evidence.mjs";
 import { windowsNativeSuites } from "./test-scope.mjs";
 
 export function digest(value) {
@@ -134,6 +137,10 @@ export function aggregateReceipts(plan, receipts) {
     "Missing or unexpected lane receipts",
   );
   const received = new Set();
+  const coverage = receipts.find(
+    (receipt) => receipt.kind === "pull-request-coverage",
+  );
+  const native = coverage ? nativeSourceReceipts(plan, coverage.coverage) : [];
   for (const receipt of receipts) {
     const lane = plan.lanes.find((entry) => entry.id === receipt.lane);
     assert(
@@ -153,7 +160,13 @@ export function aggregateReceipts(plan, receipts) {
         "Windows evidence must execute on the exact source",
       );
     }
-    if (receipt.kind === "source-verification-reuse")
+    if (coverage && lane.host === "macos")
+      assert.deepEqual(
+        receipt,
+        native.find((entry) => entry.lane === lane.id),
+        "Inconsistent native PR coverage",
+      );
+    else if (receipt.kind === "source-verification-reuse" && !coverage)
       validateSourceVerificationReuse(plan, receipt);
     else
       assert(
