@@ -15,7 +15,7 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-![Situate design preview showing a birthday planning note beside a conversation draft, with files and conversations in the sidebar.](website/media/workspace.webp)
+![Birthday plans open in Situate beside a request to draft a reply to Maya and add the key handover to the calendar.](website/media/workspace.webp)
 
 ## What you can do
 

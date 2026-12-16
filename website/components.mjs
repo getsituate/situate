@@ -145,7 +145,7 @@ export function renderViewer(messages) {
         role="region"
         aria-label="${text("viewer.area")}"
       >
-        <img alt="" width="1440" height="940" />
+        <img alt="" width="1368" height="893" />
       </div>
     </dialog>`;
 }

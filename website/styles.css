@@ -382,7 +382,7 @@ h1 em path {
   z-index: 2;
 }
 .hero-screen img {
-  aspect-ratio: 1440 / 940;
+  aspect-ratio: 1368 / 893;
 }
 .hero-screen .expand {
   top: 16px;
@@ -1285,8 +1285,8 @@ html:not(.enhanced) .story-layout {
 }
 .viewer-canvas.is-zoomed img {
   height: auto;
-  width: var(--image-width, 1440px);
-  min-width: var(--image-width, 1440px);
+  width: var(--image-width, 1368px);
+  min-width: var(--image-width, 1368px);
   max-width: none;
   max-height: none;
 }
