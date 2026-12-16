@@ -69,13 +69,13 @@ test("signed packages distinguish PR coverage from checks executed on main", (t)
       v.pullRequestCoverage.pulls = [];
     },
     (v) => {
-      v.pullRequestCoverage.pulls[0].lanes[0].suites.pop();
+      v.pullRequestCoverage.pulls[0].lanes.pop();
     },
     (v) => {
-      v.pullRequestCoverage.pulls[0].lanes[0].arch = "x64";
+      v.pullRequestCoverage.pulls[0].lanes[0] = "policy";
     },
     (v) => {
-      v.pullRequestCoverage.pulls[0].evidenceSha256 = "";
+      v.pullRequestCoverage.pulls[0].runId = 0;
     },
     (v) => {
       v.pullRequestCoverage.pulls[0].commit = plan.base;

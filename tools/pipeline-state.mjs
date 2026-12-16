@@ -160,13 +160,15 @@ export function aggregateReceipts(plan, receipts) {
         "Windows evidence must execute on the exact source",
       );
     }
-    if (coverage && lane.host === "macos")
+    if (coverage && lane.host === "macos") {
       assert.deepEqual(
         receipt,
         native.find((entry) => entry.lane === lane.id),
         "Inconsistent native PR coverage",
       );
-    else if (receipt.kind === "source-verification-reuse" && !coverage)
+      continue;
+    }
+    if (receipt.kind === "source-verification-reuse" && !coverage)
       validateSourceVerificationReuse(plan, receipt);
     else
       assert(

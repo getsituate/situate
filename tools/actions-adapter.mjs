@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -17,7 +17,7 @@ import {
   encodeActionsReceipt,
   decodeActionsReceipt,
 } from "./actions-receipts.mjs";
-const nativeEvidenceWireLimit = 48 * 1024;
+const coverageWireLimit = 48 * 1024;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sha = /^[a-f0-9]{40}$/;
 const planWireLimit = 24 * 1024;
@@ -116,19 +116,19 @@ async function collectReceipts(plan, jobs) {
   const needs = verificationNeeds(plan, jobs);
   let native = [];
   if (plan.workflow === "create") {
-    const job = jobs["native-evidence"];
+    const job = jobs["pr-status"];
     const selected = plan.lanes.some(({ host }) => host === "macos");
     if (plan.appImpact && !selected)
       throw new Error("App release plan lacks native macOS checks.");
     if (job?.result !== (selected ? "success" : "skipped"))
-      throw new Error("Unexpected native-evidence job result.");
+      throw new Error("Unexpected pr-status job result.");
     if (selected) {
       const { nativeSourceReceipts } =
         await import("./source-verification-evidence.mjs");
-      native = nativeSourceReceipts(
-        plan,
-        decodeActionsReceipt(job.outputs?.evidence, nativeEvidenceWireLimit),
-      );
+      const coverage = job.outputs?.coverage;
+      if (!coverage || Buffer.byteLength(coverage) > coverageWireLimit)
+        throw new Error("Missing or oversized PR status report.");
+      native = nativeSourceReceipts(plan, JSON.parse(coverage));
     }
     for (const [id, host] of Object.entries(laneHosts)) {
       if (host === "macos")
@@ -166,7 +166,6 @@ export function verificationNeeds(plan, jobs) {
       result: runsSharedJob ? shared.outputs?.[`${id}-result`] : "skipped",
       outputs: {
         receipt: shared.outputs?.[`${id}-receipt`],
-        evidence: shared.outputs?.[`${id}-evidence`],
       },
     };
   }
@@ -465,7 +464,7 @@ export async function main(
       }),
     );
   }
-  if (command === "release-selection") {
+  if (command === "release-selection" || command === "check-pr-status") {
     if (
       workflow !== "create" ||
       env.GITHUB_REPOSITORY !== repository ||
@@ -478,6 +477,8 @@ export async function main(
       throw new Error(
         "Release selection requires the protected main workflow.",
       );
+  }
+  if (command === "release-selection") {
     if (!["true", "false"].includes(env.PIPELINE_RELEASE_ENABLED))
       throw new Error("Select an explicit release automation state.");
     const enabled = env.PIPELINE_RELEASE_ENABLED === "true";
@@ -739,149 +740,22 @@ export async function main(
   const plan = validatePlan(decodeWorkflowPlan(env.PIPELINE_PLAN));
   if (digest(plan) !== env.PIPELINE_PLAN_DIGEST)
     throw new Error("Workflow plan digest mismatch.");
-  if (command === "native-source-reuse") {
-    const { requireNativeSourceEvidence } =
+  if (command === "check-pr-status") {
+    if (
+      env.GITHUB_SHA !== plan.source ||
+      env.GITHUB_REPOSITORY_ID !== "1455575895"
+    )
+      throw new Error("Unexpected release repository or source.");
+    const { checkPullRequestStatus } =
       await import("./source-verification-actions.mjs");
-    const candidate = await requireNativeSourceEvidence(root, {
-      plan,
-      environment: env,
-    });
-    output(
-      { evidence: encodeActionsReceipt(candidate, nativeEvidenceWireLimit) },
-      env,
-    );
+    const coverage = checkPullRequestStatus(plan, execute);
+    if (Buffer.byteLength(JSON.stringify(coverage)) > coverageWireLimit)
+      throw new Error("PR status report exceeds the job output limit.");
+    output({ coverage }, env);
     return {
-      source: candidate.source,
-      verifiedPullRequests: candidate.pulls.map(({ number }) => number),
+      source: plan.source,
+      verifiedPullRequests: coverage.pulls.map(({ number }) => number),
     };
-  }
-  if (command === "source-reuse") {
-    const { selectActionsSourceEvidence, createSourceVerificationApi } =
-      await import("./source-verification-actions.mjs");
-    const selection = await selectActionsSourceEvidence(root, {
-      plan,
-      lane: values.lane,
-      environment: env,
-      api: createSourceVerificationApi({ token: env.GH_TOKEN }),
-    });
-    const diagnostics = selection.diagnostics;
-    if (selection.action !== "reuse") {
-      output({ reused: "false" }, env);
-      return {
-        reused: false,
-        reason: selection.reason,
-        ...(selection.stage ? { stage: selection.stage } : {}),
-        diagnostics,
-      };
-    }
-    const { createSourceVerificationReuseReceipt } =
-      await import("./source-verification-evidence.mjs");
-    const receipt = createSourceVerificationReuseReceipt(plan, selection);
-    if (Buffer.byteLength(JSON.stringify(receipt)) > 256 * 1024)
-      throw new Error("Reused lane receipt exceeds its job output limit");
-    let encoded;
-    try {
-      encoded = encodeActionsReceipt(receipt);
-    } catch {
-      output({ reused: "false" }, env);
-      return { reused: false, reason: "receipt-output-limit", diagnostics };
-    }
-    output({ reused: "true", receipt: encoded }, env);
-    return {
-      reused: true,
-      testedSHA: selection.evidence.testedSHA,
-      diagnostics,
-    };
-  }
-  if (command === "source-evidence") {
-    const { publishSourceVerificationEvidence, createSourceVerificationApi } =
-      await import("./source-verification-actions.mjs");
-    const needs = verificationNeeds(plan, JSON.parse(env.PIPELINE_NEEDS));
-    const receipts = plan.lanes.map(({ id }) =>
-      decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
-    );
-    aggregate(plan, receipts.filter(Boolean), needs);
-    try {
-      for (const { id } of plan.lanes) {
-        const metadata = needs[id]?.outputs?.evidence;
-        if (metadata)
-          needs[id].outputs.evidence = JSON.stringify(
-            decodeActionsReceipt(metadata),
-          );
-      }
-    } catch {
-      output({ created: "false" }, env);
-      return { created: false, reason: "lane-capture-invalid" };
-    }
-    const { path, reason, capturedLanes } =
-      await publishSourceVerificationEvidence(root, {
-        plan,
-        receipts,
-        needs,
-        environment: env,
-        api: createSourceVerificationApi({ token: env.GH_TOKEN }),
-      });
-    output(
-      {
-        created: String(Boolean(path)),
-        ...(path
-          ? {
-              path: relative(root, path),
-              sha256: createHash("sha256")
-                .update(readFileSync(path))
-                .digest("hex"),
-            }
-          : {}),
-      },
-      env,
-    );
-    return path ? { created: true, capturedLanes } : { created: false, reason };
-  }
-  if (command === "source-evidence-check") {
-    if (
-      !/^[1-9][0-9]*$/.test(env.PIPELINE_SOURCE_ARTIFACT_ID ?? "") ||
-      !/^[a-f0-9]{64}$/.test(env.PIPELINE_SOURCE_ARTIFACT_SHA256 ?? "")
-    )
-      throw new Error("Select the exact uploaded source evidence artifact");
-    const { createSourceVerificationApi, readSourceVerificationArchiveMember } =
-      await import("./source-verification-actions.mjs");
-    const api = createSourceVerificationApi({ token: env.GH_TOKEN });
-    const bytes = await api(
-      `/actions/artifacts/${env.PIPELINE_SOURCE_ARTIFACT_ID}/zip`,
-      { raw: true, maxBytes: 1280 * 1024, newlyUploaded: true },
-    );
-    const { digest: canonicalDigest } = await import("./pipeline-state.mjs");
-    const { evidence, jsonBytes } = readSourceVerificationArchiveMember(bytes);
-    if (
-      canonicalDigest(bytes) !== env.PIPELINE_SOURCE_ARTIFACT_SHA256 ||
-      !jsonBytes.equals(readFileSync(env.PIPELINE_SOURCE_EVIDENCE_FILE))
-    )
-      throw new Error(
-        "Uploaded source evidence differs from its verified bytes",
-      );
-    const { verifySourceVerificationAttestation } =
-      await import("./source-verification-attestation.mjs");
-    const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-    const proof = verifySourceVerificationAttestation(jsonBytes, {
-      runId: env.GITHUB_RUN_ID,
-      runAttempt: env.GITHUB_RUN_ATTEMPT,
-      pullNumber: event.pull_request?.number,
-      environment: env,
-    });
-    if (
-      !proof ||
-      proof.checkedSHA !== plan.source ||
-      canonicalDigest(
-        execute("git", [
-          "show",
-          `${proof.workflowSHA}:.github/workflows/verify.yml`,
-        ]),
-      ) !== evidence.origin.workflowDefinitionDigest
-    )
-      throw new Error(
-        "Uploaded source evidence has no verified execution attestation",
-      );
-    return { status: "passed" };
   }
   if (command === "setup") {
     const lane = plan.lanes.find(({ id }) => id === values.lane);
@@ -949,43 +823,7 @@ export async function main(
         throw new Error("Runner receipt does not match selected lane.");
       if (Buffer.byteLength(JSON.stringify(result)) > 32 * 1024)
         throw new Error("Lane receipt exceeds job output limit.");
-      let evidence;
-      if (
-        [
-          "frontend",
-          "rust",
-          "browser",
-          "browser-webkit",
-          "macos-code",
-          "macos-native",
-          "macos-compatibility",
-          "tooling-macos",
-        ].includes(values.lane)
-      ) {
-        const { captureLaneEvidence } =
-          await import("./source-verification-actions.mjs");
-        evidence = captureLaneEvidence(root, {
-          plan,
-          lane: values.lane,
-          environment: env,
-          execute,
-        });
-      }
-      let metadata;
-      if (evidence) {
-        try {
-          metadata = encodeActionsReceipt(evidence);
-        } catch {
-          /* The PR gate checks for missing native captures before attestation. */
-        }
-      }
-      output(
-        {
-          receipt: encodeActionsReceipt(result),
-          ...(metadata ? { evidence: metadata } : {}),
-        },
-        env,
-      );
+      output({ receipt: encodeActionsReceipt(result) }, env);
       return result;
     }
     if (command === "aggregate")

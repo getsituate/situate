@@ -3,16 +3,17 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { digest } from "./pipeline-state.mjs";
-import {
-  verifyReleaseAttestation,
-  verifySourceVerificationAttestation,
-} from "./source-verification-attestation.mjs";
+import { verifyReleaseAttestation } from "./source-verification-attestation.mjs";
 
 const sourceSHA = "a".repeat(40);
-const workflowSHA = "b".repeat(40);
+const identity = {
+  operationId: "actions-123-2",
+  sourceRevision: sourceSHA,
+  releaseId: 314,
+};
 const bytes = Buffer.from('{"testedSHA":"untrusted-artifact-claim"}\n');
 const signerURI =
-  "https://github.com/getsituate/situate/.github/workflows/verify.yml@refs/pull/31/merge";
+  "https://github.com/getsituate/situate/.github/workflows/release-macos.yml@refs/heads/main";
 
 function verifiedEntry() {
   return {
@@ -26,13 +27,13 @@ function verifiedEntry() {
           sourceRepositoryIdentifier: "1455575895",
           sourceRepositoryOwnerURI: "https://github.com/getsituate",
           sourceRepositoryVisibilityAtSigning: "public",
-          sourceRepositoryRef: "refs/pull/31/merge",
+          sourceRepositoryRef: "refs/heads/main",
           sourceRepositoryDigest: sourceSHA,
           buildConfigURI: signerURI,
-          buildConfigDigest: workflowSHA,
+          buildConfigDigest: sourceSHA,
           buildSignerURI: signerURI,
-          buildSignerDigest: workflowSHA,
-          buildTrigger: "pull_request",
+          buildSignerDigest: sourceSHA,
+          buildTrigger: "push",
           runnerEnvironment: "github-hosted",
           runInvocationURI:
             "https://github.com/getsituate/situate/actions/runs/123/attempts/2",
@@ -47,7 +48,12 @@ function verifiedEntry() {
       ],
       statement: {
         _type: "https://in-toto.io/Statement/v1",
-        subject: [{ name: "evidence.json", digest: { sha256: digest(bytes) } }],
+        subject: [
+          {
+            name: "github-release-314.json",
+            digest: { sha256: digest(bytes) },
+          },
+        ],
         predicateType: "https://slsa.dev/provenance/v1",
         predicate: {
           sourceRepositoryDigest: "workflow-authored-claim-is-not-authority",
@@ -59,9 +65,6 @@ function verifiedEntry() {
 
 function options(execute) {
   return {
-    runId: 123,
-    runAttempt: 2,
-    pullNumber: 31,
     environment: {
       GH_TOKEN: "synthetic-read-only-token",
       PATH: process.env.PATH,
@@ -85,15 +88,15 @@ test("official gh receives exact raw bytes and isolated credentials; identity co
     assert.deepEqual(args, [
       "attestation",
       "verify",
-      join(directory, "evidence.json"),
+      join(directory, "github-release-314.json"),
       "--repo",
       "getsituate/situate",
       "--hostname",
       "github.com",
       "--signer-workflow",
-      "getsituate/situate/.github/workflows/verify.yml@refs/pull/31/merge",
+      "getsituate/situate/.github/workflows/release-macos.yml@refs/heads/main",
       "--source-ref",
-      "refs/pull/31/merge",
+      "refs/heads/main",
       "--cert-oidc-issuer",
       "https://token.actions.githubusercontent.com",
       "--deny-self-hosted-runners",
@@ -125,98 +128,48 @@ test("official gh receives exact raw bytes and isolated credentials; identity co
     assert.deepEqual(config.stdio, ["ignore", "pipe", "pipe"]);
     return JSON.stringify([verifiedEntry()]);
   });
-  assert.deepEqual(verifySourceVerificationAttestation(bytes, input), {
-    checkedSHA: sourceSHA,
-    workflowSHA,
-    subjectDigest: digest(bytes),
-    runId: "123",
-    runAttempt: "2",
-  });
+
+  verifyReleaseAttestation(bytes, identity, input);
   assert.equal(calls, 1);
   assert(!existsSync(directory));
 });
 
-test("release provenance must bind the inventory to the exact main push, release ID and producer attempt", () => {
-  const identity = {
-    operationId: "actions-123-2",
-    sourceRevision: sourceSHA,
-    releaseId: 314,
-  };
-  const entry = verifiedEntry();
-  const signer =
-    "getsituate/situate/.github/workflows/release-macos.yml@refs/heads/main";
-  const uri = `https://github.com/${signer}`;
-  const certificate = entry.verificationResult.signature.certificate;
-  Object.assign(certificate, {
-    subjectAlternativeName: uri,
-    buildConfigURI: uri,
-    buildSignerURI: uri,
-    buildSignerDigest: sourceSHA,
-    buildConfigDigest: sourceSHA,
-    sourceRepositoryRef: "refs/heads/main",
-    buildTrigger: "push",
-  });
-  entry.verificationResult.statement.subject[0].name =
-    "github-release-314.json";
-  const input = options((_command, args) => {
-    assert.equal(args[args.indexOf("--signer-workflow") + 1], signer);
-    assert.equal(args[args.indexOf("--source-ref") + 1], "refs/heads/main");
-    return JSON.stringify([entry]);
-  });
-  verifyReleaseAttestation(bytes, identity, input);
+test("release provenance binds the inventory bytes to one main push, release ID and producer attempt", () => {
+  const input = options(() => JSON.stringify([verifiedEntry()]));
   for (const patch of [
     { releaseId: 315 },
     { operationId: "actions-123-1" },
     { operationId: "actions-124-2" },
-    { sourceRevision: workflowSHA },
+    { sourceRevision: "b".repeat(40) },
   ])
     assert.throws(() =>
       verifyReleaseAttestation(bytes, { ...identity, ...patch }, input),
     );
-  assert.throws(() =>
-    verifyReleaseAttestation(Buffer.from("changed"), identity, input),
-  );
-  assert.throws(() =>
-    verifyReleaseAttestation(
-      bytes,
-      identity,
-      options(() => "[]"),
-    ),
-  );
-  for (const patch of [
-    { buildTrigger: "workflow_dispatch" },
-    { sourceRepositoryRef: "refs/heads/other" },
-    { buildSignerDigest: workflowSHA, buildConfigDigest: workflowSHA },
-    { sourceRepositoryDigest: workflowSHA },
-    { subjectAlternativeName: signerURI },
-  ]) {
-    const changed = structuredClone(entry);
-    Object.assign(changed.verificationResult.signature.certificate, patch);
-    assert.throws(() =>
-      verifyReleaseAttestation(
-        bytes,
-        identity,
-        options(() => JSON.stringify([changed])),
-      ),
-    );
-  }
+  const changed = Buffer.from(JSON.stringify(JSON.parse(bytes)));
+  assert.notDeepEqual(changed, bytes);
+  assert.throws(() => verifyReleaseAttestation(changed, identity, input));
 });
 
 test("wrong certificate identity/context cannot borrow workflow-authored provenance claims", () => {
   for (const patch of [
     { issuer: "https://example.org" },
-    { subjectAlternativeName: signerURI.replace("verify.yml", "evil.yml") },
+    {
+      subjectAlternativeName: signerURI.replace(
+        "release-macos.yml",
+        "evil.yml",
+      ),
+    },
     { sourceRepositoryURI: "https://github.com/other/project" },
     { sourceRepositoryIdentifier: "1" },
     { sourceRepositoryOwnerURI: "https://github.com/other" },
     { sourceRepositoryVisibilityAtSigning: "private" },
     { sourceRepositoryRef: "refs/pull/31/head" },
     { sourceRepositoryDigest: "not-a-commit" },
-    { buildConfigURI: signerURI.replace("verify.yml", "evil.yml") },
+    { buildConfigURI: signerURI.replace("release-macos.yml", "evil.yml") },
     { buildConfigDigest: "not-a-commit" },
-    { buildSignerDigest: sourceSHA },
-    { buildSignerURI: signerURI.replace("verify.yml", "evil.yml") },
-    { buildTrigger: "push" },
+    { buildSignerDigest: "b".repeat(40) },
+    { buildSignerURI: signerURI.replace("release-macos.yml", "evil.yml") },
+    { buildTrigger: "pull_request" },
     { runnerEnvironment: "self-hosted" },
     {
       runInvocationURI:
@@ -229,29 +182,19 @@ test("wrong certificate identity/context cannot borrow workflow-authored provena
   ]) {
     const entry = verifiedEntry();
     Object.assign(entry.verificationResult.signature.certificate, patch);
-    assert.equal(
-      verifySourceVerificationAttestation(
-        bytes,
-        options(() => JSON.stringify([entry])),
-      ),
-      null,
+    assert.throws(
+      () =>
+        verifyReleaseAttestation(
+          bytes,
+          identity,
+          options(() => JSON.stringify([entry])),
+        ),
       JSON.stringify(patch),
     );
   }
 });
 
-test("raw member changes cannot reuse an attestation for canonically equal JSON", () => {
-  const entry = verifiedEntry();
-  const changed = Buffer.from(JSON.stringify(JSON.parse(bytes)));
-  assert.notDeepEqual(changed, bytes);
-  assert.deepEqual(JSON.parse(changed), JSON.parse(bytes));
-  assert.equal(
-    verifySourceVerificationAttestation(
-      changed,
-      options(() => JSON.stringify([entry])),
-    ),
-    null,
-  );
+test("rejects incomplete or ambiguous release statements", () => {
   for (const mutate of [
     (v) => {
       v.verificationResult.verifiedTimestamps = [];
@@ -271,27 +214,28 @@ test("raw member changes cannot reuse an attestation for canonically equal JSON"
   ]) {
     const changedEntry = verifiedEntry();
     mutate(changedEntry);
-    assert.equal(
-      verifySourceVerificationAttestation(
+
+    assert.throws(() =>
+      verifyReleaseAttestation(
         bytes,
+        identity,
         options(() => JSON.stringify([changedEntry])),
       ),
-      null,
     );
   }
 });
 
-test("missing, failed, oversized, ambiguous or unavailable verification is a miss and cleans temporary storage", () => {
+test("failed, oversized or unavailable verification stops publication and cleans temporary storage", () => {
   let directory;
-  assert.equal(
-    verifySourceVerificationAttestation(
+  assert.throws(() =>
+    verifyReleaseAttestation(
       bytes,
+      identity,
       options((_command, _args, config) => {
         directory = config.cwd;
         throw new Error("No attestations or gh unavailable");
       }),
     ),
-    null,
   );
   assert(!existsSync(directory));
   for (const stdout of [
@@ -300,23 +244,23 @@ test("missing, failed, oversized, ambiguous or unavailable verification is a mis
     " ".repeat(2 * 1024 * 1024 + 1),
     JSON.stringify([verifiedEntry(), verifiedEntry()]),
   ])
-    assert.equal(
-      verifySourceVerificationAttestation(
+    assert.throws(() =>
+      verifyReleaseAttestation(
         bytes,
+        identity,
         options(() => stdout),
       ),
-      null,
     );
   const missingToken = options(() =>
     assert.fail("Missing credentials must not read cached authentication"),
   );
   missingToken.environment = {};
-  assert.equal(verifySourceVerificationAttestation(bytes, missingToken), null);
-  assert.equal(
-    verifySourceVerificationAttestation(
+  assert.throws(() => verifyReleaseAttestation(bytes, identity, missingToken));
+  assert.throws(() =>
+    verifyReleaseAttestation(
       Buffer.alloc(256 * 1024 + 1),
+      identity,
       options(() => assert.fail()),
     ),
-    null,
   );
 });

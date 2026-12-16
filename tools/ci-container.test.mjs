@@ -771,7 +771,7 @@ test("verification delegates selected lanes directly from planning without optio
       [
         ...(name === "verify"
           ? ["architecture", "macos-arm64", "macos-compatibility"]
-          : ["native-evidence"]),
+          : ["pr-status"]),
         "plan",
         "policy",
         "tooling",

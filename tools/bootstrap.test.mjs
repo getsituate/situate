@@ -139,13 +139,13 @@ function checkWorkflowBootstrap(name, workflow) {
     } else if (name === "deploy-website.yml" && id === "website") {
       assert.match(block, /^ {4}runs-on: ubuntu-24\.04$/m, context);
       assert.deepEqual(commands, websiteDeliveryCommands, context);
-    } else if (name === "release-macos.yml" && id === "native-evidence") {
+    } else if (name === "release-macos.yml" && id === "pr-status") {
       assert.match(block, /^ {4}runs-on: ubuntu-24\.04$/m, context);
       assert.deepEqual(
         commands,
         [
           "python3 tools/pipeline-bootstrap.py",
-          "node tools/actions-adapter.mjs native-source-reuse --workflow create",
+          "node tools/actions-adapter.mjs check-pr-status --workflow create",
         ],
         context,
       );
@@ -177,7 +177,7 @@ function checkWorkflowBootstrap(name, workflow) {
           assert(bootstrapped, context);
           assert.match(
             command,
-            /^node tools\/actions-adapter\.mjs (?:release-selection|source-evidence|source-evidence-check)(?: .*)?$/,
+            /^node tools\/actions-adapter\.mjs release-selection(?: .*)?$/,
             context,
           );
         }
@@ -282,7 +282,7 @@ test("metadata controllers require bootstrap and cannot execute portable suites 
     checkWorkflowBootstrap(
       "verify.yml",
       workflowJob("required", "ubuntu-24.04", [
-        "node tools/actions-adapter.mjs source-evidence --workflow verify",
+        "node tools/actions-adapter.mjs lane --workflow verify --lane rust",
       ]),
     ),
   );

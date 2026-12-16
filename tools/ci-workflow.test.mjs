@@ -139,7 +139,7 @@ const workflowActions = new Map([
     ],
   ],
   ["sonarcloud", ["SonarSource/sonarqube-scan-action"]],
-  ["verify", ["actions/upload-artifact", "actions/attest-build-provenance"]],
+  ["verify", ["actions/upload-artifact"]],
 ]);
 
 function isAllowedAction(workflow, reference) {
@@ -421,7 +421,7 @@ test("verification jobs depend on planning and aggregate every selected receipt"
     ]) {
       const jobs = [
         ...independent.map(([id]) => id),
-        name === "verify" ? "macos-arm64" : "native-evidence",
+        name === "verify" ? "macos-arm64" : "pr-status",
       ];
       for (const id of jobs) {
         assert.ok(consumer.split("    if:")[0].includes(`        ${id},\n`));
@@ -592,11 +592,6 @@ test("Verify runs selected ARM64 lanes on one runner with independent step resul
     assert.ok(
       jobHeader.includes(`${id}-receipt: \${{ steps.${id}.outputs.receipt }}`),
     );
-    assert.ok(
-      jobHeader.includes(
-        `${id}-evidence: \${{ steps.${id}.outputs.evidence }}`,
-      ),
-    );
     const setup = steps.split(`- id: setup-${id}\n`)[1]?.split("      - ")[0];
     assert.ok(setup?.includes(`.outputs.lanes), '${id}')`));
     assert.ok(
@@ -628,11 +623,11 @@ test("only signed creation allocates a Mac after integrated verification", () =>
     .replace(create, "")
     .matchAll(/^ {4}runs-on: (.+)$/gm))
     assert.match(runner[1], /^(ubuntu-24\.04|windows-2025|windows-11-arm)$/);
-  const evidence = job(workflow, "native-evidence");
+  const evidence = job(workflow, "pr-status");
   assert.match(evidence, /runs-on: ubuntu-24\.04/);
   assert.match(evidence, /needs\.plan\.outputs\.has_macos == 'true'/);
-  assert.match(evidence, /native-source-reuse --workflow create/);
-  assert.match(evidence, /evidence: .*steps\.verify\.outputs\.evidence/);
+  assert.match(evidence, /check-pr-status --workflow create/);
+  assert.match(evidence, /coverage: .*steps\.verify\.outputs\.coverage/);
   assert.doesNotMatch(
     evidence,
     /continue-on-error|secrets\.|: write|environment:/,
@@ -641,18 +636,18 @@ test("only signed creation allocates a Mac after integrated verification", () =>
     assert.match(job(workflow, id), /needs\.required\.result == 'success'/);
 });
 
-test("PR verification requires native captures on ARM64 and Intel", () => {
+test("Verify aggregates native results without signing or uploading test evidence", () => {
   const workflow = read("verify");
   for (const id of ["macos-arm64", "macos-compatibility"])
     assert.match(job(workflow, id), /SITUATE_TOOL_BUILD_SLOTS: "1"/);
   const intel = job(workflow, "macos-compatibility");
   assert.match(intel, /^ {4}timeout-minutes: 75$/m);
-  assert.match(intel, /evidence: .*steps\.lane\.outputs\.evidence/);
   assert.doesNotMatch(intel, /release-build-cache|actions\/cache/);
-  assert.match(
-    job(workflow, "required"),
-    /github\.event\.pull_request\.head\.repo\.full_name == github\.repository && steps\.evidence\.outputs\.created != 'true'\n +run: exit 1/,
+  assert.doesNotMatch(
+    workflow,
+    /attestations:|attest-build-provenance|id-token: write|outputs\.evidence|source-evidence/,
   );
+  assert.doesNotMatch(job(workflow, "required"), /upload-artifact|GH_TOKEN/);
 });
 
 test("only release creation restores Swift build state and saves it after a successful build", () => {
@@ -682,32 +677,10 @@ test("Linux suites execute on the integrated release instead of reusing PR runs"
     );
     assert.ok(body.includes(`actions lane --workflow create --lane ${id}`));
   }
-  const controller = job(workflow, "native-evidence");
-  for (const permission of ["actions", "attestations", "pull-requests"])
+  const controller = job(workflow, "pr-status");
+  for (const permission of ["actions", "pull-requests"])
     assert.ok(controller.includes(`${permission}: read`));
-  assert.doesNotMatch(controller, /: write/);
-});
-
-test("source attestation binds the exact digest without interpreting an external relative path as a glob", () => {
-  const required = job(read("verify"), "required");
-  assert.match(
-    required,
-    /subject-digest: sha256:\$\{\{ steps\.evidence\.outputs\.sha256 \}\}/,
-  );
-  assert.match(required, /subject-name: evidence\.json/);
-  assert.doesNotMatch(required, /subject-path:/);
-  assert.match(
-    required,
-    /path: \$\{\{ runner\.temp \}\}\/source-verification-\$\{\{ github\.run_attempt \}\}\/evidence\.json/,
-  );
-  assert.ok(
-    required.indexOf("source-evidence --workflow") <
-      required.indexOf("actions/attest-build-provenance"),
-  );
-  assert.ok(
-    required.indexOf("actions/upload-artifact") <
-      required.indexOf("source-evidence-check --workflow"),
-  );
+  assert.doesNotMatch(controller, /: write|attestations:/);
 });
 
 test("PR check covers draft, ready, fork and merge-queue events without path filtering or secrets", () => {
@@ -790,7 +763,7 @@ test("paused releases skip planning and source work", () => {
   const sourceJobs = Object.keys(laneHosts).filter(
     (id) => laneHosts[id] === "linux",
   );
-  for (const id of [...sourceJobs, "native-evidence"]) {
+  for (const id of [...sourceJobs, "pr-status"]) {
     assert.match(job(workflow, id), /needs\.plan\.outputs\.enabled == 'true'/);
     assert.doesNotMatch(job(workflow, id), /concurrency:/);
   }

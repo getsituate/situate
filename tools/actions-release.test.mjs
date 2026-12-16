@@ -175,11 +175,11 @@ function recordGitHubStage(
   );
 }
 
-test("an app release cannot omit native verification by skipping the evidence job", async (t) => {
+test("an app release cannot omit native verification by skipping the status check", async (t) => {
   const env = environment(t);
   env.PIPELINE_PLAN_DIGEST = digest(sourcePlan);
   env.PIPELINE_NEEDS = JSON.stringify({
-    "native-evidence": { result: "skipped" },
+    "pr-status": { result: "skipped" },
   });
   await assert.rejects(
     main(["aggregate", "--workflow", "create"], env),
@@ -187,14 +187,14 @@ test("an app release cannot omit native verification by skipping the evidence jo
   );
 });
 
-test("CD requires the authenticated native job output and retains PR receipts for staged creation", async (t) => {
+test("CD requires successful PR checks and retains their run IDs for staged creation", async (t) => {
   const env = environment(t);
   const {
     plan: selected,
     receipts,
     coverage: candidate,
   } = pullRequestCoverageFixture();
-  const outputs = { evidence: JSON.stringify(encodeActionsReceipt(candidate)) };
+  const outputs = { coverage: JSON.stringify(candidate) };
   const needs = {
     plan: { result: "success" },
     ...Object.fromEntries(
@@ -206,7 +206,7 @@ test("CD requires the authenticated native job output and retains PR receipts fo
       result: "success",
       outputs: { receipt: JSON.stringify(encodeActionsReceipt(receipts[0])) },
     },
-    "native-evidence": { result: "success", outputs },
+    "pr-status": { result: "success", outputs },
   };
   env.PIPELINE_PLAN = JSON.stringify(selected);
   env.PIPELINE_PLAN_DIGEST = digest(selected);
@@ -231,16 +231,16 @@ test("CD requires the authenticated native job output and retains PR receipts fo
   };
   for (const command of ["aggregate", "create-prepare"]) {
     for (const [invalidJob, error] of [
+      [{ result: "cancelled", outputs }, /Unexpected pr-status job result/],
       [
-        { result: "cancelled", outputs },
-        /Unexpected native-evidence job result/,
+        { result: "success", outputs: {} },
+        /Missing or oversized PR status report/,
       ],
-      [{ result: "success", outputs: {} }, /Invalid lane receipt/],
       [
         {
           result: "success",
           outputs: {
-            evidence: JSON.stringify({
+            coverage: JSON.stringify({
               ...candidate,
               pulls: [{ ...candidate.pulls[0], parent: "0".repeat(40) }],
             }),
@@ -256,7 +256,7 @@ test("CD requires the authenticated native job output and retains PR receipts fo
             ...env,
             PIPELINE_NEEDS: JSON.stringify({
               ...needs,
-              "native-evidence": invalidJob,
+              "pr-status": invalidJob,
             }),
           },
           () =>

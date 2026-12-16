@@ -31,7 +31,7 @@ The automatic and manual publishers default to Ubuntu. Before promotion, Linux v
 
 ## When a hosted release fails
 
-If `native-evidence` fails, check the [PR verification requirements](../../docs/development/testing.md#ci-gates) for the reported squash commit. Every PR since the last completed GitHub Release needs its own signed Verify result. A later successful PR cannot replace an earlier missing artifact.
+If `pr-status` fails, find the merged PR for the reported squash commit. Check the latest Verify run for its final head commit, including `PR verification` and the [required Mac checks](../../docs/development/testing.md#ci-gates). Rerunning the release cannot replace a missing or failed PR check.
 
 For a transient failure before GitHub publication, use a new `Release macOS` run for the current protected `main`. A reserved tag, a partial draft, or an unfinished notarization does not prevent a new attempt. Tags are immutable: a new attempt chooses new version and build numbers rather than rebuilding under a reserved tag.
 

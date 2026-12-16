@@ -77,7 +77,7 @@ jobs:
       - id: lane
         run: python3 tools/pipeline-container.py actions lane --workflow create --lane tooling
 
-  native-evidence:
+  pr-status:
     needs: plan
     if: needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_macos == 'true'
     runs-on: ubuntu-24.04
@@ -85,10 +85,9 @@ jobs:
     permissions:
       contents: read
       actions: read
-      attestations: read
       pull-requests: read
     outputs:
-      evidence: ${{ steps.verify.outputs.evidence }}
+      coverage: ${{ steps.verify.outputs.coverage }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -97,7 +96,7 @@ jobs:
           persist-credentials: false
       - run: python3 tools/pipeline-bootstrap.py
       - id: verify
-        run: node tools/actions-adapter.mjs native-source-reuse --workflow create
+        run: node tools/actions-adapter.mjs check-pr-status --workflow create
         env:
           GH_TOKEN: ${{ github.token }}
           PIPELINE_PLAN: ${{ needs.plan.outputs.plan }}
@@ -207,7 +206,7 @@ jobs:
         plan,
         policy,
         tooling,
-        native-evidence,
+        pr-status,
         docker-integration,
         frontend,
         rust,
@@ -226,7 +225,7 @@ jobs:
         env:
           PIPELINE_PLAN: ${{ needs.plan.outputs.plan }}
           PIPELINE_PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
-          PIPELINE_NEEDS: ${{ format('{{"plan":{{"result":{0}}},"policy":{1},"tooling":{2},"native-evidence":{3},"docker-integration":{4},"frontend":{5},"rust":{6},"browser":{7},"browser-webkit":{8}}}', toJSON(needs.plan.result), toJSON(needs.policy), toJSON(needs.tooling), toJSON(needs.native-evidence), toJSON(needs.docker-integration), toJSON(needs.frontend), toJSON(needs.rust), toJSON(needs.browser), toJSON(needs.browser-webkit)) }}
+          PIPELINE_NEEDS: ${{ format('{{"plan":{{"result":{0}}},"policy":{1},"tooling":{2},"pr-status":{3},"docker-integration":{4},"frontend":{5},"rust":{6},"browser":{7},"browser-webkit":{8}}}', toJSON(needs.plan.result), toJSON(needs.policy), toJSON(needs.tooling), toJSON(needs.pr-status), toJSON(needs.docker-integration), toJSON(needs.frontend), toJSON(needs.rust), toJSON(needs.browser), toJSON(needs.browser-webkit)) }}
 
   hosting-ready:
     name: Wait for verified hosting inputs
@@ -336,7 +335,7 @@ jobs:
         hosting-ready,
         policy,
         tooling,
-        native-evidence,
+        pr-status,
         docker-integration,
         frontend,
         rust,
@@ -385,7 +384,7 @@ jobs:
           SITUATE_RELEASE_SSH_KNOWN_HOSTS: ${{ secrets.SITUATE_RELEASE_SSH_KNOWN_HOSTS }}
           PIPELINE_PLAN: ${{ needs.plan.outputs.plan }}
           PIPELINE_PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
-          PIPELINE_NEEDS: ${{ format('{{"plan":{{"result":{0}}},"policy":{1},"tooling":{2},"native-evidence":{3},"docker-integration":{4},"frontend":{5},"rust":{6},"browser":{7},"browser-webkit":{8}}}', toJSON(needs.plan.result), toJSON(needs.policy), toJSON(needs.tooling), toJSON(needs.native-evidence), toJSON(needs.docker-integration), toJSON(needs.frontend), toJSON(needs.rust), toJSON(needs.browser), toJSON(needs.browser-webkit)) }}
+          PIPELINE_NEEDS: ${{ format('{{"plan":{{"result":{0}}},"policy":{1},"tooling":{2},"pr-status":{3},"docker-integration":{4},"frontend":{5},"rust":{6},"browser":{7},"browser-webkit":{8}}}', toJSON(needs.plan.result), toJSON(needs.policy), toJSON(needs.tooling), toJSON(needs.pr-status), toJSON(needs.docker-integration), toJSON(needs.frontend), toJSON(needs.rust), toJSON(needs.browser), toJSON(needs.browser-webkit)) }}
       - run: node tools/actions-adapter.mjs prepare-release-toolchain
       - id: cache_tool
         continue-on-error: true
