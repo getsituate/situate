@@ -405,7 +405,7 @@
     viewerImage.alt = source?.alt || link.dataset.title;
     viewer.querySelector("h2").textContent = link.dataset.title;
     canvas.classList.remove("is-zoomed");
-    const imageWidth = viewerImage.src.endsWith("/mobile.webp") ? 390 : 1440;
+    const imageWidth = viewerImage.src.endsWith("/mobile.webp") ? 402 : 1368;
     canvas.style.setProperty("--image-width", `${imageWidth}px`);
     canvas.scrollTo(0, 0);
     zoom.textContent = zoom.dataset.zoom;

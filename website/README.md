@@ -37,19 +37,17 @@ The page references the canonical [Situate brand](../design/brand/README.md) tok
 
 Downloads use platform names without logos. Platform artwork in `media/platforms/` retains its [source and rights records](media/platforms/provenance.json) and [legal attribution](/legal-notice.html#icon-credits).
 
-Hero motion is finite and optional. Both pages support native scrolling, live reduced-motion preferences, an expandable image viewer and readable HTML without JavaScript. The landing page has a replayable opening, scroll-linked screen changes and a continuously scrolling ribbon. The product tour uses finite section entrances and a keyboard-operable gallery; without JavaScript, all three gallery panels remain visible. The ribbon pauses outside the viewport, while the page is hidden and while the image viewer is open. Reduced motion and no-JavaScript views show the ribbon text without movement or clipping. Its screenshots come from the independent Vue design workshop. All example content is synthetic.
+Hero motion is finite and optional. Both pages support native scrolling, live reduced-motion preferences, an expandable image viewer and readable HTML without JavaScript. The landing page has a replayable opening, scroll-linked screen changes and a continuously scrolling ribbon. The product tour uses finite section entrances and a keyboard-operable gallery; without JavaScript, all three gallery panels remain visible. The ribbon pauses outside the viewport, while the page is hidden and while the image viewer is open. Reduced motion and no-JavaScript views show the ribbon text without movement or clipping.
 
-### Workshop captures
+### App screenshots
 
-`media/manifest.json` records each capture’s starting state, viewport, dimensions, hash, provenance and limitations. The images are interface previews, not evidence of shipped features, provider qualification or native-device behavior. The provider icons retain their [MIT notice](media/provider-icons-license.txt), which is included in static output.
+The landing page and the GitHub README share `media/workspace.webp`. For the full set of views, see [the capture manifest](media/manifest.json). It records the app builds, image dimensions and checksums. The static site includes the [provider icons’ MIT notice](media/provider-icons-license.txt).
 
-To regenerate the set, install the existing client dependencies, Google Chrome and the `cwebp` command, then run:
+Use an isolated workspace with the [birthday example](media/birthday-fixture.json). The conversation illustrates a saved draft and a calendar entry. Use the supplied reply rather than connecting real accounts or sending invitations.
 
-```sh
-node website/capture-workshop.mjs
-```
+Capture the English macOS app in the [test VM](../docs/development/testing.md#native-tests-in-a-macos-vm) with the [native window capture tool](../client/README.md#visual-review-and-screenshots). For `mobile.webp`, open the same note in the iOS app on the [registered simulator](../docs/development/testing.md#native-ios-application-journey). Review each PNG for private data, clipped text and overlays before converting it to lossless WebP with `cwebp -lossless -m 6 input.png -o output.webp`.
 
-The script opens its own ephemeral-port workshop server, supplies `media/birthday-fixture.json` through the workshop’s simulation, transport and conversation props, and closes the browser and server afterward. It replaces the captures and manifest. It does not use personal workspaces, real AI, DOM text replacements or controls-window overlays. Browser and font differences can change rasterization.
+Update the manifest with the build, byte count and SHA-256 of each replacement. If the window or device size changes, check the image dimensions in the templates and the viewer’s **Actual size** setting. Refresh and verify the [website baselines](#checks-and-static-output).
 
 ## Downloads
 

@@ -226,7 +226,6 @@ test("preview serves the landing page at the root and only public assets", async
     "/media/birthday-fixture.json",
     "/media/manifest.json",
     "/media/platforms/provenance.json",
-    "/capture-workshop.mjs",
     "/design/brand/README.md",
     "/%2e%2e%2f.env",
     "/%2e%2e%5c.env",
@@ -1049,15 +1048,20 @@ test("birthday story and captured results use the same source material", async (
   );
 });
 
-test("workshop captures retain their provenance and bounded image weight", async () => {
+test("app screenshots match the capture manifest and image budget", async () => {
   const base = new URL("./media/", import.meta.url);
   const manifest = JSON.parse(
     await readFile(new URL("manifest.json", base), "utf8"),
   );
+  assert.equal(manifest.source, "client/app");
+  assert.equal(manifest.images.length, 7);
   assert.equal(manifest.syntheticData, true);
   assert.equal(manifest.language, "en");
   assert.equal(manifest.fixture.file, "birthday-fixture.json");
-  assert.equal(manifest.images.length, 7);
+  assert.deepEqual(
+    manifest.images.map((image) => image.file).sort(),
+    (await readdir(base)).filter((file) => file.endsWith(".webp")).sort(),
+  );
   assert.ok(
     manifest.images.reduce((sum, image) => sum + image.bytes, 0) < 768 * 1024,
   );
@@ -1067,20 +1071,22 @@ test("workshop captures retain their provenance and bounded image weight", async
     manifest.fixture.sha256,
   );
   for (const image of manifest.images) {
+    const bytes = await readFile(new URL(image.file, base));
+    assert.equal(bytes.length, image.bytes, image.file);
     assert.equal(
-      image.width,
-      image.viewport.width * manifest.renderer.deviceScaleFactor,
+      createHash("sha256").update(bytes).digest("hex"),
+      image.sha256,
+      image.file,
     );
-    assert.equal(
-      image.height,
-      image.viewport.height * manifest.renderer.deviceScaleFactor,
-    );
+    const capture = manifest.captures[image.platform];
+    assert.equal(image.width, capture.width * capture.scale);
+    assert.equal(image.height, capture.height * capture.scale);
   }
   assert.equal(
     await readFile(new URL("provider-icons-license.txt", base), "utf8"),
     await readFile(
       new URL(
-        "../client/workshop/src/ai/assets/providers/LICENSE.txt",
+        "../client/app/src/ai/assets/providers/LICENSE.txt",
         import.meta.url,
       ),
       "utf8",

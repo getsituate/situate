@@ -1,215 +1,97 @@
 {
-  "schemaVersion": 1,
-  "source": "client/workshop",
-  "status": "Workshop design previews; not evidence of production availability or provider qualification.",
+  "schemaVersion": 2,
+  "source": "client/app",
   "language": "en",
   "syntheticData": true,
   "attribution": {
     "artwork": "Original artwork by Situate contributors, CC BY 4.0; see LICENSING.md and design/brand/docs/provenance.md. Captures retain the licenses of their underlying material; trademark rights are separate.",
-    "providerIcons": "Lobe Icons, copyright (c) 2023 LobeHub, MIT. See provider-icons-license.txt and client/workshop/src/ai/assets/providers/SOURCES.md. Provider marks belong to their respective owners; no endorsement is implied."
+    "providerIcons": "Lobe Icons, copyright (c) 2023 LobeHub, MIT. See provider-icons-license.txt and client/app/src/ai/assets/providers/SOURCES.md. Provider marks belong to their respective owners; no endorsement is implied."
   },
   "fixture": {
     "file": "birthday-fixture.json",
-    "sha256": "6e78c3b0e4dfdfbf0eff5431c671a59da2782471efa294a21f3259caaf8ae218"
+    "sha256": "800d31ddf8f37f1f76d386f07be13c3c6673dfdba1a584ffee377d03e1698dac"
   },
-  "renderer": {
-    "browser": "155.0.8059.79",
-    "deviceScaleFactor": 2,
-    "colorScheme": "light",
-    "reducedMotion": "reduce"
+  "captures": {
+    "macOS": {
+      "version": "2026.12.32",
+      "build": "Signed direct release",
+      "archiveSha256": "0282cef1b59f99c30018fb7f263a409e83b63aaa3b2c0c86a66846cfe0fc723d",
+      "width": 1368,
+      "height": 893,
+      "scale": 2
+    },
+    "iOS": {
+      "revision": "91050da2fe8e2ec5d28df545134e222663837be4",
+      "build": "Debug app on an iPhone 17 Pro simulator running iOS 26.5",
+      "width": 402,
+      "height": 874,
+      "scale": 3
+    }
   },
-  "method": "Actual Vue workshop rendered in an isolated browser session. Workspace, navigation, editor and document fixtures are composed in memory and delivered through the workshop transport. Conversation title and events are supplied separately through the existing ChatView conversation prop by setting ChatView.props.conversation.default before mounting. No DOM text replacement, UI overlays or image compositing.",
-  "reproduction": "Run npm ci in client, install cwebp and Chrome, then run node website/capture-workshop.mjs from the repository root. The script starts and closes its own ephemeral-port Vite server; it never attaches to an existing server.",
-  "limitations": [
-    "Browser geometry is not native-device qualification. Mobile uses the workshop iOS profile with synthetic safe areas and no keyboard.",
-    "Responses and document pages are authored synthetic examples; no AI requests, accounts, personal workspaces or external services are used.",
-    "Provider and plugin screens retain the workshop’s existing options and fixtures; they do not establish shipped integrations or real account access.",
-    "Rasterization can vary between runs and across hosts and browsers; hashes describe these captured files, not guaranteed pixel equality."
-  ],
+  "method": "Native window and simulator screenshots in light mode, encoded as lossless WebP. The Personal workspace uses sample plugins, two PDFs and a prepared conversation. A local server supplies a model list. No email or calendar account is connected.",
   "images": [
     {
       "file": "workspace.webp",
-      "startingState": "files-chat",
-      "steps": [
-        "Load existing workshop starting state",
-        "Compose birthday-fixture.json through workshop simulation model and transport",
-        "Capture clean preview"
-      ],
-      "viewport": {
-        "width": 1440,
-        "height": 940
-      },
-      "platformProfile": "mac",
-      "width": 2880,
-      "height": 1880,
-      "bytes": 72864,
-      "sha256": "e569dc746097c8e58e8e62d908fa2d105a68280001ba5c8ea5e5ee168e1e25b8",
-      "encoding": "lossless WebP",
-      "checks": {
-        "horizontalOverflow": false,
-        "missingImages": 0,
-        "browserErrors": 0,
-        "externalRequests": 0,
-        "controlsVisible": false
-      }
+      "platform": "macOS",
+      "view": "Open my-birthday.md, collapse the file browser and add a pane to the right. Paste the request into a new chat without sending it.",
+      "width": 2736,
+      "height": 1786,
+      "bytes": 90030,
+      "sha256": "6a4c1fdeba6be355f2910ec3e105edf5b1044d5cb45e7196b1ea8bde66aa11fc"
     },
     {
       "file": "notes.webp",
-      "startingState": "files-read",
-      "steps": [
-        "Load existing workshop starting state",
-        "Compose birthday-fixture.json through workshop simulation model and transport",
-        "Capture clean preview"
-      ],
-      "viewport": {
-        "width": 1440,
-        "height": 940
-      },
-      "platformProfile": "mac",
-      "width": 2880,
-      "height": 1880,
-      "bytes": 63630,
-      "sha256": "c0e1cbc43271e4a8e0abb29ee341089679f64dc93f7bc2d4d4815aa7ee5036fe",
-      "encoding": "lossless WebP",
-      "checks": {
-        "horizontalOverflow": false,
-        "missingImages": 0,
-        "browserErrors": 0,
-        "externalRequests": 0,
-        "controlsVisible": false
-      }
+      "platform": "macOS",
+      "view": "Open My birthday in Files and select my-birthday.md.",
+      "width": 2736,
+      "height": 1786,
+      "bytes": 75516,
+      "sha256": "1c43ba997f3eada9db3cd7b44feb9fe286218efc6b85ff896f346fbd7ff6de4c"
     },
     {
       "file": "conversation.webp",
-      "startingState": "chat-complete",
-      "steps": [
-        "Load existing workshop starting state",
-        "Compose birthday-fixture.json through workshop simulation model and transport",
-        "Set ChatView.props.conversation.default to supply the title and events as a component-prop fixture before mounting, separately from transport state",
-        "Open Activity and verify all four call details, then collapse Activity to keep the full reply visible",
-        "Capture clean preview"
-      ],
-      "viewport": {
-        "width": 1440,
-        "height": 940
-      },
-      "platformProfile": "mac",
-      "width": 2880,
-      "height": 1880,
-      "bytes": 70578,
-      "sha256": "479f115763c659fc6db88f44a60f11e18dc2be067e852b2be78b34f2319848f0",
-      "encoding": "lossless WebP",
-      "checks": {
-        "horizontalOverflow": false,
-        "missingImages": 0,
-        "browserErrors": 0,
-        "externalRequests": 0,
-        "controlsVisible": false
-      }
+      "platform": "macOS",
+      "view": "Open Birthday · Reply to Maya with the sample request and formatted response.",
+      "width": 2736,
+      "height": 1786,
+      "bytes": 78122,
+      "sha256": "3e70813193df39a1c4cf169ff501b1f154305add01c2f86b6155cdb7a1a44558"
     },
     {
       "file": "documents.webp",
-      "startingState": "documents-find",
-      "steps": [
-        "Load existing workshop starting state",
-        "Compose birthday-fixture.json through workshop simulation model and transport",
-        "Capture clean preview"
-      ],
-      "viewport": {
-        "width": 1440,
-        "height": 940
-      },
-      "platformProfile": "mac",
-      "width": 2880,
-      "height": 1880,
-      "bytes": 61006,
-      "sha256": "e9fcc0b69ee2990d70787cc7f7c412a71c77bca6807d82ff50f6984c06fbf86c",
-      "encoding": "lossless WebP",
-      "checks": {
-        "horizontalOverflow": false,
-        "missingImages": 0,
-        "browserErrors": 0,
-        "externalRequests": 0,
-        "controlsVisible": false
-      }
-    },
-    {
-      "file": "models.webp",
-      "startingState": "settings-ai",
-      "steps": [
-        "Load existing workshop starting state",
-        "Set shared synthetic navigation context",
-        "Capture clean preview"
-      ],
-      "viewport": {
-        "width": 1440,
-        "height": 940
-      },
-      "platformProfile": "mac",
-      "width": 2880,
-      "height": 1880,
-      "bytes": 69924,
-      "sha256": "0a582e82ab9bda3a20ded714615fde1fb07ab5ab0cdd5581acfd5138826ec5c6",
-      "encoding": "lossless WebP",
-      "checks": {
-        "horizontalOverflow": false,
-        "missingImages": 0,
-        "browserErrors": 0,
-        "externalRequests": 0,
-        "controlsVisible": false
-      }
+      "platform": "macOS",
+      "view": "Open Documents with the running order and booking confirmation available as local PDFs.",
+      "width": 2736,
+      "height": 1786,
+      "bytes": 79076,
+      "sha256": "6ba556164c17cf536ead2ef097f0768b8cb3d2de67c8ba4905503bc951e69ad1"
     },
     {
       "file": "plugins.webp",
-      "startingState": "plugins-list-illustrated",
-      "steps": [
-        "Load existing workshop starting state",
-        "Set shared synthetic navigation context",
-        "Capture clean preview"
-      ],
-      "viewport": {
-        "width": 1440,
-        "height": 940
-      },
-      "platformProfile": "mac",
-      "width": 2880,
-      "height": 1880,
-      "bytes": 75588,
-      "sha256": "56580bab14f77489cc244765ec38326bec363236c98141654a86bdeaf16650a4",
-      "encoding": "lossless WebP",
-      "checks": {
-        "horizontalOverflow": false,
-        "missingImages": 0,
-        "browserErrors": 0,
-        "externalRequests": 0,
-        "controlsVisible": false
-      }
+      "platform": "macOS",
+      "view": "Open Plugins with Morning brief, Weekly planning and Local documents enabled.",
+      "width": 2736,
+      "height": 1786,
+      "bytes": 82566,
+      "sha256": "5be85ebc79636256c9559307bba090b22bd5a2f96f439a7a803dd7f039d50874"
+    },
+    {
+      "file": "models.webp",
+      "platform": "macOS",
+      "view": "In Settings, open AI & models and choose Add connection.",
+      "width": 2736,
+      "height": 1786,
+      "bytes": 69746,
+      "sha256": "1a1fd422c2765e83c8d035ce2f7e924fdb05d1df185edbdbac67b67e4704ab61"
     },
     {
       "file": "mobile.webp",
-      "startingState": "files-read",
-      "steps": [
-        "Load existing workshop starting state",
-        "Compose birthday-fixture.json through workshop simulation model and transport",
-        "Capture clean preview"
-      ],
-      "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "platformProfile": "ios",
-      "width": 780,
-      "height": 1688,
-      "bytes": 27944,
-      "sha256": "55eb1e335917e75386df9dd751acf95605c03087ae5a54705b25c719c5493f18",
-      "encoding": "lossless WebP",
-      "checks": {
-        "horizontalOverflow": false,
-        "missingImages": 0,
-        "browserErrors": 0,
-        "externalRequests": 0,
-        "controlsVisible": false
-      }
+      "platform": "iOS",
+      "view": "Open My birthday/my-birthday.md in Files with the keyboard hidden.",
+      "width": 1206,
+      "height": 2622,
+      "bytes": 53594,
+      "sha256": "083d6d4b301f93ac630f8a518686122109cde8761598bb733adb079eeb5ad8dc"
     }
   ]
 }

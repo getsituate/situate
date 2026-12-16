@@ -45,7 +45,7 @@
     {
       "name": "my-birthday.md",
       "folder": "My birthday",
-      "content": "# My birthday\n\nSaturday 19 June 2027 · Willow Room\n\n## Guests and food\n\n24 guests confirmed.\n\n- **18 standard meals**\n- **4 vegetarian meals**\n- **2 vegan meals**\n\n## Music\n\nUse the venue speakers; no microphone needed.\n\n## Before the party\n\n- [x] Confirm the final guest count and dietary requirements.\n- [x] Save the running order.\n- [ ] Reply to Maya’s final-details email.\n- [ ] Collect the keys from Maya.\n"
+      "content": "# My birthday\n\nSaturday 19 June 2027 · Willow Room\n\n## Guests and food\n\n24 guests confirmed.\n\n- **18 standard meals**\n- **4 vegetarian meals**\n- **2 vegan meals**\n\n## Music\n\nUse the venue speakers; no microphone needed.\n\n## Before the party\n\n- [x] Confirm guest count and dietary needs.\n- [x] Save the running order.\n- [ ] Reply to Maya’s final-details email.\n- [ ] Collect the keys from Maya.\n"
     },
     {
       "name": "venue-details.md",

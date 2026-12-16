@@ -822,7 +822,11 @@ test("Website layout, navigation and interactions", async () => {
       assert.ok(
         await page
           .locator(".viewer-canvas")
-          .evaluate((element) => element.scrollWidth > element.clientWidth),
+          .evaluate(
+            (element) =>
+              element.scrollWidth > element.clientWidth ||
+              element.scrollHeight > element.clientHeight,
+          ),
       );
       assert.ok(
         await dialog.evaluate(
@@ -856,6 +860,13 @@ test("Website layout, navigation and interactions", async () => {
         (await page.locator(".viewer-canvas img").getAttribute("src")).endsWith(
           width <= 650 ? "/mobile.webp" : "/workspace.webp",
         ),
+      );
+      await page.locator(".viewer-zoom").click();
+      assert.equal(
+        await page
+          .locator(".viewer-canvas img")
+          .evaluate((image) => image.width),
+        width <= 650 ? 402 : 1368,
       );
       await page.keyboard.press("Escape");
       await page.waitForFunction(
