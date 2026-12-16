@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "macos-release-checks",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Only macOS release tooling and automated tests changed."
+}
