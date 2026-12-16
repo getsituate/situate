@@ -416,6 +416,7 @@ mod tests {
             binding_id: Uuid::new_v4(),
             phase: Phase::Quiet,
             reason: None,
+            conflict_notice_id: None,
             check_id: Some(12),
             last_integrated_at: Some(100),
             known_pending: false,

@@ -1,7 +1,19 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  ref,
+  useId,
+  useTemplateRef,
+  watch,
+} from "vue";
 import { t } from "@situate/localization";
-import { SituateButton, SituateDialog, SituateIcon } from "@situate/ui";
+import {
+  SituateButton,
+  SituateDialog,
+  SituateIcon,
+  SituateIconButton,
+} from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncConflictReview from "./SyncConflictReview.vue";
 import SyncSignIn from "./SyncSignIn.vue";
@@ -33,14 +45,18 @@ const canKeepLocal = computed(
   () => !!props.exchange.reason && props.exchange.phase === "unavailable",
 );
 const id = useId();
+const heading = useTemplateRef<HTMLElement>("heading");
+const dismissedNotice = ref<string>();
 const signIn = ref(false);
 const confirmStop = ref(false);
 const busy = ref(false);
 const error = ref<
-  "pause" | "continue" | "accessUnknown" | StorageBlockedPhase
+  "pause" | "continue" | "dismiss" | "accessUnknown" | StorageBlockedPhase
 >();
 const errorMessage = computed(() => {
   switch (error.value) {
+    case "dismiss":
+      return t("syncExchange.dismissConflictNoticeFailed");
     case "pause":
       return t("syncExchange.stopFailed");
     case "continue":
@@ -109,6 +125,27 @@ onBeforeUnmount(() => {
   operation++;
 });
 
+async function dismissConflictNotice(event: MouseEvent) {
+  const id = props.exchange.conflictNoticeId;
+  if (!id) return;
+  if (event.currentTarget === document.activeElement)
+    heading.value?.focus({ preventScroll: true });
+  dismissedNotice.value = id;
+  const request = operation;
+  try {
+    const reply = await workspaceExchange(props.scope, {
+      action: "dismissConflictNotice",
+      id,
+    });
+    if (!reply.status || reply.status.conflictNoticeId === id)
+      throw new Error();
+  } catch {
+    if (dismissedNotice.value === id) dismissedNotice.value = undefined;
+    if (operation === request && props.exchange.conflictNoticeId === id)
+      error.value = "dismiss";
+  }
+}
+
 async function run(action: "resume" | "syncNow" | "pause", email?: string) {
   if (busy.value) return;
   const request = ++operation;
@@ -165,7 +202,7 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
 <template>
   <section class="settings-group" :aria-labelledby="`${id}-status`">
     <header class="exchange-status">
-      <h3 :id="`${id}-status`">
+      <h3 :id="`${id}-status`" ref="heading" tabindex="-1">
         <SituateIcon
           :name="
             exchangeNeedsAttention(exchange)
@@ -180,13 +217,26 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
       <slot name="help" />
     </header>
     <SyncLastIntegrated v-if="!exchange.reason" :exchange="exchange" />
-    <div v-if="exchange.preservedFiles?.length" role="status">
-      <p>{{ t("syncExchange.versionsKept") }}</p>
-      <ul>
-        <li v-for="entry in exchange.preservedFiles" :key="entry.copy">
-          {{ t("syncExchange.preservedPair", entry) }}
-        </li>
-      </ul>
+    <div
+      v-if="
+        exchange.preservedFiles?.length &&
+        exchange.conflictNoticeId !== dismissedNotice
+      "
+      class="conflict-notice"
+    >
+      <div role="status">
+        <p>{{ t("syncExchange.versionsKept") }}</p>
+        <ul>
+          <li v-for="entry in exchange.preservedFiles" :key="entry.copy">
+            {{ t("syncExchange.preservedPair", entry) }}
+          </li>
+        </ul>
+      </div>
+      <SituateIconButton
+        icon="close"
+        :label="t('syncExchange.dismissConflictNotice')"
+        @click="dismissConflictNotice"
+      />
     </div>
     <p v-if="exchange.phase === 'reconciliationRequired'">
       {{ t("syncExchange.reconciliationHelp") }}
@@ -312,6 +362,21 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
   display: flex;
   align-items: center;
   gap: var(--situate-space-2);
+}
+.conflict-notice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  justify-self: stretch;
+  align-items: start;
+  gap: var(--situate-space-2);
+  overflow-wrap: anywhere;
+}
+.conflict-notice p,
+.conflict-notice ul {
+  margin: 0;
+}
+.conflict-notice ul {
+  padding-inline-start: var(--situate-space-5);
 }
 .exchange-actions {
   display: flex;

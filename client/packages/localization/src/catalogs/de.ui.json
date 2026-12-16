@@ -497,6 +497,8 @@
   "syncExchange.lastSynced": "Zuletzt synchronisiert",
   "syncExchange.reconciliationHelp": "Damit Situate weitersynchronisieren kann, prüfe die Änderungen. Deine lokalen Änderungen bleiben erhalten.",
   "syncExchange.versionsKept": "Beide Versionen bleiben auf diesem Gerät erhalten.",
+  "syncExchange.dismissConflictNotice": "Hinweis zur Konfliktkopie ausblenden",
+  "syncExchange.dismissConflictNoticeFailed": "Der Hinweis konnte nicht ausgeblendet werden. Versuche es erneut.",
   "syncExchange.preservedPair": "{primary} und {copy}",
   "syncConflict.title": "Synchronisierungskonflikte",
   "syncConflict.compare": "Versionen vergleichen",

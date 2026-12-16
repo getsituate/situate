@@ -32,6 +32,7 @@ export type ExchangeStatus = {
   checkId: number | null;
   lastIntegratedAt: number | null;
   knownPending: boolean;
+  conflictNoticeId?: string;
   preservedFiles?: PreservedFiles[];
 };
 
@@ -45,6 +46,7 @@ export const exchangeChanged = "workspace-sync-runtime-changed";
 
 type Request =
   | { action: "status" | "syncNow" | "pause" }
+  | { action: "dismissConflictNotice"; id: string }
   | { action: "resume"; email?: string };
 
 export function workspaceExchange(scope: string, request: Request) {

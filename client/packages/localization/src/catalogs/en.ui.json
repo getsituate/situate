@@ -497,6 +497,8 @@
   "syncExchange.lastSynced": "Last synced",
   "syncExchange.reconciliationHelp": "Situate needs you to review some changes before it can sync them. Your local changes are still here.",
   "syncExchange.versionsKept": "Both versions were kept on this device.",
+  "syncExchange.dismissConflictNotice": "Dismiss conflict copy notice",
+  "syncExchange.dismissConflictNoticeFailed": "Could not dismiss the notice. Try again.",
   "syncExchange.preservedPair": "{primary} and {copy}",
   "syncConflict.title": "Synchronization conflicts",
   "syncConflict.compare": "Compare versions",

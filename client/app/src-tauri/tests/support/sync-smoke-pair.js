@@ -1870,6 +1870,14 @@ window.syncSmokePair = (() => {
     );
     await mark("verify-receiver-resolution");
     const id = await checkResolution(scope, channel, { notice: true });
+    await click("Dismiss conflict copy notice");
+    await wait(
+      () =>
+        !document.querySelector(
+          '.sync-status-card [aria-label="Dismiss conflict copy notice"]',
+        ),
+      "Conflict copy notice remained visible",
+    );
     await channel.publish("resolutionSent", id);
     await channel.take("continued");
     await mark("receive-after-conflict");
@@ -1879,6 +1887,9 @@ window.syncSmokePair = (() => {
       (status) => status.lastIntegratedAt > resolved.lastIntegratedAt,
     );
     await read(scope, "continued.md", afterResolution);
+    require(!beforeMixed.conflictNoticeId);
+    await read(scope, primaryTask, taskText(receiverTitle));
+    await read(scope, conflictCopy, taskText(publisherTitle, id));
 
     await channel.publish("firstMixOffline");
     await channel.take("firstMixNote");

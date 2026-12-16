@@ -78,6 +78,8 @@ pub(crate) struct Status {
     pub(crate) phase: Phase,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<PreviousReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflict_notice_id: Option<Uuid>,
     pub(crate) check_id: Option<u64>,
     pub(crate) last_integrated_at: Option<u64>,
     pub(crate) known_pending: bool,
@@ -108,6 +110,7 @@ pub(crate) enum Request {
     Status,
     Pause,
     Resume { email: Option<String> },
+    DismissConflictNotice { id: Uuid },
     SyncNow,
 }
 
@@ -140,6 +143,7 @@ impl State {
                     Phase::Checking
                 },
                 reason: None,
+                conflict_notice_id: None,
                 check_id: None,
                 last_integrated_at: None,
                 known_pending: false,
@@ -151,6 +155,13 @@ impl State {
             interrupted: false,
             offer: None,
             preserved_files: vec![],
+        }
+    }
+
+    fn dismiss_conflict_notice(&mut self, id: Uuid) {
+        if self.status.conflict_notice_id == Some(id) {
+            self.preserved_files.clear();
+            self.status.conflict_notice_id = None;
         }
     }
 
@@ -230,8 +241,8 @@ impl State {
         if self.generation != check.generation {
             return None;
         }
-        let resolved = !outcome.preserved_files.is_empty();
-        if resolved {
+        if !outcome.preserved_files.is_empty() {
+            self.status.conflict_notice_id = Some(Uuid::new_v4());
             self.preserved_files = outcome.preserved_files;
         }
         self.status.check_id = check.ticket.or_else(|| {
@@ -246,7 +257,7 @@ impl State {
             self.follow_up = true;
             self.status.phase = Phase::Checking;
             self.status.reason = None;
-            return (old != self.status || resolved).then_some(self.status);
+            return (old != self.status).then_some(self.status);
         }
         self.status.phase = outcome.phase;
         self.status.reason = outcome.reason;
@@ -254,7 +265,7 @@ impl State {
             self.status.known_pending = false;
         }
         // A ticket needs a terminal event even when its visible phase did not change.
-        (old != self.status || check.ticket.is_some() || resolved).then_some(self.status)
+        (old != self.status || check.ticket.is_some()).then_some(self.status)
     }
 }
 
@@ -463,6 +474,15 @@ pub(crate) async fn workspace_sync_runtime(
             });
         };
         if matches!(request, Request::Status) {
+            return Ok(task.reply());
+        }
+        if let Request::DismissConflictNotice { id } = request {
+            let status = {
+                let mut state = task.state.lock().map_err(|_| "native.unavailable")?;
+                state.dismiss_conflict_notice(id);
+                state.status
+            };
+            emit(&app, &task, status);
             return Ok(task.reply());
         }
         let _lease = task
@@ -1490,6 +1510,41 @@ mod tests {
         assert!(state.begin().is_none());
         assert!(state.request(false, true).unwrap().phase == Phase::ReconciliationRequired);
         assert!(state.begin().is_none());
+    }
+
+    #[test]
+    fn dismissal_targets_one_notice_even_when_the_same_paths_conflict_again() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        let resolve = |state: &mut State| {
+            let check = state.begin().unwrap();
+            let mut outcome = Outcome::new(Phase::Quiet);
+            outcome.preserved_files.push(PreservedFiles {
+                primary: "Garden.md".into(),
+                copy: "Garden (Conflict copy).md".into(),
+            });
+            state
+                .finish(check, outcome)
+                .unwrap()
+                .conflict_notice_id
+                .unwrap()
+        };
+        let first = resolve(&mut state);
+        let check = state.begin().unwrap();
+        state.finish(check, Outcome::new(Phase::Quiet));
+        assert_eq!(state.status.conflict_notice_id, Some(first));
+        let next = resolve(&mut state);
+        assert_ne!(first, next);
+        state.dismiss_conflict_notice(first);
+        assert_eq!(state.status.conflict_notice_id, Some(next));
+        assert_eq!(state.preserved_files.len(), 1);
+        let check = state.begin().unwrap();
+        state.dismiss_conflict_notice(next);
+        assert!(state.accepts(check));
+        state.finish(check, Outcome::new(Phase::Quiet));
+        assert!(state.preserved_files.is_empty());
+        assert_eq!(state.status.conflict_notice_id, None);
+        assert!(state.status.phase == Phase::Quiet);
+        assert_ne!(resolve(&mut state), next);
     }
 
     #[test]

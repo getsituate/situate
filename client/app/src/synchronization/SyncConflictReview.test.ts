@@ -72,6 +72,40 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("restores the notice when dismissal fails without affecting synchronization", async () => {
+  const wrapper = view("quiet");
+  await wrapper.setProps({
+    exchange: {
+      ...exchange,
+      phase: "quiet",
+      conflictNoticeId: "first",
+      preservedFiles: [
+        { primary: "Garden.md", copy: "Garden (Conflict copy).md" },
+      ],
+    },
+  });
+  let fail!: (error: Error) => void;
+  vi.mocked(invoke).mockReturnValueOnce(
+    new Promise((_, reject) => {
+      fail = reject;
+    }),
+  );
+  const dismiss = 'button[aria-label="Dismiss conflict copy notice"]';
+  await wrapper.get(dismiss).trigger("click");
+  expect(wrapper.find(dismiss).exists()).toBe(false);
+  expect(invoke).toHaveBeenCalledWith("workspace_sync_runtime", {
+    scope: "workspace",
+    request: { action: "dismissConflictNotice", id: "first" },
+  });
+  fail(new Error());
+  await flushPromises();
+  expect(wrapper.find(dismiss).exists()).toBe(true);
+  expect(wrapper.get("dialog[open]").text()).toContain(
+    "Could not dismiss the notice",
+  );
+  wrapper.unmount();
+});
+
 it("opens an exact text comparison and expands unchanged text without mutation controls", async () => {
   const shared = "One\nTwo\nThree\nFour\nFive\nSix\nSeven\n";
   vi.mocked(invoke).mockResolvedValueOnce(offer);

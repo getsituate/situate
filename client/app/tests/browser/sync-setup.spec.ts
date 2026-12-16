@@ -508,34 +508,69 @@ test("an open close prompt closes automatically when its own native check finish
   ).toHaveCount(0);
 });
 
-test("preserved conflict versions are listed without pausing synchronization", async ({
+test("preserved conflict versions can be dismissed without pausing synchronization", async ({
   page,
 }) => {
   await page.addInitScript(() => {
+    let noticeId: string | undefined = "first";
     Reflect.set(
       window,
       "__syncRuntimeInvoke",
-      ({ scope }: { scope: string }) => ({
-        scope,
-        status: {
-          bindingId: "429debbc-9aba-4f82-84c6-775f8abec96a",
-          phase: "quiet",
-          checkId: null,
-          lastIntegratedAt: 1700000000000,
-          knownPending: false,
-        },
-        preservedFiles: [
-          { primary: "Garden.md", copy: "Garden (Conflict copy).md" },
-        ],
-      }),
+      (
+        {
+          scope,
+          request,
+        }: { scope: string; request: { action: string; id?: string } },
+        emit: (name: string, payload: unknown) => void,
+      ) => {
+        const reply = () => ({
+          scope,
+          status: {
+            bindingId: "429debbc-9aba-4f82-84c6-775f8abec96a",
+            phase: "quiet",
+            checkId: null,
+            lastIntegratedAt: 1700000000000,
+            knownPending: false,
+            conflictNoticeId: noticeId,
+          },
+          preservedFiles: noticeId
+            ? [{ primary: "Garden.md", copy: "Garden (Conflict copy).md" }]
+            : [],
+        });
+        const notify = () => emit("workspace-sync-runtime-changed", reply());
+        Reflect.set(window, "__nextConflict", () => {
+          noticeId = "second";
+          notify();
+        });
+        if (
+          request.action === "dismissConflictNotice" &&
+          request.id === noticeId
+        ) {
+          noticeId = undefined;
+          notify();
+        }
+        return reply();
+      },
     );
   });
   await settings(page, true, true, "linked");
   await button(page, "Synchronization").click();
-  await expect(
-    page.getByText("Garden.md and Garden (Conflict copy).md"),
-  ).toBeVisible();
+  const pair = page.getByText("Garden.md and Garden (Conflict copy).md");
+  const dismiss = button(page, "Dismiss conflict copy notice");
+  await expect(pair).toBeVisible();
+  await dismiss.focus();
+  await page.keyboard.press("Enter");
+  await expect(pair).toBeHidden();
+  await expect(dismiss).toHaveCount(0);
+  await expect(page.locator(".sync-status-card h3").first()).toBeFocused();
   await expect(button(page, "Stop syncing on this device")).toBeVisible();
+  await button(page, "Appearance").click();
+  await button(page, "Synchronization").click();
+  await expect(pair).toBeHidden();
+  await page.evaluate(() => Reflect.get(window, "__nextConflict")());
+  await expect(pair).toBeVisible();
+  await dismiss.click();
+  await expect(pair).toBeHidden();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
