@@ -1,6 +1,7 @@
 //! Portable plugin storage and detached activation records.
 
 use crate::durable_storage::{open_workspace_marker, rename_noreplace, sync_directory};
+pub(crate) use crate::plugins::portable::shared::write_checkpoint;
 use crate::plugins::portable::{ExistingPluginChange, Records};
 use cap_fs_ext::DirExt;
 use cap_std::{ambient_authority, fs::Dir};

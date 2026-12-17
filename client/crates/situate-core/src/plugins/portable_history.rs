@@ -9,13 +9,30 @@ pub(super) const MIGRATION_REFS: &str = "refs/situate/migrations/plugin-manifest
 pub(super) const HEAD: &[u8] = b"ref: refs/heads/main\n";
 pub(super) const CONFIG: &[u8] =
     b"[core]\n\tbare = true\n\trepositoryformatversion = 0\n\tfsyncObjectFiles = true\n";
-const MAX_INFLATED_OBJECT: usize = 2 * 1024 * 1024;
+pub(super) const MAX_INFLATED_OBJECT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
     Source,
     Draft,
     Text,
+}
+
+impl Scope {
+    pub(super) fn for_history(path: &str) -> Self {
+        match path.split('/').nth(2) {
+            Some("config" | "data") => Self::Text,
+            Some("drafts") => Self::Draft,
+            _ => Self::Source,
+        }
+    }
+
+    pub(super) fn validate_object(self, kind: ObjectType, data: &[u8]) -> io::Result<()> {
+        if self == Self::Text && kind == ObjectType::Blob && str::from_utf8(data).is_err() {
+            return Err(invalid("Invalid plugin storage text"));
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn entry(parts: &[&str], directory: bool) -> bool {
@@ -50,35 +67,15 @@ pub(super) fn validate(
     manifest: Option<(&str, &str)>,
     remaining: &mut usize,
 ) -> io::Result<(Repository, Oid)> {
-    let prefix = format!("{history}/");
     let invalid = || invalid("Unsupported plugin history");
     let head = validate_controls(files, history)?;
     let (repo, objects) = loose_objects(files, history, scope, remaining)?;
-    let directory = format!("{prefix}{MIGRATION_REFS}");
-    let mut migrated = Vec::new();
-    for (&path, &bytes) in files {
-        let Some(source) = path.strip_prefix(&directory) else {
-            continue;
-        };
-        let target = parse_ref(bytes.ok_or_else(invalid)?)?;
-        let source = Oid::from_str(source).map_err(|_| invalid())?;
-        if scope != Scope::Source
-            || (source != head
-                && !repo
-                    .graph_descendant_of(head, source)
-                    .map_err(io::Error::other)?)
-        {
-            return Err(invalid());
-        }
-        crate::content::git_snapshot::validate_manifest_migration(&repo, source, target)
-            .map_err(|_| invalid())?;
-        migrated.push(target);
-    }
+    let migrated = validate_selectors(&repo, files, history, scope, head)?;
     validate_graph(
         &repo,
         std::iter::once(head).chain(migrated.iter().copied()),
         scope,
-        objects,
+        Some(objects),
     )?;
     if let Some((plugin, revision)) = manifest {
         let revision = Oid::from_str(revision).map_err(|_| invalid())?;
@@ -104,6 +101,37 @@ pub(super) fn validate(
         .map_err(io::Error::other)?;
     }
     Ok((repo, head))
+}
+
+pub(super) fn validate_selectors(
+    repo: &Repository,
+    files: &Entries<'_>,
+    history: &str,
+    scope: Scope,
+    head: Oid,
+) -> io::Result<Vec<Oid>> {
+    let invalid = || invalid("Unsupported plugin history");
+    let directory = format!("{history}/{MIGRATION_REFS}");
+    let mut migrated = Vec::new();
+    for (&path, &bytes) in files {
+        let Some(source) = path.strip_prefix(&directory) else {
+            continue;
+        };
+        let target = parse_ref(bytes.ok_or_else(invalid)?)?;
+        let source = Oid::from_str(source).map_err(|_| invalid())?;
+        if scope != Scope::Source
+            || (source != head
+                && !repo
+                    .graph_descendant_of(head, source)
+                    .map_err(io::Error::other)?)
+        {
+            return Err(invalid());
+        }
+        crate::content::git_snapshot::validate_manifest_migration(repo, source, target)
+            .map_err(|_| invalid())?;
+        migrated.push(target);
+    }
+    Ok(migrated)
 }
 
 pub(super) fn validate_controls(files: &Entries<'_>, history: &str) -> io::Result<Oid> {
@@ -139,7 +167,7 @@ pub(super) fn validate_controls(files: &Entries<'_>, history: &str) -> io::Resul
     Ok(head)
 }
 
-pub(super) fn loose_objects(
+fn loose_objects(
     files: &Entries<'_>,
     history: &str,
     scope: Scope,
@@ -157,45 +185,58 @@ pub(super) fn loose_objects(
         let Some((name, bytes)) = path.strip_prefix(&object_prefix).zip(*bytes) else {
             continue;
         };
-        let mut decoder = Decompress::new(true);
-        let limit = inflated.len().min(remaining.saturating_add(1));
-        if decoder
-            .decompress(bytes, &mut inflated[..limit], FlushDecompress::Finish)
-            .map_err(|_| invalid())?
-            != Status::StreamEnd
-            || decoder.total_in() != bytes.len() as u64
-        {
-            return Err(invalid());
-        }
-        let len = decoder.total_out() as usize;
-        if len > MAX_INFLATED_OBJECT || len > *remaining {
-            return Err(invalid());
-        }
-        *remaining -= len;
-        let raw = &inflated[..len];
-        let nul = raw.iter().position(|&b| b == 0).ok_or_else(invalid)?;
-        let data = &raw[nul + 1..];
-        let (kind, size) = str::from_utf8(&raw[..nul])
-            .ok()
-            .and_then(|header| header.split_once(' '))
-            .ok_or_else(invalid)?;
-        let kind = match kind {
-            "commit" => ObjectType::Commit,
-            "tree" => ObjectType::Tree,
-            "blob" if scope != Scope::Text || str::from_utf8(data).is_ok() => ObjectType::Blob,
-            _ => return Err(invalid()),
-        };
-        let id = Oid::from_str(&name.replace('/', "")).map_err(|_| invalid())?;
-        if size != data.len().to_string()
-            || digest(raw)? != id
-            || odb.write(kind, data).map_err(io::Error::other)? != id
-        {
+        let (id, kind, data) = decode_object(name, bytes, scope, &mut inflated, remaining)?;
+        if odb.write(kind, data).map_err(io::Error::other)? != id {
             return Err(invalid());
         }
         objects += 1;
     }
     let repo = Repository::from_odb(odb).map_err(io::Error::other)?;
     Ok((repo, objects))
+}
+
+pub(super) fn decode_object<'a>(
+    name: &str,
+    bytes: &[u8],
+    scope: Scope,
+    inflated: &'a mut [u8],
+    remaining: &mut usize,
+) -> io::Result<(Oid, ObjectType, &'a [u8])> {
+    let invalid = || invalid("Unsupported plugin history object");
+    let mut decoder = Decompress::new(true);
+    let limit = inflated.len().min(remaining.saturating_add(1));
+    if decoder
+        .decompress(bytes, &mut inflated[..limit], FlushDecompress::Finish)
+        .map_err(|_| invalid())?
+        != Status::StreamEnd
+        || decoder.total_in() != bytes.len() as u64
+    {
+        return Err(invalid());
+    }
+    let len = decoder.total_out() as usize;
+    if len > MAX_INFLATED_OBJECT || len > *remaining {
+        return Err(invalid());
+    }
+    *remaining -= len;
+    let raw = &inflated[..len];
+    let nul = raw.iter().position(|&b| b == 0).ok_or_else(invalid)?;
+    let data = &raw[nul + 1..];
+    let (kind, size) = str::from_utf8(&raw[..nul])
+        .ok()
+        .and_then(|header| header.split_once(' '))
+        .ok_or_else(invalid)?;
+    let kind = match kind {
+        "commit" => ObjectType::Commit,
+        "tree" => ObjectType::Tree,
+        "blob" => ObjectType::Blob,
+        _ => return Err(invalid()),
+    };
+    scope.validate_object(kind, data)?;
+    let id = Oid::from_str(&name.replace('/', "")).map_err(|_| invalid())?;
+    if size != data.len().to_string() || digest(raw)? != id {
+        return Err(invalid());
+    }
+    Ok((id, kind, data))
 }
 
 pub(super) fn parse_ref(bytes: &[u8]) -> io::Result<Oid> {
@@ -208,11 +249,11 @@ pub(super) fn parse_ref(bytes: &[u8]) -> io::Result<Oid> {
     Oid::from_str(value).map_err(|_| invalid("Unsupported plugin history reference"))
 }
 
-fn validate_graph(
+pub(super) fn validate_graph(
     repo: &Repository,
     roots: impl Iterator<Item = Oid>,
     scope: Scope,
-    objects: usize,
+    objects: Option<usize>,
 ) -> io::Result<()> {
     let invalid = || invalid("Unsupported plugin history tree");
     let odb = repo.odb().map_err(io::Error::other)?;
@@ -271,19 +312,20 @@ fn validate_graph(
             _ => {}
         }
     }
-    if seen
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect::<HashSet<_>>()
-        .len()
-        != objects
+    if let Some(objects) = objects
+        && seen
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<HashSet<_>>()
+            .len()
+            != objects
     {
         return Err(invalid());
     }
     Ok(())
 }
 
-fn digest(bytes: &[u8]) -> io::Result<Oid> {
+pub(super) fn digest(bytes: &[u8]) -> io::Result<Oid> {
     let mut digest = Sha1CD::default();
     digest.update(bytes);
     let digest = digest.finalize_cd().map_err(io::Error::other)?;

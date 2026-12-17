@@ -47,6 +47,8 @@ For metadata without an epoch, the reader checks the legacy guard against the mi
 
 Migration 4 introduces <<adr-0031,workspace Git history>>. It requires both reader epoch 4 and the legacy guard `2026.12.39`. A position of 4 without an epoch is invalid. The exception covers versions through 2026.12.38, not future format changes.
 
+Migration 4 compares working files with their Git objects by streaming the file contents. It imports plugin objects individually, checks each package’s revision selectors and verifies the shared copies before removing the originals. Neither step requires the history to fit in a synchronization export. A successful local upgrade does not imply that another device can download and check out that state.
+
 Legacy guards must increase at each incompatible boundary while published readers still rely on them. Verify refusal in those older releases before publishing another incompatible format. Historical release metadata retains the guard assigned when migration 3 first shipped.
 
 Keep old and new representations compatible wherever practical.

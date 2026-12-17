@@ -85,6 +85,12 @@ fn migration_preserves_pins_drafts_and_unpublished_objects_across_cleanup_retry(
         &root.join(".situate/plugins/sample/data/.situate/history.git"),
     );
     assert_eq!(capture(root).unwrap(), before);
+    let stage = temp();
+    let checkpoint = Repository::init_bare(stage.path()).unwrap();
+    assert_eq!(
+        write_checkpoint(root, &checkpoint).unwrap(),
+        write_workspace_tree(&checkpoint, &capture_portable(root).unwrap()).unwrap()
+    );
     assert_eq!(runtime::load(root, ID).unwrap().skills[0].text, "Before\n");
     assert_eq!(sources::head(root, ID).unwrap(), next);
     assert_eq!(drafts::inspect(root, DRAFT).unwrap().plugin_id, ID);
@@ -99,6 +105,150 @@ fn migration_preserves_pins_drafts_and_unpublished_objects_across_cleanup_retry(
             .text,
         "private"
     );
+}
+
+#[test]
+fn offline_upgrade_and_reopen_keep_large_source_histories_out_of_transport_bundles() {
+    use crate::workspace_history::{WorkspaceSnapshot, local_tip, migrate};
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+
+    let folder = workspace();
+    let root = folder.path();
+    let marker = root.join(".situate");
+    fs::write(
+        marker.join("workspace.json"),
+        include_bytes!("../../sync_portable_inventory/fixtures/identity.fixture"),
+    )
+    .unwrap();
+    fs::write(
+        marker.join("migrations.json"),
+        include_bytes!("../../sync_portable_inventory/fixtures/migrations-2026.11.27.fixture"),
+    )
+    .unwrap();
+    let pinned = source(root);
+    let package = marker.join("plugins/sample");
+    let state = package.join(".runtime");
+    fs::write(state.join(STATE), activation_record(&pinned)).unwrap();
+    fs::write(
+        state.join(format!("plugin-publication-{ATTEMPT}.json")),
+        format!(r#"{{"status":"published","attempt":"{ATTEMPT}"}}"#),
+    )
+    .unwrap();
+
+    let mut store =
+        ContentStore::open_with_history(&package.join("code"), &package.join(".situate")).unwrap();
+    let mut text = vec![b'x'; 1024 * 1024];
+    let mut retained = String::new();
+    for index in 0..65 {
+        text[..2].copy_from_slice(format!("{index:02}").as_bytes());
+        fs::write(package.join("code/SKILL.md"), &text).unwrap();
+        let revision = store.record_external_changes().unwrap();
+        if index == 32 {
+            retained = revision;
+        }
+        // Exceed the loose-file budget as well as the inflated closure budget.
+        if index < 13 {
+            let id = Oid::hash_object(git2::ObjectType::Blob, &text).unwrap();
+            let mut raw = ZlibEncoder::new(Vec::new(), Compression::none());
+            write!(raw, "blob {}\0", text.len()).unwrap();
+            raw.write_all(&text).unwrap();
+            let file = loose(&root.join(SOURCE), id);
+            fs::remove_file(&file).unwrap();
+            fs::write(file, raw.finish().unwrap()).unwrap();
+        }
+    }
+    drop(store);
+    let last = edit_source(root, "unpublished");
+    assert_eq!(
+        capture_portable(root).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    let lease =
+        situate_migrations::prepare_with_history(root, sources::migrate_manifest_revision, migrate)
+            .unwrap();
+    let tip = shared(root, &root.join(SOURCE));
+    assert_eq!(tip.to_string(), last.revision);
+    drop(lease);
+
+    let _lease =
+        situate_migrations::prepare_with_history(root, sources::migrate_manifest_revision, |_| {
+            panic!("already migrated")
+        })
+        .unwrap();
+    let repo = Repository::open_bare(marker.join("history.git")).unwrap();
+    let checkpoint = local_tip(&repo).unwrap().unwrap();
+    let commit = repo.find_commit(checkpoint).unwrap();
+    assert_eq!(commit.parent_id(0).unwrap(), tip);
+    let private = temp();
+    let store = ContentStore::open(root).unwrap();
+    let snapshot = WorkspaceSnapshot::capture(root, "sender", private.path()).unwrap();
+    assert_eq!(store.record_workspace(&snapshot).unwrap(), checkpoint);
+    drop(store);
+    assert_eq!(sources::head(root, ID).unwrap(), last);
+    assert_eq!(runtime::load(root, ID).unwrap().skills[0].text, "Before\n");
+    assert_eq!(
+        fs::read(state.join(STATE)).unwrap(),
+        activation_record(&pinned)
+    );
+    text[..2].copy_from_slice(b"32");
+    assert_eq!(
+        sources::revision(root, ID, "SKILL.md", &retained).unwrap(),
+        text
+    );
+    let tree = commit
+        .tree()
+        .unwrap()
+        .get_path(Path::new(".situate/plugins"))
+        .unwrap()
+        .id();
+    assert_eq!(
+        read_workspace_tree(&repo, tree, &[tip]).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(local_tip(&repo).unwrap(), Some(checkpoint));
+
+    // The local selector can move to another branch of the same installation.
+    let mirror = Repository::open_bare(root.join(SOURCE)).unwrap();
+    plugins::bind_source_history(&mirror, &root.join(SOURCE)).unwrap();
+    mirror
+        .reference(
+            "refs/heads/main",
+            Oid::from_str(&pinned.revision).unwrap(),
+            true,
+            "",
+        )
+        .unwrap();
+    assert_eq!(
+        sources::revision(root, ID, "SKILL.md", &retained).unwrap(),
+        text
+    );
+    assert_eq!(sources::head(root, ID).unwrap(), pinned);
+}
+
+#[test]
+fn incomplete_local_history_cannot_borrow_a_workspace_object_before_binding() {
+    let folder = workspace();
+    let root = folder.path();
+    let first = source(root);
+    let last = edit_source(root, "pending");
+    drop(ContentStore::open(root).unwrap());
+    let path = root.join(SOURCE);
+    let id = Oid::from_str(&first.revision).unwrap();
+    let original = loose(&path, id);
+    let copy = loose(&root.join(".situate/history.git"), id);
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::rename(&original, &copy).unwrap();
+    assert!(plugins::migrate_workspace_history(root).is_err());
+    assert!(!path.join("workspace-objects").exists());
+    assert!(loose(&path, Oid::from_str(&last.revision).unwrap()).is_file());
+    fs::copy(&copy, &original).unwrap();
+    plugins::migrate_workspace_history(root).unwrap();
+    assert_eq!(sources::head(root, ID).unwrap(), last);
+    fs::remove_file(copy).unwrap();
+    let private = temp();
+    let stage = Repository::init_bare(private.path()).unwrap();
+    assert!(write_checkpoint(root, &stage).is_err());
 }
 
 #[test]

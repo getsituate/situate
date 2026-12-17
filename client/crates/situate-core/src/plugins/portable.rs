@@ -27,6 +27,18 @@ const MAX_BYTES: usize = 12 * 1024 * 1024;
 const OBJECT_OVERHEAD: usize = 256;
 const RECORD_CEILING: usize = MAX_ENTRIES + MAX_BYTES / OBJECT_OVERHEAD;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Projection {
+    Local,
+    Transport,
+}
+
+impl Projection {
+    fn budget(self) -> Option<EntryBudget> {
+        (self == Self::Transport).then(EntryBudget::new)
+    }
+}
+
 struct EntryBudget {
     ordinary: usize,
     bytes: usize,
@@ -459,7 +471,7 @@ impl Records {
         let prefix = format!("plugins/{id}");
         let mut observed = Vec::new();
         let mut deleted = HashSet::new();
-        let mut remaining = EntryBudget::new();
+        let mut remaining = Some(EntryBudget::new());
         scan(
             dir,
             &prefix,
@@ -536,6 +548,36 @@ impl Records {
         let workspace = std::path::absolute(root)?;
         let root = storage::workspace(&workspace).map_err(io::Error::other)?;
         let marker = root.open_dir_nofollow(".situate")?;
+        let (mut records, mut deleted) =
+            Self::scan_workspace(&marker, include_activation, Projection::Transport)?;
+        records.normalize_histories(&marker, &workspace.join(".situate"))?;
+        records.0.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        if !deleted.is_empty() {
+            let required = marker.open_dir_nofollow("plugins")?;
+            records.validate_with_source_history(|id, _, repo, head| {
+                if deleted.remove(id) {
+                    let marker = required
+                        .open_dir_nofollow(id)?
+                        .open_dir_nofollow(".situate")?;
+                    crate::content::git_snapshot::verify_plugin_retained_deletes(
+                        repo, head, &marker,
+                    )
+                    .map_err(|_| invalid("Unverified retained plugin deletion"))?;
+                }
+                Ok(())
+            })?;
+            if !deleted.is_empty() {
+                return Err(invalid("Missing history for retained plugin deletion"));
+            }
+        }
+        Ok(records)
+    }
+
+    fn scan_workspace(
+        marker: &Dir,
+        include_activation: bool,
+        projection: Projection,
+    ) -> io::Result<(Self, HashSet<String>)> {
         let mut plugins = false;
         for entry in marker.entries()? {
             let entry = entry?;
@@ -561,15 +603,17 @@ impl Records {
             }
         }
         let mut records = Self(vec![]);
+        let mut deleted = HashSet::new();
         if plugins {
             let required = marker.open_dir_nofollow("plugins")?;
             records.0.push(Entry {
                 path: "plugins".into(),
                 bytes: None,
             });
-            let mut remaining = EntryBudget::new();
-            remaining.reserve(0, "plugins", true)?;
-            let mut deleted = HashSet::new();
+            let mut remaining = projection.budget();
+            if let Some(budget) = &mut remaining {
+                budget.reserve(0, "plugins", true)?;
+            }
             scan(
                 &required,
                 "plugins",
@@ -578,27 +622,11 @@ impl Records {
                 &mut deleted,
                 include_activation,
             )?;
-            records.normalize_histories(&marker, &workspace.join(".situate"))?;
-            records.0.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-            if !deleted.is_empty() {
-                records.validate_with_source_history(|id, _, repo, head| {
-                    if deleted.remove(id) {
-                        let marker = required
-                            .open_dir_nofollow(id)?
-                            .open_dir_nofollow(".situate")?;
-                        crate::content::git_snapshot::verify_plugin_retained_deletes(
-                            repo, head, &marker,
-                        )
-                        .map_err(|_| invalid("Unverified retained plugin deletion"))?;
-                    }
-                    Ok(())
-                })?;
-                if !deleted.is_empty() {
-                    return Err(invalid("Missing history for retained plugin deletion"));
-                }
-            }
         }
-        Ok(records)
+        if projection == Projection::Local {
+            records.0.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        }
+        Ok((records, deleted))
     }
 
     pub(crate) fn validate(&self) -> io::Result<()> {
@@ -609,9 +637,14 @@ impl Records {
         &self,
         mut inspect: impl FnMut(&str, &str, &git2::Repository, git2::Oid) -> io::Result<()>,
     ) -> io::Result<()> {
+        let files = self.checked_entries(Projection::Transport)?;
+        validate_records(&files, &mut inspect)
+    }
+
+    fn checked_entries(&self, projection: Projection) -> io::Result<Entries<'_>> {
         let mut files = BTreeMap::new();
         let mut folded = HashSet::new();
-        let mut budget = EntryBudget::new();
+        let mut budget = projection.budget();
         let mut previous = "";
         for Entry { path, bytes: data } in &self.0 {
             let kind = classify(path, data.is_none())?;
@@ -624,17 +657,22 @@ impl Records {
             {
                 return Err(invalid("Invalid portable plugin entries"));
             }
-            budget.reserve(files.len(), path, data.is_none())?;
-            if let Some(data) = data {
-                budget.charge(data.len())?;
-                if data.len() as u64 > MAX_FILE {
-                    return Err(invalid("Portable plugin storage exceeds limits"));
+            if let Some(budget) = &mut budget {
+                budget.reserve(files.len(), path, data.is_none())?;
+                if let Some(data) = data {
+                    budget.charge(data.len())?;
                 }
+            }
+            if data
+                .as_ref()
+                .is_some_and(|data| data.len() as u64 > MAX_FILE)
+            {
+                return Err(invalid("Portable plugin storage exceeds limits"));
             }
             files.insert(path.as_str(), data.as_deref());
             previous = path;
         }
-        validate_records(&files, &mut inspect)
+        Ok(files)
     }
 
     pub(crate) fn contains_revision(&self, id: &str, revision: &str) -> io::Result<bool> {
@@ -732,11 +770,7 @@ fn matches_code_tree(
     Ok(matched == entries)
 }
 
-fn validate_records(
-    files: &Entries<'_>,
-    inspect: &mut impl FnMut(&str, &str, &git2::Repository, git2::Oid) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut inflated = MAX_INFLATED;
+fn validate_metadata<'a>(files: &Entries<'a>) -> io::Result<BTreeMap<String, (&'a str, String)>> {
     let mut draft_ids = HashSet::new();
     let mut packages = 0;
     let mut pinned = BTreeMap::new();
@@ -875,13 +909,18 @@ fn validate_records(
             .map_err(io::Error::other)?;
         }
     }
+    Ok(pinned)
+}
+
+fn validate_records(
+    files: &Entries<'_>,
+    inspect: &mut impl FnMut(&str, &str, &git2::Repository, git2::Oid) -> io::Result<()>,
+) -> io::Result<()> {
+    let pinned = validate_metadata(files)?;
+    let mut inflated = MAX_INFLATED;
     for (&path, &bytes) in files {
         if bytes.is_none() && path.ends_with("/.situate/history.git") {
-            let scope = match path.split('/').nth(2) {
-                Some("config" | "data") => history::Scope::Text,
-                Some("drafts") => history::Scope::Draft,
-                _ => history::Scope::Source,
-            };
+            let scope = history::Scope::for_history(path);
             let manifest = pinned
                 .get(path)
                 .map(|(id, revision)| (*id, revision.as_str()));
@@ -913,7 +952,7 @@ fn scan(
     dir: &Dir,
     prefix: &str,
     records: &mut Vec<Entry>,
-    remaining: &mut EntryBudget,
+    remaining: &mut Option<EntryBudget>,
     deleted: &mut HashSet<String>,
     include_activation: bool,
 ) -> io::Result<()> {
@@ -947,7 +986,9 @@ fn scan(
             if !metadata.is_file() || metadata.len() != 0 {
                 return Err(invalid("Invalid plugin history binding"));
             }
-            remaining.reserve(records.len(), &path, false)?;
+            if let Some(budget) = remaining {
+                budget.reserve(records.len(), &path, false)?;
+            }
             records.push(Entry {
                 path,
                 bytes: Some(Vec::new()),
@@ -967,7 +1008,9 @@ fn scan(
             Kind::Lock => return Err(invalid("Unrecognized plugin history lock")),
             _ => {}
         }
-        remaining.reserve(records.len(), &path, metadata.is_dir())?;
+        if let Some(budget) = remaining {
+            budget.reserve(records.len(), &path, metadata.is_dir())?;
+        }
         if metadata.is_dir() {
             if path.ends_with("/.situate/history.git") {
                 let lock = dir.symlink_metadata("content.lock")?;
@@ -979,6 +1022,9 @@ fn scan(
                 path: path.clone(),
                 bytes: None,
             });
+            if remaining.is_none() && path.ends_with("/.situate/history.git/objects") {
+                continue;
+            }
             scan(
                 &dir.open_dir_nofollow(name)?,
                 &path,
@@ -995,8 +1041,13 @@ fn scan(
                     return Err(invalid("Unsupported plugin file mode"));
                 }
             }
-            let bytes = read(dir, name, MAX_FILE.min(remaining.bytes as u64))?;
-            remaining.charge(bytes.len())?;
+            let limit = remaining
+                .as_ref()
+                .map_or(MAX_FILE, |budget| MAX_FILE.min(budget.bytes as u64));
+            let bytes = read(dir, name, limit)?;
+            if let Some(budget) = remaining {
+                budget.charge(bytes.len())?;
+            }
             records.push(Entry {
                 path,
                 bytes: Some(bytes),

@@ -33,6 +33,48 @@ pub(super) const MAX_BLOB_BYTES: usize = 64 << 20;
 
 type DeletedPreimages = HashSet<(Oid, i32)>;
 
+#[derive(Clone, Copy)]
+enum FileCheck {
+    LocalMigration,
+    Checkout,
+}
+
+impl FileCheck {
+    fn byte_budget(self) -> Option<usize> {
+        matches!(self, Self::Checkout).then_some(MAX_EXPANDED_BYTES)
+    }
+}
+
+/// A migration verifies the installed history in place. It cannot grant
+/// permission to export the objects or stage a checkout on another device.
+pub(crate) struct MigrationFiles {
+    binding: CaptureBinding,
+    roots: GitHistoryRoots,
+    deleted: DeletedPreimages,
+}
+
+impl MigrationFiles {
+    pub(crate) fn active(&self) -> Oid {
+        self.roots.active
+    }
+
+    pub(crate) fn recheck(&self, store: &ContentStore, root: &Path) -> Result<()> {
+        self.binding.check(root)?;
+        self.binding.check_repo(&store.repo)?;
+        if self.binding != store.binding()?
+            || !store.history_source().matches_history(
+                &self.roots,
+                &self.deleted,
+                FileCheck::LocalMigration,
+            )?
+        {
+            return Err(invalid());
+        }
+        self.binding.check_repo(&store.repo)?;
+        self.binding.check(root)
+    }
+}
+
 pub(crate) fn is_retained_delete_name(name: &str) -> bool {
     name.strip_prefix("deleted-").is_some_and(|id| {
         uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
@@ -46,6 +88,23 @@ pub(crate) fn is_retained_delete_name(name: &str) -> bool {
 pub(crate) use super::history_records::invalid;
 
 impl ContentStore {
+    pub(crate) fn migration_files(&self, root: &Path) -> Result<MigrationFiles> {
+        let binding = self.binding()?;
+        binding.check(root)?;
+        let repo = binding.open_repo(self.repo.path())?;
+        super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
+        let roots = read_roots(&repo, &self.history_dir)?;
+        let mut deleted = DeletedPreimages::new();
+        validate_closure(&repo, &roots, Some(&mut deleted))?;
+        let files = MigrationFiles {
+            binding,
+            roots,
+            deleted,
+        };
+        files.recheck(self, root)?;
+        Ok(files)
+    }
+
     pub(crate) fn resolved_additions_for_references(&self) -> Result<ResolvedAdditions> {
         super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
         let roots = read_roots(&self.repo, &self.history_dir)?;
@@ -125,7 +184,7 @@ impl ContentStore {
         let mut deleted = DeletedPreimages::new();
         validate_closure(source.repo, &roots, Some(&mut deleted))?;
         source.validate_active_size(&roots)?;
-        let current = source.matches_history(&roots, &deleted)?;
+        let current = source.matches_history(&roots, &deleted, FileCheck::Checkout)?;
         binding.check_repo(source.repo)?;
         binding.check(workspace)?;
         Ok(current)
@@ -329,7 +388,8 @@ impl HistorySource<'_> {
 
     fn matches_capture(&self, selection: &GitHistorySelection) -> Result<bool> {
         selection.binding.check_repo(self.repo)?;
-        let matches = self.matches_history(&selection.roots, &selection.deleted)?;
+        let matches =
+            self.matches_history(&selection.roots, &selection.deleted, FileCheck::Checkout)?;
         selection.binding.check_repo(self.repo)?;
         if let Some(storage) = &selection.storage {
             return Ok(matches
@@ -339,7 +399,12 @@ impl HistorySource<'_> {
         Ok(matches)
     }
 
-    fn matches_history(&self, roots: &GitHistoryRoots, deleted: &DeletedPreimages) -> Result<bool> {
+    fn matches_history(
+        &self,
+        roots: &GitHistoryRoots,
+        deleted: &DeletedPreimages,
+        check: FileCheck,
+    ) -> Result<bool> {
         super::sync_apply::require_no_interrupted_apply(self.history)?;
         let roots_match = roots == &read_roots(self.repo, self.history)?;
         super::sync_apply::verify_retained_files(self.history, self.repo)?;
@@ -347,13 +412,14 @@ impl HistorySource<'_> {
             return Ok(false);
         }
         let tree = self.repo.find_commit(roots.active)?.tree()?;
-        match_working_tree(
+        check_working_tree(
             self.root,
             Some(&tree),
             self.repo,
             TreeLocation::Root(".situate"),
+            &mut check.byte_budget(),
         )?;
-        validate_retained_deletes(self.marker, deleted)?;
+        validate_retained_deletes(self.marker, deleted, check)?;
         super::sync_apply::require_no_interrupted_apply(self.history)?;
         Ok(roots == &read_roots(self.repo, self.history)?)
     }
@@ -1232,7 +1298,7 @@ pub(crate) fn verify_plugin_retained_deletes(
         retained: vec![],
     };
     validate_closure(repo, &roots, Some(&mut deleted))?;
-    validate_retained_deletes(marker, &deleted)
+    validate_retained_deletes(marker, &deleted, FileCheck::Checkout)
 }
 
 fn validate_operation_paths(operation: &Operation, patches: &[String]) -> Result<()> {
@@ -1437,9 +1503,13 @@ pub(super) fn validate_active_tree_size(
     Ok(())
 }
 
-fn validate_retained_deletes(marker: &Dir, deleted: &DeletedPreimages) -> Result<()> {
+fn validate_retained_deletes(
+    marker: &Dir,
+    deleted: &DeletedPreimages,
+    check: FileCheck,
+) -> Result<()> {
     let mut entries = MAX_TREE_ENTRIES;
-    let mut bytes = MAX_EXPANDED_BYTES;
+    let mut bytes = check.byte_budget();
     for entry in marker.entries()? {
         let name = entry?.file_name();
         let name = name.to_str().ok_or_else(invalid)?;
@@ -1460,7 +1530,7 @@ fn retained_entry_id(
     name: &str,
     depth: usize,
     entries: &mut usize,
-    remaining: &mut usize,
+    remaining: &mut Option<usize>,
 ) -> Result<(Oid, i32)> {
     *entries = entries.checked_sub(1).ok_or_else(invalid)?;
     if depth > 64 {
@@ -1502,6 +1572,22 @@ pub(super) fn match_working_tree(
     repo: &Repository,
     location: TreeLocation<'_>,
 ) -> Result<()> {
+    check_working_tree(
+        dir,
+        tree,
+        repo,
+        location,
+        &mut FileCheck::Checkout.byte_budget(),
+    )
+}
+
+fn check_working_tree(
+    dir: &Dir,
+    tree: Option<&Tree<'_>>,
+    repo: &Repository,
+    location: TreeLocation<'_>,
+    remaining: &mut Option<usize>,
+) -> Result<()> {
     let mut matched = 0;
     for entry in dir.entries()? {
         let entry = entry?;
@@ -1523,7 +1609,13 @@ pub(super) fn match_working_tree(
                 .as_ref()
                 .map(|entry| repo.find_tree(entry.id()))
                 .transpose()?;
-            match_working_tree(&marker, marker_tree.as_ref(), repo, TreeLocation::Marker)?;
+            check_working_tree(
+                &marker,
+                marker_tree.as_ref(),
+                repo,
+                TreeLocation::Marker,
+                remaining,
+            )?;
             matched += usize::from(expected.is_some());
             continue;
         }
@@ -1534,13 +1626,18 @@ pub(super) fn match_working_tree(
             return Err(invalid());
         }
         match expected.filemode_raw() {
-            0o040000 => match_working_tree(
+            0o040000 => check_working_tree(
                 &child_dir(dir, &name)?,
                 Some(&repo.find_tree(expected.id())?),
                 repo,
                 TreeLocation::Content,
+                remaining,
             )?,
-            mode => match_working_blob(dir, &name, expected.id(), mode)?,
+            mode => {
+                if working_blob_id(dir, &name, remaining)? != (expected.id(), mode) {
+                    return Err(invalid());
+                }
+            }
         }
         matched += 1;
     }
@@ -1551,13 +1648,13 @@ pub(super) fn match_working_tree(
 }
 
 pub(super) fn match_working_blob(dir: &Dir, name: &str, expected: Oid, mode: i32) -> Result<()> {
-    if working_blob_id(dir, name, &mut { MAX_BLOB_BYTES })? != (expected, mode) {
+    if working_blob_id(dir, name, &mut Some(MAX_BLOB_BYTES))? != (expected, mode) {
         return Err(invalid());
     }
     Ok(())
 }
 
-fn working_blob_id(dir: &Dir, name: &str, remaining: &mut usize) -> Result<(Oid, i32)> {
+fn working_blob_id(dir: &Dir, name: &str, remaining: &mut Option<usize>) -> Result<(Oid, i32)> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     let mut file = dir.open_with(name, &options)?;
@@ -1568,11 +1665,13 @@ fn working_blob_id(dir: &Dir, name: &str, remaining: &mut usize) -> Result<(Oid,
         return Err(invalid());
     }
     let size = metadata.len();
-    charge_checkout_blob(
-        usize::try_from(size).map_err(|_| invalid())?,
-        ObjectType::Blob,
-        remaining,
-    )?;
+    if let Some(remaining) = remaining {
+        charge_checkout_blob(
+            usize::try_from(size).map_err(|_| invalid())?,
+            ObjectType::Blob,
+            remaining,
+        )?;
+    }
     let mode = if situate_host::fs::executable(&metadata) {
         0o100755
     } else {

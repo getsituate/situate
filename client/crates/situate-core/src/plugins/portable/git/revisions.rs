@@ -84,29 +84,18 @@ fn check_commit(bytes: &[u8]) -> io::Result<Oid> {
 
 pub(super) fn write(
     repo: &Repository,
-    dir: &mut Directory,
     files: &Entries<'_>,
     path: &str,
     scope: history::Scope,
     remaining: &mut usize,
-) -> io::Result<()> {
+) -> io::Result<Oid> {
     let (validated, head) = history::validate(files, path, scope, None, remaining)?;
-    let mut manifest = Manifest {
-        tip: head.to_string(),
-        migrations: BTreeMap::new(),
-    };
     let odb = validated.odb().map_err(io::Error::other)?;
     let prefix = format!("{path}/");
     for (&name, &data) in files {
-        let Some((name, data)) = name.strip_prefix(&prefix).zip(data) else {
+        let Some((name, _)) = name.strip_prefix(&prefix).zip(data) else {
             continue;
         };
-        if let Some(source) = name.strip_prefix(history::MIGRATION_REFS) {
-            let target = history::parse_ref(data)?;
-            manifest
-                .migrations
-                .insert(source.into(), target.to_string());
-        }
         let Some(object) = name.strip_prefix("objects/") else {
             continue;
         };
@@ -122,7 +111,33 @@ pub(super) fn write(
             return Err(malformed());
         }
     }
+    Ok(head)
+}
+
+pub(super) fn write_manifest(
+    repo: &Repository,
+    dir: &mut Directory,
+    files: &Entries<'_>,
+    path: &str,
+    head: Oid,
+) -> io::Result<()> {
+    let mut manifest = Manifest {
+        tip: head.to_string(),
+        migrations: BTreeMap::new(),
+    };
+    let prefix = format!("{path}/{}", history::MIGRATION_REFS);
+    for (&name, &data) in files {
+        if let Some(source) = name.strip_prefix(&prefix) {
+            let target = history::parse_ref(data.ok_or_else(malformed)?)?;
+            manifest
+                .migrations
+                .insert(source.into(), target.to_string());
+        }
+    }
     let bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(malformed());
+    }
     dir.files.insert(
         "source.json".into(),
         (repo.blob(&bytes).map_err(io::Error::other)?, FILE),
@@ -145,6 +160,7 @@ impl Decoder<'_> {
         }
         let tip = oid(&manifest.tip)?;
         let mut roots = vec![tip];
+        let start = self.entries.len();
         for name in ["", "/objects", "/refs", "/refs/heads"] {
             self.add(format!("{path}{name}"), None)?;
         }
@@ -190,20 +206,27 @@ impl Decoder<'_> {
             .map_err(io::Error::other)?;
         let odb = isolated.odb().map_err(io::Error::other)?;
         let mut fanout = HashSet::new();
-        walk(self.repo, roots, &mut self.inflated, |id, kind, body| {
+        let limit = self.budget.as_ref().map(|_| &mut self.inflated);
+        let scope = history::Scope::for_history(path);
+        walk(self.repo, roots.clone(), limit, |id, kind, body| {
             if odb.write(kind, body).map_err(io::Error::other)? != id {
                 return Err(malformed());
             }
-            append_object(
-                &mut self.entries,
-                &mut self.budget,
-                &mut fanout,
-                path,
-                id,
-                kind,
-                body,
-            )
+            if let Some(budget) = &mut self.budget {
+                append_object(&mut self.entries, budget, &mut fanout, path, id, kind, body)?;
+            } else {
+                scope.validate_object(kind, body)?;
+            }
+            Ok(())
         })?;
+        if self.budget.is_none() {
+            let controls = self.entries[start..]
+                .iter()
+                .map(|e| (e.path.as_str(), e.bytes.as_deref()))
+                .collect();
+            history::validate_graph(&isolated, roots.into_iter(), scope, None)?;
+            history::validate_selectors(&isolated, &controls, path, scope, tip)?;
+        }
         crate::content::git_snapshot::install_staged_refs(
             &isolated,
             &crate::sync_git_snapshot::GitHistoryRoots {
@@ -226,7 +249,7 @@ impl Decoder<'_> {
 pub(in crate::plugins) fn walk(
     repo: &Repository,
     roots: Vec<Oid>,
-    remaining: &mut usize,
+    mut remaining: Option<&mut usize>,
     mut emit: impl FnMut(Oid, ObjectType, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut seen = HashSet::new();
@@ -242,9 +265,13 @@ pub(in crate::plugins) fn walk(
             continue;
         }
         let body = object(repo, id, kind, MAX_FILE as usize)?;
-        *remaining = remaining
-            .checked_sub(body.len() + kind.str().len() + body.len().to_string().len() + 2)
-            .ok_or_else(malformed)?;
+        let size = body.len() + kind.str().len() + body.len().to_string().len() + 2;
+        if size > history::MAX_INFLATED_OBJECT {
+            return Err(malformed());
+        }
+        if let Some(left) = remaining.as_deref_mut() {
+            *left = left.checked_sub(size).ok_or_else(malformed)?;
+        }
         match kind {
             ObjectType::Commit => {
                 let tree = check_commit(&body)?;

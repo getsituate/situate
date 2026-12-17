@@ -77,58 +77,71 @@ impl Records {
             }
             files.insert(entry.path.as_str(), entry.bytes.as_deref());
         }
-        let mut root = Directory::default();
         let mut remaining = MAX_INFLATED;
-        for (&path, &bytes) in &files {
-            let mut parts: Vec<_> = path.split('/').collect();
-            parts[0] = "packages";
-            if let Some((owner, suffix)) = path.split_once("/.situate/") {
-                let owners: Vec<_> = owner.split('/').collect();
-                let (scope, area) = match owners.as_slice() {
-                    [_, _] => (history::Scope::Source, "source"),
-                    [_, _, area @ ("data" | "config")] => (history::Scope::Text, *area),
-                    [_, _, "drafts", uuid] => (history::Scope::Draft, *uuid),
-                    _ => return Err(malformed()),
-                };
-                if suffix == "history.git" {
-                    let dir = root.at(&format!("packages/{}/history/{area}", parts[1]));
-                    revisions::write(repo, dir, &files, path, scope, &mut remaining)?;
-                } else if suffix == "plugin-draft.json" {
-                    let data = bytes.ok_or_else(malformed)?;
-                    root.at(&format!("packages/{}/drafts/{area}", parts[1]))
-                        .files
-                        .insert(
-                            "draft.json".into(),
-                            (repo.blob(data).map_err(io::Error::other)?, FILE),
-                        );
-                }
-                continue;
-            }
-            if path.ends_with("/.situate") {
-                continue;
-            }
-            if parts.get(2) == Some(&".runtime") {
-                parts[2] = "metadata";
-            }
-            if parts
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case("history.git"))
-            {
-                return Err(malformed());
-            }
-            if let Some(data) = bytes {
-                let name = parts.pop().ok_or_else(malformed)?;
-                root.at(&parts.join("/")).files.insert(
-                    name.into(),
-                    (repo.blob(data).map_err(io::Error::other)?, FILE),
-                );
-            } else {
-                root.at(&parts.join("/"));
-            }
-        }
-        root.write(repo)
+        write_tree(repo, &files, |path, scope| {
+            revisions::write(repo, &files, path, scope, &mut remaining)
+        })
     }
+}
 
+pub(super) fn write_tree(
+    repo: &Repository,
+    files: &Entries<'_>,
+    mut history_head: impl FnMut(&str, history::Scope) -> io::Result<Oid>,
+) -> io::Result<Oid> {
+    let mut root = Directory::default();
+    for (&path, &bytes) in files {
+        let mut parts: Vec<_> = path.split('/').collect();
+        parts[0] = "packages";
+        if let Some((owner, suffix)) = path.split_once("/.situate/") {
+            let owners: Vec<_> = owner.split('/').collect();
+            let (scope, area) = match owners.as_slice() {
+                [_, _] => (history::Scope::Source, "source"),
+                [_, _, area @ ("data" | "config")] => (history::Scope::Text, *area),
+                [_, _, "drafts", uuid] => (history::Scope::Draft, *uuid),
+                _ => return Err(malformed()),
+            };
+            if suffix == "history.git" {
+                let dir = root.at(&format!("packages/{}/history/{area}", parts[1]));
+                let head = history_head(path, scope)?;
+                revisions::write_manifest(repo, dir, files, path, head)?;
+            } else if suffix == "plugin-draft.json" {
+                let data = bytes.ok_or_else(malformed)?;
+                root.at(&format!("packages/{}/drafts/{area}", parts[1]))
+                    .files
+                    .insert(
+                        "draft.json".into(),
+                        (repo.blob(data).map_err(io::Error::other)?, FILE),
+                    );
+            }
+            continue;
+        }
+        if path.ends_with("/.situate") {
+            continue;
+        }
+        if parts.get(2) == Some(&".runtime") {
+            parts[2] = "metadata";
+        }
+        if parts
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("history.git"))
+        {
+            return Err(malformed());
+        }
+        if let Some(data) = bytes {
+            let name = parts.pop().ok_or_else(malformed)?;
+            root.at(&parts.join("/")).files.insert(
+                name.into(),
+                (repo.blob(data).map_err(io::Error::other)?, FILE),
+            );
+        } else {
+            root.at(&parts.join("/"));
+        }
+    }
+    root.write(repo)
+}
+
+impl Records {
     pub(super) fn replace_code(
         &mut self,
         repo: &Repository,
@@ -144,7 +157,7 @@ impl Records {
         let mut decoder = Decoder {
             repo,
             entries: Vec::new(),
-            budget: EntryBudget::new(),
+            budget: Some(EntryBudget::new()),
             parents: BTreeSet::new(),
             inflated: 0,
             source: None,
@@ -160,7 +173,7 @@ impl Records {
     }
 
     pub(crate) fn read_git_tree(repo: &Repository, tree: Oid) -> io::Result<(Self, Vec<Oid>)> {
-        let (records, parents, _) = Self::decode(repo, tree, None)?;
+        let (records, parents, _) = Self::decode(repo, tree, None, Projection::Transport)?;
         Ok((records, parents))
     }
 
@@ -169,9 +182,10 @@ impl Records {
         tree: Oid,
         parents: &[Oid],
         plugin: &str,
+        projection: Projection,
     ) -> io::Result<(Self, tempfile::TempDir)> {
         let (records, expected, view) =
-            Self::decode(repo, tree, Some(format!("plugins/{plugin}")))?;
+            Self::decode(repo, tree, Some(format!("plugins/{plugin}")), projection)?;
         if parents != expected {
             return Err(malformed());
         }
@@ -186,6 +200,7 @@ impl Records {
         repo: &Repository,
         tree: Oid,
         source: Option<String>,
+        projection: Projection,
     ) -> io::Result<(Self, Vec<Oid>, Option<tempfile::TempDir>)> {
         let mut decoder = Decoder {
             source,
@@ -193,13 +208,17 @@ impl Records {
             repo,
             entries: Vec::new(),
             parents: BTreeSet::new(),
-            budget: EntryBudget::new(),
+            budget: projection.budget(),
             inflated: MAX_INFLATED,
         };
         decoder.walk(tree, "")?;
         decoder.entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         let records = Self(decoder.entries);
-        records.validate()?;
+        if projection == Projection::Transport {
+            records.validate()?;
+        } else {
+            validate_metadata(&records.checked_entries(projection)?)?;
+        }
         Ok((records, decoder.parents.into_iter().collect(), decoder.view))
     }
 }
@@ -210,14 +229,15 @@ struct Decoder<'a> {
     parents: BTreeSet<Oid>,
     source: Option<String>,
     view: Option<tempfile::TempDir>,
-    budget: EntryBudget,
+    budget: Option<EntryBudget>,
     inflated: usize,
 }
 
 impl Decoder<'_> {
     fn add(&mut self, path: String, bytes: Option<Vec<u8>>) -> io::Result<()> {
-        self.budget
-            .reserve(self.entries.len(), &path, bytes.is_none())?;
+        if let Some(budget) = &mut self.budget {
+            budget.reserve(self.entries.len(), &path, bytes.is_none())?;
+        }
         if classify(&path, bytes.is_none())? != Kind::Portable {
             return Err(malformed());
         }
@@ -225,7 +245,9 @@ impl Decoder<'_> {
             if data.len() as u64 > MAX_FILE {
                 return Err(malformed());
             }
-            self.budget.charge(data.len())?;
+            if let Some(budget) = &mut self.budget {
+                budget.charge(data.len())?;
+            }
         }
         self.entries.push(Entry { path, bytes });
         Ok(())
@@ -260,7 +282,9 @@ impl Decoder<'_> {
                     self.repo,
                     entry.id(),
                     ObjectType::Blob,
-                    self.budget.bytes.min(MAX_FILE as usize),
+                    self.budget.as_ref().map_or(MAX_FILE as usize, |budget| {
+                        budget.bytes.min(MAX_FILE as usize)
+                    }),
                 )?;
                 self.add(path, Some(data))?;
             }

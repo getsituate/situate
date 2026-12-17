@@ -296,6 +296,55 @@ fn an_interrupted_first_checkpoint_cannot_strand_later_edits() {
 }
 
 #[test]
+#[ignore = "Hashes more than 320 MiB of working files across migration and reopen"]
+fn migration_streams_large_files_without_making_them_publishable() {
+    for (count, size) in [(1, 65 << 20), (5, 52 << 20)] {
+        let source = workspace();
+        let root = source.path().canonicalize().unwrap();
+        for n in 0..count {
+            fs::File::create(root.join(format!("archive-{n}.bin")))
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+        }
+        let history = root.join(".situate/history.git");
+        let store = ContentStore::open(&root).unwrap();
+        let repo = Repository::open_bare(&history).unwrap();
+        let original = repo.head().unwrap().target().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        assert!(store.select_git_history(&root, staging.path()).is_err());
+        drop(store);
+        let prepare = || {
+            situate_migrations::prepare_with_history(
+                &root,
+                sources::migrate_manifest_revision,
+                migrate,
+            )
+            .unwrap()
+        };
+        drop(prepare());
+        let _lease = prepare();
+        let store = ContentStore::open(&root).unwrap();
+        assert_eq!(repo.refname_to_id(FILE_REF).unwrap(), original);
+        let tip = local_tip(&repo).unwrap().unwrap();
+        let commit = repo.find_commit(tip).unwrap();
+        assert_eq!(commit.parent_id(0).unwrap(), original);
+        let file = commit
+            .tree()
+            .unwrap()
+            .get_name("archive-0.bin")
+            .unwrap()
+            .id();
+        assert_eq!(
+            repo.odb().unwrap().read_header(file).unwrap(),
+            (size as usize, ObjectType::Blob)
+        );
+        assert!(store.select_git_history(&root, staging.path()).is_err());
+        assert_eq!(checkpoint(&root, &store).unwrap(), tip);
+    }
+}
+
+#[test]
 fn corrupt_preexisting_owner_object_cannot_become_the_migrated_checkpoint() {
     let source = workspace();
     let root = source.path().canonicalize().unwrap();

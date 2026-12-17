@@ -156,8 +156,7 @@ impl WorkspaceSnapshot {
         stream::checkpoint(&storage, &mut stream, MAX_STAGED_BYTES)?;
         let size = stream.stream_position()?;
         stream.rewind()?;
-        let (packages, sources) =
-            plugins::write_workspace_tree(&repo, &plugins::capture_portable(root)?)?;
+        let (packages, sources) = plugins::write_checkpoint(root, &repo)?;
         let owners = [
             stream::git_tree::write_checkpoint(&repo, stream, size)?,
             portable_drafts::write_git_tree(&repo, &portable_drafts::capture(root)?)?,
@@ -282,18 +281,18 @@ fn migrate_checked(root: &Path) -> Result<()> {
         .id;
     let store = crate::content::ContentStore::open(&root)?;
     let private = tempfile::tempdir()?;
-    let prior = store.select_git_history(&root, private.path())?;
+    let prior = store.migration_files(&root)?;
     crate::plugins::migrate_workspace_history(&root)?;
     let snapshot = WorkspaceSnapshot::capture(&root, &scope, private.path())?;
     let id = store.record_workspace(&snapshot)?;
     let repo = Repository::open_bare(root.join(".situate/history.git"))?;
     let commit = repo.find_commit(id)?;
     if local_tip(&repo)? != Some(id)
-        || commit.parent_id(commit.parent_count() - 1)? != prior.roots().active
-        || !store.git_selection_is_current(&prior)?
+        || commit.parent_id(commit.parent_count() - 1)? != prior.active()
     {
         return Err(invalid());
     }
+    prior.recheck(&store, &root)?;
     let verify = WorkspaceSnapshot::capture(&root, &scope, private.path())?;
     verify.verify_installed_objects(&repo)?;
     if verify.owners != snapshot.owners

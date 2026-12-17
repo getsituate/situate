@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-    content::RevisionReader, plugins::portable::Records, sync_git_snapshot::WORKSPACE_MESSAGE,
+    content::RevisionReader,
+    plugins::portable::{Projection, Records},
+    sync_git_snapshot::WORKSPACE_MESSAGE,
 };
 use git2::{Oid, Repository};
 use std::{
@@ -25,8 +27,13 @@ struct Branch<'a> {
 }
 
 impl Branch<'_> {
-    fn open(&self, id: &str) -> Result<(Records, tempfile::TempDir), String> {
-        Records::read_source_view(self.repo, self.tree, &self.parents, id).map_err(unavailable)
+    fn open(
+        &self,
+        id: &str,
+        projection: Projection,
+    ) -> Result<(Records, tempfile::TempDir), String> {
+        Records::read_source_view(self.repo, self.tree, &self.parents, id, projection)
+            .map_err(unavailable)
     }
 }
 
@@ -132,6 +139,15 @@ pub(crate) fn retained(
     id: &str,
     revision: &str,
 ) -> Result<(Records, tempfile::TempDir), String> {
+    open_retained(root, id, revision, Projection::Transport)
+}
+
+fn open_retained(
+    root: &Path,
+    id: &str,
+    revision: &str,
+    projection: Projection,
+) -> Result<(Records, tempfile::TempDir), String> {
     if !valid_id(id) || !valid_revision(revision) {
         return Err(UNAVAILABLE.into());
     }
@@ -149,7 +165,7 @@ pub(crate) fn retained(
         {
             return Ok(None);
         }
-        let (records, view) = branch.open(id)?;
+        let (records, view) = branch.open(id, projection)?;
         repository(view.path())?
             .find_commit(oid)
             .map_err(unavailable)?;
@@ -214,7 +230,7 @@ impl Reader {
                 _projection: None,
             });
         }
-        let (_, projection) = retained(root, id, revision)?;
+        let (_, projection) = open_retained(root, id, revision, Projection::Local)?;
         let package = projection.path().to_path_buf();
         let store = RevisionReader::open(&package.join("code"), &package.join(".situate"))
             .map_err(unavailable)?;
@@ -316,7 +332,7 @@ pub(super) fn history(
         if covered.contains(&branch.head.to_string()) {
             return Ok(None);
         }
-        let (_, projection) = branch.open(id)?;
+        let (_, projection) = branch.open(id, Projection::Local)?;
         let package = projection.path();
         let store =
             ContentStore::open_existing_history(&package.join("code"), &package.join(".situate"))
