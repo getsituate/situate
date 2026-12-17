@@ -1,5 +1,5 @@
 use super::*;
-use crate::content::git_snapshot::basis::{BEFORE_RECHECK, VISITS};
+use crate::content::git_snapshot::basis::{BEFORE_RECHECK, HASH_READS, VISITS};
 
 fn select(
     workspace: &Path,
@@ -7,6 +7,7 @@ fn select(
     basis: &mut GitHistoryBasis,
 ) -> Result<GitHistorySelection> {
     VISITS.set(0);
+    HASH_READS.set(0);
     GitHistoryReader::open(workspace)?.select_git_history_with_basis(stage, basis)
 }
 
@@ -67,6 +68,7 @@ fn returning_reader_visits_only_the_suffix_and_keeps_each_selection_independent(
     for _ in 0..3 {
         let unchanged = capture(&mut basis);
         assert_eq!(VISITS.get(), 0);
+        assert_eq!(HASH_READS.get(), 0);
         assert!(Arc::ptr_eq(&first.range, &unchanged.range));
     }
     fs::write(workspace.path().join("note.md"), "original").unwrap();
@@ -96,6 +98,69 @@ fn returning_reader_visits_only_the_suffix_and_keeps_each_selection_independent(
         Some(current.roots().active)
     );
     assert_eq!(extension(&edit, first.roots()), added);
+}
+
+#[test]
+#[ignore = "Creates more than 100,000 loose objects in a local workspace"]
+fn loose_history_reuses_the_prefix_beyond_a_network_pack() {
+    let (workspace, mut store) = fixture(&[("note.md", "old")]);
+    let staging = tempfile::tempdir().unwrap();
+    let old = {
+        let repo = &store.repo;
+        let author = Signature::now("Synthetic", "fixture@invalid.test").unwrap();
+        let mut parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let old = parent.tree().unwrap().get_name("note.md").unwrap().id();
+        let mut builder = repo.treebuilder(None).unwrap();
+        for i in 1..=33_334 {
+            let blob = repo.blob(i.to_string().as_bytes()).unwrap();
+            builder.insert("note.md", blob, 0o100644).unwrap();
+            let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+            let message = Envelope {
+                version: 1,
+                parent_tree: Some(parent.tree_id().to_string()),
+                result_tree: tree.id().to_string(),
+                fact: Fact::Observation,
+            }
+            .message("native.history.externalChanges")
+            .unwrap();
+            let id = repo
+                .commit(None, &author, &author, &message, &tree, &[&parent])
+                .unwrap();
+            parent = repo.find_commit(id).unwrap();
+        }
+        repo.reference(ACTIVE_REF, parent.id(), true, "").unwrap();
+        fs::write(workspace.path().join("note.md"), "33334").unwrap();
+        old
+    };
+    let mut basis = GitHistoryBasis::default();
+    let capture = |basis: &mut GitHistoryBasis| select(workspace.path(), staging.path(), basis);
+    let initial = capture(&mut basis).unwrap();
+    assert!(initial.range.ids.len() > 100_000);
+    assert_eq!(VISITS.get(), 33_335);
+    assert_eq!(HASH_READS.get(), initial.range.ids.len());
+    fs::write(workspace.path().join("note.md"), "latest").unwrap();
+    store.record_external_changes().unwrap();
+    let edit = capture(&mut basis).unwrap();
+    assert_eq!(VISITS.get(), 1);
+    assert_eq!(HASH_READS.get(), 3);
+    assert_eq!(edit.range.ids.len(), initial.range.ids.len() + 3);
+    assert!(edit.range.ids.starts_with(&initial.range.ids));
+    // The single-pack profile still cannot carry the whole closure.
+    assert!(matches!(
+        edit.export_after(initial.roots(), LIMIT),
+        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::FileTooLarge
+    ));
+    let hex = old.to_string();
+    let loose = store
+        .repo
+        .path()
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    fs::remove_file(&loose).unwrap();
+    fs::write(loose, b"broken").unwrap();
+    assert!(!matches!(store.git_selection_is_current(&edit), Ok(true)));
+    assert!(capture(&mut basis).is_err());
 }
 
 #[test]

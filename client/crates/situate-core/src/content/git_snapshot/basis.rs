@@ -33,7 +33,11 @@ pub(super) fn select(
 ) -> Result<Verified> {
     let previous = basis.as_mut().and_then(|basis| basis.0.take());
     let storage = if basis.is_some() {
-        Storage::read(source.history)?.map(Arc::new)
+        Storage::read(
+            source.history,
+            previous.as_ref().map(|p| p.storage.as_ref()),
+        )?
+        .map(Arc::new)
     } else {
         None
     };
@@ -90,6 +94,8 @@ pub(super) fn select(
         let database = source.repo.odb()?;
         let mut window = ValidationWindow::default();
         for &id in &range.ids[start..] {
+            #[cfg(test)]
+            HASH_READS.set(HASH_READS.get() + 1);
             let object = database.read(id)?;
             window.charge(object.data().len())?;
             if Oid::hash_object(object.kind(), object.data())? != id {
@@ -120,12 +126,12 @@ pub(super) fn select(
 pub(super) struct Storage {
     objects: same_file::Handle,
     config: FileStamp,
-    loose: HashMap<Oid, FileStamp>,
+    loose: BTreeMap<u8, Arc<BTreeMap<Oid, FileStamp>>>,
     packs: BTreeMap<std::ffi::OsString, FileStamp>,
 }
 
 impl Storage {
-    fn read(history: &Dir) -> Result<Option<Self>> {
+    fn read(history: &Dir, previous: Option<&Self>) -> Result<Option<Self>> {
         let config = FileStamp::read(&history.symlink_metadata("config")?)?;
         if !config.reusable(&config) {
             return Ok(None);
@@ -134,9 +140,12 @@ impl Storage {
         let mut storage = Self {
             objects: dir_identity(&objects)?,
             config,
-            loose: HashMap::new(),
+            loose: BTreeMap::new(),
             packs: BTreeMap::new(),
         };
+        // A local ODB spans many packs. Recheck every stamp in bounded work
+        // windows and retain only one copy of each unchanged fanout directory.
+        let mut window = sync_conflicts::Window::<4096>::default();
         for entry in objects.entries()? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
@@ -147,12 +156,11 @@ impl Storage {
             {
                 return Ok(None);
             }
+            let mut fanout = BTreeMap::new();
             for file in child_dir(&objects, &name)?.entries()? {
+                window.step();
                 let file = file?;
-                if storage.loose.len() + storage.packs.len()
-                    >= NETWORK_PREFLIGHT_CAPS.objects as usize
-                    || !file.file_type()?.is_file()
-                {
+                if !file.file_type()?.is_file() {
                     return Ok(None);
                 }
                 let stamp = FileStamp::read(&file.metadata()?)?;
@@ -169,32 +177,63 @@ impl Storage {
                         return Ok(None);
                     }
                     let id = Oid::from_str(&format!("{name}{suffix}"))?;
-                    storage.loose.insert(id, stamp);
+                    if fanout.insert(id, stamp).is_some() {
+                        return Ok(None);
+                    }
+                }
+            }
+            if let Some((id, _)) = fanout.first_key_value() {
+                let prefix = id.as_bytes()[0];
+                let prior = previous.and_then(|old| old.loose.get(&prefix));
+                let stamps = match prior {
+                    Some(old) if **old == fanout => Arc::clone(old),
+                    _ => Arc::new(fanout),
+                };
+                if storage.loose.insert(prefix, stamps).is_some() {
+                    return Ok(None);
                 }
             }
         }
         Ok(Some(storage))
     }
 
+    fn contains_loose(&self, id: &Oid) -> bool {
+        self.loose
+            .get(&id.as_bytes()[0])
+            .is_some_and(|files| files.contains_key(id))
+    }
+
     fn extends(&self, old: &Self, range: &ObjectRange) -> bool {
-        self.objects == old.objects
-            && self.config == old.config
-            && self.packs == old.packs
-            && old
-                .loose
+        if self.objects != old.objects || self.config != old.config || self.packs != old.packs {
+            return false;
+        }
+        let mut added = self.loose.len() != old.loose.len();
+        for (prefix, known) in &old.loose {
+            let Some(current) = self.loose.get(prefix) else {
+                return false;
+            };
+            if Arc::ptr_eq(known, current) {
+                continue;
+            }
+            if !known
                 .iter()
-                .all(|(id, stamp)| self.loose.get(id) == Some(stamp))
-            && (old.packs.is_empty()
-                || old.loose.len() == self.loose.len()
-                || range
-                    .ids
-                    .iter()
-                    .all(|id| old.loose.contains_key(id) || !self.loose.contains_key(id)))
+                .all(|(id, stamp)| current.get(id) == Some(stamp))
+            {
+                return false;
+            }
+            added |= current.len() != known.len();
+        }
+        old.packs.is_empty()
+            || !added
+            || range
+                .ids
+                .iter()
+                .all(|id| old.contains_loose(id) || !self.contains_loose(id))
     }
 
     pub(super) fn matches(&self, history: &Dir, range: &ObjectRange) -> Result<bool> {
         // Receive imports new objects before its final worktree and ref check.
-        Ok(Self::read(history)?.is_some_and(|current| current.extends(self, range)))
+        Ok(Self::read(history, Some(self))?.is_some_and(|current| current.extends(self, range)))
     }
 }
 
@@ -204,6 +243,7 @@ fn hex(text: &str, len: usize) -> bool {
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static HASH_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static BEFORE_RECHECK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }

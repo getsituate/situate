@@ -101,6 +101,8 @@ The split requires verifiable histories and unchanged unrelated conversation rec
 
 The Git profile bounds each pack to 100,000 objects, 64 MiB of pack data and 256 MiB of uncompressed objects. The sender normally starts a new range at 32,768 objects and splits large ranges further. Dependencies must occur in the same or an earlier range. The receiver tracks objects not yet referenced by later ranges. Before installation, it checks that the signed roots reach every object, verifies the publication chain and checks the file and plugin parents. A partial set of ranges is never a usable workspace.
 
+The pack limit does not bound the number of loose files in a local object database. Before reusing a verified prefix, the reader checks file identities and change stamps by object directory. It hashes only new objects when the prefix is intact. A replacement, a changed pack or a new loose copy that could mask a packed object requires fresh verification.
+
 The macOS client can stage up to 1,000,000,000 bytes. A manifest can reference up to 128 packs and 256 encrypted payload units. The sender repacks when appending would exceed those limits. If even the complete replacement does not fit, the device keeps the local changes. This limit is independent of account storage. The earlier export profile still applies the smaller pack budgets to the whole revision.
 
 A successful restore does not by itself establish file identity after divergent moves, deletion or path reuse. Those cases require separate checks against the retained file history.
