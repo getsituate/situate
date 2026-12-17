@@ -163,6 +163,28 @@ pub fn read_git_tree(
     out: impl Write,
     byte_limit: u64,
 ) -> io::Result<()> {
+    read_tree(repo, tree, out, byte_limit, Projection::VerifyPortable)
+}
+
+/// Ancestors are never materialized as live chats. Accept only the same
+/// payload-free migration markers that the local checkpoint writer emits.
+pub(crate) fn validate_ancestor(repo: &Repository, tree: Oid, byte_limit: u64) -> io::Result<()> {
+    read_tree(
+        repo,
+        tree,
+        io::sink(),
+        byte_limit,
+        Projection::VerifyCheckpoint,
+    )
+}
+
+fn read_tree(
+    repo: &Repository,
+    tree: Oid,
+    out: impl Write,
+    byte_limit: u64,
+    verify: Projection,
+) -> io::Result<()> {
     let mut out = BoundedWriter {
         out,
         remaining: byte_limit,
@@ -204,7 +226,7 @@ pub fn read_git_tree(
                 &metadata,
                 Lines::new(history, length),
                 &mut attachments,
-                Projection::VerifyPortable,
+                verify,
                 &mut out,
             )?;
         }

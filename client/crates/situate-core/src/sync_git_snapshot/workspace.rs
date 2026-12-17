@@ -390,7 +390,7 @@ fn verify(
             .checked_sub(1)
             .map(|p| Oid::from_bytes(&targets[p]))
             .transpose()?;
-        let node = ancestry::read(repo, id, &mut checked)?;
+        let node = ancestry::read(repo, id, &mut checked, ancestry::Role::Publication)?;
         tips.insert(node.files);
         if previous.is_some() && node.branches.first().copied() != previous {
             return Err(git_snapshot::invalid());
@@ -402,7 +402,8 @@ fn verify(
         let mut pending = private.to_vec();
         while let Some(parent) = pending.pop() {
             if verified.insert(parent) {
-                let checkpoint = ancestry::read(repo, parent, &mut checked)?;
+                let checkpoint =
+                    ancestry::read(repo, parent, &mut checked, ancestry::Role::Ancestor)?;
                 tips.insert(checkpoint.files);
                 pending.extend(checkpoint.branches);
             }

@@ -141,6 +141,43 @@ fn replace(repo: &Repository, tree: Oid, path: &str, id: Oid, mode: i32) -> Oid 
 }
 
 #[test]
+fn only_canonical_payload_free_markers_are_allowed_in_ancestors() {
+    let source = Fixture::new();
+    let bytes = snapshot(&source.storage()).0;
+    let private = tempfile::tempdir().unwrap();
+    let repo = Repository::init_bare(private.path()).unwrap();
+    let tree = write_git_tree(&repo, bytes.as_slice(), STREAM_LIMIT).unwrap();
+    let path = "chats/retained/history/0000.jsonl";
+    let tail = HISTORY.replacen(r#""parentId":null"#, r#""parentId":"migration-1""#, 1);
+    for (id, data, allowed) in [
+        ("migration-1", json!({"scope":"local"}), true),
+        (
+            "migration-1",
+            json!({"scope":"local","value":"private"}),
+            false,
+        ),
+        (
+            "migration-1",
+            json!({"scope":"runtime","field":"extension","value":"private"}),
+            false,
+        ),
+        ("migration-01", json!({"scope":"local"}), false),
+        ("user", json!({"scope":"local"}), false),
+    ] {
+        let entry = json!({"version":1,"id":id,"type":"legacy","parentId":null,"data":data});
+        let history = format!("{entry}\n{}", tail.replace("migration-1", id));
+        let blob = repo.blob(history.as_bytes()).unwrap();
+        let candidate = replace(&repo, tree, path, blob, 0o100644);
+        assert!(read_git_tree(&repo, candidate, io::sink(), STREAM_LIMIT).is_err());
+        assert_eq!(
+            stream::git_tree::validate_ancestor(&repo, candidate, STREAM_LIMIT).is_ok(),
+            allowed,
+            "{entry}"
+        );
+    }
+}
+
+#[test]
 fn rejects_noncanonical_trees_invalid_ownership_and_insufficient_budgets() {
     let source = Fixture::new();
     let bytes = snapshot(&source.storage()).0;

@@ -9,9 +9,17 @@ pub(super) struct Checkpoint {
     pub owners: Owners,
 }
 
+// A tree checked only as private ancestry must be checked again if a
+// signed publication names it as its restorable conversation state.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Role {
+    Ancestor,
+    Publication,
+}
+
 #[derive(Default)]
 pub(super) struct CheckedTrees {
-    conversations: HashSet<Oid>,
+    conversations: HashSet<(Oid, Role)>,
     drafts: HashSet<Oid>,
     packages: HashMap<Oid, Vec<Oid>>,
     settings: HashSet<Oid>,
@@ -20,7 +28,7 @@ pub(super) struct CheckedTrees {
 impl CheckedTrees {
     pub(super) fn include_verified(&mut self, owners: &Owners) {
         let [chats, drafts, packages, settings] = owners.trees;
-        self.conversations.insert(chats);
+        self.conversations.insert((chats, Role::Publication));
         self.drafts.insert(drafts);
         self.packages.insert(packages, owners.sources.clone());
         self.settings.insert(settings);
@@ -28,7 +36,12 @@ impl CheckedTrees {
 }
 
 // Parents are workspace branches, package sources, then the current file revision.
-pub(super) fn read(repo: &Repository, id: Oid, checked: &mut CheckedTrees) -> Result<Checkpoint> {
+pub(super) fn read(
+    repo: &Repository,
+    id: Oid,
+    checked: &mut CheckedTrees,
+    role: Role,
+) -> Result<Checkpoint> {
     let commit = repo.find_commit(id)?;
     if commit.message_bytes() != WORKSPACE_MESSAGE.as_bytes() || commit.parent_count() == 0 {
         return Err(invalid());
@@ -52,13 +65,16 @@ pub(super) fn read(repo: &Repository, id: Oid, checked: &mut CheckedTrees) -> Re
     // A valid current snapshot does not authorize exporting unclassified
     // records from an earlier checkpoint, even if the user deleted that chat.
     let [history, drafts, packages, header] = trees;
-    if checked.conversations.insert(history) {
-        chats::read_git_tree(
-            repo,
-            history,
-            std::io::sink(),
-            crate::sync_pack::WORKSPACE_STORAGE_BYTES,
-        )?;
+    if checked.conversations.insert((history, role)) {
+        let limit = crate::sync_pack::WORKSPACE_STORAGE_BYTES;
+        match role {
+            Role::Ancestor => {
+                crate::conversation_history::portable::stream::git_tree::validate_ancestor(
+                    repo, history, limit,
+                )?
+            }
+            Role::Publication => chats::read_git_tree(repo, history, std::io::sink(), limit)?,
+        }
     }
     if checked.drafts.insert(drafts) {
         portable_drafts::read_git_tree(repo, drafts)?;
@@ -108,7 +124,7 @@ pub(super) fn include_checkpoints(
         if known(id) || !seen.insert(id) {
             continue;
         }
-        let checkpoint = read(repo, id, &mut checked)?;
+        let checkpoint = read(repo, id, &mut checked, Role::Ancestor)?;
         if !files.contains_file_tip(checkpoint.files) && !known(checkpoint.files) {
             return Err(invalid());
         }

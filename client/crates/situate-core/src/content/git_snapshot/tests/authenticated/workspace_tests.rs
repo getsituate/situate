@@ -31,36 +31,48 @@ fn workspace_folder() -> tempfile::TempDir {
 }
 
 #[test]
-fn a_local_only_checkpoint_is_not_exported_after_the_chat_is_removed() {
-    let source = workspace_folder();
+fn deleted_migrated_chat_keeps_only_inert_markers_in_authenticated_ancestry() {
+    let source = tempfile::tempdir().unwrap();
     let root = source.path().canonicalize().unwrap();
+    let marker = root.join(".situate");
+    fs::create_dir(&marker).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../situate-migrations/tests/fixtures/m0001/releases/0.1.3/native-conversation-compatibility.json.fixture"
+    ))).unwrap();
+    const PRIVATE: &str = "private-extension-absent-from-packs";
+    legacy["retainedExtension"] = PRIVATE.into();
+    legacy["runtime"]["events"] = serde_json::json!([{
+        "id":"event","runId":"run","sequence":1,"type":"custom","data":{"detail":PRIVATE}
+    }]);
+    legacy["runtime"]["runs"] = serde_json::json!([{
+        "id":"run","state":"completed","startedAt":1,"endedAt":2
+    }]);
+    fs::write(
+        marker.join("native-conversation-compatibility.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let _lease = situate_migrations::prepare_with_history(
+        &root,
+        sources::migrate_manifest_revision,
+        crate::workspace_history::migrate,
+    )
+    .unwrap();
     let private = tempfile::tempdir().unwrap();
+    let stage = private.path();
     let store = ContentStore::open(&root).unwrap();
     let storage = Storage::open(&root, "sender").unwrap();
-    storage
-        .create_conversation("garden", "Garden notes")
-        .unwrap();
-    let chat = root.join(".situate/conversations/garden");
-    let metadata = chat.join("metadata.json");
-    let mut record: serde_json::Value =
-        serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
-    record["selectedEntryId"] = "migration-1".into();
-    fs::write(metadata, serde_json::to_vec(&record).unwrap()).unwrap();
-    fs::write(chat.join("history.jsonl"), concat!(
-        r#"{"version":1,"id":"migration-1","parentId":null,"type":"legacy","data":{"scope":"runtime","field":"extension","value":"private"}}"#, "\n"
-    )).unwrap();
-    let checkpoint = || {
-        let snapshot =
-            crate::workspace_history::WorkspaceSnapshot::capture(&root, "sender", private.path())
-                .unwrap();
-        store.record_workspace(&snapshot).unwrap()
-    };
-    let old = checkpoint();
-    fs::remove_dir_all(chat).unwrap();
-    assert_ne!(checkpoint(), old);
+    let repo = Repository::open_bare(marker.join("history.git")).unwrap();
+    let old = crate::workspace_history::local_tip(&repo).unwrap().unwrap();
+    assert!(sync_portable_conversations::capture_stream(&storage, std::io::sink(), LIMIT).is_err());
+    storage.delete_conversation("compatibility").unwrap();
+    let snapshot =
+        crate::workspace_history::WorkspaceSnapshot::capture(&root, "sender", stage).unwrap();
+    assert_ne!(store.record_workspace(&snapshot).unwrap(), old);
     let mut conversations = Vec::new();
     sync_portable_conversations::capture_stream(&storage, &mut conversations, LIMIT).unwrap();
-    let selection = store.select_git_history(&root, private.path()).unwrap();
+    let selection = store.select_git_history(&root, stage).unwrap();
     let records = workspace::Records {
         settings: &sync_portable_inventory::capture_header(&root).unwrap(),
         conversations: conversations.as_slice(),
@@ -68,7 +80,49 @@ fn a_local_only_checkpoint_is_not_exported_after_the_chat_is_removed() {
         plugins: &sync_portable_plugins::capture_portable(&root).unwrap(),
         drafts: &portable_drafts::capture(&root).unwrap(),
     };
-    assert!(workspace::capture(&selection, records, None, false, LIMIT).is_err());
+    let capture = workspace::capture(&selection, records, None, false, LIMIT).unwrap();
+    let mut log = genesis();
+    let (first, _, packs) = publish(&mut log, capture, stage, Vec::new(), true);
+    let _decoder = crate::sync_pack::decode_fixture();
+    let history = workspace::stage(
+        packs,
+        &first,
+        log.git_targets(),
+        NETWORK_PREFLIGHT_CAPS,
+        stage,
+    )
+    .unwrap();
+    let restored = Repository::open_bare(history.files().path()).unwrap();
+    assert!(restored.graph_descendant_of(first.active, old).unwrap());
+    let mut stream = Vec::new();
+    history.read_records(&mut stream, LIMIT).unwrap();
+    assert_eq!(stream, conversations);
+    let chats =
+        sync_portable_conversations::reconstruct_stream(stream.as_slice(), stage, LIMIT).unwrap();
+    assert!(!chats.path().join("conversations/compatibility").exists());
+    let mut marker_found = false;
+    restored
+        .odb()
+        .unwrap()
+        .foreach(|id| {
+            if let Ok(blob) = restored.find_blob(*id) {
+                let text = String::from_utf8_lossy(blob.content());
+                assert!(!text.contains(PRIVATE));
+                marker_found |= text.contains(r#""scope":"local""#);
+            }
+            true
+        })
+        .unwrap();
+    assert!(marker_found);
+    let tree = restored.find_commit(old).unwrap().tree().unwrap();
+    let chats = tree
+        .get_path(Path::new(".situate/conversations"))
+        .unwrap()
+        .id();
+    assert!(
+        sync_portable_conversations::read_git_tree(&restored, chats, std::io::sink(), LIMIT)
+            .is_err()
+    );
 }
 
 #[test]
