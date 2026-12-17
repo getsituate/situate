@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "email-plugin-guides",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "email-plugin-guides",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Email examples in the user guide",
+          "paragraphs": [
+            "The English user guide shows how to ask Situate to build an email plugin, connect Gmail with an app password, save a reply in Drafts, and send a test message to yourself."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "email-plugin-guides",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "E-Mail-Beispiele im Handbuch",
+          "paragraphs": [
+            "Das englische Handbuch zeigt, wie du dir von Situate ein E-Mail-Plugin erstellen lässt, Gmail mit einem App-Passwort verbindest, eine Antwort als Entwurf im Postfach speicherst und eine Testnachricht an dich selbst schickst."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,15 +1,15 @@
 = Research and save your findings in chat
 :description: Ask Situate to use a note, look something up on the web, and save what it finds in the same note.
 
-You’ve got a sunny balcony and a planter, but you don’t know which herbs will grow well together. Save what you already know, then ask Situate to look up suitable herbs and turn the findings into a care plan you can use when you plant them.
+Which two herbs will thrive together in the same planter? Tell Situate what you know about your balcony and ask it to find out. You’ll keep the answer, care instructions and a source you can check in one note.
 
 Start in a workspace you’ve already xref:create-a-workspace.adoc[set up]. Your AI provider processes the chat, which can include your saved *About you* description and working rules. Web searches send queries to external services.
 
 [[save-an-idea]]
 == Save what you know
 
-. If you already have an empty chat open after setup, use it. Otherwise, select the plus button (*New chat*) next to Conversations. You can enter your own message without choosing a suggestion.
-. Enter the request below.
+. Use the empty chat after setup or choose *New chat* next to Conversations.
+. Tell Situate what to remember. If you already have a note called `Plan the balcony.md`, ask it to add the details there and keep what you wrote.
 +
 [.guide-input]
 .Example message
@@ -19,21 +19,23 @@ My balcony gets direct sun most of the afternoon. I have a deep planter and want
 +
 TIP: You can also dictate your request on Windows and on Macs running macOS 14 or later. Select the microphone button (*Dictate text*), then *Stop recording and transcribe* when you’re done. Check the draft before sending. If the microphone isn’t ready, you can type the request. *Settings* → *Dictation* shows whether speech recognition is ready.
 . Select *Send message*. If Situate asks where to save the note, tell it which folder to use.
-. Open *Files* and look for `Plan the balcony.md`. Check that it mentions both the afternoon sun and the planter. If the details appear only in chat, ask Situate to save them in the note or xref:write-your-first-note.adoc[create the note yourself].
+. In *Files*, open `Plan the balcony.md`. Look for both the afternoon sun and the planter. If you can’t find the note, ask in the same chat, “Where did you save my balcony plan? If it’s only in this chat, please save it as a note.”
 
 [[research-planters]]
 == Research and save in one request
 
-Return to the same chat. Ask Situate to use your note to find two herbs and save a care plan:
+In the same chat, describe the decision you’re trying to make. You don’t need to repeat the details you’ve just saved.
 
 [.guide-input]
 .Example message
 ....
-Use my balcony note to find two culinary herbs that grow well together in a sunny container. Search the web, then add a short planting and watering plan with a source link to the same note.
+Which two herbs would grow well together on my balcony?
+Add a short planting and watering plan to my note and
+include a link so I can check the advice.
 ....
 
 [[add-to-the-same-note]]
-In this example, Situate read the note and searched the web. To check what it searched for, expand the work history for the reply and open the search entry, if present.
+Situate should use the conditions in your note to look for advice. If the reply includes a web search, expand the work history and open the search entry to see what Situate looked up.
 
 image::assets/balcony-research-history.webp["Expanded work history showing the balcony note was read, followed by a web search and page fetch",width=676,height=309]
 
@@ -42,8 +44,10 @@ image::assets/balcony-research-history.webp["Expanded work history showing the b
 
 In *Files*, reopen `Plan the balcony.md`. Check that the original details are still there and that the plan and source link appear in the note, not just in chat.
 
-The example note has a plan for thyme and oregano: use a container with drainage holes, space the herbs 15–20 cm apart, and water when the compost dries out. The note links to the https://www.rhs.org.uk/advice/grow-your-own/containers/june-edible-container-idea[Royal Horticultural Society’s container guide] if you want to read more when you plant them.
+For example, the https://www.rhs.org.uk/advice/grow-your-own/containers/june-edible-container-idea[Royal Horticultural Society’s container guide] lists thyme and oregano as herbs that like the same conditions. It recommends drainage holes and 15–20 cm between plants. Check the source against the plan, especially if the advice affects what you’ll buy.
 
 image::assets/balcony-note-result.webp["The saved balcony note with the original details, a thyme and oregano care plan, and a link to the RHS guide",width=555,height=380]
 
-If you often tell Situate where to save research, xref:change-your-working-method.adoc[add it to your working method] so you don’t have to repeat it.
+If the note is missing something, ask Situate to update it in the same chat. If you’d rather make the change yourself, xref:write-your-first-note.adoc#write-your-ideas[edit the note in Files].
+
+When you’re ready to go shopping, xref:use-a-note-in-chat.adoc[turn your plan into a shopping list]. If you often tell Situate where to save research, xref:change-your-working-method.adoc[add it to your working method] so you don’t have to repeat it.

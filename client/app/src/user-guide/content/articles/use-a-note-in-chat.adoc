@@ -1,30 +1,62 @@
 = Use a note in a chat
-:description: Start a chat from a workspace note and ask Situate to suggest next steps based on what you wrote.
+:description: Start a new chat with a file, use what you’ve already written to make a shopping list, and save the list in the note.
 
-If you want Situate to use a specific note, start the chat from that note. This example uses `Plan the balcony.md` from xref:capture-an-idea-in-chat.adoc[Research and save your findings in chat].
+You’re going to the garden center on Saturday. You’ve already worked out which herbs will grow on your balcony, but what do you still need to buy?
+
+Start a chat from your project note. Situate can use the details you’ve already collected, so you only need to add what’s changed since you wrote it.
 
 [[start-a-chat-from-the-note]]
 == Start a chat from the note
 
-. In *Files*, open `Plan the balcony.md`.
+Use a note you’re comfortable sharing with your AI provider. In the xref:capture-an-idea-in-chat.adoc[balcony research example], the note says you have a deep planter on a sunny balcony and suggests growing thyme and oregano together.
+
+. In *Files*, open your note, such as `Plan the balcony.md`.
 . In the bar above the note, select the speech bubble (*New chat with this file*).
 +
 image::assets/note-chat-control.webp["The speech bubble for starting a chat is beside Edit source above the note",width=752,height=144]
-. Check that the note’s name appears above the message box.
+. Check that the note’s name appears above the message box. Situate can read the note when you send your message.
 
 If you see *Open AI settings* instead of the message box, xref:connect-an-ai-provider.adoc[connect an AI provider] on this device.
 
 [[ask-for-next-steps]]
-== Ask for next steps
-
-The model can read the note when you send your message. If the note contains material you don’t want your AI provider to process, use a different note.
-
-Enter a request like this one, then select *Send message*:
+== Ask what you still need to buy
 
 [.guide-input]
 .Example message
 ....
-Use my balcony note to make a short shopping list. Keep the planter requirements from the note. Don’t edit the note.
+I’m going to the garden center on Saturday. Based on
+my balcony plan, what do I still need to buy? Just
+show me the list here for now.
 ....
 
-Check that the list includes a planter with drainage holes. If something you need is missing, ask Situate to add it to the list.
+Compare the list with your note. For the herb plan, look for thyme and oregano. You already have a planter, so a reminder to check its drainage holes is more useful than a second planter on the shopping list.
+
+TIP: If you started with the xref:write-your-first-note.adoc[short note about the railing], ask “What should I measure before I buy pots?” Give Situate the measurements when you have them so it can narrow down the list.
+
+[[revise-the-list]]
+== Add a detail you left out
+
+Suppose you check the shed and find a bag of potting soil. In the same chat, tell Situate what you found.
+
+[.guide-input]
+.Example follow-up
+....
+I’ve got enough potting soil. What’s left to buy?
+List anything I should check before I leave separately.
+....
+
+The shopping list should still include the herbs, but not the soil. Checking the planter’s drainage holes belongs on the list of things to do before you leave.
+
+[[save-the-list]]
+== Keep the list with your project
+
+When the list looks right, ask Situate to save it in the note you started from.
+
+[.guide-input]
+.Example message
+....
+Add the revised shopping list and the things to check
+at the end of my balcony note. Keep the original plan.
+....
+
+Open the note in *Files*. Check that your plan is still there and the new list appears below it. If you only see the list in chat, return to that conversation and ask Situate to check where it saved the list before adding it again.

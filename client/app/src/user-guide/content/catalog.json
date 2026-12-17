@@ -57,6 +57,9 @@
           "title": "Examples",
           "articles": [
             "connect-an-email-account-with-imap",
+            "connect-gmail",
+            "save-an-email-draft",
+            "send-email-from-situate",
             "build-a-morning-email-briefing"
           ]
         }

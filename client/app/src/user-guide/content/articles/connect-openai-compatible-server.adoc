@@ -1,7 +1,7 @@
 = Connect an OpenAI-compatible server to Situate
 :description: Connect a local or hosted OpenAI-compatible server to Situate using its endpoint and, if required, an API key.
 
-You’ll need the address of a server that supports the OpenAI Chat Completions API. Model and tool support depend on the server. Use HTTPS for a hosted server.
+Use this option if you run a model on your computer or have access to a hosted server that supports the OpenAI Chat Completions API. The server determines which models you can use and whether they can work with tools such as file search.
 
 [[use-a-compatible-server]]
 == Add your server connection
@@ -10,9 +10,12 @@ During workspace setup, select *OpenAI-compatible server* on the Choose a provid
 
 If your workspace is already open, go to *Settings*, then *AI & models*. Select *Add connection*, then *OpenAI-compatible server*.
 
-If your server uses HTTP, Situate asks you to confirm the address before saving. HTTP sends requests without encryption, so other people on the network may be able to read your notes, messages, or key.
+Use the base address your server provides. For example, if it lists `\http://localhost:11434/v1/chat/completions` for chat requests, enter `\http://localhost:11434/v1`. Situate adds `/chat/completions` when it sends a chat request. `localhost` refers to the device running Situate.
 
-. Enter the server address in *OpenAI-compatible endpoint*.
+Use HTTPS for a hosted server. With HTTP, requests aren’t encrypted. Other people on the network may be able to read your notes, messages or key.
+
+. Enter the base address in *OpenAI-compatible endpoint*. Keep credentials out of the address.
+. For HTTP, review the destination and confirm it only if you accept the risk.
 . If the server requires a key, enter it in *API key or token (optional)*. Never paste it into chat.
 . Select *Save AI access*.
 
@@ -21,6 +24,6 @@ image::assets/ai-compatible-server.webp["Server connection form with fields for 
 [[choose-a-server-model]]
 == Choose a model from your server
 
-Situate doesn’t recommend a model for your server. Choose a model from the list your server supplies. If Situate asks for a model ID instead, enter the exact ID supplied by your server and select *Use model ID*.
+Choose a model from the list your server supplies. Situate doesn’t recommend one for a custom server. If the server doesn’t offer a model list and Situate shows *Model ID*, enter the exact ID from your server and choose *Use model ID*.
 
-xref:connect-an-ai-provider.adoc#check-your-model[Check that the model replies]. If Situate can’t reach it, confirm that the server is running and that you used the correct address and model ID.
+xref:connect-an-ai-provider.adoc#check-your-model[Check that the model replies]. If Situate can’t reach the server, check that it’s running and that the address is reachable from this device. If the server responds but rejects the model, compare the model ID with the one it provides.

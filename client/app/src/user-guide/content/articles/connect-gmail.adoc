@@ -1,0 +1,78 @@
+= Connect Gmail over IMAP
+:description: Use a Google app password to connect Gmail to Situate and read messages in chat without marking them as read.
+
+If you use unread messages as reminders to reply, you can ask Situate to leave them unread in Gmail while you work on a reply in chat.
+
+You’ll connect Gmail over IMAP with a Google app password. This requires 2-Step Verification and an account that allows app passwords. The app password gives the plugin access to your mailbox. You can revoke it without changing your regular Google Account password.
+
+If Situate has already built the connection, go straight to xref:#sign-in[using an app password]. If Google doesn’t let you create one, xref:#no-app-password[check your options].
+
+[[build-the-plugin]]
+== Ask Situate to connect Gmail
+
+In a workspace with a xref:connect-an-ai-provider.adoc[configured AI provider], open *Plugins* and choose *Create a plugin*. In the chat that opens, describe how you want to use Gmail.
+
+[.guide-input]
+.Example request
+....
+Build me a plugin to read Gmail and draft replies here
+in chat. Don’t mark messages as read or send anything.
+....
+
+[[check-imap-access]]
+== How Situate connects to Gmail
+
+IMAP lets the plugin read messages without marking them as read. For personal Gmail accounts, https://support.google.com/mail/answer/7126229?hl=en[IMAP is already on]. You can xref:send-email-from-situate.adoc[add sending from chat] later.
+
+Situate should look up Gmail’s IMAP settings and configure the connection for you. It should then show you where to create an app password in your Google Account and where to enter it in Situate.
+
+[[sign-in]]
+== Connect with a Google app password
+
+Only give the app password to a plugin you trust. Keep it out of chat and never enter your regular Google Account password in the plugin.
+
+. Follow Situate’s directions to open the connection settings. For example, under *Plugins* → *Connections*, you might see *Settings* on the email connection. If there’s no place to enter an app password, ask Situate to add one before you continue.
+. Open the Google Account for the mailbox you want to connect. Follow https://support.google.com/accounts/answer/185833?hl=en[Google’s instructions for creating an app password]. If needed, turn on 2-Step Verification first. Name the app password something you’ll recognize, such as “Situate mail”.
+. Google shows the app password only once. Enter it in the connection settings before you close the Google window.
+
+.Example: entering a Google app password
+image::assets/gmail-app-password.webp["The connection settings show separate fields for Email address and Google app password above Connect account.",width=520,height=397]
+
+[[no-app-password]]
+== If you can’t create an app password
+
+If 2-Step Verification is on but you can’t create an app password, your account may not allow it. Google doesn’t offer app passwords for accounts with Advanced Protection. Work or school accounts may also restrict them. Keep your account protections in place. In the chat where you built the plugin, ask:
+
+[.guide-input]
+.Example message
+....
+My Google Account doesn’t allow app passwords. What
+other ways could I connect this account to Situate?
+....
+
+Situate should check Google’s current requirements and explain which options might work in Situate, what each would involve and whether you’d need an administrator’s approval. If you decide to try one, ask Situate to adapt the plugin.
+
+[[check-gmail-access]]
+== Try a search in chat
+
+Choose an unread email you can share with your AI provider. For example, send yourself a message with the subject “Thursday delivery Q-184” offering delivery between 9 and 11 a.m. or between 3 and 5 p.m. Mark it as unread in Gmail if necessary.
+
+Open a regular chat in the same workspace and use the subject of your message.
+
+[.guide-input]
+.Example message
+....
+What times did they offer in “Thursday delivery Q-184”?
+....
+
+Check the message in your Gmail inbox without opening it. If it’s already marked as read, ask Situate to correct the plugin and try again with another unread test message. Once you’ve checked the unread status, open the email and compare both time slots with Situate’s answer.
+
+You can now xref:connect-an-email-account-with-imap.adoc#try-it-in-chat[draft a reply in chat] or xref:save-an-email-draft.adoc[add the option to save it in Gmail].
+
+[[sign-in-failed]]
+== If Gmail rejects the app password
+
+In the chat where you built the plugin, tell Situate what went wrong. Share the error text without personal details or codes. Ask Situate to check the connection it built against Google’s current sign-in requirements and explain what you need to do next.
+
+* If you changed your Google Account password after connecting, Google revoked your app passwords. Create a new one and replace the old one in the connection settings.
+* If you use Gmail for work or school, your organization may restrict which apps can connect. If Google says you need approval, ask Situate what to request from your administrator.

@@ -1,0 +1,86 @@
+= Send email from Situate
+:description: Ask Situate to set up SMTP for your email plugin. Review a message in chat and send it to yourself before replying to someone else.
+
+You’ve worked out a reply to a supplier in chat. You’d like to check the address and wording one last time, then send the reply from the same conversation.
+
+Start with an xref:connect-an-email-account-with-imap.adoc[email plugin that can read your mail and draft replies in chat]. If you prefer to send from your email app, you can xref:save-an-email-draft.adoc[save a draft in your mailbox] instead.
+
+[[add-sending]]
+== Ask Situate to extend your email plugin
+
+If your plugin can already send email, xref:#review-test-email[start with a test message]. Otherwise, open *Plugins*. Under *Your plugins*, choose *Adapt plugin* on your email plugin’s card.
+
+[.guide-input]
+.Example change request
+....
+I’d like to send email from chat. Show me the message
+and who it’s going to first. Only send it when I ask.
+....
+
+Situate should look up your provider’s outgoing mail settings and set up sending over SMTP for the same account. If you need to sign in again or grant access, Situate should explain why and where to do it. Keep passwords and sign-in codes out of chat.
+
+[[review-test-email]]
+== Review a test message addressed to yourself
+
+Once the updated plugin is enabled, open a regular chat in the same workspace. Use a message you can share with your AI provider. For the first test, use your own address as both sender and recipient.
+
+[.guide-input]
+.Example message
+....
+I want to send myself a test email. Use “Delivery test”
+as the subject and say Thursday from 3 to 5 p.m. works
+for me. Show me the draft without sending it.
+....
+
+.Example: checking who will receive the test message
+image::assets/email-review-before-sending.webp["The Delivery test draft shows the same address in From and To, with no Cc or Bcc recipients.",width=684,height=484]
+
+Check the full addresses. Yours should be the sender and the only recipient, with nobody in Cc or Bcc. If you see only names, ask Situate to show the addresses.
+
+Try a change in the same chat: “Add that they can ring the side doorbell.” Check that the time is still right and the new sentence is in the message.
+
+[[send-test-email]]
+== Send the message and check your inbox
+
+Situate may send the email as soon as you ask, without a separate confirmation. Once you’ve checked the revised message and the addresses, ask in the same chat:
+
+[.guide-input]
+.Example message
+....
+Send that revised test email to me now.
+....
+
+Open your email app and look for “Delivery test” in your inbox. Check that the message came from the right account and includes the note about the doorbell.
+
+If Situate says the server accepted the message, that alone doesn’t confirm delivery. If it hasn’t arrived, xref:send-email-from-situate.adoc#check-send-status[check what happened before trying again].
+
+[[reply-to-a-message]]
+== Reply to an email in chat
+
+When you’re ready to reply to someone else, identify the original email. For example, use the subject or an order number.
+
+[.guide-input]
+.Example message
+....
+Find the supplier’s email about Thursday’s delivery
+for Q-184. Draft a reply accepting the afternoon slot.
+Show me who would get the reply.
+....
+
+Check the original message and the full addresses, including anyone copied. If you want to reply only to the sender, say so and review the revised list. Ask Situate to send the reply only when the addresses and wording are right.
+
+[[check-send-status]]
+== If you’re not sure the email went out
+
+Don’t repeat the send request. A connection can drop after the server accepts a message but before Situate gets the confirmation. Sending again could create a duplicate. Ask Situate to investigate in the chat you used to send the email.
+
+[.guide-input]
+.Example message in the same chat
+....
+Can you check whether my email went out without
+sending it again?
+....
+
+Check your email app’s Sent folder and, for the test message, your inbox and spam folder. A missing copy in Sent doesn’t prove the message wasn’t sent. If the outcome is still unclear, check with the recipient another way before sending again.
+
+If the server explicitly rejected the message, ask Situate to explain the rejection and check the plugin’s settings. If you need to take action with your provider, Situate should walk you through it.

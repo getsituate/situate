@@ -1,7 +1,9 @@
 = Connect OpenAI to Situate
 :description: Connect OpenAI to Situate by signing in with ChatGPT or using an OpenAI API key. Choose a model and test your connection.
 
-Use an eligible ChatGPT account to sign in without an API key. If you prefer to use OpenAI’s API, get a key from your OpenAI developer account. OpenAI bills API use separately from ChatGPT.
+If you already use ChatGPT, try *Sign in with ChatGPT*. With an eligible account, you don’t need an API key. Your account determines which models you can use and how much you can use them.
+
+Choose *API key* if you want to use your OpenAI developer account instead. OpenAI bills API requests separately, even if you pay for ChatGPT.
 
 [[open-openai-connection]]
 == Open the OpenAI connection form
@@ -17,20 +19,22 @@ image::assets/ai-openai-access.webp["Connect OpenAI screen showing the choice be
 
 . Choose *Sign in with ChatGPT*.
 . Select *Open sign-in in browser*.
-. Keep the workspace open while you sign in. Return to Situate when you’re done.
+. Keep the workspace open while you sign in. Check that you’re using the ChatGPT account you want to connect, then return to Situate.
 
-If the sign-in link has expired, select *Try sign-in again* in Situate.
+If the link expires, select *Try sign-in again* in Situate and use the new link. Once you’re signed in, xref:#choose-an-openai-model[choose a model]. You can skip the API key steps.
 
 [[use-an-api-key]]
 == Use an OpenAI API key
 
-. Choose *API key*.
+If you don’t have a key, follow https://help.openai.com/en/articles/4936850-where-do-i-find-my-openai-api-key[OpenAI’s instructions for creating an API key]. OpenAI only shows the full key when you create it.
+
+. In Situate, choose *API key*.
 . Enter your key in *API key or token*. Never paste it into chat.
 . Select *Save AI access*.
 
 [[choose-an-openai-model]]
 == Choose an OpenAI model
 
-Choose *Recommended* if it’s available. The model Situate recommends can depend on whether you signed in with ChatGPT or used an API key.
+Choose *Recommended* if it’s available. The list can differ between ChatGPT sign-in and API access. If a model you expected is missing, check which account and sign-in method you used.
 
 xref:connect-an-ai-provider.adoc#check-your-model[Check that your model replies] before you use it with your own notes. If it doesn’t reply, see xref:connect-an-ai-provider.adoc#connection-troubleshooting[connection and model troubleshooting].

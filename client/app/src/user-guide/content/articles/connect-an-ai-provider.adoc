@@ -1,54 +1,76 @@
 = Connect an AI provider
-:description: Choose how to connect to an AI provider, check that your model replies, and fix connection or model problems.
+:description: Choose how to connect to an AI model, even if you have no provider yet. Test your connection and fix sign-in or model problems.
 
-Follow the guide for your provider, then check that the model can reply. Your provider’s usage limits and charges apply to test messages too.
+An AI provider runs the model that answers your messages. To finish setting up Situate, you need access to one model. Start with the account or key you already have, or see xref:#no-provider-yet[how to get started without one].
 
 [[choose-your-access]]
-== Choose your provider
+== I already have an account, key or server
 
-* xref:connect-openai.adoc[OpenAI]: sign in with ChatGPT or use an OpenAI API key.
-* xref:connect-anthropic.adoc[Anthropic]: use an Anthropic Console API key for Claude models.
-* xref:connect-openrouter.adoc[OpenRouter]: use an OpenRouter API key.
-* xref:connect-openai-compatible-server.adoc[OpenAI-compatible server]: use the address of your local or hosted server.
+[[chatgpt-account]]
+=== ChatGPT account
+
+Choose *OpenAI*, then *Sign in with ChatGPT*. If your account is eligible, you can sign in through your browser without creating an API key. The models and usage limits available to you depend on your account. See xref:connect-openai.adoc[Connect OpenAI to Situate].
+
+[[claude-subscription]]
+=== Claude subscription
+
+A Claude subscription doesn’t include API access. To connect directly to Anthropic, you’ll need an API key from Anthropic Console. Anthropic bills API usage separately. See xref:connect-anthropic.adoc[Connect Anthropic to Situate].
+
+[[have-an-api-key]]
+=== API key
+
+An API key lets Situate make requests on your account. Choose the service that issued the key: xref:connect-openai.adoc[OpenAI], xref:connect-anthropic.adoc[Anthropic] or xref:connect-openrouter.adoc[OpenRouter]. For example, if you use an OpenRouter key to access a Claude model, choose *OpenRouter*.
+
+Enter the key only in the connection form. Never paste it into chat.
+
+[[local-model]]
+=== Local model or hosted server
+
+Choose *OpenAI-compatible server* if you run a model on your computer through a server that supports the OpenAI Chat Completions API. You’ll need the server address and, if the server requires one, a key. The same option works for a compatible hosted server. See xref:connect-openai-compatible-server.adoc[how to connect your server].
+
+[[no-provider-yet]]
+== I don’t have an AI provider yet
+
+If you’d rather sign in through a browser than manage a key, create a ChatGPT account with OpenAI. Then try xref:connect-openai.adoc#sign-in-with-chatgpt[signing in with ChatGPT] in Situate. Check which models your account can use before deciding whether to pay for a plan.
+
+If you prefer usage-based billing, check the provider’s prices and billing requirements first. You can create an API key in your OpenAI developer account or Anthropic Console. To choose among models from several providers through one account, consider xref:connect-openrouter.adoc[OpenRouter].
 
 [[add-a-connection]]
-== Find your connection settings
+== Where to connect
 
 During xref:create-a-workspace.adoc#connect-ai[workspace setup], select your provider on the *Choose a provider* screen.
 
 image::assets/workspace-choose-provider.webp["Setup offers Anthropic, OpenAI, OpenRouter, and an OpenAI-compatible server",width=650,height=504]
 
-In an existing workspace, open *Settings*, then *AI & models*. Under Connections, select *Add connection*.
+In an existing workspace, open *Settings* → *AI & models*. Under *Connections*, select *Add connection*, then choose your provider.
+
+Follow the sign-in or setup steps for the provider you chose. Connections don’t sync between devices. If you open the workspace on another device, connect there too.
 
 [[recommended-models]]
-== Start with the recommended model
+== Choose a model
 
-TIP: Choose *Recommended* when it’s available. We update the recommendations in new versions of Situate, favoring models that work well with features such as reading and updating workspace files.
+TIP: Choose *Recommended* when it’s available. Situate updates its recommendations in new versions, favoring models that work well with tasks such as reading and updating workspace files.
 
-What you can use still depends on your provider and account. If you pick a model by name, Situate keeps that choice when the recommendations change. For an OpenAI-compatible server, xref:connect-openai-compatible-server.adoc#choose-a-server-model[choose a model your server provides] instead.
+If you want to keep using a particular model when recommendations change, choose it by name. Your account still needs access to it. For an OpenAI-compatible server, xref:connect-openai-compatible-server.adoc#choose-a-server-model[choose a model your server provides].
 
 [[check-your-model]]
 == Check that your model replies
 
+Saving a connection doesn’t tell you whether the model can answer. Your provider’s usage limits and charges also apply to test messages.
+
 [[check-during-setup]]
 === During workspace setup
 
-. On the Choose a model screen, choose *Recommended* if it’s available. Otherwise, select a model from your provider.
-. Select *Check and continue*. Situate asks for a short reply without sending any workspace content.
-
-In a new workspace, a successful check takes you to xref:create-a-workspace.adoc#finish-setup[How Situate works].
+On *Choose a model*, select a model, then choose *Check and continue*. Situate asks for a short reply without sending workspace content. If the check succeeds, setup continues to xref:create-a-workspace.adoc#finish-setup[How Situate works].
 
 [[check-in-an-existing-workspace]]
 === In an existing workspace
 
-This test uses a regular chat. Even a short test message can send workspace context, such as your saved *About you* description or working rules, to the AI provider. If you don’t want to share that context, use a workspace with sample content instead.
+This test uses a regular chat. Even a short message can send workspace context, such as your saved *About you* description or working rules, to the provider. If you don’t want to share that context, use a workspace with sample content instead.
 
-. In *Settings*, open *AI & models*.
-. Select your connection under *Default connection for chats*.
-. Open *Advanced settings*. Under Chat model, choose *Recommended* if it’s available, or select a specific model.
-. Start a new chat and send a short test message, such as “Reply with Ready.” A reply confirms the model can answer through that connection.
-
-If you use an OpenAI-compatible server, see xref:connect-openai-compatible-server.adoc#choose-a-server-model[how to choose a server model or enter its ID].
+. In *Settings* → *AI & models*, select your connection under *Default connection for chats*.
+. Open *Advanced settings* and choose your *Chat model*.
+. Start a new chat and send a short message such as “Reply with Ready.” A reply confirms the model can answer through that connection.
 
 [[connection-troubleshooting]]
 == If the connection or model doesn’t work
@@ -61,22 +83,20 @@ If you’re connecting OpenAI with ChatGPT, see xref:connect-openai.adoc#sign-in
 [[reconnect]]
 === The connection needs attention
 
-In *AI & models*, find the connection under Connections. Choose *Manage*, then *Reconnect*.
-
-If you’re using an API key, check that it’s still active and that it comes from the provider you selected. If you’re on a new device, sign in or enter your key there too. Connections don’t sync between devices.
+In *Settings* → *AI & models*, find the connection under *Connections*. Choose *Manage*, then *Reconnect*. If you’re using an API key, check that it’s still active and that it comes from the provider you selected.
 
 [[model-unavailable]]
-=== The connection is saved, but the model isn’t available
+=== The model I want isn’t available
 
-If the model check fails during setup, dismiss the error and select *Try again* to repeat the check. You can also choose another model. If none are available, select *Change connection*.
+During setup, choose a different model. If none are available, select *Change connection*.
 
-In an existing workspace, check *Default connection for chats*. Then open *Advanced settings* and select *Refresh models*. Choose a model from the refreshed list.
-
-If the problem affects only one chat, turn on *Show model selection in chat* in *AI & models* and choose a different model in that chat.
+In an existing workspace, check *Default connection for chats*. Then open *Advanced settings* and select *Refresh models*. Choose a model from the refreshed list. If Situate asks for a model ID instead, xref:connect-openai-compatible-server.adoc#choose-a-server-model[use the ID your server supplies].
 
 [[model-does-not-reply]]
 === The model is listed but doesn’t reply
 
 Check the error before you retry. If it mentions billing or a usage limit, check the account you connected. If your provider says that account can’t use the model, choose a different model.
 
-If the model service couldn’t complete a request in chat, see xref:when-the-ai-provider-cannot-reply.adoc[how to continue after an AI provider error].
+If the model check failed during setup, dismiss the error and select *Try again* to repeat the check.
+
+If the problem affects only one chat, turn on *Show model selection in chat* in *Settings* → *AI & models* and choose a different model in that chat. If you’d already asked Situate to do something, xref:when-the-ai-provider-cannot-reply.adoc[check what happened before repeating the request].

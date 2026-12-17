@@ -1,13 +1,17 @@
 = Create and edit a note in Files
 :description: Create a note in your workspace, add a couple of ideas, and find the note again by name.
 
-Use *Files* when you want to write or edit the text yourself. The example below uses a balcony project. If you’d rather have Situate save the idea for you, xref:capture-an-idea-in-chat.adoc[ask in chat].
+Use *Files* when you want to write in your own words. For example, jot down what to measure on your balcony before buying pots. If you’d rather describe the project and let Situate write the note, xref:capture-an-idea-in-chat.adoc[ask in chat].
 
 [[create-a-note]]
 == Create a note
 
+If you already have a project note, open it in *Files*. Choose *Edit source* if you’re in reading mode, then xref:#write-your-ideas[add your ideas] below the existing text.
+
+To create a new note:
+
 . Open *Files* from the workspace navigation. If you don’t see the file list, select *Expand file browser*.
-. Select the plus button (*New file or folder*) above the file list. In the menu, choose *New file…* to open the form.
+. Select the plus button (*New file or folder*) above the file list and choose *New file…*.
 +
 image::assets/note-create-menu.webp["The plus button above the file list opens a menu with New file… as its first item",width=358,height=301]
 . Enter a file name, such as `Plan the balcony`, and select *Create file*. Situate opens the new note for editing. The `.md` ending identifies a Markdown file, a plain text file that can show formatting such as lists.
@@ -15,7 +19,7 @@ image::assets/note-create-menu.webp["The plus button above the file list opens a
 [[write-your-ideas]]
 == Write down two ideas
 
-In the editor, type these two lines. Start each line with a hyphen and a space to make it a list item.
+Type these lines in a new note, or add them below the text in your existing note. The hyphen and space at the start of each line make it a list item.
 
 [source,markdown]
 .Example note in Markdown
@@ -29,6 +33,6 @@ Situate saves your edits as you type. When you see *Saved*, select *Read* to see
 [[find-your-note]]
 == Find your note again
 
-To reopen the note later, type `balcony` in *Find a file…* in the file browser. Select `Plan the balcony.md` from the results. Check that both ideas are still there.
+In the file browser, enter part of the name in *Find a file…*. For example, type `balcony` and open `Plan the balcony.md` from the results. Check that both ideas are still there.
 
-When you’re ready to turn those ideas into a plan, xref:use-a-note-in-chat.adoc[start a chat with the note].
+Before you buy pots, xref:use-a-note-in-chat.adoc[start a chat with the note] and ask Situate what to measure.
