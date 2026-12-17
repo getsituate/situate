@@ -88,6 +88,7 @@ import {
   snapshot,
   displayWorkspaceName,
   isIosProviderWorkspace,
+  type Action,
   type RunAction,
   type Snapshot,
 } from "./workspaces/api";
@@ -166,13 +167,13 @@ watch(
 const mobile = computed(() => !!state.value?.mobile);
 provide(selectEnvironment, { mobile });
 provide(mobileOnboarding, mobile);
-const busy = ref(false);
-const closingAction = ref(false);
+const workspaceAction = ref<Action>();
+const busy = computed(() => !!workspaceAction.value);
 const closingLogin = ref(false);
 const nativeCloseRequests = ref(0);
 const closingWorkspace = computed(
   () =>
-    closingAction.value ||
+    workspaceAction.value === "close" ||
     closingLogin.value ||
     (!!state.value?.current && nativeCloseRequests.value > 0),
 );
@@ -576,6 +577,27 @@ async function finishSetup(): Promise<void> {
   if (state.value?.current) await refreshWorkspaceChats(state.value.current.id);
 }
 const entry = useTemplateRef<InstanceType<typeof WorkspaceEntry>>("entry");
+const workspaceProgress = computed(() => {
+  if (closingWorkspace.value) return t("workspace.closingWorkspace");
+  if (!entry.value || creationClock.active.value) return "";
+  switch (workspaceAction.value) {
+    case "pick":
+    case "open":
+      return t("workspace.openingWorkspace");
+    case "create":
+      return t("workspace.creatingWorkspace");
+    case "remove":
+      return t("workspace.removingFromList");
+    case "regrant":
+      return t("workspace.restoringAccess");
+    case "quit":
+      return t("workspace.quittingSituate");
+    case "background":
+      return t("workspace.movingToBackground");
+    default:
+      return "";
+  }
+});
 const fileLifecycle =
   useTemplateRef<InstanceType<typeof FileLifecycle>>("fileLifecycle");
 const quitCancellationPending = ref(false);
@@ -775,8 +797,7 @@ const run: RunAction = async (command, id, name, accent) => {
     command === "create" ? state.value?.current?.id : undefined;
   const focusBeforeClose = command === "close" ? document.activeElement : null;
   const shellBeforeClose = appShell.value;
-  busy.value = true;
-  closingAction.value = command === "close";
+  workspaceAction.value = command;
   let finish!: () => void;
   pendingAction = new Promise((resolve) => {
     finish = resolve;
@@ -856,8 +877,7 @@ const run: RunAction = async (command, id, name, accent) => {
   } finally {
     creationPending.value = false;
     creationAccent.value = undefined;
-    busy.value = false;
-    closingAction.value = false;
+    workspaceAction.value = undefined;
     pendingAction = undefined;
     finish();
     if (focusBeforeClose instanceof HTMLElement) {
@@ -1150,7 +1170,7 @@ onBeforeUnmount(() => {
       v-if="recoveryMode()"
       class="recovery-notice"
       role="status"
-      :inert="closingWorkspace"
+      :inert="!!workspaceProgress"
     >
       <strong>{{ t("recovery.active") }}</strong>
       <span>{{ t("recovery.exitHelp") }}</span>
@@ -1201,7 +1221,7 @@ onBeforeUnmount(() => {
           settingsScope === state.current.id ||
           appShell)
       "
-      :inert="closingWorkspace"
+      :inert="!!workspaceProgress"
       @open="showUpdates"
     />
     <SituateDialog
@@ -1227,7 +1247,7 @@ onBeforeUnmount(() => {
       v-if="quitCancellationPending"
       class="workspace-notice"
       role="alert"
-      :inert="closingWorkspace"
+      :inert="!!workspaceProgress"
     >
       <span>{{ t("files.quitCancellationPending") }}</span>
       <SituateButton
@@ -1269,7 +1289,7 @@ onBeforeUnmount(() => {
     <WorkspaceEntry
       v-else-if="creationPending || !state.current || entryVisible"
       ref="entry"
-      :inert="recoveryPreparing || closingWorkspace"
+      :inert="recoveryPreparing || busy || closingWorkspace"
       :state="state"
       :run="run"
       :busy="busy"
@@ -1396,17 +1416,21 @@ onBeforeUnmount(() => {
       @presentation="celebration && Object.assign(celebration, $event)"
       @finished="finishCelebration"
     />
-    <div class="workspace-closing" :data-pending="closingWorkspace || null">
+    <div
+      class="workspace-progress"
+      :class="{ 'workspace-closing': closingWorkspace }"
+      :data-pending="!!workspaceProgress || null"
+    >
       <div
-        class="workspace-closing__panel"
+        class="workspace-progress__panel"
         aria-live="polite"
         aria-atomic="true"
       >
         <SituateLoading
           role="none"
-          :label="t('workspace.closingWorkspace')"
-          :pending="closingWorkspace"
-          immediate
+          :label="workspaceProgress"
+          :pending="!!workspaceProgress"
+          :immediate="closingWorkspace"
         />
       </div>
     </div>
@@ -1422,7 +1446,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.workspace-closing[data-pending] {
+.workspace-progress[data-pending] {
   position: fixed;
   inset: 0;
   z-index: 4;
@@ -1430,14 +1454,14 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: var(--situate-space-4);
 }
-.workspace-closing[data-pending]::before {
+.workspace-progress:has(.situate-loading:not(:empty))::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
   background: color-mix(in srgb, var(--situate-ink) 35%, transparent);
 }
-.workspace-closing[data-pending] .workspace-closing__panel {
+.workspace-progress__panel:has(.situate-loading:not(:empty)) {
   min-inline-size: 0;
   padding-inline: var(--situate-space-2);
   border: var(--situate-stroke-divider) solid var(--situate-line);
@@ -1445,11 +1469,11 @@ onBeforeUnmount(() => {
   background: var(--situate-surface);
   box-shadow: var(--situate-shadow-popover);
 }
-:global(body:has(:modal) .workspace-closing[data-pending]) {
+:global(body:has(:modal) .workspace-progress[data-pending]) {
   display: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .workspace-closing[data-pending]::before {
+  .workspace-progress[data-pending]::before {
     animation: workspace-scrim-in var(--situate-duration-feedback)
       var(--situate-ease-settle);
   }

@@ -1,5 +1,10 @@
 import { expect, test } from "./test";
-import { garden, reading, workspaceFixture } from "./workspace-fixture";
+import {
+  garden,
+  holdNextWorkspaceAction,
+  reading,
+  workspaceFixture,
+} from "./workspace-fixture";
 import type { Snapshot } from "../../src/workspaces/api";
 
 test.use({ localizationMode: "real" });
@@ -182,6 +187,30 @@ for (const [scene, width] of [
               ).length,
           ),
         ).toBe(0);
+
+        const finishPick = await holdNextWorkspaceAction(page);
+        const layout = page.locator(".entry-layout");
+        const before = await layout.boundingBox();
+        const open = page.getByRole("button", { name: "Open a workspace" });
+        await open.click();
+        const progress = page.locator(".workspace-progress");
+        await expect(progress).toHaveText("Opening workspace…");
+        await expect(progress.locator(".loading-symbol")).toBeVisible();
+        await expect(page.locator(".workspace-entry")).toHaveAttribute(
+          "inert",
+          "",
+        );
+        expect(await layout.boundingBox()).toEqual(before);
+        expect(await progress.boundingBox()).toEqual({
+          x: 0,
+          y: 0,
+          width,
+          height: 900,
+        });
+        await visual.capture("workspaces.open.pending");
+        await finishPick();
+        await expect(progress).toBeHidden();
+        await expect(open).toBeFocused();
       }
       if (scene === "create") {
         await page
@@ -358,6 +387,17 @@ test("workspace entry and creation remain usable at 200% CSS zoom", async ({
         document.documentElement.clientWidth,
     ),
   ).toBe(true);
+  const finishCreation = await holdNextWorkspaceAction(page);
+  await page
+    .getByRole("button", { name: "Create workspace", exact: true })
+    .click();
+  const progress = page.locator(".workspace-progress");
+  await expect(progress).toHaveText("Creating workspace…");
+  await expect(progress.locator(".loading-symbol")).toBeInViewport();
+  await expect(progress.locator(".rest")).toHaveCSS("animation-name", "none");
+  await finishCreation();
+  await expect(progress).toBeHidden();
+  await expect(page.locator(".setup-entry-host")).toHaveCount(0);
 });
 
 for (const width of [320, 390, 800]) {

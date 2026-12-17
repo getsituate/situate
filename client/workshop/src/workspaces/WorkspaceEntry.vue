@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue";
+import { computed, nextTick, ref, useId, useTemplateRef } from "vue";
 import SituateMenu from "../ui/SituateMenu.vue";
 import SituateDisclosure from "../ui/SituateDisclosure.vue";
 import { SituateButton, SituateDialog } from "../ui";
@@ -20,8 +20,6 @@ const emit = defineEmits<{ back: []; opened: [] }>();
 const creating = defineModel<boolean>("creating", { default: false });
 const removing = defineModel<Workspace | null>("removing", { default: null });
 const draftName = defineModel<string>("draftName", { default: "" });
-const confirmation =
-  useTemplateRef<InstanceType<typeof SituateDialog>>("confirmation");
 const createButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("createButton");
 const appTrigger =
@@ -58,16 +56,6 @@ const sections = computed(() =>
         },
       ],
 );
-watch(
-  removing,
-  async (value) => {
-    await nextTick();
-    if (value && !confirmation.value?.element?.open)
-      confirmation.value?.element?.showModal();
-    else if (!value) confirmation.value?.element?.close();
-  },
-  { immediate: true },
-);
 let removeOrigin: string | null = null;
 async function showCreation(): Promise<void> {
   draftName.value = "";
@@ -93,9 +81,9 @@ async function askRemoval(workspace: Workspace): Promise<void> {
   removeOrigin = workspace.id;
   removing.value = workspace;
 }
-function cancelRemoval(): void {
-  confirmation.value?.element?.close();
+async function cancelRemoval(): Promise<void> {
   removing.value = null;
+  await nextTick();
   if (removeOrigin) rows.get(removeOrigin)?.focus();
 }
 async function remove(): Promise<void> {
@@ -105,7 +93,6 @@ async function remove(): Promise<void> {
     .flatMap((section) => section.items)
     .findIndex((item) => item.id === id);
   if (await props.run("remove", id)) {
-    confirmation.value?.element?.close();
     removing.value = null;
     await nextTick();
     const remaining = sections.value.flatMap((section) => section.items);
@@ -117,8 +104,8 @@ async function remove(): Promise<void> {
 }
 function back(): boolean {
   if (props.busy) return true;
-  if (confirmation.value?.element?.open) {
-    cancelRemoval();
+  if (removing.value) {
+    void cancelRemoval();
     return true;
   }
   const menu = document.querySelector<HTMLElement>(
@@ -387,10 +374,9 @@ defineExpose({ back });
           emit('opened');
         "
       />
-      <p class="operation-status" role="status">{{ busy ? "Working…" : "" }}</p>
     </div>
     <SituateDialog
-      ref="confirmation"
+      :open="!!removing && !busy"
       class="removal-dialog"
       aria-labelledby="remove-title"
       aria-describedby="remove-description"
