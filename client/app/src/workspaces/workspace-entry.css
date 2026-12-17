@@ -432,19 +432,6 @@
   font-size: var(--situate-text-small);
   overflow-wrap: anywhere;
 }
-.workspace-entry .operation-status {
-  font-size: var(--situate-text-caption);
-  margin: 0;
-  padding: 0 var(--situate-space-8);
-  color: var(--situate-violet-deep);
-}
-.workspace-entry .operation-status:empty {
-  display: none;
-}
-.workspace-entry .operation-status:not(:empty) {
-  flex: none;
-  padding-bottom: var(--situate-space-4);
-}
 .restore-failures {
   margin-top: var(--situate-space-6);
   padding: var(--situate-space-4);

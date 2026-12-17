@@ -196,7 +196,84 @@ syncBuiltinESMExports();
   assert.equal(readFileSync(output, "utf8"), `version=${version}\n`);
 });
 
-test("collect retries ARM64 download failures without reusing partial files", (t) => {
+test("only a confirmed runner disconnect during unfinished ARM64 tests permits a new attempt", (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "windows-runner-loss-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const mock = join(temp, "mock-api.mjs");
+  writeFileSync(
+    mock,
+    `import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+childProcess.spawnSync = (_, [command, path]) => {
+  assert.equal(command, "api");
+  if (path === "repos/getsituate/situate/actions/runs/123/attempts/2/jobs?per_page=100")
+    return { status: 0, stdout: process.env.JOBS };
+  assert.equal(path, "repos/getsituate/situate/check-runs/987/annotations");
+  return process.env.ANNOTATIONS ? { status: 0, stdout: process.env.ANNOTATIONS } : { status: 1, stderr: "HTTP 403" };
+};
+syncBuiltinESMExports();
+`,
+  );
+  const env = actionsEnvironment(temp, "a".repeat(40));
+  const lost = {
+    path: ".github",
+    annotation_level: "failure",
+    message:
+      "The hosted runner lost communication with the server. Additional details.",
+  };
+  const running = {
+    name: "Run ./tools/test-windows-arm64.ps1",
+    status: "in_progress",
+    conclusion: null,
+  };
+  const job = {
+    id: 987,
+    name: "Qualify Windows on native ARM64",
+    head_sha: env.GITHUB_SHA,
+    status: "completed",
+    conclusion: "failure",
+    steps: [running],
+  };
+  const check = (jobs, annotations = [lost]) =>
+    runRelease(mock, "check-runner-loss", {
+      ...env,
+      JOBS: JSON.stringify({ jobs }),
+      ANNOTATIONS: annotations ? JSON.stringify(annotations) : "",
+    });
+  const allowed = check([job]);
+  assert.equal(allowed.status, 0, allowed.stderr);
+  for (const jobs of [
+    [],
+    [job, job],
+    [{ ...job, head_sha: "b".repeat(40) }],
+    [{ ...job, conclusion: "cancelled" }],
+    [
+      {
+        ...job,
+        steps: [{ ...running, status: "completed", conclusion: "failure" }],
+      },
+    ],
+    [
+      {
+        ...job,
+        steps: [
+          { ...running, name: "Run ./tools/test-windows-release-arm64.ps1" },
+        ],
+      },
+    ],
+  ])
+    assert.equal(check(jobs).status, 1);
+  assert.match(check([job], null).stderr, /Cannot verify runner loss/);
+  for (const annotations of [
+    [],
+    [{ ...lost, message: "Timeout" }],
+    [lost, lost],
+  ])
+    assert.match(check([job], annotations).stderr, /did not confirm/);
+});
+
+test("collect waits for ARM64 recovery and retries downloads without reusing partial files", (t) => {
   const temp = mkdtempSync(join(tmpdir(), "windows-release-collect-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const mock = join(temp, "mock-collect.mjs");
@@ -211,8 +288,20 @@ import timers from "node:timers/promises";
 let calls = 0;
 let previousPath;
 timers.setTimeout = async () => {};
+let receipts = 0;
 childProcess.spawnSync = (_, args) => {
+  if (args[0] === "api") {
+    assert(receipts <= 2);
+    const jobs = [{name: "Qualify Windows on native ARM64", status: "completed", conclusion: "failure"}];
+    if (receipts === 2) jobs.push(
+      {name: "windows-runner-loss", status: "completed", conclusion: process.env.MOCK_GATE ?? "success"},
+      {name: "windows-qualification-retry", status: process.env.MOCK_RETRY ? "completed" : "in_progress", conclusion: process.env.MOCK_RETRY},
+    );
+    return {status: 0, stdout: JSON.stringify({jobs})};
+  }
   const name = args[6];
+  if (name === "windows-qualification-2" && ++receipts <= 2)
+    return {status: 1, stderr: "no artifact matches any of the names or patterns provided"};
   const path = args.at(-1);
   assert.deepEqual(args.slice(0, -1), [
     "run", "download", "123", "--repo", "getsituate/situate", "--name", name, "--dir",
@@ -257,6 +346,21 @@ syncBuiltinESMExports();
     readFileSync(inputs.SITUATE_WINDOWS_QUALIFICATION_FILE, "utf8"),
     "windows-qualification-2",
   );
+
+  for (const [failure, reason] of [
+    [{ MOCK_GATE: "failure" }, /cannot be retried/],
+    [{ MOCK_RETRY: "failure" }, /windows-qualification-retry did not succeed/],
+  ]) {
+    const blockedEnv = join(temp, "blocked-env");
+    const blocked = runRelease(mock, "collect", {
+      ...env,
+      ...failure,
+      GITHUB_ENV: blockedEnv,
+    });
+    assert.equal(blocked.status, 1);
+    assert.match(blocked.stderr, reason);
+    assert.throws(() => readFileSync(blockedEnv), { code: "ENOENT" });
+  }
 
   const failedEnv = join(temp, "failed-env");
   const failed = runRelease(mock, "collect", {

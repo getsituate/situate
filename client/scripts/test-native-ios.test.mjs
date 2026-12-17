@@ -27,6 +27,7 @@ import {
   claimContainer,
   coordinationStep,
   inspectContainers,
+  enterBackground,
   firstBackgroundDue,
   launchPhase,
   nativeFailureStage,
@@ -178,6 +179,9 @@ targets:
   assert.ok(prepared.includes('PRODUCT_BUNDLE_IDENTIFIER: "' + BUNDLE + '"'));
   assert.ok(prepared.includes("libiconv.tbd"));
   assert.ok(prepared.includes("scripts/ios-xcode-build.mjs"));
+  assert.ok(
+    prepared.includes("- path: ../../../../scripts/native-ios-background.m\n"),
+  );
   assert.ok(
     prepared.includes('"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES'),
   );
@@ -2168,6 +2172,54 @@ test("the background controller accepts only a future occurrence with a bounded 
       /Invalid scheduled occurrence/,
     );
   }
+});
+
+test("an acknowledged Home action needs a fresh notification from this launch", async (t) => {
+  const container = directory(t);
+  const launchId = randomUUID();
+  const marker = join(container, `.native-ios-smoke-background-${launchId}`);
+  writeFileSync(marker, randomUUID());
+  let presses = 0;
+  const stages = [];
+  await enterBackground(
+    { container, launchId, apple: { pressHome: async () => ++presses } },
+    "schedule",
+    new AbortController().signal,
+    (stage) => stages.push(stage),
+    async () => {
+      if (presses === 2) writeFileSync(marker, randomUUID());
+    },
+  );
+  assert.deepEqual(stages, [
+    "schedule-home",
+    "schedule-wait-background",
+    "schedule-home",
+    "schedule-wait-background",
+  ]);
+});
+
+test("missing background notifications stop the transition after bounded retries", async (t) => {
+  const container = directory(t);
+  writeFileSync(
+    join(container, `.native-ios-smoke-background-${randomUUID()}`),
+    randomUUID(),
+  );
+  let presses = 0;
+  await assert.rejects(
+    enterBackground(
+      {
+        container,
+        launchId: randomUUID(),
+        apple: { pressHome: async () => ++presses },
+      },
+      "shell",
+      new AbortController().signal,
+      () => {},
+      async () => {},
+    ),
+    /did not confirm entering the background/,
+  );
+  assert.equal(presses, 3);
 });
 
 test("a slow Home action uses the first occurrence after backgrounding", () => {

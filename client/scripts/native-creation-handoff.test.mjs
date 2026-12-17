@@ -15,6 +15,7 @@ async function journey({
   secondary = false,
   initialCurrent = false,
   replaceWindow = false,
+  resizeOnOpen = false,
   dictationSupported = true,
   handoff = "create",
 } = {}) {
@@ -22,6 +23,8 @@ async function journey({
   const reopened = handoff === "reopen" && initialCurrent;
   let fullscreen = reopened;
   let leavingFullscreen = false;
+  let restoringSize = 0;
+  let resized = false;
   let screen = reopened ? "providers" : "entry";
   let current = initialCurrent
     ? { id: "created", name: "Orange garden" }
@@ -92,7 +95,7 @@ async function journey({
     process: 1,
     identity: replaceWindow && current ? "replaced" : "original",
     navigations: 1,
-    size: { width: 768, height: 800 },
+    size: { width: resized ? 900 : restoringSize ? 1024 : 768, height: 800 },
     windows: secondary ? ["main", "workspace-1"] : ["main"],
     visible: true,
     focused,
@@ -133,6 +136,9 @@ async function journey({
         } else if (leavingFullscreen) {
           fullscreen = false;
           leavingFullscreen = false;
+          restoringSize = 2;
+        } else if (restoringSize) {
+          restoringSize--;
         } else {
           fullscreen = args?.fullscreen ?? fullscreen;
         }
@@ -173,6 +179,7 @@ async function journey({
         ready++;
         return;
       case "workspace_action":
+        if (args.action === "open") resized = resizeOnOpen;
         if (args.action === "entry") {
           waitingForChild = true;
           focused = false;
@@ -295,11 +302,20 @@ test("the reopened entry waits for registry readiness without taking workspace f
   assert.deepEqual(result.activations, []);
 });
 
-test("the reopened workspace restores AI setup without regaining native focus", async () => {
+test("the reopened workspace waits for window size restoration without regaining native focus", async () => {
   const result = await journey({ handoff: "reopen", initialCurrent: true });
   assert.equal(result.report, null);
   assert.equal(result.providerSelections, 1);
   assert.deepEqual(result.activations, []);
+});
+
+test("opening an active workspace must not resize its restored window", async () => {
+  const result = await journey({
+    handoff: "reopen",
+    initialCurrent: true,
+    resizeOnOpen: true,
+  });
+  assert.match(result.report, /Creation changed window state: size/);
 });
 
 test("the secondary drives its own creation and reports readiness", async () => {

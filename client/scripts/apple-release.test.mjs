@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
+import timers from "node:timers/promises";
 import {
   chmodSync,
   existsSync,
@@ -238,6 +239,41 @@ test("a fresh build waits for its own notarization without a remote journal", as
   assert.deepEqual(fixture.journal.entries, []);
 });
 
+test("an offline notary wait resumes the same submission or leaves it pending", async (t) => {
+  t.mock.method(timers, "setTimeout", async (delay) => {
+    assert.ok(delay > 0);
+  });
+  for (const recovers of [true, false]) {
+    const fixture = notaryFixture(t);
+    const calls = [];
+    const operation = notarize(
+      fixture.path,
+      { ...settings, freshOperationId: "actions-42-1" },
+      async (_command, args) => {
+        calls.push(args[1]);
+        if (args[1] === "submit") return JSON.stringify({ id });
+        assert.equal(args[2], id);
+        if (!recovers || calls.length === 2)
+          throw new Error(
+            "xcrun failed (1).\nError Domain=NSURLErrorDomain Code=-1009",
+          );
+        return JSON.stringify({ id, status: "Accepted" });
+      },
+      fixture.options,
+    );
+    if (recovers) await operation;
+    else await assert.rejects(operation, /Code=-1009/);
+    assert.deepEqual(
+      calls,
+      recovers
+        ? ["submit", "wait", "wait"]
+        : ["submit", "wait", "wait", "wait"],
+    );
+    if (recovers) assert.ok(!existsSync(fixture.local));
+    else assert.equal(JSON.parse(readFileSync(fixture.local)).id, id);
+  }
+});
+
 test("missing or non-durable controlled-host acknowledgment blocks notarization before external effects", async (t) => {
   const fixture = notaryFixture(t);
   let calls = 0;
@@ -277,7 +313,12 @@ test("unknown submissions and interrupted waits preserve evidence and cannot res
     let submissions = 0;
     const execute = async (_command, args) => {
       if (args[1] === "submit") submissions++;
-      if (args[1] === failAt) throw new Error("synthetic transport failure");
+      if (args[1] === failAt)
+        throw new Error(
+          failAt === "submit"
+            ? "NSURLErrorDomain Code=-1009"
+            : "synthetic transport failure",
+        );
       return JSON.stringify({ id });
     };
     await assert.rejects(
@@ -287,7 +328,7 @@ test("unknown submissions and interrupted waits preserve evidence and cannot res
         execute,
         fixture.options,
       ),
-      /transport failure/,
+      /Code=-1009|transport failure/,
     );
     const pending = JSON.parse(readFileSync(fixture.local));
     assert.equal(pending.status, failAt === "submit" ? "unknown" : "submitted");

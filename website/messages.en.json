@@ -214,7 +214,7 @@
   "models.manual": "Or no AI right now",
   "models.manualBody": "Keep reading and editing locally stored material manually. AI is help you choose, not a requirement for opening your own notes.",
   "models.screen": "The connection is your decision",
-  "models.alt": "Situate’s AI and model settings with provider connections and chat choices.",
+  "models.alt": "Situate’s AI & models settings offer Anthropic, OpenAI, OpenRouter and an OpenAI-compatible server.",
   "models.processing": "Cloud AI processes the content you send to it.",
   "models.openai": "OpenAI",
   "models.anthropic": "Anthropic",

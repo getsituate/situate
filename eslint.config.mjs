@@ -63,7 +63,6 @@ export default tseslint.config(
       "**/*.{test,spec}.{js,mjs,cjs,ts}",
       "client/app/tests/**/*.{ts,mjs}",
       "client/scripts/screenshot-workspaces.mjs",
-      "website/capture-workshop.mjs",
       "design/**/browser*.cjs",
       "design/explorations/workspace-ai-connection/model-check.cjs",
     ],

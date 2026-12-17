@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "workspace-entry-feedback",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "workspace-entry-feedback",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Progress in the workspace list",
+          "paragraphs": [
+            "When opening or creating a workspace takes a moment, Situate shows what it’s doing without shifting the controls."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "workspace-entry-feedback",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Ladeanzeige in der Arbeitsbereichsliste",
+          "paragraphs": [
+            "Wenn das Öffnen oder Erstellen eines Arbeitsbereichs etwas länger dauert, zeigt Situate den aktuellen Vorgang an. Die Bedienelemente bleiben an ihrem Platz."
+          ]
+        }
+      ]
+    }
+  }
+}

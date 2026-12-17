@@ -54,7 +54,11 @@ function checkWorkflowBootstrap(name, workflow) {
     const id = jobs[index];
     const block = jobs[index + 1];
     const context = `${name}: ${id}`;
-    const steps = block.split(/^ {4}steps:\n/m)[1];
+    if (name === "release-macos.yml" && id === "windows-qualification-retry") {
+      assert.match(block, /^ {4}steps: \*qualify-windows$/m, context);
+      continue;
+    }
+    const steps = block.split(/^ {4}steps:(?: &qualify-windows)?\n/m)[1];
     if (
       (name === "notify-slack.yml" && id === "notify") ||
       (["release-macos.yml", "publish-macos.yml"].includes(name) &&
@@ -101,7 +105,7 @@ function checkWorkflowBootstrap(name, workflow) {
       (name === "diagnostics.yml" && id === "portable") ||
       (["verify.yml", "release-macos.yml"].includes(name) &&
         /^ {4}runs-on: ubuntu-24\.04$/m.test(block) &&
-        id !== "docker-integration");
+        !["docker-integration", "publish"].includes(id));
     const metadata =
       (name === "release-macos.yml" && id === "plan") ||
       (name === "verify.yml" && id === "required");
@@ -123,6 +127,16 @@ function checkWorkflowBootstrap(name, workflow) {
         ["./tools/probe-windows-webview2.ps1"],
         context,
       );
+    } else if (name === "release-macos.yml" && id === "windows-runner-loss") {
+      assert.match(block, /^ {4}runs-on: ubuntu-24\.04$/m, context);
+      assert.deepEqual(
+        commands,
+        [
+          "python3 tools/pipeline-bootstrap.py",
+          "node tools/actions-windows-release.mjs check-runner-loss",
+        ],
+        context,
+      );
     } else if (name === "release-macos.yml" && id === "windows-qualification") {
       assert.match(block, /^ {4}runs-on: windows-11-arm$/m, context);
       assert.deepEqual(
@@ -139,6 +153,16 @@ function checkWorkflowBootstrap(name, workflow) {
     } else if (name === "deploy-website.yml" && id === "website") {
       assert.match(block, /^ {4}runs-on: ubuntu-24\.04$/m, context);
       assert.deepEqual(commands, websiteDeliveryCommands, context);
+    } else if (name === "release-macos.yml" && id === "pr-status") {
+      assert.match(block, /^ {4}runs-on: ubuntu-24\.04$/m, context);
+      assert.deepEqual(
+        commands,
+        [
+          "python3 tools/pipeline-bootstrap.py",
+          "node tools/actions-adapter.mjs check-pr-status --workflow create",
+        ],
+        context,
+      );
     } else if (name === "release-macos.yml" && id === "hosting-ready") {
       assert.match(block, /^ {4}runs-on: ubuntu-24\.04$/m, context);
       assert.deepEqual(
@@ -167,7 +191,7 @@ function checkWorkflowBootstrap(name, workflow) {
           assert(bootstrapped, context);
           assert.match(
             command,
-            /^node tools\/actions-adapter\.mjs (?:release-selection|source-evidence|source-evidence-check)(?: .*)?$/,
+            /^node tools\/actions-adapter\.mjs release-selection(?: .*)?$/,
             context,
           );
         }
@@ -204,8 +228,7 @@ function checkWorkflowBootstrap(name, workflow) {
           continue;
         assert.match(
           command,
-          name === "release-macos.yml" &&
-            ["create", "macos-compatibility"].includes(id)
+          name === "release-macos.yml" && id === "create"
             ? /^node tools\/(?:actions-adapter\.mjs [a-z-]+(?: .*)?|release-build-cache\.mjs (?:prepare|plan|swift-plan|start|report)|actions-windows-release\.mjs (?:reservation|collect)|wait-for-hosting\.mjs --(?:probe|check))$/
             : ({
                 "verify.yml: windows-smoke-build":
@@ -275,7 +298,7 @@ test("metadata controllers require bootstrap and cannot execute portable suites 
     checkWorkflowBootstrap(
       "verify.yml",
       workflowJob("required", "ubuntu-24.04", [
-        "node tools/actions-adapter.mjs source-evidence --workflow verify",
+        "node tools/actions-adapter.mjs lane --workflow verify --lane rust",
       ]),
     ),
   );

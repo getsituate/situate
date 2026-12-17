@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -17,6 +17,7 @@ import {
   encodeActionsReceipt,
   decodeActionsReceipt,
 } from "./actions-receipts.mjs";
+const coverageWireLimit = 48 * 1024;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sha = /^[a-f0-9]{40}$/;
 const planWireLimit = 24 * 1024;
@@ -111,7 +112,45 @@ export function matrices(plan) {
     ]),
   );
 }
+async function collectReceipts(plan, jobs) {
+  const needs = verificationNeeds(plan, jobs);
+  let native = [];
+  if (plan.workflow === "create") {
+    const job = jobs["pr-status"];
+    const selected = plan.lanes.some(({ host }) => host === "macos");
+    if (plan.appImpact && !selected)
+      throw new Error("App release plan lacks native macOS checks.");
+    if (job?.result !== (selected ? "success" : "skipped"))
+      throw new Error("Unexpected pr-status job result.");
+    if (selected) {
+      const { nativeSourceReceipts } =
+        await import("./source-verification-evidence.mjs");
+      const coverage = job.outputs?.coverage;
+      if (!coverage || Buffer.byteLength(coverage) > coverageWireLimit)
+        throw new Error("Missing or oversized PR status report.");
+      native = nativeSourceReceipts(plan, JSON.parse(coverage));
+    }
+    for (const [id, host] of Object.entries(laneHosts)) {
+      if (host === "macos")
+        needs[id] = {
+          result: native.some(({ lane }) => lane === id)
+            ? "success"
+            : "skipped",
+        };
+    }
+  }
+  const receipts = plan.lanes.map(
+    ({ id }) =>
+      native.find(({ lane }) => lane === id) ??
+      decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
+  );
+  aggregate(plan, receipts.filter(Boolean), needs);
+  const { aggregateReceipts } = await import("./pipeline-state.mjs");
+  return { receipts, summary: aggregateReceipts(plan, receipts) };
+}
+
 export function verificationNeeds(plan, jobs) {
+  if (plan.workflow === "create") return { ...jobs };
   const shared = jobs[verifyMacosJob];
   const iosSelected = plan.workflow === "verify" && plan.iosSimulator === true;
   if (iosSelected && shared?.outputs?.["ios-simulator-result"] !== "success")
@@ -127,7 +166,6 @@ export function verificationNeeds(plan, jobs) {
       result: runsSharedJob ? shared.outputs?.[`${id}-result`] : "skipped",
       outputs: {
         receipt: shared.outputs?.[`${id}-receipt`],
-        evidence: shared.outputs?.[`${id}-evidence`],
       },
     };
   }
@@ -426,7 +464,7 @@ export async function main(
       }),
     );
   }
-  if (command === "release-selection") {
+  if (command === "release-selection" || command === "check-pr-status") {
     if (
       workflow !== "create" ||
       env.GITHUB_REPOSITORY !== repository ||
@@ -439,6 +477,8 @@ export async function main(
       throw new Error(
         "Release selection requires the protected main workflow.",
       );
+  }
+  if (command === "release-selection") {
     if (!["true", "false"].includes(env.PIPELINE_RELEASE_ENABLED))
       throw new Error("Select an explicit release automation state.");
     const enabled = env.PIPELINE_RELEASE_ENABLED === "true";
@@ -455,14 +495,7 @@ export async function main(
     return prepareCreate(env, execute, async (plan, jobs) => {
       if (digest(plan) !== env.PIPELINE_PLAN_DIGEST)
         throw new Error("Workflow plan digest mismatch.");
-      const needs = verificationNeeds(plan, jobs);
-      const receipts = plan.lanes.map(({ id }) =>
-        decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
-      );
-      aggregate(plan, receipts.filter(Boolean), needs);
-      const { aggregateReceipts } = await import("./pipeline-state.mjs");
-      aggregateReceipts(plan, receipts);
-      return receipts;
+      return (await collectReceipts(plan, jobs)).receipts;
     });
   }
   if (["prepare-release", "prepare-release-toolchain"].includes(command)) {
@@ -480,7 +513,7 @@ export async function main(
       values.stage,
       execute,
     );
-    if (result?.release_id) output({ release_id: result.release_id }, env);
+    if (result?.release_id) output(result, env);
     return result;
   }
   if (command === "publish-prepare") {
@@ -707,133 +740,22 @@ export async function main(
   const plan = validatePlan(decodeWorkflowPlan(env.PIPELINE_PLAN));
   if (digest(plan) !== env.PIPELINE_PLAN_DIGEST)
     throw new Error("Workflow plan digest mismatch.");
-  if (command === "source-reuse") {
-    const { selectActionsSourceEvidence, createSourceVerificationApi } =
+  if (command === "check-pr-status") {
+    if (
+      env.GITHUB_SHA !== plan.source ||
+      env.GITHUB_REPOSITORY_ID !== "1455575895"
+    )
+      throw new Error("Unexpected release repository or source.");
+    const { checkPullRequestStatus } =
       await import("./source-verification-actions.mjs");
-    const selection = await selectActionsSourceEvidence(root, {
-      plan,
-      lane: values.lane,
-      environment: env,
-      api: createSourceVerificationApi({ token: env.GH_TOKEN }),
-    });
-    const diagnostics = selection.diagnostics;
-    if (selection.action !== "reuse") {
-      output({ reused: "false" }, env);
-      return {
-        reused: false,
-        reason: selection.reason,
-        ...(selection.stage ? { stage: selection.stage } : {}),
-        diagnostics,
-      };
-    }
-    const { createSourceVerificationReuseReceipt } =
-      await import("./source-verification-evidence.mjs");
-    const receipt = createSourceVerificationReuseReceipt(plan, selection);
-    if (Buffer.byteLength(JSON.stringify(receipt)) > 256 * 1024)
-      throw new Error("Reused lane receipt exceeds its job output limit");
-    let encoded;
-    try {
-      encoded = encodeActionsReceipt(receipt);
-    } catch {
-      output({ reused: "false" }, env);
-      return { reused: false, reason: "receipt-output-limit", diagnostics };
-    }
-    output({ reused: "true", receipt: encoded }, env);
+    const coverage = checkPullRequestStatus(plan, execute);
+    if (Buffer.byteLength(JSON.stringify(coverage)) > coverageWireLimit)
+      throw new Error("PR status report exceeds the job output limit.");
+    output({ coverage }, env);
     return {
-      reused: true,
-      testedSHA: selection.evidence.testedSHA,
-      diagnostics,
+      source: plan.source,
+      verifiedPullRequests: coverage.pulls.map(({ number }) => number),
     };
-  }
-  if (command === "source-evidence") {
-    const { publishSourceVerificationEvidence, createSourceVerificationApi } =
-      await import("./source-verification-actions.mjs");
-    const needs = verificationNeeds(plan, JSON.parse(env.PIPELINE_NEEDS));
-    const receipts = plan.lanes.map(({ id }) =>
-      decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
-    );
-    aggregate(plan, receipts.filter(Boolean), needs);
-    try {
-      for (const { id } of plan.lanes) {
-        const metadata = needs[id]?.outputs?.evidence;
-        if (metadata)
-          needs[id].outputs.evidence = JSON.stringify(
-            decodeActionsReceipt(metadata),
-          );
-      }
-    } catch {
-      output({ created: "false" }, env);
-      return { created: false, reason: "lane-capture-invalid" };
-    }
-    const { path, reason, capturedLanes } =
-      await publishSourceVerificationEvidence(root, {
-        plan,
-        receipts,
-        needs,
-        environment: env,
-        api: createSourceVerificationApi({ token: env.GH_TOKEN }),
-      });
-    output(
-      {
-        created: String(Boolean(path)),
-        ...(path
-          ? {
-              path: relative(root, path),
-              sha256: createHash("sha256")
-                .update(readFileSync(path))
-                .digest("hex"),
-            }
-          : {}),
-      },
-      env,
-    );
-    return path ? { created: true, capturedLanes } : { created: false, reason };
-  }
-  if (command === "source-evidence-check") {
-    if (
-      !/^[1-9][0-9]*$/.test(env.PIPELINE_SOURCE_ARTIFACT_ID ?? "") ||
-      !/^[a-f0-9]{64}$/.test(env.PIPELINE_SOURCE_ARTIFACT_SHA256 ?? "")
-    )
-      throw new Error("Select the exact uploaded source evidence artifact");
-    const { createSourceVerificationApi, readSourceVerificationArchiveMember } =
-      await import("./source-verification-actions.mjs");
-    const api = createSourceVerificationApi({ token: env.GH_TOKEN });
-    const bytes = await api(
-      `/actions/artifacts/${env.PIPELINE_SOURCE_ARTIFACT_ID}/zip`,
-      { raw: true, maxBytes: 1280 * 1024, newlyUploaded: true },
-    );
-    const { digest: canonicalDigest } = await import("./pipeline-state.mjs");
-    const { evidence, jsonBytes } = readSourceVerificationArchiveMember(bytes);
-    if (
-      canonicalDigest(bytes) !== env.PIPELINE_SOURCE_ARTIFACT_SHA256 ||
-      !jsonBytes.equals(readFileSync(env.PIPELINE_SOURCE_EVIDENCE_FILE))
-    )
-      throw new Error(
-        "Uploaded source evidence differs from its verified bytes",
-      );
-    const { verifySourceVerificationAttestation } =
-      await import("./source-verification-attestation.mjs");
-    const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-    const proof = verifySourceVerificationAttestation(jsonBytes, {
-      runId: env.GITHUB_RUN_ID,
-      runAttempt: env.GITHUB_RUN_ATTEMPT,
-      pullNumber: event.pull_request?.number,
-      environment: env,
-    });
-    if (
-      !proof ||
-      proof.checkedSHA !== plan.source ||
-      canonicalDigest(
-        execute("git", [
-          "show",
-          `${proof.workflowSHA}:.github/workflows/verify.yml`,
-        ]),
-      ) !== evidence.origin.workflowDefinitionDigest
-    )
-      throw new Error(
-        "Uploaded source evidence has no verified execution attestation",
-      );
-    return { status: "passed" };
   }
   if (command === "setup") {
     const lane = plan.lanes.find(({ id }) => id === values.lane);
@@ -842,6 +764,8 @@ export async function main(
       throw new Error(
         "Hosted macOS compatibility checks require an Intel runner.",
       );
+    if (verifyMacosLanes.includes(lane.id) && process.arch !== "arm64")
+      throw new Error("Hosted Apple Silicon checks require an ARM64 runner.");
     const { prepareLane } = await import("./pipeline-setup.mjs");
     return prepareLane(lane, { environment: env, execute });
   }
@@ -899,52 +823,12 @@ export async function main(
         throw new Error("Runner receipt does not match selected lane.");
       if (Buffer.byteLength(JSON.stringify(result)) > 32 * 1024)
         throw new Error("Lane receipt exceeds job output limit.");
-      let evidence;
-      if (
-        [
-          "frontend",
-          "rust",
-          "browser",
-          "browser-webkit",
-          "macos-code",
-          "macos-native",
-        ].includes(values.lane)
-      ) {
-        const { captureLaneEvidence } =
-          await import("./source-verification-actions.mjs");
-        evidence = captureLaneEvidence(root, {
-          plan,
-          lane: values.lane,
-          environment: env,
-          execute,
-        });
-      }
-      let metadata;
-      if (evidence) {
-        try {
-          metadata = encodeActionsReceipt(evidence);
-        } catch {
-          /* Metadata is optional; execution receipts remain required. */
-        }
-      }
-      output(
-        {
-          receipt: encodeActionsReceipt(result),
-          ...(metadata ? { evidence: metadata } : {}),
-        },
-        env,
-      );
+      output({ receipt: encodeActionsReceipt(result) }, env);
       return result;
     }
-    if (command === "aggregate") {
-      const needs = verificationNeeds(plan, JSON.parse(env.PIPELINE_NEEDS));
-      const receipts = plan.lanes.map(({ id }) =>
-        decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
-      );
-      aggregate(plan, receipts.filter(Boolean), needs);
-      const { aggregateReceipts } = await import("./pipeline-state.mjs");
-      return aggregateReceipts(plan, receipts);
-    }
+    if (command === "aggregate")
+      return (await collectReceipts(plan, JSON.parse(env.PIPELINE_NEEDS)))
+        .summary;
     throw new Error("Unknown Actions adapter command.");
   } finally {
     rmSync(directory, { recursive: true, force: true });

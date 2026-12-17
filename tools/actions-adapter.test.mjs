@@ -26,7 +26,6 @@ import {
   diagnosticPlan,
   sonarLcov,
 } from "./actions-adapter.mjs";
-import { encodeActionsReceipt } from "./actions-receipts.mjs";
 
 test("large Verify plans cross the job environment without changing their digest", () => {
   const plan = {
@@ -529,13 +528,11 @@ test("Verify requires the shared ARM64 job and only the selected lane receipts",
     "macos-code-result": "skipped",
     "macos-native-result": "success",
     "macos-native-receipt": "native-receipt",
-    "macos-native-evidence": "native-evidence",
   };
   const success = needsFor({ result: "success", outputs });
   const needs = verificationNeeds(selected, success);
   assert.deepEqual(needs["macos-native"].outputs, {
     receipt: "native-receipt",
-    evidence: "native-evidence",
   });
   assert.deepEqual(aggregate(selected, receipts, needs).lanes, [
     "policy",
@@ -641,31 +638,14 @@ test("aggregate distinguishes deliberate unselection from failure, cancellation,
   );
 });
 
-test("malformed optional evidence is sanitized without waiving the mandatory receipt", async () => {
-  const env = (encodedReceipt) => ({
+test("the PR aggregate rejects a missing lane receipt", async () => {
+  const env = {
     PIPELINE_PLAN: JSON.stringify(plan),
     PIPELINE_PLAN_DIGEST: digest(plan),
-    PIPELINE_NEEDS: JSON.stringify({
-      ...statuses(),
-      policy: {
-        result: "success",
-        outputs: {
-          receipt: encodedReceipt,
-          evidence: "synthetic private value",
-        },
-      },
-    }),
-  });
-  const args = ["source-evidence", "--workflow", "verify"];
-  assert.deepEqual(
-    await main(args, env(JSON.stringify(encodeActionsReceipt(receipt)))),
-    {
-      created: false,
-      reason: "lane-capture-invalid",
-    },
-  );
+    PIPELINE_NEEDS: JSON.stringify(statuses()),
+  };
   await assert.rejects(
-    main(args, env("")),
+    main(["aggregate", "--workflow", "verify"], env),
     /Missing or unexpected lane receipts/,
   );
 });

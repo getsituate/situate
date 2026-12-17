@@ -226,12 +226,13 @@ const workflowActions = new Map([
     [
       "actions/cache/restore",
       "actions/cache/save",
+      "actions/attest-build-provenance",
       "actions/upload-artifact",
       "./.github/workflows/slack-notify.yml",
     ],
   ],
   ["sonarcloud", ["SonarSource/sonarqube-scan-action"]],
-  ["verify", ["actions/upload-artifact", "actions/attest-build-provenance"]],
+  ["verify", ["actions/upload-artifact"]],
 ]);
 
 function isAllowedAction(workflow, reference) {
@@ -278,8 +279,12 @@ test("workflows use the shared CLI and pinned actions", () => {
     const workflow = read(name);
     for (const match of workflow.matchAll(/uses: (\S+)/g))
       assert(isAllowedAction(name, match[1]), `${name}: ${match[1]}`);
+    assert.equal(
+      workflow.match(/^ {4}continue-on-error:/gm)?.length ?? 0,
+      name === "release-macos" ? 1 : 0,
+    );
     for (const step of workflow.split(/\n {6}- /).slice(1))
-      if (step.includes("continue-on-error: true"))
+      if (/^(?: {8})?continue-on-error: true/m.test(step))
         assert.match(
           step,
           /release-build-cache\.mjs|actions\/cache\/|run: bash tools\/verify-ios-simulator\.sh|name: ios-beta-upload-/,
@@ -361,7 +366,8 @@ test("workflows use the shared CLI and pinned actions", () => {
         assert.match(body, /run: \.\/tools\/test-windows-arm64\.ps1/);
       } else if (
         name === "release-macos" &&
-        body.includes("test-windows-release-arm64.ps1")
+        (body.includes("test-windows-release-arm64.ps1") ||
+          body.includes("steps: *qualify-windows"))
       ) {
         assert.match(body, /runs-on: windows-11-arm/);
         assert.doesNotMatch(body, /environment:|secrets\./);
@@ -386,9 +392,10 @@ test("workflows use the shared CLI and pinned actions", () => {
         assert.match(body, /run: python3 tools\/pipeline-container\.py/);
       }
     }
-    const otherJobs = ["verify", "release-macos"].includes(name)
-      ? workflow.replace(job(workflow, "macos-compatibility"), "")
-      : workflow;
+    const otherJobs =
+      name === "verify"
+        ? workflow.replace(job(workflow, "macos-compatibility"), "")
+        : workflow;
     assert.doesNotMatch(otherJobs, /runs-on: macos-1[0-9]/);
     assert.doesNotMatch(
       workflow,
@@ -456,7 +463,7 @@ test("verification jobs depend on planning and aggregate every selected receipt"
     const shared = ["tooling-macos", "macos-code", "macos-native"];
     const independent = Object.entries(laneHosts).filter(
       ([id, host]) =>
-        !shared.includes(id) && (name === "verify" || host !== "windows"),
+        !shared.includes(id) && (name === "verify" || host === "linux"),
     );
     for (const [id, host] of independent) {
       const lane = job(workflow, id);
@@ -518,7 +525,10 @@ test("verification jobs depend on planning and aggregate every selected receipt"
       aggregate,
       ...(name === "release-macos" ? [job(workflow, "create")] : []),
     ]) {
-      const jobs = [...independent.map(([id]) => id), "macos-arm64"];
+      const jobs = [
+        ...independent.map(([id]) => id),
+        name === "verify" ? "macos-arm64" : "pr-status",
+      ];
       for (const id of jobs) {
         assert.ok(consumer.split("    if:")[0].includes(`        ${id},\n`));
         for (const line of consumer.match(/PIPELINE_NEEDS:.*$/gm) ?? [])
@@ -579,10 +589,36 @@ test("the desktop CD builds Windows for the reserved version before creating the
     qualification,
     /test-windows-arm64\.ps1[\s\S]*test-windows-release-arm64\.ps1[\s\S]*upload-artifact/,
   );
-  assert.doesNotMatch(
+  assert.match(qualification, /^ {4}continue-on-error: true$/m);
+  assert.match(qualification, /^ {4}steps: &qualify-windows$/m);
+  assert.match(qualification, /uploaded: \$\{\{ steps\.receipt\.outcome \}\}/);
+  assert.match(
     qualification,
-    /environment:|secrets\.|continue-on-error/,
+    /- id: receipt\n +uses: actions\/upload-artifact@/,
   );
+  const gate = job(workflow, "windows-runner-loss");
+  assert.match(gate, /needs: \[windows-build, windows-qualification\]/);
+  assert.match(
+    gate,
+    /!cancelled\(\) && github\.ref_protected && needs\.windows-build\.result == 'success' && needs\.windows-qualification\.outputs\.uploaded != 'success'/,
+  );
+  assert.match(gate, /checks: read/);
+  assert.match(
+    gate,
+    /run: node tools\/actions-windows-release\.mjs check-runner-loss/,
+  );
+  const retry = job(workflow, "windows-qualification-retry");
+  assert.match(
+    retry,
+    /needs: windows-runner-loss\n +if: \$\{\{ !cancelled\(\) && needs\.windows-runner-loss\.result == 'success' \}\}/,
+  );
+  assert.match(retry, /runs-on: windows-11-arm/);
+  assert.match(retry, /^ {4}steps: \*qualify-windows$/m);
+  assert.doesNotMatch(
+    qualification + gate + retry,
+    /environment:|secrets\.|: write|^ {6,}(?:- )?continue-on-error/m,
+  );
+  assert.doesNotMatch(gate + retry, /continue-on-error/);
   assert.match(
     creator,
     /create-stage --stage inputs[\s\S]*actions-windows-release\.mjs reservation/,
@@ -688,12 +724,6 @@ test("Verify runs selected ARM64 lanes on one runner with independent step resul
     assert.ok(
       jobHeader.includes(`${id}-receipt: \${{ steps.${id}.outputs.receipt }}`),
     );
-    if (id !== "tooling-macos")
-      assert.ok(
-        jobHeader.includes(
-          `${id}-evidence: \${{ steps.${id}.outputs.evidence }}`,
-        ),
-      );
     const setup = steps.split(`- id: setup-${id}\n`)[1]?.split("      - ")[0];
     assert.ok(setup?.includes(`.outputs.lanes), '${id}')`));
     assert.ok(
@@ -716,69 +746,40 @@ test("Verify runs selected ARM64 lanes on one runner with independent step resul
   );
 });
 
-test("release ARM64 source lanes share one runner and preserve per-lane reuse and execution receipts", () => {
+test("only signed creation allocates a Mac after integrated verification", () => {
   const workflow = read("release-macos");
-  const shared = job(workflow, "macos-arm64");
-  const [header, steps] = shared.split("    steps:\n");
-  assert.match(header, /runs-on: macos-latest\n/);
-  assert.match(header, /needs\.plan\.outputs\.enabled == 'true'/);
-  assert.match(steps, /ref:.*github\.sha/);
-  assert.equal(steps.match(/pipeline-bootstrap\.py/g)?.length, 1);
-  assert.equal(steps.match(/prepare-release-toolchain/g)?.length, 1);
-  for (const id of ["tooling-macos", "macos-code", "macos-native"]) {
-    assert.doesNotMatch(workflow, new RegExp(`^  ${id}:`, "m"));
-    assert.ok(header.includes(`.lanes.*.id, '${id}')`));
-    const reuse =
-      id === "tooling-macos" ? "" : `steps.reuse-${id}.outputs.receipt || `;
-    assert.ok(
-      header.includes(
-        `${id}-receipt: \${{ ${reuse}steps.${id}.outputs.receipt }}`,
-      ),
-    );
-    const reuseResult =
-      id === "tooling-macos"
-        ? ""
-        : `steps.reuse-${id}.outputs.reused == 'true' && steps.reuse-${id}.outcome || `;
-    assert.ok(
-      header.includes(
-        `${id}-result: \${{ ${reuseResult}steps.${id}.outcome }}`,
-      ),
-    );
-    assert.ok(steps.includes(`steps.setup-${id}.outcome == 'success'`));
-    if (reuse) {
-      assert.ok(steps.includes(`source-reuse --workflow create --lane ${id}`));
-      assert.ok(
-        steps.includes(
-          `steps.reuse-${id}.outcome == 'success' && steps.reuse-${id}.outputs.reused != 'true'`,
-        ),
-      );
-    }
-  }
-  assert.match(
-    shared,
-    /tools\/actions-adapter\.mjs desktop\n[\s\S]*?steps\.desktop\.outcome == 'success'/,
+  const create = job(workflow, "create");
+  assert.match(create, /runs-on: xcode-27\n/);
+  assert.doesNotMatch(create, /matrix:|source-reuse|lane --workflow create/);
+  for (const runner of workflow
+    .replace(create, "")
+    .matchAll(/^ {4}runs-on: (.+)$/gm))
+    assert.match(runner[1], /^(ubuntu-24\.04|windows-2025|windows-11-arm)$/);
+  const evidence = job(workflow, "pr-status");
+  assert.match(evidence, /runs-on: ubuntu-24\.04/);
+  assert.match(evidence, /needs\.plan\.outputs\.has_macos == 'true'/);
+  assert.match(evidence, /check-pr-status --workflow create/);
+  assert.match(evidence, /coverage: .*steps\.verify\.outputs\.coverage/);
+  assert.doesNotMatch(
+    evidence,
+    /continue-on-error|secrets\.|: write|environment:/,
   );
+  for (const id of ["windows-build", "create"])
+    assert.match(job(workflow, id), /needs\.required\.result == 'success'/);
 });
 
-test("native source verification declares one build slot on ARM64 and Intel", () => {
-  for (const [workflow, id] of [
-    ["verify", "macos-arm64"],
-    ["verify", "macos-compatibility"],
-    ["release-macos", "macos-arm64"],
-    ["release-macos", "macos-compatibility"],
-  ])
-    assert.match(job(read(workflow), id), /SITUATE_TOOL_BUILD_SLOTS: "1"/);
-});
-
-test("the Intel release job has more time for cold compilation than PR verification", () => {
-  assert.match(
-    job(read("release-macos"), "macos-compatibility"),
-    /^ {4}timeout-minutes: 75$/m,
+test("Verify aggregates native results without signing or uploading test evidence", () => {
+  const workflow = read("verify");
+  for (const id of ["macos-arm64", "macos-compatibility"])
+    assert.match(job(workflow, id), /SITUATE_TOOL_BUILD_SLOTS: "1"/);
+  const intel = job(workflow, "macos-compatibility");
+  assert.match(intel, /^ {4}timeout-minutes: 75$/m);
+  assert.doesNotMatch(intel, /release-build-cache|actions\/cache/);
+  assert.doesNotMatch(
+    workflow,
+    /attestations:|attest-build-provenance|id-token: write|outputs\.evidence|source-evidence/,
   );
-  assert.match(
-    job(read("verify"), "macos-compatibility"),
-    /^ {4}timeout-minutes: 60$/m,
-  );
+  assert.doesNotMatch(job(workflow, "required"), /upload-artifact|GH_TOKEN/);
 });
 
 test("only release creation restores Swift build state and saves it after a successful build", () => {
@@ -798,66 +799,20 @@ test("only release creation restores Swift build state and saves it after a succ
   );
 });
 
-test("only the release Intel lane persists its compiler cache after success and flush", () => {
-  const intel = job(read("release-macos"), "macos-compatibility");
-  assert.match(intel, /SITUATE_RELEASE_CACHE_SCOPE: intel-compatibility/);
-  for (const step of ["prepare", "plan", "start", "report"])
-    assert.match(
-      intel,
-      new RegExp(`run: node tools/release-build-cache.mjs ${step}`),
+test("Linux suites execute on the integrated release instead of reusing PR runs", () => {
+  const workflow = read("release-macos");
+  for (const id of ["frontend", "rust", "browser", "browser-webkit"]) {
+    const body = job(workflow, id);
+    assert.doesNotMatch(
+      body,
+      /steps\.reuse|source-reuse|GH_TOKEN|attestations:|pull-requests:/,
     );
-  assert.match(
-    intel,
-    /SITUATE_SCCACHE: .*steps\.cache_start\.outputs\.ready == 'true'/,
-  );
-  assert.match(
-    intel,
-    /steps\.lane\.outcome == 'success' && steps\.cache_report\.outputs\.flushed == 'true'/,
-  );
-  assert.doesNotMatch(
-    job(read("verify"), "macos-compatibility"),
-    /release-build-cache|actions\/cache/,
-  );
-});
-
-test("source reuse controllers can read merged pull-request associations", () => {
-  const text = read("release-macos");
-  for (const id of [
-    "frontend",
-    "rust",
-    "macos-arm64",
-    "browser",
-    "browser-webkit",
-  ]) {
-    const body = job(text, id);
-    assert.match(body, /pull-requests: read/);
-    assert.match(body, /attestations: read/);
-    assert.match(body, /actions: read/);
-    assert.doesNotMatch(body, /(?:pull-requests|attestations|actions): write/);
-    assert.match(body, /source-reuse --workflow create/);
+    assert.ok(body.includes(`actions lane --workflow create --lane ${id}`));
   }
-});
-
-test("source attestation binds the exact digest without interpreting an external relative path as a glob", () => {
-  const required = job(read("verify"), "required");
-  assert.match(
-    required,
-    /subject-digest: sha256:\$\{\{ steps\.evidence\.outputs\.sha256 \}\}/,
-  );
-  assert.match(required, /subject-name: evidence\.json/);
-  assert.doesNotMatch(required, /subject-path:/);
-  assert.match(
-    required,
-    /path: \$\{\{ runner\.temp \}\}\/source-verification-\$\{\{ github\.run_attempt \}\}\/evidence\.json/,
-  );
-  assert.ok(
-    required.indexOf("source-evidence --workflow") <
-      required.indexOf("actions/attest-build-provenance"),
-  );
-  assert.ok(
-    required.indexOf("actions/upload-artifact") <
-      required.indexOf("source-evidence-check --workflow"),
-  );
+  const controller = job(workflow, "pr-status");
+  for (const permission of ["actions", "pull-requests"])
+    assert.ok(controller.includes(`${permission}: read`));
+  assert.doesNotMatch(controller, /: write|attestations:/);
 });
 
 test("PR check covers draft, ready, fork and merge-queue events without path filtering or secrets", () => {
@@ -897,7 +852,7 @@ test("macOS release serializes planning through automatic publication and keeps 
   );
   assert.match(
     job(workflow, "create"),
-    /release_id: \$\{\{ steps\.github_release\.outcome == 'success' && steps\.github_release\.outputs\.release_id \|\| '' \}\}/,
+    /release_id: \$\{\{ steps\.attest_release\.outcome == 'success' && steps\.github_release\.outputs\.release_id \|\| '' \}\}/,
   );
   assert.match(publisher, /workflow_dispatch:/);
   assert.doesNotMatch(publisher, /workflow_run:|workflow_call:/);
@@ -911,6 +866,25 @@ test("macOS release serializes planning through automatic publication and keeps 
   }
 });
 
+test("release creation attests the qualified inventory and exact release ID before TestFlight", () => {
+  const creator = job(read("release-macos"), "create");
+  assert.match(creator, /id-token: write\n {6}attestations: write/);
+  assert.match(
+    creator,
+    /create-stage --stage qualify[\s\S]*?create-stage --stage github[\s\S]*?id: attest_release[\s\S]*?id: ios-build/,
+  );
+  const attest = creator.split("id: attest_release")[1].split("\n      - ")[0];
+  assert.match(attest, /uses: actions\/attest-build-provenance@[a-f0-9]{40}/);
+  assert.match(
+    attest,
+    /subject-digest: sha256:\$\{\{ steps\.github_release\.outputs\.evidence_sha256 \}\}/,
+  );
+  assert.match(
+    attest,
+    /subject-name: github-release-\$\{\{ steps\.github_release\.outputs\.release_id \}\}\.json/,
+  );
+});
+
 test("paused releases skip planning and source work", () => {
   const workflow = read("release-macos");
   const plan = job(workflow, "plan");
@@ -918,14 +892,10 @@ test("paused releases skip planning and source work", () => {
   assert.match(plan, /release-selection --workflow create/);
   assert.match(plan, /PIPELINE_RELEASE_ENABLED:.*vars\.MACOS_RELEASE_ENABLED/);
   assert.match(plan, /if: steps\.selection\.outputs\.enabled == 'true'/);
-  const sourceJobs = Object.entries(laneHosts)
-    .filter(
-      ([id, host]) =>
-        host !== "windows" &&
-        !["tooling-macos", "macos-code", "macos-native"].includes(id),
-    )
-    .map(([id]) => id);
-  for (const id of [...sourceJobs, "macos-arm64"]) {
+  const sourceJobs = Object.keys(laneHosts).filter(
+    (id) => laneHosts[id] === "linux",
+  );
+  for (const id of [...sourceJobs, "pr-status"]) {
     assert.match(job(workflow, id), /needs\.plan\.outputs\.enabled == 'true'/);
     assert.doesNotMatch(job(workflow, id), /concurrency:/);
   }
@@ -1009,14 +979,26 @@ test("the Slack failure notifier observes repository workflows on main", () => {
 test("automatic publication uses the same protected job as manual recovery", () => {
   const manual = job(read("publish-macos"), "publish");
   const automatic = job(read("release-macos"), "publish");
+  assert.match(automatic, /^ {4}runs-on: ubuntu-24\.04$/m);
   assert.match(automatic, /^ {4}environment: macos-publication$/m);
+  assert.match(automatic, /attestations: read/);
+  assert.doesNotMatch(automatic, /: write|id-token:/);
+  assert.match(
+    read("publish-macos"),
+    /verify_on_macos:\n +description: [^\n]+\n +type: boolean\n +default: false/,
+  );
   assert.doesNotMatch(automatic, /^ {4}uses:/m);
   assert.equal(
     automatic
       .replace(/^ {4}needs: create\n/m, "")
       .replace(/^ {4}if: .+\n/m, "")
       .replace("needs.create.outputs.release_id", "inputs.release_id"),
-    manual.replace(/^ {4}if: .+\n/m, ""),
+    manual
+      .replace(/^ {4}if: .+\n/m, "")
+      .replace(
+        "runs-on: ${{ inputs.verify_on_macos && 'macos-latest' || 'ubuntu-24.04' }}",
+        "runs-on: ubuntu-24.04",
+      ),
   );
   assert.equal(
     job(read("release-macos"), "notify-release"),
@@ -1482,7 +1464,11 @@ test("creator and publisher have gated execution paths with signing scoped to bu
   assert.doesNotMatch(creator, /PIPELINE_REQUIRE_LATEST_MAIN/);
   assert.match(publisher, /publish-prepare --workflow publish/);
   assert.match(publisher, /publish-run --workflow publish/);
-  assert.match(job(publisher, "publish"), /runs-on: macos-latest/);
+  assert.ok(
+    job(publisher, "publish").includes(
+      "runs-on: ${{ inputs.verify_on_macos && 'macos-latest' || 'ubuntu-24.04' }}",
+    ),
+  );
   assert.match(publisher, /APPLE_TEAM_ID:.*vars\.APPLE_TEAM_ID/);
   assert.doesNotMatch(
     creator.split("run: node tools/wait-for-hosting.mjs --probe")[0],

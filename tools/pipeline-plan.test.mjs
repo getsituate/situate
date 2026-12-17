@@ -289,14 +289,26 @@ test("app consumers and native harnesses have explicit host assignments", () => 
   assert.match(unknown.reasons[0], /Conservative/);
 });
 
-test("macOS compatibility selects the short desktop journey and only runs recognition for relevant PRs", () => {
+test("app PRs cover both Intel checks and all native suites required on main", () => {
   const selected = (path, mode) =>
     planPaths([path], { mode }).lanes.find(
       ({ id }) => id === "macos-compatibility",
     )?.suites;
-  assert.deepEqual(selected("client/app/src/App.vue", "verify"), [
-    "client-native-compatibility",
-  ]);
+  for (const path of [
+    "client/app/src/App.vue",
+    "client/scripts/apple-release.mjs",
+    "tools/native-vm.mjs",
+  ]) {
+    const native = (mode) =>
+      planPaths([path], { mode })
+        .lanes.filter(({ host }) => host === "macos")
+        .map(({ id, suites, timeoutSeconds }) => ({
+          id,
+          suites,
+          timeoutSeconds,
+        }));
+    assert.deepEqual(native("verify"), native("release"), path);
+  }
   assert.deepEqual(
     selected("client/app/src-tauri/src/dictation.rs", "verify"),
     ["client-native-compatibility", "client-dictation-recognition"],
@@ -369,7 +381,7 @@ test("editing the external sign-in page selects Edge on macOS", () => {
   const lane = edgeLane("client/app/tests/browser/auth-callback.spec.ts");
   assert.equal(lane?.id, "macos-code");
   assert.equal(lane.host, "macos");
-  assert.equal(edgeLane("client/app/src/App.vue"), undefined);
+  assert.equal(edgeLane("client/app/src/App.vue").id, "macos-code");
 });
 
 test("release-only browser selection still runs both product engines", () => {

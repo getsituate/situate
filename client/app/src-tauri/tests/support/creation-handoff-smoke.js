@@ -261,7 +261,19 @@
         !document.querySelector(".workspace-create, .unfolding-place"),
         "Reopening replayed creation",
       );
-      const before = await invoke("smoke_window_state");
+      let lastSize;
+      let stableSamples = 0;
+      const before = await smoke.wait(
+        async () => {
+          const state = await invoke("smoke_window_state");
+          const size = JSON.stringify(state.size);
+          stableSamples = size === lastSize ? stableSamples + 1 : 1;
+          lastSize = size;
+          return !state.fullscreen && stableSamples >= 3 && state;
+        },
+        "Window size did not settle after leaving fullscreen",
+        { interval: 100 },
+      );
       assert(
         before.title === `${initial.current.name} — Situate Smoke`,
         "Restored workspace window did not use the app name",

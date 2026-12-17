@@ -31,6 +31,7 @@ import TripView from "../duo-trip/TripView.vue";
 import ComponentLibraryView from "../component-library/ComponentLibraryView.vue";
 import AppSurface from "../components/AppSurface.vue";
 import FirstEntry from "../workspaces/FirstEntry.vue";
+import WorkspaceActionStatus from "../workspaces/WorkspaceActionStatus.vue";
 import FirstSetup from "../workspaces/FirstSetup.vue";
 import { finaleTiming } from "../workspaces/setup-journey/finale/score";
 import FileEditorView from "../editor/FileEditorView.vue";
@@ -74,6 +75,7 @@ import { useVisualViewport } from "../use-visual-viewport";
 import type { RunAction } from "../workspaces/api";
 import { workspaceFormServices } from "../workspaces/form-services";
 import { reduceSimulation, type Command, type Simulation } from "./simulation";
+import { currentScreen } from "./screen-controls";
 import { connect, viewport, type Transport } from "./transport";
 import PluginView from "../plugins/PluginView.vue";
 import ScheduledActivity from "../plugins/ScheduledActivity.vue";
@@ -483,6 +485,15 @@ const requests = new Map<
   string,
   { resolve: (ok: boolean) => void; epoch: number; host: string }
 >();
+const pendingEntry = computed(() => {
+  const s = state.value;
+  return s?.pending &&
+    ["selection", "creation", "first-entry", "removal"].includes(
+      currentScreen(s),
+    )
+    ? s.pending
+    : null;
+});
 const removing = computed(
   () =>
     state.value?.snapshot.known.find(
@@ -823,7 +834,7 @@ function openImport() {
         ref="sceneContent"
         class="scene-content"
         :class="{ 'with-handoff': firstDayHandoff }"
-        :inert="!!guide"
+        :inert="!!guide || !!pendingEntry"
         :aria-hidden="guide ? true : undefined"
       >
         <ConversationSetup
@@ -1471,6 +1482,11 @@ function openImport() {
           </AppSurface>
         </div>
       </div>
+      <WorkspaceActionStatus
+        v-if="pendingEntry"
+        :key="`${host}-${state.epoch}-${pendingEntry.request}`"
+        :action="pendingEntry.action"
+      />
       <DictationDialog
         v-if="state.dictationNavigation"
         :state="state.dictation"

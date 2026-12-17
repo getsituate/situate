@@ -44,6 +44,8 @@ import {
   qualifyPublicCompatibilityMigrations,
 } from "../../tools/published-migrations.mjs";
 import { compareVersions } from "../../tools/release-catalog.mjs";
+import { validateReleaseEvidence } from "../../tools/github-release.mjs";
+import { verifyReleaseAttestation } from "../../tools/source-verification-attestation.mjs";
 export { sshArguments } from "./transport.mjs";
 
 const compareCodeUnits = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -284,13 +286,27 @@ export function verifyDownloadReceipt(directory, manifest, receipt) {
   return identity;
 }
 
+export function verifyAttestedInventory(bytes, receipt) {
+  const evidence = validateReleaseEvidence(JSON.parse(bytes), receipt.identity);
+  const assets = receipt.assets
+    .filter(({ name }) => name !== "github-release.json")
+    .map(({ name, size, sha256 }) => ({ name, size, sha256 }));
+  if (
+    hash(bytes) !== receipt.evidenceSha256 ||
+    !isDeepStrictEqual(assets, evidence.assets)
+  )
+    throw new Error("Downloaded assets differ from the release inventory.");
+  verifyReleaseAttestation(bytes, receipt.identity);
+}
+
 export function verifyPublicationInputs(
   directory,
   manifest,
-  { action, releaseReceipt },
+  { action, releaseReceipt, platform = process.platform },
 ) {
   if (
-    (action === "publish" && !manifest.releaseInputs) ||
+    ((action === "publish" || platform === "linux") &&
+      !manifest.releaseInputs) ||
     (manifest.releaseInputs && !releaseReceipt)
   )
     throw new Error(
@@ -299,8 +315,14 @@ export function verifyPublicationInputs(
   if (!manifest.releaseInputs) return {};
   const receiptBytes = readMetadata(resolve(releaseReceipt));
   const receipt = JSON.parse(receiptBytes);
+  const releaseIdentity = verifyDownloadReceipt(directory, manifest, receipt);
+  if (platform === "linux")
+    verifyAttestedInventory(
+      readMetadata(join(directory, "github-release.json")),
+      receipt,
+    );
   return {
-    releaseIdentity: verifyDownloadReceipt(directory, manifest, receipt),
+    releaseIdentity,
     releaseReceiptSha256: hash(receiptBytes),
     ...(receipt.assets.some(({ name }) => name === "windows-release.json")
       ? { includesWindows: true }
@@ -484,7 +506,6 @@ export function assertReviewedRevision(
 }
 
 async function preflight(directory, revision, config) {
-  const env = environment();
   assertReviewedRevision(revision);
   const manifestBytes = readMetadata(join(directory, "manifest.json"));
   const manifest = JSON.parse(manifestBytes);
@@ -529,7 +550,6 @@ async function preflight(directory, revision, config) {
     verifyQualificationReceipt(directory, manifest, JSON.parse(receiptBytes));
     qualificationSha256 = hash(receiptBytes);
   }
-  await verifyDirectPayloads(directory, artifact, { env });
   return {
     manifest,
     artifact,
@@ -842,16 +862,22 @@ async function runPublication(
     );
   const { manifest, artifact, manifestSha256, qualificationSha256 } =
     await preflight(directory, values["reviewed-revision"], config);
+  if (process.platform !== "linux")
+    await verifyDirectPayloads(directory, artifact, { env: environment() });
   let releaseIdentity;
   let releaseReceiptSha256;
   let windows;
-  if (action === "publish" || action === "reconcile") {
+  if (
+    process.platform === "linux" ||
+    action === "publish" ||
+    action === "reconcile"
+  ) {
     const publication = verifyPublicationInputs(directory, manifest, {
       action,
       releaseReceipt: values["release-receipt"],
     });
     ({ releaseIdentity, releaseReceiptSha256 } = publication);
-    if (publication.includesWindows) {
+    if (publication.includesWindows && action !== "check") {
       if (!values.fresh)
         throw new Error(
           "Use the hosted publisher for a combined desktop release.",

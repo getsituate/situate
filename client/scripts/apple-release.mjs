@@ -23,6 +23,7 @@ import {
   resolve,
 } from "node:path";
 import { performance } from "node:perf_hooks";
+import timers from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { assertLocalPath } from "./ios-project-lock.mjs";
@@ -368,6 +369,39 @@ export async function inspectNotarization(
   return { ...entry, status: result.status, inspectionRequired: false };
 }
 
+async function waitForNotarization(id, settings, execute, options) {
+  const deadline = performance.now() + 30 * 60_000;
+  for (let attempt = 0; ; attempt++) {
+    const seconds = Math.ceil((deadline - performance.now()) / 1000);
+    if (seconds <= 0) throw new Error("Notarization wait timed out.");
+    try {
+      return await execute(
+        "xcrun",
+        [
+          "notarytool",
+          "wait",
+          id,
+          ...notaryAuthentication(settings),
+          "--timeout",
+          `${seconds}s`,
+          "--output-format",
+          "json",
+        ],
+        { ...options, capture: true },
+      );
+    } catch (error) {
+      const delay = 5000 * (attempt + 1);
+      if (
+        attempt >= 2 ||
+        performance.now() + delay >= deadline ||
+        !/NSURLErrorDomain Code=-(?:1001|1005|1009)\b/.test(error.message)
+      )
+        throw error;
+      await timers.setTimeout(delay, undefined, { signal: options.signal });
+    }
+  }
+}
+
 export async function notarize(
   path,
   settings,
@@ -436,20 +470,7 @@ export async function notarize(
     entry.status = "submitted";
     await save();
     const result = JSON.parse(
-      await execute(
-        "xcrun",
-        [
-          "notarytool",
-          "wait",
-          submission.id,
-          ...notaryAuthentication(settings),
-          "--timeout",
-          "30m",
-          "--output-format",
-          "json",
-        ],
-        { ...options, capture: true },
-      ),
+      await waitForNotarization(submission.id, settings, execute, options),
     );
     if (result.id !== submission.id)
       throw new Error("Notarization wait returned a different submission ID.");

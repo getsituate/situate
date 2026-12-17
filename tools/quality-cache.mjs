@@ -25,7 +25,7 @@ const digest = (content) => createHash("sha256").update(content).digest("hex");
 // and the type project. Changed ignore/type configs use the unpruned inventory.
 const exclusionConfigurations = {
   "eslint.config.mjs":
-    "5169211be95e12cfc556bcf44702c4c90980c7fdd785d4b372a00b9005fd7b31",
+    "dfafc64b74241673650fa7add11b50c26182b628a7fa35ffa6cfd5301ecdc5b3",
   "tsconfig.quality.json":
     "da8f95fb39c889521d9588eee7f3459b01b1a1fff8faef02184828a44b1112ab",
   ".prettierignore":

@@ -7,6 +7,10 @@ on:
         description: Exact completed GitHub Release ID
         required: true
         type: string
+      verify_on_macos:
+        description: Recheck Apple packages on macOS for a release without an attestation
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,7 +21,7 @@ jobs:
       group: situate-release-effects
       cancel-in-progress: false
     if: github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main'
-    runs-on: macos-latest
+    runs-on: ${{ inputs.verify_on_macos && 'macos-latest' || 'ubuntu-24.04' }}
     environment: macos-publication
     timeout-minutes: 60
     outputs:
@@ -25,6 +29,7 @@ jobs:
     permissions:
       contents: read
       deployments: read
+      attestations: read
     env:
       PIPELINE_RELEASE_ENABLED: ${{ vars.MACOS_PUBLICATION_ENABLED }}
       SITUATE_RELEASE_CONFIG_SHA256: ${{ vars.SITUATE_RELEASE_CONFIG_SHA256 }}

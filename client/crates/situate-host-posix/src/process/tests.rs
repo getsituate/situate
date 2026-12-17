@@ -135,7 +135,7 @@ async fn deadline_kills_background_writer_and_drains_partial_output() {
     let root = TempDir::new().unwrap();
     let mut command = request(
         root.path(),
-        "(sleep 1; printf escaped > late) & printf started; printf error >&2; wait",
+        "(sleep 1 && printf escaped > late) & printf started; printf error >&2; wait",
     );
     command.timeout_ms = 100;
     let result = run(command).await;
@@ -156,7 +156,7 @@ async fn cancellation_kills_owned_descendants_without_stopping_other_command() {
     let job = tokio::spawn(execute(
         request(
             cancelled.path(),
-            "(sleep 1; printf escaped > late) & printf ready > ready; wait",
+            "(sleep 1 && printf escaped > late) & printf ready > ready; wait",
         ),
         token.clone(),
     ));
@@ -190,7 +190,7 @@ async fn leader_exit_does_not_leave_background_writer_alive() {
         root.path(),
         "(
             for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-                (sleep 1; printf escaped > late) &
+                (sleep 1 && printf escaped > late) &
             done
             wait
         ) &
@@ -212,7 +212,7 @@ async fn abandoning_the_future_still_kills_ordinary_descendants() {
     let job = tokio::spawn(execute(
         request(
             root.path(),
-            "(sleep 1; printf escaped > late) & printf ready > ready; wait",
+            "(sleep 1 && printf escaped > late) & printf ready > ready; wait",
         ),
         CancellationToken::new(),
     ));
