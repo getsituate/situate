@@ -17,7 +17,6 @@ use std::{
 
 pub(in crate::content) mod addition;
 pub(in crate::content) mod transitions;
-pub(in crate::content) use transitions::incoming_path;
 
 /// Owns a private Git graph, not an active history or an installable snapshot.
 pub struct StagedRetainedMerge {

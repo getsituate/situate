@@ -277,12 +277,12 @@ impl ContentStore {
 
     pub fn resolved_revision_path(&self, path: &str, revision: &str) -> Result<String> {
         validate_path(path)?;
-        self.validated_revision(revision)?;
+        let anchor = self.validated_revision(revision)?.id();
         let mut path = path.to_owned();
         let mut found = false;
         let mut newer_completed = false;
         let mut resolved = None;
-        self.visit_local_history(|entry, _| {
+        self.visit_revision_history(Some(anchor), |entry, _| {
             if resolved.is_some() {
                 return Ok(());
             }

@@ -3,7 +3,8 @@ use crate::content::{
     Result,
     git_snapshot::invalid,
     history_records::{Envelope, Fact, Operation},
-    sync_conflicts::Window,
+    lineage::parent_index,
+    sync_conflicts::{Window, incoming_operations},
 };
 use git2::{ObjectType, Oid, Repository};
 use std::collections::BTreeSet;
@@ -77,8 +78,14 @@ fn verify_suffix(repo: &Repository, base: Oid, tip: Oid, writes: &BTreeSet<Strin
     let mut window = Window::<64>::default();
     while current.id() != base {
         window.step();
-        let fact = Envelope::read(&current)?.fact;
-        let parent = current.parent(0)?;
+        let index = parent_index(repo, &current, base)?;
+        let mut fact = Envelope::read(&current)?.fact;
+        if index == 1
+            && let Fact::Merge { operations, .. } = &mut fact
+        {
+            *operations = incoming_operations(repo, current.id())?;
+        }
+        let parent = current.parent(index)?;
         match &fact {
             Fact::Boundary {
                 operation, patches, ..

@@ -1,5 +1,5 @@
 use super::super::{
-    BlobSource, Choice,
+    BlobSource, Choice, Resolution,
     automatic::{automatic_choices, project_copy, proven_writes},
     named_copy, reviewed_layout, verified_blob,
 };
@@ -126,6 +126,16 @@ pub(in crate::content) fn replay(
             return Err(invalid());
         }
     }
+    Ok((
+        resolved_copies(plan, choices)?,
+        writes.into_iter().collect(),
+    ))
+}
+
+pub(super) fn resolved_copies(
+    plan: &ConflictPlan,
+    choices: Vec<Resolution>,
+) -> Result<Vec<ResolvedCopy>> {
     let mut copies = Vec::new();
     for resolution in choices {
         let Choice::KeepBoth { incoming_name } = resolution.choice else {
@@ -154,7 +164,7 @@ pub(in crate::content) fn replay(
     {
         return Err(invalid());
     }
-    Ok((copies, writes.into_iter().collect()))
+    Ok(copies)
 }
 
 #[derive(Debug)]

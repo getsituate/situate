@@ -1,5 +1,7 @@
 use super::*;
 
+mod offline;
+
 fn integrate(copies: &mut Copies) {
     let parents = [tip(&copies.writer), tip(&copies.other)];
     let stage = stage_pair(copies);

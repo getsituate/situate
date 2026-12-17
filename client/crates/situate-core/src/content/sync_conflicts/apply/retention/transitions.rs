@@ -1,7 +1,7 @@
-use super::super::automatic::separate_replacements;
+use super::super::automatic::{automatic_choices, separate_replacements};
 use crate::content::{
     Result,
-    history_records::{Operation, invalid},
+    history_records::{Envelope, Fact, Operation, invalid},
     paths,
     sync_conflicts::{ConflictPlan, Proposal, plan_conflicts},
 };
@@ -42,13 +42,18 @@ pub(in crate::content) fn displaced(plan: &ConflictPlan, peer: bool) -> BTreeSet
 // Compare identities, not the net tree diff: delete and recreate can leave
 // the same blob at the same path while invalidating every older selector.
 pub(in crate::content) fn structural(plan: &ConflictPlan) -> Result<Vec<Operation>> {
+    structural_from(plan, false)
+}
+
+fn structural_from(plan: &ConflictPlan, peer: bool) -> Result<Vec<Operation>> {
     let mut deletes = Vec::new();
     let mut moves = Vec::new();
     for row in &plan.entries {
-        let Some(local) = row.local.version() else {
+        let version = if peer { &row.incoming } else { &row.local };
+        let Some(version) = version.version() else {
             continue;
         };
-        let source = local.path.clone();
+        let source = version.path.clone();
         if matches!(row.proposal, Proposal::Remove) {
             paths::validate_portable_path(&source)?;
             deletes.push(Operation::Delete { source });
@@ -82,25 +87,24 @@ pub(super) fn moved_writes(plan: &ConflictPlan, writes: &mut BTreeSet<String>) -
     Ok(())
 }
 
-// The caller has already checked copy witnesses. Other incoming entries
-// follow the reviewed identity, including a deletion with immediate reuse.
-pub(in crate::content) fn incoming_path(
+// The envelope describes the first parent only. Replay the admitted
+// resolution to distinguish a move to a conflict copy from a replacement.
+pub(in crate::content) fn incoming(
     repo: &Repository,
-    local: Oid,
-    incoming: Oid,
-    path: &str,
-) -> Result<Option<String>> {
-    let plan = plan(repo, local, incoming)?;
-    let Some(row) = plan
-        .entries
-        .iter()
-        .find(|row| row.incoming.version().is_some_and(|v| v.path == path))
-    else {
-        return Ok(Some(path.into()));
+    merge: &git2::Commit<'_>,
+    mut plan: ConflictPlan,
+) -> Result<Vec<Operation>> {
+    let Fact::Merge { label, .. } = Envelope::read(merge)?.fact else {
+        return Err(invalid());
     };
-    match &row.proposal {
-        Proposal::Remove => Ok(None),
-        Proposal::Review(_) if row.local.version().is_none() => Ok(Some(path.into())),
-        proposal => Ok(Some(destination(proposal).ok_or_else(invalid)?.into())),
+    separate_replacements(&mut plan);
+    let mut operations = structural_from(&plan, true)?;
+    let choices = automatic_choices(repo, repo, &plan, &label).map_err(|_| invalid())?;
+    for copy in super::addition::resolved_copies(&plan, choices)? {
+        operations.push(Operation::Move {
+            source: copy.incoming_source_path,
+            destination: copy.copy_path,
+        });
     }
+    Ok(operations)
 }

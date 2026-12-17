@@ -1,6 +1,6 @@
 use super::*;
 use history_records::{Fact, Operation, below};
-use lineage::{ForwardRange, HistoryCommit};
+use lineage::{Ancestry, HistoryCommit};
 
 type State = Option<(String, Oid)>;
 
@@ -54,28 +54,10 @@ impl ContentStore {
         self.admit_lineage()?;
         let mut commit = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
         // Only a historical selection needs to replay descendants in chronological order.
-        let mut descendants = ForwardRange::new();
+        let mut descendants = Ancestry::default();
         if let Some(revision) = revision {
-            let mut retained = false;
-            while commit.id() != revision {
-                if commit.parent_count() == 0 && !retained {
-                    // A historical selection names its original branch, not
-                    // the later sibling or the current occupant of its path.
-                    let proofs = self.resolved_additions_for_references()?;
-                    let proof = self
-                        .retained_source(&proofs, revision)?
-                        .ok_or(ContentError::InvalidReview)?;
-                    commit = self.repo.find_commit(proof.incoming_source)?;
-                    descendants = ForwardRange::new();
-                    retained = true;
-                    continue;
-                }
-                if commit.parent_count() == 0 {
-                    return Err(ContentError::InvalidReview);
-                }
-                descendants.push(commit.id())?;
-                commit = commit.parent(0)?;
-            }
+            descendants = self.checked_ancestry(commit.id(), revision, |_| Ok(()))?;
+            commit = self.repo.find_commit(revision)?;
         }
         let mut entry = HistoryCommit::read(&self.repo, commit)?;
         let mut current = state(&entry.commit, path)?;
@@ -123,14 +105,17 @@ impl ContentStore {
         path: &str,
         anchor: &HistoryCommit<'_>,
         initial: &State,
-        descendants: ForwardRange,
+        descendants: Ancestry,
     ) -> Result<Vec<HistoryEntry>> {
         let mut result = Vec::new();
         let mut path = path.to_owned();
         let mut previous = initial.clone();
         let mut pending = affects_at_boundary(anchor, &path);
-        descendants.visit(&self.repo, &mut |id| {
-            let entry = HistoryCommit::read(&self.repo, self.repo.find_commit(id)?)?;
+        descendants.visit(&self.repo, |id, second| {
+            let mut entry = HistoryCommit::read(&self.repo, self.repo.find_commit(id)?)?;
+            if second {
+                entry.follow_incoming(&self.repo)?;
+            }
             // Validate the chain to HEAD, but never follow a reused path past deletion.
             if previous.is_none() {
                 return Ok(());

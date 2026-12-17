@@ -1,90 +1,134 @@
-use super::{ComparedEntry, EntryKind, EntryVersion, Fact, Operation, Result, Window, invalid};
-use crate::content::lineage::{Continuity, ForwardRange, HistoryCommit, trace_step};
+use super::{
+    ComparedEntry, ConflictRevisions, EntryKind, EntryVersion, Fact, Operation, Result, Window,
+    invalid,
+};
+use crate::content::lineage::{Ancestry, Continuity, HistoryCommit, trace_step};
 use git2::{Oid, Repository};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Leaves = BTreeMap<String, EntryVersion>;
 
-struct Cursor<'a> {
-    repo: &'a Repository,
-    id: Oid,
-    depth: usize,
+fn common_base(local: &Repository, left: Oid, incoming: &Repository, right: Oid) -> Result<Oid> {
+    let base = if std::ptr::eq(local, incoming) {
+        let bases = local.merge_bases(left, right)?;
+        let [base] = &bases[..] else {
+            return Err(invalid());
+        };
+        *base
+    } else {
+        shared_frontier(local, left, incoming, right)?
+    };
+    if base == left || base == right {
+        return Err(invalid());
+    }
+    Ok(base)
 }
 
-impl<'a> Cursor<'a> {
-    fn new(repo: &'a Repository, id: Oid) -> Self {
-        Self { repo, id, depth: 0 }
-    }
-
-    fn advance(&mut self) -> Result<bool> {
-        let commit = self.repo.find_commit(self.id)?;
-        match commit.parent_count() {
-            0 => return Ok(false),
-            1 | 2 => self.id = commit.parent_id(0)?,
-            _ => return Err(invalid()),
-        }
-        self.depth += 1;
-        if self.depth.is_multiple_of(256) {
-            std::thread::yield_now();
-        }
-        Ok(true)
-    }
-}
-
-// The two private ODBs need not contain each other's tip. On first-parent
-// chains, once both walks reach the same commit their depth difference
-// is fixed. Doubling the checkpoint interval finds that offset without a
-// visited set or walking the shared prefix back to the root.
-fn alignment(mut a: Cursor<'_>, mut b: Cursor<'_>) -> Result<(usize, usize)> {
-    let mut width = 1usize;
-    loop {
-        let left = (a.id, a.depth);
-        let right = (b.id, b.depth);
-        for _ in 0..width {
-            let advanced_a = a.advance()?;
-            let advanced_b = b.advance()?;
-            if a.id == b.id {
-                return Ok((a.depth, b.depth));
-            }
-            if a.id == right.0 {
-                return Ok((a.depth, right.1));
-            }
-            if b.id == left.0 {
-                return Ok((left.1, b.depth));
-            }
-            if !advanced_a && !advanced_b {
-                return Err(invalid());
-            }
-        }
-        width = width.checked_mul(2).ok_or_else(invalid)?;
-    }
-}
-
-pub(super) fn common_base(
+// The two private ODBs can have in-memory alternates and unrelated objects.
+// Stop each walk at a proven ancestor of the other tip, not just an ODB hit.
+fn shared_frontier(
     local: &Repository,
     left: Oid,
     incoming: &Repository,
     right: Oid,
 ) -> Result<Oid> {
-    let (a, b) = alignment(Cursor::new(local, left), Cursor::new(incoming, right))?;
-    let mut ours = Cursor::new(local, left);
-    let mut theirs = Cursor::new(incoming, right);
-    for _ in b..a {
-        ours.advance()?;
+    let database = local.odb()?;
+    let mut pending = vec![right];
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    let mut window = Window::<256>::default();
+    while let Some(id) = pending.pop() {
+        window.step();
+        if !seen.insert(id) {
+            continue;
+        }
+        if id == left || (database.exists(id) && local.graph_descendant_of(left, id)?) {
+            candidates.push(id);
+            continue;
+        }
+        let commit = incoming.find_commit(id)?;
+        if commit.parent_count() > 2 {
+            return Err(invalid());
+        }
+        pending.extend(commit.parent_ids());
     }
-    for _ in a..b {
-        theirs.advance()?;
+    // A shorter route through another parent can end at an older ancestor.
+    // Incomparable best bases require a virtual merge, not a tie-break by time.
+    let mut best = *candidates.first().ok_or_else(invalid)?;
+    for &id in &candidates[1..] {
+        if local.graph_descendant_of(id, best)? {
+            best = id;
+        }
     }
-    while ours.id != theirs.id {
-        if !ours.advance()? || !theirs.advance()? {
+    for id in candidates {
+        if id != best && !local.graph_descendant_of(best, id)? {
             return Err(invalid());
         }
     }
-    let base = ours.id;
-    if base == left || base == right {
-        return Err(invalid());
+    Ok(best)
+}
+
+pub(super) struct Divergence {
+    pub revisions: ConflictRevisions,
+    pub ours: Ancestry,
+    pub theirs: Ancestry,
+}
+
+impl Divergence {
+    pub fn new(local: &Repository, left: Oid, incoming: &Repository, right: Oid) -> Result<Self> {
+        let base = common_base(local, left, incoming, right)?;
+        Ok(Self {
+            revisions: ConflictRevisions {
+                base,
+                local: left,
+                incoming: right,
+            },
+            ours: ancestry(local, left, base)?,
+            theirs: ancestry(incoming, right, base)?,
+        })
     }
-    Ok(base)
+}
+
+fn ancestry(repo: &Repository, tip: Oid, base: Oid) -> Result<Ancestry> {
+    let mut window = Window::<256>::default();
+    Ancestry::between(repo, tip, base, |_| {
+        window.step();
+        Ok(())
+    })
+}
+
+pub(super) type IncomingEdges = HashMap<Oid, Vec<Operation>>;
+
+// Reconstruct only the second-parent edges crossed by the comparison. A
+// previous merge can itself depend on another such edge. Resolve these once,
+// oldest dependency first, without recursively verifying parent closures.
+pub(super) fn incoming_edges(
+    repo: &Repository,
+    ids: impl Iterator<Item = Oid>,
+    edges: &mut IncomingEdges,
+) -> Result<()> {
+    let mut pending: Vec<(Oid, Option<Divergence>)> = ids.map(|id| (id, None)).collect();
+    while let Some((id, ready)) = pending.pop() {
+        if edges.contains_key(&id) {
+            continue;
+        }
+        let merge = repo.find_commit(id)?;
+        if let Some(divergence) = ready {
+            let plan = super::compare_branches(repo, repo, divergence, edges)?;
+            let operations = super::apply::retention::transitions::incoming(repo, &merge, plan)?;
+            edges.insert(id, operations);
+        } else {
+            let divergence = Divergence::new(repo, merge.parent_id(0)?, repo, merge.parent_id(1)?)?;
+            let children: Vec<_> = divergence
+                .ours
+                .second_parent_merges()
+                .chain(divergence.theirs.second_parent_merges())
+                .collect();
+            pending.push((id, Some(divergence)));
+            pending.extend(children.into_iter().map(|child| (child, None)));
+        }
+    }
+    Ok(())
 }
 
 pub(super) struct Branch {
@@ -95,20 +139,13 @@ pub(super) struct Branch {
 
 pub(super) fn trace(
     repo: &Repository,
-    tip: Oid,
+    range: Ancestry,
+    edges: &IncomingEdges,
     base: Oid,
     originals: &Leaves,
     opposite: &Leaves,
     reservations: &mut Vec<(String, usize)>,
 ) -> Result<Branch> {
-    let mut range = ForwardRange::new();
-    let mut cursor = Cursor::new(repo, tip);
-    while cursor.id != base {
-        range.push(cursor.id)?;
-        if !cursor.advance()? {
-            return Err(invalid());
-        }
-    }
     let mut branch = Branch {
         tracked: originals
             .values()
@@ -130,9 +167,12 @@ pub(super) fn trace(
     let mut shared_boundary = matches!(shared.fact, Fact::Boundary { .. });
     let mut boundary = None;
     let mut window = Window::<64>::default();
-    range.visit(repo, &mut |id| {
+    range.visit(repo, |id, second| {
         window.step();
-        let entry = HistoryCommit::read_parent(repo, repo.find_commit(id)?)?;
+        let mut entry = HistoryCommit::read_parent(repo, repo.find_commit(id)?)?;
+        if second {
+            entry.use_incoming_operations(edges.get(&id).ok_or_else(invalid)?.clone())?;
+        }
         if std::mem::take(&mut shared_boundary) && !matches!(entry.fact, Fact::Completed { .. }) {
             return Err(invalid());
         }

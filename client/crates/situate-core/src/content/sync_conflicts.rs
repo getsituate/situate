@@ -127,14 +127,42 @@ pub fn plan_conflicts(
     if !local.is_bare() || !incoming.is_bare() {
         return Err(invalid());
     }
-    let base = branches::common_base(local, local_tip, incoming, incoming_tip)?;
+    let divergence = branches::Divergence::new(local, local_tip, incoming, incoming_tip)?;
+    let mut edges = branches::IncomingEdges::new();
+    branches::incoming_edges(local, divergence.ours.second_parent_merges(), &mut edges)?;
+    branches::incoming_edges(
+        incoming,
+        divergence.theirs.second_parent_merges(),
+        &mut edges,
+    )?;
+    compare_branches(local, incoming, divergence, &edges)
+}
+
+pub(super) fn incoming_operations(repo: &Repository, id: Oid) -> Result<Vec<Operation>> {
+    let mut edges = branches::IncomingEdges::new();
+    branches::incoming_edges(repo, std::iter::once(id), &mut edges)?;
+    edges.remove(&id).ok_or_else(invalid)
+}
+
+fn compare_branches(
+    local: &Repository,
+    incoming: &Repository,
+    divergence: branches::Divergence,
+    edges: &branches::IncomingEdges,
+) -> Result<ConflictPlan> {
+    let ConflictRevisions {
+        base,
+        local: local_tip,
+        incoming: incoming_tip,
+    } = divergence.revisions;
     let originals = leaf_versions(local, local.find_commit(base)?.tree_id())?;
     let mut left = leaf_versions(local, local.find_commit(local_tip)?.tree_id())?;
     let mut right = leaf_versions(incoming, incoming.find_commit(incoming_tip)?.tree_id())?;
     let mut reservations = Vec::new();
     let ours = branches::trace(
         local,
-        local_tip,
+        divergence.ours,
+        edges,
         base,
         &originals,
         &right,
@@ -142,7 +170,8 @@ pub fn plan_conflicts(
     )?;
     let theirs = branches::trace(
         incoming,
-        incoming_tip,
+        divergence.theirs,
+        edges,
         base,
         &originals,
         &left,
@@ -209,11 +238,7 @@ pub fn plan_conflicts(
             || matches!(entry.proposal, Proposal::Review(_))
     });
     Ok(ConflictPlan {
-        revisions: ConflictRevisions {
-            base,
-            local: local_tip,
-            incoming: incoming_tip,
-        },
+        revisions: divergence.revisions,
         entries,
     })
 }

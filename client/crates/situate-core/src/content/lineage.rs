@@ -172,6 +172,21 @@ pub(super) fn completed_with_budget(
 }
 
 impl<'repo> HistoryCommit<'repo> {
+    pub(super) fn follow_incoming(&mut self, repo: &Repository) -> Result<()> {
+        self.use_incoming_operations(super::sync_conflicts::incoming_operations(
+            repo,
+            self.commit.id(),
+        )?)
+    }
+
+    pub(super) fn use_incoming_operations(&mut self, incoming: Vec<Operation>) -> Result<()> {
+        let Fact::Merge { operations, .. } = &mut self.fact else {
+            return Err(invalid());
+        };
+        *operations = incoming;
+        Ok(())
+    }
+
     pub(super) fn operations(&self) -> &[Operation] {
         match &self.fact {
             Fact::Merge { operations, .. } => operations,
@@ -193,7 +208,7 @@ impl<'repo> HistoryCommit<'repo> {
         if self
             .operations()
             .iter()
-            .any(|op| matches!(op, Operation::Delete { source } if below(path, source)))
+            .any(|op| matches!(op, Operation::Delete { source } | Operation::Move { source, .. } if below(path, source)))
         {
             return None;
         }
@@ -295,8 +310,10 @@ fn visit_history<'repo>(
     repo: &'repo Repository,
     mut commit: git2::Commit<'repo>,
     mut budget: TraceBudget<'_>,
+    ancestry: &Ancestry,
     mut visit: impl FnMut(HistoryCommit<'repo>, &mut usize) -> Result<()>,
 ) -> Result<()> {
+    let mut incoming = ancestry.second_parent_merges().peekable();
     loop {
         budget.charge(&commit)?;
         let mut step = 100_000;
@@ -304,8 +321,11 @@ fn visit_history<'repo>(
             TraceBudget::Single => &mut step,
             TraceBudget::Bulk { remaining, .. } => &mut **remaining,
         };
-        let entry = HistoryCommit::read_with_budget(repo, commit, remaining)?;
-        let parent = if entry.commit.parent_count() != 0 {
+        let mut entry = HistoryCommit::read_with_budget(repo, commit, remaining)?;
+        let parent = if incoming.next_if_eq(&entry.commit.id()).is_some() {
+            entry.follow_incoming(repo)?;
+            Some(entry.commit.parent(1)?)
+        } else if entry.commit.parent_count() != 0 {
             Some(entry.commit.parent(0)?)
         } else {
             None
@@ -334,6 +354,7 @@ pub(super) fn validated_history_from<'repo>(
             metadata_remaining: &mut metadata_remaining,
             resume: false,
         },
+        &Ancestry::default(),
         |entry, _| {
             commits.push(entry);
             Ok(())
@@ -370,7 +391,7 @@ pub(super) fn trace_step(
         Fact::Merge { operations, .. } => operations.as_slice(),
         _ => &[],
     };
-    // Merge sources all name entries in the first parent. A destination
+    // Merge sources all name entries in the selected parent. A destination
     // must not be interpreted again as another operation's source.
     for operation in operations {
         match operation {
@@ -455,13 +476,21 @@ impl ContentStore {
         &'repo self,
         visit: impl FnMut(HistoryCommit<'repo>, &mut usize) -> Result<()>,
     ) -> Result<()> {
+        self.visit_revision_history(None, visit)
+    }
+
+    pub(super) fn visit_revision_history<'repo>(
+        &'repo self,
+        anchor: Option<Oid>,
+        visit: impl FnMut(HistoryCommit<'repo>, &mut usize) -> Result<()>,
+    ) -> Result<()> {
         self.admit_lineage()?;
-        visit_history(
-            &self.repo,
-            super::git_storage::file_head(&self.repo)?.peel_to_commit()?,
-            TraceBudget::Single,
-            visit,
-        )
+        let head = super::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let ancestry = match anchor {
+            Some(anchor) => self.checked_ancestry(head.id(), anchor, |_| Ok(()))?,
+            None => Ancestry::default(),
+        };
+        visit_history(&self.repo, head, TraceBudget::Single, &ancestry, visit)
     }
 
     #[cfg(test)]
@@ -546,16 +575,13 @@ impl ContentStore {
             resume: true,
         };
         // A directory cannot be redirected through a retained file copy.
-        if !matches!(
-            trace_group(
-                &self.repo,
-                active,
-                Oid::from_str(anchor)?,
-                &mut current,
-                &mut window
-            )?,
-            Trace::Present(())
-        ) || current != paths
+        if !trace_group(
+            self,
+            active,
+            Oid::from_str(anchor)?,
+            &mut current,
+            &mut window,
+        )? || current != paths
         {
             return Err(ContentError::InvalidReview);
         }
@@ -604,17 +630,11 @@ impl ContentStore {
         }
         let anchor = Oid::from_str(anchor)?;
         let active = super::git_storage::file_head(&self.repo)?.peel_to_commit()?;
-        let current = match trace_to(&self.repo, active.clone(), anchor, path, directory, budget)? {
-            Trace::Present(path) => path,
-            Trace::Absent => return Ok(None),
-            Trace::Foreign if !directory => {
-                let Some(path) = self.resolve_retained_copy(&active, anchor, path, budget)? else {
-                    return Ok(None);
-                };
-                path
-            }
-            Trace::Foreign => return Err(invalid()),
-        };
+        let mut paths = [(path.to_owned(), directory)];
+        if !trace_group(self, active, anchor, &mut paths, budget)? {
+            return Ok(None);
+        }
+        let [(current, _)] = paths;
         self.present_entry(current, directory)
     }
 
@@ -643,90 +663,24 @@ impl ContentStore {
         }
     }
 
-    pub(super) fn retained_source<'a>(
+    pub(super) fn checked_ancestry(
         &self,
-        proofs: &'a super::git_snapshot::ResolvedAdditions,
+        tip: Oid,
         anchor: Oid,
-    ) -> Result<Option<&'a crate::sync_git_snapshot::ResolvedAddition>> {
-        let mut selected = None;
-        for proof in proofs.values() {
-            if proof.incoming_source != anchor
-                && !self
-                    .repo
-                    .graph_descendant_of(proof.incoming_source, anchor)?
+        charge: impl FnMut(&git2::Commit<'_>) -> Result<()>,
+    ) -> Result<Ancestry> {
+        let range = Ancestry::between(&self.repo, tip, anchor, charge)?;
+        if !range.merges.is_empty() {
+            let proofs = self.resolved_additions_for_references()?;
+            if !range
+                .second_parent_merges()
+                .all(|id| proofs.contains_key(&id))
             {
-                continue;
-            }
-            // An inner merge can also reach the anchor through its second
-            // parent. Cross the innermost first-parent bridge first.
-            let mut cursor = self.repo.find_commit(proof.incoming_source)?;
-            while cursor.id() != anchor && cursor.parent_count() != 0 {
-                cursor = cursor.parent(0)?;
-            }
-            if cursor.id() != anchor {
-                continue;
-            }
-            if selected.replace(proof).is_some() {
                 return Err(invalid());
             }
         }
-
-        Ok(selected)
+        Ok(range)
     }
-
-    fn resolve_retained_copy(
-        &self,
-        active: &git2::Commit<'_>,
-        anchor: Oid,
-        path: &str,
-        budget: &mut TraceBudget<'_>,
-    ) -> Result<Option<String>> {
-        let proofs = self.resolved_additions_for_references()?;
-        let mut anchor = anchor;
-        let mut path = path.to_owned();
-        // A retained input can itself be a prior resolution. Cross only a
-        // unique verified bridge at a time; do not infer identity from bytes.
-        for _ in 0..proofs.len() {
-            let proof = self.retained_source(&proofs, anchor)?.ok_or_else(invalid)?;
-            let source = self.repo.find_commit(proof.incoming_source)?;
-            let source_path = match trace_to(&self.repo, source, anchor, &path, false, budget)? {
-                Trace::Foreign => return Err(invalid()),
-                Trace::Absent => return Ok(None),
-                Trace::Present(path) => path,
-            };
-            path = if let Some(copy) = proof
-                .copies
-                .iter()
-                .find(|copy| copy.incoming_source_path == source_path)
-            {
-                copy.copy_path.clone()
-            } else {
-                let Some(projected) = super::sync_conflicts::apply::retention::incoming_path(
-                    &self.repo,
-                    proof.local_predecessor,
-                    proof.incoming_source,
-                    &source_path,
-                )?
-                else {
-                    return Ok(None);
-                };
-                projected
-            };
-            anchor = proof.projection;
-            match trace_to(&self.repo, active.clone(), anchor, &path, false, budget)? {
-                Trace::Foreign => continue,
-                Trace::Absent => return Ok(None),
-                Trace::Present(path) => return Ok(Some(path)),
-            }
-        }
-        Err(invalid())
-    }
-}
-
-enum Trace<T = String> {
-    Present(T),
-    Absent,
-    Foreign,
 }
 
 const TRACE_WORK: usize = 100_000;
@@ -789,12 +743,93 @@ impl TraceBudget<'_> {
     }
 }
 
+// Prefer the first parent for shared ancestors: that is the branch whose
+// original occupant remains primary if a conflict produced a sibling.
+pub(super) fn parent_index(
+    repo: &Repository,
+    commit: &git2::Commit<'_>,
+    anchor: Oid,
+) -> Result<usize> {
+    match commit.parent_count() {
+        1 => Ok(0),
+        2 => {
+            if commit.parent_id(1)? == anchor {
+                return Ok(1);
+            }
+            let first = commit.parent_id(0)?;
+            Ok(usize::from(
+                first != anchor && !repo.graph_descendant_of(first, anchor)?,
+            ))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+// Compress linear stretches independently so stride expansion never crosses
+// a merge on the wrong parent.
+#[derive(Default)]
+pub(super) struct Ancestry {
+    linear: ForwardRange,
+    merges: Vec<(Oid, ForwardRange)>,
+}
+
+impl Ancestry {
+    pub(super) fn between(
+        repo: &Repository,
+        tip: Oid,
+        anchor: Oid,
+        mut charge: impl FnMut(&git2::Commit<'_>) -> Result<()>,
+    ) -> Result<Self> {
+        let mut range = Self::default();
+        let mut cursor = repo.find_commit(tip)?;
+        while cursor.id() != anchor {
+            charge(&cursor)?;
+            let parent = parent_index(repo, &cursor, anchor)?;
+            range.push(cursor.id(), parent)?;
+            cursor = cursor.parent(parent)?;
+        }
+        Ok(range)
+    }
+
+    fn push(&mut self, id: Oid, parent: usize) -> Result<()> {
+        if parent == 1 {
+            self.merges.push((id, std::mem::take(&mut self.linear)));
+            Ok(())
+        } else {
+            self.linear.push(id)
+        }
+    }
+
+    pub(super) fn second_parent_merges(&self) -> impl Iterator<Item = Oid> + '_ {
+        self.merges.iter().map(|(id, _)| *id)
+    }
+
+    pub(super) fn visit(
+        self,
+        repo: &Repository,
+        mut visit: impl FnMut(Oid, bool) -> Result<()>,
+    ) -> Result<()> {
+        self.linear.visit(repo, &mut |id| visit(id, false))?;
+        for (merge, range) in self.merges.into_iter().rev() {
+            visit(merge, true)?;
+            range.visit(repo, &mut |id| visit(id, false))?;
+        }
+        Ok(())
+    }
+}
+
 // Git links children to parents. Keep evenly spaced tips while walking backwards,
 // then expand one interval at a time to replay changes in chronological order.
 pub(super) struct ForwardRange {
     tips: Vec<Oid>,
     stride: usize,
     len: usize,
+}
+
+impl Default for ForwardRange {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ForwardRange {
@@ -845,65 +880,39 @@ impl ForwardRange {
     }
 }
 
-fn trace_to(
-    repo: &Repository,
-    commit: git2::Commit<'_>,
-    anchor: Oid,
-    path: &str,
-    directory: bool,
-    budget: &mut TraceBudget<'_>,
-) -> Result<Trace> {
-    let mut paths = [(path.to_owned(), directory)];
-    Ok(
-        match trace_group(repo, commit, anchor, &mut paths, budget)? {
-            Trace::Present(()) => {
-                let [(path, _)] = paths;
-                Trace::Present(path)
-            }
-            Trace::Absent => Trace::Absent,
-            Trace::Foreign => Trace::Foreign,
-        },
-    )
-}
-
 fn trace_group(
-    repo: &Repository,
-    mut commit: git2::Commit<'_>,
+    store: &ContentStore,
+    commit: git2::Commit<'_>,
     anchor: Oid,
     paths: &mut [(String, bool)],
     budget: &mut TraceBudget<'_>,
-) -> Result<Trace<()>> {
-    let mut descendants = ForwardRange::new();
-    let mut trace = loop {
-        budget.charge(&commit)?;
-        if commit.id() == anchor {
-            let entry = budget.read(repo, commit)?;
-            if matches!(entry.fact, Fact::Boundary { .. }) {
-                return Err(invalid());
-            }
-            let tree = entry.commit.tree()?;
-            budget.consume(paths.len(), 0)?;
-            for (path, directory) in paths.iter() {
-                let selected = tree.get_path(Path::new(path))?;
-                if !supported_mode(selected.filemode(), *directory) {
-                    return Err(invalid());
-                }
-            }
-            break Trace::Present(());
+) -> Result<bool> {
+    let repo = &store.repo;
+    let descendants = store.checked_ancestry(commit.id(), anchor, |entry| budget.charge(entry))?;
+    if !descendants.merges.is_empty() && paths.iter().any(|(_, directory)| *directory) {
+        return Err(invalid());
+    }
+    let commit = repo.find_commit(anchor)?;
+    budget.charge(&commit)?;
+    let entry = budget.read(repo, commit)?;
+    if matches!(entry.fact, Fact::Boundary { .. }) {
+        return Err(invalid());
+    }
+    let tree = entry.commit.tree()?;
+    budget.consume(paths.len(), 0)?;
+    for (path, directory) in paths.iter() {
+        let selected = tree.get_path(Path::new(path))?;
+        if !supported_mode(selected.filemode(), *directory) {
+            return Err(invalid());
         }
-        descendants.push(commit.id())?;
-        match commit.parent_count() {
-            0 => break Trace::Foreign,
-            1 | 2 => commit = commit.parent(0)?,
-            _ => return Err(invalid()),
-        }
-    };
+    }
 
+    let mut present = true;
     let path_count = paths.len();
     let mut checked_tree = None;
     let mut previous = None;
     let mut advance = |entry: HistoryCommit<'_>, next: Option<&Fact>| -> Result<()> {
-        if !matches!(trace, Trace::Present(())) {
+        if !present {
             return Ok(());
         }
         // Repeated observations of an unchanged tree cannot change a path.
@@ -929,7 +938,7 @@ fn trace_group(
             )? {
                 Continuity::Present => {}
                 Continuity::Deleted | Continuity::Missing => {
-                    trace = Trace::Absent;
+                    present = false;
                     break;
                 }
                 Continuity::Uncertain => {
@@ -941,10 +950,13 @@ fn trace_group(
         }
         Ok(())
     };
-    descendants.visit(repo, &mut |id| {
+    descendants.visit(repo, |id, second| {
         let commit = repo.find_commit(id)?;
         budget.consume(path_count, 0)?;
-        let entry = budget.read(repo, commit)?;
+        let mut entry = budget.read(repo, commit)?;
+        if second {
+            entry.follow_incoming(repo)?;
+        }
         if let Some(older) = previous.take() {
             advance(older, Some(&entry.fact))?;
         }
@@ -954,5 +966,5 @@ fn trace_group(
     if let Some(last) = previous {
         advance(last, None)?;
     }
-    Ok(trace)
+    Ok(present)
 }
