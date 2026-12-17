@@ -71,6 +71,7 @@ window.syncSmokeRestart = async ({
   const old = await references();
   const oldBinding = initial.bindingId;
   await mark("restart-review-folder");
+  await click("What the recovery key does");
   await click("Restart sync from a local copy");
   await heading("Restart synchronization?");
   check(currentFolder(openDialog()) === folder);
@@ -102,14 +103,14 @@ window.syncSmokeRestart = async ({
     await fixture("restartCode"),
   );
   await click("Verify code", openDialog());
-  await heading("Replace the old synced copy?");
+  await heading("Replace the old online copy?");
   const replacement = openDialog();
   check(currentFolder(replacement) === folder);
   check(
     (await binding()) === oldBinding && (await references()).copy === old.copy,
   );
 
-  await click("Replace synced copy", replacement);
+  await click("Replace online copy", replacement);
   await mark("restart-confirmed-replacement");
   await waitForRestart(
     () =>

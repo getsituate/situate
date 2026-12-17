@@ -121,6 +121,8 @@ const syncFlags = [
   "--sync-workspace-reconnect",
   "--sync-workspace-quota",
   "--sync-workspace-authorization",
+  "--sync-workspace-aging-small",
+  "--sync-workspace-aging-five-years",
   "--sync-workspace-restart",
   "--sync-workspace-copy-deletion",
   "--sync-workspace-account-deletion",
@@ -584,9 +586,9 @@ for (const [matches, authorization, reconnectOnly] of [
         assert.equal(await send("publisher ownerRenewed 1"), "!");
         assert.equal(await send("receiver peerLost 1"), "");
         assert.equal(await send("publisher ownerRenewed 1"), "");
-        assert.equal(await send("publisher fenced 1"), "!");
+        assert.equal(await send("publisher remoteSignOut 1"), "!");
         assert.equal(await send("receiver peerRenewed 1"), "");
-        assert.equal(await send("publisher fenced 1"), "");
+        assert.equal(await send("publisher remoteSignOut 1"), "");
         assert.equal(await send("receiver peerBlocked 1"), "!");
         assert.equal(await send("receiver peerTried 1"), "");
         assert.equal(await send("publisher ownerWrote 1"), "");
@@ -595,6 +597,9 @@ for (const [matches, authorization, reconnectOnly] of [
           /final check/,
         );
         assert.equal(await send("receiver peerBlocked 1"), "");
+        assert.equal(await send("publisher ownerReceived 1"), "!");
+        assert.equal(await send("receiver peerResumed 1"), "");
+        assert.equal(await send("publisher ownerReceived 1"), "");
         bridge.verifyAuthorizationComplete();
         assert.equal(await send("receiver offline 1"), "!");
         assert.deepEqual(checkpoints, [
@@ -605,10 +610,12 @@ for (const [matches, authorization, reconnectOnly] of [
           "peerLost",
           "ownerRenewed",
           "peerRenewed",
-          "fenced",
+          "remoteSignOut",
           "peerTried",
           "ownerWrote",
           "peerBlocked",
+          "peerResumed",
+          "ownerReceived",
         ]);
         assert.deepEqual(gate, []);
         return;

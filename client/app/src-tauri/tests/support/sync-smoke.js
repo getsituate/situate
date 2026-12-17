@@ -54,48 +54,22 @@
   const fixture = (action, key) => invoke("smoke_sync", { action, key });
   const signIn = async (
     creator,
-    {
-      accountPage = false,
-      emailAction = "email",
-      codeAction = "code",
-      allowCooldown = false,
-    } = {},
+    { accountPage = false, emailAction = "email", codeAction = "code" } = {},
   ) => {
     await mark("sign-in-address");
     await fill(
       'dialog[open] input[inputmode="email"]',
       await fixture(emailAction),
     );
-    const send = () =>
-      click(
-        accountPage ? "Send code" : "Sign in",
-        document.querySelector("dialog[open]"),
-      );
-    await send();
-    const signInResult = () =>
-      button("Verify code") ||
-      document.querySelector("dialog.error-dialog[open]");
-    const result = await wait(signInResult, "No sign-in result");
-    if (result.matches("dialog.error-dialog")) {
-      if (
-        !allowCooldown ||
-        !result.textContent.includes(
-          "Too many attempts. Wait a little before trying again.",
-        )
-      )
+    await click(
+      accountPage ? "Send code" : "Sign in",
+      document.querySelector("dialog[open]"),
+    );
+    await wait(() => {
+      if (document.querySelector("dialog.error-dialog[open]"))
         throw new Error("Sign-in reported an unexpected error");
-      await mark(
-        codeAction === "otherFreshCode"
-          ? "restore-reauthentication-throttled"
-          : "second-sign-in-throttled",
-      );
-      await click("Dismiss", result);
-      // Retry the same email only after the actual resend limit refused the first request.
-      await new Promise((resolve) => {
-        setTimeout(resolve, 61_000);
-      });
-      await send();
-    }
+      return button("Verify code");
+    }, "No sign-in result");
     await mark("sign-in-mail");
     await heading("Check your email");
     const code = await fixture(codeAction);
@@ -150,52 +124,31 @@
     invoke("workspace_sync_setup", { scope, request: { action: "status" } });
   const runtimeStatus = (scope) =>
     invoke("workspace_sync_runtime", { scope, request: { action: "status" } });
-  const devices = async () => {
-    await mark("read-device-list");
-    await wait(async () => {
-      const error = document.querySelector("dialog.error-dialog[open]");
-      if (error) {
-        const message = error.querySelector("p")?.textContent?.trim();
-        const category =
-          new Map([
-            [
-              "Another sync action is in progress. Try again when it’s finished.",
-              "busy",
-            ],
-            [
-              "Couldn’t check the synced copy. You can try checking again.",
-              "lookup",
-            ],
-            ["Couldn’t load the devices with sync access. Try again.", "list"],
-            [
-              "Sign in again with the account linked to this workspace.",
-              "sign-in-required",
-            ],
-          ]).get(message) ?? "other";
-        await mark(`device-list-error-${category}`);
-        throw new Error("Device management reported an error");
-      }
+  const onlineCopy = async () => {
+    await mark("check-online-copy");
+    await wait(() => {
       if (
+        document.querySelector("dialog.error-dialog[open]") ||
         visible(document.querySelector('dialog[open] input[inputmode="email"]'))
       )
-        throw new Error(
-          "Device management requested an email for a saved sign-in",
-        );
-      return [
-        ...document.querySelectorAll(
-          ".sync-management-devices .sync-identity-detail",
-        ),
-      ].some((node) => visible(node) && text(node) === "This Mac");
-    }, "The service did not list the current device");
+        throw new Error("Online copy management did not use the saved sign-in");
+      return button("Delete online copy");
+    }, "The online copy was not available");
   };
   const verifyLegacySignIn = async () => {
+    await onlineCopy();
+    await click("Appearance");
+    await heading("Appearance");
     await mark("hold-legacy-sign-in");
     await wait(
       async () => (await fixture("holdLegacySignIn")) === "held",
       "The account lease did not become available",
     );
     try {
-      await click("Manage synced copy");
+      await click("Synchronization");
+      await heading("Online copy");
+      await click("Sign in to manage the online copy");
+      await mark("legacy-enter-address");
       await fill(
         'dialog[open] input[inputmode="email"]',
         await fixture("email"),
@@ -215,11 +168,11 @@
     } finally {
       await fixture("releaseLegacySignIn");
     }
-    await mark("manage-devices-after-legacy-sign-in");
-    await devices();
+    await mark("review-online-copy-after-legacy-sign-in");
+    await onlineCopy();
     await fixture("assertSignInCount");
     await mark("review-account-from-workspace");
-    await click("Manage account");
+    await click("Situate account");
     const email = await fixture("email");
     const actions = await wait(
       () => button(`Account actions for ${email}`),
@@ -309,6 +262,18 @@
     const { request } = await observeSyncIpc("sync_restore", "access", () =>
       copies[0].click(),
     );
+    if (window.syncSmokeStep === "open-restored") {
+      await heading("This workspace is already on this Mac");
+      await mark("open-registered-copy");
+      await click("Open existing workspace");
+      return;
+    }
+    if (window.syncSmokeStep === "repeat-restore") {
+      await heading("This workspace is already on this Mac");
+      if (!button("Open existing workspace"))
+        throw new Error("Missing registered workspace");
+      await click("Download a new copy");
+    }
     await heading(
       unlocked
         ? "Choose where to save this workspace"
@@ -321,7 +286,7 @@
       throw new Error("The selected workspace name changed");
     return { copy: request.selected.copy.replaceAll("-", ""), name };
   };
-  const openCatalog = async ({ allowCooldown = false } = {}) => {
+  const openCatalog = async () => {
     await mark("restore-account");
     await wait(() => {
       document.querySelector(".unfolding-place button.skip")?.click();
@@ -331,7 +296,7 @@
       await click("Application actions");
       await click("Situate account");
       await click("Sign in");
-      await signIn(false, { accountPage: true, allowCooldown: true });
+      await signIn(false, { accountPage: true });
       const address = await fixture("email");
       await wait(
         () => button(`Account actions for ${address}`),
@@ -417,7 +382,6 @@
       await signIn(false, {
         emailAction: "otherEmail",
         codeAction: "otherFreshCode",
-        allowCooldown: true,
       });
 
       await mark("restore-empty-catalog-for-other-account");
@@ -453,9 +417,13 @@
       return original;
     }
     await click("Bring a workspace from sync");
-    if (window.syncSmokeStep === "resume-restore") {
+    if (
+      ["resume-restore", "repeat-restore", "open-restored"].includes(
+        window.syncSmokeStep,
+      )
+    ) {
       await click(await fixture("email"));
-    } else await signIn(false, { allowCooldown });
+    } else await signIn(false);
     await mark("restore-catalog");
     await heading("Synced workspaces");
   };
@@ -511,7 +479,7 @@
         return !document.querySelector(".restore");
       },
       "The restore chooser did not close",
-      { timeout: 60000 },
+      { timeout: window.syncSmokeAging ? 420000 : 60000 },
     );
   };
   try {
@@ -528,23 +496,31 @@
       deletion ||
       step === "restore" ||
       step === "resume-restore" ||
+      step === "repeat-restore" ||
+      step === "open-restored" ||
       step === "pair" ||
       reopening ||
       step === "restart-restore" ||
       step === "quota-restore";
     const state = await wait(async () => {
+      if (window.syncSmokeAging) checkpoint = "aging-readiness-snapshot";
       const snapshot = await invoke("workspace_snapshot");
+      if (window.syncSmokeAging)
+        checkpoint = snapshot.ready
+          ? "aging-readiness-window"
+          : "aging-readiness-startup";
       return (
         snapshot.ready &&
         (chooser ? !snapshot.current : snapshot.current) &&
         snapshot
       );
     }, "Native workspace window not ready");
+    if (window.syncSmokeAging) await mark(`aging-ready-${step}`);
     await invoke("smoke_window_state", { focus: true });
     if (reopening) {
       const name =
-        step === "folder-chooser" && state.known.length === 1
-          ? state.known[0].name
+        step === "folder-chooser"
+          ? state.known.find((entry) => entry.name !== "Second garden")?.name
           : step === "receiver-resume-chooser"
             ? "Paired garden"
             : step === "quota-local-chooser"
@@ -728,8 +704,16 @@
           if (
             retried ||
             !message?.includes("Synchronization is busy for this workspace.")
-          )
+          ) {
+            await mark(
+              retried
+                ? "replacement-retry-failed"
+                : message?.includes("Sign in again")
+                  ? "replacement-session-expired"
+                  : "replacement-preparation-error",
+            );
             throw new Error("Could not prepare key replacement");
+          }
           await mark("replacement-blocked-by-sync");
           await click("Dismiss", dialog);
           retried = true;
@@ -740,8 +724,11 @@
           const { status } = await runtimeStatus(state.current.id);
           if (status?.phase !== "quiet" || status.knownPending) return false;
           await click("Replace recovery key");
+          await mark("replacement-key-requested");
           preparing = true;
         }
+        if (document.querySelector('dialog[open] input[inputmode="email"]'))
+          checkpoint = "replacement-sign-in";
         return document.querySelector("dialog[open] .replacement-key");
       }, "The replacement key did not become available");
       await heading("Save the new recovery key");
@@ -862,9 +849,15 @@
         );
       }
       await settings();
-      await mark("manage-devices-after-process-restart");
-      await click("Manage synced copy");
-      await devices();
+      await mark("review-online-copy-after-process-restart");
+      await onlineCopy();
+      const email = await fixture("email");
+      await wait(
+        () =>
+          document.querySelector(".sync-status-card bdi")?.textContent ===
+          email,
+        "The status card did not show the linked account",
+      );
       await fixture("assertSignInCount");
       await mark("returning-background-sync");
       let previous;
@@ -894,6 +887,8 @@
       await mark("pilot");
       const pilotEnabled = await invoke("sync_pilot_preference");
       const reusesPreference =
+        step === "open-restored" ||
+        step === "repeat-restore" ||
         step === "resume-restore" ||
         (step === "copy-deletion" &&
           (await fixture("deletionPhase")) === "copy-deletion-reopen");
@@ -918,7 +913,7 @@
           throw new Error("Synthetic workspace is not available for setup");
         await mark("setup-settings");
         await settings();
-        await heading("Only on this device");
+        await heading("Sync is off on this device");
         await click("Set up synchronization");
         await signIn(true);
         await mark("confirm-recovery-key");
@@ -950,6 +945,7 @@
         );
         dialog.querySelector('[role="checkbox"], input[type=checkbox]').click();
         await mark("publication");
+        const uploadStart = window.syncSmokeAging && performance.now();
         await verifyPublication(state.current.id, dialog, async () => {
           await click("Start upload", dialog);
           checkpoint = "publication";
@@ -957,6 +953,10 @@
             stage: `sync-publication-form-${submission}`,
           });
         });
+        if (window.syncSmokeAging)
+          await mark(
+            `aging-first-sync-${Math.round(performance.now() - uploadStart)}`,
+          );
         if (step === "setup") {
           await verifyLegacySignIn();
         } else if (step === "restart") {
@@ -1006,6 +1006,16 @@
         return;
       } else {
         const original = await openCatalog();
+        if (step === "open-restored") {
+          await selectCatalogCopy(true);
+          return;
+        }
+        if (step === "repeat-restore") {
+          await mark("download-separate-workspace");
+          await selectCatalogCopy(true);
+          await download("Second garden");
+          return;
+        }
         if (step === "resume-restore") {
           const copy = await fixture("restoreCopy");
           await mark("reuse-workspace-access-after-restart");

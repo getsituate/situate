@@ -21,6 +21,12 @@ export async function buildApp(isolated, options, environment, signal) {
     environment.CARGO_BUILD_JOBS ??
     String(workerBudget(availableParallelism()));
   if (options.nativeSmoke) env.VITE_NATIVE_SMOKE = "1";
+  if (options.syncAging) {
+    // The local HTTPS smoke transport requires a debug-assertion build.
+    env.CARGO_PROFILE_DEV_OPT_LEVEL = "2";
+    env.CARGO_PROFILE_DEV_DEBUG = "0";
+    env.CARGO_PROFILE_DEV_DEBUG_ASSERTIONS = "true";
+  }
   if (options.syncWorkspaceOnly) {
     const { localSyncReleaseInputs } =
       await import("./local-sync-release-inputs.mjs");

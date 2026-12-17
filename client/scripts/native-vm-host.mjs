@@ -60,6 +60,7 @@ export async function runNativeVm(
           "build-timeout": 900,
           nativeSmoke: true,
         };
+  if (options.syncAging) options["build-timeout"] = 1800;
   if (kind === "agent" && options.provider !== "fixture")
     throw new Error("Native VM journeys require the fixture provider.");
   if (options.syncWorkspaceOnly) {

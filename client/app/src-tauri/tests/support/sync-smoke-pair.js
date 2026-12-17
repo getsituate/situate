@@ -1,5 +1,6 @@
 window.syncSmokePair = (() => {
   const { invoke, wait } = window.nativeSmokeWait;
+  const aging = window.syncSmokeAging;
   const seed = "The garden gate opens at ten.\n";
   // Cheap to generate, but large enough after compression to cut the payload stream.
   const addition = (() => {
@@ -65,7 +66,19 @@ window.syncSmokePair = (() => {
       publish: (field, value = "1") => request(field, value),
       take: (field, timeout = 60000) =>
         wait(() => request(field), "Other client did not reach rendezvous", {
-          timeout,
+          timeout:
+            aging &&
+            [
+              "references",
+              "signedOut",
+              "ownerBase",
+              "peerBase",
+              "ownerWrote",
+              "peerResumed",
+              "ownerReceived",
+            ].includes(field)
+              ? 540000
+              : timeout,
           interval: 200,
         }),
     };
@@ -127,7 +140,7 @@ window.syncSmokePair = (() => {
         );
       },
       "Synchronization did not settle",
-      { timeout: 60000, interval: 150 },
+      { timeout: aging ? 240000 : 60000, interval: 150 },
     );
   const mixedSettled = async (sync, previous) => {
     await sync("syncNow");
@@ -1006,7 +1019,7 @@ window.syncSmokePair = (() => {
     const [copy, device] = (await channel.take("references", 75000)).split(":");
     const workspaceName = "Garden";
     const deviceName = await fixture("hostname");
-    await openCatalog({ allowCooldown: true });
+    await openCatalog();
     const catalogCopy = await wait(
       () =>
         [...document.querySelectorAll(".restore-catalog li")].find(
@@ -1151,7 +1164,7 @@ window.syncSmokePair = (() => {
   ) {
     const owner = role === "publisher";
     const channel = wire(fixture);
-    const { id: scope, name } = state.current;
+    const { id: scope } = state.current;
     const sync = runtime(scope);
     const [copy, publisher] = (await channel.take("references")).split(":");
     const [peer] = (await channel.take("offer")).split(":");
@@ -1179,6 +1192,10 @@ window.syncSmokePair = (() => {
     };
     await checkIdentity();
     await read(scope, gate, seed);
+    if (aging && !owner) {
+      await aging.verify(scope, readText);
+      await mark("aging-restored-history");
+    }
     await channel.publish(owner ? "ownerBase" : "peerBase", baseline.bindingId);
     await channel.take("signedOut");
     await mark("authorization-session-lost");
@@ -1193,14 +1210,22 @@ window.syncSmokePair = (() => {
     await read(scope, gate, seed);
     await channel.publish(owner ? "ownerLost" : "peerLost");
     await channel.take(owner ? "peerLost" : "ownerRenewed", 155000);
-    sameCursor(
-      await wait(lost, "The other sign-in changed this device’s session"),
-    );
+    // Keep each paused state observable across two PostgreSQL polls before signing in again.
+    const checkPaused = async () => {
+      const until = performance.now() + 5000;
+      await wait(
+        async () => {
+          const status = await sync();
+          require(status.phase === "signInRequired");
+          sameCursor(status);
+          return performance.now() >= until;
+        },
+        "The signed-out workspace did not stay paused",
+        { interval: 500 },
+      );
+    };
+    await checkPaused();
 
-    // Both profiles use the same address, so each new code needs its own resend interval.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 61000);
-    });
     await mark("authorization-reauthenticate");
     await invoke("smoke_window_state", { focus: true });
     await click("Sign in to Situate");
@@ -1211,101 +1236,107 @@ window.syncSmokePair = (() => {
     await read(scope, gate, seed);
     await channel.publish(owner ? "ownerRenewed" : "peerRenewed");
 
-    const ownerEdit = "The garden gate is open for visitors.\n";
+    const ownerNote = "opening-hours.md";
+    const ownerEdit = "Open for visitors.\n";
     const peerEdit = "The garden gate needs a new latch.\n";
     if (owner) {
       await channel.take("peerRenewed", 155000);
-      await mark("authorization-fence-peer");
-      await click("Manage synced copy");
-      const rows = await wait(() => {
-        const entries = [
-          ...document.querySelectorAll(".sync-management-devices li"),
-        ].filter(visible);
-        return entries.length && entries;
-      }, "The original devices were not listed");
-      require(rows.length === 2);
-      const self = rows.find(
-        (row) => displayed(".sync-identity-detail", row) === "This Mac",
-      );
-      require(self && aliases(self)[0] === hostname);
-      await click(`Remove access for ${hostname}`);
-      await heading("Remove device access?");
-      const dialog = document.querySelector("dialog[open]");
-      require(
-        dialog.querySelector(".sync-management-scope strong").textContent ===
-          name,
-      );
-      require(aliases(dialog)[0] === hostname);
-      await click("Remove access", dialog);
+      await mark("authorization-sign-out-peer");
+      await click("Situate account");
+      const email = await fixture("email");
       await wait(
         () =>
-          [
-            ...document.querySelectorAll('.sync-management [role="status"]'),
-          ].some(
-            (node) =>
-              visible(node) &&
-              node.textContent.trim() ===
-                `${hostname} can no longer sync this workspace.`,
-          ),
-        "The exact peer fence was not confirmed",
+          document
+            .querySelector(".sign-ins button")
+            ?.getAttribute("aria-label") === `Account actions for ${email}`,
+        "The selected account was not listed",
       );
-      await channel.publish("fenced");
-      await mark("authorization-await-fenced-peer-check");
+      document.querySelector(".sign-ins button").click();
+      await click("Signed-in devices");
+      await heading("Signed-in devices");
+      const dialog = document.querySelector("dialog[open]");
+      const rows = await wait(() => {
+        const entries = [...dialog.querySelectorAll("li")].filter(visible);
+        return entries.length === 2 && entries;
+      }, "Both sessions were not listed");
+      const here = rows.find(
+        (row) => displayed(".sync-identity-detail", row) === "This device",
+      );
+      require(here && !here.querySelector("button"));
+      const other = rows.find((row) => row !== here);
+      const target = aliases(other)[0];
+      require(target.startsWith(hostname) && target !== aliases(here)[0]);
+      await click("Sign out", other);
+      await heading("Sign out on the selected device?");
+      require(
+        dialog.textContent.includes(email) && aliases(dialog)[0] === target,
+      );
+      await click("Sign out", dialog);
+      await wait(
+        () =>
+          displayed('[role="status"]', dialog) ===
+            "The selected sign-in has ended." &&
+          dialog.querySelectorAll("li").length === 1 &&
+          displayed(".sync-identity-detail", dialog) === "This device",
+        "Remote sign-out did not leave just this session",
+      );
+      await click("Close", dialog);
+      await channel.publish("remoteSignOut");
+      await mark("authorization-await-paused-peer");
       await channel.take("peerTried", 90000);
       await mark("authorization-owner-publish");
       await read(scope, gate, seed);
-      await edit(scope, gate, ownerEdit);
+      if (aging)
+        await aging.measure({ scope, click, sync, quiet, readText, mark });
+      await publishFile(scope, ownerNote, ownerEdit);
+      require((await sync()).bindingId === baseline.bindingId);
+      await read(scope, ownerNote, ownerEdit);
+      await channel.publish("ownerWrote");
+      await channel.take("peerBlocked", 90000);
+      const returnStart = aging && performance.now();
+      await channel.take("peerResumed", 155000);
+      await wait(
+        async () => (await readText(scope, gate)) === peerEdit,
+        "The original session did not receive the resumed peer's edit",
+        { timeout: aging ? 240000 : 60000, interval: 250 },
+      );
+      await quiet(sync);
+      if (aging)
+        await mark(
+          `aging-roundtrip-${Math.round(performance.now() - returnStart)}`,
+        );
+      await channel.publish("ownerReceived");
+    } else {
+      await channel.take("remoteSignOut");
+      await mark("authorization-peer-paused");
+      await heading("Sign in to continue syncing", 90000);
+      sameCursor(await wait(lost, "The peer still had a session"));
+      await edit(scope, gate, peerEdit);
+      await read(scope, gate, peerEdit);
+      await channel.publish("peerTried");
+      await channel.take("ownerWrote", 90000);
+      await checkPaused();
+      await read(scope, gate, peerEdit);
+      await channel.publish("peerBlocked");
+      await mark("authorization-resume-after-remote-sign-out");
+      await invoke("smoke_window_state", { focus: true });
+      await click("Sign in to Situate");
+      await signIn(false, { codeAction: "remoteSignInCode" });
+      const resumed = aging && performance.now();
       await quiet(
         sync,
         (status) => status.lastIntegratedAt > baseline.lastIntegratedAt,
       );
       require((await sync()).bindingId === baseline.bindingId);
-      await read(scope, gate, ownerEdit);
-      await channel.publish("ownerWrote");
-      await channel.take("peerBlocked", 90000);
-    } else {
-      await channel.take("fenced");
-      await mark("authorization-peer-publication-denied");
-      const checkAgain = async () => {
-        await heading("Previous synchronization unavailable", 90000);
-        const before = await sync();
-        require(before.reason === "accessUnknown");
-        await mark("authorization-check-fenced-access");
-        await click("Check access");
-        sameCursor(
-          await wait(
-            async () => {
-              const status = await sync();
-              return (
-                status.phase === "unavailable" &&
-                status.reason === "accessUnknown" &&
-                Number.isSafeInteger(status.checkId) &&
-                status.checkId !== before.checkId &&
-                status
-              );
-            },
-            "A fresh check did not leave the fenced device unavailable",
-            { timeout: 60000 },
-          ),
-        );
-        const error = await wait(
-          () => document.querySelector("dialog.error-dialog[open]"),
-          "The access check did not report the refusal",
-        );
-        require(
-          displayed("[role=alert]", error) ===
-            "Couldn’t check whether you can still sync this workspace.",
-        );
-        await click("Dismiss", error);
-        require((await invoke("workspace_snapshot")).current?.id === scope);
-        await read(scope, gate, peerEdit);
-      };
-      await edit(scope, gate, peerEdit);
-      await checkAgain();
-      await channel.publish("peerTried");
-      await channel.take("ownerWrote", 90000);
-      await checkAgain();
-      await channel.publish("peerBlocked");
+      await checkIdentity();
+      await read(scope, gate, peerEdit);
+      await read(scope, ownerNote, ownerEdit);
+      if (aging) {
+        await read(scope, "Daily.md", aging.expected);
+        await mark(`aging-catchup-${Math.round(performance.now() - resumed)}`);
+      }
+      await channel.publish("peerResumed");
+      await channel.take("ownerReceived", 90000);
     }
   }
 

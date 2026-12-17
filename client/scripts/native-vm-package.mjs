@@ -23,6 +23,7 @@ const scripts = [
   "native-smoke-sync-handoff.mjs",
   "native-smoke-sync.mjs",
   "native-smoke-sync-pair.mjs",
+  "native-smoke-sync-aging.mjs",
   "test-native.mjs",
   "document-source-fixtures.mjs",
   "test-agent-e2e.mjs",

@@ -132,6 +132,7 @@ export async function runNative(
     syncReconnect,
     syncQuota,
     syncAuthorization,
+    syncAging,
     syncRestart,
     syncDeletion,
     profile,
@@ -196,6 +197,7 @@ export async function runNative(
           owner: isolated.owner,
           sync,
           authorization: syncAuthorization,
+          ...(syncAging && { aging: syncAging }),
           reconnectOnly: syncReconnect,
         },
       });

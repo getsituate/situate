@@ -121,10 +121,12 @@ export async function pairBridge(
     peerLost: ["receiver", /^1$/, "signedOut"],
     ownerRenewed: ["publisher", /^1$/, "ownerLost", "peerLost"],
     peerRenewed: ["receiver", /^1$/, "ownerRenewed"],
-    fenced: ["publisher", /^1$/, "peerRenewed"],
-    peerTried: ["receiver", /^1$/, "fenced"],
+    remoteSignOut: ["publisher", /^1$/, "peerRenewed"],
+    peerTried: ["receiver", /^1$/, "remoteSignOut"],
     ownerWrote: ["publisher", /^1$/, "peerTried"],
     peerBlocked: ["receiver", /^1$/, "ownerWrote"],
+    peerResumed: ["receiver", /^1$/, "peerBlocked"],
+    ownerReceived: ["publisher", /^1$/, "peerResumed"],
   };
   const fields = {
     references: ["publisher", new RegExp(`^${reference}:${reference}$`)],
@@ -458,8 +460,8 @@ export async function pairBridge(
   return {
     verifyAuthorizationComplete() {
       assert.ok(
-        messages.has("peerBlocked"),
-        "The fenced device did not finish its final check",
+        messages.has("ownerReceived"),
+        "The reauthenticated device did not finish its final check",
       );
     },
     interruptedReceive() {
@@ -793,15 +795,26 @@ export function authorizationObservations(root) {
         "peerTried",
         "peerBlocked",
         "ownerWrote",
+        "peerResumed",
+        "ownerReceived",
       ].includes(stage)
     ) {
       const before = baseline.get(role);
       const after = await snapshot(role, before.binding);
-      if (stage === "ownerWrote") {
+      if (["ownerWrote", "ownerReceived", "peerResumed"].includes(stage)) {
         assert.equal(after.workspace, before.workspace);
         assert.ok(after.time > before.time);
         assert.notDeepEqual(after.integrated, before.integrated);
-        assert.equal(after.file, "The garden gate is open for visitors.\n");
+        assert.equal(
+          await readFile(join(after.workspace, "opening-hours.md"), "utf8"),
+          "Open for visitors.\n",
+        );
+        assert.equal(
+          after.file,
+          stage === "ownerWrote"
+            ? before.file
+            : "The garden gate needs a new latch.\n",
+        );
       } else {
         const file = ["peerTried", "peerBlocked"].includes(stage)
           ? "The garden gate needs a new latch.\n"
@@ -813,7 +826,14 @@ export function authorizationObservations(root) {
 }
 
 export async function runSyncPairSmoke(executable, { syncPair, signal }) {
-  const { root, owner, sync, authorization, reconnectOnly } = syncPair;
+  const { root, owner, sync, authorization, reconnectOnly, aging } = syncPair;
+  if (aging !== undefined) {
+    assert.ok(
+      authorization &&
+        !reconnectOnly &&
+        ["small", "five-years"].includes(aging),
+    );
+  }
   validateSyncHandoff(sync);
   const paths = syncSocketPaths(join(root, ".."));
   const resources = [];
@@ -900,17 +920,37 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
       createSyncProfile({ root, owner }, "publisher", publisher, mail, sync),
       createSyncProfile({ root, owner }, "receiver", receiver, mail, sync),
     ]);
+    let sample;
+    if (aging) {
+      const { fiveYearEdits, seedHistory } =
+        await import("./native-smoke-sync-aging.mjs");
+      const edits = aging === "five-years" ? fiveYearEdits : 0;
+      const start = performance.now();
+      ({ sample } = await seedHistory(profiles[0], edits, lifetime));
+      console.log(
+        "SITUATE_SMOKE_PROGRESS " +
+          JSON.stringify({
+            stage: "aging-history",
+            details: {
+              profile: aging,
+              edits,
+              ms: Math.round(performance.now() - start),
+            },
+          }),
+      );
+    }
     const launch = (role, directory, expectedBlockingStage) =>
       runSmokePhase(executable, {
         args: [`--sync-workspace-smoke=${role}`],
         env: {
           SITUATE_SMOKE_ROOT: directory,
+          SITUATE_SMOKE_AGING: aging ? `${aging}:${sample}` : "",
           SITUATE_SMOKE_SEED_PAIRED_PLUGIN:
             role === "publisher" && !authorization ? "1" : "",
           TMPDIR: join(directory, "scratch"),
         },
         phase: `synchronization ${role}`,
-        timeout: 390000,
+        timeout: aging ? 1500000 : 390000,
         signal: lifetime,
         expectedBlockingStage,
       });

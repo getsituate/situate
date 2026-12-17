@@ -34,7 +34,7 @@ window.waitForSyncSmokePublication = async ({
           return published && dialog === "no-dialog";
         },
         "First upload did not complete",
-        { timeout: 60000 },
+        { timeout: window.syncSmokeAging ? 420000 : 60000 },
       );
     } catch (error) {
       if (error?.name === "NativeSmokeTimeout") await report("wait-timeout");

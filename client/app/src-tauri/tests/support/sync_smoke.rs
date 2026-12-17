@@ -15,6 +15,9 @@ use tauri::{Manager, utils::config::AppDirectoriesOverride};
 
 use crate::sync_account::{Service, local_http::LocalHttp};
 
+#[path = "sync_smoke_aging.rs"]
+mod aging;
+
 const INVALID: &str = "Invalid synchronization smoke isolation";
 const MAIL: &str = "Could not read the synchronization smoke email";
 const SIGN_IN_SUBJECT: &str = "Situate sign-in code";
@@ -91,6 +94,8 @@ pub(crate) fn reuses_profile() -> bool {
                 | "receiver-resume"
                 | "resume-setup"
                 | "resume-restore"
+                | "repeat-restore"
+                | "open-restored"
                 | "quota-check"
                 | "quota-local"
                 | "copy-deletion-reopen"
@@ -146,6 +151,9 @@ pub(crate) fn publication_trace(stage: &'static str) {
 }
 
 pub(crate) fn watchdog_seconds() -> u64 {
+    if aging::profile().is_some() {
+        return 1480;
+    }
     if matches!(
         STEP.get().copied(),
         Some("publisher" | "receiver" | "receiver-resume")
@@ -185,6 +193,8 @@ pub(crate) fn prepare_context(
         "quota-restore" => "quota-restore",
         "restore" => "restore",
         "resume-restore" => "resume-restore",
+        "repeat-restore" => "repeat-restore",
+        "open-restored" => "open-restored",
         "restart" => "restart",
         "restart-restore" => "restart-restore",
         "copy-deletion" => "copy-deletion",
@@ -206,7 +216,8 @@ pub(crate) fn prepare_context(
         | "local-after-previous"
         | "replace-key"
         | "resume-setup" => "setup",
-        "resume-restore" | "previous-folder" | "local-after-folder" => "restore",
+        "resume-restore" | "repeat-restore" | "open-restored" | "previous-folder"
+        | "local-after-folder" => "restore",
         "quota-check" => "quota-setup",
         "quota-local" => "quota-restore",
         "receiver-resume" => "receiver",
@@ -231,6 +242,7 @@ pub(crate) fn prepare_context(
     {
         return Err(INVALID);
     }
+    aging::configure(step)?;
     STEP.set(step).map_err(|_| INVALID)?;
     context.config_mut().app.app_directories_override = Some(AppDirectoriesOverride::Root(root));
     Ok(())
@@ -334,6 +346,9 @@ pub(super) fn service(
         let location = situate_core::workspaces::create(root, "Garden")?;
         let path = Path::new(&location.handle);
         let _lease = crate::workspace_preparation::prepare_local(path)?;
+        if publisher() && aging::profile().is_some() {
+            aging::install(root, path)?;
+        }
         let mut files = situate_core::content::ContentStore::open(path)?;
         files.create_text("gate.md", "The garden gate opens at ten.\n")?;
         if STEP.get().copied() == Some("setup") {
@@ -348,6 +363,15 @@ pub(super) fn service(
             let conversations = situate_core::ai_storage::Storage::open(path, &location.id)?;
             seed_conversations(&conversations)?;
             seed_plugin_history(path, "garden-review")?;
+            // Publish from a workspace with a completed offline checkpoint
+            // and later settings changes, even on a fast first launch.
+            files.record_workspace(
+                &situate_core::workspace_history::WorkspaceSnapshot::capture(
+                    path,
+                    &location.id,
+                    root,
+                )?,
+            )?;
             let marker = path.join(".situate");
             fs::write(
                 marker.join("appearance.json"),
@@ -370,6 +394,9 @@ pub(super) fn service(
             seed_legacy_device_activation(path)?;
             let conversations = situate_core::ai_storage::Storage::open(path, &location.id)?;
             conversations.create_conversation("garden-00", "Earlier garden work")?;
+            if let Some(profile) = aging::profile() {
+                profile.populate(path, &conversations)?;
+            }
             seed_work_history(&conversations)?;
             if std::env::var("SITUATE_SMOKE_SEED_PAIRED_PLUGIN").as_deref() == Ok("1") {
                 seed_plugin_history(path, "initial-garden-review")?;
@@ -389,6 +416,9 @@ pub(super) fn service(
             ) {
                 return Err(INVALID.into());
             }
+        }
+        if aging::profile().is_some() {
+            super::progress("", "aging-open-start", serde_json::Value::Null);
         }
         let mut registry = situate_core::workspace_registry::Registry::default();
         registry.opened(location, true);
@@ -1193,7 +1223,7 @@ pub(super) async fn invoke(
         }
         (Some("receiver"), "main", "email") => Ok(handoff.email.clone()),
         (Some("receiver"), "main", "code") => code(&handoff, 2, None).await,
-        (Some("receiver"), label, "email") if label.starts_with("workspace-") => {
+        (Some("receiver" | "returning"), label, "email") if label.starts_with("workspace-") => {
             Ok(handoff.email.clone())
         }
         (Some(role @ ("publisher" | "receiver")), label, "reauthCode")
@@ -1201,6 +1231,9 @@ pub(super) async fn invoke(
         {
             let expected = if role == "publisher" { 3 } else { 4 };
             code(&handoff, expected, Some(SIGN_IN_SUBJECT)).await
+        }
+        (Some("receiver"), label, "remoteSignInCode") if label.starts_with("workspace-") => {
+            code(&handoff, 5, Some(SIGN_IN_SUBJECT)).await
         }
         (Some("receiver"), label, action @ ("saveFirstMixedChat" | "saveNextMixedChat"))
             if label.starts_with("workspace-") =>
@@ -1371,7 +1404,10 @@ pub(super) async fn invoke(
             code(&handoff, 1, Some(ACCOUNT_DELETION_SUBJECT)).await
         }
         (
-            Some("restore" | "resume-restore" | "restart-restore" | "quota-restore"),
+            Some(
+                "restore" | "resume-restore" | "repeat-restore" | "open-restored"
+                | "restart-restore" | "quota-restore",
+            ),
             "main",
             "email",
         ) => Ok(handoff.email.clone()),
@@ -1515,17 +1551,21 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
         (Some("replace-key"), label) if label.starts_with("workspace-") => "replace-key",
         (Some("restore"), "main") => "restore",
         (Some("resume-restore"), "main") => "resume-restore",
+        (Some("repeat-restore"), "main") => "repeat-restore",
+        (Some("open-restored"), "main") => "open-restored",
         (Some("restart-restore"), "main") => "restart-restore",
         (Some("copy-deletion" | "copy-deletion-reopen"), "main") => "copy-deletion",
         (Some("copy-deletion"), label) if label.starts_with("workspace-") => {
             "copy-deletion-restored"
         }
         (Some("account-deletion"), "main") => "account-deletion",
-        (Some("resume-restore" | "restart-restore" | "quota-restore"), label)
-            if label.starts_with("workspace-") =>
-        {
-            "restored"
-        }
+        (
+            Some(
+                "resume-restore" | "repeat-restore" | "open-restored" | "restart-restore"
+                | "quota-restore",
+            ),
+            label,
+        ) if label.starts_with("workspace-") => "restored",
         (Some("restart"), label) if label.starts_with("workspace-") => "restart",
         (Some("publisher"), label) if label.starts_with("workspace-") => "publisher",
         (Some("receiver"), "main") => "pair",
@@ -1554,8 +1594,15 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
     } else {
         ""
     };
+    let aging = aging::profile().map_or_else(String::new, |profile| {
+        format!(
+            "window.syncSmokeAging = {};\n{}",
+            serde_json::json!(profile),
+            include_str!("sync-smoke-aging.js")
+        )
+    });
     webview.eval(format!(
-        "window.syncSmokeStep = '{view}';\n{pair}\n{restart}\n{deletion}\n{}\n{}",
+        "window.syncSmokeStep = '{view}';\n{aging}\n{pair}\n{restart}\n{deletion}\n{}\n{}",
         include_str!("sync-smoke-publication.js"),
         include_str!("sync-smoke.js")
     ))

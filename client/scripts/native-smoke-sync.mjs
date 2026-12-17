@@ -13,7 +13,6 @@ import {
 import { createServer, createConnection } from "node:net";
 import { once } from "node:events";
 import { basename, dirname, join, relative } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import {
@@ -323,10 +322,6 @@ export async function runSyncWorkspaceSmoke(
           : step === "resume-restore"
             ? join(isolated.root, "restore")
             : await createSyncProfile(isolated, step, api, mail, sync);
-      if (step === next && step !== "restore") {
-        // Requesting another code for the same address has a 60-second cooldown.
-        await delay(61000, undefined, { signal: options.signal });
-      }
       const interrupt = step === "setup" && resumeFirstUpload;
       if (step === "resume-restore") {
         // The cold cache receives each unit after the client authenticates and stages it.
@@ -550,12 +545,21 @@ export async function runSyncWorkspaceSmoke(
       }
     }
     const records = ["workspace.json", "localization.json"];
-    if (creator === "setup")
-      records.push(
-        "appearance.json",
-        "keyboard-shortcuts.json",
-        "history.git/refs/heads/main",
-      );
+    if (creator === "setup") {
+      // The publisher can checkpoint again after upload. The restored file
+      // revision must match, even if the two local workspace tips differ.
+      const files = "history.git/refs/situate/files";
+      records.push("appearance.json", "keyboard-shortcuts.json", files);
+      for (const workspace of [source, installed]) {
+        const marker = join(workspace, ".situate");
+        const tip = await readFile(
+          join(marker, "history.git/refs/heads/main"),
+          "utf8",
+        );
+        assert.match(tip, /^[0-9a-f]{40}\n$/u);
+        assert.notEqual(tip, await readFile(join(marker, files), "utf8"));
+      }
+    }
     for (const record of records) {
       assert.deepEqual(
         await readFile(join(installed, ".situate", record)),
@@ -572,15 +576,25 @@ export async function runSyncWorkspaceSmoke(
         false,
         "The returning publisher requested snapshot payloads.",
       );
-      async function verifyLocalChoice(profile, workspace, replaced) {
+      async function verifyLocalChoice(
+        profile,
+        workspace,
+        replaced,
+        priorRecord,
+      ) {
         const bindings = join(profile, "sync-bindings-v1");
         const records = (await readdir(bindings)).filter((name) =>
           /^[0-9a-f]{64}\.json$/u.test(name),
         );
-        assert.equal(records.length, 1, "Expected one active source binding");
-        const [record] = records;
+        assert.equal(records.length, priorRecord ? 2 : 1);
+        const record = priorRecord ?? records[0];
         const originalBinding = await readFile(join(bindings, record));
-        const originalCursor = await soleCursorBytes(profile);
+        const cursor = join(
+          profile,
+          "sync-integration-v2",
+          JSON.parse(originalBinding).id,
+        );
+        const originalCursor = await readFile(cursor);
         const handoff = join(profile, "sync-smoke.json");
         const original = await readFile(handoff);
         const note = join(workspace, "local-only.md");
@@ -623,13 +637,77 @@ export async function runSyncWorkspaceSmoke(
           await readFile(join(bindings, archived[0])),
           originalBinding,
         );
-        assert.deepEqual(await soleCursorBytes(profile), originalCursor);
+        assert.deepEqual(await readFile(cursor), originalCursor);
         assert.deepEqual(await readFile(note), local);
         console.log(
           "The unavailable connection was retired offline; the original checkpoint and unsynced file survived.",
         );
       }
       await verifyLocalChoice(setupDirectory, source, false);
+      const registryFile = join(restoredRoot, "workspaces-v1.json");
+      const registry = JSON.parse(await readFile(registryFile));
+      registry.restore = [];
+      await writeFile(registryFile, JSON.stringify(registry));
+      const bindings = join(restoredRoot, "sync-bindings-v1");
+      const [record] = (await readdir(bindings)).filter((name) =>
+        /^[0-9a-f]{64}\.json$/u.test(name),
+      );
+      const originalBinding = await readFile(join(bindings, record));
+      const { id } = JSON.parse(originalBinding);
+      const note = join(installed, "unpublished.md");
+      await writeFile(note, "Only in the original", { flag: "wx" });
+      const evidence = [
+        join(bindings, record),
+        join(restoredRoot, "sync-pins", id + ".pin"),
+        join(restoredRoot, "sync-integration-v2", id),
+        join(
+          restoredRoot,
+          ".sync-workspace-stage-v1",
+          "install-" + id,
+          "install-v1.json",
+        ),
+        note,
+      ];
+      const snapshot = () =>
+        Promise.all(evidence.map((file) => readFile(file)));
+      const before = await snapshot();
+      api.setOnline(true);
+      await runStep("repeat-restore", restoredRoot);
+      const repeated = JSON.parse(await readFile(registryFile));
+      assert.equal(repeated.known.length, 2);
+      const second = repeated.known.find(
+        (entry) => entry.name === "Second garden",
+      );
+      assert.ok(
+        second && repeated.known.some((entry) => entry.id === known[0].id),
+      );
+      await checkGardenBytes(second.handle);
+      await assert.rejects(lstat(join(second.handle, "unpublished.md")), {
+        code: "ENOENT",
+      });
+      assert.deepEqual(await snapshot(), before);
+      const secondRecord = (await readdir(bindings)).find(
+        (name) => name !== record && /^[0-9a-f]{64}\.json$/u.test(name),
+      );
+      const sibling = JSON.parse(await readFile(join(bindings, secondRecord)));
+      assert.notEqual(sibling.id, id);
+      assert.equal(
+        sibling.origin.copy,
+        JSON.parse(originalBinding).origin.copy,
+      );
+      await lstat(join(restoredRoot, "sync-integration-v2", sibling.id));
+      console.log(
+        "Separate download preserved the first folder, pin, cursor, binding and receipt.",
+      );
+      repeated.restore = [];
+      await writeFile(registryFile, JSON.stringify(repeated));
+      await runStep("open-restored", restoredRoot);
+      const reopened = JSON.parse(await readFile(registryFile));
+      assert.equal(reopened.known.length, 2);
+      assert.deepEqual(reopened.restore, [second]);
+      assert.deepEqual(await snapshot(), before);
+      reopened.restore = [];
+      await writeFile(registryFile, JSON.stringify(reopened));
       const prior = join(dirname(installed), "Prior garden");
       await rename(installed, prior);
       await cp(prior, installed, {
@@ -639,7 +717,7 @@ export async function runSyncWorkspaceSmoke(
         verbatimSymlinks: true,
       });
       assert.notEqual((await lstat(installed)).ino, (await lstat(prior)).ino);
-      await verifyLocalChoice(restoredRoot, installed, true);
+      await verifyLocalChoice(restoredRoot, installed, true, record);
       await checkGardenBytes(prior);
       await checkGardenBytes(installed);
     }

@@ -13,10 +13,10 @@ window.syncSmokeDeletion = async ({
   const accountDeletion = step === "account-deletion";
   const title = accountDeletion
     ? "Delete Situate account?"
-    : "Delete synced copy?";
-  const action = accountDeletion ? "Delete account" : "Delete synced copy";
+    : "Delete online copy?";
+  const action = accountDeletion ? "Delete account" : "Delete online copy";
   const deleted =
-    "Synced copy deleted. Local files and changes stay on their devices.";
+    "Online copy deleted. Local files and changes stay on their devices.";
   const reopening =
     !accountDeletion &&
     (await fixture("deletionPhase")) === "copy-deletion-reopen";
@@ -246,14 +246,12 @@ window.syncSmokeDeletion = async ({
       );
       check(displayName(selected.closest("li")) === copyName);
       selected.click();
-      await heading("Synced copy");
+      await heading("Online copy");
       if (locked) {
-        const devices = await ready("devices-without-an-unlocked-copy", () => {
-          const entries = Array.from(
-            management()?.querySelectorAll(".sync-management-devices li") ?? [],
-          );
-          return entries.length && entries;
-        });
+        await mark("manage-online-copy-without-unlocking");
+        await ready("online-copy-available", () =>
+          enabled(action, management()),
+        );
         const receiver = await invoke("workspace_snapshot");
         check(
           receiver.ready &&
@@ -261,29 +259,7 @@ window.syncSmokeDeletion = async ({
             !receiver.open.length &&
             !receiver.known.length,
         );
-        check(
-          devices.length === 1 &&
-            !devices[0].querySelector(".sync-identity-detail"),
-        );
-        await mark("revoke-access-without-an-unlocked-copy");
-        await click("Remove access", devices[0]);
-        await heading("Remove device access?");
-        await click("Remove access", openDialog());
-        await ready("acknowledge-fence-without-a-copy", () =>
-          enabled("Done", management()),
-        );
-        await click("Done", management());
-        await ready("reload-device-access-after-fence", () =>
-          enabled("Reload devices", management()),
-        );
-        await click("Reload devices", management());
-        await ready("revoked-device-is-not-listed", () =>
-          shows(
-            ".sync-management p",
-            "No devices have sync access to this workspace.",
-          ),
-        );
-        check((await invoke("workspace_snapshot")).known.length === 0);
+        check(!management().querySelector(".sync-management-devices"));
       }
       await click(action);
       await heading(title);
@@ -334,7 +310,7 @@ window.syncSmokeDeletion = async ({
   await click("Continue to verification", openDialog());
   await mark("deletion-verify-code");
   await heading(
-    accountDeletion ? "Verify account deletion" : "Verify synced copy deletion",
+    accountDeletion ? "Verify account deletion" : "Verify online copy deletion",
   );
   await fill(
     'dialog[open] input[autocomplete="one-time-code"]',
