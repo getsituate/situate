@@ -271,6 +271,80 @@ test("first install confirms once during a pending launch and drains the confirm
   ]);
 });
 
+test("first launch waits for a late dialog but never repeats a possible press", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const outcome of [
+    "confirmed",
+    "press-unknown",
+    "unexpected",
+    "unavailable",
+  ]) {
+    const calls = [];
+    const native = Promise.withResolvers();
+    const execute = createQualificationProcess({
+      launchConsent: (mode) => {
+        calls.push(mode);
+        return calls.length < 3 ? "absent" : outcome;
+      },
+      execute: () => native.promise,
+    });
+    const pending = execute("open", ["-n", "/synthetic/Situate.app"], {
+      confirmFirstLaunch: true,
+    });
+    await new Promise(setImmediate);
+    for (const ms of [4000, 1000, 2000]) {
+      t.mock.timers.tick(ms);
+      await new Promise(setImmediate);
+    }
+    native.resolve("");
+    if (outcome === "confirmed") await pending;
+    else await assert.rejects(pending, /launch: nonzero/);
+    assert.deepEqual(calls, ["baseline", "confirm", "confirm"]);
+  }
+});
+
+for (const stop of ["exit", "timeout", "cancelled"]) {
+  test(`first launch stops polling on ${stop} even when the pending query returns absent`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const deadline = new AbortController();
+    const caller = new AbortController();
+    const query = Promise.withResolvers();
+    const native = Promise.withResolvers();
+    let exit;
+    let queries = 0;
+    const execute = createQualificationProcess({
+      deadline: () => deadline.signal,
+      launchConsent: (mode) => {
+        if (mode === "baseline") return "absent";
+        queries++;
+        return query.promise;
+      },
+      execute: (_command, _args, options) => {
+        exit = options.onExit;
+        return native.promise;
+      },
+    });
+    const pending = execute("open", ["-n", "/synthetic/Situate.app"], {
+      confirmFirstLaunch: true,
+      signal: caller.signal,
+    });
+    await new Promise(setImmediate);
+    t.mock.timers.tick(4000);
+    await new Promise(setImmediate);
+    if (stop === "exit") exit({ code: 0, signal: null });
+    else if (stop === "timeout") deadline.abort();
+    else caller.abort();
+    query.resolve("absent");
+    await new Promise(setImmediate);
+    t.mock.timers.tick(2000);
+    await new Promise(setImmediate);
+    native.resolve("");
+    if (stop === "exit") await pending;
+    else await assert.rejects(pending, { qualificationStatus: stop });
+    assert.equal(queries, 1);
+  });
+}
+
 test("unknown baseline prevents launch and a fast launch does not trigger a press", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let launches = 0;

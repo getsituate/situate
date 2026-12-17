@@ -51,22 +51,87 @@ function ghFailureReason(result) {
     : (result.error?.code ?? result.signal ?? `gh exit ${result.status}`);
 }
 
-function checkArtifactProducer(gh, name) {
-  const result = spawnSync(
-    gh,
-    [
-      "api",
-      `repos/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`,
-    ],
-    { timeout: 30_000, encoding: "utf8" },
+const gh =
+  process.platform === "win32"
+    ? windowsInstallationPath(env.ProgramFiles, "GitHub CLI", "gh.exe")
+    : process.platform === "darwin"
+      ? "/opt/homebrew/bin/gh"
+      : "/usr/bin/gh";
+const attemptJobs = `actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+
+function api(path) {
+  return spawnSync(gh, ["api", `repos/${env.GITHUB_REPOSITORY}/${path}`], {
+    timeout: 30_000,
+    encoding: "utf8",
+  });
+}
+
+function checkRunnerLoss() {
+  const result = api(attemptJobs);
+  assert.equal(
+    result.status,
+    0,
+    `Cannot verify Windows job (${ghFailureReason(result)}).`,
   );
+  const matches = JSON.parse(result.stdout).jobs.filter(
+    (job) => job.name === producer["windows-qualification"],
+  );
+  const [job] = matches;
+  assert(
+    matches.length === 1 &&
+      job.status === "completed" &&
+      job.conclusion === "failure" &&
+      job.head_sha === env.GITHUB_SHA &&
+      Number.isSafeInteger(job.id) &&
+      job.steps.some(
+        (step) =>
+          step.name === "Run ./tools/test-windows-arm64.ps1" &&
+          step.status === "in_progress" &&
+          step.conclusion === null,
+      ) &&
+      job.steps.every(
+        (step) => step.conclusion === null || step.conclusion === "success",
+      ),
+    "Retry requires an interrupted Windows ARM64 test step with no recorded failure.",
+  );
+  const annotations = api(`check-runs/${job.id}/annotations`);
+  assert.equal(
+    annotations.status,
+    0,
+    `Cannot verify runner loss (${ghFailureReason(annotations)}).`,
+  );
+  const failures = JSON.parse(annotations.stdout).filter(
+    (entry) => entry.annotation_level === "failure",
+  );
+  assert(
+    failures.length === 1 &&
+      failures[0].path === ".github" &&
+      failures[0].message.startsWith(
+        "The hosted runner lost communication with the server.",
+      ),
+    "GitHub did not confirm a lost Windows runner.",
+  );
+}
+
+function checkArtifactProducer(name) {
+  const result = api(attemptJobs);
   if (result.status !== 0) return ghFailureReason(result);
   const { jobs } = JSON.parse(result.stdout);
-  const job = jobs.find(({ name: title }) => title === producer[name]);
+  let job = jobs.find(({ name: title }) => title === producer[name]);
+  if (name === "windows-qualification") {
+    const gate = jobs.find(({ name }) => name === "windows-runner-loss");
+    if (gate?.status !== "completed") return;
+    if (gate.conclusion !== "skipped") {
+      assert.equal(
+        gate.conclusion,
+        "success",
+        "Windows qualification cannot be retried.",
+      );
+      job = jobs.find(({ name }) => name === "windows-qualification-retry");
+    }
+  }
   if (job?.status === "completed" && job.conclusion !== "success")
-    throw new Error(
-      `${producer[name]} did not succeed; ${name} is unavailable.`,
-    );
+    throw new Error(`${job.name} did not succeed; ${name} is unavailable.`);
 }
 
 async function download(name) {
@@ -74,12 +139,6 @@ async function download(name) {
   const artifact = `${name}-${env.GITHUB_RUN_ATTEMPT}`;
   const minutes = name === "windows-reservation" ? 75 : 240;
   const end = Date.now() + minutes * 60_000;
-  const gh =
-    process.platform === "win32"
-      ? windowsInstallationPath(env.ProgramFiles, "GitHub CLI", "gh.exe")
-      : process.platform === "darwin"
-        ? "/opt/homebrew/bin/gh"
-        : "/usr/bin/gh";
   let failedDownloads = 0;
   let warnedAboutProducerLookup = false;
   do {
@@ -107,7 +166,7 @@ async function download(name) {
         stderr,
       )
     ) {
-      const lookupFailure = checkArtifactProducer(gh, name);
+      const lookupFailure = checkArtifactProducer(name);
       if (lookupFailure && !warnedAboutProducerLookup) {
         console.warn(
           `Could not check the producer of ${artifact} (${lookupFailure}); still waiting for the artifact.`,
@@ -144,6 +203,9 @@ function boundInputs(manifestFile, catalogFile, source, version, inputDigest) {
 }
 
 switch (process.argv[2]) {
+  case "check-runner-loss":
+    checkRunnerLoss();
+    break;
   case "reservation": {
     const operation = readOperation(process.cwd(), operationId);
     assert.equal(operation.plan.source, env.GITHUB_SHA);

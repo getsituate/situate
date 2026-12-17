@@ -54,7 +54,11 @@ function checkWorkflowBootstrap(name, workflow) {
     const id = jobs[index];
     const block = jobs[index + 1];
     const context = `${name}: ${id}`;
-    const steps = block.split(/^ {4}steps:\n/m)[1];
+    if (name === "release-macos.yml" && id === "windows-qualification-retry") {
+      assert.match(block, /^ {4}steps: \*qualify-windows$/m, context);
+      continue;
+    }
+    const steps = block.split(/^ {4}steps:(?: &qualify-windows)?\n/m)[1];
     if (
       (name === "notify-slack.yml" && id === "notify") ||
       (["release-macos.yml", "publish-macos.yml"].includes(name) &&
@@ -121,6 +125,16 @@ function checkWorkflowBootstrap(name, workflow) {
       assert.deepEqual(
         commands,
         ["./tools/probe-windows-webview2.ps1"],
+        context,
+      );
+    } else if (name === "release-macos.yml" && id === "windows-runner-loss") {
+      assert.match(block, /^ {4}runs-on: ubuntu-24\.04$/m, context);
+      assert.deepEqual(
+        commands,
+        [
+          "python3 tools/pipeline-bootstrap.py",
+          "node tools/actions-windows-release.mjs check-runner-loss",
+        ],
         context,
       );
     } else if (name === "release-macos.yml" && id === "windows-qualification") {

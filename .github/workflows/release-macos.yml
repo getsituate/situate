@@ -302,10 +302,14 @@ jobs:
     if: ${{ !cancelled() && github.ref_protected && needs.windows-build.result == 'success' }}
     runs-on: windows-11-arm
     timeout-minutes: 55
+    # A missing receipt must pass the runner-loss check before another attempt.
+    continue-on-error: true
+    outputs:
+      uploaded: ${{ steps.receipt.outcome }}
     permissions:
       actions: read
       contents: read
-    steps:
+    steps: &qualify-windows
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -319,12 +323,42 @@ jobs:
         run: ./tools/test-windows-release-arm64.ps1
         env:
           GH_TOKEN: ${{ github.token }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - id: receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-qualification-${{ github.run_attempt }}
           path: ${{ runner.temp }}/windows-release-inputs/qualification.json
           if-no-files-found: error
           retention-days: 7
+
+  windows-runner-loss:
+    needs: [windows-build, windows-qualification]
+    if: ${{ !cancelled() && github.ref_protected && needs.windows-build.result == 'success' && needs.windows-qualification.outputs.uploaded != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 tools/pipeline-bootstrap.py
+      - run: node tools/actions-windows-release.mjs check-runner-loss
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  windows-qualification-retry:
+    needs: windows-runner-loss
+    if: ${{ !cancelled() && needs.windows-runner-loss.result == 'success' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 55
+    permissions:
+      actions: read
+      contents: read
+    steps: *qualify-windows
 
   create:
     name: Create GitHub Release
