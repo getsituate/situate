@@ -151,7 +151,7 @@ function toggle(source: Source) {
 }
 .over {
   outline: 3px solid var(--situate-violet-deep);
-  outline-offset: 6px;
+  outline-offset: var(--situate-focus-offset);
   border-radius: var(--situate-radius-note);
   background: var(--situate-lilac);
 }

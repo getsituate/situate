@@ -127,8 +127,8 @@ button[aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px currentColor;
 }
 button:focus-visible {
-  outline: 2px solid var(--situate-violet-deep);
-  outline-offset: 2px;
+  outline: var(--situate-stroke-focus) solid var(--situate-violet-deep);
+  outline-offset: var(--situate-focus-offset);
 }
 .rotate {
   color: var(--situate-violet-deep);
