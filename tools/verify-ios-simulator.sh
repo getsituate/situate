@@ -32,5 +32,7 @@ kit=$(node tools/run-coordinated.mjs --resource build -- bash client/scripts/bui
 printf '%s\n' 'Running the iPad shell worker journey.'
 node client/scripts/test-native-ios.mjs --simulator-id "$ipad_id" --shell-kit "$kit" --shell-worker --timeout 3600
 
+# Keep only one simulator running during the next build and onboarding journey.
+xcrun simctl shutdown "$ipad_id"
 printf '%s\n' 'Running the iPhone Duo fold cycle.'
 PATH="$VOLTA_HOME/bin:$ios_tools:$PATH" node client/scripts/test-native-ios.mjs --simulator-id "$duo_id" --duo --timeout 3600

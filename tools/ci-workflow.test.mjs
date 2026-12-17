@@ -100,6 +100,7 @@ ios_tools=$PWD
 ios_toolchain=test
 VOLTA_HOME=$PWD
 xcodebuildmcp() { echo "$INVENTORY"; }
+xcrun() { echo "$@" >> calls; return "$SHUTDOWN_STATUS"; }
 fetch_ios_tool() { : > "$2"; }
 rustup() { :; }
 node() {
@@ -130,7 +131,7 @@ node() {
     simulatorId: "duo",
     runtime: "iOS 27.2.iPhone19.4",
   };
-  function run(simulators, status = 0) {
+  function run(simulators, status = 0, shutdown = 0) {
     return spawnSync("bash", [script], {
       cwd: dir,
       encoding: "utf8",
@@ -138,6 +139,7 @@ node() {
         PATH: process.env.PATH,
         INVENTORY: JSON.stringify({ didError: false, data: { simulators } }),
         DUO_STATUS: String(status),
+        SHUTDOWN_STATUS: String(shutdown),
       },
     });
   }
@@ -145,12 +147,15 @@ node() {
   assert.equal(verify.status, 0, verify.stderr);
   const calls = () =>
     readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
-  assert.equal(calls().length, 2);
+  assert.equal(calls().length, 3);
   assert.match(
     calls()[0],
     /--simulator-id ipad --shell-kit kit --shell-worker/,
   );
-  assert.match(calls()[1], /--simulator-id duo --duo/);
+  assert.equal(calls()[1], "simctl shutdown ipad");
+  assert.match(calls()[2], /--simulator-id duo --duo/);
+  assert.equal(run([ipad, duo], 0, 9).status, 9);
+  assert.equal(calls().at(-1), "simctl shutdown ipad");
   assert.equal(run([ipad, duo], 7).status, 7);
   for (const inventory of [[ipad], [duo, duo], [{ ...duo, state: "Booted" }]]) {
     const rejected = run(inventory);
