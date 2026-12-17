@@ -201,7 +201,7 @@ async fn model_diagnostics_preserve_failure_phase_and_counts_without_content() {
     use crate::diagnostics::OperationKind;
     use crate::openai_oauth::diagnostic_tests::Capture;
     let capture = Capture::new();
-    let diagnostic = capture.operation_kind(OperationKind::Model, None);
+    let diagnostic = capture.operation_kind(OperationKind::Model(RequestKind::Compaction), None);
     let mut fixture = StreamFixture::with_diagnostic(Some(diagnostic)).await;
     let _clock = Clock::pause();
     fixture.headers(None).await;
@@ -219,6 +219,7 @@ async fn model_diagnostics_preserve_failure_phase_and_counts_without_content() {
     assert_eq!(failed["http_status"], 200);
     assert_eq!(failed["bytes"], 25);
     assert!(failed["idle_ms"].is_number());
+    assert_eq!(records[3]["attributes"]["request_kind"], "compaction");
     assert_eq!(records[3]["attributes"]["outcome"], "failure");
     assert_eq!(records[3]["attributes"]["error_code"], "timeout");
     let serialized = serde_json::to_string(&records).unwrap();
@@ -232,7 +233,7 @@ async fn explicit_cancellation_stops_a_stream_without_waiting_for_inactivity() {
     use crate::diagnostics::OperationKind;
     use crate::openai_oauth::diagnostic_tests::Capture;
     let capture = Capture::new();
-    let diagnostic = capture.operation_kind(OperationKind::Model, None);
+    let diagnostic = capture.operation_kind(OperationKind::Model(RequestKind::Main), None);
     let mut fixture = StreamFixture::with_diagnostic(Some(diagnostic)).await;
     let _clock = Clock::pause();
     fixture.headers(None).await;
