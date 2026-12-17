@@ -186,8 +186,12 @@ test("workflows use the shared CLI and pinned actions", () => {
     const workflow = read(name);
     for (const match of workflow.matchAll(/uses: (\S+)/g))
       assert(isAllowedAction(name, match[1]), `${name}: ${match[1]}`);
+    assert.equal(
+      workflow.match(/^ {4}continue-on-error:/gm)?.length ?? 0,
+      name === "release-macos" ? 1 : 0,
+    );
     for (const step of workflow.split(/\n {6}- /).slice(1))
-      if (step.includes("continue-on-error: true"))
+      if (/^(?: {8})?continue-on-error: true/m.test(step))
         assert.match(
           step,
           /release-build-cache\.mjs|actions\/cache\/|run: bash tools\/verify-ios-simulator\.sh|name: ios-beta-upload-/,
@@ -266,7 +270,8 @@ test("workflows use the shared CLI and pinned actions", () => {
         assert.match(body, /run: \.\/tools\/test-windows-arm64\.ps1/);
       } else if (
         name === "release-macos" &&
-        body.includes("test-windows-release-arm64.ps1")
+        (body.includes("test-windows-release-arm64.ps1") ||
+          body.includes("steps: *qualify-windows"))
       ) {
         assert.match(body, /runs-on: windows-11-arm/);
         assert.doesNotMatch(body, /environment:|secrets\./);
@@ -483,10 +488,36 @@ test("the desktop CD builds Windows for the reserved version before creating the
     qualification,
     /test-windows-arm64\.ps1[\s\S]*test-windows-release-arm64\.ps1[\s\S]*upload-artifact/,
   );
-  assert.doesNotMatch(
+  assert.match(qualification, /^ {4}continue-on-error: true$/m);
+  assert.match(qualification, /^ {4}steps: &qualify-windows$/m);
+  assert.match(qualification, /uploaded: \$\{\{ steps\.receipt\.outcome \}\}/);
+  assert.match(
     qualification,
-    /environment:|secrets\.|continue-on-error/,
+    /- id: receipt\n +uses: actions\/upload-artifact@/,
   );
+  const gate = job(workflow, "windows-runner-loss");
+  assert.match(gate, /needs: \[windows-build, windows-qualification\]/);
+  assert.match(
+    gate,
+    /!cancelled\(\) && github\.ref_protected && needs\.windows-build\.result == 'success' && needs\.windows-qualification\.outputs\.uploaded != 'success'/,
+  );
+  assert.match(gate, /checks: read/);
+  assert.match(
+    gate,
+    /run: node tools\/actions-windows-release\.mjs check-runner-loss/,
+  );
+  const retry = job(workflow, "windows-qualification-retry");
+  assert.match(
+    retry,
+    /needs: windows-runner-loss\n +if: \$\{\{ !cancelled\(\) && needs\.windows-runner-loss\.result == 'success' \}\}/,
+  );
+  assert.match(retry, /runs-on: windows-11-arm/);
+  assert.match(retry, /^ {4}steps: \*qualify-windows$/m);
+  assert.doesNotMatch(
+    qualification + gate + retry,
+    /environment:|secrets\.|: write|^ {6,}(?:- )?continue-on-error/m,
+  );
+  assert.doesNotMatch(gate + retry, /continue-on-error/);
   assert.match(
     creator,
     /create-stage --stage inputs[\s\S]*actions-windows-release\.mjs reservation/,

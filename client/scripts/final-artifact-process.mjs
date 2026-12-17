@@ -140,8 +140,8 @@ export function createQualificationProcess({
       }
       if (code === "launch") {
         const observationSignal = new AbortController();
-        let observation;
-        const timer = setTimeout(() => {
+        let observation, timer;
+        const sample = () => {
           observation = Promise.resolve()
             .then(async () => {
               const observationOptions = {
@@ -153,7 +153,7 @@ export function createQualificationProcess({
                   applicationName: basename(args.at(-1), ".app"),
                   ...observationOptions,
                 });
-              if (observationOptions.signal.aborted) return;
+              if (!timer || observationOptions.signal.aborted) return;
               const result = await launchConsent("confirm", observationOptions);
               confirmation = [
                 "confirmed",
@@ -164,6 +164,8 @@ export function createQualificationProcess({
                 ? result
                 : "unavailable";
               reportLaunch(`confirmation_${confirmation.replaceAll("-", "_")}`);
+              if (confirmation === "absent" && timer && !signal.aborted)
+                timer = setTimeout(sample, 1000);
             })
             .then(
               (status) =>
@@ -197,12 +199,16 @@ export function createQualificationProcess({
                 } else reportLaunch("observation_unavailable");
               },
             );
-        }, 4000);
-        cancelUnstarted = () => clearTimeout(timer);
+        };
+        timer = setTimeout(sample, 4000);
+        cancelUnstarted = () => {
+          clearTimeout(timer);
+          timer = undefined;
+        };
         signal.addEventListener("abort", cancelUnstarted, { once: true });
         if (signal.aborted) cancelUnstarted();
         stopObservation = async (drain = false) => {
-          clearTimeout(timer);
+          cancelUnstarted();
           signal.removeEventListener("abort", cancelUnstarted);
           if (!drain) observationSignal.abort();
           await observation;
