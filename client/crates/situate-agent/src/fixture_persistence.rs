@@ -8,7 +8,7 @@ pub(super) fn save_record(
         .read_conversation_context(&next.id)?
         .ok_or("missing-chat".to_owned())?;
     let (old, ids) = persistence::project(&context)?;
-    let batch = persistence::Batch::build(&context.metadata, &old, &ids, next);
+    let batch = persistence::Batch::build(&context.metadata, &old, &ids, &Default::default(), next);
     let mut metadata = if batch.entries.is_empty() {
         context.metadata
     } else {

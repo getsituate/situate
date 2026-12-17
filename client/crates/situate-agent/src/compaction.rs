@@ -16,7 +16,7 @@ pub(crate) fn summary_config(main: &crate::RunConfig) -> crate::RunConfig {
 fn text_tokens(text: &str) -> u64 {
     (text.len() as u64).div_ceil(3)
 }
-fn tokens(message: &Value) -> u64 {
+pub(crate) fn tokens(message: &Value) -> u64 {
     16 + if let Some(text) = message["content"].as_str() {
         text_tokens(text)
     } else {

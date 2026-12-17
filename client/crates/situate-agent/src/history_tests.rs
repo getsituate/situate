@@ -544,10 +544,17 @@ fn older_input_history(host: &Fixture) -> Value {
     original
 }
 
+fn use_small_context(host: &Fixture) {
+    let mut config = host.config.lock().unwrap();
+    config.context_window = 5000;
+    config.max_tokens = 512;
+}
+
 #[tokio::test]
 async fn older_compaction_resolves_consumed_input_sources_without_copying_them_to_history() {
     let host = Fixture::new();
     let original = older_input_history(&host);
+    use_small_context(&host);
     *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
     let owner = Owner::open(host.clone()).await.unwrap();
     owner
@@ -657,9 +664,237 @@ async fn cancelling_older_input_resolution_waits_for_the_resolver_without_main_d
     );
 }
 
+fn history_message(text: &str) -> Value {
+    json!({"message":{"role":"user","content":text,"timestamp":1}})
+}
+
+fn seed_summary(host: &Fixture) {
+    seed(
+        host,
+        vec![
+            ("old", "message", history_message("Already summarized")),
+            ("kept", "message", history_message("First retained request")),
+            (
+                "summary",
+                "compaction",
+                json!({"firstKeptEntryId":"kept","summary":"Saved decision","runId":"prior"}),
+            ),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn reopening_a_long_tail_reuses_the_saved_summary_without_resummarizing_originals() {
+    let host = Fixture::new();
+    seed_summary(&host);
+    let ids: Vec<_> = (0..300).map(|i| format!("later-{i}")).collect();
+    seed(
+        &host,
+        ids.iter()
+            .map(|id| (id.as_str(), "message", history_message(id)))
+            .collect(),
+    );
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("next".into(), "Continue".into(), 400)
+        .await
+        .unwrap();
+    assert_eq!(finish(&owner).await.phase, Phase::Idle);
+    let requests = host.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.kind == RequestKind::Compaction)
+            .count(),
+        0
+    );
+    let main = requests
+        .iter()
+        .find(|r| r.kind == RequestKind::Main)
+        .unwrap();
+    let text: Vec<_> = main.context.iter().map(persistence::message_text).collect();
+    assert!(text[0].contains("Saved decision"));
+    assert_eq!(text[1], "First retained request");
+    assert_eq!(text[2..text.len() - 1], ids);
+    assert_eq!(text.last().unwrap(), "Continue");
+    assert!(!text.iter().any(|s| s.contains("Already summarized")));
+}
+
+fn append_run_updates(host: &Fixture, count: usize) {
+    let ids: Vec<_> = (0..count).map(|i| format!("update-{i}")).collect();
+    seed(
+        host,
+        ids.iter()
+            .map(|id| {
+                (
+                    id.as_str(),
+                    "run",
+                    json!({"id":"prior","state":"completed","startedAt":1,"endedAt":2}),
+                )
+            })
+            .collect(),
+    );
+}
+
+#[tokio::test]
+async fn technical_entries_on_a_sibling_branch_do_not_trigger_or_inherit_a_summary() {
+    let host = Fixture::new();
+    seed(
+        &host,
+        vec![
+            (
+                "root",
+                "message",
+                json!({"message":{"role":"user","content":"Shared request","timestamp":1}}),
+            ),
+            (
+                "other",
+                "compaction",
+                json!({"firstKeptEntryId":"other","summary":"Other branch","runId":"elsewhere"}),
+            ),
+        ],
+    );
+    host.storage
+        .append_conversation_entries(
+            "chat",
+            1,
+            &[HistoryEntry::new(
+                "branch",
+                Some("root".into()),
+                "message",
+                json!({"message":{"role":"user","content":"Selected branch","timestamp":2}}),
+            )],
+            Some("branch"),
+        )
+        .unwrap();
+    append_run_updates(&host, 300);
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("next".into(), "Continue".into(), 400)
+        .await
+        .unwrap();
+    let snapshot = finish(&owner).await;
+    assert_eq!(snapshot.phase, Phase::Idle);
+    assert_eq!(snapshot.message_offset, 2);
+    assert!(snapshot.record.runtime.unwrap().checkpoint.is_none());
+    let requests = host.requests.lock().unwrap();
+    assert!(!requests.iter().any(|r| r.kind == RequestKind::Compaction));
+    let main = requests
+        .iter()
+        .find(|r| r.kind == RequestKind::Main)
+        .unwrap();
+    assert_eq!(
+        main.context
+            .iter()
+            .map(persistence::message_text)
+            .collect::<Vec<_>>(),
+        ["Shared request", "Selected branch", "Continue"]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_call_outside_the_visible_page_stays_with_its_result() {
+    let host = Fixture::new();
+    seed_summary(&host);
+    let call = turn(true);
+    let result = json!({
+        "role":"toolResult","toolCallId":"call-1","toolName":"write","timestamp":21,
+        "content":[{"type":"text","text":"Outcome unknown"}],"isError":true
+    });
+    seed(
+        &host,
+        vec![
+            ("call", "message", json!({"message":call})),
+            ("result", "message", json!({"message":result})),
+        ],
+    );
+    append_run_updates(
+        &host,
+        situate_core::conversation_history::ACTIVE_HISTORY_LIMIT - 1,
+    );
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    assert_eq!(
+        owner.snapshot().await.unwrap().message_entry_ids,
+        ["result"]
+    );
+    owner
+        .submit("next".into(), "Continue".into(), 400)
+        .await
+        .unwrap();
+    assert_eq!(finish(&owner).await.phase, Phase::Idle);
+    let inputs = host.model_inputs.lock().unwrap();
+    assert_eq!(inputs[0][2..4], [call, result]);
+    assert_eq!(host.effects.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_new_checkpoint_can_keep_messages_before_the_visible_page_across_reopen() {
+    let host = Fixture::new();
+    seed_summary(&host);
+    let ids: Vec<_> = (0..14).map(|i| format!("request-{i}")).collect();
+    let messages = ids.iter().map(|id| {
+        let content = format!("{id}: {}", "x".repeat(1500));
+        (
+            id.as_str(),
+            "message",
+            json!({"message":{"role":"user","content":content,"timestamp":3}}),
+        )
+    });
+    seed(&host, messages.collect());
+    append_run_updates(&host, 300);
+    use_small_context(&host);
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false), turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("next".into(), "Continue".into(), 400)
+        .await
+        .unwrap();
+    assert_eq!(finish(&owner).await.phase, Phase::Idle);
+    drop(owner);
+    let first = host.model_inputs.lock().unwrap()[0].clone();
+    assert!(
+        first
+            .iter()
+            .any(|m| persistence::message_text(m).starts_with("request-13:"))
+    );
+    {
+        let requests = std::mem::take(&mut *host.requests.lock().unwrap());
+        let prompts: Vec<_> = requests
+            .iter()
+            .filter(|r| r.kind == RequestKind::Compaction)
+            .flat_map(|r| r.context.iter().map(persistence::message_text))
+            .collect();
+        assert!(prompts.iter().any(|p| p.contains("Saved decision")));
+        assert!(prompts.iter().all(|p| !p.contains("Already summarized")));
+    }
+    host.config.lock().unwrap().context_window = 200000;
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("again".into(), "Next".into(), 401)
+        .await
+        .unwrap();
+    assert_eq!(finish(&owner).await.phase, Phase::Idle);
+    assert!(
+        !host
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.kind == RequestKind::Compaction)
+    );
+    let inputs = host.model_inputs.lock().unwrap();
+    assert_eq!(&inputs[1][..first.len()], first);
+    assert_eq!(inputs[1].len(), first.len() + 2);
+    assert_eq!(persistence::message_text(inputs[1].last().unwrap()), "Next");
+}
+
 #[tokio::test]
 async fn bootstrap_compaction_streams_old_originals_and_releases_summarized_cache() {
     let host = Fixture::new();
+    use_small_context(&host);
     let mut parent = None;
     let mut entries = Vec::new();
     for index in 0..320 {

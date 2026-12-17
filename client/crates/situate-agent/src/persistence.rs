@@ -257,6 +257,7 @@ impl Batch {
         metadata: &ConversationMetadata,
         old: &ConversationRecord,
         message_ids: &[String],
+        older: &context::OlderContext,
         next: &ConversationRecord,
     ) -> Self {
         let mut batch = Self {
@@ -378,15 +379,20 @@ impl Batch {
                 batch.push("run", serde_json::to_value(run).unwrap(), None);
             }
         }
-        if after.checkpoint != before.checkpoint
+        if (after.checkpoint != before.checkpoint || older.pending_trim > 0)
             && let Some(checkpoint) = &after.checkpoint
         {
             let id = entry_id();
-            let first = batch
-                .message_ids
-                .get(checkpoint.source_count)
-                .cloned()
-                .unwrap_or_else(|| id.clone());
+            let first = older
+                .first_kept()
+                .or_else(|| {
+                    batch
+                        .message_ids
+                        .get(checkpoint.source_count)
+                        .map(String::as_str)
+                })
+                .unwrap_or(&id)
+                .to_owned();
             batch.push("compaction", json!({"summary":checkpoint.summary,"firstKeptEntryId":first,"runId":checkpoint.run_id}), Some(id));
         }
         batch
@@ -444,6 +450,7 @@ impl<H: Host> Owner<H> {
                 &state.metadata,
                 &state.saved,
                 &state.snapshot.message_entry_ids,
+                &state.older,
                 &delta,
             )
         });
@@ -483,6 +490,7 @@ impl<H: Host> Owner<H> {
         state.metadata = metadata;
         state.snapshot.selected_entry_id = state.metadata.selected_entry_id.clone();
         state.snapshot.has_history = state.metadata.message_count > 0;
+        state.older.commit();
         state.snapshot.message_entry_ids = batch.message_ids;
         for (run_id, event_id, entry_id) in batch.result_refs {
             if let Some(event) = next.runtime.as_mut().and_then(|runtime| {

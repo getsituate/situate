@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "reopen-long-chats",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "reopen-long-chats",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Resume long chats",
+          "paragraphs": [
+            "Long chats open faster. When you continue a chat, Situate reuses the saved summary instead of summarizing the same messages again."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "reopen-long-chats",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Lange Chats fortsetzen",
+          "paragraphs": [
+            "Lange Chats öffnen sich schneller. Wenn du einen Chat fortsetzt, verwendet Situate die gespeicherte Zusammenfassung, statt dieselben Nachrichten erneut zusammenzufassen."
+          ]
+        }
+      ]
+    }
+  }
+}

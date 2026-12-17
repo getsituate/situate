@@ -187,17 +187,15 @@ impl OffsetCache {
             }
             CACHE_FAIL_AFTER.set(Some(left - 1));
         }
-        serde_json::to_writer(
-            &mut *file,
-            &Hint {
-                previous: self.heads[bucket],
-                key,
-                id: id.into(),
-                position: position.clone(),
-            },
-        )
+        let mut line = serde_json::to_vec(&Hint {
+            previous: self.heads[bucket],
+            key,
+            id: id.into(),
+            position: position.clone(),
+        })
         .map_err(|_| STORAGE)?;
-        file.write_all(b"\n").map_err(|_| STORAGE)?;
+        line.push(b'\n');
+        file.write_all(&line).map_err(|_| STORAGE)?;
         self.heads[bucket] = Some(offset);
         self.stamp = Some(std_file_stamp(file)?);
         Ok(())

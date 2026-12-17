@@ -326,7 +326,7 @@ impl<H: Host> Owner<H> {
         cancel: &CancellationToken,
     ) -> Result<Vec<Value>, String> {
         self.bootstrap_context(action, config, cancel).await?;
-        let (originals, ids, waiting, checkpoint, cached, active_inputs) = {
+        let (originals, ids, waiting, checkpoint, cached, active_inputs, mut source) = {
             let state = self.state.lock().await;
             (
                 state.snapshot.record.messages.as_array().unwrap().clone(),
@@ -352,56 +352,49 @@ impl<H: Host> Owner<H> {
                     .as_ref()
                     .and_then(|runtime| runtime.checkpoint.clone()),
                 state.resolved_inputs.clone(),
-                state.active_inputs.clone(),
+                state
+                    .active_inputs
+                    .iter()
+                    .filter(|id| {
+                        !state
+                            .older
+                            .messages
+                            .iter()
+                            .any(|(older_id, _)| older_id == *id)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                state
+                    .older
+                    .messages
+                    .iter()
+                    .map(|(_, m)| m.clone())
+                    .collect::<Vec<_>>(),
             )
         };
-        let mut source = Vec::new();
-        let mut original_indices = Vec::new();
+        let mut original_indices = vec![0; source.len()];
         for (index, message) in originals.iter().enumerate() {
             let id = &ids[index];
             if waiting.contains(id) {
                 continue;
             }
-            let entry = self.host.entry(id.clone()).await?;
-            if let Some(input_id) = entry
-                .as_ref()
-                .and_then(|entry| entry.data["input"]["id"].as_str())
-                && self.host.input_state(input_id.to_owned()).await?.as_deref() != Some("consumed")
-            {
-                continue;
-            }
-            let resolved = if let Some(message) = cached.get(id) {
-                message.clone()
-            } else if let Some(entry) = entry {
-                if let Some(input) = entry.data.get("input") {
-                    let input = Input {
-                        text: persistence::message_text(message),
-                        attachments: serde_json::from_value(input["attachments"].clone())
-                            .map_err(|_| "native.ai.conversation.versionInvalid")?,
-                        references: serde_json::from_value(
-                            input.get("references").cloned().unwrap_or(json!([])),
-                        )
-                        .map_err(|_| "native.ai.conversation.versionInvalid")?,
-                    };
-                    let resolved = self
-                        .host
-                        .input(
-                            input,
-                            message["timestamp"].as_u64().unwrap_or_default(),
-                            cancel.clone(),
-                        )
-                        .await?;
+            let resolved = if let Some(entry) = self.host.entry(id.clone()).await? {
+                let Some(resolved) = self
+                    .resolve_history_input(&entry, message, cached.get(id), cancel)
+                    .await?
+                else {
+                    continue;
+                };
+                if entry.data.get("input").is_some() && !cached.contains_key(id) {
                     self.state
                         .lock()
                         .await
                         .resolved_inputs
                         .insert(id.clone(), resolved.clone());
-                    resolved
-                } else {
-                    message.clone()
                 }
+                resolved
             } else {
-                message.clone()
+                cached.get(id).unwrap_or(message).clone()
             };
             source.push(resolved);
             original_indices.push(index);
@@ -411,7 +404,8 @@ impl<H: Host> Owner<H> {
             .filter(|id| !ids.contains(id) && !waiting.contains(*id))
             .filter_map(|id| cached.get(id).cloned())
             .collect();
-        original_indices.splice(0..0, std::iter::repeat_n(0, pinned.len()));
+        let pinned_count = pinned.len();
+        original_indices.splice(0..0, std::iter::repeat_n(0, pinned_count));
         source.splice(0..0, pinned);
         let (messages, boundary) =
             compaction::plan(&source, checkpoint.as_ref(), config, definitions);
@@ -426,44 +420,33 @@ impl<H: Host> Owner<H> {
         let summary_config = compaction::summary_config(config);
         for chunk in compaction::chunks(&source[previous..boundary], &summary_config)? {
             let prompt = format!("Previous summary:\n{summary}\nSegment:\n{chunk}");
-            let response = self
-                .request(
-                    action,
-                    RequestKind::Compaction,
-                    vec![json!({"role":"user","content":prompt,"timestamp":self.host.now_ms()})],
-                    vec![],
-                    &summary_config,
-                    cancel,
-                )
+            summary = self
+                .request_summary(action, prompt, &summary_config, cancel)
                 .await?;
-            if response["stopReason"] != "stop"
-                || response["content"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|block| block["type"] == "toolCall")
-            {
-                return Err("chat.compactionFailed".into());
-            }
-            summary = response_text(&response).trim().into();
-            if summary.is_empty() {
-                return Err("chat.compactionFailed".into());
-            }
         }
-        self.checkpoint(action, |record| {
+        {
+            let mut state = self.state.lock().await;
+            if cancel.is_cancelled() {
+                return Err("native.ai.response.stopped".into());
+            }
+            self.check_active(&state, action)?;
+            state.older.pending_trim = boundary
+                .saturating_sub(pinned_count)
+                .min(state.older.messages.len());
+            let mut record = state.snapshot.record.clone();
             record.runtime.get_or_insert_default().checkpoint = Some(Checkpoint {
                 source_count: original_indices[boundary],
                 summary: summary.clone(),
                 run_id: action.into(),
             });
             append_event(
-                record,
+                &mut record,
                 action,
                 "context_compacted",
                 json!({"sourceCount":boundary}),
             );
-        })
-        .await?;
+            self.persist(&mut state, record).await?;
+        }
         Ok(compaction::compact(
             &source,
             Some(&Checkpoint {
@@ -798,17 +781,4 @@ impl<H: Host> Owner<H> {
             }
         }
     }
-}
-
-fn response_text(message: &Value) -> String {
-    message["content"]
-        .as_array()
-        .map(|blocks| {
-            blocks
-                .iter()
-                .filter_map(|b| (b["type"] == "text").then(|| b["text"].as_str()).flatten())
-                .collect::<Vec<_>>()
-                .join("")
-        })
-        .unwrap_or_default()
 }
