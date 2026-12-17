@@ -7,14 +7,12 @@ import {
   SituateField,
   SituateInput,
 } from "@situate/ui";
-import SyncIdentity from "./SyncIdentity.vue";
 import type { ManagementDraft } from "./management";
 
 const props = defineProps<{
   draft: ManagementDraft;
   email: string;
   workspaceName: string;
-  deviceName?: string;
   busy: boolean;
   codeRejected: boolean;
   canDownload?: boolean;
@@ -31,8 +29,6 @@ const heading = useTemplateRef<HTMLElement>("heading");
 const field = useTemplateRef<InstanceType<typeof SituateInput>>("field");
 const labels = computed(() => {
   switch (props.draft.kind) {
-    case "fence":
-      return [t("syncManagement.revokeTitle"), t("syncManagement.revoke")];
     case "startDeletion":
       return [
         t("syncManagement.deleteTitle"),
@@ -77,7 +73,6 @@ watch(
     </template>
     <div :id="`${id}-scope`" class="sync-management-scope">
       <strong data-localization-content="user">{{ workspaceName }}</strong>
-      <SyncIdentity v-if="deviceName" kind="device" :name="deviceName" />
     </div>
     <form
       v-if="draft.kind === 'code'"
@@ -105,13 +100,7 @@ watch(
       </SituateField>
     </form>
     <p v-else :id="`${id}-effect`">
-      {{
-        t(
-          draft.kind === "fence"
-            ? "syncManagement.revokeEffect"
-            : "syncManagement.deleteEffect",
-        )
-      }}
+      {{ t("syncManagement.deleteEffect") }}
     </p>
     <p v-if="busy" role="status">{{ t("workspace.working") }}</p>
     <template #actions>

@@ -45,6 +45,7 @@ import {
   linkedRemote,
   recoveryKey,
   type KeyReplacementOutcome,
+  type ManagementResult,
   type SyncStatus,
 } from "../synchronization/model";
 import { scenarioBrowser } from "./content";
@@ -781,19 +782,40 @@ onBeforeUnmount(() => {
         </template>
       </template>
       <template v-if="canSimulateManagementOutcome(state.synchronization)">
+        <SituateButton
+          v-if="state.synchronization?.confirmation?.kind === 'end-session'"
+          size="small"
+          variant="secondary"
+          @click="dispatch({ type: 'sync-replace-session' })"
+          >Sign in again on the selected device</SituateButton
+        >
         <label for="sync-management-outcome">Next management result</label>
         <SituateSelect
           id="sync-management-outcome"
-          :value="state.unconfirmNextSyncManagement ? 'unconfirmed' : 'confirm'"
+          :value="
+            state.synchronization?.confirmation?.kind === 'end-session'
+              ? (state.synchronization.confirmation.result ?? 'confirm')
+              : state.unconfirmNextSyncManagement
+                ? 'unconfirmed'
+                : 'confirm'
+          "
           @change="
             dispatch({
               type: 'sync-management-outcome',
-              unconfirmed: value($event) === 'unconfirmed',
+              result: value($event) as ManagementResult,
             })
           "
         >
           <option value="confirm">Confirm</option>
           <option value="unconfirmed">Leave unconfirmed once</option>
+          <template
+            v-if="state.synchronization?.confirmation?.kind === 'end-session'"
+          >
+            <option value="lost-reply">Lose reply, sign-in ended</option>
+            <option value="still-active">
+              Lose reply, sign-in still active
+            </option>
+          </template>
         </SituateSelect>
       </template>
       <template

@@ -1,3 +1,4 @@
+import { signedInAccounts } from "./sessions";
 import { describe, expect, it } from "vitest";
 import {
   createSimulation,
@@ -61,7 +62,7 @@ describe("settings within the pane history", () => {
       confirmation: null,
       account: "private@example.com",
     });
-    expect(current().sync.accounts).toEqual([
+    expect(signedInAccounts(current().sync)).toEqual([
       "private@example.com",
       "work@example.com",
     ]);

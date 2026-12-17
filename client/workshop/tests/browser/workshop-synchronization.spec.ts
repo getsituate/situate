@@ -12,13 +12,18 @@ async function open(controls: Page, scenario: string, profile = "mac") {
   return popup;
 }
 
+const accountCategory = (preview: Page) =>
+  preview
+    .getByRole("navigation", { name: "Settings categories" })
+    .getByRole("button", { name: "Situate account" });
+
 const overview = (preview: Page) =>
   preview.getByRole("region", { name: "Synchronization status" });
 
 async function expectSyncStatus(
   preview: Page,
   address: string,
-  status = "Synchronization on",
+  status = "Up to date",
 ) {
   await expect(
     overview(preview).getByRole("heading", { name: status, exact: true }),
@@ -26,6 +31,23 @@ async function expectSyncStatus(
   await expect(
     overview(preview).getByText(address, { exact: true }),
   ).toBeVisible();
+  await checkSyncHelp(preview, "About synchronization", "automatically");
+}
+
+async function checkSyncHelp(
+  preview: Page,
+  name: string,
+  ...details: string[]
+) {
+  const button = preview.getByRole("button", { name, exact: true });
+  const help = preview.getByRole("dialog", { name, exact: true });
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await button.press("Enter");
+  await expect(help).toBeInViewport({ ratio: 1 });
+  for (const detail of details) await expect(help).toContainText(detail);
+  await preview.keyboard.press("Escape");
+  await expect(help).not.toBeVisible();
+  await expect(button).toBeFocused();
 }
 
 const syncIndicator = (surface: Page | Locator, status: string) =>
@@ -46,6 +68,9 @@ async function expectSyncIndicatorReady(preview: Page) {
   if (!sidebarVisible)
     await preview.getByRole("button", { name: "Close navigation" }).click();
 }
+
+const setupAccount = (dialog: Locator, address: string) =>
+  dialog.getByRole("button", { name: address, exact: true });
 
 const account = (preview: Page | Locator) =>
   preview.getByRole("combobox", { name: "Situate account" });
@@ -132,20 +157,20 @@ test("a new sign-in leaves an unavailable connection unchanged until local use a
   await confirmation
     .getByRole("button", { name: "Keep working locally" })
     .click();
-  await expect(heading).toHaveText("Only on this device");
+  await expect(heading).toHaveText("Sync is off on this device");
   await expect(heading).toBeFocused();
 
   await status
     .getByRole("button", { name: "Set up synchronization again" })
     .click();
   const setup = preview.getByRole("dialog", { name: "Choose an account" });
-  await setup.getByRole("button", { name: "Continue" }).click();
+  await setupAccount(setup, "private@example.com").click();
   const key = preview.getByRole("dialog", { name: "Save a recovery key" });
   await expect(key).toContainText("Sync to: private@example.com");
   await expect(key).toContainText(
     "Local folder: /Example/Workspaces/Field notes",
   );
-  await expect(key).toContainText("This creates a new synced copy.");
+  await expect(key).toContainText("This creates a new online copy.");
   await key
     .getByRole("checkbox", { name: "I saved this recovery key" })
     .check();
@@ -202,7 +227,7 @@ test("the chooser exposes sign-in separately from synced workspaces", async ({
     settings.getByRole("button", { name: "Add another account" }),
   ).toBeFocused();
   await expect(
-    preview.getByRole("button", { name: /View devices for/ }),
+    preview.getByRole("button", { name: /Manage (Field notes|Reading room)/ }),
   ).toHaveCount(0);
   await preview.getByRole("button", { name: "Back to workspaces" }).click();
   await expect(applicationActions(preview)).toBeFocused();
@@ -246,12 +271,14 @@ test("account sign-in returns to the address list without starting synchronizati
   await actions.press("Enter");
   const menu = preview.getByRole("menu");
   await expect(menu.getByRole("menuitem")).toHaveText([
+    "Signed-in devices",
     "Sign in with a new code",
     "Sign out on this device",
     "Sign out on all devices",
     "Delete account",
   ]);
   await preview.screenshot({ path: info.outputPath("account-menu.png") });
+  await preview.keyboard.press("ArrowDown");
   await preview.keyboard.press("ArrowDown");
   await expect(
     menu.getByRole("menuitem", { name: "Sign out on this device" }),
@@ -293,7 +320,7 @@ test("account sign-in returns to the address list without starting synchronizati
     .getByRole("button", { name: "Synchronization", exact: true })
     .click();
   await expect(overview(preview).getByRole("heading")).toHaveText(
-    "Only on this device",
+    "Sync is off on this device",
   );
 });
 
@@ -304,7 +331,7 @@ test("signed-out setup is scoped to the current workspace", async ({
   await preview.setViewportSize({ width: 1040, height: 700 });
   const status = overview(preview);
   await expect(
-    status.getByRole("heading", { name: "Only on this device" }),
+    status.getByRole("heading", { name: "Sync is off on this device" }),
   ).toBeVisible();
   await expect(status.getByText("Field notes", { exact: true })).toHaveCount(0);
   await expect(
@@ -314,7 +341,7 @@ test("signed-out setup is scoped to the current workspace", async ({
     status.getByText(/could lose files you haven’t copied elsewhere/),
   ).toBeVisible();
   await expect(
-    status.getByText(/Changes sync automatically with end-to-end encryption/),
+    status.getByText(/Setup creates an end-to-end encrypted online copy/),
   ).toBeVisible();
   await expect(status.getByText(/Not signed in/)).toHaveCount(0);
   await expect(
@@ -347,18 +374,21 @@ test("signed-out setup is scoped to the current workspace", async ({
   await expect(dialog).toHaveAccessibleName("Choose an account");
   await expect(dialog.getByRole("heading")).toBeFocused();
   await expect(dialog.getByText("Field notes", { exact: true })).toHaveCount(0);
-  await expect(account(dialog)).toHaveText("private@example.com");
+  await expect(setupAccount(dialog, "private@example.com")).toBeVisible();
   await preview.screenshot({ path: info.outputPath("setup-account.png") });
-  await dialog.getByRole("button", { name: "Continue" }).click();
+  await setupAccount(dialog, "private@example.com").click();
   await expect(dialog).toHaveAccessibleName("Save a recovery key");
   await expect(dialog.getByText("Field notes", { exact: true })).toHaveCount(0);
   await dialog.getByRole("button", { name: "Back" }).click();
-  await expect(account(dialog)).toHaveText("private@example.com");
+  await expect(setupAccount(dialog, "private@example.com")).toBeVisible();
   await preview.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
   await expect(
-    status.getByRole("heading", { name: "Only on this device", exact: true }),
+    status.getByRole("heading", {
+      name: "Sync is off on this device",
+      exact: true,
+    }),
   ).toBeVisible();
 });
 
@@ -369,7 +399,10 @@ test("an existing sign-in opens account selection but leaves synchronization off
   await preview.setViewportSize({ width: 1280, height: 780 });
   const status = overview(preview);
   await expect(
-    status.getByRole("heading", { name: "Only on this device", exact: true }),
+    status.getByRole("heading", {
+      name: "Sync is off on this device",
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(
     status.getByText("private@example.com", { exact: true }),
@@ -378,37 +411,120 @@ test("an existing sign-in opens account selection but leaves synchronization off
     path: info.outputPath("local-workspace-signed-in.png"),
   });
 
-  const reconnect = status.getByRole("button", { name: "Reconnect this copy" });
+  const reconnect = status.getByRole("button", {
+    name: "Connect to an existing online copy",
+  });
   await reconnect.hover();
   await preview.screenshot({ path: info.outputPath("reconnect-hover.png") });
   await reconnect.press("Enter");
   const dialog = preview.getByRole("dialog", { name: "Choose an account" });
-  await expect(account(dialog)).toHaveText("private@example.com");
+  await expect(setupAccount(dialog, "private@example.com")).toBeVisible();
   await preview.keyboard.press("Escape");
   await expect(reconnect).toBeFocused();
 
   await status.getByRole("button", { name: "Set up synchronization" }).click();
-  await expect(account(dialog)).toHaveText("private@example.com");
+  await expect(setupAccount(dialog, "private@example.com")).toBeVisible();
   await expect(
     dialog.getByRole("button", { name: "Add another account" }),
   ).toBeVisible();
-  await dialog.getByRole("button", { name: "Continue" }).click();
+  await setupAccount(dialog, "private@example.com").click();
   await expect(
     preview.getByRole("dialog", { name: "Save a recovery key" }),
   ).toBeVisible();
   await preview.keyboard.press("Escape");
   await expect(
-    status.getByRole("heading", { name: "Only on this device" }),
+    status.getByRole("heading", { name: "Sync is off on this device" }),
   ).toBeVisible();
+});
+
+test("setup shows which account will sync and keeps it visible after upload", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-settings-local-two-accounts");
+  await preview.setViewportSize({ width: 1040, height: 700 });
+  const trigger = overview(preview).getByRole("button", {
+    name: "Set up synchronization",
+  });
+  await trigger.click();
+  const dialog = preview.getByRole("dialog");
+  await expect(dialog).toHaveAccessibleName("Choose an account");
+  const personal = setupAccount(dialog, "private@example.com");
+  const work = setupAccount(dialog, "work@example.com");
+  await expect(personal).toBeVisible();
+  await expect(work).toBeVisible();
+  await preview.screenshot({
+    path: info.outputPath("choose-sync-account.png"),
+  });
+  await personal.click();
+  await expect(dialog).toHaveAccessibleName("Save a recovery key");
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await work.click();
+  await expect(
+    dialog.getByText("work@example.com", { exact: true }),
+  ).toBeVisible();
+  await dialog
+    .getByRole("checkbox", { name: "I saved this recovery key" })
+    .check();
+  await dialog.getByRole("button", { name: "Start synchronization" }).click();
+  const status = overview(preview);
+  await expect(
+    status.getByText("work@example.com", { exact: true }),
+  ).toBeVisible();
+  await expect(status.locator("time")).toBeVisible();
+  await expect(
+    status.getByText("private@example.com", { exact: true }),
+  ).toHaveCount(0);
+  await preview.screenshot({
+    path: info.outputPath("chosen-sync-account.png"),
+  });
+});
+
+test("long addresses wrap in the account list and the status card", async ({
+  page,
+}, info) => {
+  const preview = await open(
+    page,
+    "sync-settings-local-two-accounts",
+    "windows",
+  );
+  await preview.setViewportSize({ width: 390, height: 700 });
+  const status = overview(preview);
+  await status.getByRole("button", { name: "Set up synchronization" }).click();
+  const dialog = preview.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Add another account" }).click();
+  const address =
+    "a.long.address.for.personal.projects.and.reading.notes@example.com";
+  await signIn(dialog, address);
+  await dialog.getByRole("button", { name: "Create account" }).click();
+  const choice = setupAccount(dialog, address);
+  await expect(choice).toBeInViewport({ ratio: 1 });
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await preview.screenshot({ path: info.outputPath("long-account-list.png") });
+  await choice.click();
+  await dialog
+    .getByRole("checkbox", { name: "I saved this recovery key" })
+    .check();
+  await dialog.getByRole("button", { name: "Start synchronization" }).click();
+  await expect(status.getByText(address, { exact: true })).toBeVisible();
+  await expect(status.locator("time")).toBeVisible();
+  expect(await status.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await preview.screenshot({
+    path: info.outputPath("long-account-status.png"),
+  });
 });
 
 test("setup can add or select another account without changing the workspace", async ({
   page,
+  browserName,
 }, info) => {
   const preview = await open(page, "sync-settings-signed-out", "windows");
   await preview.setViewportSize({ width: 640, height: 480 });
   const reconnect = overview(preview).getByRole("button", {
-    name: "Reconnect this copy",
+    name: "Connect to an existing online copy",
   });
   await reconnect.focus();
   await expect(reconnect).toBeFocused();
@@ -432,23 +548,25 @@ test("setup can add or select another account without changing the workspace", a
   await dialog.getByRole("button", { name: "Add another account" }).click();
   await expect(dialog).toHaveAccessibleName("Sign in to Situate");
   await dialog.getByRole("button", { name: "Back" }).click();
-  await expect(account(dialog)).toHaveText("private@example.com");
+  await expect(setupAccount(dialog, "private@example.com")).toBeVisible();
   await dialog.getByRole("button", { name: "Add another account" }).click();
   await signIn(dialog, "work@example.com");
-  await expect(account(dialog)).toHaveText("work@example.com");
-  await selectOption(account(dialog), "private@example.com");
-  await expect(account(dialog)).toHaveText("private@example.com");
+  await expect(setupAccount(dialog, "work@example.com")).toBeVisible();
+  await expect(setupAccount(dialog, "private@example.com")).toBeVisible();
   await dialog.getByRole("button", { name: "Close setup" }).click();
   await expect(trigger).toBeFocused();
   await trigger.click();
-  await expect(account(dialog)).toHaveText("Choose an account");
+  const work = setupAccount(dialog, "work@example.com");
+  await expect(setupAccount(dialog, "private@example.com")).toBeVisible();
+  await expect(work).toBeVisible();
   await preview.screenshot({
     path: info.outputPath("setup-account-narrow.png"),
   });
-  await dialog.getByRole("button", { name: "Continue" }).click();
-  await expect(account(dialog)).toBeFocused();
-  await selectOption(account(dialog), "work@example.com");
-  await dialog.getByRole("button", { name: "Continue" }).click();
+  await setupAccount(dialog, "private@example.com").press(
+    browserName === "webkit" ? "Alt+Tab" : "Tab",
+  );
+  await expect(work).toBeFocused();
+  await work.press("Enter");
   await expect(dialog).toHaveAccessibleName("Save a recovery key");
   await expect(
     dialog.getByText("work@example.com", { exact: true }),
@@ -461,13 +579,98 @@ test("setup can add or select another account without changing the workspace", a
   await expect(start).toBeInViewport({ ratio: 1 });
 });
 
-test("two open workspaces retain separate accounts and device lists", async ({
+test("local and online actions stay distinct in narrow settings", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-settings-two-accounts", "windows");
+  await preview.setViewportSize({ width: 420, height: 720 });
+  const status = overview(preview);
+  await expectSyncStatus(preview, "private@example.com");
+  await expect(status.getByText("This device", { exact: true })).toHaveCount(0);
+  await expect(status.getByText(/Encrypted online copy for/)).not.toBeVisible();
+  await expect(
+    status.getByText("work@example.com", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    status.getByText(/Bring a workspace from sync/),
+  ).not.toBeVisible();
+  await expect(
+    status.getByText(/Can’t unlock this workspace/),
+  ).not.toBeVisible();
+  await expect(
+    preview.getByText(
+      "Local files stay on each device. Changes stored only online will be lost.",
+    ),
+  ).toBeVisible();
+  await expect(
+    status.getByRole("button", { name: "Stop syncing on this device" }),
+  ).toBeVisible();
+  await expect(
+    status.getByRole("button", { name: "Delete online copy" }),
+  ).toHaveCount(0);
+  await expect(
+    preview.getByRole("button", { name: "Remove access for Home Mac" }),
+  ).toHaveCount(0);
+  await expect(
+    preview.getByRole("button", { name: "Delete online copy" }),
+  ).toBeVisible();
+  expect(
+    await status.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true);
+  await preview.screenshot({
+    path: info.outputPath("sync-locations-narrow.png"),
+  });
+  await expect(status.locator("time")).toHaveAttribute(
+    "datetime",
+    "2026-10-14T09:18:00.000Z",
+  );
+  await checkSyncHelp(
+    preview,
+    "How to connect another device",
+    "Bring a workspace from sync",
+    "private@example.com",
+    "Approve on another device",
+    "codes match",
+  );
+  await checkSyncHelp(
+    preview,
+    "About the recovery key",
+    "unlock this workspace",
+    "old key",
+    "no longer",
+  );
+  const requests = status.getByRole("button", {
+    name: "Review device requests",
+  });
+  await requests.press("Enter");
+  const inbox = preview.getByRole("dialog", { name: "Device requests" });
+  await expect(inbox).toContainText("No device requests.");
+  await expect(inbox).toContainText("Approve on another device");
+  await preview.keyboard.press("Escape");
+  await expect(requests).toBeFocused();
+  await requests.click();
+  await inbox.getByRole("button", { name: "Close" }).click();
+  await expect(inbox).not.toBeVisible();
+  await expect(
+    status.getByRole("button", { name: "Restart sync from a local copy" }),
+  ).toHaveCount(0);
+});
+
+test("two open workspaces retain separate linked accounts without device lists", async ({
   page,
 }, info) => {
   const preview = await open(page, "sync-settings-two-accounts");
   await preview.setViewportSize({ width: 1280, height: 800 });
   await expectSyncStatus(preview, "private@example.com");
-  await expect(preview.getByText("Home Mac", { exact: true })).toBeVisible();
+  await expect(
+    preview.getByRole("button", { name: "Manage account" }),
+  ).toHaveCount(0);
+  await expect(
+    overview(preview).getByRole("button", { name: "Replace recovery key" }),
+  ).toBeVisible();
+  await expect(preview.getByText("Home Mac", { exact: true })).toHaveCount(0);
   await expect(preview.getByText("Office laptop", { exact: true })).toHaveCount(
     0,
   );
@@ -484,9 +687,14 @@ test("two open workspaces retain separate accounts and device lists", async ({
       .click();
   await category.click();
   await expectSyncStatus(preview, "work@example.com");
-  await expect(
-    preview.getByText("Office laptop", { exact: true }),
-  ).toBeVisible();
+  await checkSyncHelp(
+    preview,
+    "How to connect another device",
+    "work@example.com",
+  );
+  await expect(preview.getByText("Office laptop", { exact: true })).toHaveCount(
+    0,
+  );
   await expect(preview.getByText("Home Mac", { exact: true })).toHaveCount(0);
   await preview.screenshot({ path: info.outputPath("work-settings.png") });
 });
@@ -521,7 +729,7 @@ test("bringing a workspace prompts for sign-in and can add a second account", as
   ).toBeVisible();
 });
 
-test("account selection scopes device management without opening a workspace", async ({
+test("account selection scopes online copy management without opening a workspace", async ({
   page,
 }, info) => {
   const preview = await open(page, "sync-no-open-workspace-two-accounts");
@@ -538,15 +746,13 @@ test("account selection scopes device management without opening a workspace", a
   ).toHaveCount(0);
   await selectOption(account(preview), "work@example.com");
   await expect(
-    preview.getByRole("button", { name: "View devices for Field notes" }),
+    preview.getByRole("button", { name: "Manage Field notes" }),
   ).toHaveCount(0);
   await preview.screenshot({ path: info.outputPath("account-workspaces.png") });
-  await preview
-    .getByRole("button", { name: "View devices for Reading room" })
-    .click();
-  await expect(
-    preview.getByText("Office laptop", { exact: true }),
-  ).toBeVisible();
+  await preview.getByRole("button", { name: "Manage Reading room" }).click();
+  await expect(preview.getByText("Office laptop", { exact: true })).toHaveCount(
+    0,
+  );
   await preview
     .getByRole("button", { name: "Back to synchronization" })
     .click();
@@ -557,90 +763,105 @@ test("account selection scopes device management without opening a workspace", a
   await expect(applicationActions(preview)).toBeFocused();
 });
 
-test("a replacement device can remove only one workspace’s sync access", async ({
+test("signed-in devices distinguish duplicate names and require a new selection after a replacement", async ({
   page,
 }, info) => {
   const preview = await open(page, "sync-no-open-workspace-two-accounts");
   await preview.setViewportSize({ width: 1180, height: 750 });
   await applicationActions(preview).click();
-  await preview.getByRole("menuitem", { name: "Synchronization" }).click();
-  await selectOption(account(preview), "private@example.com");
-  await preview
-    .getByRole("button", { name: "View devices for Garden journal" })
-    .click();
-  const devices = preview.getByRole("region", {
-    name: "Devices with sync access",
-  });
-  await expect(devices.getByRole("listitem")).toHaveCount(2);
-  await expect(devices.getByText("This device", { exact: true })).toHaveCount(
-    0,
+  await preview.getByRole("menuitem", { name: "Situate account" }).click();
+  await chooseAccountAction(
+    preview,
+    "private@example.com",
+    "Signed-in devices",
   );
+  const devices = preview.getByRole("dialog", { name: "Signed-in devices" });
+  await expect(devices).toContainText("private@example.com");
+  await expect(devices).not.toContainText("Office laptop");
   await expect(
-    preview.getByRole("heading", { name: "Unlock this workspace" }),
+    devices
+      .getByRole("listitem")
+      .filter({ hasText: "This device" })
+      .getByRole("button"),
   ).toHaveCount(0);
-  const remove = devices.getByRole("button", {
-    name: "Remove access for Travel Mac",
-  });
-  await preview.screenshot({
-    path: info.outputPath("replacement-device-list.png"),
-  });
-
+  await expect(devices).toContainText("Travel Mac (sign-in 1)");
+  const remote = devices
+    .getByRole("listitem")
+    .filter({ hasText: "Travel Mac (sign-in 2)" })
+    .getByRole("button", { name: "Sign out" });
+  await expect(remote).toBeVisible();
+  await preview.screenshot({ path: info.outputPath("signed-in-devices.png") });
+  await remote.click();
   const confirm = preview.getByRole("dialog", {
-    name: "Remove device access?",
+    name: "Sign out on the selected device?",
   });
-  await remove.click();
-  await expect(confirm.getByText("Travel Mac · Garden journal")).toBeVisible();
-  await expect(
-    confirm.getByText(
-      /doesn’t delete files or change access to other workspaces/,
-    ),
-  ).toBeVisible();
-  await preview.screenshot({
-    path: info.outputPath("remove-lost-device-access.png"),
-  });
+  await expect(confirm).toContainText("Travel Mac (sign-in 2)");
+  await expect(confirm).toContainText("private@example.com");
+  await expect(confirm).toContainText("all of this account’s workspaces");
+  await expect(confirm).toContainText("Files and keys stay on the device.");
   await confirm.press("Escape");
-  await expect(remove).toBeFocused();
-  await expect(devices.getByRole("listitem")).toHaveCount(2);
-
-  await remove.click();
+  await expect(remote).toBeFocused();
+  await preview.setViewportSize({ width: 360, height: 640 });
+  expect(await devices.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await remote.click();
+  await page
+    .getByRole("button", { name: "Sign in again on the selected device" })
+    .click();
+  const accept = confirm.getByRole("button", { name: "Sign out", exact: true });
+  await expect(accept).toBeInViewport();
+  await preview.screenshot({
+    path: info.outputPath("remote-sign-out-narrow.png"),
+  });
+  await accept.click();
+  await expect(devices.getByRole("status")).toContainText(
+    "no longer available",
+  );
+  await expect(remote).toHaveCount(0);
+  const replacement = devices
+    .getByRole("listitem")
+    .filter({ hasText: "Travel Mac (sign-in 3)" })
+    .getByRole("button");
+  await replacement.click();
+  await selectOption(
+    page.getByRole("combobox", { name: "Next management result" }),
+    "still-active",
+  );
+  await accept.click();
+  const issue = preview.getByRole("dialog", {
+    name: "Couldn’t confirm sign-out",
+  });
+  await expect(issue).toContainText("still active");
+  await issue.getByRole("button", { name: "Close" }).click();
+  await devices.getByRole("button", { name: "Refresh" }).click();
+  await replacement.click();
   await selectOption(
     page.getByRole("combobox", { name: "Next management result" }),
     "unconfirmed",
   );
-  await confirm
-    .getByRole("button", { name: "Remove access", exact: true })
-    .click();
-  const issue = preview.getByRole("dialog", {
-    name: "Couldn’t confirm removal",
-  });
-  await expect(issue).toContainText("Travel Mac");
+  await accept.click();
+  await expect(issue).toContainText("Refresh the list");
   await issue.getByRole("button", { name: "Close" }).click();
-  await expect(remove).toBeFocused();
-  await remove.click();
-  await confirm
-    .getByRole("button", { name: "Remove access", exact: true })
-    .click();
-  await expect(remove).toHaveCount(0);
-  await expect(devices.getByRole("heading")).toBeFocused();
-  await expect(devices.getByText("Home Mac", { exact: true })).toBeVisible();
-  await preview
-    .getByRole("button", { name: "Back to synchronization", exact: true })
-    .click();
-  await preview
-    .getByRole("button", { name: "View devices for Field notes" })
-    .click();
-  await expect(remove).toBeVisible();
-  await preview
-    .getByRole("button", { name: "Back to synchronization", exact: true })
-    .click();
-  await selectOption(account(preview), "work@example.com");
-  await preview
-    .getByRole("button", { name: "View devices for Reading room" })
-    .click();
   await expect(
-    devices.getByText("Office laptop", { exact: true }),
-  ).toBeVisible();
-  await expect(remove).toHaveCount(0);
+    devices.getByRole("button", { name: "Sign out", exact: true }),
+  ).toHaveCount(0);
+  await devices.getByRole("button", { name: "Refresh" }).click();
+  await expect(devices.getByRole("status")).toContainText("no longer active");
+  await expect(devices.getByText("Travel Mac", { exact: true })).toBeVisible();
+  await devices.getByRole("button", { name: "Close" }).click();
+  await expect(accountActions(preview, "private@example.com")).toBeFocused();
+  await chooseAccountAction(preview, "work@example.com", "Signed-in devices");
+  await expect(devices).toContainText("Office laptop");
+  await expect(devices).not.toContainText("Travel Mac");
+  await devices.getByRole("button", { name: "Sign out", exact: true }).click();
+  await selectOption(
+    page.getByRole("combobox", { name: "Next management result" }),
+    "lost-reply",
+  );
+  await accept.click();
+  await expect(devices.getByRole("status")).toContainText("no longer active");
+  await expect(devices).not.toContainText("Office laptop");
 });
 
 test("inbox recovery is reachable without an account and leaves sign-in intact", async ({
@@ -677,7 +898,7 @@ test("inbox recovery is reachable without an account and leaves sign-in intact",
   await preview.getByRole("textbox", { name: "Email code" }).fill("123456");
   await preview.getByRole("button", { name: "Verify code" }).click();
   await expect(
-    preview.getByRole("button", { name: "View devices for Garden journal" }),
+    preview.getByRole("button", { name: "Manage Garden journal" }),
   ).toBeVisible();
 });
 
@@ -698,7 +919,9 @@ test("an interrupted upload keeps its progress and explains continuation on dema
   });
   await settings.click();
 
-  await expectSyncStatus(preview, "private@example.com", "Upload interrupted");
+  await expect(
+    overview(preview).getByRole("heading", { name: "Upload interrupted" }),
+  ).toBeVisible();
   const progress = overview(preview).getByRole("progressbar", {
     name: "Upload progress",
   });
@@ -741,7 +964,9 @@ test("an interrupted upload keeps its progress and explains continuation on dema
     page.getByRole("combobox", { name: "Sync state" }),
     "sending",
   );
-  await expectSyncStatus(preview, "private@example.com", "Uploading");
+  await expect(
+    overview(preview).getByRole("heading", { name: "Uploading", exact: true }),
+  ).toBeVisible();
   await expect(infoButton).toHaveCount(0);
   await expect(progress).toHaveAttribute(
     "aria-valuenow",
@@ -764,7 +989,7 @@ test("first sync continues on a second device after code comparison", async ({
   await signIn(setup, "new@example.com");
   await expect(setup).toHaveAccessibleName("Create a Situate account");
   await setup.getByRole("button", { name: "Create account" }).click();
-  await setup.getByRole("button", { name: "Continue" }).click();
+  await setupAccount(setup, "new@example.com").click();
   await expect(setup).toHaveAccessibleName("Save a recovery key");
   await expect(
     setup.getByText(
@@ -772,7 +997,7 @@ test("first sync continues on a second device after code comparison", async ({
     ),
   ).toBeVisible();
   await expect(
-    setup.getByText(/you’ll need this key to recover the synced copy/),
+    setup.getByText(/you’ll need this key to recover the online copy/),
   ).toBeVisible();
   await expect(
     setup.getByText(
@@ -787,11 +1012,35 @@ test("first sync continues on a second device after code comparison", async ({
     .getByRole("checkbox", { name: "I saved this recovery key" })
     .check();
   await setup.getByRole("button", { name: "Start synchronization" }).click();
-  await expectSyncStatus(preview, "new@example.com", "Uploading");
+  const status = overview(preview);
+  await expect(
+    status.getByRole("heading", { name: "Uploading", exact: true }),
+  ).toBeVisible();
+  await expect(
+    status.getByText("new@example.com", { exact: true }),
+  ).toBeVisible();
+  await expect(status).not.toContainText("Encrypted online copy");
+  await expect(
+    preview.getByRole("button", { name: "Delete online copy" }),
+  ).toHaveCount(0);
+  await expect(
+    status.getByRole("button", { name: "About the recovery key" }),
+  ).toHaveCount(0);
+  await expect(status.locator("time")).toHaveCount(0);
+  await expect(
+    status.getByRole("button", { name: "Review device requests" }),
+  ).toHaveCount(0);
   await expect(
     overview(preview).getByRole("progressbar", { name: "Upload progress" }),
   ).toHaveAttribute("aria-valuemax", "640");
   await expectSyncStatus(preview, "new@example.com");
+  await expect(
+    status.getByRole("button", { name: "About the recovery key" }),
+  ).toBeVisible();
+  await expect(status.locator("time")).toBeVisible();
+  await expect(
+    status.getByRole("button", { name: "Review device requests" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Start on another device" }).click();
   await bring(preview).click();
   await signIn(preview, "new@example.com");
@@ -1756,17 +2005,14 @@ test("key replacement requires confirmation that the displayed recovery key was 
   await expect(replace).toBeVisible();
 });
 
-test("device revocation, key replacement, and local stop affect only the targeted workspace", async ({
+test("key replacement and local stop remain workspace actions", async ({
   page,
 }) => {
   const preview = await open(page, "sync-settings-two-accounts");
   await preview.setViewportSize({ width: 1180, height: 750 });
-  await preview
-    .getByRole("button", { name: "Remove access for Home Mac" })
-    .click();
-  const revoke = preview.getByRole("dialog", { name: "Remove device access?" });
-  await revoke.getByRole("button", { name: "Remove access" }).click();
-  await expect(preview.getByText("Home Mac", { exact: true })).toHaveCount(0);
+  await expect(
+    preview.getByRole("button", { name: /Remove access/ }),
+  ).toHaveCount(0);
   await preview.getByRole("button", { name: "Replace recovery key" }).click();
   const key = preview.getByRole("dialog", { name: "Save a recovery key" });
   await expect(
@@ -1785,12 +2031,13 @@ test("device revocation, key replacement, and local stop affect only the targete
     .getByRole("button", { name: "Stop syncing" })
     .click();
   await expect(
-    preview.getByText("Only on this device", { exact: true }),
+    preview.getByText("Sync is off on this device", { exact: true }),
   ).toBeVisible();
-  await preview.getByRole("button", { name: "Reconnect this copy" }).click();
+  await preview
+    .getByRole("button", { name: "Connect to an existing online copy" })
+    .click();
   const reconnect = preview.getByRole("dialog");
-  await selectOption(account(reconnect), "private@example.com");
-  await reconnect.getByRole("button", { name: "Continue" }).click();
+  await setupAccount(reconnect, "private@example.com").click();
   await reconnect
     .getByRole("button", { name: "Field notes", exact: true })
     .click();
@@ -1842,10 +2089,10 @@ test("stopping sync while offline keeps this workspace and its pending changes l
     .getByRole("button", { name: "Stop syncing", exact: true })
     .click();
   await expect(overview(preview).getByRole("heading")).toHaveText(
-    "Only on this device",
+    "Sync is off on this device",
   );
   await expect(
-    preview.getByRole("button", { name: "Reconnect this copy" }),
+    preview.getByRole("button", { name: "Connect to an existing online copy" }),
   ).toBeVisible();
 });
 
@@ -1862,14 +2109,14 @@ test("deleting from the workspace chooser offers a download and requires verific
   await preview.getByRole("menuitem", { name: "Synchronization" }).click();
   await selectOption(account(preview), "private@example.com");
   const garden = preview.getByRole("button", {
-    name: "View devices for Garden journal",
+    name: "Manage Garden journal",
   });
   await garden.click();
   const remove = preview.getByRole("button", {
-    name: "Delete synced copy",
+    name: "Delete online copy",
     exact: true,
   });
-  const confirm = preview.getByRole("dialog", { name: "Delete synced copy?" });
+  const confirm = preview.getByRole("dialog", { name: "Delete online copy?" });
   await remove.click();
   await expect(confirm).toContainText("Garden journal");
   await expect(confirm).toContainText(
@@ -1891,12 +2138,12 @@ test("deleting from the workspace chooser offers a download and requires verific
     name: "Continue to verification",
   });
   const verification = preview.getByRole("dialog", {
-    name: "Verify synced copy deletion",
+    name: "Verify online copy deletion",
   });
   const emailCode = verification.getByRole("textbox", { name: "Email code" });
   const verify = verification.getByRole("button", { name: "Verify code" });
   const exampleCode = page
-    .getByText("Example synced copy deletion code:")
+    .getByText("Example online copy deletion code:")
     .locator("code");
   const outcome = page.getByRole("combobox", {
     name: "Next management result",
@@ -1916,7 +2163,7 @@ test("deleting from the workspace chooser offers a download and requires verific
   await verify.click();
   await expect(confirm).toContainText("Garden journal");
   await selectOption(outcome, "unconfirmed");
-  await confirm.getByRole("button", { name: "Delete synced copy" }).click();
+  await confirm.getByRole("button", { name: "Delete online copy" }).click();
   const issue = preview.getByRole("dialog", {
     name: "Couldn’t confirm deletion",
   });
@@ -1929,10 +2176,10 @@ test("deleting from the workspace chooser offers a download and requires verific
   await expect(exampleCode).not.toHaveText(firstCode);
   await emailCode.fill(await exampleCode.innerText());
   await verify.click();
-  await confirm.getByRole("button", { name: "Delete synced copy" }).click();
+  await confirm.getByRole("button", { name: "Delete online copy" }).click();
   await expect(garden).toHaveCount(0);
   await expect(
-    preview.getByRole("button", { name: "View devices for Field notes" }),
+    preview.getByRole("button", { name: "Manage Field notes" }),
   ).toBeVisible();
 });
 
@@ -1946,15 +2193,15 @@ test("deleting from workspace settings keeps the open workspace and allows cance
     .getByRole("menuitem", { name: "Synchronization settings" })
     .click();
   const remove = preview.getByRole("button", {
-    name: "Delete synced copy",
+    name: "Delete online copy",
     exact: true,
   });
-  const confirm = preview.getByRole("dialog", { name: "Delete synced copy?" });
+  const confirm = preview.getByRole("dialog", { name: "Delete online copy?" });
   const verification = preview.getByRole("dialog", {
-    name: "Verify synced copy deletion",
+    name: "Verify online copy deletion",
   });
   const exampleCode = page
-    .getByText("Example synced copy deletion code:")
+    .getByText("Example online copy deletion code:")
     .locator("code");
   const start = async () => {
     await remove.click();
@@ -1987,16 +2234,16 @@ test("deleting from workspace settings keeps the open workspace and allows cance
 
   await start();
   await verify();
-  await confirm.getByRole("button", { name: "Delete synced copy" }).click();
+  await confirm.getByRole("button", { name: "Delete online copy" }).click();
   await expect(overview(preview).getByRole("heading")).toHaveText(
-    "Only on this device",
+    "Sync is off on this device",
   );
   await expect(
-    preview.getByRole("button", { name: "Reconnect this copy" }),
+    preview.getByRole("button", { name: "Connect to an existing online copy" }),
   ).toBeVisible();
 });
 
-test("upload progress keeps the synced copy deletion code field focused", async ({
+test("upload progress keeps the online copy deletion code field focused", async ({
   page,
 }) => {
   const preview = await open(page, "sync-working-upload-interrupted");
@@ -2010,17 +2257,17 @@ test("upload progress keeps the synced copy deletion code field focused", async 
     includeHidden: true,
   });
   await expect(progress).toHaveAttribute("aria-valuenow", "240");
-  await preview.getByRole("button", { name: "Delete synced copy" }).click();
-  const confirm = preview.getByRole("dialog", { name: "Delete synced copy?" });
+  await preview.getByRole("button", { name: "Delete online copy" }).click();
+  const confirm = preview.getByRole("dialog", { name: "Delete online copy?" });
   await confirm
     .getByRole("button", { name: "Continue to verification" })
     .click();
   const verification = preview.getByRole("dialog", {
-    name: "Verify synced copy deletion",
+    name: "Verify online copy deletion",
   });
   await expect(verification.getByRole("heading")).toBeFocused();
   const code = await page
-    .getByText("Example synced copy deletion code:")
+    .getByText("Example online copy deletion code:")
     .locator("code")
     .innerText();
   const field = verification.getByRole("textbox", { name: "Email code" });
@@ -2110,7 +2357,7 @@ test("account deletion requires a code and a final confirmation", async ({
   await confirm.getByRole("button", { name: "Delete account" }).click();
   await selectOption(account(preview), "work@example.com");
   await expect(
-    preview.getByRole("button", { name: "View devices for Reading room" }),
+    preview.getByRole("button", { name: "Manage Reading room" }),
   ).toBeVisible();
   await preview.getByRole("button", { name: "Back to workspaces" }).click();
   await expect(preview.getByText("Field notes", { exact: true })).toBeVisible();
@@ -2151,10 +2398,11 @@ test("bringing a workspace never offers to restart synchronization from a local 
 });
 
 async function openRestartConfirmation(preview: Page) {
-  await preview.getByRole("button", { name: "Reconnect this copy" }).click();
+  await preview
+    .getByRole("button", { name: "Connect to an existing online copy" })
+    .click();
   const dialog = preview.getByRole("dialog");
-  await selectOption(account(dialog), "private@example.com");
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+  await setupAccount(dialog, "private@example.com").click();
   await dialog
     .getByRole("button", { name: "Field notes", exact: true })
     .click();
@@ -2195,7 +2443,7 @@ test("restarting sync starts in the settings of the open local copy", async ({
   await expect(confirm.getByRole("heading")).toBeFocused();
   await expect(
     confirm.getByText(
-      /Changes that exist only in the old synced copy won’t be recovered/,
+      /Changes that exist only in the old online copy won’t be recovered/,
     ),
   ).toBeVisible();
   await preview.screenshot({
@@ -2218,7 +2466,7 @@ test("restarting sync starts in the settings of the open local copy", async ({
   });
   await expect(upload.getByRole("progressbar")).toBeVisible();
   await expect(
-    upload.getByText(/old synced copy stays available/),
+    upload.getByText(/old online copy stays available/),
   ).toBeVisible();
   const verification = preview.getByRole("dialog", {
     name: "Verify this restart",
@@ -2233,13 +2481,13 @@ test("restarting sync starts in the settings of the open local copy", async ({
   await code.fill("710001");
   await verify.click();
   const replace = preview.getByRole("dialog", {
-    name: "Replace the old synced copy?",
+    name: "Replace the old online copy?",
   });
   await expect(replace.getByRole("heading")).toBeFocused();
   await expect(
     replace.getByText(/Local files on all devices will stay in place/),
   ).toBeVisible();
-  await replace.getByRole("button", { name: "Replace synced copy" }).click();
+  await replace.getByRole("button", { name: "Replace online copy" }).click();
   await expectSyncStatus(preview, "private@example.com");
 });
 
@@ -2276,8 +2524,8 @@ for (const stage of ["verification", "replacement"] as const) {
     if (stage === "replacement") {
       await verify.click();
       attempt = preview
-        .getByRole("dialog", { name: "Replace the old synced copy?" })
-        .getByRole("button", { name: "Replace synced copy" });
+        .getByRole("dialog", { name: "Replace the old online copy?" })
+        .getByRole("button", { name: "Replace online copy" });
       await expect(attempt).toBeVisible();
       await expect(exampleCode).toHaveCount(0);
     }
@@ -2289,16 +2537,16 @@ for (const stage of ["verification", "replacement"] as const) {
       name: "Restart verification expired",
     });
     await expect(error).toHaveAccessibleDescription(
-      /The old synced copy is still active/,
+      /The old online copy is still active/,
     );
     await error.getByRole("button", { name: "Close" }).click();
     const reconnect = preview.getByRole("button", {
-      name: "Reconnect this copy",
+      name: "Connect to an existing online copy",
     });
     await expect(reconnect).toBeFocused();
     await reconnect.click();
     const setup = preview.getByRole("dialog");
-    await setup.getByRole("button", { name: "Continue", exact: true }).click();
+    await setupAccount(setup, "private@example.com").click();
     await setup
       .getByRole("button", { name: "Field notes", exact: true })
       .click();
@@ -2353,7 +2601,7 @@ test("unlocking a replacement does not reconnect a retained local binding", asyn
   const verify = await uploadRestart(preview);
   await verify.getByLabel("Email code").fill("710001");
   await verify.getByRole("button", { name: "Verify code" }).click();
-  await preview.getByRole("button", { name: "Replace synced copy" }).click();
+  await preview.getByRole("button", { name: "Replace online copy" }).click();
   await expectSyncStatus(preview, "private@example.com");
 
   await openCopySettings("/Example/Selected folder");
@@ -2363,10 +2611,11 @@ test("unlocking a replacement does not reconnect a retained local binding", asyn
   await expect(
     status.getByRole("button", { name: "Set up synchronization" }),
   ).toHaveCount(0);
-  await status.getByRole("button", { name: "Reconnect this copy" }).click();
+  await status
+    .getByRole("button", { name: "Connect to an existing online copy" })
+    .click();
   const setup = preview.getByRole("dialog", { name: "Choose an account" });
-  await selectOption(account(setup), "private@example.com");
-  await setup.getByRole("button", { name: "Continue", exact: true }).click();
+  await setupAccount(setup, "private@example.com").click();
   await preview
     .getByRole("dialog")
     .getByRole("button", { name: "Field notes", exact: true })
@@ -2394,7 +2643,7 @@ test("settings categories use the history of the pane they are opened in", async
 }, info) => {
   const preview = await open(page, "sync-settings-two-accounts");
   await preview.setViewportSize({ width: 1500, height: 820 });
-  await preview.getByRole("button", { name: "Manage account" }).click();
+  await accountCategory(preview).click();
   await preview.getByRole("button", { name: "Pane layout: Settings" }).click();
   await preview
     .getByRole("menuitem", { name: "Add pane to the right", exact: true })
@@ -2438,13 +2687,32 @@ test("requesting a new code and signing out do not unlink the workspace", async 
 }, info) => {
   const preview = await open(page, "sync-settings-two-accounts");
   await preview.setViewportSize({ width: 1280, height: 800 });
-  const manage = preview.getByRole("button", { name: "Manage account" });
-  await manage.click();
+  await accountCategory(preview).click();
   const accountSettings = preview.getByRole("region", {
     name: "Situate account",
   });
-  await expect(accountActions(preview, "private@example.com")).toBeFocused();
+  await expect(
+    preview.getByRole("heading", { name: "Situate account" }),
+  ).toBeFocused();
   await preview.screenshot({ path: info.outputPath("account-settings.png") });
+  await chooseAccountAction(
+    preview,
+    "private@example.com",
+    "Signed-in devices",
+  );
+  const devices = preview.getByRole("dialog", { name: "Signed-in devices" });
+  await expect(devices).toContainText("Home Mac");
+  await devices.getByRole("button", { name: "Sign out", exact: true }).click();
+  await preview
+    .getByRole("dialog", { name: "Sign out on the selected device?" })
+    .getByRole("button", { name: "Sign out", exact: true })
+    .click();
+  await expect(devices.getByRole("status")).toContainText(
+    "selected sign-in has ended",
+  );
+  await expect(devices.getByRole("listitem")).toHaveCount(1);
+  await devices.press("Escape");
+  await expect(accountActions(preview, "private@example.com")).toBeFocused();
   await expect(
     accountSettings.getByRole("button", { name: /Back/ }),
   ).toHaveCount(0);
@@ -2452,14 +2720,14 @@ test("requesting a new code and signing out do not unlink the workspace", async 
   const back = history.getByRole("button", { name: "Back in this pane" });
   const forward = history.getByRole("button", { name: "Forward in this pane" });
   await back.press("Enter");
-  await expect(manage).toBeVisible();
+  await expect(overview(preview)).toBeVisible();
   await back.click();
   await expect(
     preview.getByRole("region", { name: "Settings", exact: true }),
   ).toHaveCount(0);
   await expect(back).toBeDisabled();
   await forward.click();
-  await expect(manage).toBeVisible();
+  await expect(overview(preview)).toBeVisible();
   await forward.click();
   await expect(accountSettings).toBeVisible();
   await expect(preview.getByRole("dialog")).toHaveCount(0);

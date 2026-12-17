@@ -236,7 +236,7 @@ test("keeps an unavailable connection separate from saved sign-in and requires a
     recovery.getByText(`Local folder: ${garden.display}`),
   ).toBeVisible();
   await expect(
-    recovery.getByText(/changes that exist only in the previous synced copy/i),
+    recovery.getByText(/changes that exist only in the previous online copy/i),
   ).toBeVisible();
   await expect(
     recovery.getByRole("button", { name: "Start upload" }),
@@ -362,7 +362,7 @@ test("a failed access check does not claim deletion or request another sign-in",
   await expect(
     page.getByRole("heading", { name: "Checking for changes" }),
   ).toBeVisible();
-  await expect(button(page, "Manage synced copy")).toHaveCount(0);
+  await expect(button(page, "Delete online copy")).toHaveCount(0);
   await page.evaluate(() => Reflect.get(window, "__finishAccessCheck")(false));
   const error = page
     .getByRole("dialog")
@@ -385,6 +385,10 @@ test("signing in to the linked account resumes the original connection", async (
   await expect(
     page.getByRole("heading", { name: "Sign in to continue syncing" }),
   ).toBeVisible();
+  await expect(button(page, "Sign in to manage the online copy")).toHaveCount(
+    0,
+  );
+  await expect(button(page, "Delete online copy")).toHaveCount(0);
   await button(page, "Sign in to Situate").click();
   await expect(page.getByRole("heading", { name: "Up to date" })).toBeVisible();
   expect(await mutations(page)).toEqual([]);

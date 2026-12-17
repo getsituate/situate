@@ -53,6 +53,7 @@ import { analyticsPreference } from "../analytics/runtime";
 import UpdateSymbol from "../updates/UpdateSymbol.vue";
 import { useSyncPilot } from "../synchronization/pilot";
 import { workspaceSyncReplacement } from "../synchronization/replacement";
+import { readSyncSetting } from "../synchronization/settings-read";
 import type {
   PreviousConnection,
   SetupSnapshot,
@@ -258,9 +259,10 @@ watch(
     onCleanup(() => {
       current = false;
     });
-    const reply = await workspaceSyncReplacement(scope, {
-      action: "status",
-    }).catch(() => null);
+    const reply = await readSyncSetting(
+      () => current,
+      () => workspaceSyncReplacement(scope, { action: "status" }),
+    ).catch(() => null);
     if (current)
       replacementAvailable.value =
         reply?.kind === "ready" || reply?.kind === "pending";
@@ -359,6 +361,12 @@ const connectionDescription = computed(() =>
     props.workspaceName || t("syncManagement.thisWorkspace"),
   ),
 );
+const management =
+  useTemplateRef<InstanceType<typeof SyncManagementSettings>>("management");
+const recovery =
+  useTemplateRef<InstanceType<typeof SyncRecoveryKeySettings>>("recovery");
+const restart =
+  useTemplateRef<InstanceType<typeof SyncRestartSettings>>("restart");
 const setupSettings =
   useTemplateRef<InstanceType<typeof SyncSetupSettings>>("setupSettings");
 async function useLocal(previous: PreviousConnection) {
@@ -756,6 +764,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
                   workspaceName || t('syncManagement.thisWorkspace')
                 "
                 :exchange="sync.exchange"
+                :linked-email="management?.linkedEmail"
                 :workspace-display="workspaceDisplay"
                 @local="useLocal"
                 @account="openPage('situate-account', true)"
@@ -773,6 +782,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
                 :key="workspaceScope"
                 :scope="workspaceScope"
                 :status="sync.status"
+                :linked-email="linked ? management?.linkedEmail : undefined"
                 :workspace-display="workspaceDisplay"
                 :after-previous="!!sync.previous"
                 :transfer="sync.transfer"
@@ -789,79 +799,64 @@ function change(field: "language" | keyof Formats, event: Event): void {
                 </template>
               </SyncSetupSettings>
             </div>
-            <SyncPairingApprover
-              v-if="!mobile && workspaceName && linked"
-              :key="`pairing:${workspaceScope}`"
+            <div v-if="recoveryAvailable" class="sync-utility-list">
+              <SyncPairingApprover
+                v-if="!mobile && workspaceName && linked"
+                :key="`pairing:${workspaceScope}`"
+                :scope="workspaceScope"
+                :workspace="workspaceName"
+              >
+                <template #help>
+                  <SyncSettingsHelp
+                    topic="devices"
+                    :email="management?.linkedEmail"
+                    @navigate="emit('navigate', $event)"
+                  />
+                </template>
+              </SyncPairingApprover>
+              <SyncRecoveryKeySettings
+                ref="recovery"
+                :key="`recovery-${workspaceScope}`"
+                :scope="workspaceScope"
+                :allow-restart="!!restart"
+              >
+                <template #help>
+                  <SyncSettingsHelp
+                    topic="recovery"
+                    :restart="restart?.canBegin"
+                    @restart="restart?.begin()"
+                    @navigate="emit('navigate', $event)"
+                  />
+                </template>
+              </SyncRecoveryKeySettings>
+              <SyncRestartSettings
+                v-if="!mobile && linked"
+                ref="restart"
+                :key="`restart:${workspaceScope}`"
+                :scope="workspaceScope"
+                @return="recovery?.focusHeading()"
+              >
+                <template #help>
+                  <SyncSettingsHelp
+                    topic="restart"
+                    @navigate="emit('navigate', $event)"
+                  />
+                </template>
+              </SyncRestartSettings>
+            </div>
+            <SyncManagementSettings
+              v-if="
+                !mobile &&
+                recoveryAvailable &&
+                sync?.exchange?.phase !== 'signInRequired'
+              "
+              ref="management"
+              :key="`management:${workspaceScope}:${sync?.exchange?.bindingId ?? ''}`"
               :scope="workspaceScope"
-              :workspace="workspaceName"
-            >
-              <template #help>
-                <SyncSettingsHelp
-                  topic="devices"
-                  @navigate="emit('navigate', $event)"
-                />
-              </template>
-            </SyncPairingApprover>
-            <section
-              v-if="recoveryAvailable"
-              class="sync-utilities"
-              :aria-labelledby="`${id}-utilities`"
-            >
-              <h3 :id="`${id}-utilities`">
-                {{ t("syncHelp.recoveryAndAccess") }}
-              </h3>
-              <div class="sync-utility-list">
-                <SyncRecoveryKeySettings
-                  :key="`recovery-${workspaceScope}`"
-                  :scope="workspaceScope"
-                >
-                  <template #help>
-                    <SyncSettingsHelp
-                      topic="recovery"
-                      @navigate="emit('navigate', $event)"
-                    />
-                  </template>
-                </SyncRecoveryKeySettings>
-                <SyncManagementSettings
-                  v-if="!mobile"
-                  :key="`management:${workspaceScope}`"
-                  :scope="workspaceScope"
-                  :workspace-name="
-                    workspaceName || t('syncManagement.thisWorkspace')
-                  "
-                >
-                  <template #help>
-                    <SyncSettingsHelp
-                      topic="management"
-                      @navigate="emit('navigate', $event)"
-                    />
-                  </template>
-                </SyncManagementSettings>
-                <div v-if="syncEnabled && linked" class="sync-utility">
-                  <div class="sync-utility-heading">
-                    <h4>{{ t("syncPilot.account") }}</h4>
-                  </div>
-                  <SituateButton
-                    variant="secondary"
-                    size="small"
-                    @click="openPage('situate-account', true)"
-                    >{{ t("syncConnection.manageAccount") }}</SituateButton
-                  >
-                </div>
-                <SyncRestartSettings
-                  v-if="!mobile && linked"
-                  :key="`restart:${workspaceScope}`"
-                  :scope="workspaceScope"
-                >
-                  <template #help>
-                    <SyncSettingsHelp
-                      topic="restart"
-                      @navigate="emit('navigate', $event)"
-                    />
-                  </template>
-                </SyncRestartSettings>
-              </div>
-            </section>
+              :workspace-name="
+                workspaceName || t('syncManagement.thisWorkspace')
+              "
+            />
           </div>
           <UpdateSettings v-if="page === 'updates' && updates.supported" />
           <AboutSituate v-if="page === 'about'" />
@@ -1050,8 +1045,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
 .sync-settings :deep(.settings-group) {
   margin: 0;
 }
-.sync-utilities > h3,
-.sync-settings :deep(.pairing-heading > h3) {
+.sync-settings :deep(.management-heading > h3) {
   font-size: var(--situate-text-subheading);
   line-height: var(--situate-leading-compact);
 }
@@ -1076,7 +1070,10 @@ function change(field: "language" | keyof Formats, event: Event): void {
   font-size: var(--situate-text-small);
 }
 .sync-utility-list {
-  margin-block-start: var(--situate-space-2);
+  margin-block: calc(-1 * var(--situate-space-3));
+}
+.sync-utility-list:empty {
+  display: none;
 }
 .sync-settings :deep(.sync-utility-heading) {
   display: flex;
@@ -1095,7 +1092,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
 .sync-utility-list :deep(.sync-utility ~ .sync-utility) {
   border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
 }
-.sync-utility-list :deep(.sync-utility-heading > h4) {
+.sync-utility-list :deep(.sync-utility-heading > h3) {
   margin: 0;
   min-inline-size: 0;
   font-size: var(--situate-text-body);

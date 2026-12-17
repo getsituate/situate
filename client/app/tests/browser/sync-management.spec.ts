@@ -8,41 +8,33 @@ import { expect, test } from "./test";
 import { shellState, workspaceFixture } from "./workspace-fixture";
 
 const email = "tester@example.test";
-const current = "00000000-0000-4000-8000-000000000001";
-const other = "00000000-0000-4000-8000-000000000002";
-const copy = "00000000-0000-4000-8000-000000000003";
 const code = "012345";
 const changeId = Array(32).fill(12) as number[];
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 const errorDialog = (page: Page) =>
   page.getByRole("dialog", { name: "Action could not be completed" });
-const revokeLabel = `Remove access for ${"garden-mac.local"}`;
 
 test.use({ localizationMode: "real" });
 
 async function settings(
   page: Page,
   status = "linked",
-  delivery: "normal" | "pending" | "lostDeletionReceipt" = "normal",
+  delivery:
+    | "normal"
+    | "pending"
+    | "lostDeletionReceipt"
+    | "priorRejection"
+    | "offline"
+    | "busy"
+    | "expired" = "normal",
 ) {
   await page.setViewportSize({ width: 1360, height: 820 });
   await workspaceFixture(page, shellState);
   await page.addInitScript(
-    ({
-      status,
-      email,
-      current,
-      other,
-      copy,
-      code,
-      scope,
-      changeId,
-      delivery,
-    }) => {
-      let devices = [current, other];
-      let deleted = false;
-      let draft: "fence" | "code" | "deletion" | undefined;
+    ({ status, email, code, scope, changeId, delivery }) => {
+      let reads = 0;
+      let draft: "code" | "deletion" | undefined;
       let operation: ManagementOperation | undefined;
       let committed = false;
       const token = "00000000-0000-4000-8000-000000000004";
@@ -56,8 +48,6 @@ async function settings(
         if (!assertion) throw new Error("Unexpected management request");
       };
       const commit = () => {
-        if (operation?.intent.kind === "fence") devices = [current];
-        else deleted = true;
         committed = true;
         return receipt();
       };
@@ -84,31 +74,6 @@ async function settings(
               (!("email" in request) || request.email === email),
           );
           switch (request.action) {
-            case "list":
-              check(!deleted);
-              return {
-                kind: "devices",
-                devices,
-                copyId: copy,
-                currentDeviceId: current,
-                deviceNames: {
-                  [current]: "desk.example.test",
-                  [other]: "garden-mac.local",
-                },
-              };
-            case "prepareFence":
-              check(
-                !draft &&
-                  !operation &&
-                  request.deviceId === other &&
-                  devices.includes(other),
-              );
-              draft = "fence";
-              return {
-                kind: "fencePrepared",
-                confirmationId: token,
-                deviceId: other,
-              };
             case "startDeletion":
               check(!draft && !operation);
               draft = "code";
@@ -126,32 +91,32 @@ async function settings(
               check(request.id === (draft === "code" ? challenge : token));
               draft = undefined;
               return { kind: "cancelled" };
-            case "confirmFence":
             case "confirmDeletion": {
               check(
-                draft ===
-                  (request.action === "confirmFence" ? "fence" : "deletion") &&
+                draft === "deletion" &&
                   request.confirmationId === token &&
                   !operation,
               );
               draft = undefined;
               operation = {
                 id: changeId,
-                intent:
-                  request.action === "confirmFence"
-                    ? { kind: "fence", deviceId: other }
-                    : { kind: "delete" },
+                intent: { kind: "delete" },
               };
               if (delivery === "pending") throw "unconfirmed";
               const result = commit();
-              if (
-                delivery === "lostDeletionReceipt" &&
-                request.action === "confirmDeletion"
-              )
-                throw "unconfirmed";
+              if (delivery === "lostDeletionReceipt") throw "unconfirmed";
               return result;
             }
             case "lookup":
+              if (delivery === "busy" && reads++ === 0) throw "busy";
+              if (delivery === "expired") throw "sessionExpired";
+              if (delivery === "offline" && reads++ < 2) throw "unavailable";
+              if (delivery === "priorRejection")
+                return {
+                  kind: "resolved",
+                  operation: { id: changeId, intent: { kind: "delete" } },
+                  outcome: { kind: "rejected", reason: "unusableProof" },
+                };
               return !operation
                 ? { kind: "idle" }
                 : committed
@@ -180,9 +145,6 @@ async function settings(
     {
       status,
       email,
-      current,
-      other,
-      copy,
       code,
       scope: shellState.current!.id,
       changeId,
@@ -195,14 +157,12 @@ async function settings(
 }
 
 async function manage(page: Page) {
-  await button(page, "Manage synced copy").click();
+  await button(page, "Sign in to manage the online copy").click();
   await page
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(email);
   await button(page, "Sign in").click();
-  await expect(
-    page.getByRole("heading", { name: "Connected devices" }),
-  ).toBeVisible();
+  await expect(button(page, "Delete online copy")).toBeVisible();
 }
 
 async function requests(page: Page) {
@@ -223,11 +183,13 @@ test("copy management is absent until the workspace has a synced copy", async ({
 }) => {
   await settings(page, "local");
   await expect(button(page, "Set up synchronization")).toBeVisible();
-  await expect(button(page, "Manage synced copy")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Online copy" })).toHaveCount(
+    0,
+  );
   expect(await requests(page)).toEqual([]);
 });
 
-test("Manage account focuses the linked address without hiding other sign-ins", async ({
+test("only the linked address is used to manage a copy; account settings still list all sign-ins", async ({
   page,
 }) => {
   const another = "another@example.test";
@@ -245,10 +207,15 @@ test("Manage account focuses the linked address without hiding other sign-ins", 
     { scope: shellState.current!.id, email, another },
   );
   await settings(page);
-  await button(page, "Manage account").click();
-  await expect(button(page, `Account actions for ${email}`)).toBeFocused();
+  const card = page.locator(".sync-status-card");
+  await expect(card.getByText(email, { exact: true })).toBeVisible();
+  await expect(card).not.toContainText(another);
+  await expect(button(page, "Manage account")).toHaveCount(0);
+  await expect(button(page, "Delete online copy")).toBeVisible();
+  expect(await requests(page)).toEqual([{ action: "lookup", email }]);
+  await button(page, "Situate account").click();
+  await expect(button(page, `Account actions for ${email}`)).toBeVisible();
   await expect(button(page, `Account actions for ${another}`)).toBeVisible();
-  expect(await requests(page)).toEqual([]);
 });
 
 test("opens copy management with the linked sign-in after the window reloads", async ({
@@ -276,17 +243,11 @@ test("opens copy management with the linked sign-in after the window reloads", a
       await button(page, "Settings").click();
       await button(page, "Synchronization").click();
     }
-    await button(page, "Manage synced copy").click();
-    await expect(
-      page.getByRole("heading", { name: "Connected devices" }),
-    ).toBeVisible();
+    await expect(button(page, "Delete online copy")).toBeVisible();
     await expect(
       page.getByRole("textbox", { name: "Email address" }),
     ).toHaveCount(0);
-    expect(await requests(page)).toEqual([
-      { action: "lookup", email },
-      { action: "list", email },
-    ]);
+    expect(await requests(page)).toEqual([{ action: "lookup", email }]);
     const attempted = await page.evaluate(() =>
       (
         Reflect.get(window, "__ipcCalls") as {
@@ -301,7 +262,35 @@ test("opens copy management with the linked sign-in after the window reloads", a
   }
 });
 
-test("a busy saved sign-in check can be retried without asking for an email code", async ({
+test("a previous rejection waits for an explicit outcome check", async ({
+  page,
+}) => {
+  await page.addInitScript(
+    (email) =>
+      Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+        kind: "savedAccounts",
+        emails: [email],
+      })),
+    email,
+  );
+  await settings(page, "linked", "priorRejection");
+  await expect(button(page, "Check outcome")).toBeVisible();
+  await expect(errorDialog(page)).toHaveCount(0);
+  await expect(button(page, "Delete online copy")).toHaveCount(0);
+  expect(await requests(page)).toEqual([{ action: "lookup", email }]);
+  await button(page, "Check outcome").click();
+  await expect(errorDialog(page)).toContainText(
+    "The online copy wasn’t deleted.",
+  );
+  await button(page, "Dismiss").click();
+  await expect(button(page, "Done")).toBeVisible();
+  expect((await requests(page)).map((r) => r.action)).toEqual([
+    "lookup",
+    "lookup",
+  ]);
+});
+
+test("waits for a busy linked sign-in without asking for an email code", async ({
   page,
 }) => {
   await page.addInitScript((email) => {
@@ -315,75 +304,71 @@ test("a busy saved sign-in check can be retried without asking for an email code
     });
   }, email);
   await settings(page);
-  await button(page, "Manage synced copy").click();
-  await expect(errorDialog(page)).toContainText(
-    "Couldn’t check your saved sign-ins.",
-  );
-  await errorDialog(page)
-    .getByRole("button", { name: "Dismiss", exact: true })
-    .click();
-  await button(page, "Check again").click();
-  await expect(
-    page.getByRole("heading", { name: "Connected devices" }),
-  ).toBeVisible();
-});
-
-test("an exact remote device can be removed only after confirmation, never the current device", async ({
-  page,
-}) => {
-  await settings(page);
-  await manage(page);
-  const self = page
-    .getByRole("listitem")
-    .filter({ hasText: "desk.example.test" });
-  await expect(self.getByText("This Mac", { exact: true })).toBeVisible();
-  await expect(self.getByRole("button")).toHaveCount(0);
-  const revoke = button(page, revokeLabel);
-  await revoke.click();
-  const confirmation = page.getByRole("dialog", {
-    name: "Remove device access?",
-  });
-  await expect(confirmation).toContainText("garden-mac.local");
-  await expect(confirmation).not.toContainText(other);
-  expect(
-    (await requests(page)).filter(({ action }) => action === "confirmFence"),
-  ).toHaveLength(0);
-  await confirmation
-    .getByRole("button", { name: "Cancel", exact: true })
-    .click();
-  await expect(revoke).toBeFocused();
-  await revoke.click();
-  await confirmation
-    .getByRole("button", { name: "Remove access", exact: true })
-    .click();
-  await expect(page.getByText("garden-mac.local", { exact: true })).toHaveCount(
+  await expect(errorDialog(page)).toHaveCount(0);
+  await expect(button(page, "Sign in to manage the online copy")).toHaveCount(
     0,
   );
-  await expect(page.getByText("This Mac", { exact: true })).toBeVisible();
-  await button(page, "Done").click();
-  await expect(button(page, "Done")).toHaveCount(0);
-  expect((await requests(page)).slice(-3)).toEqual([
-    { action: "prepareFence", email, deviceId: other },
-    {
-      action: "confirmFence",
-      email,
-      confirmationId: "00000000-0000-4000-8000-000000000004",
-    },
-    { action: "acknowledge", email, operationId: changeId },
-  ]);
+  await expect(button(page, "Delete online copy")).toBeVisible();
 });
+
+for (const [state, checks] of [
+  ["offline", 3],
+  ["busy", 2],
+  ["expired", 1],
+] as const) {
+  test(`copy lookup handles ${state} status without opening a dialog or changing access`, async ({
+    page,
+  }) => {
+    await page.addInitScript(
+      (email) =>
+        Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+          kind: "savedAccounts",
+          emails: [email],
+        })),
+      email,
+    );
+    await settings(page, "linked", state);
+    if (state === "offline") {
+      await expect(page.locator(".sync-status-card bdi")).toHaveText(email);
+      await expect(
+        page.getByText("Online copy unavailable.", { exact: true }),
+      ).toBeVisible();
+      await expect(button(page, "Delete online copy")).toHaveCount(0);
+      await expect(errorDialog(page)).toHaveCount(0);
+      await button(page, "Check again").click();
+      await expect(errorDialog(page)).toContainText(
+        "Couldn’t check the online copy",
+      );
+      await button(page, "Dismiss").click();
+      await button(page, "Check again").click();
+    }
+    if (state === "expired") {
+      await expect(
+        button(page, "Sign in to manage the online copy"),
+      ).toBeVisible();
+      await expect(button(page, "Delete online copy")).toHaveCount(0);
+      await expect(page.locator(".sync-status-card bdi")).toHaveCount(0);
+    } else {
+      await expect(button(page, "Delete online copy")).toBeVisible();
+    }
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect((await requests(page)).map((r) => r.action)).toEqual(
+      Array(checks).fill("lookup"),
+    );
+  });
+}
 
 test("copy deletion needs a fresh verified code and a separate, cancellable confirmation", async ({
   page,
 }) => {
   await settings(page, "linked", "lostDeletionReceipt");
   await manage(page);
-  const remove = button(page, "Delete synced copy");
+  const remove = button(page, "Delete online copy");
   const confirmation = page.getByRole("dialog", {
-    name: "Delete synced copy?",
+    name: "Delete online copy?",
   });
   const verify = page.getByRole("dialog", {
-    name: "Verify synced copy deletion",
+    name: "Verify online copy deletion",
   });
   const field = verify.getByRole("textbox", {
     name: "Email code",
@@ -399,7 +384,7 @@ test("copy deletion needs a fresh verified code and a separate, cancellable conf
       /Local files and changes that haven’t synced stay/,
     );
     await expect(
-      confirmation.getByRole("button", { name: "Delete synced copy" }),
+      confirmation.getByRole("button", { name: "Delete online copy" }),
     ).toHaveCount(0);
     await confirmation
       .getByRole("button", { name: "Continue to verification" })
@@ -424,7 +409,7 @@ test("copy deletion needs a fresh verified code and a separate, cancellable conf
   await field.fill(code);
   await verifyCode.click();
   await confirmation
-    .getByRole("button", { name: "Delete synced copy", exact: true })
+    .getByRole("button", { name: "Delete online copy", exact: true })
     .click();
   await expect(errorDialog(page)).toContainText(
     "Check the outcome before trying again.",
@@ -434,7 +419,7 @@ test("copy deletion needs a fresh verified code and a separate, cancellable conf
   await expect(
     page.getByRole("status").filter({
       hasText:
-        "Synced copy deleted. Local files and changes stay on their devices.",
+        "Online copy deleted. Local files and changes stay on their devices.",
     }),
   ).toBeVisible();
   await expect(button(page, "Workspace menu")).toBeVisible();
@@ -446,15 +431,18 @@ test("copy deletion needs a fresh verified code and a separate, cancellable conf
   ).toBe(false);
 });
 
-test("an uncertain removal uses the standard error dialog and never blindly resends", async ({
+test("an uncertain deletion uses the standard error dialog and never blindly resends", async ({
   page,
 }) => {
   await settings(page, "published", "pending");
   await manage(page);
-  await button(page, revokeLabel).click();
+  await button(page, "Delete online copy").click();
+  await button(page, "Continue to verification").click();
+  await page.getByLabel("Email code").fill(code);
+  await button(page, "Verify code").click();
   await page
-    .getByRole("dialog", { name: "Remove device access?" })
-    .getByRole("button", { name: "Remove access", exact: true })
+    .getByRole("dialog", { name: "Delete online copy?" })
+    .getByRole("button", { name: "Delete online copy" })
     .click();
   await expect(errorDialog(page)).toContainText(
     "Check the outcome before trying again.",
@@ -463,14 +451,14 @@ test("an uncertain removal uses the standard error dialog and never blindly rese
   await button(page, "Check outcome").click();
   await expect(
     page.getByRole("status").filter({
-      hasText: `Couldn’t confirm that ${"garden-mac.local"} lost access.`,
+      hasText: "Deletion is not confirmed.",
     }),
   ).toBeVisible();
   expect((await requests(page)).map(({ action }) => action)).toEqual([
     "lookup",
-    "list",
-    "prepareFence",
-    "confirmFence",
+    "startDeletion",
+    "verifyDeletionCode",
+    "confirmDeletion",
     "lookup",
   ]);
   await button(page, "Retry the change").click();

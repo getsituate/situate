@@ -1,3 +1,4 @@
+import { signedInAccounts } from "./sessions";
 import type { SettingsPage } from "../settings/model";
 import {
   activeTab,
@@ -62,7 +63,7 @@ export function syncPageForTarget(
     destination?.page !== "situate-account"
   )
     return null;
-  const page = openSyncPage("settings", workspaceId, store.accounts);
+  const page = openSyncPage("settings", workspaceId, signedInAccounts(store));
   if (destination.page === "situate-account") {
     page.intent = "account";
     page.step = "account-settings";
@@ -70,7 +71,7 @@ export function syncPageForTarget(
       const remote = linkedRemote(store, workspaceId);
       if (
         remote?.id === destination.remoteId &&
-        store.accounts.includes(remote.account)
+        signedInAccounts(store).includes(remote.account)
       )
         page.account = remote.account;
     }

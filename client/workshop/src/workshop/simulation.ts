@@ -1,3 +1,4 @@
+import { signedInAccounts, signInDevice } from "../synchronization/sessions";
 import {
   callbackScenarios,
   createCallbackState,
@@ -100,6 +101,7 @@ import {
   openSyncPage,
   synchronizationScenarios,
   type KeyReplacementOutcome,
+  type ManagementResult,
   type SyncAction,
   type SyncMode,
   type SyncPage,
@@ -540,7 +542,8 @@ export type Command =
   | { type: "sync-new-device" }
   | { type: "sync-download-outcome"; interrupt: boolean }
   | { type: "sync-conflict-outcome"; fail: boolean }
-  | { type: "sync-management-outcome"; unconfirmed: boolean }
+  | { type: "sync-management-outcome"; result: ManagementResult }
+  | { type: "sync-replace-session" }
   | { type: "sync-key-replacement-outcome"; outcome: KeyReplacementOutcome }
   | { type: "sync-change-incoming-note" }
   | { type: "action"; operation: PendingAction };
@@ -863,7 +866,7 @@ export function createSimulation(
     state.synchronization = openSyncPage(
       "settings",
       current.id,
-      state.sync.accounts,
+      signedInAccounts(state.sync),
     );
   } else if (scenario.startsWith("sync-working-")) {
     state.snapshot.open = [known[0]!];
@@ -1127,7 +1130,7 @@ function pauseImport(state: OnboardingState): void {
 function openSyncBinding(state: Simulation, id: string) {
   const remote = linkedRemote(state.sync, id);
   return remote &&
-    state.sync.accounts.includes(remote.account) &&
+    signedInAccounts(state.sync).includes(remote.account) &&
     state.snapshot.open.some((workspace) => workspace.id === id)
     ? remote
     : undefined;
@@ -1890,7 +1893,7 @@ export function reduceSimulation(
         state.synchronization = openSyncPage(
           command.mode,
           null,
-          state.sync.accounts,
+          signedInAccounts(state.sync),
         );
       }
       break;
@@ -1930,7 +1933,7 @@ export function reduceSimulation(
         route?.page === "synchronization"
       ) {
         const remote = linkedRemote(state.sync, previousWorkspace);
-        if (remote && state.sync.accounts.includes(remote.account))
+        if (remote && signedInAccounts(state.sync).includes(remote.account))
           state.tabs = reduceTabs(state.tabs, {
             type: "navigate",
             view: syncAccountTarget(remote.id),
@@ -1964,6 +1967,7 @@ export function reduceSimulation(
       if (
         syncAction.type === "accept-confirm" &&
         state.unconfirmNextSyncManagement &&
+        state.synchronization.confirmation?.kind !== "end-session" &&
         canSimulateManagementOutcome(state.synchronization)
       ) {
         state.unconfirmNextSyncManagement = false;
@@ -2057,9 +2061,20 @@ export function reduceSimulation(
     case "sync-conflict-outcome":
       state.failNextConflictResolution = command.fail;
       break;
-    case "sync-management-outcome":
-      state.unconfirmNextSyncManagement = command.unconfirmed;
+    case "sync-replace-session": {
+      const review = state.synchronization?.confirmation;
+      if (review?.kind === "end-session") {
+        const { account, registration, hostname } = review.target;
+        signInDevice(state.sync, account, registration, hostname);
+      }
       break;
+    }
+    case "sync-management-outcome": {
+      const review = state.synchronization?.confirmation;
+      if (review?.kind === "end-session") review.result = command.result;
+      else state.unconfirmNextSyncManagement = command.result === "unconfirmed";
+      break;
+    }
     case "sync-key-replacement-outcome":
       state.nextKeyReplacementOutcome = command.outcome;
       break;
@@ -2107,7 +2122,12 @@ export function reduceSimulation(
       state.entryVisible = true;
       state.feature = "workspace";
       state.synchronization = null;
-      state.sync.accounts = [];
+      for (const session of state.sync.sessions) {
+        if (session.registration === "local") {
+          session.registration = "first";
+          session.hostname = "First Mac";
+        }
+      }
       state.sync.links = {};
       state.sync.statuses = {};
       state.sync.lastSyncedAt = {};
@@ -2116,8 +2136,8 @@ export function reduceSimulation(
       state.failNextConflictResolution = false;
       state.syncLimit = false;
       for (const remote of state.sync.remotes) {
-        remote.devices = remote.devices.map((device) =>
-          device === "This device" ? "First Mac" : device,
+        remote.members = remote.members.map((member) =>
+          member === "local" ? "first" : member,
         );
       }
       break;
@@ -2145,7 +2165,7 @@ export function reduceSimulation(
           ? openSyncPage(
               "settings",
               state.snapshot.current.id,
-              state.sync.accounts,
+              signedInAccounts(state.sync),
             )
           : null;
       break;
@@ -2302,7 +2322,7 @@ export function reduceSimulation(
       state.synchronization = openSyncPage(
         "settings",
         workspace ?? null,
-        state.sync.accounts,
+        signedInAccounts(state.sync),
       );
     state.settings.managedAvailable = accountHasAiAccess;
     state.settings.dialog = null;

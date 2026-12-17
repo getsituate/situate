@@ -1,3 +1,4 @@
+import { signedInAccounts, approver, signInDevice } from "./sessions";
 import { describe, expect, it } from "vitest";
 import {
   applySyncAction,
@@ -30,7 +31,7 @@ function example(scenario: string, mode: SyncMode = "settings") {
   const page = openSyncPage(
     mode,
     mode === "settings" ? fieldNotes.id : null,
-    store.accounts,
+    signedInAccounts(store),
   );
   return {
     store,
@@ -64,11 +65,11 @@ describe("unavailable previous connection", () => {
     send({ type: "accept-confirm" });
     expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
     send({ type: "setup" });
-    send({ type: "continue" });
+    send({ type: "choose-account", email: personalAccount });
     send({ type: "cancel-setup" });
     expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
     send({ type: "setup" });
-    send({ type: "continue" });
+    send({ type: "choose-account", email: personalAccount });
     send({ type: "key-saved" });
     const copy = linkedRemote(store, fieldNotes.id);
     expect(copy).toMatchObject({ account: personalAccount, ready: false });
@@ -96,7 +97,7 @@ describe("unavailable previous connection", () => {
     expect(linkedRemote(store, fieldNotes.id)).toEqual(previous);
     send({ type: "accept-confirm" });
     expect(page.deletedAccount).toBe(personalAccount);
-    expect(store.accounts).toEqual([workAccount]);
+    expect(signedInAccounts(store)).toEqual([workAccount]);
     expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
     expect(store.unavailableBindings[fieldNotes.id]).toMatchObject({
       cause: "account-deleted",
@@ -160,18 +161,18 @@ describe("synchronization account context", () => {
     send({ type: "setup" });
     send({ type: "request-code", email: "new@example.com" });
     send({ type: "verify-code", code: "000000" });
-    expect(store.accounts).toEqual([]);
+    expect(signedInAccounts(store)).toEqual([]);
     send({ type: "verify-code", code: emailCode });
     expect(page.step).toBe("create-account");
-    expect(store.accounts).toEqual([]);
+    expect(signedInAccounts(store)).toEqual([]);
     send({ type: "create-account" });
-    expect(store.accounts).toEqual(["new@example.com"]);
-    send({ type: "continue" });
+    expect(signedInAccounts(store)).toEqual(["new@example.com"]);
+    send({ type: "choose-account", email: "new@example.com" });
     expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
     send({ type: "cancel-setup" });
-    expect(store.accounts).toEqual(["new@example.com"]);
+    expect(signedInAccounts(store)).toEqual(["new@example.com"]);
     send({ type: "setup" });
-    send({ type: "continue" });
+    send({ type: "choose-account", email: "new@example.com" });
     send({ type: "key-saved" });
     expect(linkedRemote(store, fieldNotes.id)).toMatchObject({
       name: "Field notes",
@@ -179,6 +180,20 @@ describe("synchronization account context", () => {
       ready: false,
     });
     expect(syncedWorkspaces(store, "new@example.com")).toEqual([]);
+  });
+
+  it("binds only the account chosen at setup after the recovery key is saved", () => {
+    const { store, page, send } = example("sync-settings-local-two-accounts");
+    send({ type: "setup" });
+    expect(page).toMatchObject({ step: "account", account: null });
+    send({ type: "choose-account", email: "unknown@example.com" });
+    expect(page).toMatchObject({ step: "account", account: null });
+    send({ type: "choose-account", email: workAccount });
+    expect(page).toMatchObject({ step: "next", account: workAccount });
+    expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
+    send({ type: "choose-account", email: personalAccount });
+    send({ type: "key-saved" });
+    expect(linkedRemote(store, fieldNotes.id)?.account).toBe(workAccount);
   });
 
   it("preserves multiple accounts and does not select a workspace from the other account", () => {
@@ -192,7 +207,7 @@ describe("synchronization account context", () => {
     ).toEqual(["Reading room"]);
     send({ type: "choose-workspace", id: "sample-1" });
     expect(page).toMatchObject({ remoteId: null, step: "overview" });
-    expect(store.accounts).toEqual([personalAccount, workAccount]);
+    expect(signedInAccounts(store)).toEqual([personalAccount, workAccount]);
   });
 
   it("requires the selected workspace’s key and reconnects without changing its folder", () => {
@@ -208,9 +223,7 @@ describe("synchronization account context", () => {
     send({ type: "verify-key", key: recoveryKey(1) });
     expect(page.step).toBe("reconnect-copy");
     expect(send({ type: "open-local-copy" })).toEqual(fieldNotes);
-    expect(linkedRemote(store, fieldNotes.id)?.devices).toContain(
-      "This device",
-    );
+    expect(linkedRemote(store, fieldNotes.id)?.members).toContain("local");
   });
 
   it("downloads a separate copy after approval without changing the existing copy", () => {
@@ -247,7 +260,7 @@ describe("synchronization account context", () => {
     const remote = linkedRemote(store, newCopy.id)!;
     expect(remote.id).toBe(fieldNotes.id);
     expect(matchesLocalCopy(remote, newCopy.id)).toBe(true);
-    const reopened = openSyncPage("bring", null, store.accounts);
+    const reopened = openSyncPage("bring", null, signedInAccounts(store));
     reopened.account = personalAccount;
     applySyncAction(
       reopened,
@@ -285,7 +298,7 @@ describe("synchronization account context", () => {
 
   it("rejects an occupied download folder and retains the new path across interruption", () => {
     const store = createSyncStore("sync-no-open-workspace-two-accounts");
-    const page = openSyncPage("bring", null, store.accounts);
+    const page = openSyncPage("bring", null, signedInAccounts(store));
     const send = (action: SyncAction) =>
       applySyncAction(page, store, action, [
         {
@@ -355,7 +368,7 @@ describe("synchronization account context", () => {
     expect(remote.key).toBe(newKey);
     expect(unrelated.key).toBe(2);
 
-    const otherDevice = openSyncPage("bring", null, store.accounts);
+    const otherDevice = openSyncPage("bring", null, signedInAccounts(store));
     otherDevice.account = personalAccount;
     const bring = (action: SyncAction) =>
       applySyncAction(otherDevice, store, action, []);
@@ -395,7 +408,7 @@ describe("synchronization account context", () => {
 
   function startRestart(send: (action: SyncAction) => unknown) {
     send({ type: "reconnect" });
-    send({ type: "continue" });
+    send({ type: "choose-account", email: personalAccount });
     send({ type: "choose-workspace", id: fieldNotes.id });
     send({ type: "recovery-options" });
     send({ type: "restart" });
@@ -412,7 +425,7 @@ describe("synchronization account context", () => {
     const { store, page, send } = example("sync-settings-disconnected-copy");
     const remote = store.remotes.find(({ id }) => id === fieldNotes.id)!;
     send({ type: "reconnect" });
-    send({ type: "continue" });
+    send({ type: "choose-account", email: personalAccount });
     send({ type: "choose-workspace", id: "garden-journal" });
     expect(page.step).toBe("match-copy");
     send({ type: "choose-workspace", id: remote.id });
@@ -424,7 +437,7 @@ describe("synchronization account context", () => {
     send({ type: "restart" });
     expect(page.step).toBe("restart-key");
     send({ type: "back" });
-    expect(remote.devices).toEqual(["Home Mac"]);
+    expect(remote.members).toEqual(["home"]);
     expect(remote.ready).toBe(true);
 
     const other = {
@@ -448,7 +461,7 @@ describe("synchronization account context", () => {
     expect(remote).toMatchObject({
       ready: true,
       key: 1,
-      devices: ["Home Mac"],
+      members: ["home"],
     });
     expect(store.links).toEqual({ "another-copy": remote.id });
     send({ type: "publish-restart", key, now: 12 });
@@ -472,7 +485,7 @@ describe("synchronization account context", () => {
     expect(successor?.id).not.toBe(remote.id);
     expect(successor).toMatchObject({
       ready: true,
-      devices: ["This device"],
+      members: ["local"],
       key: 11,
     });
     expect(store.remotes).not.toContain(remote);
@@ -490,19 +503,22 @@ describe("synchronization account context", () => {
       const reconnect = openSyncPage(
         mode,
         mode === "settings" ? other.id : null,
-        store.accounts,
+        signedInAccounts(store),
       );
       const act = (action: SyncAction) =>
         applySyncAction(reconnect, store, action, [other]);
       if (mode === "settings") {
         act({ type: "reconnect" });
-        act({ type: "continue" });
+        act({ type: "choose-account", email: personalAccount });
       }
       act({ type: "choose-workspace", id: successor!.id });
       if (mode === "settings") {
         act({ type: "use-key" });
         act({ type: "verify-key", key: "SITUATE-DEMO-0011" });
       } else {
+        act({ type: "pair" });
+        expect(reconnect.pairing).toBeNull();
+        successor!.members.push("home");
         act({ type: "pair" });
         const requestId = reconnect.pairing!.id;
         act({ type: "pair-side" });
@@ -579,44 +595,120 @@ describe("synchronization account context", () => {
     },
   );
 
-  it("revokes only a confirmed device grant in the selected workspace without linking it", () => {
+  function reviewingSessions() {
+    const exampleState = example(
+      "sync-no-open-workspace-two-accounts",
+      "account",
+    );
+    const { store, send } = exampleState;
+    send({
+      type: "account-action",
+      operation: "sessions",
+      email: personalAccount,
+    });
+    const travel = store.sessions.find(
+      (item) => item.registration === "travel",
+    )!;
+    return { ...exampleState, travel };
+  }
+
+  it("ends only the reviewed remote sign-in, preserving membership and other accounts", () => {
+    const { store, page, send, travel } = reviewingSessions();
+    const before = structuredClone(store.remotes);
+    const others = store.sessions.filter((item) => item.id !== travel.id);
+    for (const item of others.filter(
+      (item) =>
+        item.account !== personalAccount || item.registration === "local",
+    )) {
+      send({ type: "review-session", id: item.id });
+      expect(page.confirmation).toBeNull();
+    }
+    send({ type: "review-session", id: travel.id });
+    send({ type: "dismiss-confirm" });
+    expect(store.sessions).toContain(travel);
+    send({ type: "review-session", id: travel.id });
+    send({ type: "accept-confirm" });
+    expect(page.sessionNotice).toBe("ended");
+    expect(store.sessions).toEqual(others);
+    expect(store.remotes).toEqual(before);
+    expect(store.links).toEqual({});
+    const home = store.sessions.find((item) => item.registration === "home")!;
+    send({ type: "review-session", id: home.id });
+    send({ type: "accept-confirm" });
+    const personal = store.remotes.filter(
+      (item) => item.account === personalAccount,
+    );
+    expect(personal).toHaveLength(2);
+    for (const workspace of personal)
+      expect(approver(store, workspace)).toBeUndefined();
+    signInDevice(store, personalAccount, "travel", "Travel Mac");
+    for (const workspace of personal)
+      expect(approver(store, workspace)?.registration).toBe("travel");
+  });
+
+  it.each(["local", "travel"])(
+    "does not end a replacement or reuse a replaced caller (%s)",
+    (registration) => {
+      const { store, page, send, travel } = reviewingSessions();
+      send({ type: "review-session", id: travel.id });
+      signInDevice(store, personalAccount, registration, "Travel Mac");
+      const before = structuredClone(store.sessions);
+      send({ type: "accept-confirm" });
+      expect(store.sessions).toEqual(before);
+      expect(page.confirmation).toBeNull();
+      if (registration === "local") expect(page.problem).toBe("caller-changed");
+      else expect(page.sessionNotice).toBe("changed");
+    },
+  );
+
+  it("checks the original sign-in after a lost reply without removing a later sign-in", () => {
+    const { store, page, send, travel } = reviewingSessions();
+    send({ type: "review-session", id: travel.id });
+    send({ type: "accept-confirm", unconfirmed: true });
+    expect(page.problem).toBe("session-unconfirmed");
+    expect(page.sessionNotice).toBeUndefined();
+    send({ type: "dismiss-confirm" });
+    signInDevice(store, personalAccount, "travel", "Travel Mac");
+    send({ type: "refresh-sessions" });
+    expect(page.sessionNotice).toBe("gone");
+    expect(
+      page.sessionList?.some(
+        (item) => item.registration === "travel" && item.id !== travel.id,
+      ),
+    ).toBe(true);
+  });
+
+  it("does not mistake loss of the caller’s sign-in for a confirmed outcome", () => {
+    const { store, page, send, travel } = reviewingSessions();
+    send({ type: "review-session", id: travel.id });
+    send({ type: "accept-confirm", unconfirmed: true });
+    send({ type: "dismiss-confirm" });
+    store.sessions = store.sessions.filter(
+      (item) =>
+        item.registration !== "local" || item.account !== personalAccount,
+    );
+    send({ type: "refresh-sessions" });
+    expect(page.problem).toBe("session-expired");
+    expect(page.sessionNotice).toBeUndefined();
+    send({ type: "dismiss-confirm" });
+    expect(page.sessionList).toBeUndefined();
+    expect(signedInAccounts(store)).toEqual([workAccount]);
+  });
+
+  it("requires the same signed-in member when an approval completes", () => {
     const { store, page, send } = example(
       "sync-no-open-workspace-two-accounts",
-      "manage",
+      "bring",
     );
-    const garden = store.remotes.find(({ id }) => id === "garden-journal")!;
-    const field = store.remotes.find(({ id }) => id === "sample-1")!;
     send({ type: "choose-account", email: personalAccount });
-    send({ type: "choose-workspace", id: garden.id });
-    const revoke = {
-      type: "confirm",
-      confirmation: {
-        kind: "revoke",
-        device: "Travel Mac",
-        remoteId: garden.id,
-      },
-    } as const;
-    send({
-      ...revoke,
-      confirmation: { ...revoke.confirmation, remoteId: field.id },
-    });
-    send({ type: "accept-confirm" });
-    send(revoke);
-    send({ type: "dismiss-confirm" });
-    send({ type: "accept-confirm" });
-    expect(garden.devices).toContain("Travel Mac");
-    send(revoke);
-    send({ type: "accept-confirm", unconfirmed: true });
-    expect(page.problem).toBe("revoke-unconfirmed");
-    expect(garden.devices).toContain("Travel Mac");
-    send({ type: "dismiss-confirm" });
-
-    send(revoke);
-    send({ type: "accept-confirm" });
-    expect(garden.devices).toEqual(["Home Mac"]);
-    expect(field.devices).toContain("Travel Mac");
-    expect(store.links).toEqual({});
-    expect(store.accounts).toEqual([personalAccount, workAccount]);
+    send({ type: "choose-workspace", id: fieldNotes.id });
+    send({ type: "pair" });
+    const requestId = page.pairing!.id;
+    send({ type: "pair-side" });
+    signInDevice(store, personalAccount, "home", "Home Mac");
+    send({ type: "approve", requestId });
+    expect(page.problem).toBe("approval-expired");
+    expect(page.step).toBe("next");
   });
 
   it("signs out locally without removing the account or its workspace access", () => {
@@ -629,10 +721,16 @@ describe("synchronization account context", () => {
       operation: "sign-out-here",
     });
     expect(page.confirmation).toBeNull();
-    expect(store.accounts).toEqual([workAccount]);
+    expect(signedInAccounts(store)).toEqual([workAccount]);
     expect(store.registered).toContain(personalAccount);
+    expect(
+      store.sessions.some(
+        (item) =>
+          item.account === personalAccount && item.registration === "home",
+      ),
+    ).toBe(true);
     expect(linkedRemote(store, fieldNotes.id)).toBe(linked);
-    expect(linked.devices).toContain("This device");
+    expect(linked.members).toContain("local");
   });
 
   it("only requests a new code for the selected sign-in and keeps the link on sign-out", () => {
@@ -656,7 +754,7 @@ describe("synchronization account context", () => {
     send({ type: "verify-code", code: emailCode });
     expect(page.step).toBe("account-settings");
     expect(page.email).toBeNull();
-    expect(store.accounts).toEqual([personalAccount, workAccount]);
+    expect(signedInAccounts(store)).toEqual([personalAccount, workAccount]);
 
     const signOut = {
       type: "account-action",
@@ -666,13 +764,16 @@ describe("synchronization account context", () => {
     send(signOut);
     send({ type: "accept-confirm", unconfirmed: true });
     expect(page.problem).toBe("sign-out-unconfirmed");
-    expect(store.accounts).toEqual([personalAccount, workAccount]);
+    expect(signedInAccounts(store)).toEqual([personalAccount, workAccount]);
     send({ type: "dismiss-confirm" });
     send(signOut);
     send({ type: "accept-confirm" });
-    expect(store.accounts).toEqual([workAccount]);
+    expect(signedInAccounts(store)).toEqual([workAccount]);
+    expect(
+      store.sessions.some((item) => item.account === personalAccount),
+    ).toBe(false);
     expect(linkedRemote(store, fieldNotes.id)).toBe(linked);
-    expect(linked.devices).toContain("This device");
+    expect(linked.members).toContain("local");
   });
 
   it("offers download first and keeps the selected copy until deletion is confirmed", () => {
@@ -720,7 +821,7 @@ describe("synchronization account context", () => {
     send({ type: "verify-code", code: copyDeletionCode(page) });
     send({ type: "accept-confirm" });
     expect(store.remotes.map(({ id }) => id)).toEqual(["sample-1", "sample-2"]);
-    expect(store.accounts).toEqual([personalAccount, workAccount]);
+    expect(signedInAccounts(store)).toEqual([personalAccount, workAccount]);
   });
 
   it("does not carry deletion verification to another copy or to account deletion", () => {
@@ -758,7 +859,7 @@ describe("synchronization account context", () => {
       "sample-1",
       "sample-2",
     ]);
-    expect(store.accounts).toEqual([personalAccount, workAccount]);
+    expect(signedInAccounts(store)).toEqual([personalAccount, workAccount]);
   });
 
   it("keeps the server copy when stopping locally, and scopes account deletion", () => {
@@ -769,7 +870,7 @@ describe("synchronization account context", () => {
     expect(
       syncedWorkspaces(store, personalAccount).map(({ name }) => name),
     ).toContain(fieldNotes.name);
-    const account = openSyncPage("manage", null, store.accounts);
+    const account = openSyncPage("manage", null, signedInAccounts(store));
     const manage = (action: SyncAction) =>
       applySyncAction(account, store, action, [fieldNotes]);
     manage({ type: "choose-account", email: personalAccount });
@@ -783,12 +884,12 @@ describe("synchronization account context", () => {
     manage({ type: "accept-confirm" });
     expect(page.workspaceId).toBe(fieldNotes.id);
     expect(account.step).toBe("delete-account-code");
-    expect(store.accounts).toEqual([personalAccount, workAccount]);
+    expect(signedInAccounts(store)).toEqual([personalAccount, workAccount]);
     manage({ type: "verify-code", code: emailCode });
     expect(canSimulateManagementOutcome(account)).toBe(true);
     manage({ type: "accept-confirm", unconfirmed: true });
     expect(account.problem).toBe("deletion-unconfirmed");
-    expect(store.accounts).toEqual([personalAccount, workAccount]);
+    expect(signedInAccounts(store)).toEqual([personalAccount, workAccount]);
     expect(store.remotes).toHaveLength(3);
     manage({ type: "dismiss-confirm" });
     manage({
@@ -800,7 +901,7 @@ describe("synchronization account context", () => {
     expect(account.step).toBe("delete-account-code");
     manage({ type: "verify-code", code: emailCode });
     manage({ type: "accept-confirm" });
-    expect(store.accounts).toEqual([workAccount]);
+    expect(signedInAccounts(store)).toEqual([workAccount]);
     expect(store.remotes.map(({ name }) => name)).toEqual(["Reading room"]);
     expect(store.links["sample-2"]).toBe("sample-2");
   });

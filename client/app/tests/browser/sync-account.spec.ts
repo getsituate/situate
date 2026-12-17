@@ -108,7 +108,7 @@ async function requests(page: Page) {
 
 async function openDeletion(
   page: Page,
-  outcome: "deleted" | "sessionExpired" = "deleted",
+  outcome: "deleted" | "sessionExpired" | "throttled" = "deleted",
 ) {
   await page.addInitScript(
     ({ account, device, copy, flow, outcome }) => {
@@ -127,6 +127,8 @@ async function openDeletion(
                 workspaceNames: { [copy]: "Garden log" },
               };
             case "sendCode":
+              if (outcome === "throttled")
+                throw { reason: "throttled", retryAfterSeconds: 30 };
               return { kind: "codeSent" };
             case "verifyCode":
               return { kind: "verified" };
@@ -194,6 +196,27 @@ async function deletionRequests(page: Page, command = "sync_account_deletion") {
     command,
   );
 }
+
+test("a code wait keeps account deletion at review without sending another request", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await openDeletion(page, "throttled");
+  await button(page, "Continue to verification").click();
+  await expect(page.getByRole("timer")).toContainText(
+    "Request another code in 30 sec.",
+  );
+  await page.clock.fastForward(30_000);
+  await expect(page.getByRole("alert")).toHaveText(
+    "You can request another code now.",
+  );
+  await button(page, "Dismiss").click();
+  await expect(dialog(page, "Delete Situate account?")).toBeVisible();
+  expect((await deletionRequests(page)).map((r) => r.action)).toEqual([
+    "review",
+    "sendCode",
+  ]);
+});
 
 for (const outcome of ["deleted", "sessionExpired"] as const) {
   test(`confirms account deletion separately and handles ${outcome} without retrying`, async ({
@@ -363,6 +386,18 @@ test("account settings return to the signed-in addresses without starting sync @
           case "verifyCode":
             saved.add(request.email);
             return { kind: "signedIn" };
+          case "listSessions":
+            return {
+              kind: "sessions",
+              sessions: [
+                { sessionId: "current", current: true, hostname: "Studio" },
+                {
+                  sessionId: "remote",
+                  current: false,
+                  hostname: "Garden laptop",
+                },
+              ],
+            };
           case "signOut":
             saved.delete(request.email);
             return { kind: "signedOut" };
@@ -410,6 +445,7 @@ test("account settings return to the signed-in addresses without starting sync @
   await expect(list.getByRole("listitem")).toHaveText([email, other]);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menuitem")).toHaveText([
+    "Signed-in devices",
     "Sign in with a new code",
     "Sign out on this device",
     "Sign out on all devices",
@@ -459,6 +495,20 @@ test("account settings return to the signed-in addresses without starting sync @
   await chooseAction(page, "Sign out on all devices", other);
   await button(page, "Cancel").click();
   await expect(actions(page, other)).toBeFocused();
+  await chooseAction(page, "Signed-in devices", other);
+  const devices = dialog(page, "Signed-in devices");
+  await expect(devices).toContainText(other);
+  await expect(devices).toContainText("Garden laptop");
+  await visual.capture("account.devices");
+  await button(page, "Sign out").click();
+  await expect(dialog(page, "Sign out on the selected device?")).toContainText(
+    "Garden laptop",
+  );
+  await visual.capture("account.sign-out-device");
+  await page.keyboard.press("Escape");
+  await expect(button(page, "Sign out")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(actions(page, other)).toBeFocused();
   await chooseAction(page, "Sign out on this device", email);
   await expect(button(page, "Add another account")).toBeFocused();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -467,6 +517,7 @@ test("account settings return to the signed-in addresses without starting sync @
   await button(page, "Sign out on all devices").click();
   await expect(button(page, "Sign in")).toBeFocused();
   expect((await requests(page)).slice(8)).toEqual([
+    { action: "listSessions", email: other },
     { action: "signOut", email },
     { action: "signOutAll", email: other },
   ]);
@@ -475,6 +526,47 @@ test("account settings return to the signed-in addresses without starting sync @
       ({ action }) => action !== "status",
     ),
   ).toEqual([]);
+});
+
+test("German sign-in shows the code wait on a narrow screen", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.clock.install();
+  await workspaceFixture(page, shellState, {
+    localization: {
+      language: "de",
+      formats: { time: "24", date: "dmy-dot", number: "comma-dot" },
+      writable: true,
+    },
+  });
+  await page.addInitScript(() => {
+    Reflect.set(window, "__syncPilotPreference", () => true);
+    Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+      kind: "savedAccounts",
+      emails: [],
+    }));
+    Reflect.set(
+      window,
+      "__syncAccountInvoke",
+      ({ action }: { action: string }) => {
+        if (action === "session")
+          return { kind: "session", hasSavedSession: false };
+        throw { reason: "throttled", retryAfterSeconds: 125 };
+      },
+    );
+  });
+  await page.goto("/");
+  await button(page, "Navigation öffnen").click();
+  await button(page, "Einstellungen").click();
+  await button(page, "Situate-Konto").click();
+  await button(page, "Anmelden").click();
+  await page.getByLabel("E-Mail-Adresse").fill(email);
+  await button(page, "Code senden").click();
+  await expect(page.getByRole("timer")).toHaveText(
+    "Du kannst in 2 Min. 5 Sek. einen neuen Code anfordern.",
+  );
+  await expect(page.getByRole("timer")).toBeInViewport();
 });
 
 test("German account actions stay reachable beside a long address in a narrow pane", async ({
@@ -496,6 +588,13 @@ test("German account actions stay reachable beside a long address in a narrow pa
       kind: "savedAccounts",
       emails: [address],
     }));
+    Reflect.set(window, "__syncAccountInvoke", () => ({
+      kind: "sessions",
+      sessions: [
+        { sessionId: "here", current: true, hostname: null },
+        { sessionId: "away", current: false, hostname: "a".repeat(90) },
+      ],
+    }));
   }, address);
   await page.goto("/");
   await button(page, "Navigation öffnen").click();
@@ -511,7 +610,7 @@ test("German account actions stay reachable beside a long address in a narrow pa
   ).toBe(true);
   await trigger.press("ArrowDown");
   await expect(
-    page.getByRole("menuitem", { name: "Mit neuem Code anmelden" }),
+    page.getByRole("menuitem", { name: "Angemeldete Geräte" }),
   ).toBeFocused();
   await expect(
     page.getByRole("menuitem", { name: "Auf diesem Gerät abmelden" }),
@@ -520,6 +619,19 @@ test("German account actions stay reachable beside a long address in a narrow pa
     page.getByRole("menuitem", { name: "Konto löschen" }),
   ).toBeInViewport();
   await page.screenshot({ path: info.outputPath("account-german.png") });
+  await page.keyboard.press("Enter");
+  await expect(dialog(page, "Angemeldete Geräte")).toContainText(
+    "Dieses Gerät",
+  );
+  await expect(button(page, "Abmelden")).toBeInViewport();
+  await button(page, "Abmelden").click();
+  const confirm = dialog(page, "Auf dem ausgewählten Gerät abmelden?");
+  await expect(confirm).toContainText(address);
+  await expect(confirm).toContainText("a".repeat(90));
+  await expect(button(page, "Abmelden")).toBeInViewport();
+  expect(
+    await confirm.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
 });
 
 test("opening Situate account in an existing workspace needs no configured service", async ({
@@ -665,6 +777,58 @@ test("keeps opt-in off when the device preference cannot be written", async ({
   await expect(
     page.getByRole("menuitem", { name: "Situate account" }),
   ).toHaveCount(0);
+});
+
+test("a sign-in code wait counts down without resending or losing the address", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await start(page, true, {
+    requestCode: [
+      { error: { reason: "throttled", retryAfterSeconds: 65 } },
+      { reply: { kind: "codeSent", challengeId } },
+    ],
+  });
+  await enable(page);
+  await signIn(page);
+  await button(page, "Send code").click();
+  const timer = page.getByRole("timer");
+  await expect(timer).toContainText("Request another code in 1 min 5 sec.");
+  await page.clock.fastForward(60_000);
+  await expect(timer).toContainText("Request another code in 5 sec.");
+  await page.clock.fastForward(5_000);
+  await expect(page.getByRole("alert")).toHaveText(
+    "You can request another code now.",
+  );
+  expect((await requests(page)).map((r) => r.action)).toEqual([
+    "session",
+    "requestCode",
+  ]);
+  await button(page, "Dismiss").click();
+  await expect(page.getByLabel("Email address")).toHaveValue(email);
+  await button(page, "Send code").click();
+  await expect(page.getByLabel("Email code")).toBeFocused();
+});
+
+test("dismissing a code wait clears the timer before a new sign-in attempt", async ({
+  page,
+}) => {
+  await start(page, true, {
+    requestCode: [
+      { error: { reason: "throttled", retryAfterSeconds: 3600 } },
+      { error: { reason: "throttled" } },
+    ],
+  });
+  await enable(page);
+  await signIn(page);
+  await button(page, "Send code").click();
+  await expect(page.getByRole("timer")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await button(page, "Send code").click();
+  await expect(page.getByRole("timer")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveText(
+    "Wait a little before requesting another code.",
+  );
 });
 
 test("submits an email address without checking its format in the dialog", async ({
@@ -872,6 +1036,153 @@ test("requires a fresh code when account creation cannot be confirmed", async ({
   await expect(button(page, "Send code")).toBeEnabled();
   await expect(button(page, "Create account")).toHaveCount(0);
 });
+
+const caller = { sessionId: "caller-id", current: true, hostname: null };
+const remote = { sessionId: "remote-id", current: false, hostname: "Laptop" };
+const twin = { ...remote, sessionId: "twin-id" };
+const replacement = { ...remote, sessionId: "replacement-id" };
+const listSessions = { action: "listSessions", email };
+const endSession = {
+  action: "signOutSession",
+  email,
+  callerSessionId: "caller-id",
+  sessionId: "twin-id",
+};
+const listed = (...sessions: (typeof remote)[]): Answer => ({
+  reply: { kind: "sessions", sessions: [caller, ...sessions] },
+});
+async function reviewSession(page: Page, answer: Answer, ...updates: Answer[]) {
+  await start(page, true, {
+    session: [{ reply: { kind: "session", hasSavedSession: true } }],
+    listSessions: [listed(remote, twin), ...updates],
+    signOutSession: [answer],
+  });
+  await enable(page);
+  await signIn(page);
+  await button(page, "Send code").click();
+  await chooseAction(page, "Signed-in devices");
+  const devices = dialog(page, "Signed-in devices");
+  await expect(
+    devices
+      .getByRole("listitem")
+      .filter({ hasText: "This device" })
+      .getByRole("button"),
+  ).toHaveCount(0);
+  await expect(devices).toContainText("Laptop (sign-in 1)");
+  await expect(devices).not.toContainText("twin-id");
+  await devices
+    .getByRole("listitem")
+    .filter({ hasText: "Laptop (sign-in 2)" })
+    .getByRole("button")
+    .click();
+  const confirm = dialog(page, "Sign out on the selected device?");
+  await expect(confirm).toContainText(email);
+  await expect(confirm).toContainText("Laptop (sign-in 2)");
+  await expect(confirm).toContainText("all of this account’s workspaces");
+  await expect(button(page, "Cancel")).toBeFocused();
+  expect(await requests(page)).toEqual([
+    { action: "session", email },
+    listSessions,
+  ]);
+  await button(page, "Sign out").click();
+}
+
+for (const [kind, message] of [
+  ["sessionEnded", "The selected sign-in has ended."],
+  ["sessionChanged", "That sign-in is no longer available."],
+  ["timeout", "The selected sign-in is no longer active."],
+] as const) {
+  test(`chooser checks only the reviewed sign-in and keeps a replacement after ${kind}`, async ({
+    page,
+  }) => {
+    await reviewSession(
+      page,
+      kind === "timeout" ? { error: { reason: kind } } : { reply: { kind } },
+      listed(replacement, remote),
+    );
+    const devices = dialog(page, "Signed-in devices");
+    await expect(devices).toContainText(message);
+    await expect(devices).toContainText("Laptop (sign-in 3)");
+    await expect(devices).toContainText("Laptop (sign-in 1)");
+    await expect(devices).not.toContainText("Laptop (sign-in 2)");
+    expect((await requests(page)).slice(2)).toEqual([endSession, listSessions]);
+  });
+}
+
+test("an ambiguous caller cannot be used to sign out a device", async ({
+  page,
+}) => {
+  await start(page, true, {
+    session: [{ reply: { kind: "session", hasSavedSession: true } }],
+    listSessions: [
+      {
+        reply: {
+          kind: "sessions",
+          sessions: [caller, { ...remote, current: true }, twin],
+        },
+      },
+      listed(twin),
+    ],
+  });
+  await enable(page);
+  await signIn(page);
+  await button(page, "Send code").click();
+  await chooseAction(page, "Signed-in devices");
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn’t load signed-in devices.",
+  );
+  await button(page, "Dismiss").click();
+  await expect(button(page, "Sign out")).toHaveCount(0);
+  await button(page, "Refresh").click();
+  await expect(button(page, "Sign out")).toBeVisible();
+  expect((await requests(page)).slice(1)).toEqual([listSessions, listSessions]);
+});
+
+test("a failed check leaves sign-out unconfirmed until a read of the original session succeeds", async ({
+  page,
+}) => {
+  await reviewSession(
+    page,
+    { error: { reason: "requestFailed" } },
+    { error: { reason: "timeout" } },
+    listed(twin, remote),
+  );
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn’t confirm sign-out.",
+  );
+  await button(page, "Dismiss").click();
+  await expect(button(page, "Sign out")).toHaveCount(0);
+  await button(page, "Refresh").click();
+  await expect(page.getByRole("alert")).toContainText("still active");
+  await button(page, "Dismiss").click();
+  await expect(button(page, "Sign out")).toHaveCount(2);
+  expect((await requests(page)).slice(2)).toEqual([
+    endSession,
+    listSessions,
+    listSessions,
+  ]);
+});
+
+for (const [reason, message] of [
+  ["busy", "Another sync action is in progress."],
+  ["conflict", "Your sign-in changed."],
+  ["rejected", "You don’t have permission to manage these devices."],
+  ["sessionExpired", "Sign in again to see your devices."],
+] as const) {
+  test(`a ${reason} failure never retries or broadens sign-out`, async ({
+    page,
+  }) => {
+    await reviewSession(page, { error: { reason } });
+    await expect(page.getByRole("alert")).toContainText(message);
+    await button(page, "Dismiss").click();
+    if (reason === "sessionExpired")
+      await expect(button(page, "Sign in")).toBeFocused();
+    else if (reason === "conflict" || reason === "rejected")
+      await expect(button(page, "Sign out")).toHaveCount(0);
+    else await expect(button(page, "Sign out")).toHaveCount(2);
+    expect((await requests(page)).slice(2)).toEqual([endSession]);
+  });
+}
 
 test("a failed local sign-out keeps the address and never requests global sign-out", async ({
   page,

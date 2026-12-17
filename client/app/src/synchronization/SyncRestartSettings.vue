@@ -26,6 +26,7 @@ import {
 } from "./restart";
 
 const props = defineProps<{ scope: string }>();
+const emit = defineEmits<{ return: [] }>();
 const scope = props.scope;
 const id = useId();
 const action = useTemplateRef<InstanceType<typeof SituateButton>>("action");
@@ -93,6 +94,10 @@ onBeforeUnmount(() => {
 
 async function focusStep() {
   await nextTick();
+  if (active && !error.value && !signIn.value && step.value === "idle") {
+    emit("return");
+    return;
+  }
   if (active && !error.value && !signIn.value)
     (
       dialogHeading.value ??
@@ -176,7 +181,12 @@ const cutoverOutcomes = [
   "cutoverUnconfirmed",
 ] satisfies RestartReply["kind"][];
 
+const canBegin = computed(
+  () => step.value === "idle" && !busy.value && !error.value,
+);
+defineExpose({ begin, canBegin });
 function begin() {
+  if (!canBegin.value && step.value !== "retained") return;
   void run({ action: "preview" }, ["preview"], "syncRestart.previewFailed");
 }
 
@@ -271,13 +281,14 @@ function replace() {
 
 <template>
   <section
+    v-if="step !== 'idle' || busy"
     class="settings-group sync-utility"
     :aria-labelledby="`${id}-section`"
   >
     <header class="sync-utility-heading">
-      <h4 :id="`${id}-section`" ref="sectionHeading" tabindex="-1">
+      <h3 :id="`${id}-section`" ref="sectionHeading" tabindex="-1">
         {{ t("syncRestart.heading") }}
-      </h4>
+      </h3>
       <slot name="help" />
     </header>
     <template v-if="step === 'uncertain'">
@@ -352,8 +363,8 @@ function replace() {
     <p v-else-if="step === 'rebound'" class="sync-utility-state" role="status">
       {{ t("syncRestart.rebound") }}
     </p>
-    <template v-else>
-      <p v-if="step === 'retained'" class="sync-utility-state" role="status">
+    <template v-else-if="step === 'retained'">
+      <p class="sync-utility-state" role="status">
         {{ t("syncRestart.originalRetained") }}
       </p>
       <SituateButton

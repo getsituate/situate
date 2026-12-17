@@ -224,6 +224,7 @@ const definitions = [
     states: [
       "sync-settings-signed-out",
       "sync-settings-signed-in",
+      "sync-settings-local-two-accounts",
       "sync-settings-disconnected-copy",
       "sync-settings-two-accounts",
       "sync-settings-service-changed",

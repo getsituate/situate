@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   linkedRemote,
+  personalAccount,
   syncedWorkspaces,
   type SyncAction,
 } from "../synchronization/model";
@@ -72,8 +73,10 @@ describe("synchronization uploads", () => {
         state.sync.remotes.push({ ...previousCopy, id: "sync-copy-10" });
         state.sync.supersededCopies.push(previousCopy.id);
       } else {
-        state.sync.accounts = state.sync.accounts.filter(
-          (account) => account !== previousCopy.account,
+        state.sync.sessions = state.sync.sessions.filter(
+          (session) =>
+            session.registration !== "local" ||
+            session.account !== previousCopy.account,
         );
       }
       const close: Command = {
@@ -96,7 +99,10 @@ describe("synchronization uploads", () => {
     const initial = step(
       createSimulation("sync-settings-signed-in"),
       { type: "sync-action", action: { type: "setup" } },
-      { type: "sync-action", action: { type: "continue" } },
+      {
+        type: "sync-action",
+        action: { type: "choose-account", email: personalAccount },
+      },
       { type: "sync-action", action: { type: "key-saved" } },
     );
     const link = linkedRemote(initial.sync, id)!;
@@ -144,7 +150,7 @@ describe("synchronization restarts", () => {
       const saving = step(
         createSimulation("sync-settings-disconnected-copy"),
         sync({ type: "reconnect" }),
-        sync({ type: "continue" }),
+        sync({ type: "choose-account", email: personalAccount }),
         sync({ type: "choose-workspace", id: "sample-1" }),
         sync({ type: "recovery-options" }),
         sync({ type: "restart" }),

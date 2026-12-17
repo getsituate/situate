@@ -46,7 +46,20 @@ export function useSyncPilot(desktop: () => boolean) {
   };
 }
 
+export interface AccountSession {
+  sessionId: string;
+  hostname: string | null;
+  current: boolean;
+}
+
 type Request =
+  | { action: "listSessions"; email: string }
+  | {
+      action: "signOutSession";
+      email: string;
+      callerSessionId: string;
+      sessionId: string;
+    }
   | { action: "cancel"; attemptId: string }
   | { action: "requestCode"; email: string; attemptId: string }
   | { action: "session" | "signOut" | "signOutAll"; email: string }
@@ -55,6 +68,8 @@ type Request =
   | { action: "confirmCreation"; email: string; challengeId: string };
 
 type Reply =
+  | { kind: "sessions"; sessions: AccountSession[] }
+  | { kind: "sessionEnded" | "sessionChanged" }
   | { kind: "session"; hasSavedSession: boolean }
   | { kind: "savedAccounts"; emails: string[] }
   | { kind: "codeSent"; challengeId: string }

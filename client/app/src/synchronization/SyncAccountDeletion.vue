@@ -19,6 +19,7 @@ import ErrorDialog from "../errors/ErrorDialog.vue";
 import { syncAccountDeletion as requestDeletion } from "./account-deletion";
 import type { RestoreAccount } from "./restore";
 import SyncIdentity from "./SyncIdentity.vue";
+import { useCodeWait } from "./useCodeWait";
 import { workspaceLabel, type DisplayNames } from "./display-names";
 
 const props = defineProps<{
@@ -42,6 +43,7 @@ const busy = ref(true);
 const code = ref("");
 const rejected = ref(false);
 const error = ref("");
+const codeWait = useCodeWait();
 const terminal = ref<"close" | "deleted">();
 const review = ref<
   DisplayNames & {
@@ -104,6 +106,7 @@ function leave(download = false) {
 }
 
 function dismissError() {
+  codeWait.clear();
   error.value = "";
   if (terminal.value === "deleted") emit("deleted");
   else if (terminal.value === "close") emit("close");
@@ -123,11 +126,11 @@ async function sendCode() {
     await nextTick();
     field.value?.focus();
   } catch (cause) {
-    if (active)
-      error.value =
-        (cause as { reason?: unknown } | null)?.reason === "throttled"
-          ? t("syncPilot.tooManyAttempts")
-          : t("syncDeletion.couldNotSendCode");
+    if (!active) return;
+    if ((cause as { reason?: unknown } | null)?.reason === "throttled") {
+      codeWait.start(cause);
+      error.value = t("syncPilot.waitForCode");
+    } else error.value = t("syncDeletion.couldNotSendCode");
   } finally {
     if (active) busy.value = false;
   }
@@ -288,7 +291,12 @@ async function confirm() {
       >
     </template>
   </SituateDialog>
-  <ErrorDialog :open="!!error" :message="error" @dismiss="dismissError" />
+  <ErrorDialog
+    :open="!!error"
+    :timer="codeWait.ticking.value"
+    :message="codeWait.message.value ?? error"
+    @dismiss="dismissError"
+  />
 </template>
 
 <style scoped>

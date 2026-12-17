@@ -3,6 +3,8 @@ import type { ExchangeStatus } from "../../src/synchronization/exchange-status";
 import { expect, test } from "./test";
 import { garden, shellState, workspaceFixture } from "./workspace-fixture";
 
+type UploadOutcome = boolean | "fileHistoryUnavailable" | "snapshotTooLarge";
+
 const email = "tester@example.test";
 const key = "SYNTHETIC-RECOVERY-KEY";
 const confirmationId = "209b77ce-c741-441b-901a-403ae2144d1f";
@@ -15,9 +17,19 @@ async function settings(
   available: boolean,
   initialStatus = "local",
   syncCloseUnavailable = false,
+  language: "en" | "de" = "en",
 ) {
   await page.setViewportSize({ width: 1360, height: 820 });
-  await workspaceFixture(page, shellState, { syncCloseUnavailable });
+  await workspaceFixture(page, shellState, {
+    syncCloseUnavailable,
+    ...(language === "de" && {
+      localization: {
+        language,
+        formats: { time: "24", date: "dmy-dot", number: "comma-dot" },
+        writable: true,
+      },
+    }),
+  });
   await page.addInitScript(
     ({ available, optedIn, key, confirmationId, initialStatus }) => {
       let status = initialStatus;
@@ -73,7 +85,7 @@ async function settings(
                 Reflect.set(
                   window,
                   "__finishSetupUpload",
-                  (outcome: boolean | "fileHistoryUnavailable") => {
+                  (outcome: UploadOutcome) => {
                     if (outcome === true) {
                       status = "published";
                       transfer = null;
@@ -88,11 +100,14 @@ async function settings(
                         capacity: false,
                       };
                       update(transfer);
-                      reject(
-                        outcome === "fileHistoryUnavailable"
-                          ? "syncSetup.fileHistoryUnavailable"
-                          : "syncSetup.uploadUnconfirmed",
-                      );
+                      if (outcome === "snapshotTooLarge")
+                        reject("syncExchange.snapshotTooLarge");
+                      else
+                        reject(
+                          outcome === "fileHistoryUnavailable"
+                            ? "syncSetup.fileHistoryUnavailable"
+                            : "syncSetup.uploadUnconfirmed",
+                        );
                     }
                   },
                 );
@@ -106,9 +121,11 @@ async function settings(
     { available, optedIn, key, confirmationId, initialStatus },
   );
   await page.goto("/");
-  await button(page, "Settings").click();
+  await button(page, language === "de" ? "Einstellungen" : "Settings").click();
   await expect(
-    page.getByRole("navigation", { name: "Settings categories" }),
+    page.getByRole("navigation", {
+      name: language === "de" ? "Einstellungsbereiche" : "Settings categories",
+    }),
   ).toBeVisible();
 }
 
@@ -133,7 +150,7 @@ async function actions(page: Page) {
   );
 }
 
-async function finish(page: Page, outcome: boolean | "fileHistoryUnavailable") {
+async function finish(page: Page, outcome: UploadOutcome) {
   await page.evaluate(
     (result) => Reflect.get(window, "__finishSetupUpload")(result),
     outcome,
@@ -262,6 +279,89 @@ for (const outcome of ["available", "closed", "busy"] as const) {
   });
 }
 
+test("setup offers saved accounts as rows and uploads only for the chosen address @visual-desktop", async ({
+  page,
+  browserName,
+  visual,
+}) => {
+  const personal = "personal@example.test";
+  const work = "work@example.test";
+  await page.addInitScript(
+    (emails) => {
+      Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+        kind: "savedAccounts",
+        emails,
+      }));
+    },
+    [personal, work],
+  );
+  await settings(page, true, true);
+  await button(page, "Synchronization").click();
+  const start = button(page, "Set up synchronization");
+  await start.click();
+  const choice = page.getByRole("dialog", { name: "Choose an account" });
+  await expect(choice.getByRole("heading")).toBeFocused();
+  await expect(choice.getByRole("listitem")).toHaveCount(2);
+  await expect(button(page, "Add another account")).toBeVisible();
+  await visual.capture("sync.choose-account");
+  await choice.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(start).toBeFocused();
+  expect(await actions(page)).not.toContain("prepare");
+  await start.click();
+  await button(page, "Add another account").click();
+  await expect(
+    page.getByRole("textbox", { name: "Email address" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(start).toBeFocused();
+  await start.click();
+  await button(page, personal).press(
+    browserName === "webkit" ? "Alt+Tab" : "Tab",
+  );
+  await expect(button(page, work)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toContainText(work);
+  expect(await actions(page)).not.toContain("startUpload");
+  await page
+    .getByRole("checkbox", { name: "I saved this recovery key" })
+    .check();
+  await button(page, "Start upload").click();
+  const card = page.locator(".sync-status-card");
+  await expect(card.getByText(work, { exact: true })).toBeVisible();
+  await expect(card).not.toContainText(personal);
+  await expect(card.getByRole("progressbar")).toBeVisible();
+  await finish(page, true);
+});
+
+test("the German account chooser keeps long addresses readable in a narrow window", async ({
+  page,
+}) => {
+  const long =
+    "a.long.address.for.personal.projects.and.reading.notes@example.test";
+  await page.addInitScript(
+    (emails) => {
+      Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+        kind: "savedAccounts",
+        emails,
+      }));
+    },
+    [long, email],
+  );
+  await settings(page, true, true, "local", false, "de");
+  await button(page, "Synchronisierung").click();
+  await page.setViewportSize({ width: 320, height: 600 });
+  const start = button(page, "Synchronisierung einrichten");
+  await start.click();
+  const choice = page.getByRole("dialog", { name: "Konto auswählen" });
+  await expect(button(page, long)).toBeInViewport({ ratio: 1 });
+  await expect(button(page, "Weiteres Konto hinzufügen")).toBeVisible();
+  expect(await choice.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await page.keyboard.press("Escape");
+  await expect(start).toBeFocused();
+});
+
 test("the cloud shares the upload state and opens the existing settings page", async ({
   page,
 }) => {
@@ -322,7 +422,7 @@ test("the narrow workspace drawer keeps the cloud beside Settings", async ({
   await button(page, "Open navigation").click();
   const drawer = page.getByRole("dialog", { name: "Workspace navigation" });
   const cloud = drawer.getByRole("button", {
-    name: "Synchronization: Only on this device",
+    name: "Synchronization: Sync is off on this device",
   });
   await expect(
     drawer.getByRole("button", { name: "Settings", exact: true }),
@@ -333,7 +433,7 @@ test("the narrow workspace drawer keeps the cloud beside Settings", async ({
     .click();
   await expect(drawer).not.toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Only on this device" }),
+    page.getByRole("heading", { name: "Sync is off on this device" }),
   ).toBeVisible();
 });
 
@@ -840,6 +940,22 @@ test("a lost connection during setup gives a concrete next step", async ({
   await expect(button(page, "Set up synchronization")).toBeFocused();
 });
 
+test("distinguishes an oversized update from an account storage failure", async ({
+  page,
+}) => {
+  await startUpload(page);
+  await finish(page, "snapshotTooLarge");
+  const dialog = page.getByRole("dialog", {
+    name: "Action could not be completed",
+  });
+  await expect(dialog).toContainText(
+    "too much data to sync this workspace in one update",
+  );
+  await expect(dialog).not.toContainText("available storage");
+  await button(page, "Dismiss").click();
+  await expect(button(page, "Continue setup")).toBeVisible();
+});
+
 test("explains a file history failure without claiming that the upload completed", async ({
   page,
 }) => {
@@ -864,7 +980,7 @@ test("first upload requires the displayed key, resumes without redisplaying it, 
   await settings(page, true, true);
   await button(page, "Synchronization").click();
   await expect(
-    page.getByRole("heading", { name: "Only on this device" }),
+    page.getByRole("heading", { name: "Sync is off on this device" }),
   ).toBeVisible();
   await useAccount(page, "Set up synchronization");
   const keyDialog = page.getByRole("dialog", { name: "Save a recovery key" });

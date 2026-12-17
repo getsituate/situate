@@ -16,9 +16,10 @@ import {
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncConflictReview from "./SyncConflictReview.vue";
+import { choosePluginSource, type SourceChoice } from "./conflict-review";
 import SyncSignIn from "./SyncSignIn.vue";
 import SyncReconnect from "./SyncReconnect.vue";
-import SyncLastIntegrated from "./SyncLastIntegrated.vue";
+import SyncLinkedAccount from "./SyncLinkedAccount.vue";
 import SyncLocalOnly from "./SyncLocalOnly.vue";
 import type { PreviousConnection } from "./setup";
 import { previousConnectionDescription } from "./previous-connection";
@@ -36,6 +37,7 @@ const props = defineProps<{
   workspaceName: string;
   workspaceDisplay?: string;
   exchange: ExchangeStatus;
+  linkedEmail?: string;
 }>();
 const emit = defineEmits<{
   local: [previous: PreviousConnection];
@@ -51,10 +53,17 @@ const signIn = ref(false);
 const confirmStop = ref(false);
 const busy = ref(false);
 const error = ref<
-  "pause" | "continue" | "dismiss" | "accessUnknown" | StorageBlockedPhase
+  | "pause"
+  | "continue"
+  | "dismiss"
+  | "choice"
+  | "accessUnknown"
+  | StorageBlockedPhase
 >();
 const errorMessage = computed(() => {
   switch (error.value) {
+    case "choice":
+      return t("syncConflict.choiceFailed");
     case "dismiss":
       return t("syncExchange.dismissConflictNoticeFailed");
     case "pause":
@@ -73,6 +82,21 @@ const errorMessage = computed(() => {
       return "";
   }
 });
+async function chooseSource(choice: SourceChoice) {
+  if (busy.value) return;
+  const { scope } = props;
+  const { bindingId } = props.exchange;
+  busy.value = true;
+  try {
+    await choosePluginSource(scope, choice);
+  } catch {
+    if (props.scope === scope && props.exchange.bindingId === bindingId)
+      error.value = "choice";
+  } finally {
+    if (props.scope === scope && props.exchange.bindingId === bindingId)
+      busy.value = false;
+  }
+}
 let operation = 0;
 let check:
   | {
@@ -216,7 +240,11 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
       </h3>
       <slot name="help" />
     </header>
-    <SyncLastIntegrated v-if="!exchange.reason" :exchange="exchange" />
+    <SyncLinkedAccount
+      v-if="!exchange.reason"
+      :email="linkedEmail"
+      :exchange="exchange"
+    />
     <div
       v-if="
         exchange.preservedFiles?.length &&
@@ -253,6 +281,7 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
       :scope="scope"
       :binding-id="exchange.bindingId"
       :check-id="exchange.checkId"
+      @choose="chooseSource"
     />
     <div class="exchange-actions">
       <SyncLocalOnly

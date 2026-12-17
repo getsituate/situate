@@ -1873,7 +1873,8 @@ export async function workspaceFixture(
             }
             if (
               command === "workspace_sync_conflict_offer" ||
-              command === "workspace_sync_conflict_compare"
+              command === "workspace_sync_conflict_compare" ||
+              command === "workspace_sync_choose_source"
             ) {
               const conflicts = Reflect.get(window, "__syncConflictInvoke");
               if (conflicts) return conflicts(command, args);

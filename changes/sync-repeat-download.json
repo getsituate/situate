@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-repeat-download",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Downloading another copy of a workspace is limited to the opt-in macOS synchronization pilot."
+}

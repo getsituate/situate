@@ -2,6 +2,7 @@
 import { computed, ref, useId, watch } from "vue";
 import { SituateButton, SituateDialog } from "../ui";
 import copy from "../localization/en.synchronization.json";
+import { sessionLabel } from "./sessions";
 import SyncCodeForm from "./SyncCodeForm.vue";
 import {
   type SyncAction,
@@ -52,10 +53,10 @@ watch(
   },
   { flush: "post" },
 );
-const device = computed(() =>
-  props.page.confirmation?.kind === "revoke"
-    ? props.page.confirmation.device
-    : "",
+const session = computed(() =>
+  props.page.confirmation?.kind === "end-session"
+    ? props.page.confirmation
+    : null,
 );
 const labels = {
   stop: [copy.stopSyncTitle, copy.stopSyncAction],
@@ -63,7 +64,7 @@ const labels = {
   "delete-copy": [copy.deleteSyncCopyTitle, copy.deleteSyncCopy],
   "sign-out": [copy.signOutEverywhereTitle, copy.signOutEverywhere],
   "delete-account": [copy.deleteAccountTitle, copy.deleteAccount],
-  revoke: [copy.revokeTitle, copy.removeDeviceAccess],
+  "end-session": [copy.endSessionTitle, copy.endSession],
 } as const;
 const accountCopies = computed(() =>
   props.store.remotes.filter(({ account }) => account === props.page.account),
@@ -117,12 +118,23 @@ const issue = computed(() => {
               props.remote?.name ?? "",
             ),
     };
-  if (props.page.problem === "revoke-unconfirmed")
+  if (props.page.problem === "session-expired")
+    return { title: copy.sessionExpiredTitle, body: copy.sessionExpired };
+  if (props.page.problem === "session-active")
     return {
-      title: copy.revokeUnconfirmedTitle,
-      body: copy.revokeUnconfirmedBody
-        .replace("{device}", device.value)
-        .replace("{workspace}", props.remote?.name ?? ""),
+      title: copy.signOutUnconfirmedTitle,
+      body: copy.sessionStillActive,
+    };
+  if (
+    props.page.problem === "session-unconfirmed" ||
+    props.page.problem === "caller-changed"
+  )
+    return {
+      title: copy.signOutUnconfirmedTitle,
+      body:
+        props.page.problem === "caller-changed"
+          ? copy.callerChanged
+          : copy.sessionUnconfirmed,
     };
   if (props.page.problem === "sign-out-unconfirmed")
     return {
@@ -137,7 +149,9 @@ const issue = computed(() => {
 const label = computed(() =>
   kind.value && !issue.value ? labels[kind.value] : null,
 );
-const destructive = computed(() => isDeletion.value && deleteVerified.value);
+const destructive = computed(
+  () => !!session.value || (isDeletion.value && deleteVerified.value),
+);
 </script>
 
 <template>
@@ -169,7 +183,11 @@ const destructive = computed(() => isDeletion.value && deleteVerified.value);
       <div v-else :id="effect">
         <p>
           {{
-            kind === "stop" ? copy.stopSyncEffect : copy.deleteSyncCopyEffect
+            kind === "stop"
+              ? remote?.ready
+                ? copy.stopSyncEffect
+                : copy.stopFirstUpload
+              : copy.deleteSyncCopyEffect
           }}
         </p>
         <p v-if="kind === 'stop' && status && status !== 'idle'">
@@ -183,15 +201,17 @@ const destructive = computed(() => isDeletion.value && deleteVerified.value);
       </p>
       <p :id="effect">{{ copy.keepLocalEffect }}</p>
     </template>
-    <template v-else-if="kind === 'revoke'">
+    <template v-else-if="session && page.sessionList">
       <p :id="scope">
-        <strong>{{
-          copy.revokeScope
-            .replace("{device}", device)
-            .replace("{workspace}", remote?.name ?? "")
+        <bdi>{{ session.account }}</bdi
+        ><br /><strong>{{
+          sessionLabel(page.sessionList, session.target)
         }}</strong>
       </p>
-      <p :id="effect">{{ copy.revokeEffect }}</p>
+      <div :id="effect">
+        <p>{{ copy.endSessionEffect }}</p>
+        <p>{{ copy.endSessionLocal }}</p>
+      </div>
     </template>
     <template v-else-if="kind === 'sign-out'">
       <p :id="scope">
@@ -265,7 +285,7 @@ const destructive = computed(() => isDeletion.value && deleteVerified.value);
     <p :id="issueTextId">{{ issue.body }}</p>
     <template #actions>
       <SituateButton size="small" autofocus @click="dismissIssue">
-        {{ copy.closeManagementError }}
+        {{ copy.closeManagement }}
       </SituateButton>
     </template>
   </SituateDialog>

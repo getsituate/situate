@@ -12,13 +12,14 @@ import { SituateButton, SituateCheckbox, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncRecoveryKeyValue from "./SyncRecoveryKeyValue.vue";
 import SyncSignIn from "./SyncSignIn.vue";
+import { readSyncSetting } from "./settings-read";
 import {
   workspaceSyncReplacement,
   type ReplacementReply,
   type ReplacementStatus,
 } from "./replacement";
 
-const props = defineProps<{ scope: string }>();
+const props = defineProps<{ scope: string; allowRestart: boolean }>();
 const scope = props.scope;
 const id = useId();
 const action = useTemplateRef<InstanceType<typeof SituateButton>>("action");
@@ -38,8 +39,11 @@ const call = (request: Parameters<typeof workspaceSyncReplacement>[1]) =>
   workspaceSyncReplacement(scope, request);
 
 async function refresh() {
-  const reply = await call({ action: "status" });
-  if (active && (reply.kind === "ready" || reply.kind === "pending"))
+  const reply = await readSyncSetting(
+    () => active,
+    () => call({ action: "status" }),
+  );
+  if (active && (reply?.kind === "ready" || reply?.kind === "pending"))
     status.value = reply;
 }
 
@@ -62,6 +66,8 @@ function discardPreview() {
   attemptId = undefined;
   if (id) void call({ action: "cancel", attemptId: id }).catch(() => {});
 }
+
+defineExpose({ focusHeading: () => heading.value?.focus() });
 
 async function focusAction() {
   await nextTick();
@@ -183,17 +189,17 @@ function dismissError() {
 
 <template>
   <section
-    v-if="status"
+    v-if="status || allowRestart"
     class="settings-group sync-utility"
     :aria-labelledby="`${id}-heading`"
   >
     <header class="sync-utility-heading">
-      <h4 :id="`${id}-heading`" ref="heading" tabindex="-1">
+      <h3 :id="`${id}-heading`" ref="heading" tabindex="-1">
         {{ t("syncReplacement.title") }}
-      </h4>
+      </h3>
       <slot name="help" />
     </header>
-    <template v-if="status.kind === 'pending'">
+    <template v-if="status?.kind === 'pending'">
       <p class="sync-utility-state" role="status">
         {{ t("syncReplacement.keepBoth") }}
       </p>
@@ -218,7 +224,7 @@ function dismissError() {
         </SituateButton>
       </div>
     </template>
-    <template v-else>
+    <template v-else-if="status">
       <p v-if="changed" class="sync-utility-state" role="status">
         {{ t("syncReplacement.changed") }}
       </p>

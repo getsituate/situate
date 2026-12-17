@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { signedInAccounts } from "../synchronization/sessions";
 import {
   computed,
   nextTick,
@@ -338,7 +339,7 @@ const workspaceSyncStatus = computed<SyncIndicatorState | undefined>(() => {
         }
       : undefined;
   }
-  const signedIn = current.sync.accounts.includes(item.account);
+  const signedIn = signedInAccounts(current.sync).includes(item.account);
   return {
     status: signedIn ? (current.sync.statuses[id] ?? "idle") : "signed-out",
     lastSyncedAt: current.sync.lastSyncedAt[id],
@@ -724,7 +725,7 @@ watch(
         const remote = linkedRemote(current.sync, id);
         return current.sync.statuses[id] === "sending" &&
           remote &&
-          current.sync.accounts.includes(remote.account)
+          signedInAccounts(current.sync).includes(remote.account)
           ? [{ id, remoteId: remote.id, measured: !!remote.upload }]
           : [];
       }),

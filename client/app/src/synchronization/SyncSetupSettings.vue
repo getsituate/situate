@@ -12,6 +12,7 @@ import { SituateButton, SituateCheckbox, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncRecoveryKeyValue from "./SyncRecoveryKeyValue.vue";
 import SyncSignIn from "./SyncSignIn.vue";
+import SyncLinkedAccount from "./SyncLinkedAccount.vue";
 import SyncUploadProgress from "./SyncUploadProgress.vue";
 import { showSetupIncident } from "./setup-incident";
 import { syncStatusLabel } from "./status-label";
@@ -25,6 +26,7 @@ import {
 const props = defineProps<{
   scope: string;
   status: SetupStatus;
+  linkedEmail?: string;
   transfer: Transfer | null;
   workspaceDisplay?: string;
   afterPrevious?: boolean;
@@ -124,6 +126,7 @@ function problem(cause: unknown) {
     case "syncSetup.signInAgain":
     case "syncSetup.otherAccount":
     case "syncSetup.capacity":
+    case "syncExchange.snapshotTooLarge":
     case "syncSetup.workspaceBusy":
     case "syncSetup.unsupportedWorkspace":
     case "syncSetup.fileHistoryUnavailable":
@@ -202,6 +205,7 @@ defineExpose({ focusStatus: () => heading.value?.focus() });
       </h3>
       <slot name="help" :interrupted="interrupted" />
     </div>
+    <SyncLinkedAccount :email="step === 'upload' ? email : linkedEmail" />
     <p
       v-if="step === 'prepare' || (step === 'upload' && !transfer)"
       role="status"

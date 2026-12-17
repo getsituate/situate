@@ -1,77 +1,109 @@
 <script setup lang="ts">
 import { nextTick, ref, useId, watch } from "vue";
-import { SituateButton } from "../ui";
+import { SituateButton, SituateDialog } from "../ui";
 import copy from "../localization/en.synchronization.json";
-import type { SyncAction, SyncRemote } from "./model";
+import type { SyncAction, SyncPage } from "./model";
+import { sessionLabel } from "./sessions";
 
-const props = defineProps<{ remote: SyncRemote }>();
+const props = defineProps<{ page: SyncPage }>();
 const emit = defineEmits<{ action: [action: SyncAction] }>();
 const id = useId();
 const heading = ref<HTMLElement>();
-const announcement = ref("");
 watch(
-  () => props.remote.devices.slice(),
-  async (devices, previous) => {
-    const removed = previous.find((device) => !devices.includes(device));
-    if (!removed || removed === "This device") return;
-    announcement.value = copy.deviceAccessRemoved.replace("{device}", removed);
-    await nextTick();
-    heading.value?.focus({ preventScroll: true });
+  () => [props.page.confirmation, props.page.problem],
+  async ([confirmation, problem], [previous, issue]) => {
+    if (
+      !confirmation &&
+      !problem &&
+      (issue || (previous && props.page.sessionNotice))
+    ) {
+      await nextTick();
+      heading.value?.focus();
+    }
   },
 );
-function revoke(device: string, event: MouseEvent) {
-  announcement.value = "";
+function review(sessionId: number, event: MouseEvent) {
   (event.currentTarget as HTMLElement).focus();
-  emit("action", {
-    type: "confirm",
-    confirmation: { kind: "revoke", device, remoteId: props.remote.id },
-  });
+  emit("action", { type: "review-session", id: sessionId });
+}
+function close() {
+  emit("action", { type: "close-sessions" });
 }
 </script>
 
 <template>
-  <section class="sync-devices" :aria-labelledby="id">
-    <h3 :id="id" ref="heading" tabindex="-1">{{ copy.devicesWithAccess }}</h3>
-    <ul v-if="remote.devices.length" class="device-list">
-      <li
-        v-for="device in remote.devices"
-        :key="device"
-        class="setting-row device-row"
-      >
-        <span>{{
-          device === "This device" ? copy.currentDevice : device
+  <SituateDialog
+    open
+    :aria-labelledby="`${id}-title`"
+    :aria-describedby="`${id}-account`"
+    @cancel.prevent="close"
+  >
+    <template #header>
+      <h2 :id="`${id}-title`" ref="heading" tabindex="-1">
+        {{ copy.signedInDevices }}
+      </h2>
+    </template>
+    <p :id="`${id}-account`">
+      <bdi>{{ page.account }}</bdi>
+    </p>
+    <p v-if="page.sessionNotice" role="status">
+      {{ copy.sessionNotice[page.sessionNotice] }}
+    </p>
+    <ul v-if="page.sessionList?.length" role="list">
+      <li v-for="(item, index) in page.sessionList" :key="item.id">
+        <strong :id="`${id}-${index}`">{{
+          sessionLabel(page.sessionList, item)
+        }}</strong>
+        <span v-if="item.registration === 'local'">{{
+          copy.currentDevice
         }}</span>
         <SituateButton
-          v-if="device !== 'This device'"
-          variant="ghost"
+          v-else
+          variant="secondary"
           size="small"
-          :aria-label="copy.removeDeviceAccessFor.replace('{device}', device)"
-          @click="revoke(device, $event)"
-          >{{ copy.removeDeviceAccess }}</SituateButton
+          :aria-describedby="`${id}-${index}`"
+          @click="review(item.id, $event)"
+          >{{ copy.endSession }}</SituateButton
         >
       </li>
     </ul>
-    <p v-else class="settings-section-help">{{ copy.noDevicesWithAccess }}</p>
-    <span role="status" class="sr-only">{{ announcement }}</span>
-  </section>
+    <template #actions>
+      <SituateButton
+        variant="secondary"
+        size="small"
+        autofocus
+        @click="close"
+        >{{ copy.closeManagement }}</SituateButton
+      >
+      <SituateButton
+        size="small"
+        @click="emit('action', { type: 'refresh-sessions' })"
+        >{{ copy.refreshSessions }}</SituateButton
+      >
+    </template>
+  </SituateDialog>
 </template>
 
 <style scoped>
-.device-list {
+ul {
   list-style: none;
   margin: 0;
   padding: 0;
 }
-.device-row {
+li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--situate-space-2) var(--situate-space-3);
+  gap: var(--situate-space-2);
   padding-block: var(--situate-space-2);
 }
-.device-row span {
+li + li {
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
+}
+strong,
+bdi {
   min-inline-size: 0;
   overflow-wrap: anywhere;
-}
-.sync-devices h3:focus {
-  outline: none;
 }
 </style>

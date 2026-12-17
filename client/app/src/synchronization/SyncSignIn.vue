@@ -14,11 +14,13 @@ import {
   SituateDialog,
   SituateField,
   SituateInput,
+  SituateIcon,
   SituateIconButton,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 
 import { savedSignIns, syncAccount } from "./pilot";
+import { useCodeWait } from "./useCodeWait";
 
 type Step = "accounts" | "email" | "verify" | "create";
 const props = defineProps<{
@@ -49,6 +51,7 @@ const finishing = computed(
   () => leaving.value || (busy.value && step.value === "create"),
 );
 const error = ref<MessageKey>();
+const codeWait = useCodeWait();
 const fieldError = ref<MessageKey>();
 let closeAfterError = false;
 let flowActive = false;
@@ -145,6 +148,7 @@ async function leave(destination: "close" | "email") {
 }
 
 function dismissError() {
+  codeWait.clear();
   error.value = undefined;
   if (closeAfterError) emit("close");
 }
@@ -225,8 +229,9 @@ async function submit() {
       error.value = "syncPilot.creationUnconfirmed";
     } else if (from === "email" && reason === "rejected") {
       error.value = "syncPilot.emailNotAllowed";
-    } else if (reason === "throttled") {
-      error.value = "syncPilot.tooManyAttempts";
+    } else if (from === "email" && reason === "throttled") {
+      codeWait.start(cause);
+      error.value = "syncPilot.waitForCode";
     } else if (from === "verify" && reason === "rejected") {
       fieldError.value = "syncPilot.codeRejected";
       await nextTick();
@@ -255,7 +260,7 @@ async function submit() {
         {{ titles[step] }}
       </h2>
       <SituateIconButton
-        v-if="!setup"
+        v-if="!setup || step === 'accounts'"
         icon="close"
         :label="t('workspace.close')"
         :disabled="finishing"
@@ -263,19 +268,32 @@ async function submit() {
       />
     </template>
     <form :id="id" class="sync-sign-in" @submit.prevent="submit()">
-      <template v-if="step === 'accounts'">
+      <div
+        v-if="step === 'accounts' && !checkingAccounts && !accountCheckFailed"
+        class="sync-choices"
+      >
+        <ul role="list">
+          <li v-for="address in savedAccounts" :key="address">
+            <SituateButton
+              class="sync-choice"
+              variant="plain"
+              @click="complete(address)"
+            >
+              <SituateIcon name="account" />
+              <bdi data-localization-content="user">{{ address }}</bdi>
+              <SituateIcon class="sync-next" name="chevron" />
+            </SituateButton>
+          </li>
+        </ul>
         <SituateButton
-          v-for="address in savedAccounts"
-          v-show="!checkingAccounts && !accountCheckFailed"
-          :key="address"
-          type="button"
-          variant="secondary"
-          @click="complete(address)"
-          ><span data-localization-content="user">{{
-            address
-          }}</span></SituateButton
+          class="sync-choice sync-add"
+          variant="plain"
+          :disabled="busy || leaving"
+          @click="show('email')"
         >
-      </template>
+          <SituateIcon name="plus" />{{ t("syncConnection.addAccount") }}
+        </SituateButton>
+      </div>
       <p v-else-if="step === 'email' && reauthenticate">
         <bdi data-localization-content="user">{{ email }}</bdi>
       </p>
@@ -331,20 +349,12 @@ async function submit() {
     <p v-if="busy || leaving || checkingAccounts" role="status">
       {{ t("workspace.working") }}
     </p>
-    <template #actions>
+    <template v-if="step !== 'accounts' || accountCheckFailed" #actions>
       <SituateButton
-        v-if="step === 'accounts' && accountCheckFailed"
+        v-if="step === 'accounts'"
         type="button"
         @click="discoverAccounts"
         >{{ t("syncExchange.checkAgain") }}</SituateButton
-      >
-      <SituateButton
-        v-if="step === 'accounts' && !checkingAccounts && !accountCheckFailed"
-        variant="secondary"
-        size="small"
-        :disabled="busy || leaving"
-        @click="show('email')"
-        >{{ t("syncConnection.addAccount") }}</SituateButton
       >
       <SituateButton
         v-if="step === 'verify' || step === 'create'"
@@ -355,7 +365,7 @@ async function submit() {
         >{{ t("workspace.back") }}</SituateButton
       >
       <SituateButton
-        v-if="setup || step === 'email' || step === 'accounts'"
+        v-if="step !== 'accounts' && (setup || step === 'email')"
         variant="secondary"
         size="small"
         :disabled="finishing"
@@ -397,7 +407,8 @@ async function submit() {
   </SituateDialog>
   <ErrorDialog
     :open="!!error"
-    :message="error ? localizeError(error) : ''"
+    :timer="codeWait.ticking.value"
+    :message="codeWait.message.value ?? (error ? localizeError(error) : '')"
     @dismiss="dismissError"
   />
 </template>
@@ -409,6 +420,50 @@ async function submit() {
   overflow-wrap: anywhere;
   justify-items: start;
   gap: var(--situate-space-2);
+}
+.sync-choices {
+  inline-size: 100%;
+}
+.sync-choices ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sync-choices li {
+  border-block-end: 1px solid var(--situate-line);
+}
+.sync-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--situate-space-3);
+  inline-size: 100%;
+  min-block-size: var(--situate-target-min);
+  padding: var(--situate-space-4) var(--situate-space-2);
+  background: transparent;
+  border: none;
+  border-radius: var(--situate-radius-small);
+  color: var(--situate-ink);
+  text-align: start;
+  font: inherit;
+  font-weight: var(--situate-weight-emphasis);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.sync-choice:hover {
+  background: var(--situate-paper);
+}
+.sync-choice:focus-visible {
+  outline: var(--situate-stroke-focus) solid var(--situate-cobalt);
+  outline-offset: var(--situate-focus-offset);
+}
+.sync-next {
+  color: var(--situate-muted);
+  rotate: -90deg;
+}
+.sync-add {
+  font-size: var(--situate-text-small);
+  color: var(--situate-accent-strong, var(--situate-violet-deep));
 }
 .sync-sign-in p {
   margin: 0;

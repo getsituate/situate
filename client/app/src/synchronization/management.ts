@@ -1,20 +1,18 @@
-import type { DisplayNames } from "./display-names";
 import { invoke } from "@tauri-apps/api/core";
 
 export type ManagementOperation = {
   id: number[];
-  intent: { kind: "fence"; deviceId: string } | { kind: "delete" };
+  intent: { kind: "delete" };
 };
 
 type WithEmail<T> = T & { email: string };
 
 export type ManagementRequest =
   | WithEmail<{
-      action: "list" | "startDeletion" | "lookup";
+      action: "startDeletion" | "lookup";
     }>
-  | WithEmail<{ action: "prepareFence"; deviceId: string }>
   | WithEmail<{
-      action: "confirmFence" | "confirmDeletion";
+      action: "confirmDeletion";
       confirmationId: string;
     }>
   | WithEmail<{
@@ -27,13 +25,6 @@ export type ManagementRequest =
       operationId: ManagementOperation["id"];
     }>
   | { action: "cancel"; id: string };
-
-export type DevicesReply = DisplayNames & {
-  kind: "devices";
-  copyId: string;
-  currentDeviceId: string;
-  devices: string[];
-};
 
 type Rejection =
   | "staleState"
@@ -53,15 +44,12 @@ export type ManagementResult =
 
 export type ManagementReply =
   | ManagementResult
-  | DevicesReply
-  | { kind: "fencePrepared"; confirmationId: string; deviceId: string }
   | { kind: "deletionCode"; challengeId: string; expiresAt: number }
   | { kind: "deletionVerified"; confirmationId: string }
   | { kind: "acknowledged" }
   | { kind: "cancelled" };
 
 export type ManagementDraft =
-  | { kind: "fence"; id: string; deviceId: string }
   | { kind: "startDeletion" }
   | { kind: "code"; id: string }
   | { kind: "delete"; id: string };

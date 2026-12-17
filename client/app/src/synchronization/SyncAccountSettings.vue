@@ -17,6 +17,7 @@ import {
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncAccountDeletion from "./SyncAccountDeletion.vue";
+import SyncSessions from "./SyncSessions.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import { savedSignIns, syncAccount } from "./pilot";
 import type { RestoreAccount } from "./restore";
@@ -42,7 +43,7 @@ const error = ref<MessageKey>();
 const failed = ref(false);
 const busy = ref(false);
 const deleted = ref("");
-type Action = "reauthenticate" | "sign-out" | "delete-account";
+type Action = "sessions" | "reauthenticate" | "sign-out" | "delete-account";
 const task = ref<
   { kind: Action; email: string } | { kind: "signIn"; email?: never }
 >();
@@ -220,6 +221,14 @@ function dismissError() {
           variant="plain"
           tabindex="-1"
           role="menuitem"
+          @click="act('sessions')"
+        >
+          {{ t("syncSessions.title") }}
+        </SituateButton>
+        <SituateButton
+          variant="plain"
+          tabindex="-1"
+          role="menuitem"
           @click="act('reauthenticate')"
         >
           {{ t("syncPilot.signInWithNewCode") }}
@@ -256,6 +265,11 @@ function dismissError() {
       :reauthenticate="task.email"
       @close="finish()"
       @continue="finish"
+    />
+    <SyncSessions
+      v-else-if="task?.kind === 'sessions'"
+      :email="task.email"
+      @close="finish()"
     />
     <SyncAccountDeletion
       v-else-if="task?.kind === 'delete-account'"

@@ -8,11 +8,11 @@ const operation = Array.from({ length: 32 }, (_, index) => index);
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 
-async function openSettings(page: Page, hasPending = false) {
+async function openSettings(page: Page, hasPending = false, busyReads = 0) {
   await page.setViewportSize({ width: 1360, height: 820 });
   await workspaceFixture(page, shellState);
   await page.addInitScript(
-    ({ hasPending, key, operation }) => {
+    ({ hasPending, key, operation, busyReads }) => {
       let pending = hasPending;
       let preview: string | undefined;
       Reflect.set(window, "__syncPilotPreference", () => true);
@@ -43,6 +43,7 @@ async function openSettings(page: Page, hasPending = false) {
         }) => {
           switch (request.action) {
             case "status":
+              if (busyReads-- > 0) throw "busy";
               return pending
                 ? { kind: "pending", operationId: operation }
                 : { kind: "ready" };
@@ -73,7 +74,7 @@ async function openSettings(page: Page, hasPending = false) {
         },
       );
     },
-    { hasPending, key, operation },
+    { hasPending, key, operation, busyReads },
   );
   await page.goto("/");
   await button(page, "Settings").click();
@@ -172,6 +173,19 @@ test("replacing recovery requires confirmation and retries the original after an
     ["check", operation],
     ["retryOriginal", operation],
   ]);
+});
+
+test("the recovery key stays available when status reads contend with the device list", async ({
+  page,
+}) => {
+  await openSettings(page, false, 2);
+  await expect(button(page, "Replace recovery key")).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await requests(page)).map(({ request }) => request.action),
+    )
+    .toEqual(["status", "status", "status", "status"]);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("a pending replacement remains accessible without a setup status", async ({

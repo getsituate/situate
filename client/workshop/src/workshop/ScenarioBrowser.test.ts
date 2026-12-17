@@ -1,3 +1,4 @@
+import { signedInAccounts } from "../synchronization/sessions";
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import ScenarioBrowser from "./ScenarioBrowser.vue";
@@ -42,7 +43,7 @@ describe("scenario catalog", () => {
     expect(scenarioForState("sync-no-open-workspace")).toBe(scenario);
     expect(scenarioForState("sync-settings-signed-in")).toBe(scenario);
     const local = createSimulation("sync-settings-signed-in");
-    expect(local.sync.accounts).toEqual(["private@example.com"]);
+    expect(signedInAccounts(local.sync)).toEqual(["private@example.com"]);
     expect(local.sync.links).toEqual({});
     expect(local.synchronization?.workspaceId).toBe(local.snapshot.current?.id);
     expect(canonicalScenario("sync-local-workspace")).toBe(

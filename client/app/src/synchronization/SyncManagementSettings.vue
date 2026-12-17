@@ -17,14 +17,14 @@ import SyncSignIn from "./SyncSignIn.vue";
 import { manageChooserCopy, type ChooserSelection } from "./chooserManagement";
 import {
   workspaceSyncManagement,
-  type DevicesReply,
   type ManagementDraft,
   type ManagementReply,
   type ManagementRequest,
   type ManagementResult,
 } from "./management";
 import type { RestoreCopy } from "./restore";
-import { deviceLabel } from "./display-names";
+import { savedSignIns } from "./pilot";
+import { readSyncSetting } from "./settings-read";
 
 const props = defineProps<
   | { scope: string; workspaceName: string; chooser?: never }
@@ -39,26 +39,26 @@ const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
 const entry = useTemplateRef<InstanceType<typeof SituateButton>>("entry");
 const email = ref("");
+const loadFailed = ref(false);
+const linkedEmail = ref("");
 const signingIn = ref(false);
 const busy = ref(false);
 const error = ref<MessageKey>();
 const codeRejected = ref(false);
-const devices = ref<DevicesReply>();
 const draft = ref<ManagementDraft>();
 const outcome = ref<Exclude<ManagementResult, { kind: "idle" }>>();
 const needsOutcome = ref(false);
 const deleted = ref(false);
-const announcement = ref("");
 const canChange = computed(
   () =>
-    !!devices.value && !deleted.value && !outcome.value && !needsOutcome.value,
+    !!email.value &&
+    !loadFailed.value &&
+    !deleted.value &&
+    !outcome.value &&
+    !needsOutcome.value,
 );
 let active = true;
 let returnTo: HTMLElement | null = null;
-
-function deviceName(device: string) {
-  return deviceLabel(device, devices.value);
-}
 
 function requestManagement(request: ManagementRequest) {
   if (props.chooser) {
@@ -74,6 +74,7 @@ function cancelToken(id: string) {
 
 onMounted(() => {
   if (props.chooser) void selectAccount(props.chooser.email);
+  else void loadLinkedAccount();
 });
 
 onBeforeUnmount(() => {
@@ -116,22 +117,6 @@ async function run(task: () => Promise<void>, fallback: MessageKey) {
   }
 }
 
-async function readDevices() {
-  const reply = await requestManagement({
-    action: "list",
-    email: email.value,
-  });
-  if (!active) return;
-  if (
-    reply.kind !== "devices" ||
-    (props.chooser &&
-      (reply.copyId !== props.chooser.copyId ||
-        reply.currentDeviceId !== props.chooser.owner.device))
-  )
-    throw new Error();
-  devices.value = reply;
-}
-
 function showOutcome(reply: ManagementReply) {
   if (reply.kind === "idle") {
     needsOutcome.value = false;
@@ -147,54 +132,87 @@ function showOutcome(reply: ManagementReply) {
       reply.outcome.reason === "unusableProof"
         ? "syncManagement.codeExpired"
         : problem(reply.outcome.reason, "syncManagement.changeRejected");
-  } else if (reply.operation.intent.kind === "delete") {
-    devices.value = undefined;
+  } else {
     deleted.value = true;
     emit("deleted");
-  } else {
-    const removed = reply.operation.intent.deviceId;
-    announcement.value = t("syncManagement.revoked", {
-      name: deviceName(removed),
-    });
-    if (devices.value) {
-      devices.value = {
-        ...devices.value,
-        devices: devices.value.devices.filter((id) => id !== removed),
-      };
-    }
   }
 }
 
-async function checkOutcome() {
-  await run(async () => {
-    needsOutcome.value = true;
-    const reply = await requestManagement({
-      action: "lookup",
-      email: email.value,
-    });
-    if (!active) return;
-    showOutcome(reply);
-    if (!deleted.value && !outcome.value && !devices.value) await readDevices();
-  }, "syncManagement.checkFailed");
+async function readOutcome(explicit = true) {
+  needsOutcome.value = true;
+  const reply = await requestManagement({
+    action: "lookup",
+    email: email.value,
+  });
+  if (!active) return;
+  // A prior rejection needs review, but opening Settings must not raise a dialog.
+  if (
+    !explicit &&
+    reply.kind === "resolved" &&
+    reply.outcome.kind === "rejected"
+  )
+    return;
+  showOutcome(reply);
+  if (!props.chooser) linkedEmail.value = email.value;
 }
+
+async function checkOutcome() {
+  await run(readOutcome, "syncManagement.checkFailed");
+}
+
+async function loadLinkedAccount(explicit = false) {
+  if (
+    props.chooser ||
+    busy.value ||
+    draft.value ||
+    outcome.value ||
+    deleted.value
+  )
+    return;
+  busy.value = true;
+  loadFailed.value = false;
+  linkedEmail.value = "";
+  try {
+    const accounts = await readSyncSetting(
+      () => active,
+      () => savedSignIns(props.scope),
+    );
+    if (!active || !accounts) return;
+    if (accounts.length > 1) throw new Error();
+    email.value = accounts[0] ?? "";
+    linkedEmail.value = email.value;
+    if (!email.value) return;
+    await readSyncSetting(
+      () => active,
+      () => readOutcome(explicit),
+    );
+  } catch (cause) {
+    if (!active) return;
+    if (cause === "sessionExpired") {
+      email.value = "";
+      linkedEmail.value = "";
+    } else {
+      loadFailed.value = true;
+      if (explicit) error.value = problem(cause, "syncManagement.checkFailed");
+    }
+  } finally {
+    if (active) busy.value = false;
+    if (explicit) await focusEntry();
+  }
+}
+
+defineExpose({ linkedEmail });
 
 async function selectAccount(address: string) {
   signingIn.value = false;
+  loadFailed.value = false;
   if (email.value !== address) {
-    devices.value = undefined;
     outcome.value = undefined;
     needsOutcome.value = false;
-    // The local binding is unchanged when a different saved sign-in is chosen.
-    announcement.value = "";
   }
   email.value = address;
   await checkOutcome();
   await focusEntry();
-}
-
-async function refresh() {
-  devices.value = undefined;
-  await run(readDevices, "syncManagement.devicesFailed");
 }
 
 function useDraft(next: ManagementDraft) {
@@ -202,51 +220,22 @@ function useDraft(next: ManagementDraft) {
   else if ("id" in next) void cancelToken(next.id).catch(() => {});
 }
 
-async function prepareFence(deviceId: string, event: MouseEvent) {
-  if (!canChange.value || deviceId === devices.value?.currentDeviceId) return;
-  returnTo = event.currentTarget as HTMLElement;
-  announcement.value = "";
-  await run(async () => {
-    const reply = await requestManagement({
-      action: "prepareFence",
-      email: email.value,
-      deviceId,
-    });
-    if (reply.kind !== "fencePrepared") throw new Error();
-    if (reply.deviceId !== deviceId) {
-      await cancelToken(reply.confirmationId);
-      throw new Error();
-    }
-    useDraft({ kind: "fence", id: reply.confirmationId, deviceId });
-  }, "syncManagement.prepareFailed");
-}
-
 function prepareDeletion(event: MouseEvent) {
   if (!canChange.value || busy.value) return;
   returnTo = event.currentTarget as HTMLElement;
-  announcement.value = "";
   codeRejected.value = false;
   draft.value = { kind: "startDeletion" };
 }
 
 function downloadFirst() {
   const { chooser } = props;
-  const listed = devices.value;
-  if (
-    busy.value ||
-    !chooser ||
-    !listed ||
-    draft.value?.kind !== "startDeletion"
-  )
-    return;
+  if (busy.value || !chooser || draft.value?.kind !== "startDeletion") return;
   draft.value = undefined;
   emit("download", {
     ...chooser.owner,
     email: chooser.email,
     copy: chooser.copyId,
-    name: listed.workspaceNames?.[chooser.copyId] ?? props.workspaceName,
-    deviceNames: listed.deviceNames,
-    devices: listed.devices.filter((device) => device !== chooser.owner.device),
+    name: props.workspaceName,
   });
 }
 
@@ -297,13 +286,12 @@ async function submit(code?: string) {
         }
       }, "syncManagement.codeCheckFailed");
       break;
-    case "fence":
     case "delete":
       await run(async () => {
         needsOutcome.value = true;
         draft.value = undefined;
         const reply = await requestManagement({
-          action: current.kind === "fence" ? "confirmFence" : "confirmDeletion",
+          action: "confirmDeletion",
           email: bindingEmail,
           confirmationId: current.id,
         });
@@ -316,11 +304,7 @@ async function submit(code?: string) {
 
 async function retry() {
   const current = outcome.value;
-  if (
-    current?.kind !== "pending" ||
-    (props.chooser && current.operation.intent.kind === "delete")
-  )
-    return;
+  if (current?.kind !== "pending" || props.chooser) return;
   await run(async () => {
     needsOutcome.value = true;
     outcome.value = undefined;
@@ -346,7 +330,6 @@ async function acknowledge() {
     if (reply.kind !== "acknowledged") throw new Error();
     if (!active) return;
     outcome.value = undefined;
-    if (!deleted.value && !devices.value) await readDevices();
   }, "syncManagement.checkFailed");
   await focusEntry();
 }
@@ -360,24 +343,28 @@ function dismissError() {
 <template>
   <section
     class="settings-group sync-management"
-    :class="{ 'sync-utility': !chooser }"
     :aria-labelledby="`${id}-title`"
   >
-    <header class="sync-utility-heading">
-      <component
-        :is="chooser ? 'h3' : 'h4'"
-        :id="`${id}-title`"
-        ref="heading"
-        tabindex="-1"
-      >
+    <header class="management-heading">
+      <h3 :id="`${id}-title`" ref="heading" tabindex="-1">
         {{ t("syncManagement.title") }}
-      </component>
-      <slot name="help" />
+      </h3>
     </header>
     <SyncIdentity v-if="chooser" kind="workspace" :name="workspaceName" />
     <p v-if="deleted" role="status">{{ t("syncManagement.deleted") }}</p>
+    <p v-if="loadFailed" role="status">
+      {{ t("syncManagement.unavailable") }}
+    </p>
     <SituateButton
-      v-if="!email"
+      v-if="loadFailed"
+      ref="entry"
+      variant="secondary"
+      size="small"
+      @click="loadLinkedAccount(true)"
+      >{{ t("syncExchange.checkAgain") }}</SituateButton
+    >
+    <SituateButton
+      v-else-if="!email && !busy"
       ref="entry"
       variant="secondary"
       size="small"
@@ -385,54 +372,25 @@ function dismissError() {
       >{{ t("syncManagement.open") }}</SituateButton
     >
     <div v-else class="sync-utility-state">
-      <p class="sync-management-reference">
+      <p v-if="chooser" class="sync-management-reference">
         {{ t("syncManagement.account", { email }) }}
       </p>
       <p v-if="busy" role="status">{{ t("workspace.working") }}</p>
-      <section v-if="devices && !deleted" :aria-labelledby="`${id}-devices`">
-        <component :is="chooser ? 'h4' : 'h5'" :id="`${id}-devices`">{{
-          t("syncManagement.devices")
-        }}</component>
-        <ul v-if="devices.devices.length" class="sync-management-devices">
-          <li v-for="device in devices.devices" :key="device">
-            <SyncIdentity
-              kind="device"
-              :name="deviceName(device)"
-              :detail="
-                device === devices.currentDeviceId
-                  ? t('syncIdentity.thisMac')
-                  : undefined
-              "
-            />
-            <SituateButton
-              v-if="device !== devices.currentDeviceId && canChange"
-              variant="ghost"
-              size="small"
-              :aria-label="
-                t('syncManagement.revokeDevice', { name: deviceName(device) })
-              "
-              :disabled="busy"
-              @click="prepareFence(device, $event)"
-              >{{ t("syncManagement.revoke") }}</SituateButton
-            >
-          </li>
-        </ul>
-        <p v-else>{{ t("syncManagement.noDevices") }}</p>
-      </section>
       <p
         v-if="outcome?.kind === 'pending'"
         role="status"
         class="sync-management-reference"
       >
-        {{
-          outcome.operation.intent.kind === "delete"
-            ? t("syncManagement.pendingDeletion")
-            : t("syncManagement.pendingFence", {
-                name: deviceName(outcome.operation.intent.deviceId),
-              })
-        }}
+        {{ t("syncManagement.pendingDeletion") }}
       </p>
-      <div class="sync-management-actions">
+      <div
+        class="sync-management-actions"
+        :class="{ 'end-sync': !chooser && canChange }"
+      >
+        <div v-if="!chooser && canChange">
+          <h4>{{ t("syncManagement.stopAll") }}</h4>
+          <p>{{ t("syncManagement.stopAllHelp") }}</p>
+        </div>
         <SituateButton
           v-if="canChange"
           variant="secondary"
@@ -442,15 +400,7 @@ function dismissError() {
           >{{ t("syncManagement.delete") }}</SituateButton
         >
         <SituateButton
-          v-if="!deleted && !needsOutcome && !outcome"
-          variant="secondary"
-          size="small"
-          :disabled="busy"
-          @click="refresh"
-          >{{ t("syncManagement.refreshDevices") }}</SituateButton
-        >
-        <SituateButton
-          v-if="needsOutcome || outcome?.kind === 'pending'"
+          v-if="(!busy && needsOutcome) || outcome?.kind === 'pending'"
           variant="secondary"
           size="small"
           :disabled="busy"
@@ -458,10 +408,7 @@ function dismissError() {
           >{{ t("syncManagement.checkOutcome") }}</SituateButton
         >
         <SituateButton
-          v-if="
-            outcome?.kind === 'pending' &&
-            (!chooser || outcome.operation.intent.kind !== 'delete')
-          "
+          v-if="outcome?.kind === 'pending' && !chooser"
           variant="secondary"
           size="small"
           :disabled="busy"
@@ -477,7 +424,7 @@ function dismissError() {
           >{{ t("syncManagement.acknowledge") }}</SituateButton
         >
         <SituateButton
-          v-if="!deleted && !chooser"
+          v-if="!deleted && !chooser && !busy && !canChange && !outcome"
           variant="ghost"
           size="small"
           :disabled="busy"
@@ -485,7 +432,6 @@ function dismissError() {
           >{{ t("syncManagement.chooseSignIn") }}</SituateButton
         >
       </div>
-      <span class="sr-only" role="status">{{ announcement }}</span>
     </div>
   </section>
   <SyncSignIn
@@ -503,9 +449,6 @@ function dismissError() {
     v-if="draft && !error"
     :draft="draft"
     :workspace-name="workspaceName"
-    :device-name="
-      draft.kind === 'fence' ? deviceName(draft.deviceId) : undefined
-    "
     :email="email"
     :busy="busy"
     :code-rejected="codeRejected"
@@ -523,24 +466,36 @@ function dismissError() {
 </template>
 
 <style scoped>
-.sync-management-devices {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.management-heading,
+.end-sync {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--situate-space-2);
 }
-.sync-management-devices li,
+.management-heading h3,
+.end-sync h4,
+.end-sync p {
+  margin: 0;
+}
+.end-sync {
+  padding-block: var(--situate-space-4);
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
+}
+.end-sync > div {
+  flex: 1 1 16rem;
+}
+.end-sync p {
+  font-size: var(--situate-text-small);
+  color: var(--situate-muted);
+  margin-block-start: var(--situate-space-1);
+}
 .sync-management-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--situate-space-2) var(--situate-space-3);
-}
-.sync-management-devices li {
-  justify-content: space-between;
-  padding-block: var(--situate-space-2);
-}
-.sync-management-devices li + li {
-  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
 }
 .sync-management-reference {
   min-inline-size: 0;

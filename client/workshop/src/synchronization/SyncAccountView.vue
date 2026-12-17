@@ -7,6 +7,8 @@ import {
   SituateIconButton,
   SituateMenu,
 } from "../ui";
+import SyncDevices from "./SyncDevices.vue";
+import { signedInAccounts } from "./sessions";
 import SyncCodeForm from "./SyncCodeForm.vue";
 import SyncSetupDialog from "./SyncSetupDialog.vue";
 import SyncSignInHelp from "./SyncSignInHelp.vue";
@@ -29,7 +31,7 @@ const menu = shallowRef<{
 }>();
 const allAccounts = computed(() => props.page.intent === "account");
 const accounts = computed(() =>
-  props.store.accounts.filter(
+  signedInAccounts(props.store).filter(
     (address) => allAccounts.value || address === props.page.account,
   ),
 );
@@ -73,6 +75,7 @@ function cancelTask() {
 watch(
   () =>
     props.page.step === "account-settings" &&
+    !props.page.sessionList &&
     !props.page.confirmation &&
     !props.page.problem,
   async (ready, previous) => {
@@ -144,6 +147,14 @@ watch(
         variant="plain"
         tabindex="-1"
         role="menuitem"
+        @click="act('sessions')"
+      >
+        {{ copy.signedInDevices }}
+      </SituateButton>
+      <SituateButton
+        variant="plain"
+        tabindex="-1"
+        role="menuitem"
         @click="act('reauthenticate')"
       >
         {{ copy.newCodeSignIn }}
@@ -174,6 +185,11 @@ watch(
         {{ copy.deleteAccount }}
       </SituateButton>
     </SituateMenu>
+    <SyncDevices
+      v-if="page.sessionList && page.account"
+      :page="page"
+      @action="emit('action', $event)"
+    />
     <SyncSetupDialog
       v-if="
         allAccounts &&

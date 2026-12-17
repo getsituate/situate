@@ -169,12 +169,13 @@ async function signIn(page: Page) {
 }
 
 async function review(page: Page) {
+  await button(page, "What the recovery key does").click();
   await button(page, start).click();
   const dialog = page.getByRole("dialog", { name: "Restart synchronization?" });
   await expect(dialog.getByText(folder, { exact: true })).toBeVisible();
   await expect(
     dialog.getByText(
-      /changes that exist only in the old synced copy won’t be recovered/i,
+      /changes that exist only in the old online copy won’t be recovered/i,
     ),
   ).toBeVisible();
   return dialog;
@@ -242,7 +243,7 @@ test("restarts only after folder review, one key display, a fresh code and a sep
   await button(page, "Dismiss").click();
   await verify(page, code);
   const replace = page.getByRole("dialog", {
-    name: "Replace the old synced copy?",
+    name: "Replace the old online copy?",
   });
   await expect(replace.getByText(folder, { exact: true })).toBeVisible();
   expect((await requests(page)).slice(3)).toEqual([
@@ -251,7 +252,7 @@ test("restarts only after folder review, one key display, a fresh code and a sep
     scoped({ action: "verifyCode", email, code }),
   ]);
   await replace
-    .getByRole("button", { name: "Replace synced copy", exact: true })
+    .getByRole("button", { name: "Replace online copy", exact: true })
     .click();
   await expect(
     page
@@ -275,7 +276,7 @@ test("cancelling the final confirmation does not replace the old copy", async ({
   await button(page, "Send restart code").click();
   await verify(page, code);
   const dialog = page.getByRole("dialog", {
-    name: "Replace the old synced copy?",
+    name: "Replace the old online copy?",
   });
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(button(page, "Send restart code")).toBeVisible();
@@ -288,6 +289,7 @@ test("cancelling the final confirmation does not replace the old copy", async ({
 
 test("an unverified folder never offers a restart", async ({ page }) => {
   await settings(page, "previewRejected");
+  await button(page, "What the recovery key does").click();
   await button(page, start).click();
   await expect(
     page.getByRole("alert").filter({
@@ -304,7 +306,9 @@ test("cancelling while the new key is shown discards the preview without uploadi
   const dialog = await saveKey(page);
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByText(key, { exact: true })).toHaveCount(0);
-  await expect(button(page, start)).toBeFocused();
+  await expect(
+    page.getByRole("heading", { name: "Recovery key", exact: true }),
+  ).toBeFocused();
   expect(await requests(page)).toEqual([
     scoped({ action: "preview" }),
     scoped({ action: "prepare", email, preview }),
@@ -343,7 +347,7 @@ test("an uncertain replacement offers a result check separately from retrying th
   await upload(page);
   await button(page, "Send restart code").click();
   await verify(page, code);
-  await button(page, "Replace synced copy").click();
+  await button(page, "Replace online copy").click();
   await expect(
     page
       .getByRole("alert")
@@ -363,12 +367,12 @@ test("an uncertain replacement offers a result check separately from retrying th
     "confirmReplacement",
     "resume",
   ]);
-  await button(page, "Retry replacing the synced copy").click();
+  await button(page, "Retry replacing the online copy").click();
   await signIn(page);
   await expect(
     page
       .getByRole("status")
-      .filter({ hasText: "The restart didn’t replace the synced copy." }),
+      .filter({ hasText: "The restart didn’t replace the online copy." }),
   ).toBeVisible();
   await expect(button(page, start)).toBeVisible();
   expect((await requests(page)).at(-1)).toEqual(

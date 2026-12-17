@@ -66,7 +66,6 @@ async function install(page: Page) {
       token,
       operation,
     }) => {
-      let fence = false;
       let deletionStep = 0;
       const marker = "fixture-chooser-deletion";
       const serverDeleted = () => sessionStorage.getItem(marker) !== null;
@@ -85,10 +84,37 @@ async function install(page: Page) {
         (request: {
           action: string;
           selected?: CopySelection;
+          after?: string;
+          account?: string;
+          device?: string;
           email?: string;
         }) => {
           if (request.action === "availability")
             return { kind: "availability", available: true };
+          if (request.action === "catalog") {
+            check(
+              request.email === email &&
+                request.account === owner.account &&
+                request.device === owner.device,
+            );
+            if (!request.after)
+              return {
+                kind: "catalog",
+                ...owner,
+                copies: [remaining],
+                approvingDevices: {},
+                next: remaining,
+              };
+            check(request.after === remaining);
+            return {
+              kind: "catalog",
+              ...owner,
+              copies: [copy],
+              approvingDevices: { [copy]: [remoteDevice] },
+              deviceNames: { [remoteDevice]: "garden-mac.local" },
+              next: null,
+            };
+          }
           check(
             request.action === "access" &&
               request.email === email &&
@@ -114,37 +140,6 @@ async function install(page: Page) {
             switch (action.action) {
               case "lookup":
                 return { kind: "idle" };
-              case "list":
-                return {
-                  kind: "devices",
-                  copyId: copy,
-                  currentDeviceId: owner.device,
-                  deviceNames: {
-                    [owner.device]: "desk.example.test",
-                    [remoteDevice]: "garden-mac.local",
-                  },
-                  devices: fence
-                    ? [owner.device]
-                    : [owner.device, remoteDevice],
-                };
-              case "prepareFence":
-                check(action.deviceId === remoteDevice);
-                return {
-                  kind: "fencePrepared",
-                  confirmationId: token,
-                  deviceId: remoteDevice,
-                };
-              case "confirmFence":
-                check(action.confirmationId === token);
-                fence = true;
-                return {
-                  kind: "resolved",
-                  operation: {
-                    id: operation,
-                    intent: { kind: "fence", deviceId: remoteDevice },
-                  },
-                  outcome: { kind: "committed" },
-                };
               case "startDeletion":
                 check(deletionStep === 0 && !serverDeleted());
                 deletionStep = 1;
@@ -307,7 +302,7 @@ test("chooses between saved accounts without requesting a code or listing the ot
   await expect(button(page, `Account actions for ${otherEmail}`)).toBeVisible();
 });
 
-test("chooser selects an exact opaque copy before revealing eligible devices or confirming removal", async ({
+test("chooser checks only the selected copy without listing devices", async ({
   page,
 }) => {
   await install(page);
@@ -323,31 +318,18 @@ test("chooser selects an exact opaque copy before revealing eligible devices or 
     "checkDeletion",
   ]);
   await button(page, `Manage ${"Garden log"}`).click();
-  await expect(page.getByText("This Mac", { exact: true })).toBeVisible();
+  await expect(button(page, "Delete online copy")).toBeVisible();
   await expect(
-    button(page, `Remove access for ${"desk.example.test"}`),
+    page.getByRole("heading", { name: "Connected devices" }),
   ).toHaveCount(0);
-  await button(page, `Remove access for ${"garden-mac.local"}`).click();
-  const confirmation = page.getByRole("dialog", {
-    name: "Remove device access?",
-  });
-  await expect(confirmation).toContainText("Garden log");
-  await expect(confirmation).toContainText("garden-mac.local");
-  await expect(confirmation).not.toContainText(remoteDevice);
-  const prepared = (await calls(page)).at(-1);
-  expect(prepared).toEqual({
-    action: "manage",
-    owner,
-    copyId: copy,
-    request: { action: "prepareFence", email, deviceId: remoteDevice },
-  });
-  await confirmation
-    .getByRole("button", { name: "Remove access", exact: true })
-    .click();
-  await expect(page.getByText("garden-mac.local", { exact: true })).toHaveCount(
-    0,
-  );
-  await expect(button(page, "Done")).toBeVisible();
+  expect((await calls(page)).slice(2)).toEqual([
+    {
+      action: "manage",
+      owner,
+      copyId: copy,
+      request: { action: "lookup", email },
+    },
+  ]);
 });
 
 test("download before deletion opens only the selected copy and does not request deletion", async ({
@@ -358,9 +340,9 @@ test("download before deletion opens only the selected copy and does not request
   await signIn(page);
   await expect(button(page, `Manage ${"Archive notes"}`)).toBeVisible();
   await button(page, `Manage ${"Garden log"}`).click();
-  await button(page, "Delete synced copy").click();
+  await button(page, "Delete online copy").click();
   const confirmation = page.getByRole("dialog", {
-    name: "Delete synced copy?",
+    name: "Delete online copy?",
   });
   await confirmation
     .getByRole("button", { name: "Download a copy first" })
@@ -378,6 +360,26 @@ test("download before deletion opens only the selected copy and does not request
     page.getByRole("option", { name: "desk.example.test" }),
   ).toHaveCount(0);
   await page.getByRole("option", { name: "garden-mac.local" }).click();
+  expect(
+    await page.evaluate(() =>
+      (
+        Reflect.get(window, "__ipcCalls") as {
+          command: string;
+          args: { request: { action: string } };
+        }[]
+      )
+        .filter(
+          ({ command, args }) =>
+            command === "sync_restore" &&
+            args.request.action !== "availability",
+        )
+        .map(({ args }) => args.request),
+    ),
+  ).toEqual([
+    { action: "access", email, selected: { ...owner, copy } },
+    { action: "catalog", email, ...owner },
+    { action: "catalog", email, ...owner, after: remaining },
+  ]);
   await button(page, "Use recovery key").click();
   await expect(
     page.getByText("Workspace recovery key", { exact: true }),
@@ -392,7 +394,7 @@ test("download before deletion opens only the selected copy and does not request
     (await calls(page))
       .filter((call) => call.action === "manage")
       .map(({ request }) => request.action),
-  ).toEqual(["lookup", "list"]);
+  ).toEqual(["lookup"]);
 });
 
 test("chooser reopens an unconfirmed deletion by native receipt without a catalog row or resending", async ({
@@ -402,22 +404,22 @@ test("chooser reopens an unconfirmed deletion by native receipt without a catalo
   await open(page);
   await signIn(page);
   await button(page, `Manage ${"Garden log"}`).click();
-  await button(page, "Delete synced copy").click();
+  await button(page, "Delete online copy").click();
   const confirmation = page.getByRole("dialog", {
-    name: "Delete synced copy?",
+    name: "Delete online copy?",
   });
   await expect(confirmation).toContainText("Garden log");
   await confirmation
     .getByRole("button", { name: "Continue to verification" })
     .click();
   const verify = page.getByRole("dialog", {
-    name: "Verify synced copy deletion",
+    name: "Verify online copy deletion",
   });
   await verify.getByRole("textbox", { name: "Email code" }).fill(code);
   await verify.getByRole("button", { name: "Verify code" }).click();
   await expect(confirmation).toBeVisible();
   await confirmation
-    .getByRole("button", { name: "Delete synced copy", exact: true })
+    .getByRole("button", { name: "Delete online copy", exact: true })
     .click();
   await expect(error(page)).toContainText(
     "Check the outcome before trying again.",
@@ -445,7 +447,7 @@ test("chooser reopens an unconfirmed deletion by native receipt without a catalo
     .getByRole("button", { name: "Check outcome", exact: true })
     .click();
   await expect(previous.getByRole("status")).toContainText(
-    "Synced copy deleted.",
+    "Online copy deleted.",
   );
   await previous.getByRole("button", { name: "Done", exact: true }).click();
   await expect(previous).toHaveCount(0);

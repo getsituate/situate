@@ -12,7 +12,7 @@ const topics = {
   }),
   activity: () => ({
     label: t("syncHelp.overviewTitle"),
-    text: t("syncHelp.overviewText"),
+    text: t("syncHelp.activityText"),
     section: "check-sync-status",
   }),
   interrupted: () => ({
@@ -22,7 +22,9 @@ const topics = {
   }),
   devices: () => ({
     label: t("syncHelp.devicesTitle"),
-    text: t("syncPairing.findByName"),
+    text: t("syncPairing.findByName", {
+      account: props.email || t("syncHelp.sameAccount"),
+    }),
     section: "connect-another-device",
   }),
   recovery: () => ({
@@ -41,9 +43,16 @@ const topics = {
     section: "recover-synchronization",
   }),
 } as const;
-const props = defineProps<{ topic: keyof typeof topics }>();
+const props = defineProps<{
+  topic: keyof typeof topics;
+  email?: string;
+  restart?: boolean;
+}>();
 const help = computed(() => topics[props.topic]());
-const emit = defineEmits<{ navigate: [ReturnType<typeof guideTarget>] }>();
+const emit = defineEmits<{
+  navigate: [ReturnType<typeof guideTarget>];
+  restart: [];
+}>();
 
 function openGuide(section: string, close: () => void) {
   close();
@@ -62,6 +71,16 @@ function openGuide(section: string, close: () => void) {
         size="small"
         @click="openGuide(help.section, close)"
         >{{ t("syncHelp.openGuide") }}</SituateButton
+      >
+      <SituateButton
+        v-if="restart"
+        variant="ghost"
+        size="small"
+        @click="
+          close();
+          emit('restart');
+        "
+        >{{ t("syncRestart.action") }}</SituateButton
       >
     </template>
   </SituateInfoButton>

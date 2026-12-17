@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, useId, watch } from "vue";
 import {
   SituateButton,
+  SituateDialog,
+  SituateIcon,
   SituateIconButton,
   SituateInfoButton,
   SituateInput,
@@ -13,10 +15,15 @@ import SyncAccountView from "./SyncAccountView.vue";
 import SyncCodeForm from "./SyncCodeForm.vue";
 import SyncConfirmation from "./SyncConfirmation.vue";
 import SyncConflictView from "./SyncConflictView.vue";
-import SyncDevices from "./SyncDevices.vue";
+import { signedInAccounts } from "./sessions";
 import SyncSignInHelp from "./SyncSignInHelp.vue";
 import SyncUploadProgress from "./SyncUploadProgress.vue";
-import { uploadLabel } from "./indicator";
+import {
+  formatLastSync,
+  indicatorIcon,
+  indicatorLabel,
+  uploadLabel,
+} from "./indicator";
 import SyncSetupDialog from "./SyncSetupDialog.vue";
 import SyncWorkspaceAccess from "./SyncWorkspaceAccess.vue";
 import {
@@ -24,7 +31,6 @@ import {
   linkedRemote,
   needsSyncReconciliation,
   syncedWorkspaces,
-  syncStatusLabel,
   type SyncAction,
   type SyncPage,
   type SyncStore,
@@ -38,6 +44,8 @@ const props = defineProps<{
   active?: boolean;
 }>();
 const emit = defineEmits<{ action: [action: SyncAction] }>();
+const requestsTitle = useId();
+const requestsOpen = ref(false);
 const accountField = useId();
 const emailField = useId();
 const codeForm = useId();
@@ -59,6 +67,17 @@ const local = computed(() =>
   props.known.find(({ id }) => id === props.page.workspaceId),
 );
 const bound = computed(() => linkedRemote(props.store, props.workspace?.id));
+const lastSync = computed(() =>
+  props.workspace && bound.value?.ready
+    ? formatLastSync(props.store.lastSyncedAt[props.workspace.id])
+    : null,
+);
+watch(
+  () => bound.value?.id,
+  () => {
+    requestsOpen.value = false;
+  },
+);
 const unavailable = computed(() =>
   props.workspace && !bound.value
     ? props.store.unavailableBindings[props.workspace.id]
@@ -84,8 +103,9 @@ const needsReconciliation = computed(
     !!props.workspace &&
     needsSyncReconciliation(props.store, props.workspace.id),
 );
+const accounts = computed(() => signedInAccounts(props.store));
 const signedIn = computed(
-  () => !!bound.value && props.store.accounts.includes(bound.value.account),
+  () => !!bound.value && accounts.value.includes(bound.value.account),
 );
 const status = computed(
   () => props.store.statuses[props.workspace?.id ?? ""] ?? "idle",
@@ -281,16 +301,15 @@ watch(
         <template v-else>
           <p class="sync-overview-copy">{{ copy.localDescription }}</p>
           <p class="sync-overview-copy">{{ copy.syncBenefit }}</p>
+        </template>
+        <div class="sync-actions">
           <SituateButton
+            v-if="!needsReconciliation"
             size="small"
-            class="sync-overview-action"
             @click="openSetup('setup', $event)"
           >
-            Set up synchronization
+            {{ copy.setUpSync }}
           </SituateButton>
-        </template>
-        <div class="sync-reconnect">
-          <p v-if="!needsReconciliation">{{ copy.reconnectQuestion }}</p>
           <SituateButton
             ref="reconnectButton"
             variant="secondary"
@@ -302,80 +321,118 @@ watch(
         </div>
       </section>
       <section v-else class="sync-overview" aria-label="Synchronization status">
-        <div class="sync-overview-state" :class="{ 'has-upload': upload }">
-          <h3 ref="overviewHeading" tabindex="-1" aria-live="polite">
-            {{
-              (upload && uploadLabel(status)) ??
-              (signedIn ? syncStatusLabel(status) : copy.pausedStatus)
-            }}
-          </h3>
-          <SituateInfoButton
-            v-if="upload && status === 'offline'"
-            :label="copy.uploadInterruptedInfo"
-            :text="copy.uploadResume"
+        <div class="sync-status-card">
+          <div class="sync-heading">
+            <SituateIcon
+              :name="indicatorIcon(signedIn ? status : 'signed-out')"
+            />
+            <h3 ref="overviewHeading" tabindex="-1" aria-live="polite">
+              {{
+                (upload && uploadLabel(status)) ??
+                (signedIn ? indicatorLabel(status) : copy.pausedStatus)
+              }}
+            </h3>
+            <SituateInfoButton
+              v-if="upload && status === 'offline'"
+              :label="copy.uploadInterruptedInfo"
+              :text="copy.uploadResume"
+            />
+            <SituateInfoButton
+              v-else-if="signedIn && bound.ready"
+              :label="copy.statusInfo"
+              :text="copy.statusHelp"
+            />
+          </div>
+          <div class="sync-account">
+            <SituateIcon name="account" />
+            <p v-if="signedIn">
+              <span class="sr-only">{{ copy.accountTitle }}: </span>
+              <bdi>{{ bound.account }}</bdi>
+            </p>
+            <p v-else>
+              {{ copy.accountSignedOut.replace("{account}", bound.account) }}
+            </p>
+            <p v-if="lastSync" class="sync-summary">
+              {{ copy.lastSynced }}
+              <time :datetime="lastSync.iso">{{ lastSync.label }}</time>
+            </p>
+          </div>
+          <SyncUploadProgress
+            v-if="upload"
+            class="sync-overview-upload"
+            :progress="upload"
+            :paused="status !== 'sending'"
           />
+          <SituateButton
+            v-if="!signedIn"
+            size="small"
+            @click="openSetup('resume', $event)"
+          >
+            Sign in again
+          </SituateButton>
+          <template v-else>
+            <SituateButton
+              v-if="status === 'conflict'"
+              size="small"
+              @click="emit('action', { type: 'conflicts' })"
+            >
+              {{ copy.reviewSyncConflicts }}
+            </SituateButton>
+            <SituateButton
+              variant="ghost"
+              size="small"
+              @click="confirmSyncChange('stop', $event)"
+            >
+              {{ copy.stopSyncOnDevice }}
+            </SituateButton>
+          </template>
         </div>
-        <SyncUploadProgress
-          v-if="upload"
-          class="sync-overview-upload"
-          :progress="upload"
-          :paused="status !== 'sending'"
-        />
-        <p class="sync-overview-copy">
-          {{
-            signedIn
-              ? bound.account
-              : copy.accountSignedOut.replace("{account}", bound.account)
-          }}
-        </p>
-        <SituateButton
-          v-if="!signedIn"
-          size="small"
-          class="sync-overview-action"
-          @click="openSetup('resume', $event)"
+        <template
+          v-if="signedIn && bound.ready && bound.members.includes('local')"
         >
-          Sign in again
-        </SituateButton>
-        <SituateButton
-          v-else-if="status === 'conflict'"
-          size="small"
-          class="sync-overview-action"
-          @click="emit('action', { type: 'conflicts' })"
-        >
-          {{ copy.reviewSyncConflicts }}
-        </SituateButton>
-      </section>
-      <p
-        v-if="!upload && bound?.ready && signedIn"
-        class="settings-section-help"
-      >
-        On another device, choose
-        <strong>Bring a workspace from sync</strong> and sign in to this
-        account.
-      </p>
-      <template v-if="bound && signedIn">
-        <SyncDevices
-          :remote="bound"
-          :key="bound.id"
-          @action="emit('action', $event)"
-        />
-        <p
-          v-if="page.recoveryKeyReplaced"
-          role="status"
-          class="settings-section-help"
-        >
-          {{ copy.recoveryKeyReplaced }}
-        </p>
-        <div class="sync-action-groups">
-          <div class="sync-actions">
+          <div class="setting-row sync-location">
+            <div class="sync-heading">
+              <strong>{{ copy.connectDevice }}</strong>
+              <SituateInfoButton
+                :label="copy.connectInfo"
+                :text="copy.connectHint.replace('{account}', bound.account)"
+              />
+            </div>
             <SituateButton
               variant="secondary"
               size="small"
-              @click="emit('action', { type: 'account-settings' })"
-              >Manage account</SituateButton
+              @click="requestsOpen = true"
             >
+              {{ copy.reviewRequests }}
+            </SituateButton>
+            <SituateDialog
+              :open="requestsOpen"
+              :aria-labelledby="requestsTitle"
+              @cancel.prevent="requestsOpen = false"
+            >
+              <template #header
+                ><h2 :id="requestsTitle">
+                  {{ copy.deviceRequests }}
+                </h2></template
+              >
+              <p>{{ copy.noRequests }}</p>
+              <p>{{ copy.requestHint }}</p>
+              <template #actions>
+                <SituateButton autofocus @click="requestsOpen = false">{{
+                  copy.closeManagement
+                }}</SituateButton>
+              </template>
+            </SituateDialog>
+          </div>
+          <div class="setting-row sync-location">
+            <div class="sync-heading">
+              <strong>{{ copy.recoveryKey }}</strong>
+              <SituateInfoButton
+                :label="copy.recoveryInfo"
+                :text="copy.recoveryHelp"
+              />
+            </div>
             <SituateButton
-              v-if="bound.devices.includes('This device')"
               ref="recoveryKeyButton"
               variant="secondary"
               size="small"
@@ -394,20 +451,27 @@ watch(
               }}</SituateButton
             >
           </div>
-          <div class="sync-actions">
-            <SituateButton
-              variant="secondary"
-              size="small"
-              @click="confirmSyncChange('stop', $event)"
-              >{{ copy.stopSyncOnDevice }}</SituateButton
-            >
-            <SituateButton
-              variant="secondary"
-              size="small"
-              @click="confirmSyncChange('delete-copy', $event)"
-              >{{ copy.deleteSyncCopy }}</SituateButton
-            >
+          <p
+            v-if="page.recoveryKeyReplaced"
+            role="status"
+            class="settings-section-help"
+          >
+            {{ copy.recoveryKeyReplaced }}
+          </p>
+        </template>
+      </section>
+      <template v-if="bound?.ready && signedIn">
+        <div class="setting-row sync-location">
+          <div>
+            <strong>{{ copy.endSync }}</strong>
+            <p>{{ copy.keepFiles }}</p>
           </div>
+          <SituateButton
+            variant="secondary"
+            size="small"
+            @click="confirmSyncChange('delete-copy', $event)"
+            >{{ copy.deleteSyncCopy }}</SituateButton
+          >
         </div>
       </template>
       <SyncSetupDialog
@@ -441,7 +505,7 @@ watch(
     <template v-else-if="signingIn">
       <div class="sync-step-heading">
         <SituateIconButton
-          v-if="page.step !== 'sign-in' || store.accounts.length"
+          v-if="page.step !== 'sign-in' || accounts.length"
           icon="back"
           label="Back"
           @click="emit('action', { type: 'back' })"
@@ -504,16 +568,12 @@ watch(
         v-if="page.mode === 'bring'"
         :page="page"
         :remote="selected"
+        :store="store"
         :local="local"
         :allow-separate-copy="canDownloadSeparateCopy(store, selected)"
         @action="emit('action', $event)"
       />
       <template v-else>
-        <SyncDevices
-          :remote="selected"
-          :key="selected.id"
-          @action="emit('action', $event)"
-        />
         <div class="sync-actions">
           <SituateButton
             v-if="!local"
@@ -532,7 +592,7 @@ watch(
       </template>
     </template>
     <template v-else>
-      <div v-if="store.accounts.length" class="setting-row sync-setting-row">
+      <div v-if="accounts.length" class="setting-row sync-setting-row">
         <label :for="accountField">Situate account</label>
         <SituateSelect
           :id="accountField"
@@ -545,11 +605,7 @@ watch(
           "
         >
           <option value="" disabled>Choose an account</option>
-          <option
-            v-for="address in store.accounts"
-            :key="address"
-            :value="address"
-          >
+          <option v-for="address in accounts" :key="address" :value="address">
             {{ address }}
           </option>
         </SituateSelect>
@@ -560,7 +616,7 @@ watch(
           size="small"
           @click="emit('action', { type: 'add-account' })"
           >{{
-            store.accounts.length ? "Add another account" : "Sign in"
+            accounts.length ? "Add another account" : "Sign in"
           }}</SituateButton
         >
         <SituateButton
@@ -586,11 +642,11 @@ watch(
             :aria-label="
               page.mode === 'bring'
                 ? `Open ${item.name}`
-                : `View devices for ${item.name}`
+                : copy.manageNamedCopy.replace('{workspace}', item.name)
             "
             @click="emit('action', { type: 'choose-workspace', id: item.id })"
             >{{
-              page.mode === "bring" ? "Open" : "View devices"
+              page.mode === "bring" ? "Open" : copy.manageCopy
             }}</SituateButton
           >
         </div>
@@ -616,8 +672,21 @@ watch(
 .sync-overview {
   overflow-wrap: anywhere;
 }
-.sync-overview:has(.sync-overview-upload) {
-  margin-block-end: var(--situate-space-4);
+.sync-status-card {
+  display: grid;
+  justify-items: start;
+  gap: var(--situate-space-3);
+  padding: var(--situate-space-4);
+  margin-block-end: var(--situate-space-3);
+  border: var(--situate-stroke-divider) solid var(--situate-line);
+  border-radius: var(--situate-radius-control);
+  background: var(--situate-paper);
+}
+.sync-status-card h3 {
+  font-size: var(--situate-text-lead);
+}
+.sync-status-card p {
+  margin: 0;
 }
 .sync-settings h3:focus {
   outline: none;
@@ -630,34 +699,27 @@ watch(
 .sync-overview-copy + .sync-overview-copy {
   margin-block-start: var(--situate-space-3);
 }
-.sync-overview-state {
-  display: flex;
-  align-items: center;
-}
-.sync-overview-state.has-upload {
-  min-block-size: var(--situate-target-min);
-}
-.sync-overview-upload {
-  max-inline-size: 30rem;
-  margin-block-start: var(--situate-space-1);
-}
-.sync-overview-action {
-  margin-block-start: var(--situate-space-4);
-}
-.sync-reconnect {
+.sync-account {
   display: grid;
-  justify-items: start;
-  gap: var(--situate-space-2);
-  margin-block-start: var(--situate-space-6);
-  font-size: var(--situate-text-small);
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--situate-space-1) var(--situate-space-2);
 }
-.sync-reconnect p {
-  margin: 0;
+.sync-account .situate-icon {
+  align-self: start;
+}
+.sync-summary {
+  grid-column: 2;
+  font-size: var(--situate-text-small);
   color: var(--situate-muted);
 }
-.sync-reconnect button:hover {
-  background: var(--situate-paper);
-  color: var(--situate-ink);
+.sync-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--situate-space-2);
+}
+.sync-overview-upload {
+  inline-size: min(100%, 30rem);
 }
 .sync-setting-row p {
   max-width: none;
@@ -673,16 +735,19 @@ watch(
 .sync-step-heading > button {
   flex-shrink: 0;
 }
-.sync-actions,
-.sync-action-groups {
+.sync-actions {
   margin-block: var(--situate-space-4) var(--situate-space-6);
 }
-.sync-action-groups {
-  display: grid;
+.sync-location {
+  flex-wrap: wrap;
   gap: var(--situate-space-3);
 }
-.sync-action-groups > .sync-actions {
-  margin: 0;
+.sync-location > div:first-child {
+  flex-basis: 15rem;
+}
+.sync-location p {
+  overflow-wrap: anywhere;
+  max-width: none;
 }
 .sync-sign-in {
   display: grid;

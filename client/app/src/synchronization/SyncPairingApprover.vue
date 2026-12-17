@@ -142,10 +142,10 @@ function close() {
 <template>
   <section
     v-if="enrolled"
-    class="settings-group"
+    class="settings-group sync-utility"
     :aria-labelledby="`${id}-section`"
   >
-    <header class="pairing-heading">
+    <header class="sync-utility-heading">
       <h3 :id="`${id}-section`">{{ t("syncPairing.connectTitle") }}</h3>
       <slot name="help" />
     </header>
@@ -287,17 +287,6 @@ function close() {
 </template>
 
 <style scoped>
-.pairing-heading {
-  display: flex;
-  align-items: center;
-  gap: var(--situate-space-2);
-}
-.pairing-controls {
-  display: grid;
-  justify-items: start;
-  gap: var(--situate-space-4);
-  margin-block-start: var(--situate-space-2);
-}
 .pairing-wait {
   margin-block-start: var(--situate-space-3);
 }

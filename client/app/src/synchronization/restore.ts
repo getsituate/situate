@@ -16,15 +16,19 @@ export interface CopySelection extends Owner {
 
 export interface RestoreCopy extends RestoreAccount {
   copy: string;
-  devices: readonly string[];
   name?: string;
-  deviceNames?: DisplayNames["deviceNames"];
 }
 
 type Request =
   | { action: "availability" }
   | ({ action: "catalog"; email: string; after?: string } & Partial<Owner>)
   | { action: "access" | "retire"; email: string; selected: CopySelection }
+  | {
+      action: "openExisting";
+      email: string;
+      selected: CopySelection;
+      binding: string;
+    }
   | { action: "unlock"; email: string; selected: CopySelection; key: string }
   | {
       action: "download";
@@ -33,6 +37,7 @@ type Request =
       parent: string;
       name: string;
       destination: string;
+      separateFrom?: string;
     };
 
 export type Catalog = Owner &
@@ -46,9 +51,35 @@ export type Catalog = Owner &
 type Reply =
   | { kind: "availability"; available: boolean }
   | Catalog
+  | { kind: "existing"; binding: string; folder: string }
   | { kind: "access"; unlocked: boolean }
   | { kind: "approvalPending" | "opened" | "retired" };
 
 export function syncRestore(request: Request) {
   return invoke<Reply>("sync_restore", { request });
+}
+
+export async function catalogForCopy(
+  email: string,
+  { account, device, copy }: CopySelection,
+): Promise<Catalog> {
+  let after: string | undefined;
+  do {
+    const page = await syncRestore({
+      action: "catalog",
+      email,
+      account,
+      device,
+      after,
+    });
+    if (
+      page.kind !== "catalog" ||
+      page.account !== account ||
+      page.device !== device
+    )
+      throw "syncRestore.accountChanged";
+    if (page.copies.includes(copy)) return page;
+    after = page.next ?? undefined;
+  } while (after);
+  throw "syncManagement.selectionChanged";
 }

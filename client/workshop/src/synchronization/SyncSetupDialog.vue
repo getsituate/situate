@@ -3,9 +3,9 @@ import { computed, nextTick, ref, useId, watch } from "vue";
 import {
   SituateButton,
   SituateDialog,
+  SituateIcon,
   SituateIconButton,
   SituateInput,
-  SituateSelect,
 } from "../ui";
 import type { Workspace } from "../workspaces/api";
 import copy from "../localization/en.synchronization.json";
@@ -13,6 +13,7 @@ import SyncCodeForm from "./SyncCodeForm.vue";
 import SyncRecoveryKey from "./SyncRecoveryKey.vue";
 import SyncSignInHelp from "./SyncSignInHelp.vue";
 import SyncUploadProgress from "./SyncUploadProgress.vue";
+import { signedInAccounts } from "./sessions";
 import SyncWorkspaceAccess from "./SyncWorkspaceAccess.vue";
 import {
   matchesLocalCopy,
@@ -52,7 +53,7 @@ const canGoBack = computed(
       step.value,
     ) &&
     (step.value !== "sign-in" ||
-      (props.store.accounts.length > 0 &&
+      (signedInAccounts(props.store).length > 0 &&
         props.page.intent !== "resume" &&
         props.page.intent !== "account")),
 );
@@ -77,7 +78,6 @@ const settingUpAgain = computed(
 const primary = computed(() => {
   if (step.value === "sign-in") return copy.sendCode;
   if (step.value === "verify") return "Verify code";
-  if (step.value === "account") return "Continue";
   if (step.value === "restart-key") return copy.restartUploadAction;
   if (step.value === "restart-code") return copy.verifyCode;
   if (keyStep.value)
@@ -130,12 +130,6 @@ watch(
 function dismiss() {
   emit("action", { type: "cancel-setup" });
 }
-
-function advance() {
-  if (step.value === "sign-in")
-    emit("action", { type: "request-code", email: email.value });
-  else if (step.value === "account") emit("action", { type: "continue" });
-}
 </script>
 
 <template>
@@ -168,56 +162,47 @@ function advance() {
 
     <template v-if="open">
       <form
-        v-if="step === 'sign-in' || step === 'account'"
+        v-if="step === 'sign-in'"
         :id="formId"
-        :key="step"
         class="setup-form"
-        @submit.prevent="advance"
+        @submit.prevent="emit('action', { type: 'request-code', email })"
       >
-        <template v-if="step === 'sign-in'">
-          <label :for="fieldId">Email address</label>
-          <SituateInput
-            :id="fieldId"
-            ref="emailInput"
-            v-model="email"
-            type="email"
-            required
-            autofocus
-            autocomplete="off"
-            :readonly="page.intent === 'resume'"
-          />
-        </template>
-        <template v-else>
-          <label :for="fieldId">Situate account</label>
-          <SituateSelect
-            :id="fieldId"
-            :value="page.account ?? ''"
-            required
-            @change="
-              emit('action', {
-                type: 'choose-account',
-                email: ($event.target as HTMLSelectElement).value,
-              })
-            "
-          >
-            <option value="" disabled>Choose an account</option>
-            <option
-              v-for="address in store.accounts"
-              :key="address"
-              :value="address"
-            >
-              {{ address }}
-            </option>
-          </SituateSelect>
-          <SituateButton
-            class="setup-add-account"
-            variant="ghost"
-            size="small"
-            @click="emit('action', { type: 'add-account' })"
-            >Add another account</SituateButton
-          >
-        </template>
+        <label :for="fieldId">Email address</label>
+        <SituateInput
+          :id="fieldId"
+          ref="emailInput"
+          v-model="email"
+          type="email"
+          required
+          autofocus
+          autocomplete="off"
+          :readonly="page.intent === 'resume'"
+        />
       </form>
+      <template v-else-if="step === 'account'">
+        <ul class="setup-accounts" role="list">
+          <li v-for="address in signedInAccounts(store)" :key="address">
+            <SituateButton
+              class="setup-choice"
+              variant="plain"
+              @click="
+                emit('action', { type: 'choose-account', email: address })
+              "
+            >
+              <SituateIcon name="account" />
+              <bdi>{{ address }}</bdi>
+              <SituateIcon class="setup-next" name="chevron" />
+            </SituateButton>
+          </li>
+        </ul>
+        <SituateButton
+          class="setup-choice setup-add"
+          variant="plain"
+          @click="emit('action', { type: 'add-account' })"
+        >
+          <SituateIcon name="plus" />{{ copy.addSignIn }}
+        </SituateButton>
+      </template>
       <SyncCodeForm
         v-else-if="step === 'verify'"
         :id="formId"
@@ -292,6 +277,7 @@ function advance() {
         v-else-if="item"
         :page="page"
         :remote="item"
+        :store="store"
         :local="workspace"
         :restart-form="formId"
         @action="emit('action', $event)"
@@ -301,7 +287,7 @@ function advance() {
       <SyncSignInHelp />
     </div>
 
-    <template #actions>
+    <template v-if="step !== 'account'" #actions>
       <SituateButton
         v-if="canGoBack"
         variant="secondary"
@@ -361,12 +347,50 @@ h2:focus {
   font-size: var(--situate-text-small);
   font-weight: var(--situate-weight-emphasis);
 }
-.setup-form :is(.situate-input, .situate-select) {
+.setup-form .situate-input {
   inline-size: 100%;
   max-inline-size: none;
 }
-.setup-add-account {
-  justify-self: start;
+.setup-accounts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.setup-accounts li {
+  border-block-end: 1px solid var(--situate-line);
+}
+.setup-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--situate-space-3);
+  inline-size: 100%;
+  min-block-size: var(--situate-target-min);
+  padding: var(--situate-space-4) var(--situate-space-2);
+  border: none;
+  border-radius: var(--situate-radius-small);
+  background: transparent;
+  color: var(--situate-ink);
+  text-align: start;
+  font: inherit;
+  font-weight: var(--situate-weight-emphasis);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.setup-choice:hover {
+  background: var(--situate-paper);
+}
+.setup-choice:focus-visible {
+  outline: var(--situate-stroke-focus) solid var(--situate-cobalt);
+  outline-offset: var(--situate-focus-offset);
+}
+.setup-next {
+  color: var(--situate-muted);
+  rotate: -90deg;
+}
+.setup-add {
+  font-size: var(--situate-text-small);
+  color: var(--situate-violet-deep);
 }
 .setup-help {
   margin-block-start: var(--situate-space-3);

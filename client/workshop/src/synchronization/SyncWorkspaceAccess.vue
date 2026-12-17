@@ -12,6 +12,7 @@ import { useWorkspaceFormServices } from "../workspaces/form-services";
 import WorkspaceFolderField from "../workspaces/WorkspaceFolderField.vue";
 import WorkspacePathPreview from "../workspaces/WorkspacePathPreview.vue";
 import folderCopy from "../localization/en.workspace-folders.json";
+import { approver } from "./sessions";
 import SyncPairingCode from "./SyncPairingCode.vue";
 import SyncRecoveryKey from "./SyncRecoveryKey.vue";
 import copy from "../localization/en.synchronization.json";
@@ -21,11 +22,13 @@ import {
   type SyncAction,
   type SyncPage,
   type SyncRemote,
+  type SyncStore,
 } from "./model";
 
 const props = defineProps<{
   page: SyncPage;
   remote: SyncRemote;
+  store: SyncStore;
   local?: Workspace;
   allowSeparateCopy?: boolean;
   restartForm?: string;
@@ -122,7 +125,7 @@ function verifyKey() {
       <p v-if="local">{{ copy.existingCopy }}</p>
       <div class="sync-access-actions">
         <SituateButton
-          v-if="remote.devices.length"
+          v-if="approver(store, remote)"
           ref="recoveryAction"
           size="small"
           @click="emit('action', { type: 'pair' })"

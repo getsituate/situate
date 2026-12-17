@@ -16,6 +16,7 @@ import SyncPairingChooser from "./SyncPairingChooser.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import { workspaceLabel } from "./display-names";
 import {
+  catalogForCopy,
   syncRestore,
   type Catalog,
   type CopySelection,
@@ -29,6 +30,7 @@ type Step =
   | "approvalPending"
   | "access"
   | "key"
+  | "existing"
   | "destination"
   | "paused";
 const props = defineProps<{ initialAccount?: RestoreAccount | RestoreCopy }>();
@@ -59,10 +61,10 @@ const parent = ref<Workspace | null>(null);
 const email = ref(initialCopy?.email ?? "");
 const catalog = ref<Catalog | null>(null);
 const selected = ref<CopySelection | null>(null);
+const existing = ref<{ binding: string; folder: string }>();
 const approvingDevices = computed(
   () =>
-    initialCopy?.devices ??
-    (selected.value && catalog.value?.approvingDevices?.[selected.value.copy]),
+    selected.value && catalog.value?.approvingDevices?.[selected.value.copy],
 );
 let selectionTrigger: HTMLElement | null = null;
 onMounted(() => {
@@ -147,6 +149,7 @@ async function selectCopy(copy: string, event: MouseEvent) {
 
 async function openCopy(selection: CopySelection) {
   selected.value = selection;
+  existing.value = undefined;
   parent.value = null;
   const suggested = copyName(selection.copy);
   name.value = nameError(suggested) ? "" : suggested;
@@ -185,7 +188,12 @@ async function access(useKey: boolean) {
     key.value = "";
     const reply = await request;
     if (reply.kind === "approvalPending") await show("approvalPending");
-    else if (reply.kind === "access" && (!useKey || reply.unlocked)) {
+    else if (reply.kind === "existing" && !useKey) {
+      existing.value = reply;
+      await show("existing");
+    } else if (reply.kind === "access" && (!useKey || reply.unlocked)) {
+      if (!reply.unlocked && initialCopy && !catalog.value)
+        catalog.value = await catalogForCopy(email.value, selected.value);
       await show(reply.unlocked ? "destination" : "access");
     } else throw new Error();
   } catch (cause) {
@@ -208,6 +216,25 @@ async function access(useKey: boolean) {
   if (invalidKey.value) keyField.value?.focus();
 }
 
+async function openExisting() {
+  if (busy.value || !selected.value || !existing.value) return;
+  busy.value = true;
+  try {
+    const reply = await syncRestore({
+      action: "openExisting",
+      email: email.value,
+      selected: selected.value,
+      binding: existing.value.binding,
+    });
+    if (reply.kind !== "opened") throw new Error();
+    emit("opened");
+  } catch (cause) {
+    report(cause);
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function admitted() {
   await show("destination");
   if (!parent.value) await chooseFolder(false);
@@ -226,6 +253,7 @@ async function download() {
       parent: parent.value.id,
       name: name.value,
       destination: path.value,
+      ...(existing.value && { separateFrom: existing.value.binding }),
     });
     if (reply.kind !== "opened") throw new Error();
     emit("opened");
@@ -272,6 +300,10 @@ async function dismissError() {
 
 async function back() {
   if (busy.value || signIn.value || error.value) return;
+  if (step.value === "destination" && existing.value) {
+    await show("existing");
+    return;
+  }
   if (step.value === "catalog" || (initialCopy && step.value !== "key"))
     emit("close");
   else if (step.value === "key") await show("access");
@@ -388,7 +420,7 @@ defineExpose({ back });
         :email="email"
         :selected="selected"
         :devices="approvingDevices"
-        :names="catalog ?? initialCopy"
+        :names="catalog ?? undefined"
         @admitted="admitted"
       />
       <SituateButton
@@ -430,6 +462,19 @@ defineExpose({ back });
         t("syncRestore.unlock")
       }}</SituateButton>
     </form>
+    <div v-else-if="step === 'existing' && existing" class="restore-form">
+      <h2>{{ t("syncRestore.existingTitle") }}</h2>
+      <p data-localization-content="user">{{ existing.folder }}</p>
+      <p>{{ t("syncRestore.separateCopyHelp") }}</p>
+      <div class="restore-actions">
+        <SituateButton :disabled="busy" @click="openExisting">{{
+          t("syncRestore.openExisting")
+        }}</SituateButton>
+        <SituateButton variant="secondary" :disabled="busy" @click="admitted">{{
+          t("syncRestore.newCopy")
+        }}</SituateButton>
+      </div>
+    </div>
     <form
       v-else-if="step === 'destination' && !downloading"
       class="restore-form"

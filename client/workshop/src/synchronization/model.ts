@@ -1,3 +1,11 @@
+import {
+  accountSessions,
+  approver,
+  signedInAccounts,
+  signInDevice,
+  type Session,
+  type SessionStore,
+} from "./sessions";
 import type { Workspace } from "../workspaces/api";
 import {
   exampleLongNoteConflict,
@@ -16,6 +24,10 @@ export const exampleFolder = "/Example/Workspaces";
 export const synchronizationScenarios = [
   { id: "sync-settings-signed-out", label: "Settings, signed out" },
   { id: "sync-settings-signed-in", label: "Settings, signed in, sync off" },
+  {
+    id: "sync-settings-local-two-accounts",
+    label: "Settings, two accounts, sync off",
+  },
   { id: "sync-settings-disconnected-copy", label: "Local copy, disconnected" },
   {
     id: "sync-settings-service-changed",
@@ -76,11 +88,18 @@ export type SyncStep =
   | "delete-account-code"
   | "conflicts";
 
-type OtherConfirmation =
-  | { kind: "stop" | "use-local" }
-  | { kind: "revoke"; device: string; remoteId: string };
+export type ManagementResult =
+  "confirm" | "unconfirmed" | "lost-reply" | "still-active";
+type OtherConfirmation = { kind: "stop" | "use-local" };
 
 type Confirmation =
+  | {
+      kind: "end-session";
+      account: string;
+      callerId: number;
+      target: Session;
+      result?: ManagementResult;
+    }
   | OtherConfirmation
   | { kind: "sign-out" | "delete-account" }
   | {
@@ -97,7 +116,10 @@ export type SyncProblem =
   | "download-interrupted"
   | "folder-exists"
   | "conflict-apply"
-  | "revoke-unconfirmed"
+  | "session-unconfirmed"
+  | "caller-changed"
+  | "session-active"
+  | "session-expired"
   | "sign-out-unconfirmed"
   | "deletion-unconfirmed"
   | "key-replacement-failed"
@@ -112,6 +134,8 @@ export type PairingRequest = {
   workspace: string;
   requester: string;
   approver: string;
+  approverId: number;
+  requesterId: number;
   code: string;
   approvalCode: string;
   comparison:
@@ -129,6 +153,9 @@ export type SyncPage = {
   intent: SyncIntent;
   email: string | null;
   confirmation: Confirmation | null;
+  sessionList?: Session[];
+  sessionNotice?: "ended" | "changed" | "gone";
+  uncertainSession?: number;
   approvalDevice: boolean;
   pairing: PairingRequest | null;
   problem: SyncProblem | null;
@@ -151,7 +178,7 @@ export function canSimulateManagementOutcome(page: SyncPage | null) {
   if (!page || page.problem) return false;
   const kind = page.confirmation?.kind;
   return (
-    kind === "revoke" ||
+    kind === "end-session" ||
     kind === "sign-out" ||
     (kind === "delete-copy" &&
       page.confirmation?.verification === "verified") ||
@@ -174,7 +201,7 @@ export type SyncRemote = {
   localCopyIds?: string[];
   name: string;
   account: string;
-  devices: string[];
+  members: string[];
   key: number;
   pendingKey?: number;
   ready: boolean;
@@ -191,8 +218,7 @@ export type UnavailableBinding = {
   localOnly: boolean;
 };
 
-export type SyncStore = {
-  accounts: string[];
+export type SyncStore = SessionStore & {
   registered: string[];
   remotes: SyncRemote[];
   links: Record<string, string>;
@@ -236,39 +262,52 @@ export function createSyncStore(scenario: string): SyncStore {
     sourceId: "sample-1",
     name: "Field notes",
     account: personalAccount,
-    devices: ["Home Mac", "This device"],
+    members: ["home", "local"],
     key: 1,
     ready: true,
   };
+  const accounts =
+    signedInWithoutSync ||
+    scenario === "sync-settings-disconnected-copy" ||
+    unavailable === "account-changed" ||
+    unavailable === "access-unknown"
+      ? [personalAccount]
+      : scenario.endsWith("-two-accounts") || working
+        ? [personalAccount, workAccount]
+        : [];
+  const registered =
+    unavailable === "service-changed"
+      ? []
+      : unavailable === "account-deleted"
+        ? [workAccount]
+        : [personalAccount, workAccount];
+  const sessions: SessionStore = { sessions: [], nextSession: 1 };
+  for (const address of accounts)
+    signInDevice(sessions, address, "local", "Studio laptop");
+  if (
+    registered.includes(personalAccount) &&
+    unavailable !== "account-changed"
+  ) {
+    signInDevice(sessions, personalAccount, "home", "Home Mac");
+    if (replacementDevice) {
+      signInDevice(sessions, personalAccount, "travel", "Travel Mac");
+      signInDevice(sessions, personalAccount, "spare", "Travel Mac");
+    }
+  }
+  if (registered.includes(workAccount))
+    signInDevice(sessions, workAccount, "office", "Office laptop");
   return {
-    accounts:
-      signedInWithoutSync ||
-      scenario === "sync-settings-disconnected-copy" ||
-      unavailable === "account-changed" ||
-      unavailable === "access-unknown"
-        ? [personalAccount]
-        : scenario.endsWith("-two-accounts") || working
-          ? [personalAccount, workAccount]
-          : [],
-    registered:
-      unavailable === "service-changed"
-        ? []
-        : unavailable === "account-deleted"
-          ? [workAccount]
-          : [personalAccount, workAccount],
+    ...sessions,
+    registered,
     remotes: [
       {
         id: "sample-1",
         sourceId: "sample-1",
         name: "Field notes",
         account: personalAccount,
-        devices: [
-          "Home Mac",
-          ...(linked
-            ? ["This device"]
-            : replacementDevice
-              ? ["Travel Mac"]
-              : []),
+        members: [
+          "home",
+          ...(linked ? ["local"] : replacementDevice ? ["travel"] : []),
         ],
         key: 1,
         ready: true,
@@ -279,7 +318,7 @@ export function createSyncStore(scenario: string): SyncStore {
         sourceId: "garden-journal",
         name: "Garden journal",
         account: personalAccount,
-        devices: ["Home Mac", ...(replacementDevice ? ["Travel Mac"] : [])],
+        members: ["home", ...(replacementDevice ? ["travel"] : [])],
         key: 3,
         ready: true,
       },
@@ -288,14 +327,16 @@ export function createSyncStore(scenario: string): SyncStore {
         sourceId: "sample-2",
         name: "Reading room",
         account: workAccount,
-        devices: ["Office laptop", ...(linked ? ["This device"] : [])],
+        members: ["office", ...(linked ? ["local"] : [])],
         key: 2,
         ready: true,
       },
     ].filter((item) =>
       !unavailable
         ? item.id !== "sample-1" ||
-          (!signedInWithoutSync && scenario !== "sync-settings-signed-out")
+          (!signedInWithoutSync &&
+            scenario !== "sync-settings-local-two-accounts" &&
+            scenario !== "sync-settings-signed-out")
         : unavailable !== "service-changed" && item.account !== personalAccount,
     ),
     links: linked ? { "sample-1": "sample-1", "sample-2": "sample-2" } : {},
@@ -366,23 +407,8 @@ export function needsSyncReconciliation(store: SyncStore, id: string) {
 }
 
 export function syncedWorkspaces(store: SyncStore, account: string | null) {
-  if (!account || !store.accounts.includes(account)) return [];
+  if (!account || !signedInAccounts(store).includes(account)) return [];
   return store.remotes.filter((item) => item.account === account && item.ready);
-}
-
-export function syncStatusLabel(status: SyncStatus): string {
-  switch (status) {
-    case "sending":
-      return "Synchronizing…";
-    case "offline":
-      return "Offline · Changes pending";
-    case "conflict":
-      return "Sync conflict";
-    case "limit":
-      return "Storage limit · Changes pending";
-    case "idle":
-      return "Synchronization on";
-  }
 }
 
 export function recoveryKey(version: number): string {
@@ -425,13 +451,16 @@ export type SyncAction =
         | "resume"
         | "restart"
         | "cancel-setup"
-        | "back"
-        | "continue";
+        | "back";
     }
   | {
       type: "account-action";
       operation:
-        "reauthenticate" | "sign-out-here" | "sign-out" | "delete-account";
+        | "sessions"
+        | "reauthenticate"
+        | "sign-out-here"
+        | "sign-out"
+        | "delete-account";
       email: string;
     }
   | {
@@ -500,6 +529,8 @@ export type SyncAction =
       type: "confirm";
       confirmation: OtherConfirmation | { kind: "delete-copy" };
     }
+  | { type: "review-session"; id: number }
+  | { type: "refresh-sessions" | "close-sessions" }
   | { type: "accept-confirm"; unconfirmed?: boolean }
   | {
       type: "dismiss-confirm" | "cancel-account-task";
@@ -530,6 +561,7 @@ export function applySyncAction(
   action: SyncAction,
   known: readonly Workspace[],
 ): Workspace | undefined {
+  const accounts = signedInAccounts(store);
   const local = known.find(({ id }) => id === page.workspaceId);
   const unavailable = local && store.unavailableBindings[local.id];
   const remote =
@@ -546,7 +578,7 @@ export function applySyncAction(
     selected.id === page.remoteId &&
     selected.id === page.restart.oldCopy &&
     selected.ready &&
-    store.accounts.includes(selected.account) &&
+    accounts.includes(selected.account) &&
     matchesLocalCopy(selected, local.id)
       ? page.restart
       : undefined;
@@ -564,14 +596,14 @@ export function applySyncAction(
     !!copyDeletion &&
     deletableCopy?.id === copyDeletion.remoteId &&
     deletableCopy.account === copyDeletion.account &&
-    store.accounts.includes(copyDeletion.account);
+    accounts.includes(copyDeletion.account);
   const canReplaceKey = !!(
     page.mode === "settings" &&
     local &&
     remote &&
     store.links[local.id] === remote.id &&
-    remote.devices.includes("This device") &&
-    store.accounts.includes(remote.account)
+    remote.members.includes("local") &&
+    accounts.includes(remote.account)
   );
   function finishKeyReplacement(
     item: SyncRemote,
@@ -592,9 +624,22 @@ export function applySyncAction(
     item.key = version;
     page.recoveryKeyReplaced = true;
   }
+  function refreshSessions(account: string) {
+    page.sessionList = accountSessions(store, account);
+    delete page.sessionNotice;
+    if (!page.sessionList.length) {
+      page.problem = "session-expired";
+      return;
+    }
+    if (page.uncertainSession === undefined) return;
+    if (page.sessionList.some((item) => item.id === page.uncertainSession))
+      page.problem = "session-active";
+    else page.sessionNotice = "gone";
+    delete page.uncertainSession;
+  }
   function signIn() {
     if (!page.email) return;
-    if (!store.accounts.includes(page.email)) store.accounts.push(page.email);
+    signInDevice(store, page.email, "local", "Studio laptop");
     page.account = page.email;
     page.email = null;
     if (page.intent === "account") {
@@ -679,8 +724,8 @@ export function applySyncAction(
         break;
       if (action.type === "setup" && refuseUnreconciledCopy()) break;
       page.intent = action.type;
-      page.step = store.accounts.length ? "account" : "sign-in";
-      page.account = store.accounts.length === 1 ? store.accounts[0]! : null;
+      page.step = accounts.length ? "account" : "sign-in";
+      page.account = accounts.length === 1 ? accounts[0]! : null;
       break;
     case "replace":
       if (
@@ -714,16 +759,19 @@ export function applySyncAction(
       break;
     case "choose-account":
       if (
+        (page.mode === "settings" && page.step !== "account") ||
         page.step === "account-settings" ||
         page.step === "reauthenticate" ||
         page.step === "delete-account-code" ||
-        !store.accounts.includes(action.email)
+        !accounts.includes(action.email)
       )
         break;
       if (copyDeletion && action.email !== copyDeletion.account)
         page.confirmation = null;
       page.account = action.email;
-      if (page.mode !== "settings") page.workspaceId = null;
+      if (page.mode === "settings")
+        page.step = page.intent === "reconnect" ? "match-copy" : "next";
+      else page.workspaceId = null;
       break;
     case "add-account":
       if (page.intent === "account") page.account = null;
@@ -732,10 +780,7 @@ export function applySyncAction(
       break;
     case "request-code":
       if (page.step === "reauthenticate") {
-        if (
-          action.email === page.account &&
-          store.accounts.includes(action.email)
-        )
+        if (action.email === page.account && accounts.includes(action.email))
           page.email = action.email;
         break;
       }
@@ -757,7 +802,7 @@ export function applySyncAction(
       }
       if (action.code.trim() !== emailCode) break;
       if (page.step === "delete-account-code") {
-        if (!page.account || !store.accounts.includes(page.account)) break;
+        if (!page.account || !accounts.includes(page.account)) break;
         page.step = "account-settings";
         page.deleteVerified = true;
         page.confirmation = { kind: "delete-account" };
@@ -765,9 +810,10 @@ export function applySyncAction(
         if (
           !page.email ||
           page.account !== page.email ||
-          !store.accounts.includes(page.email)
+          !accounts.includes(page.email)
         )
           break;
+        signInDevice(store, page.email, "local", "Studio laptop");
         page.email = null;
         page.step = "account-settings";
       } else if (page.step === "verify" && page.email) {
@@ -806,12 +852,15 @@ export function applySyncAction(
       page.step = "next";
       break;
     }
-    case "continue":
-      if (page.mode === "settings" && page.account)
-        page.step = page.intent === "reconnect" ? "match-copy" : "next";
-      break;
     case "pair": {
-      if (page.step !== "next" || !selected?.devices.length) break;
+      if (page.step !== "next" || !selected) break;
+      const peer = approver(store, selected);
+      const requester = store.sessions.find(
+        (session) =>
+          session.account === selected.account &&
+          session.registration === "local",
+      );
+      if (!peer || !requester) break;
       const id = store.nextPairing++;
       const digits = String((firstPairingCode + id - 1) % 1000000).padStart(
         6,
@@ -821,7 +870,9 @@ export function applySyncAction(
       page.pairing = {
         id,
         workspace: selected.name,
-        approver: selected.devices[0]!,
+        approver: peer.hostname,
+        approverId: peer.id,
+        requesterId: requester.id,
         requester: requestingDevice,
         code,
         approvalCode: code,
@@ -860,7 +911,22 @@ export function applySyncAction(
         !selected
       )
         break;
-      if (pairing.code !== pairing.approvalCode)
+      if (
+        !store.sessions.some(
+          (session) =>
+            session.id === pairing.requesterId &&
+            session.account === selected.account &&
+            session.registration === "local",
+        ) ||
+        !store.sessions.some(
+          (session) =>
+            session.id === pairing.approverId &&
+            session.account === selected.account &&
+            selected.members.includes(session.registration),
+        )
+      )
+        finishPairing("expired", "approval-expired");
+      else if (pairing.code !== pairing.approvalCode)
         finishPairing("mismatch", "codes-differ");
       else if (action.type === "reject")
         finishPairing("declined", "approval-declined");
@@ -952,8 +1018,7 @@ export function applySyncAction(
         name: selected.name,
         display: page.location,
       };
-      if (!selected.devices.includes("This device"))
-        selected.devices.push("This device");
+      if (!selected.members.includes("local")) selected.members.push("local");
       link(downloaded, selected.id, "idle");
       store.lastSyncedAt[downloaded.id] = action.completedAt;
       return downloaded;
@@ -967,8 +1032,7 @@ export function applySyncAction(
         refuseUnreconciledCopy()
       )
         break;
-      if (!selected.devices.includes("This device"))
-        selected.devices.push("This device");
+      if (!selected.members.includes("local")) selected.members.push("local");
       link(local, selected.id, "sending");
       overview(page);
       return local;
@@ -982,7 +1046,7 @@ export function applySyncAction(
         !local ||
         !selected ||
         selected.id !== page.remoteId ||
-        !store.accounts.includes(selected.account) ||
+        !accounts.includes(selected.account) ||
         !matchesLocalCopy(selected, local.id) ||
         !["recovery-options", "restart-confirm"].includes(page.step)
       )
@@ -1062,7 +1126,7 @@ export function applySyncAction(
         ],
         name: selected.name,
         account: selected.account,
-        devices: ["This device"],
+        members: ["local"],
         key: restarting.key,
         ready: true,
       };
@@ -1075,8 +1139,7 @@ export function applySyncAction(
       break;
     }
     case "key-saved": {
-      if (!local || !page.account || !store.accounts.includes(page.account))
-        break;
+      if (!local || !page.account || !accounts.includes(page.account)) break;
       if (page.intent === "replace") {
         if (
           canReplaceKey &&
@@ -1102,7 +1165,7 @@ export function applySyncAction(
           sourceId: local.id,
           name: local.name,
           account: page.account,
-          devices: ["This device"],
+          members: ["local"],
           key,
           ready: false,
           upload: exampleUpload(),
@@ -1116,25 +1179,75 @@ export function applySyncAction(
       break;
     case "account-settings":
       page.account ??= remote?.account ?? null;
-      if (page.account && store.accounts.includes(page.account))
+      if (page.account && accounts.includes(page.account))
         page.step = "account-settings";
+      break;
+    case "review-session": {
+      if (
+        !page.account ||
+        page.confirmation ||
+        page.problem ||
+        page.uncertainSession
+      )
+        break;
+      const target = page.sessionList?.find((item) => item.id === action.id);
+      const caller = page.sessionList?.find(
+        (item) => item.registration === "local",
+      );
+      if (
+        !caller ||
+        !target ||
+        target.registration === "local" ||
+        target.account !== page.account ||
+        caller.account !== page.account
+      )
+        break;
+      delete page.sessionNotice;
+      page.confirmation = {
+        kind: "end-session",
+        account: page.account,
+        callerId: caller.id,
+        target,
+      };
+      break;
+    }
+    case "refresh-sessions":
+      if (
+        page.account &&
+        page.sessionList &&
+        !page.confirmation &&
+        !page.problem
+      ) {
+        refreshSessions(page.account);
+      }
+      break;
+    case "close-sessions":
+      if (page.confirmation || page.problem) break;
+      delete page.sessionList;
+      delete page.sessionNotice;
+      delete page.uncertainSession;
       break;
     case "account-action":
       if (
         page.step !== "account-settings" ||
+        page.sessionList ||
         page.confirmation ||
         page.problem ||
-        !store.accounts.includes(action.email) ||
+        !accounts.includes(action.email) ||
         (page.intent !== "account" && page.account !== action.email)
       )
         break;
       page.account = action.email;
       page.email = null;
       page.deleteVerified = false;
-      if (action.operation === "reauthenticate") page.step = "reauthenticate";
+      if (action.operation === "sessions")
+        page.sessionList = accountSessions(store, action.email);
+      else if (action.operation === "reauthenticate")
+        page.step = "reauthenticate";
       else if (action.operation === "sign-out-here") {
-        store.accounts = store.accounts.filter(
-          (address) => address !== action.email,
+        store.sessions = store.sessions.filter(
+          (item) =>
+            item.account !== action.email || item.registration !== "local",
         );
         page.account = null;
         if (page.intent !== "account") overview(page);
@@ -1158,7 +1271,7 @@ export function applySyncAction(
         page.step !== "conflicts" ||
         !local ||
         !remote ||
-        !store.accounts.includes(remote.account) ||
+        !accounts.includes(remote.account) ||
         store.statuses[local.id] !== "conflict" ||
         page.problem
       )
@@ -1188,8 +1301,7 @@ export function applySyncAction(
     }
     case "confirm":
       if (action.confirmation.kind === "delete-copy") {
-        if (!deletableCopy || !store.accounts.includes(deletableCopy.account))
-          break;
+        if (!deletableCopy || !accounts.includes(deletableCopy.account)) break;
         page.confirmation = {
           kind: "delete-copy",
           remoteId: deletableCopy.id,
@@ -1200,10 +1312,19 @@ export function applySyncAction(
       page.deleteVerified = false;
       break;
     case "dismiss-confirm":
+      if (page.problem === "session-expired") {
+        delete page.sessionList;
+        delete page.uncertainSession;
+        page.account = null;
+        if (page.intent !== "account") overview(page);
+      }
       page.confirmation = null;
       page.deleteVerified = false;
       if (
-        page.problem === "revoke-unconfirmed" ||
+        page.problem === "session-unconfirmed" ||
+        page.problem === "caller-changed" ||
+        page.problem === "session-active" ||
+        page.problem === "session-expired" ||
         page.problem === "sign-out-unconfirmed" ||
         page.problem === "deletion-unconfirmed"
       )
@@ -1228,14 +1349,11 @@ export function applySyncAction(
             local &&
             remote &&
             store.links[local.id] === remote.id &&
-            store.accounts.includes(remote.account)
+            accounts.includes(remote.account)
           ) {
             delete store.links[local.id];
             delete store.statuses[local.id];
             clearSyncHistory(local.id);
-            remote.devices = remote.devices.filter(
-              (device) => device !== "This device",
-            );
           }
           break;
         case "delete-copy":
@@ -1256,7 +1374,7 @@ export function applySyncAction(
           break;
         case "sign-out":
         case "delete-account":
-          if (!page.account || !store.accounts.includes(page.account)) break;
+          if (!page.account || !accounts.includes(page.account)) break;
           if (confirmation.kind === "sign-out" && action.unconfirmed) {
             page.problem = "sign-out-unconfirmed";
             break;
@@ -1274,8 +1392,8 @@ export function applySyncAction(
               break;
             }
           }
-          store.accounts = store.accounts.filter(
-            (address) => address !== page.account,
+          store.sessions = store.sessions.filter(
+            (item) => item.account !== page.account,
           );
           if (confirmation.kind === "delete-account") {
             store.registered = store.registered.filter(
@@ -1305,30 +1423,54 @@ export function applySyncAction(
           }
           page.account = null;
           overview(page);
-          if (page.mode !== "settings" && !store.accounts.length)
+          if (page.mode !== "settings" && !signedInAccounts(store).length)
             page.step = "sign-in";
           break;
-        case "revoke":
+        case "end-session": {
+          const { account, callerId, target } = confirmation;
+          if (!page.sessionList || page.account !== account) break;
+          const current = accountSessions(store, account);
+          page.sessionList = current;
+          delete page.sessionNotice;
           if (
-            !remote ||
-            confirmation.remoteId !== remote.id ||
-            !store.accounts.includes(remote.account) ||
-            (page.mode !== "settings" &&
-              (page.mode !== "manage" || !selected)) ||
-            confirmation.device === "This device" ||
-            !remote.devices.includes(confirmation.device)
-          )
-            break;
-          if (action.unconfirmed) {
-            page.problem = "revoke-unconfirmed";
-            // Retain the target for the error dialog.
-            page.confirmation = confirmation;
+            !current.some(
+              (item) => item.registration === "local" && item.id === callerId,
+            )
+          ) {
+            page.problem = current.length
+              ? "caller-changed"
+              : "session-expired";
             break;
           }
-          remote.devices = remote.devices.filter(
-            (device) => device !== confirmation.device,
-          );
+          if (
+            !current.some(
+              (item) => item.registration !== "local" && item.id === target.id,
+            )
+          ) {
+            page.sessionNotice = "changed";
+            break;
+          }
+          if (confirmation.result !== "still-active") {
+            store.sessions = store.sessions.filter(
+              (item) => item.account !== account || item.id !== target.id,
+            );
+          }
+          if (action.unconfirmed || confirmation.result === "unconfirmed") {
+            page.uncertainSession = target.id;
+            page.sessionList = [];
+            page.problem = "session-unconfirmed";
+          } else if (
+            confirmation.result === "lost-reply" ||
+            confirmation.result === "still-active"
+          ) {
+            page.uncertainSession = target.id;
+            refreshSessions(account);
+          } else {
+            page.sessionList = accountSessions(store, account);
+            page.sessionNotice = "ended";
+          }
           break;
+        }
       }
       break;
     }
@@ -1393,7 +1535,7 @@ export function applySyncAction(
           } else if (
             page.mode === "settings" &&
             page.intent !== "resume" &&
-            store.accounts.length
+            accounts.length
           )
             page.step = "account";
           else overview(page);

@@ -5,13 +5,14 @@ import {
   SituateIcon,
   SituateIconButton,
   SituateMenu,
-  type IconName,
 } from "../ui";
 import copy from "../localization/en.synchronization.json";
 import AttentionDot from "../components/AttentionDot.vue";
 import SyncUploadProgress from "./SyncUploadProgress.vue";
 import {
+  formatLastSync,
   uploadLabel,
+  indicatorIcon,
   indicatorLabel,
   needsSyncAttention,
   type SyncIndicatorState,
@@ -27,26 +28,7 @@ const label = computed(
   () =>
     (props.upload && uploadLabel(props.status)) || indicatorLabel(props.status),
 );
-const dateFormat = new Intl.DateTimeFormat("en", {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
-const lastSync = computed(() => {
-  if (props.lastSyncedAt === undefined) return null;
-  const date = new Date(props.lastSyncedAt);
-  return { iso: date.toISOString(), label: dateFormat.format(date) };
-});
-const icon = computed<IconName>(() =>
-  attention.value
-    ? "sync-attention"
-    : props.status === "idle"
-      ? "sync-current"
-      : props.status === "sending"
-        ? "sync-transfer"
-        : "sync-offline",
-);
+const lastSync = computed(() => formatLastSync(props.lastSyncedAt));
 const action = computed(() =>
   props.status === "conflict"
     ? copy.reviewSyncConflicts
@@ -77,7 +59,7 @@ function review() {
     :aria-description="attention ? action : undefined"
     @click="attention ? review() : (open = !open)"
   >
-    <SituateIcon :name="icon" />
+    <SituateIcon :name="indicatorIcon(status)" />
     <AttentionDot v-if="attention" />
   </SituateIconButton>
   <SituateMenu

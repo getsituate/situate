@@ -194,6 +194,49 @@ it("shows readable file sizes and leaves revision IDs under technical details", 
   wrapper.unmount();
 });
 
+it.each(["local", "incoming"] as const)(
+  "binds the %s source choice to the reviewed offer and reports failed installation",
+  async (side) => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(offer)
+      .mockResolvedValueOnce({
+        bindingId: offer.bindingId,
+        itemId: "plugin-1",
+        token: offer.token,
+        local: { kind: "plugin", version: null, revision: "a" },
+        incoming: { kind: "plugin", version: null, revision: "b" },
+        source: { changedCount: 1, changedPaths: ["views/Board.vue"] },
+      })
+      .mockRejectedValueOnce(new Error());
+    const wrapper = view();
+    await flushPromises();
+    await wrapper
+      .get('button[aria-label="Compare versions of Example plugin"]')
+      .trigger("click");
+    await flushPromises();
+    const dialog = wrapper.get("dialog[open]");
+    expect(dialog.text()).toContain("views/Board.vue");
+    expect(dialog.text()).not.toContain("Version: null");
+    const button =
+      side === "local" ? "Use this device’s source" : "Use the synced source";
+    await dialog
+      .findAll("button")
+      .find((b) => b.text() === button)!
+      .trigger("click");
+    await flushPromises();
+    expect(invoke).toHaveBeenLastCalledWith("workspace_sync_choose_source", {
+      scope: "workspace",
+      token: offer.token,
+      itemId: "plugin-1",
+      side,
+    });
+    expect(wrapper.get("dialog[open]").text()).toContain(
+      "could not confirm the selected source",
+    );
+    wrapper.unmount();
+  },
+);
+
 it("does not display a comparison that answers with a different token", async () => {
   vi.mocked(invoke).mockResolvedValueOnce(offer).mockResolvedValueOnce({
     bindingId: offer.bindingId,
