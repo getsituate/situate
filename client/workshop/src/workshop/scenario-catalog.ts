@@ -6,6 +6,7 @@ import {
 } from "./simulation";
 import { scenarioBrowser as c } from "./content";
 
+import { tripIds } from "../duo-trip/model";
 import { recoveryPresets } from "../chat/recovery";
 import { conversationSetupStates } from "../onboarding/conversation-setup";
 
@@ -15,6 +16,7 @@ type Definition = {
   states: readonly [Scenario, ...Scenario[]];
 };
 const definitions = [
+  { name: "trip", topic: "Interface", states: tripIds },
   {
     name: "recovery",
     topic: "Interface",
@@ -139,6 +141,7 @@ const definitions = [
     topic: "Tabs and panes",
     states: [
       "tabs-overview",
+      "tabs-tasks-chat",
       "tabs-single-topic",
       "tabs-multiple-topics",
       "tabs-unread",

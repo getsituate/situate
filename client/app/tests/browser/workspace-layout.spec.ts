@@ -180,6 +180,312 @@ test("arranging panes and switching tabs keeps the plugin view and its local inp
   await expect(note).not.toBeAttached();
 });
 
+test.describe("an open folding display", () => {
+  test.use({ hasTouch: true });
+
+  test("tab, pane and workspace menus open from the raised controls", async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 951, height: 669 });
+    let sequence = 0;
+    const layout = reduceLayout(
+      emptyLayout(),
+      { type: "new-tab" },
+      () => `new-${++sequence}`,
+    );
+    await workspaceFixture(
+      page,
+      { ...shellState, mobile: true },
+      {
+        layout: {
+          records: {
+            garden: {
+              revision: "single",
+              data: { version: 1, pinnedViews: [], layout },
+            },
+          },
+        },
+      },
+    );
+    await page.goto("/");
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      root.style.setProperty("--app-safe-area-top", "82px");
+      root.style.setProperty("--app-safe-area-bottom", "34px");
+      root.dataset.displayDivision = "flat";
+    });
+    const workarea = page.locator(".topic-workarea");
+    await expect.poll(async () => (await workarea.boundingBox())?.y).toBe(138);
+    await page.addStyleTag({
+      content:
+        "html .situate-popover { --situate-popup-safe-top: 82px; --situate-popup-safe-bottom: 34px; }",
+    });
+    await page.evaluate(() => {
+      document.documentElement.dataset.displayBar = "951:16:807:20";
+    });
+    await expect.poll(async () => (await workarea.boundingBox())?.y).toBe(82);
+    await expect(
+      page.locator(".tab-header .pane-options-trigger"),
+    ).toBeVisible();
+    const controls = await page
+      .locator(".tab-header button:visible")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => button.getBoundingClientRect().toJSON()),
+      );
+    for (const rect of controls) {
+      expect(rect.left).toBeGreaterThanOrEqual(16);
+      expect(rect.right).toBeLessThanOrEqual(807);
+      expect(rect.top).toBeGreaterThanOrEqual(20);
+      expect(rect.bottom).toBeLessThanOrEqual(82);
+    }
+    expect((await workarea.boundingBox())!.width).toBe(951);
+    await page.screenshot({ path: info.outputPath("new-tab.png") });
+    const menu = page.getByRole("menu");
+    async function openMenu(trigger: Locator) {
+      await trigger.tap();
+      await expect(menu).toBeVisible();
+      const box = (await menu.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(90);
+      expect(box.y + box.height).toBeLessThanOrEqual(627);
+    }
+    const actions = page.locator(".tab-header .tab-actions-trigger");
+    await openMenu(actions);
+    await expect(
+      menu.getByRole("menuitem", { name: "Rename", exact: true }),
+    ).toBeVisible();
+    await actions.tap();
+    await expect(menu).toBeHidden();
+
+    await page.locator(".tab-header .open-navigation").tap();
+    const drawer = page.locator(".navigation-drawer");
+    const workspace = drawer.locator(".workspace-menu");
+    const close = drawer.getByRole("button", { name: "Close navigation" });
+    await expect(workspace).toBeVisible();
+    for (const control of [workspace, close]) {
+      const box = (await control.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(16);
+      expect(box.y).toBeGreaterThanOrEqual(20);
+      expect(box.y + box.height).toBeLessThanOrEqual(82);
+    }
+    await page.screenshot({ path: info.outputPath("navigation.png") });
+    await openMenu(workspace);
+    await workspace.tap();
+    await expect(menu).toBeHidden();
+    await page.evaluate(() => {
+      document.documentElement.dataset.displayBar = "951:144:935:20";
+    });
+    await expect
+      .poll(async () => (await workspace.boundingBox())?.y)
+      .toBeGreaterThanOrEqual(82);
+    await close.tap();
+    await page.evaluate(() => {
+      document.documentElement.dataset.displayBar = "951:16:807:20";
+    });
+    await openMenu(page.locator(".tab-header .pane-options-trigger"));
+    await menu.getByRole("menuitem", { name: "Add pane to the right" }).tap();
+    await expect(page.locator(".pane-tile:visible")).toHaveCount(2);
+  });
+});
+
+test("a folding display fits stacked panes against the same bottom inset in both modes", async ({
+  page,
+}) => {
+  let sequence = 0;
+  const id = () => `stack-${++sequence}`;
+  const start = reduceLayout(emptyLayout(), { type: "new-tab" }, id);
+  const tab = start.tabs[0]!;
+  const layout = reduceLayout(
+    start,
+    {
+      type: "split",
+      tabId: tab.id,
+      paneId: tab.activePaneId,
+      edge: "bottom",
+      target: { kind: "view", viewId: "files" },
+    },
+    id,
+  );
+  await page.setViewportSize({ width: 867, height: 635 });
+  await filesFixture(page, {
+    mobile: true,
+    layout: {
+      records: {
+        garden: {
+          revision: "stacked",
+          data: { version: 1, pinnedViews: [], layout },
+        },
+      },
+    },
+  });
+  await page.goto("/");
+  await page.addStyleTag({
+    content: ":root { --app-safe-area-bottom: 34px; }",
+  });
+  await page.evaluate(() => {
+    document.documentElement.dataset.displayDivision = "";
+  });
+  await expect(page.locator(".files-pane:visible")).toHaveCount(1);
+  await expect(page.locator(".pager-position")).toBeVisible();
+  await page.evaluate(() => {
+    document.documentElement.dataset.displayDivision = "flat";
+  });
+  const panes = page.locator(".pane-tile:visible");
+  await expect(panes).toHaveCount(2);
+  await page.setViewportSize({ width: 867, height: 587 });
+  await expect(panes).toHaveCount(1);
+  const tiledAgain = await page.evaluate(async () => {
+    for (let frame = 0; frame < 8; frame++) {
+      await new Promise(requestAnimationFrame);
+      if (document.querySelector(".layout-divider")) return true;
+    }
+    return false;
+  });
+  expect(tiledAgain).toBe(false);
+  await page.setViewportSize({ width: 867, height: 635 });
+  await expect(panes).toHaveCount(2);
+});
+
+test("a folding display reveals the saved panes and keeps the selected chat draft", async ({
+  page,
+}, info) => {
+  let sequence = 0;
+  const id = () => `duo-${++sequence}`;
+  const start = reduceLayout(
+    emptyLayout(),
+    { type: "open", target: { kind: "view", viewId: "files" } },
+    id,
+  );
+  const tab = start.tabs[0]!;
+  const layout = reduceLayout(
+    start,
+    {
+      type: "split",
+      tabId: tab.id,
+      paneId: tab.activePaneId,
+      edge: "right",
+      target: { kind: "conversation", conversationId: "legacy" },
+    },
+    id,
+  );
+  await page.setViewportSize({ width: 867, height: 635 });
+  await workspaceFixture(
+    page,
+    { ...shellState, mobile: true },
+    {
+      aiConversations: [{ id: "legacy", title: "Garden plans", draft: "" }],
+      layout: {
+        records: {
+          garden: {
+            revision: "saved",
+            data: { version: 1, pinnedViews: [], layout },
+          },
+        },
+      },
+    },
+  );
+  await page.goto("/");
+  const visible = page.locator(".pane-tile:visible");
+  const field = page.locator(".chat-composer textarea:visible");
+  const display = (value: string) =>
+    page.evaluate((value) => {
+      document.documentElement.dataset.displayDivision = value;
+    }, value);
+  await expect(visible).toHaveCount(1);
+  await page.setViewportSize({ width: 382, height: 644 });
+  await display("");
+  await field.fill("Friday morning");
+  await field.evaluate((input: HTMLTextAreaElement) =>
+    input.setSelectionRange(0, 6),
+  );
+  await page.setViewportSize({ width: 867, height: 635 });
+  await display("flat");
+  await expect(visible).toHaveCount(2);
+  await expect(field).toBeFocused();
+  await expect(page.locator(".layout-divider")).toBeVisible();
+
+  await page.setViewportSize({ width: 951, height: 635 });
+  const header = page.locator(".tab-header");
+  const workarea = page.locator(".topic-workarea");
+  await page.evaluate(() =>
+    document.documentElement.style.setProperty("--app-safe-area-top", "82px"),
+  );
+  await expect.poll(async () => (await header.boundingBox())!.y).toBe(82);
+  const original = (await workarea.boundingBox())!;
+  const bar = (value: string) =>
+    page.evaluate((value) => {
+      document.documentElement.dataset.displayBar = value;
+    }, value);
+  await bar("951:16:807:20");
+  await expect.poll(async () => (await workarea.boundingBox())!.y).toBe(82);
+  const raised = (await workarea.boundingBox())!;
+  expect(raised.width).toBe(original.width);
+  expect(raised.height - original.height).toBe(56);
+  const actions = (await header.locator(".tab-actions-trigger").boundingBox())!;
+  expect(actions.x + actions.width).toBeLessThanOrEqual(807);
+  expect(actions.y).toBeLessThan(82);
+  await expect(field).toBeFocused();
+  await page.screenshot({ path: info.outputPath("status-corner.png") });
+  await display("x:455.5:495.5");
+  await expect(page.locator(".layout-divider")).toHaveCount(0);
+  expect((await header.boundingBox())!.y).toBe(26);
+  expect((await visible.last().boundingBox())!.x).toBeCloseTo(495.5, 0);
+  await bar("");
+  await expect
+    .poll(async () => (await workarea.boundingBox())!.y)
+    .toBe(original.y);
+  await page.evaluate(() =>
+    document.documentElement.style.removeProperty("--app-safe-area-top"),
+  );
+  await page.setViewportSize({ width: 867, height: 635 });
+  await expect(page.locator(".layout-divider")).toHaveCount(0);
+  const left = (await visible.first().boundingBox())!;
+  expect(left.x + left.width).toBeCloseTo(455.5, 0);
+  expect((await visible.last().boundingBox())!.x).toBeCloseTo(495.5, 0);
+  await page.screenshot({ path: info.outputPath("book.png") });
+  await page.setViewportSize({ width: 469, height: 635 });
+  const switchSide = (left: boolean) =>
+    page.evaluate((left) => {
+      const shell = document.querySelector<HTMLElement>(".app-shell")!;
+      shell.style.paddingLeft = left ? "84px" : "0px";
+      shell.style.paddingRight = left ? "0px" : "84px";
+      document.documentElement.dataset.displayDivision = left
+        ? "x:455.5:495.5"
+        : "x:-26.5:13.5";
+    }, left);
+  await switchSide(true);
+  await expect(visible).toHaveCount(1);
+  await expect
+    .poll(async () => (await visible.boundingBox())!.width)
+    .toBeCloseTo(371.5, 0);
+  await switchSide(false);
+  await expect(visible).toHaveCount(1);
+  await expect
+    .poll(async () => (await visible.boundingBox())!.x)
+    .toBeCloseTo(13.5, 0);
+  await switchSide(true);
+  await expect
+    .poll(async () => (await visible.boundingBox())!.width)
+    .toBeCloseTo(371.5, 0);
+  await page.locator(".app-shell").evaluate((shell: HTMLElement) => {
+    shell.style.removeProperty("padding-left");
+    shell.style.removeProperty("padding-right");
+  });
+  await page.setViewportSize({ width: 385, height: 635 });
+  await display("");
+  await expect(page.locator(".pager-track.pair")).toBeVisible();
+  await expect(field).toBeFocused();
+  await page.keyboard.type("Saturday");
+  await expect(field).toHaveValue("Saturday morning");
+  await page.screenshot({ path: info.outputPath("closed.png") });
+  await page.setViewportSize({ width: 867, height: 635 });
+  await display("flat");
+  await expect(visible).toHaveCount(2);
+  await expect(field).toHaveValue("Saturday morning");
+  expect((await stored(page))!.layout.tabs[0]!.layout).toEqual(
+    layout.tabs[0]!.layout,
+  );
+});
+
 test("dismissing a text attachment preview keeps the chat pane active", async ({
   page,
 }) => {

@@ -291,6 +291,11 @@ fn main() {
         tauri_build::build();
     }
     if target_os.as_deref() == Ok("ios") {
+        println!("cargo:rerun-if-changed=src/display-division.m");
+        cc::Build::new()
+            .file("src/display-division.m")
+            .flag("-fobjc-arc")
+            .compile("situate_display_division");
         build_ios_dictation();
     }
     if let Some(arch) = dictation_arch {

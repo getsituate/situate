@@ -8,6 +8,7 @@ export interface Viewport {
   scale: number;
   insetWidth?: number;
   insetHeight?: number;
+  content?: { width: number; height: number };
 }
 export type Message =
   | {

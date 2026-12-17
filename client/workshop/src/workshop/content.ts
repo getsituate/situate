@@ -7,6 +7,8 @@ import guideCopy from "../localization/en.user-guide.json" with { type: "json" }
 import firstDayCopy from "../localization/en.first-day.json" with { type: "json" };
 import firstStepsCopy from "../localization/en.first-steps.json" with { type: "json" };
 
+import { copy as tripCopy } from "../duo-trip/model";
+
 export const scenarioBrowser = {
   selected: "Selected scenario",
   state: "Starting state",
@@ -45,6 +47,7 @@ export const scenarioBrowser = {
     updates: updateCopy.controls.scenario,
     releaseNotes: updateCopy.controls.notesScenario,
     components: componentCopy.title,
+    trip: tripCopy.title,
     onboardingWelcome: firstDayCopy.startWelcome,
     onboardingCreate: `1 · ${firstDayCopy.steps[0]}`,
     onboardingAi: `2 · ${firstDayCopy.steps[1]}`,

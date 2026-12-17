@@ -52,10 +52,12 @@ function fixture() {
       name: "macos-arm64",
       labels: ["xcode-27"],
       run_attempt: 1,
-      steps: ["macos-code", "macos-native"].map((name) => ({
-        name,
-        ...success,
-      })),
+      steps: ["macos-code", "macos-native", "iOS Simulator smoke"].map(
+        (name) => ({
+          name,
+          ...success,
+        }),
+      ),
     };
     const intel = {
       ...job,
@@ -172,6 +174,19 @@ test("a documentation PR needs the green aggregate but no Mac jobs", () => {
     () => checkPullRequestStatus(plan, execute),
     /PR verification did not pass for PR #21/,
   );
+});
+
+test("release creation requires the simulator step for each PR with iOS changes", () => {
+  for (const conclusion of ["skipped", "failure", "cancelled"]) {
+    const { earlier, execute } = fixture();
+    earlier.arm.steps.find(
+      (step) => step.name === "iOS Simulator smoke",
+    ).conclusion = conclusion;
+    assert.throws(
+      () => checkPullRequestStatus(plan, execute),
+      /iOS Simulator smoke did not pass for PR #21/,
+    );
+  }
 });
 
 test("a green later PR cannot replace a missing, unrelated or failed earlier check", () => {

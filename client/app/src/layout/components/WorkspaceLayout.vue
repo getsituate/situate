@@ -28,6 +28,7 @@ import UnreadDot from "../../components/UnreadDot.vue";
 import ErrorDialog from "../../errors/ErrorDialog.vue";
 import MaximizedPaneHeader from "./MaximizedPaneHeader.vue";
 import { t } from "@situate/localization";
+import { displayDivision, mobilePresentation, tabBarInsets } from "./geometry";
 import PaneLayout from "./PaneLayout.vue";
 import PaneControls from "./PaneControls.vue";
 import PaneHistory from "./PaneHistory.vue";
@@ -119,8 +120,34 @@ const overflowing = ref(false);
 const dialogControl =
   useTemplateRef<InstanceType<typeof SituateDialog>>("dialogControl");
 const dialog = computed(() => dialogControl.value?.element);
-const width = ref(1200);
-const narrow = computed(() => props.mobile || width.value < 660);
+const area = ref({ x: 0, y: 0, width: 1200, height: 0 });
+const division = ref<string>();
+const foldingDisplay = ref(false);
+const bar = ref<string>();
+const display = computed(() => displayDivision(division.value));
+const headerInsets = computed(() =>
+  props.mobile ? tabBarInsets(area.value, display.value, bar.value) : undefined,
+);
+const presentation = computed(() =>
+  props.mobile
+    ? mobilePresentation(tab.value?.layout, area.value, display.value)
+    : { narrow: area.value.width < 660 },
+);
+const narrow = computed(() => presentation.value.narrow);
+const windowStyle = computed(() => {
+  const { left, right, bookEdge } = presentation.value;
+  const reserved = headerInsets.value;
+  return {
+    "--bar-left": reserved ? `${reserved.left}px` : undefined,
+    "--bar-right": reserved ? `${reserved.right}px` : undefined,
+    "--bar-top": reserved ? `${reserved.top}px` : undefined,
+    "--division-left": left ? `${left}px` : undefined,
+    "--division-right": right ? `${right}px` : undefined,
+    "--book-edge": bookEdge
+      ? `${bookEdge - (reserved?.left ?? 0)}px`
+      : undefined,
+  };
+});
 const multipleTabs = computed(() => props.state.tabs.length > 1);
 const paneIds = computed(() => (tab.value ? paneOrder(tab.value.layout) : []));
 function paneUnread(pane: Pane) {
@@ -195,6 +222,7 @@ const title = computed(() =>
       : t("layoutUi.allTabs"),
 );
 let observer: ResizeObserver | undefined;
+let displayObserver: MutationObserver | undefined;
 let returnFocus: HTMLElement | null = null;
 let tabsObserver: ResizeObserver | undefined;
 let tabsFrame = 0;
@@ -212,11 +240,43 @@ function revealActiveTab() {
     ?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 onMounted(() => {
+  if (props.mobile) {
+    const readDisplay = () => {
+      const { displayDivision, displayBar } = document.documentElement.dataset;
+      division.value = displayDivision;
+      if (display.value) foldingDisplay.value = true;
+      bar.value = displayBar;
+      // Switching Split View sides can move the workspace without resizing it.
+      if (observer && root.value) {
+        observer.unobserve(root.value);
+        observer.observe(root.value);
+      }
+    };
+    displayObserver = new MutationObserver(readDisplay);
+    displayObserver.observe(document.documentElement, {
+      attributeFilter: ["data-display-division", "data-display-bar"],
+    });
+    readDisplay();
+  }
   observer = new ResizeObserver(([entry]) => {
     if (!entry) return;
     cancelAnimationFrame(widthFrame);
     widthFrame = requestAnimationFrame(() => {
-      width.value = entry.contentRect.width;
+      const box = entry.target.getBoundingClientRect();
+      const { x, y, width, height } = entry.contentRect;
+      // Full-bleed panes absorb the bottom inset only while compact. Measure
+      // against the height available after tiling in either presentation.
+      const edge = props.mobile
+        ? getComputedStyle(entry.target).getPropertyValue(
+            "--workspace-edge-bottom",
+          )
+        : "";
+      area.value = {
+        x: box.left + (x ?? 0),
+        y: box.top + (y ?? 0),
+        width,
+        height: height - (Number.parseFloat(edge) || 0),
+      };
     });
   });
   if (root.value) observer.observe(root.value);
@@ -233,6 +293,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   observer?.disconnect();
+  displayObserver?.disconnect();
   tabsObserver?.disconnect();
   cancelAnimationFrame(tabsFrame);
   cancelAnimationFrame(widthFrame);
@@ -727,6 +788,7 @@ watch(
   { flush: "post" },
 );
 defineExpose({
+  headerInsets,
   back,
   focusPaneHeader,
   promptRename() {
@@ -758,7 +820,13 @@ defineExpose({
   <main
     ref="root"
     class="topic-window"
-    :class="{ 'narrow-tabs': narrow, 'lone-pane': lonePane }"
+    :class="{
+      'narrow-tabs': narrow,
+      'lone-pane': lonePane,
+      'book-tabs': presentation.bookEdge,
+      'inset-tabs': headerInsets,
+    }"
+    :style="windowStyle"
     @keydown.esc="dragging = null"
   >
     <header class="tab-header" :class="{ 'mobile-topbar': narrow }">
@@ -1049,6 +1117,7 @@ defineExpose({
             :key="tab.id"
             :panes="pagerPanes"
             :active="tab.activePaneId"
+            :paired="mobile && foldingDisplay"
             @select="
               recordIntent({
                 type: 'select-pane',
@@ -1086,6 +1155,7 @@ defineExpose({
             :tab="item"
             :visible="item.id === tab?.id"
             :single="showsSinglePane(item)"
+            :fixed-split="item.id === tab?.id ? presentation.split : undefined"
             :focused-pane-id="displayedPaneId(item)"
             :title-for="titleFor"
             :dragging="item.id === tab?.id ? dragging : null"
@@ -1387,18 +1457,43 @@ defineExpose({
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding-top: var(--app-safe-area-top, env(safe-area-inset-top, 0px));
+  --top-inset: var(--app-safe-area-top, env(safe-area-inset-top, 0px));
+  --tab-height: var(--workspace-bar-height, 56px);
+  padding-top: var(--top-inset);
   background: var(--app-themed-paper, var(--situate-surface));
+}
+.inset-tabs {
+  padding-top: max(var(--bar-top), calc(var(--top-inset) - var(--tab-height)));
+}
+.inset-tabs .tab-header {
+  min-height: var(--tab-height);
+  padding-left: calc(var(--bar-left) + var(--situate-space-3));
+  padding-right: calc(var(--bar-right) + var(--situate-space-3));
 }
 .tab-header {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
-  min-height: 56px;
+  min-height: var(--tab-height);
   padding: 0 var(--situate-space-3);
   gap: var(--situate-space-1);
   border-bottom: 1px solid var(--situate-line);
   background: var(--situate-surface);
+}
+.tab-header,
+.topic-workarea {
+  margin-left: var(--division-left, 0px);
+  margin-right: var(--division-right, 0px);
+}
+.book-tabs .tab-navigation {
+  max-width: calc(var(--book-edge) - 72px);
+  margin-right: auto;
+}
+.book-tabs .topic-tab-select {
+  padding-inline: var(--situate-space-2);
+}
+.book-tabs .topic-tab:not(.selected) .tab-close {
+  display: none;
 }
 .tab-navigation,
 .mobile-tabs,

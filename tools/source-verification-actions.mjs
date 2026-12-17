@@ -160,7 +160,11 @@ export function checkPullRequestStatus(plan, execute) {
       parent,
       appImpact: selection.appImpact,
       lanes,
-      ...verifyStatus(api, pull, lanes),
+      ...verifyStatus(
+        api,
+        pull,
+        selection.iosSimulator ? [...lanes, "iOS Simulator smoke"] : lanes,
+      ),
     });
     previous = commit;
   }

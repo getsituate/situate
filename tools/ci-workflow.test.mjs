@@ -75,12 +75,96 @@ test("Verify requires the iOS simulator smoke when iOS build inputs change", () 
     shared,
     /ios-simulator-result: \$\{\{ steps\.ios-simulator\.outcome \}\}/,
   );
-  assert.match(ios, /name: iOS Simulator smoke/);
+  assert.match(ios, /name: iOS Simulator smoke\n/);
   assert.match(ios, /run: bash tools\/verify-ios-simulator\.sh/);
   assert.doesNotMatch(
     ios,
     /continue-on-error|secrets\.|environment:|actions\/upload-|contents: write/,
   );
+});
+
+test("the simulator gate runs the requested journeys and fails if the Duo is missing or fails", (t) => {
+  if (spawnSync("jq", ["--version"]).error?.code === "ENOENT")
+    return t.skip("jq is not installed");
+  const dir = mkdtempSync(join(tmpdir(), "ios-gate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, "verify-ios-simulator.sh");
+  writeFileSync(
+    script,
+    readFileSync(new URL("./verify-ios-simulator.sh", import.meta.url)),
+  );
+  writeFileSync(
+    join(dir, "ios-build-tools.sh"),
+    `
+ios_tools=$PWD
+ios_toolchain=test
+VOLTA_HOME=$PWD
+xcodebuildmcp() { echo "$INVENTORY"; }
+xcrun() { echo "$@" >> calls; return "$SHUTDOWN_STATUS"; }
+fetch_ios_tool() { : > "$2"; }
+rustup() { :; }
+node() {
+  case "$1" in
+    tools/npm-ci.mjs) ;;
+    tools/run-coordinated.mjs) echo kit ;;
+    client/scripts/test-native-ios.mjs)
+      echo "$@" >> calls
+      if [[ "$*" == *--duo* ]]; then
+        command -v duoctl >/dev/null
+        return "$DUO_STATUS"
+      fi ;;
+    *) exit 2 ;;
+  esac
+}
+`,
+  );
+  const ipad = {
+    name: "iPad (A16)",
+    runtime: "iOS 27.2",
+    simulatorId: "ipad",
+    isAvailable: true,
+    state: "Shutdown",
+  };
+  const duo = {
+    ...ipad,
+    name: "iPhone Duo",
+    simulatorId: "duo",
+    runtime: "iOS 27.2.iPhone19.4",
+  };
+  function run(simulators, status = 0, shutdown = 0) {
+    return spawnSync("bash", [script], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        INVENTORY: JSON.stringify({ didError: false, data: { simulators } }),
+        DUO_STATUS: String(status),
+        SHUTDOWN_STATUS: String(shutdown),
+      },
+    });
+  }
+  const verify = run([ipad, duo]);
+  assert.equal(verify.status, 0, verify.stderr);
+  const calls = () =>
+    readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+  assert.equal(calls().length, 3);
+  assert.match(
+    calls()[0],
+    /--simulator-id ipad --shell-kit kit --shell-worker/,
+  );
+  assert.equal(calls()[1], "simctl shutdown ipad");
+  assert.match(calls()[2], /--simulator-id duo --duo/);
+  assert.equal(run([ipad, duo], 0, 9).status, 9);
+  assert.equal(calls().at(-1), "simctl shutdown ipad");
+  assert.equal(run([ipad, duo], 7).status, 7);
+  for (const inventory of [[ipad], [duo, duo], [{ ...duo, state: "Booted" }]]) {
+    const rejected = run(inventory);
+    assert.notEqual(rejected.status, 0);
+    assert.match(
+      rejected.stderr,
+      /Expected one available, shut-down iPhone Duo/,
+    );
+  }
 });
 
 test("every desktop release also builds and uploads the iOS beta on the existing ARM64 runner", () => {

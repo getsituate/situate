@@ -114,9 +114,9 @@ for kind,relative in [("data","Data/Application"),("bundle","Bundle/Application"
    if metadata.get("MCMMetadataIdentifier")==bundle: found[kind].append(str(pathlib.Path(entry.path).resolve()))
   finally: os.close(fd)
 print(json.dumps(found))`;
-export async function inspectContainers(base, execute = run) {
+export async function inspectContainers(base, execute = run, bundle = BUNDLE) {
   try {
-    const output = await execute("python3", ["-c", CONTAINERS, base, BUNDLE], {
+    const output = await execute("python3", ["-c", CONTAINERS, base, bundle], {
       capture: true,
     });
     const result = JSON.parse(output);
@@ -996,6 +996,13 @@ export function nativeFailureStage(stage) {
     "attachments",
     "references",
     "presentation",
+    "duo-split",
+    "duo-open",
+    "duo-book",
+    "duo-close",
+    "duo-restore",
+    "duo-menus",
+    "duo-verified",
     "workspace-close",
     "workspace-close-snapshot",
     "workspace-close-submit",
@@ -1232,6 +1239,7 @@ export async function launchPhase(
     simulatorId,
     supervisor,
     phase,
+    duo = false,
     shellWorker = false,
     execute = run,
     onTiming,
@@ -1249,6 +1257,7 @@ export async function launchPhase(
         SITUATE_NATIVE_IOS_RUN_ID: runId,
         SITUATE_NATIVE_IOS_LAUNCH_ID: launchId,
         SITUATE_NATIVE_IOS_PHASE: phase,
+        ...(duo && { SITUATE_NATIVE_IOS_DUO: "1" }),
         SITUATE_NATIVE_IOS_PROVIDER: provider.url,
         SITUATE_NATIVE_IOS_TOKEN: provider.token,
         SITUATE_NATIVE_IOS_SUPERVISOR: supervisor,
@@ -1336,6 +1345,28 @@ export async function launchPhase(
     return report;
   });
   const controls = (async () => {
+    if (duo) {
+      for (const [checkpoint, pose] of [
+        ["duo-open", "open"],
+        ["duo-book", "half"],
+        ["duo-close", "close"],
+        ["duo-restore", "open"],
+      ]) {
+        while (
+          !appCheckpoints(container, launchId).some(
+            ({ stage }) => stage === checkpoint,
+          )
+        )
+          await delay(100, undefined, { signal: running });
+        setStage(checkpoint);
+        await execute("duoctl", ["-d", simulatorId, pose], {
+          capture: true,
+          env: simulatorEnvironment(),
+          signal: running,
+        });
+      }
+      return;
+    }
     if (phase !== "exercise") return;
     const native = {
       apple,
@@ -1599,7 +1630,7 @@ export function smokeCoordinationEnvironment(
   return child;
 }
 
-function simulatorContainers(simulatorId) {
+export function simulatorContainers(simulatorId) {
   return join(
     realpathSync(userInfo().homedir),
     "Library/Developer/CoreSimulator/Devices",
@@ -1757,6 +1788,7 @@ export async function nativeIos(
     signal,
     shellKit,
     shellWorker = false,
+    duo = false,
     timeoutMs = smokeTimeoutMs(),
     execute = run,
     appleFactory = (environment, signal) => new AppleTools(environment, signal),
@@ -1833,6 +1865,8 @@ export async function nativeIos(
       simulatorId,
       managed ? ["Booted", "Booting", "Shutdown"] : undefined,
     );
+    if (duo && !selected.name?.includes("iPhone Duo"))
+      fail("--duo requires an iPhone Duo simulator.");
     if (selected.state === "Booting")
       await waitForSimulatorBoot(apple, simulatorId, signal);
     if (journal)
@@ -1955,6 +1989,15 @@ export async function nativeIos(
       };
       journal.write(runRecord);
     }
+    if (duo) {
+      await measure("duo-cover", () =>
+        execute("duoctl", ["-d", simulatorId, "close"], {
+          capture: true,
+          env: environment,
+          signal,
+        }),
+      );
+    }
     controllerStage = "install-app";
     await measure("app-install", () =>
       apple.call("install_app_sim", { appPath, simulatorId }),
@@ -2000,6 +2043,7 @@ export async function nativeIos(
           simulatorId,
           supervisor,
           phase,
+          duo: duo && phase === "reopen",
           shellWorker,
           execute,
           onTiming,
@@ -2169,13 +2213,14 @@ if (
         "register-simulator": { type: "string" },
         "shell-kit": { type: "string" },
         "shell-worker": { type: "boolean" },
+        duo: { type: "boolean" },
         timeout: { type: "string" },
         help: { type: "boolean" },
       },
     });
     if (values.help)
       console.log(
-        "Usage: node client/scripts/test-native-ios.mjs [--simulator-id UUID] [--timeout SECONDS] [--shell-kit DIRECTORY [--shell-worker]]\n       node client/scripts/test-native-ios.mjs --register-simulator UUID\n\nRegister one dedicated iOS simulator for repeated runs. An explicit unregistered simulator must have no existing smoke app or data container. A shell kit adds agent shell checks; --shell-worker requires iOS 26 or newer.",
+        "Usage: node client/scripts/test-native-ios.mjs [--simulator-id UUID] [--timeout SECONDS] [--duo] [--shell-kit DIRECTORY [--shell-worker]]\n       node client/scripts/test-native-ios.mjs --register-simulator UUID\n\nRegister one dedicated iOS simulator for repeated runs. An explicit unregistered simulator must have no existing smoke app or data container. Use --duo with duoctl on PATH for an iPhone Duo fold cycle. A shell kit adds agent shell checks; --shell-worker requires iOS 26 or newer.",
       );
     else {
       const registering = values["register-simulator"] !== undefined;
@@ -2223,6 +2268,7 @@ if (
               simulatorId,
               shellKit: values["shell-kit"],
               shellWorker: values["shell-worker"],
+              duo: values.duo,
               timeoutMs,
               onTiming: (event) => console.error(JSON.stringify(event)),
               signal: AbortSignal.any([

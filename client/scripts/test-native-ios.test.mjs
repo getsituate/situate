@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { createFixture, fixtureTargets } from "./ios-fixture.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdtempSync,
@@ -691,6 +692,288 @@ test("simulator selection requires a UUID and never accepts a shell or implicit 
     "../device",
   ])
     assert.throws(() => validateSimulator(value));
+});
+
+test("fixtures target only booted iOS devices with this checkout's app and a local Documents directory", async (t) => {
+  const root = directory(t);
+  const paths = { native: root, id: "here", root };
+  writeFileSync(join(root, "tauri.conf.json"), '{"identifier":"example.app"}');
+  const device = {
+    name: "Phone",
+    runtime: "iOS 27.3",
+    simulatorId: randomUUID().toUpperCase(),
+    isAvailable: true,
+    state: "Booted",
+  };
+  const reserved = randomUUID().toUpperCase();
+  const devices = [
+    { ...device, simulatorId: reserved },
+    { ...device, state: "Shutdown" },
+    { ...device, runtime: "watchOS 27" },
+    { ...device, isAvailable: false },
+    device,
+  ];
+  const list = () =>
+    fixtureTargets(paths, devices, reserved, (id) => {
+      assert.equal(id, device.simulatorId);
+      return root;
+    });
+  for (const id of [BUNDLE, "example.app", "example.app.dev.wother"]) {
+    metadata(root, "Bundle", id);
+    metadata(root, "Data", id);
+  }
+  const data = metadata(root, "Data", "example.app.dev.where");
+  const documents = join(data, "Documents");
+  mkdirSync(documents);
+  assert.deepEqual(await list(), []);
+  metadata(root, "Bundle", "example.app.dev.where");
+  const targets = await list();
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].documents, documents);
+  assert.match(targets[0].label, /Phone · iOS 27.3/);
+  assert.equal(targets[0].bundle, "example.app.dev.where");
+  await assert.rejects(
+    createFixture(paths, () => targets, reserved, null, "Other"),
+    /unavailable/,
+  );
+  rmSync(documents, { recursive: true });
+  symlinkSync(root, documents);
+  await assert.rejects(list(), /Documents folder/);
+});
+
+function simulatorFixture(t) {
+  const root = directory(t);
+  const documents = join(root, "Documents");
+  const bundle = "example.app.dev.where";
+  const target = { id: randomUUID(), label: "Phone", documents, bundle };
+  const support = join(root, "Library", "Application Support", bundle);
+  const registry = join(support, "workspaces-v1.json");
+  mkdirSync(documents);
+  mkdirSync(support, { recursive: true });
+  const generated = [];
+  const binary = join(root, "custom-build", "situate-fixtures");
+  let running = false;
+  function execute(program, args, options) {
+    if (program === "/usr/bin/xcrun") {
+      assert.deepEqual(args, [
+        "simctl",
+        "spawn",
+        target.id,
+        "launchctl",
+        "list",
+      ]);
+      return {
+        status: 0,
+        stdout: `PID\tStatus\tLabel\n127\t0\tUIKitApplication:${bundle}other[123]\n${running ? "123" : "-"}\t0\tUIKitApplication:${bundle}[abc][rb-legacy]\n`,
+      };
+    }
+    assert.equal(options.cwd, root);
+    if (program === "cargo") {
+      assert.equal(args[0], "build");
+      assert.ok(args.includes("--locked"));
+      return {
+        status: 0,
+        stdout: [
+          {
+            reason: "compiler-artifact",
+            target: { name: "dependency", kind: ["bin"] },
+            executable: "wrong",
+          },
+          {
+            reason: "compiler-artifact",
+            target: { name: "situate-fixtures", kind: ["bin"] },
+            executable: binary,
+          },
+          { reason: "build-finished", success: true },
+        ]
+          .map((message) => JSON.stringify(message))
+          .join("\n"),
+      };
+    }
+    assert.equal(program, binary);
+    generated.push(args);
+    const marker = join(args[2], args.at(-1), ".situate");
+    mkdirSync(marker, { recursive: true });
+    writeFileSync(
+      join(marker, "workspace.json"),
+      JSON.stringify({ version: 1, id: randomUUID() }),
+    );
+    return { status: 0 };
+  }
+  return {
+    root,
+    registry,
+    documents,
+    generated,
+    execute,
+    setRunning(value) {
+      running = value;
+    },
+    target,
+    binary,
+    run: (name, template = "another-template", invoke = execute) =>
+      createFixture(
+        { root },
+        () => [target],
+        target.id,
+        template,
+        name,
+        invoke,
+      ),
+  };
+}
+
+test("the generator uses the current container when Xcode reinstalls the app during compilation", async (t) => {
+  const { root, target, generated, execute, registry } = simulatorFixture(t);
+  const next = join(root, "replacement");
+  const documents = join(next, "Documents");
+  let installed = target;
+  await createFixture(
+    { root },
+    () => [installed],
+    target.id,
+    "used-workspace",
+    "Garden",
+    (...args) => {
+      const result = execute(...args);
+      if (args[0] === "cargo") {
+        rmSync(target.documents, { recursive: true });
+        mkdirSync(documents, { recursive: true });
+        mkdirSync(join(next, "Library"));
+        installed = { ...target, documents };
+      }
+      return result;
+    },
+  );
+  assert.deepEqual(generated, [
+    ["create", "used-workspace", documents, "Garden"],
+  ]);
+  assert.equal(existsSync(target.documents), false);
+  assert.equal(existsSync(registry), false);
+  const updated = join(
+    next,
+    "Library",
+    "Application Support",
+    target.bundle,
+    "workspaces-v1.json",
+  );
+  assert.equal(JSON.parse(readFileSync(updated)).known[0].handle, "Garden");
+});
+
+test("creating a simulator fixture updates only the known list and allows idempotent registration", async (t) => {
+  const { registry, documents, run, generated } = simulatorFixture(t);
+  const other = {
+    id: "ios-documents:Prior",
+    name: "Prior",
+    handle: "Prior",
+    kind: "ios-documents",
+    display: "Prior",
+  };
+  writeFileSync(
+    registry,
+    JSON.stringify({ version: 1, known: [other], restore: [other] }),
+  );
+  await run("My test");
+  await run("My test", null);
+  assert.deepEqual(generated, [
+    ["create", "another-template", documents, "My test"],
+  ]);
+  assert.deepEqual(JSON.parse(readFileSync(registry)), {
+    version: 1,
+    restore: [other],
+    known: [
+      other,
+      {
+        id: "ios-documents:My test",
+        name: "My test",
+        handle: "My test",
+        kind: "ios-documents",
+        display:
+          '{"key":"native.provider.documents.path","params":{"path":"My test"}}',
+      },
+    ],
+  });
+});
+
+test("registration leaves a running app alone, including a launch during creation", async (t) => {
+  const { registry, run, generated, execute, setRunning, binary } =
+    simulatorFixture(t);
+  await assert.rejects(
+    run("Busy", "template", (...args) => {
+      const result = execute(...args);
+      if (args[0] === "cargo") setRunning(true);
+      return result;
+    }),
+    /Stop Situate/,
+  );
+  setRunning(false);
+  await assert.rejects(
+    run("Unknown", "template", (...args) =>
+      args[0] === "cargo" ? execute(...args) : { status: 1 },
+    ),
+    /Cannot verify/,
+  );
+  await assert.rejects(
+    run("Malformed", "template", (...args) =>
+      args[0] === "cargo"
+        ? execute(...args)
+        : { status: 0, stdout: "PID Status Label\n123 0     \n456 0 Other" },
+    ),
+    /Cannot read the simulator process list/,
+  );
+  assert.equal(generated.length, 0);
+  await assert.rejects(
+    run("Existing", "template", (...args) => {
+      const result = execute(...args);
+      if (args[0] === binary) setRunning(true);
+      return result;
+    }),
+    /could not add.*Stop Situate/,
+  );
+  assert.equal(existsSync(registry), false);
+  setRunning(false);
+  await run("Existing", null);
+  const state = JSON.parse(readFileSync(registry));
+  assert.deepEqual(state.restore, []);
+  assert.equal(state.known[0].handle, "Existing");
+  assert.equal(generated.length, 1);
+});
+
+test("invalid registry data, generation failure and linked folders never replace simulator state", async (t) => {
+  const { root, registry, documents, run, generated, execute, binary } =
+    simulatorFixture(t);
+  for (const invalid of [
+    "{",
+    '{"version":2,"known":[],"restore":[]}',
+    '{"version":1,"known":[],"restore":[{}]}',
+    '{"version":1,"known":[{}],"known":[],"restore":[]}',
+    '{"version":1,"known":[],"restore":[],"extra":false}',
+    String.raw`{"version":1,"known":[{"id":"a","\u0069d":"b","handle":"a","kind":"local","name":"A","display":"A"}],"restore":[]}`,
+  ]) {
+    writeFileSync(registry, invalid);
+    await assert.rejects(run("Skip"));
+    assert.equal(readFileSync(registry, "utf8"), invalid);
+  }
+  rmSync(registry);
+  await assert.rejects(
+    run("Unbuilt", "template", () => ({ status: 1 })),
+    /build/,
+  );
+  await assert.rejects(
+    run("Partial", "template", (...args) =>
+      args[0] === binary ? { status: 1 } : execute(...args),
+    ),
+    /generator/,
+  );
+  await assert.rejects(run("../outside", null), /not a path/);
+  mkdirSync(join(root, ".situate"));
+  symlinkSync(root, join(documents, "Linked"));
+  await assert.rejects(run("Linked", null), /workspace folder/);
+  assert.equal(existsSync(registry), false);
+  symlinkSync(join(root, "unused"), registry);
+  await assert.rejects(run("Skip"), /Unsafe/);
+  assert.equal(existsSync(join(root, "unused")), false);
+  assert.deepEqual(generated, []);
 });
 
 test("container inspection returns only exact smoke metadata and never opens app contents", async (t) => {

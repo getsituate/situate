@@ -114,6 +114,7 @@ import {
   cancelConnection,
   type AiState,
 } from "../ai/model";
+import { changeDuo, type DuoAction } from "./platform/duo";
 import { createPlatformState, type PlatformState } from "./platform/model";
 import { reconcile } from "./reconcile";
 import {
@@ -151,12 +152,26 @@ import {
   type RecoveryState,
 } from "../error-recovery/model";
 
+import {
+  applyTrip,
+  createTrip,
+  tripIds,
+  copy as tripCopy,
+  type Trip,
+  type TripAction,
+} from "../duo-trip/model";
+
 export const scenarios = [
   ...recoveryScenarios,
   ...callbackScenarios,
   ...updateScenarios,
   ...dictationScenarios,
   ...componentScenarios,
+  ...tripIds.map((id) => ({
+    id,
+    label: tripCopy.states[id],
+    group: "Interface" as const,
+  })),
   ...tabScenarios,
   ...documentScenarios,
   ...(
@@ -359,11 +374,13 @@ export interface Simulation {
   completion: { request: string; ok: boolean } | null;
   lastAction: string;
   components: ComponentLibraryState;
+  trip: Trip | null;
   feature:
     | "recovery"
     | "auth-callback"
     | "dictation"
     | "components"
+    | "duo-trip"
     | "first-entry"
     | "setup-conversation"
     | "first-day"
@@ -411,6 +428,7 @@ export type Command =
   | { type: "dictation-settings" }
   | { type: "dictation-file-error"; value: boolean }
   | { type: "dictation-confirm"; discard: boolean }
+  | { type: "trip"; action: TripAction }
   | { type: "components"; patch: Partial<ComponentLibraryState> }
   | { type: "tabs"; action: TabsAction }
   | { type: "first-entry"; action: FirstEntryAction }
@@ -451,6 +469,7 @@ export type Command =
   | { type: "navigation"; state: NavigationState; base?: NavigationState }
   | { type: "editor"; state: EditorState; base?: EditorState }
   | { type: "ai"; state: AiState; base?: AiState }
+  | { type: "duo"; action: DuoAction }
   | { type: "environment"; state: PlatformState }
   | { type: "feature"; feature: Simulation["feature"] }
   | { type: "sidebar"; collapsed: boolean }
@@ -537,6 +556,7 @@ export function createSimulation(
     lastAction: "",
     feature: "workspace",
     components: createComponentLibraryState(scenario),
+    trip: createTrip(scenario),
     tabs: createTabsState(scenario),
     tabsByWorkspace: {},
     documents: createDocumentsState(canonicalScenario(scenario)),
@@ -585,6 +605,7 @@ export function createSimulation(
       "This folder is not a Situate workspace. Choose an existing workspace folder.";
   if (scenario.startsWith("setup-conversation-"))
     state.feature = "setup-conversation";
+  if (state.trip) state.feature = "duo-trip";
   if (scenario.startsWith("components-")) state.feature = "components";
   if (scenario.startsWith("auth-callback-")) state.feature = "auth-callback";
   if (scenario.startsWith("recovery-")) state.feature = "recovery";
@@ -1412,6 +1433,9 @@ export function reduceSimulation(
       state.settings.page = "dictation";
       state.settings.detail = true;
       break;
+    case "trip":
+      if (state.trip) applyTrip(state.trip, command.action);
+      break;
     case "components":
       state.components = { ...state.components, ...command.patch };
       break;
@@ -1674,6 +1698,9 @@ export function reduceSimulation(
         state.firstEntry.modelId = "";
         state.firstEntry.attempt++;
       }
+      break;
+    case "duo":
+      state.environment = changeDuo(state.environment, command.action);
       break;
     case "environment":
       state.environment = command.state;

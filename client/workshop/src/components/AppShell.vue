@@ -43,8 +43,8 @@ function openWorkspace(id: string): void {
   emit("openWorkspace", id);
 }
 
-const media = window.matchMedia("(min-width: 1184px)");
-const wide = ref(media.matches);
+const shell = useTemplateRef<HTMLElement>("shell");
+const wide = ref(false);
 const navigationOpen = ref(false);
 const navigationId = useId();
 const drawer = useTemplateRef<InstanceType<typeof SituateDialog>>("drawer");
@@ -76,8 +76,8 @@ function syncNavigationState(): void {
   navigationOpen.value = drawer.value?.element?.open ?? false;
 }
 
-async function updateLayout(event: MediaQueryListEvent): Promise<void> {
-  wide.value = event.matches;
+async function updateLayout(width: number): Promise<void> {
+  wide.value = width >= 1184;
   if (wide.value && drawer.value?.element?.open) {
     closeNavigation();
     await nextTick();
@@ -89,21 +89,31 @@ async function updateLayout(event: MediaQueryListEvent): Promise<void> {
   }
 }
 
-const onLayoutChange = (event: MediaQueryListEvent) => {
-  void updateLayout(event);
-};
-onMounted(() => media.addEventListener("change", onLayoutChange));
+let observer: ResizeObserver | undefined;
+onMounted(() => {
+  if (!shell.value) return;
+  void updateLayout(shell.value.clientWidth);
+  observer = new ResizeObserver(([entry]) => {
+    if (entry) void updateLayout(entry.contentRect.width);
+  });
+  observer.observe(shell.value);
+});
 
 onBeforeUnmount(() => {
-  media.removeEventListener("change", onLayoutChange);
+  observer?.disconnect();
   drawer.value?.element?.close();
 });
 </script>
 
 <template>
   <div
+    ref="shell"
     class="app-shell"
-    :class="{ 'sidebar-collapsed': collapsed, 'has-footer': $slots.footer }"
+    :class="{
+      wide,
+      'sidebar-collapsed': collapsed,
+      'has-footer': $slots.footer,
+    }"
   >
     <aside v-if="!collapsed" class="desktop-sidebar">
       <AppSidebar
@@ -229,15 +239,10 @@ onBeforeUnmount(() => {
   background: var(--situate-ink);
   opacity: 0.35;
 }
-@media (min-width: 1184px) {
-  .desktop-sidebar {
-    display: block;
-  }
-  .app-shell {
-    grid-template-columns: 272px minmax(0, 1fr);
-  }
-  .app-shell.sidebar-collapsed {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.app-shell.wide > .desktop-sidebar {
+  display: block;
+}
+.app-shell.wide:not(.sidebar-collapsed) {
+  grid-template-columns: 272px minmax(0, 1fr);
 }
 </style>

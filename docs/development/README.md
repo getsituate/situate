@@ -226,6 +226,15 @@ Click an action to run it, a run to inspect it, or the visible buttons to stop, 
 
 Press `f` in the development console to open **Fixtures**. **New workspace → Full Workspace** creates a real workspace with completed onboarding, nested notes and tasks, three conversations, and enabled sample plugins. Open the long **Spring open day** conversation to test scrolling, or open **Garden board** to try a plugin view that reads from a sample calendar connection and document source. The samples run offline and need no accounts. The console prints the new workspace path without building or starting the desktop client. Start the client separately and open that folder in Situate.
 
+On macOS, use **Fixtures → New workspace in iOS Simulator** (`f`, then `3`) to create a workspace in the development app’s Documents folder. First [run this checkout in Xcode](../../client/README.md#develop-in-xcode), then stop the app with **⌘.** and leave the simulator running. The console uses the Homebrew installation of `xcodebuildmcp` in `/opt/homebrew/bin` or `/usr/local/bin` to list running iOS simulators with this checkout’s app installed, excluding the registered smoke simulator. Select a device, choose a template and enter a name. After creation, start the app with **⌘R** and select the new workspace from the list. The console adds it to the list without changing which workspaces reopen at startup.
+
+To add a previously generated workspace without recreating it, stop the app and run these commands from the repository root. Use the simulator ID from the first command and the workspace folder name, not the companion Documents folder.
+
+```sh
+node client/scripts/ios-fixture.mjs list
+node client/scripts/ios-fixture.mjs register <simulator-uuid> "My test workspace"
+```
+
 Full Workspace also creates a sibling folder named `<workspace name> Documents`. The **Garden archive** source reads that folder. Open **Documents**, search for `welcome`, and open **Volunteer welcome pack.pdf** to try the two-page preview. Clear the search to try **Garden bed map.png**. The archive reads PDF, PNG, and JPEG files in the top level of its configured folder. To point it at a different folder, set `folder` in `.situate/plugins/garden-archive/config/folder.json` in the workspace to the new absolute path.
 
 **Existing workspace → Add chat draft** adds a new conversation with an unsent draft. Confirm the full path before writing. Close the workspace in every client first. If the workspace needs migration or has never been opened, open and close it normally before applying the fixture; the fixture runner does not migrate existing workspaces. Set `SITUATE_TEST_WORKSPACES_DIR` in the checkout’s private `.env` and restart the console to change the default from `~/Documents`. An exported value takes precedence; an empty value keeps the default. **Enter path** accepts a workspace outside that folder.

@@ -14,6 +14,7 @@ import { t } from "@situate/localization";
 const props = defineProps<{
   panes: { id: string; title: string; unread?: boolean }[];
   active: string;
+  paired?: boolean;
 }>();
 const emit = defineEmits<{ select: [id: string] }>();
 const viewport = ref<HTMLElement>();
@@ -26,9 +27,12 @@ const index = computed(() =>
     props.panes.findIndex((pane) => pane.id === props.active),
   ),
 );
+const pair = computed(() => props.paired && props.panes.length === 2);
 const step = computed(() => width.value * 0.5);
 const translation = computed(
-  () => width.value * 0.25 - index.value * step.value + displacement.value,
+  () =>
+    (pair.value ? 0 : width.value * 0.25 - index.value * step.value) +
+    displacement.value,
 );
 const summary = computed(() => position(index.value));
 let gesture: { pointer: number; x: number; y: number } | null = null;
@@ -180,6 +184,7 @@ onBeforeUnmount(() => {
     >
       <div
         class="pager-track"
+        :class="{ pair }"
         :style="{ transform: `translateX(${translation}px)` }"
       >
         <SituateButton
@@ -200,7 +205,7 @@ onBeforeUnmount(() => {
           <UnreadDot v-if="pane.unread && at > index" />
           <span data-localization-content="user">{{ pane.title }}</span
           ><small
-            v-if="at === index"
+            v-if="at === index && !pair"
             class="pager-position"
             aria-hidden="true"
             >{{
@@ -263,6 +268,10 @@ onBeforeUnmount(() => {
 .pager-track button[aria-current="true"] {
   color: var(--situate-ink);
   font-weight: 600;
+}
+.pager-track.pair button[aria-current="true"] {
+  background: var(--situate-accent-soft, var(--situate-lilac));
+  color: var(--situate-accent-strong, var(--situate-violet-deep));
 }
 .pager-track button:focus:where(html:not([data-input-modality="pointer"]) *) {
   outline-offset: var(--situate-focus-offset);

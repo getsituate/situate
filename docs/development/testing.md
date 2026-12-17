@@ -439,14 +439,14 @@ The [Diagnostics workflow](../../.github/workflows/diagnostics.yml) offers the p
 
 ## Native iOS application journey
 
-For changes to shared app or iOS build inputs, **iOS Simulator smoke** must pass for [PR verification](../../.github/workflows/verify.yml) to succeed. The shared ARM64 macOS job uses the `xcode-27` runner, Xcode 27.2 and an iPad (A16) simulator running iOS 27.2. The shell runs in a separate worker process. This tests the debug Simulator build, not the signed TestFlight build.
+For changes to shared app or iOS build inputs, [PR verification](../../.github/workflows/verify.yml) requires both simulator journeys. The shared `xcode-27` runner uses Xcode 27.2 and iOS 27.2 to test the shell worker on an iPad (A16) and the [fold cycle on an iPhone Duo](#iphone-duo-workspace). [Release creation](../../.github/workflows/release-macos.yml) checks that the `iOS Simulator smoke` step passed for each affected PR’s final commit. It does not rerun these tests on the signing Mac. The journeys exercise debug builds, not the signed TestFlight build.
 
 The journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain.
 
 Register one dedicated simulator per macOS account. Choose a device without a Situate Smoke app or data container. Then run the same command from any worktree:
 
 ```sh
-xcodebuildmcp simulator list --output json
+xcodebuildmcp simulator-management list --enabled --output json
 node client/scripts/test-native-ios.mjs --register-simulator <simulator-uuid>
 node client/scripts/test-native-ios.mjs
 ```
@@ -464,6 +464,18 @@ The first launch starts with no workspaces. The test creates a workspace in **Do
 The exercise phase checks native files and Workers in a separate workspace through four fixture requests. It briefly sends the app to the background without terminating it and verifies that a schedule set to skip missed runs records the missed occurrence without running it. The final launch verifies unchanged conversation state and deletion of the run's exact credential accounts. Other simulator applications and credentials are outside the journey's authority.
 
 The test drives WebView controls, not system dialogs or the software keyboard. A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
+
+### iPhone Duo workspace
+
+To try the layout yourself, [run the app from Xcode](../../client/README.md#develop-in-xcode) on an iPhone Duo simulator running iOS 27.1 or later. Do not use the registered smoke simulator. In [Device Hub](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub), click **Closed** below the device. Open a chat, choose **… → Pane layout → Add pane to the right**, then return to the chat and select part of a draft. Click **Open**, **Partially Open**, then **Closed**. The panes should appear together, move clear of the fold, then return to the selected chat. Hold Option and drag the slider to vary the angle.
+
+For the automated fold cycle, CI downloads [duoctl 0.2.1](https://github.com/skarol/duoctl/tree/v0.2.1) and checks both source files against pinned SHA-256 digests. To run it locally, put `duoctl` on `PATH` and use a simulator without an existing smoke installation:
+
+```sh
+node client/scripts/test-native-ios.mjs --simulator-id <simulator-uuid> --duo
+```
+
+The runner closes the phone before installation. On the final launch, the app splits a tab, selects a chat draft and checks the same panes as the simulator opens flat, folds partway, closes and opens again. After reopening, it opens a new tab and checks that the tab, pane and workspace menus appear and their first available items are reachable. The `duo-verified` checkpoint follows these checks. The simulator stays open.
 
 ### iOS shell preview
 
@@ -591,7 +603,7 @@ When changing an image input, [build and publish the image locally](../../client
 
 ### iOS beta and deferred platforms
 
-The [iOS Simulator journey](#native-ios-application-journey) runs as a separate Verify check. Release creation also signs and uploads the [internal iOS beta](release-preparation.md#ios-beta-archive). Neither step establishes physical-device workflow qualification. Android and Linux desktop have no active native jobs or product packaging.
+The [iOS Simulator journeys](#native-ios-application-journey) run in the shared ARM64 Verify job. Release creation also signs and uploads the [internal iOS beta](release-preparation.md#ios-beta-archive). Neither step establishes physical-device workflow qualification. Android and Linux desktop have no active native jobs or product packaging.
 
 ## Localization checks
 

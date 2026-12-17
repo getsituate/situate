@@ -1,0 +1,19 @@
+{
+  "pose": "Device pose",
+  "target": "Target:",
+  "content": "Usable area:",
+  "split": "Split View",
+  "placeholders": "Show system placeholders",
+  "closed": "Closed",
+  "sideways": "Closed · landscape",
+  "open": "Open",
+  "portrait": "Portrait",
+  "book": "Book",
+  "seated": "Seated",
+  "tent": "Tent",
+  "left": "Left",
+  "right": "Right",
+  "full": "Full screen",
+  "rotate": "Rotate",
+  "help": "In the preview, press Ctrl + Shift and the number shown."
+}

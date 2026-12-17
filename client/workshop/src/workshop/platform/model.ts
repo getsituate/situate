@@ -1,3 +1,5 @@
+import { duoGeometry, type Placement, type Pose } from "./duo";
+
 export const profiles = [
   {
     id: "mac",
@@ -40,6 +42,13 @@ export const profiles = [
     keyboard: 260,
   },
   {
+    id: "duo",
+    label: "iPhone Duo",
+    mobile: true,
+    ...duoGeometry("closed", "full"),
+    keyboard: 260,
+  },
+  {
     id: "android",
     label: "Android",
     mobile: true,
@@ -52,10 +61,15 @@ export const profiles = [
 ] as const;
 
 export type PlatformId = (typeof profiles)[number]["id"];
-export interface PlatformState {
-  profile: PlatformId;
-  keyboardOpen: boolean;
-}
+export type PlatformState = { keyboardOpen: boolean } & (
+  | { profile: Exclude<PlatformId, "duo"> }
+  | {
+      profile: "duo";
+      pose: Pose;
+      placement: Placement;
+      showPlaceholders: boolean;
+    }
+);
 export interface ViewSize {
   width: number;
   height: number;
@@ -71,7 +85,15 @@ export function createPlatformState(
   profile: PlatformId = "mac",
 ): PlatformState {
   profileFor(profile);
-  return { profile, keyboardOpen: false };
+  return profile === "duo"
+    ? {
+        profile,
+        pose: "closed",
+        placement: "full",
+        showPlaceholders: true,
+        keyboardOpen: false,
+      }
+    : { profile, keyboardOpen: false };
 }
 
 export function selectProfile(
@@ -79,13 +101,19 @@ export function selectProfile(
   profile: PlatformId,
 ): PlatformState {
   return {
-    profile,
+    ...createPlatformState(profile),
     keyboardOpen: profileFor(profile).mobile && state.keyboardOpen,
   };
 }
 
+function geometry(state: PlatformState) {
+  return state.profile === "duo"
+    ? duoGeometry(state.pose, state.placement)
+    : { ...profileFor(state.profile), left: 0, right: 0 };
+}
+
 export function targetSize(state: PlatformState): ViewSize {
-  const { width, height } = profileFor(state.profile);
+  const { width, height } = geometry(state);
   return { width, height };
 }
 
@@ -101,16 +129,20 @@ export function contentEnvelope(
   ) {
     throw new RangeError("Viewport dimensions must be finite and nonnegative.");
   }
-  const profile = profileFor(state.profile);
+  const profile = geometry(state);
+  const left = Math.min(profile.left, size.width);
+  const right = Math.min(profile.right, size.width - left);
   const top = Math.min(profile.top, size.height);
   const bottom = Math.min(profile.bottom, size.height - top);
   const keyboard = Math.min(
-    state.keyboardOpen ? profile.keyboard : 0,
+    state.keyboardOpen ? profileFor(state.profile).keyboard : 0,
     size.height - top - bottom,
   );
   return {
-    width: size.width,
+    width: size.width - left - right,
     height: size.height - top - bottom - keyboard,
+    left,
+    right,
     top,
     bottom,
     keyboard,

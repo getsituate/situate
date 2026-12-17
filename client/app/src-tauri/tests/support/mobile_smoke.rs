@@ -502,7 +502,7 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
 pub(crate) fn mobile_smoke_info() -> Result<Value, String> {
     let run = run()?;
     Ok(
-        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"guidedWorkspace":guided_workspace(run),"onboardingToken":matches!(run.phase.as_str(), "onboarding" | "guided").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
+        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"guidedWorkspace":guided_workspace(run),"onboardingToken":matches!(run.phase.as_str(), "onboarding" | "guided").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"duo":run.phase == "reopen" && std::env::var("SITUATE_NATIVE_IOS_DUO").as_deref() == Ok("1"),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
     )
 }
 
@@ -655,6 +655,13 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "attachments"
             | "references"
             | "presentation"
+            | "duo-split"
+            | "duo-open"
+            | "duo-book"
+            | "duo-close"
+            | "duo-restore"
+            | "duo-menus"
+            | "duo-verified"
             | "workspace-close"
             | "workspace-close-snapshot"
             | "workspace-close-submit"

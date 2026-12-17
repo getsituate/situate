@@ -1,0 +1,121 @@
+{
+  "title": "iPhone Duo · Hamburg trip",
+  "states": {
+    "duo-reference": "Conversation and sources",
+    "duo-work": "Live itinerary",
+    "duo-table": "Tabletop planning",
+    "duo-desk": "Project desk",
+    "duo-collect": "Collect a travel brief"
+  },
+  "guide": {
+    "duo-reference": "Select a source in the conversation. Open the phone to read both sides, then try a follow-up question. Replies are prewritten.",
+    "duo-work": "Start the itinerary, then unfold the phone. Try stopping halfway or writing a note while the example updates arrive. No AI service is connected.",
+    "duo-table": "Try Seated. Start and stop dictation, then correct the time before moving the call. The transcript is a sample. No microphone or calendar is connected.",
+    "duo-desk": "Try Book. Check off a task and edit the notes. Close the phone while typing, then reopen it.",
+    "duo-collect": "Try Open. Drag two sources to the brief or tap to add them. Remove one before making a checklist. Only the selected examples contribute items."
+  },
+  "date": "Friday, 12 June",
+  "city": "Hamburg",
+  "chat": "Trip chat",
+  "source": "Source",
+  "references": {
+    "train": {
+      "name": "Train ticket",
+      "summary": "Berlin → Hamburg · ICE 804",
+      "detail": "Depart Berlin Hbf at 08:32. Your ticket is valid on ICE 804 only.",
+      "highlight": "Arrive at Hamburg Hbf at 10:48, platform 6.",
+      "footer": "Coach 7 · Seat 42, window",
+      "question": "Where’s my seat?",
+      "answer": "Coach 7, seat 42. You have a window seat.",
+      "task": "Board ICE 804 at 08:32 · Coach 7, seat 42"
+    },
+    "review": {
+      "name": "Studio invitation",
+      "summary": "Design review · 13:00–14:30",
+      "detail": "We’ll review the first print run together. Bring the two paper samples and your cover sketches.",
+      "highlight": "Meet at 13:00 in the courtyard studio, Hafenweg 12.",
+      "footer": "Use the green gate opposite the café.",
+      "question": "What should I bring?",
+      "answer": "Take both paper samples and your cover sketches to the studio.",
+      "task": "Bring two paper samples and the cover sketches to Hafenweg 12"
+    },
+    "hotel": {
+      "name": "Hotel confirmation",
+      "summary": "Hotel Linden · One night",
+      "detail": "Your room is reserved from Friday to Saturday. Check-in starts at 15:00.",
+      "highlight": "Leave your bags at reception from 09:00 on the day you arrive.",
+      "footer": "Breakfast is included. Check out by 11:00.",
+      "question": "When can I check in?",
+      "answer": "Your room is available from 15:00. You can leave your bags earlier.",
+      "task": "Drop bags at Hotel Linden before the review · Check in after 15:00"
+    }
+  },
+  "reference": {
+    "request": "Can I drop my bags before the design review?",
+    "reply": "Yes. Your train arrives at 10:48 and the review starts at 13:00. The hotel will hold your bags even though your room won’t be ready yet."
+  },
+  "work": {
+    "plan": "Itinerary",
+    "request": "Put Friday’s train, hotel and studio visit in my travel note.",
+    "start": "Plan Friday",
+    "stop": "Stop",
+    "resume": "Continue planning",
+    "undo": "Undo last addition",
+    "progress": [
+      "Adding the train…",
+      "Checking luggage storage…",
+      "Adding the studio visit…"
+    ],
+    "noChanges": "Stopped. Nothing was added.",
+    "paused": "Stopped. Your note keeps the entries already added.",
+    "done": "All three stops are in your travel note.",
+    "empty": "No stops yet",
+    "note": "My notes",
+    "placeholder": "Add a reminder…",
+    "steps": [
+      "Train to Hamburg",
+      "Leave bags at reception",
+      "Design review at Hafenweg 12"
+    ]
+  },
+  "table": {
+    "call": "Call with Liv",
+    "change": "Move the call",
+    "dictate": "Dictate a new time",
+    "manual": "Enter a time",
+    "listening": "Listening…",
+    "stop": "Stop dictation",
+    "cancel": "Cancel",
+    "transcript": "“Move my call with Liv to four in the afternoon.”",
+    "time": "New start time",
+    "apply": "Move call",
+    "undo": "Undo move",
+    "moved": "Call moved to {time}"
+  },
+  "desk": {
+    "tasks": "Tasks",
+    "notes": "Notes",
+    "heading": "Before the review",
+    "items": [
+      "Download the train ticket",
+      "Pack both paper samples",
+      "Print the cover sketches",
+      "Confirm the studio address"
+    ],
+    "noteTitle": "Studio notes",
+    "body": "Compare the two papers in daylight.\n\nAsk Liv about the fold on the blue cover. Can we keep the title away from the crease?",
+    "progress": "{count} of 4 done"
+  },
+  "collect": {
+    "sources": "Trip files",
+    "brief": "Travel brief",
+    "remove": "Remove {name}",
+    "empty": "Choose files for your brief",
+    "drop": "Drop files here",
+    "make": "Make checklist",
+    "edit": "Edit selection",
+    "checklist": "Travel checklist",
+    "reminder": "Personal reminder",
+    "placeholder": "Anything else to pack?"
+  }
+}

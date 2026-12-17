@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-duo-panes",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Adaptive workspace panes for the iPhone Duo internal beta only."
+}

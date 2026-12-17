@@ -12,7 +12,12 @@ import {
 import { SituateResizeHandle } from "@situate/ui";
 import { t } from "@situate/localization";
 import PaneTile from "./PaneTile.vue";
-import { dimensions, projectLayout, type LayoutBox } from "./geometry";
+import {
+  dimensions,
+  projectLayout,
+  type LayoutBox,
+  type FixedSplit,
+} from "./geometry";
 import type { ShortcutLookup } from "../shortcuts";
 import { paneOrder } from "../tree";
 import type { LayoutIntent, Pane, TopicTab } from "../model";
@@ -22,6 +27,7 @@ const props = defineProps<{
   tab: TopicTab;
   visible: boolean;
   single: boolean;
+  fixedSplit?: FixedSplit;
   focusedPaneId?: string;
   titleFor: (target: ViewTarget) => string;
   dragging: string | null;
@@ -71,7 +77,13 @@ const preview = reactive(new Map<string, number>());
 watch([() => props.tab.layout, () => props.single], () => preview.clear());
 // Panes stay siblings even when their branches in the split tree change.
 const placements = computed(() =>
-  projectLayout(props.tab.layout, size.value, minimum.value, preview),
+  projectLayout(
+    props.tab.layout,
+    size.value,
+    minimum.value,
+    preview,
+    props.fixedSplit,
+  ),
 );
 const paneDomId = (id: string) => `${instanceId}-pane-${id}`;
 function position({ x, y, width, height }: LayoutBox) {

@@ -443,6 +443,15 @@ const shell = useTemplateRef<HTMLElement>("shell");
 const archiveFeedback = ref("");
 const archiveError = ref<{ id: string; archived: boolean }>();
 const layout = useTemplateRef<InstanceType<typeof WorkspaceLayout>>("layout");
+const drawerBar = computed(() => {
+  const bar = layout.value?.headerInsets;
+  // The drawer's first button starts 16px from the left edge.
+  if (!bar || bar.left > 16) return undefined;
+  return {
+    "--drawer-bar-top": `${bar.top}px`,
+    "--drawer-bar-height": "var(--workspace-bar-height)",
+  };
+});
 const activeView = useTemplateRef<InstanceType<typeof ViewHost>>("activeView");
 let viewFocusPending = false;
 const reloadDialogControl = useTemplateRef<InstanceType<typeof SituateDialog>>(
@@ -1595,6 +1604,7 @@ const sidebarActions = {
       :id="navigationId"
       ref="drawerControl"
       class="navigation-drawer"
+      :style="drawerBar"
       :aria-label="t('navigation.workspaceNavigation')"
       @cancel.self.prevent="closeNavigation"
       @close="navigationOpen = drawer?.open ?? false"
@@ -1627,6 +1637,7 @@ const sidebarActions = {
 
 <style scoped>
 .app-shell {
+  --workspace-bar-height: 56px;
   display: flex;
   height: 100%;
   padding-left: env(safe-area-inset-left, 0px);

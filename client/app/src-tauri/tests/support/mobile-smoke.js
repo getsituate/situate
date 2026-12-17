@@ -753,6 +753,167 @@
         readback.value === "Synthetic iOS Worker effect\n",
       "worker-restart",
     );
+    if (info.duo) {
+      await progress("duo-split");
+      await showConversation(retained.record.title);
+      const visible = (selector) =>
+        [...document.querySelectorAll(selector)].filter(
+          (element) => element.getClientRects().length,
+        );
+      const click = async (selector) =>
+        (await wait(() => visible(selector)[0], selector)).click();
+      const pane = ".pane-tile";
+      const field = ".chat-composer textarea";
+      const menuItem = async (...labels) =>
+        (
+          await wait(
+            () =>
+              visible('[popover]:popover-open [role="menuitem"]').find((item) =>
+                labels.includes(item.textContent.trim()),
+              ),
+            labels[0],
+          )
+        ).click();
+      await wait(
+        () =>
+          visible(field).length === 1 &&
+          visible(".mobile-tab-trigger").length === 1,
+        "outer display",
+      );
+      await click(".tab-header .tab-actions-trigger");
+      await menuItem("Pane layout", "Bereichsanordnung");
+      await menuItem("Add pane to the right", "Bereich rechts hinzufügen");
+      await wait(
+        () => visible(".pane-pager button").length === 2,
+        "second pane",
+      );
+      await click(".pane-pager button:not([aria-current])");
+      const text = retained.record.draft;
+      const draft = await wait(
+        () => visible(field).find((input) => input.value === text),
+        "original chat",
+      );
+      const chat = draft.closest(pane);
+      draft.focus();
+      draft.setSelectionRange(0, Math.min(4, text.length));
+      insetProbe.style.height = "env(safe-area-inset-top, 0px)";
+      document.body.append(insetProbe);
+      const clearStatusArea = () => {
+        const header = visible(".tab-header")[0];
+        if (!header) return false;
+        const top = insetProbe.getBoundingClientRect().height;
+        if (top === 0) return true;
+        const [width, start, end, barTop] = (
+          document.documentElement.dataset.displayBar ?? ""
+        )
+          .split(":")
+          .map(Number);
+        const box = header.getBoundingClientRect();
+        const controls = visible(".tab-header button");
+        return (
+          width === innerWidth &&
+          box.top < top &&
+          box.top >= barTop &&
+          box.bottom >= top &&
+          controls.length > 0 &&
+          controls.every((button) => {
+            const rect = button.getBoundingClientRect();
+            return rect.left >= start && rect.right <= end;
+          })
+        );
+      };
+      const flat = () =>
+        document.documentElement.dataset.displayDivision === "flat" &&
+        clearStatusArea() &&
+        visible(pane).length === 2 &&
+        visible(".layout-divider").length === 1 &&
+        visible(field)[0] === draft;
+      await progress("duo-open");
+      await wait(flat, "open workspace");
+      const sibling = visible(pane).find((item) => item !== chat);
+      await progress("duo-book");
+      await wait(() => {
+        const [axis, start, end] = (
+          document.documentElement.dataset.displayDivision ?? ""
+        ).split(":");
+        return (
+          axis === "x" &&
+          clearStatusArea() &&
+          visible(pane).length === 2 &&
+          visible(".layout-divider").length === 0 &&
+          Math.abs(chat.getBoundingClientRect().right - Number(start)) < 1 &&
+          Math.abs(sibling.getBoundingClientRect().left - Number(end)) < 1
+        );
+      }, "workspace around fold");
+      await progress("duo-close");
+      await wait(
+        () =>
+          visible(pane).length === 1 &&
+          visible(pane)[0] === chat &&
+          visible(".pane-pager").length === 1 &&
+          innerWidth < 660,
+        "folded chat",
+      );
+      await progress("duo-restore");
+      await wait(flat, "restored workspace");
+      assert(
+        visible(pane).includes(sibling) &&
+          draft.value === text &&
+          draft.selectionStart === 0 &&
+          draft.selectionEnd === Math.min(4, text.length),
+        "retained panes",
+      );
+      await progress("duo-menus");
+      const reachable = (element) => {
+        if (!element) return false;
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return element.contains(
+          document.elementFromPoint(x + width / 2, y + height / 2),
+        );
+      };
+      const checkMenu = async (selector) => {
+        const button = await wait(
+          () => visible(selector).find(reachable),
+          selector,
+        );
+        button.click();
+        await wait(() => {
+          const menu = button.popoverTargetElement;
+          return (
+            menu?.matches(":popover-open") &&
+            menu.getBoundingClientRect().top >=
+              insetProbe.getBoundingClientRect().height &&
+            reachable(menu.querySelector('[role="menuitem"]:not(:disabled)'))
+          );
+        }, selector);
+        button.click();
+        await wait(
+          () => !button.popoverTargetElement?.matches(":popover-open"),
+          selector,
+        );
+      };
+      await click(".tab-header .new-tab");
+      await wait(
+        () =>
+          visible(".tab-header .pane-options-trigger").length === 1 &&
+          clearStatusArea(),
+        "single pane controls",
+      );
+      await checkMenu(".tab-header .tab-actions-trigger");
+      await checkMenu(".tab-header .pane-options-trigger");
+      await click(".tab-header .open-navigation");
+      const workspace = ".navigation-drawer .workspace-menu";
+      await checkMenu(workspace);
+      const top = insetProbe.getBoundingClientRect().height;
+      const start = Number(
+        document.documentElement.dataset.displayBar?.split(":")[1],
+      );
+      const brand = visible(workspace)[0].getBoundingClientRect();
+      if (top > 0 && start <= brand.left)
+        assert(brand.bottom <= top, "raised drawer");
+      insetProbe.remove();
+      await progress("duo-verified");
+    }
     await progress("verify");
     window.nativeIOSCloseTrace?.stop();
     await invoke("mobile_smoke_finish", {

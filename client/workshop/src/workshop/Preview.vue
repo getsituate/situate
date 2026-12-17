@@ -27,6 +27,7 @@ import firstDayCopy from "../localization/en.first-day.json";
 import setupConversationCopy from "../localization/en.setup-conversation.json";
 import AuthCallbackView from "../auth-callback/AuthCallbackView.vue";
 import RecoveryView from "../error-recovery/RecoveryView.vue";
+import TripView from "../duo-trip/TripView.vue";
 import ComponentLibraryView from "../component-library/ComponentLibraryView.vue";
 import AppSurface from "../components/AppSurface.vue";
 import FirstEntry from "../workspaces/FirstEntry.vue";
@@ -68,6 +69,8 @@ import tabCopy from "../localization/en.tabs.json";
 import NavigationView from "../navigation/NavigationView.vue";
 import NavigationSidebar from "../navigation/NavigationSidebar.vue";
 import PreviewEnvironment from "./platform/PreviewEnvironment.vue";
+import { duoShortcut } from "./platform/duo";
+import { targetSize, type ViewSize } from "./platform/model";
 import { useVisualViewport } from "../use-visual-viewport";
 import type { RunAction } from "../workspaces/api";
 import { workspaceFormServices } from "../workspaces/form-services";
@@ -463,6 +466,7 @@ const workspaceVisible = computed(() => {
           "first-entry",
           "ai",
           "components",
+          "duo-trip",
           "setup-conversation",
           "auth-callback",
           "recovery",
@@ -639,8 +643,26 @@ function openPlugins(): void {
   });
   dispatch({ type: "feature", feature: "plugins" });
 }
+const appPlatform = computed(() => {
+  const profile = state.value?.environment.profile;
+  return !profile || profile === "duo" ? "ios" : profile;
+});
+// Browsers can ignore resizeTo. Bound the canvas to the requested size in a larger popup.
+const browserSize = shallowRef<ViewSize>();
+const previewBounds = computed(() => {
+  const env = state.value?.environment;
+  if (!env || env.profile !== "duo" || isTauri()) return;
+  const { width, height } = browserSize.value ?? targetSize(env);
+  return { maxWidth: width + "px", maxHeight: height + "px" };
+});
+let contentSize: ViewSize | undefined;
+function onContentSize(size: ViewSize) {
+  contentSize = size;
+  void announce();
+}
 async function announce(): Promise<void> {
   const size = viewport();
+  if (state.value?.environment.profile === "duo") size.content = contentSize;
   if (isTauri()) {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     const native = (await getCurrentWindow().innerSize()).toLogical(
@@ -688,6 +710,7 @@ provide(workspaceFormServices, {
 onMounted(async () => {
   const connection = await connect("preview", (message) => {
     if (message.type === "resize") {
+      browserSize.value = { width: message.width, height: message.height };
       window.resizeTo(
         message.width + window.outerWidth - window.innerWidth,
         message.height + window.outerHeight - window.innerHeight,
@@ -735,7 +758,13 @@ onMounted(async () => {
   void announce();
   timer = setInterval(onResize, 1000);
   window.addEventListener("resize", onResize);
+  window.addEventListener("keydown", onDuoKey, true);
 });
+function onDuoKey(event: KeyboardEvent) {
+  if (!state.value) return;
+  const action = duoShortcut(event, state.value.environment);
+  if (action) dispatch({ type: "duo", action });
+}
 const onResize = () => {
   void announce();
 };
@@ -743,6 +772,7 @@ onBeforeUnmount(() => {
   alive = false;
   if (timer) clearInterval(timer);
   window.removeEventListener("resize", onResize);
+  window.removeEventListener("keydown", onDuoKey, true);
   transport?.close();
   for (const pending of requests.values()) pending.resolve(false);
   requests.clear();
@@ -784,17 +814,20 @@ function openImport() {
 <template>
   <PreviewEnvironment
     v-if="state"
+    v-slot="{ envelope, fold }"
     :state="state.environment"
+    @content-size="onContentSize"
     :data-workspace-accent="
       state.snapshot.current && !state.entryVisible && state.feature !== 'ai'
         ? state.settings.accent
         : undefined
     "
-    :style="
+    :style="[
+      previewBounds,
       state.snapshot.current && !state.entryVisible && state.feature !== 'ai'
         ? accentStyle(state.settings.accent)
-        : contentAccentStyle('violet')
-    "
+        : contentAccentStyle('violet'),
+    ]"
   >
     <div class="scene-stack">
       <div
@@ -878,11 +911,18 @@ function openImport() {
           :state="state.callback"
           @action="dispatch({ type: 'auth-callback', action: $event })"
         />
+        <TripView
+          v-else-if="state.trip"
+          :key="`trip-${host}-${state.epoch}`"
+          :trip="state.trip"
+          :environment="state.environment"
+          @action="dispatch({ type: 'trip', action: $event })"
+        />
         <ComponentLibraryView
           v-else-if="state.feature === 'components'"
           :key="`${host}-${state.epoch}`"
           :state="state.components"
-          :platform="state.environment.profile"
+          :platform="appPlatform"
           @patch="dispatch({ type: 'components', patch: $event })"
         />
         <FirstEntry
@@ -975,6 +1015,11 @@ function openImport() {
                 :show-navigation="navigation.showNavigation"
                 :key="state.snapshot.current?.id"
                 :state="state.tabs"
+                :space="
+                  state.environment.profile === 'duo'
+                    ? { ...envelope, fold }
+                    : undefined
+                "
                 :initial-move="initialMove"
                 :conversation-tab-titles="
                   !!modeConversation || !!firstDayWorkspace
@@ -1181,7 +1226,7 @@ function openImport() {
                 "
                 :mobile="state.snapshot.mobile"
                 :workspace-name="state.snapshot.current?.name ?? 'Field notes'"
-                :platform="state.environment.profile"
+                :platform="appPlatform"
                 :navigation-id="navigation.navigationId"
                 :navigation-open="navigation.navigationOpen"
                 :show-navigation="navigation.showNavigation"
