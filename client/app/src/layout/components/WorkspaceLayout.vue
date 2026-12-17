@@ -122,6 +122,7 @@ const dialogControl =
 const dialog = computed(() => dialogControl.value?.element);
 const area = ref({ x: 0, y: 0, width: 1200, height: 0 });
 const division = ref<string>();
+const foldingDisplay = ref(false);
 const bar = ref<string>();
 const display = computed(() => displayDivision(division.value));
 const headerInsets = computed(() =>
@@ -243,7 +244,13 @@ onMounted(() => {
     const readDisplay = () => {
       const { displayDivision, displayBar } = document.documentElement.dataset;
       division.value = displayDivision;
+      if (display.value) foldingDisplay.value = true;
       bar.value = displayBar;
+      // Switching Split View sides can move the workspace without resizing it.
+      if (observer && root.value) {
+        observer.unobserve(root.value);
+        observer.observe(root.value);
+      }
     };
     displayObserver = new MutationObserver(readDisplay);
     displayObserver.observe(document.documentElement, {
@@ -257,11 +264,18 @@ onMounted(() => {
     widthFrame = requestAnimationFrame(() => {
       const box = entry.target.getBoundingClientRect();
       const { x, y, width, height } = entry.contentRect;
+      // Full-bleed panes absorb the bottom inset only while compact. Measure
+      // against the height available after tiling in either presentation.
+      const edge = props.mobile
+        ? getComputedStyle(entry.target).getPropertyValue(
+            "--workspace-edge-bottom",
+          )
+        : "";
       area.value = {
         x: box.left + (x ?? 0),
         y: box.top + (y ?? 0),
         width,
-        height,
+        height: height - (Number.parseFloat(edge) || 0),
       };
     });
   });
@@ -1103,7 +1117,7 @@ defineExpose({
             :key="tab.id"
             :panes="pagerPanes"
             :active="tab.activePaneId"
-            :paired="mobile && division !== undefined"
+            :paired="mobile && foldingDisplay"
             @select="
               recordIntent({
                 type: 'select-pane',

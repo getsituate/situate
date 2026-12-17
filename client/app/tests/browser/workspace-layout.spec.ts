@@ -287,6 +287,64 @@ test.describe("an open folding display", () => {
   });
 });
 
+test("a folding display fits stacked panes against the same bottom inset in both modes", async ({
+  page,
+}) => {
+  let sequence = 0;
+  const id = () => `stack-${++sequence}`;
+  const start = reduceLayout(emptyLayout(), { type: "new-tab" }, id);
+  const tab = start.tabs[0]!;
+  const layout = reduceLayout(
+    start,
+    {
+      type: "split",
+      tabId: tab.id,
+      paneId: tab.activePaneId,
+      edge: "bottom",
+      target: { kind: "view", viewId: "files" },
+    },
+    id,
+  );
+  await page.setViewportSize({ width: 867, height: 635 });
+  await filesFixture(page, {
+    mobile: true,
+    layout: {
+      records: {
+        garden: {
+          revision: "stacked",
+          data: { version: 1, pinnedViews: [], layout },
+        },
+      },
+    },
+  });
+  await page.goto("/");
+  await page.addStyleTag({
+    content: ":root { --app-safe-area-bottom: 34px; }",
+  });
+  await page.evaluate(() => {
+    document.documentElement.dataset.displayDivision = "";
+  });
+  await expect(page.locator(".files-pane:visible")).toHaveCount(1);
+  await expect(page.locator(".pager-position")).toBeVisible();
+  await page.evaluate(() => {
+    document.documentElement.dataset.displayDivision = "flat";
+  });
+  const panes = page.locator(".pane-tile:visible");
+  await expect(panes).toHaveCount(2);
+  await page.setViewportSize({ width: 867, height: 587 });
+  await expect(panes).toHaveCount(1);
+  const tiledAgain = await page.evaluate(async () => {
+    for (let frame = 0; frame < 8; frame++) {
+      await new Promise(requestAnimationFrame);
+      if (document.querySelector(".layout-divider")) return true;
+    }
+    return false;
+  });
+  expect(tiledAgain).toBe(false);
+  await page.setViewportSize({ width: 867, height: 635 });
+  await expect(panes).toHaveCount(2);
+});
+
 test("a folding display reveals the saved panes and keeps the selected chat draft", async ({
   page,
 }, info) => {
@@ -384,13 +442,37 @@ test("a folding display reveals the saved panes and keeps the selected chat draf
   expect(left.x + left.width).toBeCloseTo(455.5, 0);
   expect((await visible.last().boundingBox())!.x).toBeCloseTo(495.5, 0);
   await page.screenshot({ path: info.outputPath("book.png") });
-  await page.setViewportSize({ width: 385, height: 635 });
-  await display("x:-26.5:13.5");
+  await page.setViewportSize({ width: 469, height: 635 });
+  const switchSide = (left: boolean) =>
+    page.evaluate((left) => {
+      const shell = document.querySelector<HTMLElement>(".app-shell")!;
+      shell.style.paddingLeft = left ? "84px" : "0px";
+      shell.style.paddingRight = left ? "0px" : "84px";
+      document.documentElement.dataset.displayDivision = left
+        ? "x:455.5:495.5"
+        : "x:-26.5:13.5";
+    }, left);
+  await switchSide(true);
+  await expect(visible).toHaveCount(1);
+  await expect
+    .poll(async () => (await visible.boundingBox())!.width)
+    .toBeCloseTo(371.5, 0);
+  await switchSide(false);
   await expect(visible).toHaveCount(1);
   await expect
     .poll(async () => (await visible.boundingBox())!.x)
     .toBeCloseTo(13.5, 0);
+  await switchSide(true);
+  await expect
+    .poll(async () => (await visible.boundingBox())!.width)
+    .toBeCloseTo(371.5, 0);
+  await page.locator(".app-shell").evaluate((shell: HTMLElement) => {
+    shell.style.removeProperty("padding-left");
+    shell.style.removeProperty("padding-right");
+  });
+  await page.setViewportSize({ width: 385, height: 635 });
   await display("");
+  await expect(page.locator(".pager-track.pair")).toBeVisible();
   await expect(field).toBeFocused();
   await page.keyboard.type("Saturday");
   await expect(field).toHaveValue("Saturday morning");
