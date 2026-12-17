@@ -1,5 +1,7 @@
 use situate_sync_protocol::{Error, GenesisAttachment, RecoveryRecord, Scope, SignedEntry};
 
+#[path = "log_v1/git_range.rs"]
+mod git_range;
 #[path = "log_v1/replacement.rs"]
 mod replacement;
 
@@ -494,7 +496,7 @@ mod verification {
 
     #[cfg(feature = "client")]
     #[test]
-    fn replay_accepts_8192_publications_but_does_not_grow_beyond_that() {
+    fn replay_preserves_uniqueness_beyond_8192_publications() {
         use ring::signature::Ed25519KeyPair;
         use situate_sync_protocol::{EntryBody, Head, Transition, UnitRef};
         use std::num::NonZeroU64;
@@ -503,6 +505,10 @@ mod verification {
         let scope = scope();
         let actor = entry("genesis").body().actor;
         let key = Ed25519KeyPair::from_seed_unchecked(&vector("rfc8032_seed")).unwrap();
+        let shared: Vec<_> = (10..=41)
+            .map(|id| UnitRef::new([id; 32], 100, [9; 32]).unwrap())
+            .collect();
+        let mut wire_bytes = 0;
         for n in 1_u64..=8193 {
             let before = log.tip();
             let mut id = [1; 32];
@@ -514,21 +520,36 @@ mod verification {
                 transition: Transition::Publication {
                     counter: NonZeroU64::new(n).unwrap(),
                     previous: before.1,
-                    head: Head::new(id, manifest, vec![]).unwrap(),
+                    head: Head::new(id, manifest, shared.clone()).unwrap(),
                 },
             };
             let signed = body.sign(&scope, &key).unwrap();
-            if n <= 8192 {
-                log.replay_publication(&signed).unwrap();
-            } else {
-                assert_eq!(
-                    log.replay_publication(&signed),
-                    Err(Error::LogCapacityExceeded)
-                );
-                assert_eq!(log.tip(), before);
-            }
+            wire_bytes += signed.encode().len();
+            log.replay_publication(&signed).unwrap();
         }
-        assert_eq!(log.tip().0, 8192);
+        assert!(wire_bytes > 16 << 20);
+        assert!(log.cache_weight() < 16 << 20);
+        let tip = log.tip();
+        assert_eq!(tip.0, 8193);
+        let mut first = [1; 32];
+        first[..8].copy_from_slice(&1u64.to_be_bytes());
+        let duplicate = EntryBody {
+            actor,
+            operation: [0; 32],
+            transition: Transition::Publication {
+                counter: NonZeroU64::new(8194).unwrap(),
+                previous: tip.1,
+                head: Head::new(first, UnitRef::new([2; 32], 100, [9; 32]).unwrap(), vec![])
+                    .unwrap(),
+            },
+        }
+        .sign(&scope, &key)
+        .unwrap();
+        assert_eq!(
+            log.replay_publication(&duplicate),
+            Err(Error::DuplicateRevision)
+        );
+        assert_eq!(log.tip(), tip);
     }
 
     #[test]

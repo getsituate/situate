@@ -55,6 +55,15 @@ fn genesis() -> VerifiedLog {
 }
 
 fn publish(log: &mut VerifiedLog, pack: Payload, export: Option<Payload>) -> SealedUnit {
+    publish_target(log, pack, export, None)
+}
+
+fn publish_target(
+    log: &mut VerifiedLog,
+    pack: Payload,
+    export: Option<Payload>,
+    target: Option<[u8; 20]>,
+) -> SealedUnit {
     let mut refs: Vec<_> = std::iter::once(&pack)
         .chain(export.iter())
         .flat_map(|payload| payload.chunks.iter().map(|chunk| chunk.unit))
@@ -85,13 +94,17 @@ fn publish(log: &mut VerifiedLog, pack: Payload, export: Option<Payload>) -> Sea
         &manifest.encode(&POLICY).unwrap(),
     )
     .unwrap();
+    let mut head = Head::new(REVISION, sealed.reference, refs).unwrap();
+    if let Some(target) = target {
+        head = head.with_git_range(None, target).unwrap();
+    }
     let entry = EntryBody {
         actor: log.creator().device,
         operation: [7; 32],
         transition: Transition::Publication {
             counter: EPOCH,
             previous: log.tip().1,
-            head: Head::new(REVISION, sealed.reference, refs).unwrap(),
+            head,
         },
     }
     .sign(
@@ -131,6 +144,35 @@ fn pack_units(scope: &Scope) -> [SealedUnit; 2] {
         )
         .unwrap()
     })
+}
+
+#[test]
+fn git_range_requires_the_signed_workspace_commit_and_no_separate_exports() {
+    use situate_sync_protocol::manifest::ManifestError;
+    for (target, mixed) in [([5; 20], false), ([6; 20], false), ([5; 20], true)] {
+        let mut log = genesis();
+        let pack = payload(&pack_units(log.scope()), PACK_BYTES);
+        let export = mixed.then(|| {
+            let unit = seal(
+                log.scope(),
+                EPOCH,
+                &KEY,
+                REVISION,
+                UnitPosition::Payload(2),
+                b"notes",
+            )
+            .unwrap();
+            payload(&[unit], b"notes")
+        });
+        let unit = publish_target(&mut log, pack, export, Some(target));
+        let result =
+            Manifest::open_current(&log.manifest_head().unwrap(), &KEY, &unit.bytes, &POLICY);
+        if mixed || target != [5; 20] {
+            assert_eq!(result, Err(ManifestError::HeadMismatch));
+        } else {
+            assert_eq!(result.unwrap().active, target);
+        }
+    }
 }
 
 #[test]

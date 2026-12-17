@@ -8,9 +8,9 @@ use uuid::Uuid;
 
 use crate::{
     Digest, Error, Result, Session, Store, read_digest,
-    reservations::{V1AccountScope, authorize, observe_time},
-    v1_publication::committed_entry,
-    v1_restart::{current_tip, require_active_copy},
+    sync::publication::committed_entry,
+    sync::reservations::{V1AccountScope, authorize, observe_time},
+    sync::restart::{current_tip, require_active_copy},
 };
 
 const MAX_STALE_GENESIS_RECEIPTS_PER_COPY: i64 = 8;
@@ -96,17 +96,23 @@ impl Store {
         }
         let operation = entry.body().operation;
         let committed = reservation.committed(&mut tx)?;
-        if let Some(record) = &committed {
-            if record.log.entry.body().operation == operation {
+        if let Some(record) = &committed
+            && let Some((digest, reason)) = super::journal::receipt(
+                &mut tx,
+                &reservation.copy,
+                &session.device,
+                "genesis",
+                operation,
+            )?
+        {
+            if reason.is_none() {
                 record.require_exact(entry, attachment)?;
                 return Ok(V1GenesisOutcome::Committed(record.hash));
             }
-            if let Some(digest) = reservation.rejected(&mut tx, operation)? {
-                if digest != reservation.input_digest(&entry.encode(), &attachment.encode()) {
-                    return Err(Error::Conflict);
-                }
-                return Ok(V1GenesisOutcome::RejectedStaleState);
+            if digest != reservation.input_digest(&entry.encode(), &attachment.encode()) {
+                return Err(Error::Conflict);
             }
+            return Ok(V1GenesisOutcome::RejectedStaleState);
         }
         let now = observe_time(&mut tx)?;
         if !reservation.live(&mut tx, now)? {
@@ -126,32 +132,38 @@ impl Store {
         .tip()
         .1;
         let outcome = if committed.is_some() {
-            let count: i64 = tx
-                .query_one(
-                    "SELECT count(*) FROM v1_genesis_rejections WHERE copy_id = $1",
-                    &[&reservation.copy],
-                )?
-                .try_get(0)?;
+            let count =
+                super::journal::recent_rejections(&mut tx, &reservation.copy, "genesis", None)?;
             if count >= MAX_STALE_GENESIS_RECEIPTS_PER_COPY {
                 tx.commit()?;
                 return Err(Error::Capacity("v1 genesis receipts"));
             }
             let input_digest = reservation.input_digest(&entry.encode(), &attachment.encode());
-            insert_rejection(&mut tx, &reservation.copy, operation, input_digest)?;
+            super::journal::save_receipt(
+                &mut tx,
+                &reservation.copy,
+                &session.device,
+                "genesis",
+                operation,
+                input_digest,
+                Some(0),
+            )?;
             V1GenesisOutcome::RejectedStaleState
         } else {
-            tx.execute(
-                "INSERT INTO v1_genesis (copy_id, operation, entry_hash, entry, attachment)
-                 VALUES ($1, $2, $3, $4, $5)",
-                &[
-                    &reservation.copy,
-                    &operation.as_slice(),
-                    &hash.as_slice(),
-                    &entry.encode(),
-                    &attachment.encode(),
-                ],
+            super::journal::append(
+                &mut tx,
+                &reservation.copy,
+                entry,
+                hash,
+                &entry.encode(),
+                Some(&attachment.record.encode()),
             )?;
-            store_genesis_descriptor(&mut tx, &reservation.copy, attachment.record)?;
+            if tx.execute(
+                "UPDATE workspaces SET recovery_attachment = $2 WHERE copy_id = $1 AND recovery_attachment IS NULL AND NOT deleted",
+                &[&reservation.copy, &attachment.encode()],
+            )? != 1 {
+                return Err(Error::CorruptData);
+            }
             V1GenesisOutcome::Committed(hash)
         };
         tx.commit()?;
@@ -169,15 +181,20 @@ impl Store {
         let namespace = self.namespace;
         let mut tx = self.read()?;
         let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
-        let Some(record) = reservation.committed(&mut tx)? else {
+        if reservation.committed(&mut tx)?.is_none() {
             return Ok(None);
-        };
-        if record.log.entry.body().operation == operation {
-            return Ok(Some(V1GenesisOutcome::Committed(record.hash)));
         }
-        Ok(reservation
-            .rejected(&mut tx, operation)?
-            .map(|_| V1GenesisOutcome::RejectedStaleState))
+        Ok(super::journal::receipt(
+            &mut tx,
+            &reservation.copy,
+            &session.device,
+            "genesis",
+            operation,
+        )?
+        .map(|(digest, reason)| match reason {
+            None => V1GenesisOutcome::Committed(digest),
+            Some(_) => V1GenesisOutcome::RejectedStaleState,
+        }))
     }
 
     /// Reads public log metadata only for the creator of a live ordinary reservation.
@@ -242,13 +259,11 @@ impl OrdinaryReservation {
         require_active_copy(tx, &copy)?;
         let row = tx
             .query_opt(
-                "SELECT r.creator_id, r.expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled
-                 FROM v1_reservations r JOIN v1_deployment d ON d.id = 1
-                 LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id
-                 WHERE r.copy_id = $1 AND r.account_id = $2 AND d.namespace = $3
-                   AND NOT EXISTS (SELECT 1 FROM v1_device_fences f
-                                   WHERE f.copy_id = r.copy_id AND f.device_id = $4)",
-                &[&copy, &session.account, &scope.service.as_slice(), &session.device],
+                "SELECT r.creator_id, r.reservation_expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled
+                 FROM workspaces r JOIN service_state d ON d.id = 1
+                 LEFT JOIN restarts s ON s.successor_id = r.copy_id
+                 WHERE r.copy_id = $1 AND r.account_id = $2 AND d.namespace = $3",
+                &[&copy, &session.account, &scope.service.as_slice()],
             )?
             .ok_or(Error::Denied)?;
         Self::from_row(scope, copy, &row)
@@ -299,11 +314,11 @@ impl OrdinaryReservation {
         tx: &mut Transaction<'_>,
         namespace: Digest,
         copy: &str,
-    ) -> Result<crate::v1_recovery::PublishedCopy> {
+    ) -> Result<std::sync::Arc<crate::sync::recovery::member::Index>> {
         require_active_copy(tx, copy)?;
         let row = tx.query_opt(
-            "SELECT r.creator_id, r.expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled, r.account_id
-              FROM v1_reservations r LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id
+            "SELECT r.creator_id, r.reservation_expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled, r.account_id
+              FROM workspaces r LEFT JOIN restarts s ON s.successor_id = r.copy_id
              WHERE r.copy_id = $1", &[&copy],
         )?.ok_or(Error::CorruptData)?;
         let scope = Scope {
@@ -315,7 +330,7 @@ impl OrdinaryReservation {
             copy: copy.parse().map_err(|_| Error::CorruptData)?,
         };
         let reservation = Self::from_row(scope, copy.to_owned(), &row)?;
-        crate::v1_recovery::PublishedCopy::load(tx, &reservation)
+        crate::sync::recovery::member::current(tx, &reservation)
     }
 
     pub(crate) fn verified_genesis(&self, tx: &mut Transaction<'_>) -> Result<VerifiedLog> {
@@ -327,34 +342,21 @@ impl OrdinaryReservation {
     }
 
     pub(crate) fn is_published(&self, tx: &mut Transaction<'_>) -> Result<bool> {
-        Ok(tx.query_one(
-            "SELECT EXISTS (SELECT 1 FROM v1_first_publications WHERE copy_id = $1 AND rejection IS NULL)",
-            &[&self.copy],
-        )?.try_get(0)?)
+        Ok(tx
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM workspace_log WHERE copy_id = $1 AND counter = 1)",
+                &[&self.copy],
+            )?
+            .try_get(0)?)
     }
 
     pub(crate) fn committed(&self, tx: &mut Transaction<'_>) -> Result<Option<RecordedGenesis>> {
         tx.query_opt(
-            "SELECT g.operation, g.entry_hash, g.entry, g.attachment, r.record FROM v1_genesis g
-             LEFT JOIN v1_genesis_recovery_records r USING (copy_id) WHERE g.copy_id = $1",
+            "SELECT operation, entry_hash, entry, recovery_attachment, record, device_id
+             FROM workspace_log JOIN workspaces USING (copy_id) WHERE copy_id = $1 AND counter = 0",
             &[&self.copy],
         )?
-        .map(|row| {
-            let bytes = row
-                .try_get::<_, Option<&[u8]>>(4)?
-                .ok_or(Error::CorruptData)?;
-            let descriptor = RecoveryRecord::decode(bytes).map_err(|_| Error::CorruptData)?;
-            RecordedGenesis::verify(&row, self, Some(descriptor))
-        })
-        .transpose()
-    }
-
-    fn rejected(&self, tx: &mut Transaction<'_>, operation: Digest) -> Result<Option<Digest>> {
-        tx.query_opt(
-            "SELECT input_digest FROM v1_genesis_rejections WHERE copy_id = $1 AND operation = $2",
-            &[&self.copy, &operation.as_slice()],
-        )?
-        .map(|row| read_digest(&row, 0))
+        .map(|row| RecordedGenesis::verify(&row, self))
         .transpose()
     }
 
@@ -370,134 +372,6 @@ impl OrdinaryReservation {
     }
 }
 
-fn insert_rejection(
-    tx: &mut Transaction<'_>,
-    copy: &str,
-    operation: Digest,
-    input_digest: Digest,
-) -> Result<()> {
-    tx.execute(
-        "INSERT INTO v1_genesis_rejections (copy_id, operation, input_digest) VALUES ($1, $2, $3)",
-        &[&copy, &operation.as_slice(), &input_digest.as_slice()],
-    )?;
-    Ok(())
-}
-
-pub(crate) fn migrate_v4_rejections(tx: &mut Transaction<'_>, namespace: Digest) -> Result<()> {
-    tx.batch_execute(
-        "DECLARE v4_rejections NO SCROLL CURSOR FOR
-         SELECT j.operation, j.entry_hash, j.entry, j.attachment,
-                r.copy_id, r.account_id, r.creator_id, r.expires_at
-         FROM v1_genesis_rejections_v4 j LEFT JOIN v1_reservations r ON r.copy_id = j.copy_id",
-    )?;
-    loop {
-        let rows = tx.query("FETCH FORWARD 64 FROM v4_rejections", &[])?;
-        if rows.is_empty() {
-            break;
-        }
-        for row in rows {
-            let uuid = |index| -> Result<UuidV4> {
-                row.try_get::<_, &str>(index)?
-                    .parse()
-                    .map_err(|_| Error::CorruptData)
-            };
-            let reservation = OrdinaryReservation {
-                scope: Scope {
-                    service: namespace,
-                    account: uuid(5)?,
-                    copy: uuid(4)?,
-                },
-                copy: row.try_get(4)?,
-                creator: uuid(6)?,
-                expires_at: row.try_get(7)?,
-                restart: None,
-                cancelled: false,
-            };
-            let record = RecordedGenesis::verify(&row, &reservation, None)?;
-            let digest = reservation.input_digest(row.try_get(2)?, row.try_get(3)?);
-            insert_rejection(
-                tx,
-                &reservation.copy,
-                record.log.entry.body().operation,
-                digest,
-            )?;
-        }
-    }
-    tx.batch_execute("CLOSE v4_rejections; DROP TABLE v1_genesis_rejections_v4")?;
-    Ok(())
-}
-
-pub(crate) fn migrate_v13_recovery_descriptors(
-    tx: &mut Transaction<'_>,
-    namespace: Digest,
-) -> Result<()> {
-    if tx.query_one(
-        "SELECT EXISTS (SELECT 1 FROM v1_genesis g WHERE (g.attachment IS NULL) <> (
-          EXISTS (SELECT 1 FROM v1_deleted_copies d WHERE d.copy_id = g.copy_id)
-          OR EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.old_copy_id = g.copy_id AND c.rejection IS NULL)))",
-        &[],
-    )?.try_get::<_, bool>(0)? {
-        return Err(Error::CorruptData);
-    }
-    tx.batch_execute(
-        "DECLARE v13_recovery NO SCROLL CURSOR FOR
-         SELECT g.operation, g.entry_hash, g.entry, g.attachment, r.copy_id, r.account_id,
-                r.creator_id, r.expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled
-         FROM v1_genesis g JOIN v1_reservations r USING (copy_id)
-         LEFT JOIN v1_restarts s ON s.successor_id = g.copy_id WHERE g.attachment IS NOT NULL",
-    )?;
-    loop {
-        let rows = tx.query("FETCH FORWARD 64 FROM v13_recovery", &[])?;
-        if rows.is_empty() {
-            break;
-        }
-        for row in rows {
-            let uuid = |index| -> Result<UuidV4> {
-                row.try_get::<_, &str>(index)?
-                    .parse()
-                    .map_err(|_| Error::CorruptData)
-            };
-            let reservation = OrdinaryReservation {
-                scope: Scope {
-                    service: namespace,
-                    account: uuid(5)?,
-                    copy: uuid(4)?,
-                },
-                copy: row.try_get(4)?,
-                creator: uuid(6)?,
-                expires_at: row.try_get(7)?,
-                restart: row
-                    .try_get::<_, Option<&str>>(8)?
-                    .map(|old_copy| {
-                        Ok::<_, Error>(RestartBinding {
-                            old_copy: old_copy.parse().map_err(|_| Error::CorruptData)?,
-                            old_tip: read_digest(&row, 9)?,
-                            cutover_operation: read_digest(&row, 10)?,
-                        })
-                    })
-                    .transpose()?,
-                cancelled: row.try_get::<_, Option<bool>>(11)?.unwrap_or(false),
-            };
-            let genesis = RecordedGenesis::verify(&row, &reservation, None)?;
-            store_genesis_descriptor(tx, &reservation.copy, genesis.log.record)?;
-        }
-    }
-    tx.batch_execute("CLOSE v13_recovery")?;
-    Ok(())
-}
-
-fn store_genesis_descriptor(
-    tx: &mut Transaction<'_>,
-    copy: &str,
-    record: RecoveryRecord,
-) -> Result<()> {
-    tx.execute(
-        "INSERT INTO v1_genesis_recovery_records (copy_id, record) VALUES ($1, $2)",
-        &[&copy, &record.encode()],
-    )?;
-    Ok(())
-}
-
 pub(crate) struct RecordedGenesis {
     hash: Digest,
     pub(crate) log: V1ProvisionalGenesis,
@@ -507,11 +381,7 @@ pub(crate) struct RecordedGenesis {
 }
 
 impl RecordedGenesis {
-    fn verify(
-        row: &Row,
-        reservation: &OrdinaryReservation,
-        descriptor: Option<RecoveryRecord>,
-    ) -> Result<Self> {
+    fn verify(row: &Row, reservation: &OrdinaryReservation) -> Result<Self> {
         let entry = SignedEntry::decode(row.try_get(2)?).map_err(|_| Error::CorruptData)?;
         let bytes = row
             .try_get::<_, Option<&[u8]>>(3)?
@@ -520,7 +390,7 @@ impl RecordedGenesis {
         attachment
             .verify_ciphertext(&reservation.scope)
             .map_err(|_| Error::CorruptData)?;
-        let record = descriptor.unwrap_or(attachment.record);
+        let record = RecoveryRecord::decode(row.try_get(4)?).map_err(|_| Error::CorruptData)?;
         let verified = verify_genesis(
             reservation.scope,
             reservation.creator,
@@ -530,7 +400,10 @@ impl RecordedGenesis {
         )
         .map_err(|_| Error::CorruptData)?;
         let hash = verified.tip().1;
-        if entry.body().operation != read_digest(row, 0)? || hash != read_digest(row, 1)? {
+        if entry.body().operation != read_digest(row, 0)?
+            || hash != read_digest(row, 1)?
+            || super::restart::copy_text(entry.body().actor) != row.try_get::<_, &str>(5)?
+        {
             return Err(Error::CorruptData);
         }
         Ok(Self {

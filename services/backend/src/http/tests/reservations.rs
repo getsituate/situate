@@ -13,15 +13,13 @@ use situate_sync_protocol::{
     create_recovery, open_recovery, seal,
 };
 
-use super::{
-    workspace::{end_email_cooldown, sign_in},
-    *,
-};
+use super::*;
 
 mod account_deletion;
 #[path = "catalog.rs"]
 mod catalog;
 mod management;
+mod member_reads;
 mod pairing;
 mod replacement;
 mod restart;
@@ -109,7 +107,7 @@ fn reserves_only_for_the_authenticated_account_and_resolves_exact_retries() {
             )
             .await
             .unwrap();
-        empty(legacy, StatusCode::FORBIDDEN).await;
+        empty(legacy, StatusCode::NOT_FOUND).await;
 
         empty(
             sign_out(&app, Some(&format!("Bearer {owner}"))).await,
@@ -751,6 +749,19 @@ fn refuses_unknown_service_malformed_bodies_and_other_media_types() {
             StatusCode::BAD_REQUEST,
         )
         .await;
+        let _busy_writer = state.lock().await;
+        for (bearer, status) in [
+            (&owner[..], StatusCode::PAYLOAD_TOO_LARGE),
+            (&"00".repeat(32), StatusCode::UNAUTHORIZED),
+        ] {
+            let request = Request::post(RECORDS)
+                .header(header::CONTENT_TYPE, CBOR)
+                .header(header::CONTENT_LENGTH, MAX_STAGED_UNIT_REQUEST_BYTES + 1)
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .body(Body::empty())
+                .unwrap();
+            empty(app.clone().oneshot(request).await.unwrap(), status).await;
+        }
         empty(
             call_records(&app, None, CBOR, vec![0; MAX_STAGED_UNIT_REQUEST_BYTES + 1]).await,
             StatusCode::UNAUTHORIZED,

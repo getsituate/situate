@@ -3,7 +3,6 @@ mod request_log;
 mod reservations;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
-mod workspace;
 pub(crate) mod write_deadline;
 
 use std::{env, ffi::OsStr, io, net::TcpListener, path::Path, sync::Arc, time::Duration};
@@ -20,7 +19,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use situate_backend::{
     Error, Store,
-    account::{AccountAuth, CodeRequest, MailDelivery, VerifiedCode},
+    account::{AccountAuth, AccountSession, CodeRequest, MailDelivery, VerifiedCode},
 };
 use tokio::sync::Mutex;
 use tower_http::{
@@ -68,23 +67,31 @@ pub(crate) fn serve(
     store: Store,
     config: Config,
     tls: Option<tokio_rustls::TlsAcceptor>,
+    url: &str,
+    announce: impl FnOnce(&TcpListener) -> io::Result<()>,
 ) -> io::Result<()> {
     let Config::LocalMail { key, mail } = config else {
+        announce(&listener)?;
         return probes::serve(listener, store);
     };
     listener.set_nonblocking(true)?;
     // Keep an owner outside the runtime: dropping a synchronous Store can also block.
-    let state = Arc::new(Mutex::new(LocalAccount {
-        store,
-        auth: AccountAuth::new(key),
-        mail: *mail,
-    }));
+    let state = ServiceState::open(
+        LocalAccount {
+            store,
+            auth: AccountAuth::new(key),
+            mail: *mail,
+        },
+        url,
+    )
+    .map_err(|error| io::Error::other(error.diagnostic_code()))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    announce(&listener)?;
     runtime.block_on(async {
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        let maintenance = state.clone();
+        let maintenance = state.account.clone();
         tokio::spawn(async move {
             let interval_start = tokio::time::Instant::now() + retention::SWEEP_INTERVAL;
             let mut interval = tokio::time::interval_at(interval_start, retention::SWEEP_INTERVAL);
@@ -127,7 +134,27 @@ struct LocalAccount<M> {
     mail: M,
 }
 
-type AccountState<M> = Arc<Mutex<LocalAccount<M>>>;
+struct ServiceState<M> {
+    account: Arc<Mutex<LocalAccount<M>>>,
+    readers: [Arc<Mutex<Store>>; 2],
+}
+
+type AccountState<M> = Arc<ServiceState<M>>;
+
+impl<M> ServiceState<M> {
+    fn open(account: LocalAccount<M>, url: &str) -> Result<AccountState<M>, Error> {
+        let reader = || {
+            account
+                .store
+                .open_record_reader(url)
+                .map(|store| Arc::new(Mutex::new(store)))
+        };
+        Ok(Arc::new(Self {
+            readers: [reader()?, reader()?],
+            account: Arc::new(Mutex::new(account)),
+        }))
+    }
+}
 
 type HttpResult<T> = Result<T, HttpError>;
 
@@ -136,12 +163,13 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
         .route("/v1/account/email-code", post(request_code::<M>))
         .route("/v1/account/verify-code", post(verify_code::<M>))
         .route("/v1/account/confirm-creation", post(confirm_creation::<M>))
+        .route("/v1/account/sessions", post(sessions::<M>))
+        .route("/v1/account/sign-out-session", post(sign_out_session::<M>))
         .route("/v1/account/sign-out", post(sign_out::<M, false>))
         .route("/v1/account/sign-out-all", post(sign_out::<M, true>))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .with_state(state.clone())
         .merge(account_deletion::routes(state.clone()))
-        .merge(workspace::routes(state.clone()))
         .merge(reservations::routes(state.clone()))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -166,14 +194,17 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
 }
 
 async fn ready<M: Send + 'static>(State(state): State<AccountState<M>>) -> HttpResult<StatusCode> {
-    blocking(state, |account| {
-        account.store.check_connection().map_err(|error| {
+    fn check(store: &mut Store) -> HttpResult<()> {
+        store.check_connection().map_err(|error| {
             request_log::reason(error.diagnostic_code());
             HttpError(StatusCode::SERVICE_UNAVAILABLE)
-        })?;
-        Ok(StatusCode::OK)
-    })
-    .await
+        })
+    }
+    blocking(state.clone(), |account| check(&mut account.store)).await?;
+    for reader in &state.readers {
+        worker(reader.clone().lock_owned().await, check).await?;
+    }
+    Ok(StatusCode::OK)
 }
 
 async fn blocking<M: Send + 'static, T: Send + 'static>(
@@ -181,10 +212,21 @@ async fn blocking<M: Send + 'static, T: Send + 'static>(
     operation: impl FnOnce(&mut LocalAccount<M>) -> HttpResult<T> + Send + 'static,
 ) -> HttpResult<T> {
     // Wait asynchronously so a timed-out request still waiting for the Store never runs.
-    let mut account = state.lock_owned().await;
+    worker(state.account.clone().lock_owned().await, operation).await
+}
+
+async fn worker<S: Send + 'static, T: Send + 'static>(
+    mut store: tokio::sync::OwnedMutexGuard<S>,
+    operation: impl FnOnce(&mut S) -> HttpResult<T> + Send + 'static,
+) -> HttpResult<T> {
     let span = tracing::Span::current();
-    tokio::task::spawn_blocking(move || span.in_scope(|| operation(&mut account)))
+    // Dropping the request aborts a queued worker before it starts running.
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn_blocking(move || span.in_scope(|| operation(&mut store)));
+    tasks
+        .join_next()
         .await
+        .expect("one store worker")
         .map_err(|_| {
             request_log::reason("store_worker_failed");
             HttpError(StatusCode::INTERNAL_SERVER_ERROR)
@@ -248,35 +290,49 @@ struct EmailCodeResponse {
     challenge_id: String,
 }
 
+fn code_response(result: CodeRequest) -> HttpResult<Response> {
+    match result {
+        CodeRequest::Sent(challenge_id) => {
+            Ok(Json(EmailCodeResponse { challenge_id }).into_response())
+        }
+        CodeRequest::Throttled {
+            retry_after_seconds,
+        } => {
+            request_log::reason("code_throttled");
+            Ok((
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after_seconds.to_string())],
+            )
+                .into_response())
+        }
+        CodeRequest::Unavailable => {
+            request_log::reason("code_unavailable");
+            Err(HttpError(StatusCode::SERVICE_UNAVAILABLE))
+        }
+    }
+}
+
 async fn request_code<M: MailDelivery + Send + 'static>(
     State(state): State<AccountState<M>>,
     body: Result<Json<EmailCodeRequest>, JsonRejection>,
-) -> HttpResult<Json<EmailCodeResponse>> {
+) -> HttpResult<Response> {
     let email = canonical_address(&json_body(body)?.email)?;
     blocking(state, move |LocalAccount { store, auth, mail }| {
         require_allowed_recipient(mail, &email)?;
-        match auth.request_code(store, mail, &email)? {
-            CodeRequest::Sent(challenge_id) => Ok(Json(EmailCodeResponse { challenge_id })),
-            CodeRequest::Throttled => {
-                request_log::reason("code_throttled");
-                Err(HttpError(StatusCode::TOO_MANY_REQUESTS))
-            }
-            CodeRequest::Unavailable => {
-                request_log::reason("code_unavailable");
-                Err(HttpError(StatusCode::SERVICE_UNAVAILABLE))
-            }
-        }
+        code_response(auth.request_code(store, mail, &email)?)
     })
     .await
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VerifyCodeRequest {
     email: String,
     challenge_id: String,
     code: String,
     device_credential: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    hostname: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -301,6 +357,7 @@ async fn verify_code<M: MailDelivery + Send + 'static>(
                 &request.challenge_id,
                 &request.code,
                 &request.device_credential,
+                request.hostname.as_deref(),
             )? {
                 VerifiedCode::CreationRequired(ticket) => {
                     request_log::outcome("creation_required");
@@ -321,10 +378,12 @@ async fn verify_code<M: MailDelivery + Send + 'static>(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreationRequest {
     ticket: String,
     device_credential: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    hostname: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -338,7 +397,12 @@ async fn confirm_creation<M: MailDelivery + Send + 'static>(
 ) -> HttpResult<Json<CreationResponse>> {
     let request = json_body(body)?;
     blocking(state, move |LocalAccount { store, auth, .. }| {
-        let bearer = auth.confirm_creation(store, &request.ticket, &request.device_credential)?;
+        let bearer = auth.confirm_creation(
+            store,
+            &request.ticket,
+            &request.device_credential,
+            request.hostname.as_deref(),
+        )?;
         Ok(Json(CreationResponse {
             bearer: bearer.expose().to_owned(),
         }))
@@ -366,10 +430,17 @@ fn bearer_token(headers: &HeaderMap) -> HttpResult<&str> {
         })
 }
 
-async fn sign_out<M: MailDelivery + Send + 'static, const ALL_DEVICES: bool>(
-    State(state): State<AccountState<M>>,
-    request: Request,
-) -> HttpResult<StatusCode> {
+fn auth_error(error: Error) -> HttpError {
+    match error {
+        Error::Denied => {
+            request_log::reason("session_rejected");
+            HttpError(StatusCode::UNAUTHORIZED)
+        }
+        other => other.into(),
+    }
+}
+
+async fn empty_bearer_request(request: Request) -> HttpResult<String> {
     let (parts, body) = request.into_parts();
     let bearer = bearer_token(&parts.headers)?.to_owned();
     let declares_body = parts
@@ -387,14 +458,56 @@ async fn sign_out<M: MailDelivery + Send + 'static, const ALL_DEVICES: bool>(
     {
         return Err(HttpError(StatusCode::BAD_REQUEST));
     }
+    Ok(bearer)
+}
+
+#[derive(Serialize)]
+struct SessionList {
+    sessions: Vec<AccountSession>,
+}
+
+async fn sessions<M: MailDelivery + Send + 'static>(
+    State(state): State<AccountState<M>>,
+    request: Request,
+) -> HttpResult<Json<SessionList>> {
+    let bearer = empty_bearer_request(request).await?;
     blocking(state, move |LocalAccount { store, .. }| {
-        let auth_error = |error| match error {
-            Error::Denied => {
-                request_log::reason("session_rejected");
-                HttpError(StatusCode::UNAUTHORIZED)
-            }
-            other => HttpError::from(other),
-        };
+        let session = store.authenticate(&bearer).map_err(auth_error)?;
+        Ok(Json(SessionList {
+            sessions: store.account_sessions(&session).map_err(auth_error)?,
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SignOutTarget {
+    SessionId(String),
+}
+
+async fn sign_out_session<M: MailDelivery + Send + 'static>(
+    State(state): State<AccountState<M>>,
+    headers: HeaderMap,
+    body: Result<Json<SignOutTarget>, JsonRejection>,
+) -> HttpResult<StatusCode> {
+    let bearer = bearer_token(&headers)?.to_owned();
+    let Json(SignOutTarget::SessionId(id)) =
+        body.map_err(|_| HttpError(StatusCode::BAD_REQUEST))?;
+    blocking(state, move |LocalAccount { store, .. }| {
+        let session = store.authenticate(&bearer).map_err(auth_error)?;
+        store.sign_out_session(&session, &id).map_err(auth_error)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+async fn sign_out<M: MailDelivery + Send + 'static, const ALL_DEVICES: bool>(
+    State(state): State<AccountState<M>>,
+    request: Request,
+) -> HttpResult<StatusCode> {
+    let bearer = empty_bearer_request(request).await?;
+    blocking(state, move |LocalAccount { store, .. }| {
         let session = store.authenticate(&bearer).map_err(auth_error)?;
         if ALL_DEVICES {
             store.sign_out_all(&session)

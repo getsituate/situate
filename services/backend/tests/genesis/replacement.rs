@@ -42,6 +42,121 @@ fn request_as(
 }
 
 #[test]
+fn recovery_pages_recheck_publication_evidence_behind_later_replacements() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let candidate = sign_in(&db, &mut store, &support::fresh_device());
+    let (_, keys) = recipient(&candidate, 8);
+    let (copy, _, original) = CopyFixture::with_recovery(&mut store, &owner, 1);
+    let scope = copy.scope;
+    let Transition::Genesis { creator, .. } = copy.genesis.body().transition else {
+        unreachable!()
+    };
+    let mut log =
+        VerifiedLog::from_genesis(scope, creator.signing_key, &copy.genesis, original.record)
+            .unwrap();
+    let first = publish(&copy, &mut store, &owner);
+    log.replay(&first).unwrap();
+    let replace = |store: &mut Store, log: &mut VerifiedLog, operation| {
+        let (replacement, _) = request(log, operation);
+        let (entry, attachment) = replacement.submission().unwrap();
+        assert_eq!(
+            store.replace_v1_recovery(&owner, &replacement).unwrap(),
+            EntryReceipt::Committed {
+                entry_hash: entry.hash(&scope)
+            }
+        );
+        log.replay_item(entry, Some(attachment.record)).unwrap();
+    };
+    replace(&mut store, &mut log, 2);
+    let revision = [3; 32];
+    let manifest = seal(
+        &scope,
+        NonZeroU64::MIN,
+        &[3; 32],
+        revision,
+        UnitPosition::Manifest,
+        b"next",
+    )
+    .unwrap();
+    copy.stage(&mut store, &owner, &manifest);
+    let second = copy.sign(EntryBody {
+        actor: creator.device,
+        operation: [3; 32],
+        transition: Transition::Publication {
+            counter: NonZeroU64::new(3).unwrap(),
+            previous: log.tip().1,
+            head: Head::new(revision, manifest.reference, vec![copy.payload.reference]).unwrap(),
+        },
+    });
+    assert_eq!(
+        store.publish_v1(&owner, scope, &second).unwrap(),
+        Committed(second.hash(&scope))
+    );
+    log.replay(&second).unwrap();
+    replace(&mut store, &mut log, 4);
+    replace(&mut store, &mut log, 5);
+    let opening = store
+        .open_v1_recovery(&candidate, scope, keys.record())
+        .unwrap();
+    let poll = |store: &mut Store| {
+        store.read_v1_recovery_log(
+            &candidate,
+            scope,
+            opening.challenge.id,
+            Some(log.tip().1),
+            1,
+        )
+    };
+    assert!(poll(&mut store).unwrap().entries.is_empty());
+    let mut pg = connect(db.url());
+    for counter in 1_i64..=5 {
+        let hash: Vec<u8> = pg
+            .query_one(
+                "SELECT entry_hash FROM workspace_log WHERE counter = $1",
+                &[&counter],
+            )
+            .unwrap()
+            .get(0);
+        pg.execute(
+            "UPDATE workspace_log SET entry_hash = $2 WHERE counter = $1",
+            &[&counter, &[0u8; 32].as_slice()],
+        )
+        .unwrap();
+        assert!(
+            matches!(poll(&mut store), Err(Error::CorruptData)),
+            "counter {counter}"
+        );
+        pg.execute(
+            "UPDATE workspace_log SET entry_hash = $2 WHERE counter = $1",
+            &[&counter, &hash],
+        )
+        .unwrap();
+    }
+    let page = store
+        .read_v1_recovery_log(
+            &candidate,
+            scope,
+            opening.challenge.id,
+            Some(first.hash(&scope)),
+            2,
+        )
+        .unwrap();
+    assert_eq!(page.tip.hash, log.tip().1);
+    assert_eq!(page.entries[1], (second, None));
+    pg.execute(
+        "DELETE FROM encrypted_objects WHERE id = $1",
+        &[&copy.manifest.reference.id.as_slice()],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.open_v1_recovery(&candidate, scope, keys.record()),
+        Err(Error::CorruptData)
+    ));
+}
+
+#[test]
 fn full_stale_replacement_receipts_do_not_block_committed_transitions() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
@@ -68,9 +183,10 @@ fn full_stale_replacement_receipts_do_not_block_committed_transitions() {
 
     let mut pg = connect(db.url());
     pg.execute(
-        "INSERT INTO v1_recovery_replacements (copy_id, device_id, operation, input_digest)
-         SELECT copy_id, creator_id, decode(lpad(to_hex(n), 64, '0'), 'hex'), decode(repeat('00', 32), 'hex')
-           FROM v1_reservations CROSS JOIN generate_series(1, 8253) n", &[],
+        "INSERT INTO operation_receipts (copy_id, device_id, action, rejection, operation, input_digest, recorded_at)
+         SELECT copy_id, creator_id, 'replace', 0, decode(lpad(to_hex(n), 64, '0'), 'hex'), decode(repeat('00', 32), 'hex'),
+                (SELECT clock_floor FROM service_state WHERE id = 1)
+           FROM workspaces CROSS JOIN generate_series(1, 8253) n", &[],
     ).unwrap();
     let stale_outcome = EntryReceipt::Rejected(ReservationRejection::StaleState);
     assert_eq!(
@@ -133,7 +249,7 @@ fn full_stale_replacement_receipts_do_not_block_committed_transitions() {
     );
     let retained = pg
         .query_one(
-            "SELECT count(*) FROM v1_recovery_replacements WHERE counter IS NULL",
+            "SELECT count(*) FROM operation_receipts WHERE action = 'replace'",
             &[],
         )
         .unwrap();
@@ -205,12 +321,15 @@ fn replacement_replay_and_exact_retry_survive_reopen_and_mixed_transitions() {
         EntryReceipt::NotRecorded
     );
     let mut pg = connect(db.url());
-    pg.batch_execute("ALTER TABLE v1_recovery_replacements ADD CONSTRAINT refuse_commit CHECK (counter IS NULL) NOT VALID").unwrap();
+    pg.batch_execute(
+        "ALTER TABLE workspace_log ADD CONSTRAINT refuse_commit CHECK (counter IS NULL) NOT VALID",
+    )
+    .unwrap();
     assert!(matches!(
         store.replace_v1_recovery(&owner, &winner),
         Err(Error::Database(_))
     ));
-    pg.batch_execute("ALTER TABLE v1_recovery_replacements DROP CONSTRAINT refuse_commit")
+    pg.batch_execute("ALTER TABLE workspace_log DROP CONSTRAINT refuse_commit")
         .unwrap();
     assert_eq!(
         store
@@ -343,19 +462,11 @@ fn replacement_replay_and_exact_retry_survive_reopen_and_mixed_transitions() {
         ]
     );
     let stored = pg
-        .query_one("SELECT attachment, record FROM v1_genesis JOIN v1_genesis_recovery_records USING (copy_id)", &[])
+        .query_one("SELECT recovery_attachment, record FROM workspaces JOIN workspace_log USING (copy_id) WHERE counter = 0", &[])
         .unwrap();
     assert_eq!(stored.get::<_, &[u8]>(0), latest_attachment.encode());
     assert_eq!(stored.get::<_, &[u8]>(1), original.record.encode());
-    let fence = situate_sync_protocol::CopyManagementRequest::Fence {
-        scope,
-        operation: [0x81; 32],
-        target: creator.device,
-    };
-    assert_eq!(
-        store.fence_v1_device(&member, fence).unwrap(),
-        situate_sync_protocol::CopyManagementReply::Committed
-    );
+    store.sign_out(&owner).unwrap();
     assert!(matches!(
         store.replace_v1_recovery(&owner, &winner),
         Err(Error::Denied)
@@ -365,7 +476,7 @@ fn replacement_replay_and_exact_retry_survive_reopen_and_mixed_transitions() {
         Err(Error::Denied)
     ));
     pg.execute(
-        "UPDATE v1_genesis SET attachment = $1",
+        "UPDATE workspaces SET recovery_attachment = $1",
         &[&attachment.encode()],
     )
     .unwrap();

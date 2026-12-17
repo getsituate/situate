@@ -1,5 +1,5 @@
 use sha2::{Digest, Sha256};
-use situate_backend::{Publication, PublicationOutcome, StagedUnit, UnitInfo, V1AccountScope};
+use situate_backend::V1AccountScope;
 use situate_sync_protocol::{RestartBinding, RestartReceipt};
 
 use super::{management::published_copy, restart::install_and_stage, *};
@@ -31,7 +31,7 @@ async fn database(url: &str, check: impl FnOnce(&mut postgres::Client) + Send + 
 }
 
 fn charge(pg: &mut postgres::Client) -> i64 {
-    pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+    pg.query_one("SELECT ciphertext_bytes FROM service_state", &[])
         .unwrap()
         .get(0)
 }
@@ -52,95 +52,62 @@ fn account_deletion_atomically_erases_copies_credentials_and_charges() {
             published_copy(&state, &app, &other, [33; 32]).await;
         let account_id = uuid::Uuid::from_bytes(*scope.account.as_bytes()).to_string();
         let other_id = uuid::Uuid::from_bytes(*other_scope.account.as_bytes()).to_string();
-        let (stale_session, successor, restart_unit, legacy, reserved, first) =
-            blocking(state.clone(), {
-                let owner = owner.clone();
-                move |account| {
-                    let store = &mut account.store;
-                    let session = store.authenticate(&owner).unwrap();
-                    let legacy = store.create_copy(&session, "legacy", b"recovery").unwrap();
-                    for (id, bytes) in [("manifest", &b"abc"[..]), ("staged", &b"new"[..])] {
-                        store
-                            .stage_unit(
-                                &session,
-                                &legacy,
-                                StagedUnit {
-                                    id,
-                                    info: UnitInfo {
-                                        byte_length: 3,
-                                        digest: Sha256::digest(bytes).into(),
-                                    },
-                                    ciphertext: bytes,
-                                },
-                            )
-                            .unwrap();
-                    }
-                    assert!(matches!(
-                        store
-                            .publish(
-                                &session,
-                                &legacy,
-                                Publication {
-                                    id: "legacy-first",
-                                    expected_head: None,
-                                    manifest: "manifest",
-                                    payloads: &[],
-                                }
-                            )
-                            .unwrap(),
-                        PublicationOutcome::Committed { .. }
-                    ));
-                    let reserved = store
-                        .reserve_v1_copy(
-                            &session,
-                            V1AccountScope {
-                                service: scope.service,
-                                account: *scope.account.as_bytes(),
-                            },
-                            [34; 32],
-                        )
-                        .unwrap();
-                    let binding = RestartBinding {
-                        old_copy: scope.copy,
-                        old_tip: tip,
-                        cutover_operation: [35; 32],
-                    };
-                    let RestartReceipt::Reserved { successor, .. } = store
-                        .reserve_v1_restart(
-                            &session,
-                            scope,
-                            [36; 32],
-                            binding.old_tip,
-                            binding.cutover_operation,
-                        )
-                        .unwrap()
-                    else {
-                        panic!("expected a pending restart reservation")
-                    };
-                    let successor = Scope {
-                        copy: successor,
-                        ..scope
-                    };
-                    let (_, unit, _) =
-                        install_and_stage(store, &session, successor, creator, Some(binding));
-                    Ok((session, successor, unit, legacy, reserved, first))
-                }
-            })
-            .await
-            .unwrap();
+        let (stale_session, successor, restart_unit, reserved, first) = blocking(state.clone(), {
+            let owner = owner.clone();
+            move |account| {
+                let store = &mut account.store;
+                let session = store.authenticate(&owner).unwrap();
+                let reserved = store
+                    .reserve_v1_copy(
+                        &session,
+                        V1AccountScope {
+                            service: scope.service,
+                            account: *scope.account.as_bytes(),
+                        },
+                        [34; 32],
+                    )
+                    .unwrap();
+                let binding = RestartBinding {
+                    old_copy: scope.copy,
+                    old_tip: tip,
+                    cutover_operation: [35; 32],
+                };
+                let RestartReceipt::Reserved { successor, .. } = store
+                    .reserve_v1_restart(
+                        &session,
+                        scope,
+                        [36; 32],
+                        binding.old_tip,
+                        binding.cutover_operation,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected a pending restart reservation")
+                };
+                let successor = Scope {
+                    copy: successor,
+                    ..scope
+                };
+                let (_, unit, _) =
+                    install_and_stage(store, &session, successor, creator, Some(binding));
+                Ok((session, successor, unit, reserved, first))
+            }
+        })
+        .await
+        .unwrap();
 
         let copy = uuid::Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
         let successor_id = uuid::Uuid::from_bytes(*successor.copy.as_bytes()).to_string();
         let reserved_id = uuid::Uuid::from_bytes(reserved).to_string();
-        let copies = vec![legacy.clone(), copy, successor_id, reserved_id];
+        let copies = vec![copy, successor_id, reserved_id];
         let expected_remaining = other_manifest.byte_length() as i64;
         let expected_total =
-            expected_remaining + (manifest.byte_length() + restart_unit.byte_length()) as i64 + 6;
-        let live_copy = copies[1].clone();
+            expected_remaining + (manifest.byte_length() + restart_unit.byte_length()) as i64;
+        let live_copy = copies[0].clone();
         database(url, move |pg| {
             pg.execute(
-                "INSERT INTO v1_staged_units (copy_id, id, byte_length, digest, expires_at, unit)
-             VALUES ($1, $2, 1000, $2, 1, NULL)",
+                "INSERT INTO encrypted_objects (copy_id, id, byte_length, digest, expires_at, uploader_id)
+                 SELECT copy_id, $2, 1000, $2, 1, creator_id FROM workspaces WHERE copy_id = $1",
                 &[&live_copy, &&[99_u8; 32][..]],
             )
             .unwrap();
@@ -207,7 +174,7 @@ fn account_deletion_atomically_erases_copies_credentials_and_charges() {
             )
             .unwrap();
 
-            pg.execute("UPDATE limits SET ciphertext_bytes = 0", &[])
+            pg.execute("UPDATE service_state SET ciphertext_bytes = 0", &[])
                 .unwrap();
         })
         .await;
@@ -216,23 +183,27 @@ fn account_deletion_atomically_erases_copies_credentials_and_charges() {
             StatusCode::INTERNAL_SERVER_ERROR,
         )
         .await;
+        let published = copies[0].clone();
         database(url, move |pg| {
             assert_eq!(
-                pg.query_one("SELECT count(*) FROM deleted_accounts", &[])
-                    .unwrap()
-                    .get::<_, i64>(0),
+                pg.query_one(
+                    "SELECT count(*) FROM retired_identifiers WHERE kind = 'account'",
+                    &[]
+                )
+                .unwrap()
+                .get::<_, i64>(0),
                 0
             );
             assert!(
                 pg.query_one(
-                    "SELECT head IS NOT NULL FROM copies WHERE id = $1",
-                    &[&legacy]
+                    "SELECT EXISTS(SELECT FROM workspace_log WHERE copy_id = $1 AND counter = 1)",
+                    &[&published]
                 )
                 .unwrap()
                 .get::<_, bool>(0)
             );
             pg.execute(
-                "UPDATE limits SET ciphertext_bytes = $1",
+                "UPDATE service_state SET ciphertext_bytes = $1",
                 &[&expected_total],
             )
             .unwrap();
@@ -262,7 +233,7 @@ fn account_deletion_atomically_erases_copies_credentials_and_charges() {
                 &app,
                 VERIFY,
                 json!({"email": EMAIL, "challengeId": old_login["challengeId"], "code": old_code,
-            "deviceCredential": "01".repeat(32)}),
+            "deviceCredential": "01".repeat(32), "hostname": null}),
             )
             .await,
             StatusCode::FORBIDDEN,
@@ -271,29 +242,27 @@ fn account_deletion_atomically_erases_copies_credentials_and_charges() {
         database(url, move |pg| {
             assert_eq!(charge(pg), expected_remaining);
             assert_eq!(
-                pg.query_one("SELECT id FROM deleted_accounts", &[])
+                pg.query_one("SELECT id FROM retired_identifiers WHERE kind = 'account'", &[])
                     .unwrap()
                     .get::<_, String>(0),
                 account_id
             );
             assert_eq!(
                 pg.query_one(
-                    "SELECT count(*) FROM account_deleted_copies WHERE id = ANY($1)",
+                    "SELECT count(*) FROM retired_identifiers WHERE kind = 'workspace' AND id = ANY($1)",
                     &[&copies]
                 )
                 .unwrap()
                 .get::<_, i64>(0),
-                4
+                3
             );
             for (table, column) in [
-                ("account_emails", "account_id"),
                 ("devices", "account_id"),
                 ("sessions", "account_id"),
-                ("v1_reservations", "account_id"),
+                ("workspaces", "account_id"),
                 ("accounts", "id"),
-                ("copies", "account_id"),
                 ("account_deletion_challenges", "account_id"),
-                ("v1_restarts", "account_id"),
+                ("restarts", "account_id"),
             ] {
                 assert_eq!(
                     pg.query_one(
@@ -319,14 +288,7 @@ fn account_deletion_atomically_erases_copies_credentials_and_charges() {
                 );
             }
             for table in [
-                "units",
-                "revision_units",
-                "publications",
-                "v1_genesis",
-                "v1_genesis_recovery_records",
-                "v1_recovery_replacements",
-                "v1_staged_units",
-                "v1_first_publications",
+                "workspace_log", "operation_receipts", "encrypted_objects", "pairing_attempts", "pairing_messages",
             ] {
                 assert_eq!(
                     pg.query_one(

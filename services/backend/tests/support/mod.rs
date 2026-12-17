@@ -32,6 +32,7 @@ pub fn verify(store: &mut Store, address: &str, credential: &str) -> VerifiedCod
         &challenge,
         inbox.0.as_ref().unwrap(),
         credential,
+        None,
     )
     .unwrap()
 }
@@ -42,7 +43,7 @@ pub fn register(store: &mut Store, address: &str) -> Session {
         panic!("expected an account creation ticket");
     };
     let bearer = AccountAuth::new([42; 32])
-        .confirm_creation(store, ticket.expose(), &credential)
+        .confirm_creation(store, ticket.expose(), &credential, None)
         .unwrap();
     store.authenticate(bearer.expose()).unwrap()
 }

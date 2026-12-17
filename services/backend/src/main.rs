@@ -16,7 +16,7 @@ use std::{
 use situate_backend::{Limits, Store};
 use tempfile::NamedTempFile;
 
-const USAGE: &str = "Usage: situate-backend --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>] [--allow-local-http]\n       situate-backend --migrate-v1-to-v2 <system-identifier>:<database-oid>\n       situate-backend --migrate-v2-to-v3 <system-identifier>:<database-oid>\n       situate-backend --migrate-v3-to-v4 <system-identifier>:<database-oid>\n       situate-backend --migrate-v4-to-v5 <system-identifier>:<database-oid>\n       situate-backend --migrate-v5-to-v6 <system-identifier>:<database-oid>\n       situate-backend --migrate-v6-to-v7 <system-identifier>:<database-oid>\n       situate-backend --migrate-v7-to-v8 <system-identifier>:<database-oid>\n       situate-backend --migrate-v8-to-v9 <system-identifier>:<database-oid>\n       situate-backend --migrate-v9-to-v10 <system-identifier>:<database-oid>\n       situate-backend --migrate-v10-to-v11 <system-identifier>:<database-oid>\n       situate-backend --migrate-v11-to-v12 <system-identifier>:<database-oid>\n       situate-backend --migrate-v12-to-v13 <system-identifier>:<database-oid>\n       situate-backend --migrate-v13-to-v14 <system-identifier>:<database-oid>\n       situate-backend --migrate-v14-to-v15 <system-identifier>:<database-oid>\n       situate-backend --migrate-v15-to-v16 <system-identifier>:<database-oid>";
+const USAGE: &str = "Usage: situate-backend --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>] [--allow-local-http]";
 
 struct Options {
     listen: SocketAddrV4,
@@ -103,50 +103,7 @@ fn database_url() -> Result<String, &'static str> {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = env::args_os().skip(1).peekable();
-    let migration = match args.peek().and_then(|arg| arg.to_str()) {
-        Some("--migrate-v1-to-v2") => Some((
-            Store::migrate_v1_to_v2
-                as fn(&str, situate_backend::DatabaseIdentity) -> situate_backend::Result<()>,
-            "v1 to v2",
-        )),
-        Some("--migrate-v2-to-v3") => Some((Store::migrate_v2_to_v3 as _, "v2 to v3")),
-        Some("--migrate-v3-to-v4") => Some((Store::migrate_v3_to_v4 as _, "v3 to v4")),
-        Some("--migrate-v4-to-v5") => Some((Store::migrate_v4_to_v5 as _, "v4 to v5")),
-        Some("--migrate-v5-to-v6") => Some((Store::migrate_v5_to_v6 as _, "v5 to v6")),
-        Some("--migrate-v6-to-v7") => Some((Store::migrate_v6_to_v7 as _, "v6 to v7")),
-        Some("--migrate-v7-to-v8") => Some((Store::migrate_v7_to_v8 as _, "v7 to v8")),
-        Some("--migrate-v8-to-v9") => Some((Store::migrate_v8_to_v9 as _, "v8 to v9")),
-        Some("--migrate-v9-to-v10") => Some((Store::migrate_v9_to_v10 as _, "v9 to v10")),
-        Some("--migrate-v10-to-v11") => Some((Store::migrate_v10_to_v11 as _, "v10 to v11")),
-        Some("--migrate-v11-to-v12") => Some((Store::migrate_v11_to_v12 as _, "v11 to v12")),
-        Some("--migrate-v12-to-v13") => Some((Store::migrate_v12_to_v13 as _, "v12 to v13")),
-        Some("--migrate-v13-to-v14") => Some((Store::migrate_v13_to_v14 as _, "v13 to v14")),
-        Some("--migrate-v14-to-v15") => Some((Store::migrate_v14_to_v15 as _, "v14 to v15")),
-        Some("--migrate-v15-to-v16") => Some((Store::migrate_v15_to_v16 as _, "v15 to v16")),
-        _ => None,
-    };
-    if let Some((migrate, step)) = migration {
-        args.next();
-        let identity = args.next().ok_or(USAGE)?;
-        if args.next().is_some() {
-            return Err(USAGE.into());
-        }
-        let expected = identity.to_str().ok_or(USAGE)?.parse()?;
-        let url = database_url()?;
-        tracing::info!(event = "store_migration_started", step);
-        migrate(url.as_str(), expected).map_err(|error| {
-            tracing::error!(
-                event = "store_migration_failed",
-                step,
-                reason = error.diagnostic_code()
-            );
-            format!("cannot migrate store from {step}: {error}")
-        })?;
-        tracing::info!(event = "store_migrated", step);
-        return Ok(());
-    }
-    let options = Options::parse(args)?;
+    let options = Options::parse(env::args_os().skip(1))?;
     let http_config = http::Config::from_env()?;
     let tls = local_tls::from_env()?;
     match (&http_config, tls.is_some(), options.allow_local_http) {
@@ -198,14 +155,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             format!("cannot open store: {error}")
         })?;
     retention::sweep(&mut store);
-    if let Some(path) = options.ready_file {
-        let std::net::SocketAddr::V4(bound) = listener.local_addr()? else {
-            unreachable!("listener bound to an IPv4 address");
-        };
-        write_ready(&path, bound).map_err(|error| format!("cannot publish readiness: {error}"))?;
-    }
-    tracing::info!(event = "service_listening", mode, transport);
-    http::serve(listener, store, http_config, tls)?;
+    http::serve(
+        listener,
+        store,
+        http_config,
+        tls,
+        &database_url,
+        |listener| {
+            if let Some(path) = options.ready_file {
+                let std::net::SocketAddr::V4(bound) = listener.local_addr()? else {
+                    unreachable!("listener bound to an IPv4 address");
+                };
+                write_ready(&path, bound).map_err(|error| {
+                    io::Error::other(format!("cannot publish readiness: {error}"))
+                })?;
+            }
+            tracing::info!(event = "service_listening", mode, transport);
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 

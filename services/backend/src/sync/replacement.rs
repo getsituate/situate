@@ -5,12 +5,9 @@ use situate_sync_protocol::{
 };
 
 use crate::{
-    Digest, Error, Result, Session, Store,
-    genesis::OrdinaryReservation,
-    read_digest,
-    v1_pairing::invalidate_pairing,
-    v1_recovery::{MAX_FOLLOWING_LOG_BYTES, PublishedCopy},
-    v1_restart::invalidate_for_changed_tip,
+    Digest, Error, Result, Session, Store, sync::genesis::OrdinaryReservation,
+    sync::pairing::invalidate_pairing, sync::recovery::member,
+    sync::restart::invalidate_for_changed_tip,
 };
 
 const INVALID: &str = "v1 recovery replacement";
@@ -31,45 +28,45 @@ impl Store {
         }
         let mut tx = self.write()?;
         let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
-        let mut published = PublishedCopy::load_member(&mut tx, &copy, session)?;
+        let published = member::authorized(&mut tx, &copy, session)?;
         let operation = request.operation();
         let digest = entry.hash(&scope);
-        if let Some((saved, outcome)) = receipt(&mut tx, &copy, &session.device, operation)? {
+        if let Some((saved, outcome)) =
+            receipt(&mut tx, &copy, &published, &session.device, operation)?
+        {
             return if digest == saved {
                 Ok(outcome)
             } else {
                 Err(Error::Conflict)
             };
         }
-        let Transition::RecoveryReplacement {
-            counter, previous, ..
-        } = entry.body().transition
-        else {
+        let Transition::RecoveryReplacement { previous, .. } = entry.body().transition else {
             return Err(Error::Invalid(INVALID));
         };
         let stale = published.log.tip().1 != previous;
-        let (counter, entry, record) = if stale {
-            let count: i64 = tx.query_one(
-                "SELECT count(*) FROM v1_recovery_replacements WHERE copy_id = $1 AND counter IS NULL",
-                &[&copy.copy],
-            )?.try_get(0)?;
+        if stale {
+            super::reservations::observe_time(&mut tx)?;
+            let count = super::journal::recent_rejections(&mut tx, &copy.copy, "replace", None)?;
             if count >= MAX_STALE_RECEIPTS_PER_COPY {
                 return Err(Error::Capacity("v1 replacement receipts"));
             }
-            published.verify_at(entry, Some(attachment.record), previous, INVALID)?;
-            (None, None, None)
+            published.verify_at(&mut tx, &copy, entry, Some(attachment.record), INVALID)?;
+            super::journal::save_receipt(
+                &mut tx,
+                &copy.copy,
+                &session.device,
+                "replace",
+                operation,
+                digest,
+                Some(0),
+            )?;
         } else {
             published.require_following_slot()?;
             let encoded = entry.encode();
             let descriptor = attachment.record.encode();
-            if published.following_bytes + (encoded.len() + descriptor.len()) as i64
-                > MAX_FOLLOWING_LOG_BYTES
-            {
-                return Err(Error::Capacity("v1 following log"));
-            }
             published
                 .log
-                .admit_recovery_replacement(
+                .verify_recovery_replacement(
                     entry,
                     attachment,
                     RecoveryReplacementContext {
@@ -80,7 +77,6 @@ impl Store {
                         operation: OperationBinding::Unused,
                         copy_current: true,
                         cut_open: false,
-                        member_unfenced: true,
                     },
                 )
                 .map_err(|error| match error {
@@ -88,24 +84,27 @@ impl Store {
                     _ => Error::Invalid(INVALID),
                 })?;
             if tx.execute(
-                "UPDATE v1_genesis SET attachment = $2 WHERE copy_id = $1 AND attachment IS NOT NULL",
+                "UPDATE workspaces SET recovery_attachment = $2 WHERE copy_id = $1 AND recovery_attachment IS NOT NULL",
                 &[&copy.copy, &attachment.encode()],
-            )? != 1 {
+            )? != 1
+            {
                 return Err(Error::CorruptData);
             }
             invalidate_for_changed_tip(&mut tx, &copy.copy)?;
             invalidate_pairing(&mut tx, Some(&copy.copy))?;
             tx.execute(
-                "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
+                "DELETE FROM recovery_challenges WHERE copy_id = $1",
                 &[&copy.copy],
             )?;
-            (Some(counter.get() as i64), Some(encoded), Some(descriptor))
-        };
-        tx.execute(
-            "INSERT INTO v1_recovery_replacements (copy_id, device_id, operation, input_digest, counter, entry, record)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            &[&copy.copy, &session.device, &operation.as_slice(), &digest.as_slice(), &counter, &entry, &record],
-        )?;
+            super::journal::append(
+                &mut tx,
+                &copy.copy,
+                entry,
+                digest,
+                &encoded,
+                Some(&descriptor),
+            )?;
+        }
         tx.commit()?;
         Ok(outcome(digest, !stale))
     }
@@ -121,30 +120,42 @@ impl Store {
         let namespace = self.namespace;
         let mut tx = self.read()?;
         let copy = OrdinaryReservation::load_scoped(&mut tx, session, request.scope(), namespace)?;
-        PublishedCopy::load_member(&mut tx, &copy, session)?;
-        Ok(
-            receipt(&mut tx, &copy, &session.device, request.operation())?
-                .map_or(EntryReceipt::NotRecorded, |(_, outcome)| outcome),
-        )
+        let published = member::authorized(&mut tx, &copy, session)?;
+        Ok(receipt(
+            &mut tx,
+            &copy,
+            &published,
+            &session.device,
+            request.operation(),
+        )?
+        .map_or(EntryReceipt::NotRecorded, |(_, outcome)| outcome))
     }
 }
 
 fn receipt(
     tx: &mut Transaction<'_>,
     copy: &OrdinaryReservation,
+    published: &member::Index,
     actor: &str,
     operation: Digest,
 ) -> Result<Option<(Digest, EntryReceipt)>> {
-    tx.query_opt(
-        "SELECT input_digest, counter IS NOT NULL FROM v1_recovery_replacements
-         WHERE copy_id = $1 AND device_id = $2 AND operation = $3",
-        &[&copy.copy, &actor, &operation.as_slice()],
-    )?
-    .map(|row| {
-        let digest = read_digest(&row, 0)?;
-        Ok((digest, outcome(digest, row.try_get(1)?)))
-    })
-    .transpose()
+    let Some((digest, reason)) =
+        super::journal::receipt(tx, &copy.copy, actor, "replace", operation)?
+    else {
+        return Ok(None);
+    };
+    if reason.is_none() {
+        let entry = published.checked_entry(tx, copy, digest)?;
+        if !matches!(
+            entry.body().transition,
+            Transition::RecoveryReplacement { .. }
+        ) || entry.body().operation != operation
+            || super::restart::copy_text(entry.body().actor) != actor
+        {
+            return Err(Error::CorruptData);
+        }
+    }
+    Ok(Some((digest, outcome(digest, reason.is_none()))))
 }
 
 fn outcome(digest: Digest, committed: bool) -> EntryReceipt {

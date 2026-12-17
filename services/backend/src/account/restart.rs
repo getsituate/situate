@@ -11,10 +11,9 @@ use super::{
     spend_email_request,
 };
 use crate::{
-    Digest, Error, Result, Session, Store,
-    genesis::OrdinaryReservation,
-    read_digest,
-    v1_restart::{authorize_restart, copy_text, drop_verifier, strict_restart_time},
+    Digest, Error, Result, Session, Store, read_digest,
+    sync::genesis::OrdinaryReservation,
+    sync::restart::{authorize_restart, copy_text, drop_verifier, strict_restart_time},
 };
 use hmac::{KeyInit, Mac};
 
@@ -45,21 +44,17 @@ impl AccountAuth {
         let mail_now = self.advance_clock(&mut tx)?;
         let (live, now) = check_live_until(&mut tx, &reservation, reservation.expires_at)?;
         if !live || tx.query_opt(
-            "SELECT 1 FROM v1_staged_units WHERE copy_id = $1 AND NOT retained AND unit IS NOT NULL AND expires_at > $2 LIMIT 1",
+            "SELECT 1 FROM encrypted_objects WHERE copy_id = $1 AND NOT retained AND unit IS NOT NULL AND expires_at > $2 LIMIT 1",
             &[&successor, &now],
         )?.is_none() {
             tx.commit()?;
             return Err(Error::Denied);
         }
-        let email: String = tx
-            .query_opt(
-                "SELECT email FROM account_emails WHERE account_id = $1",
-                &[&session.account],
-            )?
-            .ok_or(Error::Denied)?
-            .try_get(0)?;
+        let email = super::address(&mut tx, &session.account)?;
         prune(&mut tx, mail_now)?;
-        if !spend_email_request(&mut tx, &email, mail_now)? {
+        if spend_email_request(&mut tx, &email, mail_now, super::MailPurpose::Verification)?
+            .is_some()
+        {
             tx.commit()?;
             return Err(Error::Capacity("verification email requests"));
         }
@@ -73,7 +68,7 @@ impl AccountAuth {
             .finalize()
             .into_bytes();
         tx.execute(
-            "INSERT INTO v1_restart_verifications (successor_id, first_entry_hash, id, expires_at, verifier, attempts_left)
+            "INSERT INTO restart_verifications (successor_id, first_entry_hash, id, expires_at, verifier, attempts_left)
              VALUES ($1, $2, $3, $4, $5, $6)",
             &[&successor, &&target.first_entry_hash[..], &&id[..], &expires_at, &verifier.as_slice(), &CODE_ATTEMPTS],
         )?;
@@ -92,7 +87,7 @@ impl AccountAuth {
         };
         if live {
             tx.execute(
-                "UPDATE v1_restart_verifications SET delivered = TRUE
+                "UPDATE restart_verifications SET delivered = TRUE
                 WHERE successor_id = $1 AND id = $2 AND verifier IS NOT NULL",
                 &[&successor, &&id[..]],
             )?;
@@ -116,7 +111,7 @@ impl AccountAuth {
         authorize_restart(&mut tx, session, scope, namespace)?;
         let row = tx.query_opt(
             "SELECT v.successor_id, v.expires_at, v.verifier, v.attempts_left, v.delivered, v.verified
-               FROM v1_restart_verifications v JOIN v1_restarts s USING (successor_id)
+               FROM restart_verifications v JOIN restarts s USING (successor_id)
               WHERE s.old_copy_id = $1 AND s.account_id = $2 AND s.caller_id = $3 AND v.id = $4",
             &[&copy_text(scope.copy), &session.account, &session.device, &&id[..]],
         )?.ok_or(Error::Denied)?;
@@ -142,14 +137,14 @@ impl AccountAuth {
             .is_ok();
         if matches && !verified {
             tx.execute(
-                "UPDATE v1_restart_verifications SET verified = TRUE WHERE successor_id = $1",
+                "UPDATE restart_verifications SET verified = TRUE WHERE successor_id = $1",
                 &[&successor],
             )?;
         } else if !matches {
             if row.try_get::<_, i64>(3)? == 1 {
                 drop_verifier(&mut tx, successor)?;
             } else {
-                tx.execute("UPDATE v1_restart_verifications SET attempts_left = attempts_left - 1 WHERE successor_id = $1", &[&successor])?;
+                tx.execute("UPDATE restart_verifications SET attempts_left = attempts_left - 1 WHERE successor_id = $1", &[&successor])?;
             }
         }
         tx.commit()?;
@@ -235,9 +230,9 @@ fn bound_successor(
     let successor = copy_text(target.successor);
     let bound: String = tx
         .query_opt(
-            "SELECT s.successor_id FROM v1_restarts s
+            "SELECT s.successor_id FROM restarts s
          WHERE s.old_copy_id = $1 AND s.account_id = $2 AND s.caller_id = $3 AND s.cutover = $4
-           AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = s.successor_id)",
+           AND NOT EXISTS (SELECT 1 FROM workspaces WHERE copy_id = s.successor_id AND deleted)",
             &[
                 &copy_text(target.old_scope.copy),
                 &session.account,
@@ -260,8 +255,8 @@ fn record_for_target(
 ) -> Result<Option<Row>> {
     let record = tx.query_opt(
         "SELECT v.id, v.expires_at, v.first_entry_hash, v.delivered AND v.verifier IS NOT NULL, v.verified,
-                EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.successor_id = v.successor_id AND c.rejection IS NULL)
-         FROM v1_restart_verifications v WHERE v.successor_id = $1",
+                s.entry_hash IS NOT NULL
+         FROM restart_verifications v JOIN restarts s USING (successor_id) WHERE v.successor_id = $1",
         &[&successor],
     )?;
     if let Some(row) = &record

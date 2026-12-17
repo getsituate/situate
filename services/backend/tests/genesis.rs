@@ -106,11 +106,10 @@ fn ordinary_genesis_reconciliation_survives_reopen_and_reservation_expiry() {
     };
     let auth = AccountAuth::new([42; 32]);
     let bearer = auth
-        .confirm_creation(&mut store, ticket.expose(), &credential)
+        .confirm_creation(&mut store, ticket.expose(), &credential, None)
         .unwrap();
     let owner = store.authenticate(bearer.expose()).unwrap();
     let scope = reserve(&mut store, &owner, 1);
-    let copy = Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
     let actor = owner.device_id().parse().unwrap();
     let (entry, envelope) = genesis(scope, actor, 2, None);
     let operation = entry.body().operation;
@@ -138,26 +137,18 @@ fn ordinary_genesis_reconciliation_survives_reopen_and_reservation_expiry() {
         .unwrap();
     assert_eq!(log.entry, entry);
     assert_eq!(log.record, envelope.record);
-    let persisted = pg.query_one(
-        "SELECT entry, attachment, (SELECT count(*) FROM copies), (SELECT count(*) FROM grants) FROM v1_genesis",
-        &[],
-    ).unwrap();
+    let persisted = pg
+        .query_one(
+            "SELECT entry, recovery_attachment, record FROM workspaces JOIN workspace_log USING (copy_id) WHERE counter = 0",
+            &[],
+        )
+        .unwrap();
     assert_eq!(persisted.get::<_, Vec<u8>>(0), entry.encode());
     assert_eq!(persisted.get::<_, Vec<u8>>(1), attach(&envelope).encode());
-    assert_eq!(persisted.get::<_, i64>(2), 0);
-    assert_eq!(persisted.get::<_, i64>(3), 0);
-    assert!(store.published_copies(&owner).unwrap().is_empty());
-    assert!(matches!(
-        store.check_transfer_scope(&owner, &copy, "manifest"),
-        Err(Error::Denied)
-    ));
-    assert!(matches!(
-        store.recovery_record(&owner, &copy),
-        Err(Error::Denied)
-    ));
+    assert_eq!(persisted.get::<_, Vec<u8>>(2), envelope.record.encode());
 
     pg.batch_execute(
-        "UPDATE v1_deployment SET clock_floor = (SELECT expires_at FROM v1_reservations);
+        "UPDATE service_state SET clock_floor = (SELECT reservation_expires_at FROM workspaces);
          UPDATE email_requests SET requested_at = 0",
     )
     .unwrap();
@@ -244,7 +235,6 @@ fn genesis_requires_the_exact_reservation_caller_scope_and_authenticated_ordinar
     let other_account = support::register(&mut store, "other@example.test");
     let scope = reserve(&mut store, &owner, 1);
     let second = reserve(&mut store, &owner, 2);
-    let legacy = store.create_copy(&owner, "legacy", b"recovery").unwrap();
     connect(db.url())
         .batch_execute("UPDATE email_requests SET requested_at = 0")
         .unwrap();
@@ -269,7 +259,7 @@ fn genesis_requires_the_exact_reservation_caller_scope_and_authenticated_ordinar
         (
             &owner,
             Scope {
-                copy: legacy.parse().unwrap(),
+                copy: UuidV4::from_bytes(*Uuid::new_v4().as_bytes()).unwrap(),
                 ..scope
             },
         ),
@@ -348,7 +338,6 @@ fn genesis_requires_the_exact_reservation_caller_scope_and_authenticated_ordinar
         store.v1_genesis_receipt(&other_device, scope, entry.body().operation),
         Err(Error::Denied)
     ));
-    assert_eq!(store.recovery_record(&owner, &legacy).unwrap(), b"recovery");
 }
 
 #[test]
@@ -393,9 +382,7 @@ fn competing_valid_genesis_entries_record_one_commit_and_one_stale_outcome() {
     );
     drop(store);
     connect(db.url())
-        .batch_execute(
-            "UPDATE v1_deployment SET clock_floor = (SELECT expires_at FROM v1_reservations)",
-        )
+        .batch_execute("UPDATE service_state SET clock_floor = (SELECT reservation_expires_at FROM workspaces)")
         .unwrap();
     let mut store = Store::open(db.url(), false).unwrap();
     assert_eq!(
@@ -510,153 +497,6 @@ fn stale_genesis_capacity_never_evicts_or_binds_an_overflow_operation() {
 }
 
 #[test]
-fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
-    for with_rejections in [false, true] {
-        let db = TestDatabase::new();
-        let mut store = Store::open(db.url(), true).unwrap();
-        let owner = support::register(&mut store, OWNER);
-        let scope = reserve(&mut store, &owner, 1);
-        let creator = owner.device_id().parse().unwrap();
-        let (committed, current) = genesis(scope, creator, 1, None);
-        let (stale, unused) = genesis(scope, creator, 2, None);
-        store
-            .install_v1_genesis(&owner, scope, &committed, attach(&current))
-            .unwrap();
-        drop(store);
-
-        let mut pg = connect(db.url());
-        let modern: bool = pg
-            .query_one(
-                "SELECT current_setting('server_version_num')::integer >= 180000",
-                &[],
-            )
-            .unwrap()
-            .get(0);
-        let hash = match (with_rejections, modern) {
-            (false, false) => "5b6b39dc6c52171dbf8ca35b381fd711db5e4a0cb543dde228b4681feab5a0c6",
-            (false, true) => "7813c03edb8b1924253b051eacc7766e350c8a285c253019be5d340c71292ee9",
-            (true, false) => "6e606951fb74b3045f51bd01d0ad249bb66c3d8a0a7ebbe312b788d6225aab0a",
-            (true, true) => "6209ca9bddbe1a6b0c72921889cd0d1937697b1fe319cb556afde4293f1471a8",
-        };
-        pg.batch_execute(
-            "DROP TABLE v1_device_hostnames, v1_workspace_names;
-             DROP TABLE v1_download_leases, account_deletion_challenges, deleted_accounts, account_deleted_copies;
-             DROP TABLE v1_recovery_replacements, v1_genesis_recovery_records;
-         DROP TABLE v1_deleted_copies, v1_deletion_verifications, v1_management_receipts;
-             DROP TABLE v1_pairing_phases, v1_pairing_admissions, v1_pairing_receipts, v1_pairing_attempts;
-             DROP TABLE v1_restart_supersession_members, v1_restart_cutovers, v1_restart_reservation_rejections;
-            ALTER TABLE v1_genesis ALTER COLUMN attachment SET NOT NULL;
-            DROP TABLE v1_restart_verifications, v1_restarts;
-             DROP TABLE v1_following_publications, v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
-             DROP TABLE v1_first_publications, v1_staged_units, v1_genesis_rejections;
-             DROP INDEX v1_reservation_expiry",
-        )
-        .unwrap();
-        if with_rejections {
-            let (_, ddl) = include_str!("../src/schema/v4.sql")
-                .split_once("CREATE TABLE public.v1_genesis_rejections")
-                .unwrap();
-            pg.batch_execute(&format!("CREATE TABLE public.v1_genesis_rejections{ddl}"))
-                .unwrap();
-            pg.execute(
-                "INSERT INTO v1_genesis_rejections
-                 SELECT copy_id, $1, $2, $3, $4 FROM v1_genesis",
-                &[
-                    &stale.body().operation.as_slice(),
-                    &stale.hash(&scope).as_slice(),
-                    &stale.encode(),
-                    &attach(&unused).encode(),
-                ],
-            )
-            .unwrap();
-        }
-        pg.execute(
-            "UPDATE store_format SET version = 4, fingerprint = decode($1, 'hex')",
-            &[&hash],
-        )
-        .unwrap();
-        let target: String = pg.query_one(
-            "SELECT system_identifier::text || ':' || oid::text FROM pg_control_system(), pg_database
-             WHERE datname = current_database()", &[],
-        ).unwrap().get(0);
-        let migrate = || Store::migrate_v4_to_v5(db.url(), target.parse().unwrap());
-        assert!(matches!(
-            Store::open(db.url(), false),
-            Err(Error::IncompatibleStore)
-        ));
-        if with_rejections {
-            let mut corrupted = unused;
-            corrupted.ciphertext[0] ^= 1;
-            pg.execute(
-                "UPDATE v1_genesis_rejections SET attachment = $1",
-                &[&attach(&corrupted).encode()],
-            )
-            .unwrap();
-            assert!(matches!(migrate(), Err(Error::CorruptData)));
-            assert_eq!(
-                pg.query_one("SELECT version FROM store_format", &[])
-                    .unwrap()
-                    .get::<_, i32>(0),
-                4
-            );
-            pg.execute(
-                "UPDATE v1_genesis_rejections SET attachment = $1",
-                &[&attach(&unused).encode()],
-            )
-            .unwrap();
-        }
-        migrate().unwrap();
-        Store::migrate_v5_to_v6(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v6_to_v7(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v7_to_v8(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v8_to_v9(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v9_to_v10(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v10_to_v11(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v11_to_v12(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v12_to_v13(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v13_to_v14(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v14_to_v15(db.url(), target.parse().unwrap()).unwrap();
-        Store::migrate_v15_to_v16(db.url(), target.parse().unwrap()).unwrap();
-
-        let mut store = Store::open(db.url(), false).unwrap();
-        let actual = store
-            .read_v1_provisional_genesis(&owner, scope)
-            .unwrap()
-            .unwrap();
-        assert_eq!((actual.entry, actual.record), (committed, current.record));
-        assert_eq!(
-            store
-                .v1_genesis_receipt(&owner, scope, stale.body().operation)
-                .unwrap(),
-            with_rejections.then_some(RejectedStaleState)
-        );
-        if with_rejections {
-            assert_eq!(
-                store
-                    .install_v1_genesis(&owner, scope, &stale, attach(&unused))
-                    .unwrap(),
-                RejectedStaleState
-            );
-            let mut changed = unused;
-            changed.ciphertext[0] ^= 1;
-            assert!(matches!(
-                store.install_v1_genesis(&owner, scope, &stale, attach(&changed)),
-                Err(Error::Conflict)
-            ));
-            let row = pg
-                .query_one(
-                    "SELECT to_jsonb(j) - 'copy_id' - 'operation' - 'input_digest' = '{}'::jsonb,
-                                 length(input_digest) FROM v1_genesis_rejections j",
-                    &[],
-                )
-                .unwrap();
-            assert!(row.get::<_, bool>(0));
-            assert_eq!(row.get::<_, i32>(1), 32);
-        }
-    }
-}
-
-#[test]
 fn tampered_committed_genesis_fails_closed_even_after_reopen() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
@@ -686,13 +526,23 @@ fn tampered_committed_genesis_fails_closed_even_after_reopen() {
     let mut bad_ciphertext = envelope;
     bad_ciphertext.ciphertext[0] ^= 1;
     let mut pg = connect(db.url());
-    let mut replace =
-        |stored_op: [u8; 32], stored_hash: [u8; 32], signed: &SignedEntry, attachment| {
-            pg.execute(
-            "UPDATE v1_genesis SET operation = $1, entry_hash = $2, entry = $3, attachment = $4",
-            &[&stored_op.as_slice(), &stored_hash.as_slice(), &signed.encode(), &attachment],
-        ).unwrap();
-        };
+    let mut replace = |stored_op: [u8; 32],
+                       stored_hash: [u8; 32],
+                       signed: &SignedEntry,
+                       attachment| {
+        pg.execute(
+                "WITH replaced AS (UPDATE workspace_log SET operation = $1, entry_hash = $2, entry = $3
+                 WHERE counter = 0 RETURNING copy_id)
+                 UPDATE workspaces SET recovery_attachment = $4 FROM replaced WHERE workspaces.copy_id = replaced.copy_id",
+                &[
+                    &stored_op.as_slice(),
+                    &stored_hash.as_slice(),
+                    &signed.encode(),
+                    &attachment,
+                ],
+            )
+            .unwrap();
+    };
     for (field, stored_op, stored_hash, signed, attachment) in [
         (
             "operation",
@@ -777,7 +627,7 @@ fn genesis_checks_the_latest_clock_floor_after_waiting_for_the_deployment_lock()
         .get(0);
     let mut lock = holder.transaction().unwrap();
     lock.batch_execute(
-        "UPDATE v1_deployment SET clock_floor = (SELECT expires_at FROM v1_reservations)",
+        "UPDATE service_state SET clock_floor = (SELECT reservation_expires_at FROM workspaces)",
     )
     .unwrap();
     let mut monitor = connect(db.url());

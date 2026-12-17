@@ -5,7 +5,7 @@ use crate::{
 };
 
 /// Validates the phases of one live attempt without handling HPKE plaintext.
-/// The store owns lifetime, fences, cuts, immutable IDs and transactional writes.
+/// The store owns lifetime, cuts, immutable IDs and transactional writes.
 pub struct PairingMailbox {
     view: PairingView,
     transcript: PairingTranscript,
@@ -71,8 +71,8 @@ impl PairingMailbox {
         }
     }
 
-    /// Also require a pending attempt, current copy, no cut and eligible,
-    /// unfenced roles at the service boundary before reading or writing.
+    /// Also require a pending attempt, current copy, no cut and signed-in,
+    /// eligible roles at the service boundary before reading or writing.
     pub fn check_live(
         &self,
         log: &VerifiedLog,

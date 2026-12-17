@@ -1,11 +1,11 @@
 use postgres::Transaction;
 use uuid::{Uuid, Variant, Version};
 
-use crate::{Digest, Error, Result, Session, Store, allocate_copy_id, check_session};
+use crate::{Digest, Error, Result, Session, Store, check_session, sync::allocate_copy_id};
 
 const LIFETIME_SECONDS: i64 = 24 * 60 * 60;
 const MAX_LIVE_RESERVATIONS_PER_ACCOUNT: i64 = 128;
-const MAX_BINDINGS_PER_ACCOUNT: i64 = 8192;
+pub(super) const MAX_BINDINGS_PER_ACCOUNT: i64 = 8192;
 
 #[derive(Clone, Copy)]
 pub struct V1AccountScope {
@@ -44,9 +44,8 @@ impl Store {
         }
         let now = observe_time(&mut tx)?;
         let counts = tx.query_one(
-            "SELECT count(*), count(*) FILTER (WHERE expires_at > $2 AND s.successor_id IS NULL AND gone.copy_id IS NULL)
-             FROM v1_reservations r LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id
-             LEFT JOIN v1_deleted_copies gone USING (copy_id) WHERE r.account_id = $1",
+            "SELECT count(*), count(*) FILTER (WHERE reservation_expires_at > $2 AND s.successor_id IS NULL AND NOT r.deleted)
+             FROM workspaces r LEFT JOIN restarts s ON s.successor_id = r.copy_id WHERE r.account_id = $1",
             &[&session.account, &now],
         )?;
         if counts.try_get::<_, i64>(0)? >= MAX_BINDINGS_PER_ACCOUNT
@@ -60,7 +59,7 @@ impl Store {
             .checked_add(LIFETIME_SECONDS)
             .ok_or(Error::InvalidClock)?;
         tx.execute(
-            "INSERT INTO v1_reservations (copy_id, account_id, creator_id, creation_id, expires_at)
+            "INSERT INTO workspaces (copy_id, account_id, creator_id, creation_id, reservation_expires_at)
              VALUES ($1, $2, $3, $4, $5)",
             &[
                 &copy.to_string(),
@@ -101,10 +100,10 @@ impl Store {
         let now = observe_time(&mut tx)?;
         let live: bool = tx
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM v1_reservations
-             WHERE copy_id = $1 AND account_id = $2 AND creator_id = $3 AND expires_at > $4
-               AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = $1)
-               AND NOT EXISTS (SELECT 1 FROM v1_restarts WHERE successor_id = $1))",
+                "SELECT EXISTS (SELECT 1 FROM workspaces
+             WHERE copy_id = $1 AND account_id = $2 AND creator_id = $3 AND reservation_expires_at > $4
+               AND NOT deleted
+               AND NOT EXISTS (SELECT 1 FROM restarts WHERE successor_id = $1))",
                 &[
                     &Uuid::from_bytes(copy).to_string(),
                     &session.account,
@@ -149,8 +148,8 @@ fn receipt(
     creation_id: &Digest,
 ) -> Result<Option<[u8; 16]>> {
     let row = tx.query_opt(
-        "SELECT copy_id FROM v1_reservations r WHERE account_id = $1 AND creator_id = $2 AND creation_id = $3
-          AND NOT EXISTS (SELECT 1 FROM v1_restarts s WHERE s.successor_id = r.copy_id)",
+        "SELECT copy_id FROM workspaces r WHERE account_id = $1 AND creator_id = $2 AND creation_id = $3
+          AND NOT EXISTS (SELECT 1 FROM restarts s WHERE s.successor_id = r.copy_id)",
         &[&session.account, &session.device, &creation_id.as_slice()],
     )?;
     row.map(|row| canonical_uuid(row.try_get(0)?)).transpose()
@@ -158,10 +157,10 @@ fn receipt(
 
 pub(crate) fn observe_time(tx: &mut Transaction<'_>) -> Result<i64> {
     // A reservation can expire while this transaction waits for the row.
-    tx.query_one("SELECT id FROM v1_deployment WHERE id = 1 FOR UPDATE", &[])?;
+    tx.query_one("SELECT id FROM service_state WHERE id = 1 FOR UPDATE", &[])?;
     // Persist observed time so a clock rollback cannot make an expired reservation live again.
     Ok(tx.query_one(
-        "UPDATE v1_deployment SET clock_floor = greatest(clock_floor, floor(extract(epoch FROM clock_timestamp()))::bigint)
+        "UPDATE service_state SET clock_floor = greatest(clock_floor, floor(extract(epoch FROM clock_timestamp()))::bigint)
          WHERE id = 1 RETURNING clock_floor",
         &[],
     )?.try_get(0)?)

@@ -75,42 +75,17 @@ create_account() {
   for expected in 403 200; do
     payload="$(printf '%s\n' "$email" "$challenge" "$device" "$attempt" | jq -Rnc \
       'input as $email | input as $challengeId | input as $deviceCredential | input as $code
-       | {$email, $challengeId, $deviceCredential, $code}')"
+       | {$email, $challengeId, $deviceCredential, $code, hostname: "studio.local"}')"
     post verify-code "$payload" "$expected"
     attempt="$code"
   done
   ticket="$(response_value 'select(.kind == "creationRequired") | .ticket | strings | select(length > 0)')"
-  post confirm-creation "$(printf '%s\n' "$ticket" "$device" | jq -Rnc 'input as $ticket | input as $deviceCredential | {$ticket, $deviceCredential}')" 200
+  post confirm-creation "$(printf '%s\n' "$ticket" "$device" | jq -Rnc 'input as $ticket | input as $deviceCredential | {$ticket, $deviceCredential, hostname: "studio.local"}')" 200
   save_session_header "$session_header"
 }
 
-require_header() {
-  local name="$1" expected="$2" actual
-  actual="$(awk -v name="$name" 'index(tolower($0), name ":") == 1 {
-    sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print
-  }' "$work_dir/headers")"
-  [[ "$actual" == "$expected" ]] || die "$last_workspace_request: unexpected $name header."
-}
-
-workspace_request() {
-  local session_header="$1" method="$2" path="/v1/copies$3" expected="$4" status method_args
-  shift 4
-  last_workspace_request="$method $path"
-  if [[ "$method" == HEAD ]]; then method_args=(--head); else method_args=(--request "$method"); fi
-  status="$(api --max-time 12 --path-as-is --output "$response" --dump-header "$work_dir/headers" \
-    --write-out '%{http_code}' --header "@$session_header" \
-    "${method_args[@]}" "$@" "$api_url$path")" || die "$last_workspace_request failed."
-  [[ "$status" == "$expected" ]] || die "$last_workspace_request: expected HTTP $expected, got $status."
-  require_header cache-control no-store
-}
-
-require_json() {
-  jq -es --argjson expected "$1" 'length == 1 and .[0] == $expected' "$response" >/dev/null 2>&1 ||
-    die "$last_workspace_request: unexpected response JSON."
-}
-
 v1_request() {
-  local session_header="$1" namespace="$2" expected="$3" identity_file="${4:-}" status
+  local session_header="$1" namespace="$2" expected="$3" identity_file="${4:-}"
   # The v1 envelope carries the namespace, optional account UUID, and operation kind.
   python3 - "$namespace" "$identity_file" > "$work_dir/request.cbor" <<'PY'
 from pathlib import Path
@@ -129,80 +104,47 @@ else:
     payload = bytes.fromhex("f6f6183480")
 sys.stdout.buffer.write(envelope + payload)
 PY
+  send_record "$session_header" "$work_dir/request.cbor" "$expected"
+}
+
+send_record() {
+  local session_header="$1" request="$2" expected="$3" status
   status="$(api --max-time 12 --output "$response" --write-out '%{http_code}' \
     --header "@$session_header" --header 'Content-Type: application/vnd.situate.sync+cbor' \
-    --data-binary "@$work_dir/request.cbor" "$api_url/v1/sync/records")"
+    --data-binary "@$request" "$api_url/v1/sync/records")"
   [[ "$status" == "$expected" ]] ||
     die "POST /v1/sync/records: expected HTTP $expected, got $status."
 }
 
-sha256() {
-  local digest
-  digest="$(openssl dgst -sha256 -r < "$1")"
-  printf '%s\n' "${digest%% *}"
-}
-
-upload() {
-  workspace_request "$1" PUT "$2" "$3" --header 'Content-Type: application/octet-stream' \
-    --header "X-Situate-Sha256: $4" --data-binary "@$5"
+check_record() {
+  local name="$2" status="${3:-200}"
+  send_record "$1" "$work_dir/records/$name" "$status"
+  if [[ "$status" == 200 ]]; then
+    cmp -s "$work_dir/records/$name.reply" "$response" || die "Unexpected reply for $name."
+  fi
 }
 
 workspace_round_trip() {
-  local owner="$1" other="$2" copy creation created discovered revision committed publication unit file route head old_ca
-  local -r missing='{"kind":"rejected","reason":"missingMaterial"}'
-  local -r stale='{"kind":"rejected","reason":"staleHead"}'
-  creation='{"creationId":"smoke-creation","recoveryRecordHex":"00adff"}'
-  publication='{"expectedHead":null,"manifest":"manifest","payloads":["payload-b","payload-a"]}'
+  local owner="$1" other="$2" namespace="$3" old_ca records="$work_dir/records"
+  mkdir "$records"
+  v1_request "$owner" "$namespace" 200
+  cp "$response" "$records/owner"
+  v1_request "$owner" "$namespace" 200 "$records/owner"
+  cp "$work_dir/request.cbor" "$records/reserve"
+  cp "$response" "$records/reserved"
+  postgres_tests
 
-  workspace_request "$owner" POST '' 200 --json "$creation"
-  created="$(response_value -c '{copyId: (.copyId | strings | select(length > 0))}')"
-  require_json "$created"
-  copy="$(jq -r '.copyId | @uri' <<< "$created")"
-  discovered="$(jq -c '{copies:[.copyId]}' <<< "$created")"
-  workspace_request "$owner" POST '' 200 --json "$creation"
-  require_json "$created"
-  workspace_request "$owner" GET "/$copy/head" 200
-  require_json '{"head":null}'
-  workspace_request "$owner" GET '' 200
-  require_json '{"copies":[]}'
+  check_record "$owner" genesis
+  check_record "$owner" payload
+  check_record "$owner" incomplete
+  check_record "$owner" manifest
+  check_record "$owner" incomplete
+  check_record "$owner" publish
+  check_record "$owner" publish
+  check_record "$owner" abandoned
+  check_record "$owner" overflow 507
+  assert_request_logs "$owner" "$(<"$records/copy")"
 
-  printf '\000\377\001\n' > "$work_dir/manifest"
-  printf '\002\000\200' > "$work_dir/payload-a"
-  printf '\003\376\000\n\004' > "$work_dir/payload-b"
-  route="/$copy/units/manifest"
-  upload "$owner" "$route" 400 "$(sha256 "$work_dir/payload-a")" "$work_dir/manifest"
-  workspace_request "$owner" HEAD "$route" 404
-  upload "$owner" "$route" 204 "$(sha256 "$work_dir/manifest")" "$work_dir/manifest"
-  upload "$owner" "$route" 204 "$(sha256 "$work_dir/manifest")" "$work_dir/manifest"
-  upload "$owner" "$route" 409 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
-  workspace_request "$owner" HEAD "$route" 200
-  require_header x-situate-sha256 "$(sha256 "$work_dir/manifest")"
-  require_header x-situate-unit-length 4
-  workspace_request "$owner" GET "$route" 404
-  upload "$owner" "/$copy/units/payload-a" 204 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
-
-  workspace_request "$owner" GET "/$copy/publications/first" 200
-  require_json '{"kind":"notRecorded"}'
-  workspace_request "$owner" PUT "/$copy/publications/incomplete" 200 --json "$publication"
-  require_json "$missing"
-  upload "$owner" "/$copy/units/payload-b" 204 "$(sha256 "$work_dir/payload-b")" "$work_dir/payload-b"
-  workspace_request "$owner" PUT "/$copy/publications/incomplete" 200 --json "$publication"
-  require_json "$missing"
-  workspace_request "$owner" GET "/$copy/head" 200
-  require_json '{"head":null}'
-  workspace_request "$owner" GET '' 200
-  require_json '{"copies":[]}'
-  workspace_request "$owner" PUT "/$copy/publications/first" 200 --json "$publication"
-  revision="$(response_value 'select(.kind == "committed") | .revision | strings | select(length > 0)')"
-  committed="$(jq -cn --arg revision "$revision" '{kind:"committed",$revision}')"
-  require_json "$committed"
-  workspace_request "$owner" GET '' 200
-  require_json "$discovered"
-
-  route="/$copy/units/abandoned"
-  upload "$owner" "$route" 204 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
-  upload "$owner" "/$copy/units/extra" 507 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
-  assert_request_logs "$owner" "$copy"
   age_abandoned_unit
   recreate_postgres
   old_ca="$SYNC_STACK_TLS_DIR"
@@ -210,44 +152,16 @@ workspace_round_trip() {
   make_tls_authority "$SYNC_STACK_TLS_DIR"
   start_backend
   require_untrusted "$old_ca" 'the replaced backend CA'
-  workspace_request "$owner" HEAD "$route" 404
-  upload "$owner" "$route" 204 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
-  workspace_request "$owner" GET "/$copy/publications/first" 200
-  require_json "$committed"
-  workspace_request "$owner" GET "/$copy/publications/incomplete" 200
-  require_json "$missing"
-  head="$(jq -cn --arg revision "$revision" \
-    '{head:{manifest:"manifest",payloads:["payload-b","payload-a"],$revision}}')"
-  workspace_request "$owner" GET "/$copy/head" 200
-  require_json "$head"
-  workspace_request "$owner" GET '' 200
-  require_json "$discovered"
-  for unit in manifest payload-a payload-b; do
-    file="$work_dir/$unit"
-    workspace_request "$owner" GET "/$copy/units/$unit" 200
-    require_header content-type application/octet-stream
-    require_header x-situate-sha256 "$(sha256 "$file")"
-    require_header x-situate-unit-length "$(wc -c < "$file" | awk '{print $1}')"
-    cmp -s "$file" "$response" || die "Downloaded $unit does not match the uploaded bytes."
-  done
-
-  workspace_request "$owner" PUT "/$copy/publications/first" 200 --json "$publication"
-  require_json "$committed"
-  workspace_request "$owner" PUT "/$copy/publications/first" 409 \
-    --json '{"expectedHead":null,"manifest":"manifest","payloads":["payload-a","payload-b"]}'
-  workspace_request "$owner" PUT "/$copy/publications/stale" 200 --json "$publication"
-  require_json "$stale"
-  workspace_request "$owner" GET "/$copy/publications/stale" 200
-  require_json "$stale"
-  workspace_request "$owner" GET "/$copy/head" 200
-  require_json "$head"
-
-  workspace_request "$other" GET '' 200
-  require_json '{"copies":[]}'
-  workspace_request "$other" GET "/$copy/units/manifest" 403
-  workspace_request "$other" PUT "/$copy/publications/stale" 403 --json "$publication"
+  check_record "$owner" inspect 404
+  check_record "$owner" overflow
+  check_record "$owner" publish.receipt
+  check_record "$owner" incomplete.receipt
+  check_record "$owner" manifest.get
+  check_record "$owner" payload.get
+  check_record "$other" manifest.get 403
+  check_record "$other" publish 403
   post sign-out-all '' 204 --header "@$owner"
-  workspace_request "$owner" GET "/$copy/units/manifest" 401
+  check_record "$owner" manifest.get 401
   post sign-out-all '' 401 --header "@$owner"
 }
 
@@ -263,7 +177,7 @@ assert_request_logs() {
         and .span.operation == "identify_session" and .status_code == 200
         and (.span.request_id | type) == "number")
       and any(.[]; .event == "http_request_completed" and .status_code == 200
-        and .span.route == "/v1/copies/{copy}/publications/{operation}"
+        and .span.route == "/v1/sync/records" and .span.operation == "publish_revision"
         and .span.outcome == "rejected" and .span.reason == "missing_material")
       and any(.[]; .level == "WARN" and .status_code == 507 and .span.reason == "capacity")
       and all(.[]; .status_code != 200 or (.span.route != "/healthz" and .span.route != "/readyz"))
@@ -284,8 +198,8 @@ age_abandoned_unit() {
   (( disposable )) || die 'Upload expiry requires a disposable smoke store.'
   local count
   count="$(compose exec -T postgres psql -X -U situate -d situate -Atq -v ON_ERROR_STOP=1 -c \
-    "WITH aged AS (UPDATE units SET expires_at = clock_timestamp() - interval '1 second'
-                   WHERE id = 'abandoned'::bytea AND NOT retained RETURNING id)
+    "WITH aged AS (UPDATE sync.encrypted_objects SET expires_at = 1
+                   WHERE NOT retained AND unit IS NOT NULL RETURNING id)
      SELECT count(*) FROM aged")"
   [[ "$count" == 1 ]] || die 'Missing abandoned upload in the smoke store.'
 }
@@ -335,7 +249,8 @@ postgres_tests() {
     --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
     --volume "$stack_dir:/src:ro" --workdir /src "${runtime_proxy_env[@]}" \
     --env SITUATE_SYNC_TEST_DATABASE_URL \
-    "$builder" cargo test --locked --features postgres-tests --target-dir /tmp/sync-target
+    --volume "$work_dir/records:/records" --env CARGO_TARGET_DIR=/tmp/sync-target \
+    "$builder" sh -ec 'cargo test --locked --features postgres-tests && cargo run --locked --example smoke_records -- /records'
 }
 
 require_untrusted() {
@@ -371,7 +286,7 @@ main() {
   require openssl
   project="situate-sync-smoke-$(openssl rand -hex 12)"
   disposable=1
-  export SITUATE_SYNC_ACCOUNT_BYTES=15 SITUATE_SYNC_STAGING_BYTES=12 SITUATE_SYNC_LOG_LEVEL=info
+  export SITUATE_SYNC_ACCOUNT_BYTES=350 SITUATE_SYNC_STAGING_BYTES=250 SITUATE_SYNC_LOG_LEVEL=info
   prepare_stack
   prepare_image "$image" 1
   response="$work_dir/response.json"
@@ -387,15 +302,14 @@ main() {
   other_header="$work_dir/other.header"
   create_account smoke@example.test "$owner_header"
   create_account smoke-other@signup.example.test "$other_header"
-  namespace="$(read_store_namespace)"
+  namespace="$(read_store_namespace '')"
   v1_request "$other_header" "$namespace" 200
   cp "$response" "$work_dir/original-identity"
-  workspace_round_trip "$owner_header" "$other_header"
-  [[ "$(read_store_namespace)" == "$namespace" ]] || die 'Restart changed the v1 namespace.'
+  workspace_round_trip "$owner_header" "$other_header" "$namespace"
+  [[ "$(read_store_namespace '')" == "$namespace" ]] || die 'Restart changed the v1 namespace.'
   v1_request "$other_header" "$namespace" 200
   cmp -s "$work_dir/original-identity" "$response" || die 'Restart changed the v1 session identity.'
   replacement_store "$namespace" "$(docker_local image inspect --format '{{.Id}}' "$SYNC_STACK_IMAGE")" "$SYNC_STACK_TLS_DIR"
-  postgres_tests
   printf '%s\n' 'Sync TLS trust, account access, workspace transfer, and v1 store identity passed.'
 }
 
@@ -410,7 +324,7 @@ replacement_store() (
   response="$work_dir/response.json"
   start_dependencies
   start_backend
-  fresh="$(read_store_namespace)"
+  fresh="$(read_store_namespace '')"
   [[ "$fresh" != "$stale" ]] || die 'A new test store reused the previous namespace.'
   session_header="$work_dir/replacement.header"
   create_account replacement@example.test "$session_header"

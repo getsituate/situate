@@ -1,5 +1,4 @@
-use sha2::{Digest as _, Sha256};
-use situate_backend::{Digest, Publication, PublicationOutcome, StagedUnit, UnitInfo};
+use situate_backend::Digest;
 use situate_sync_protocol::{
     AccountScope, CopyCatalogPage, CopyCatalogRequest, CopyCatalogRow, CopyCatalogState,
     CopyDeviceStatus,
@@ -95,9 +94,8 @@ fn catalog_lists_verified_publications_without_granting_a_candidate_access() {
     let owner = support::register(&mut store, OWNER);
     let outsider = support::register(&mut store, "other@example.test");
     let candidate = sign_in(&db, &mut store, &support::fresh_device());
-    let fenced = sign_in(&db, &mut store, &support::fresh_device());
+    let observer = sign_in(&db, &mut store, &support::fresh_device());
     let owner_id = owner.device_id().parse().unwrap();
-    let fenced_id = fenced.device_id().parse().unwrap();
     let scope = account_scope(&mut store, &owner);
     let outsider_scope = account_scope(&mut store, &outsider);
     let (copy, key, _) = CopyFixture::with_recovery(&mut store, &owner, 1);
@@ -112,41 +110,6 @@ fn catalog_lists_verified_publications_without_granting_a_candidate_access() {
         Rejected(MissingMaterial)
     );
     reserve(&mut store, &owner, 3);
-    let legacy = store
-        .create_copy(&owner, "legacy", b"legacy recovery data")
-        .unwrap();
-    let ciphertext = b"legacy ciphertext";
-    store
-        .stage_unit(
-            &owner,
-            &legacy,
-            StagedUnit {
-                id: "manifest",
-                info: UnitInfo {
-                    byte_length: ciphertext.len(),
-                    digest: Sha256::digest(ciphertext).into(),
-                },
-                ciphertext,
-            },
-        )
-        .unwrap();
-    assert!(matches!(
-        store
-            .publish(
-                &owner,
-                &legacy,
-                Publication {
-                    id: "legacy-first",
-                    expected_head: None,
-                    manifest: "manifest",
-                    payloads: &[],
-                }
-            )
-            .unwrap(),
-        PublicationOutcome::Committed { .. }
-    ));
-    let mut pg = connect(db.url());
-    assert_eq!(store.published_copies(&owner).unwrap(), [legacy]);
     assert!(
         list(&mut store, &candidate, scope, None, 128)
             .rows
@@ -196,25 +159,19 @@ fn catalog_lists_verified_publications_without_granting_a_candidate_access() {
     store
         .admit_v1_recovery(&candidate, copy.scope, &admitted)
         .unwrap();
+    let mut pg = connect(db.url());
     let copy_id = Uuid::from_bytes(*copy.scope.copy.as_bytes()).to_string();
-    for id in [candidate.device_id(), fenced.device_id()] {
-        pg.execute(
-            "INSERT INTO v1_device_fences VALUES ($1, $2)",
-            &[&copy_id, &id],
-        )
-        .unwrap();
-    }
+    store.sign_out(&candidate).unwrap();
     let mut devices = vec![
         (owner_id, CopyDeviceStatus::Eligible),
         (
             candidate.device_id().parse().unwrap(),
-            CopyDeviceStatus::FencedOrRetired,
+            CopyDeviceStatus::SignedOut,
         ),
-        (fenced_id, CopyDeviceStatus::FencedOrRetired),
     ];
     devices.sort_by_key(|(id, _)| *id.as_bytes());
     assert_eq!(
-        list(&mut store, &fenced, scope, None, 128).rows,
+        list(&mut store, &observer, scope, None, 128).rows,
         [active(copy.scope, admitted.hash(&copy.scope), devices)]
     );
     assert!(matches!(
@@ -222,23 +179,27 @@ fn catalog_lists_verified_publications_without_granting_a_candidate_access() {
         Err(Error::Denied)
     ));
 
-    // A forged account device row or damaged committed entry must not yield a partial catalog.
-    pg.execute(
-        "INSERT INTO v1_device_fences VALUES ($1, $2)",
-        &[&copy_id, &outsider.device_id()],
-    )
-    .unwrap();
+    let device = pg
+        .query_one(
+            "DELETE FROM devices WHERE id = $1 RETURNING account_id, id, credential_digest",
+            &[&candidate.device_id()],
+        )
+        .unwrap();
     assert!(matches!(
         store.list_v1_copies(&owner, request),
         Err(Error::CorruptData)
     ));
     pg.execute(
-        "DELETE FROM v1_device_fences WHERE device_id = $1",
-        &[&outsider.device_id()],
+        "INSERT INTO devices (account_id, id, credential_digest) VALUES ($1, $2, $3)",
+        &[
+            &device.get::<_, &str>(0),
+            &device.get::<_, &str>(1),
+            &device.get::<_, &[u8]>(2),
+        ],
     )
     .unwrap();
     pg.execute(
-        "UPDATE v1_recovery_admissions SET entry_hash = $2 WHERE copy_id = $1",
+        "UPDATE workspace_log SET entry_hash = $2 WHERE copy_id = $1 AND kind = 'recover'",
         &[&copy_id, &&[0u8; 32][..]],
     )
     .unwrap();
@@ -293,7 +254,7 @@ fn catalog_pages_by_exclusive_uuid_even_when_the_cursor_is_not_listed() {
 
     // Expiring reservation leases must not hide their committed publications.
     connect(db.url())
-        .execute("UPDATE v1_reservations SET expires_at = 86400", &[])
+        .execute("UPDATE workspaces SET reservation_expires_at = 86400", &[])
         .unwrap();
     expected.extend((7..=130).map(|id| publish_row(&mut store, id)));
     expected.sort_by_key(|row| *row.copy.as_bytes());

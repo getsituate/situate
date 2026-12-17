@@ -61,7 +61,7 @@ pub use genesis_wire::{
     EntryReceipt, GenesisReceipt, GenesisRequest, GenesisSubmission, MAX_GENESIS_REQUEST_BYTES,
     ProvisionalLogRequest,
 };
-pub use labels_wire::{LabelRequest, Labels, MAX_LABEL_IDS, MAX_LABEL_REPLY_BYTES};
+pub use labels_wire::{LabelRequest, Labels, MAX_LABEL_IDS, MAX_LABEL_REPLY_BYTES, valid_hostname};
 pub use log::{
     DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES, MAX_PAYLOAD_REFS,
     RECOVERY_CIPHERTEXT_BYTES, RecoveryAttachment, RecoveryRecord, RestartBinding, SignedEntry,
@@ -112,9 +112,9 @@ pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition,
 pub use verify::VerifiedManifestHead;
 #[cfg(feature = "verify")]
 pub use verify::{
-    LogPin, MAX_LOG_COUNTER, MAX_LOG_PUBLICATIONS, MAX_LOG_ROSTER, OperationBinding,
-    PairingAdmissionContext, PublicationByteBudget, PublicationRoute, RecoveryAdmissionContext,
-    RecoveryReplacementContext, ReturningLog, VerifiedLog,
+    LogPin, MAX_LOG_COUNTER, MAX_LOG_ROSTER, OperationBinding, PairingAdmissionContext,
+    PublicationByteBudget, PublicationRoute, RecoveryAdmissionContext, RecoveryReplacementContext,
+    ReturningLog, VerifiedLog,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,7 +177,7 @@ impl std::fmt::Display for Error {
             Self::Encryption => "encryption failed",
             Self::Authentication => "authentication failed",
             Self::LogItemTooLarge => "log item exceeds the size limit",
-            Self::LogCapacityExceeded => "log exceeds the entry, publication or roster limit",
+            Self::LogCapacityExceeded => "log exceeds the counter range or roster limit",
             Self::TooManyPayloadRefs => "publication head exceeds the payload reference limit",
             Self::PublicationBudgetExceeded => "publication exceeds the ciphertext byte budget",
             Self::UnsupportedEntryKind => "unsupported log entry kind",

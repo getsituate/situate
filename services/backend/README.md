@@ -4,6 +4,8 @@ The backend currently runs the synchronization API. The deferred plugin marketpl
 
 ## Local development
 
+Use a matching client and backend. To keep an incompatible development database, start the new backend with a separate empty database.
+
 Use Docker Engine 28 or newer with Compose and a local Unix socket, plus `curl`, `openssl`, and Python 3. From the repository root:
 
 ```sh
@@ -19,7 +21,9 @@ Choose a project name unique to the worktree and a readiness file that does not 
 
 Trust only the supplied CA for this API connection. Do not install it in system trust or reuse it for another run. Restart the stack before its seven-day certificate expires. PostgreSQL and Mailpit's SMTP listener are accessible only on the Docker network. By default, the service sends all codes to Mailpit, which does not forward them to the recipient's inbox. Use `example.test` addresses for routine testing.
 
-Keep the script running while you use the stack. Ctrl-C stops and removes its containers but retains the PostgreSQL volume by default. Reuse the same project in the same worktree to reconnect to that volume. Use a new readiness file for each run. After an abrupt termination, inspect the project before restarting. The script refuses to take over existing containers or networks. If no supervisor is still running, remove any stale `/tmp/situate-sync-<project>.lock` directory before starting again.
+Keep the script running while you use the stack. Ctrl-C stops and removes its containers but retains the PostgreSQL volume by default. Reuse the same project in the same worktree to reconnect to that volume. Use a new readiness file for each run.
+
+After an interrupted shutdown, the next start can remove stopped containers and their unused network if they belong to one run of this worktree and the retained volume has no other users. If startup refuses to proceed, check both running and stopped containers with `docker ps -a --filter "label=com.docker.compose.project=<project>"`. Remove a stale `/tmp/situate-sync-<project>.lock` directory only after verifying that no supervisor still owns the project. You do not need to reset the database to clear stopped containers.
 
 Each start builds the current checkout using Docker's build cache. The development console uses the same project for both actions:
 
@@ -38,7 +42,7 @@ docker logs --follow "$(docker ps --quiet \
   --filter 'label=com.docker.compose.service=backend')"
 ```
 
-The server writes one JSON event per line to stdout. Set `SITUATE_BACKEND_LOG_LEVEL=debug` before starting `local-stack.sh` to include routine health checks, mail acceptance, and transport diagnostics. `SITUATE_SYNC_LOG_LEVEL` still works when the backend setting is unset. The default is `info`; `warn`, `error`, `trace`, and `off` are also accepted. Startup and migration errors still print a CLI diagnostic to stderr. The local Compose stack rotates logs and can drop entries if its log buffer fills.
+The server writes one JSON event per line to stdout. Set `SITUATE_BACKEND_LOG_LEVEL=debug` before starting `local-stack.sh` to include routine health checks, mail acceptance, and transport diagnostics. `SITUATE_SYNC_LOG_LEVEL` still works when the backend setting is unset. The default is `info`; `warn`, `error`, `trace`, and `off` are also accepted. Startup errors also go to stderr. The local Compose stack rotates logs and can drop entries if its log buffer fills.
 
 Filter by `event`, `level`, or `span.route`. An `http_request_completed` event records the status and time to produce the HTTP response, not whether the client received it. `span.request_id` correlates events within one server process. For `/v1/sync/records`, `span.operation` identifies the decoded operation, and `span.outcome` and `span.reason`, when present, distinguish results such as rejected publications from HTTP transport errors. A `committed` receipt may describe an operation accepted earlier.
 
@@ -58,25 +62,13 @@ For an intentional delivery test, set `SITUATE_SYNC_LOCAL_SMTP_FILE` to the abso
 
 Once the stack is **Ready**, open a client and enter an allowed address. The service sends the code to that address through the relay; the message does not appear in Mailpit. The service verifies the relay name and certificate and does not fall back to plaintext or Mailpit if delivery fails. Unset the variable before starting the stack again to return to capture-only mail. Use this option only with the loopback-published development stack. It does not enable hosted account routes.
 
-### Upgrade an existing local store
-
-The current backend cannot open a v16 test store that predates workspace names and hostnames. Use a new local stack project to preserve the old volume. If you no longer need its data, choose **Reset backend DB** in the development console.
-
-To upgrade a supported earlier store, stop the local stack with Ctrl-C and wait for it to exit. In the same worktree, use the same project name:
-
-```sh
-bash services/backend/local-stack.sh --project situate-sync-my-worktree --migrate-v15-to-v16
-```
-
-For an earlier store, finish each preceding step in order, starting at its current schema version. Each command reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. Normal startup does not migrate the store. After the last step succeeds, restart the stack with a new readiness file or press `S` in DevTUI. If an upgrade fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
-
 ## Smoke tests
 
-Run `bash services/backend/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the backend image. It verifies HTTPS with the run's CA, rejects an unrelated CA, checks that an empty database requires explicit initialization, and creates two synthetic accounts with Mailpit. It stages synthetic binary units, checks publication and retry behavior, and replaces both the PostgreSQL and backend containers without replacing the volume. It verifies that the replacement rejects the previous CA, that cleanup released an abandoned upload's quota, and that the published head, receipts, bytes, and v1 store identity survived. A second disposable store accepts its own namespace and rejects the first store's for v1 identification and reservation, even with working TLS and an active session. The smoke test also checks account isolation and session revocation. These checks cover the service API, not client encryption or recovery from a network failure.
+Run `bash services/backend/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the backend image. It checks TLS trust, requires explicit database initialization and creates two synthetic accounts with Mailpit.
+
+The test submits signed records and encrypted units to `/v1/sync/records`. It checks account isolation, retries and session revocation. After replacing both containers but keeping the PostgreSQL volume, it verifies the publication receipts, downloaded bytes and store identity. It also checks that the old CA no longer works and that an expired upload no longer counts against the quota. A second disposable store must reject the first store’s namespace even with a valid session.
 
 Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuilding, reloading, or modifying that image. In both modes, the script runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance and removes its test data on exit.
-
-To check the smoke script against loopback HTTPS fixtures without Docker, run `python3 services/backend/tests/workspace_smoke_test.py`. This does not exercise the service or PostgreSQL.
 
 On macOS, run `bash services/backend/native-workspace-smoke.sh` with the local stack prerequisites and the client Rust and Volta toolchains. It uses two native client sessions with separate application data and test vaults. One publishes an encrypted workspace; the other signs in to the same account, uses the recovery key, and restores the verified workspace to a separate new folder. The test reopens it through the storage APIs and checks file history, conversations, and detached drafts. It waits for the email resend interval. No app window opens or workspace registers, and no existing PostgreSQL volume or real credentials are used.
 
@@ -88,29 +80,25 @@ When initializing a new store with the image or `local-stack.sh`, set `SITUATE_S
 
 `GET /healthz` checks liveness; `GET /readyz` checks readiness. If startup refuses a store, verify the database connection before attempting recovery. Normal startup does not upgrade or replace an incompatible store.
 
-### Upgrade an existing database
+### Database layout
 
-Stop all sync processes that use the database. From a trusted admin connection to the intended database, independent of the upgrade URL, run:
+[The initial schema](src/schema.sql) separates account access from synchronization:
 
-```sql
-SELECT c.system_identifier || ':' || d.oid
-FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d
-WHERE d.datname = pg_catalog.current_database();
-```
+- `account` holds accounts, devices, sessions, sign-in codes, creation tickets and account deletion proofs.
+- `sync.workspaces` tracks each server copy from reservation through deletion. The reservation deadline limits setup, not access to a published copy.
+- `sync.workspace_log` orders signed entries by copy and counter. Counter 0 establishes the copy; counter 1 publishes it. Later entries publish revisions, admit devices or replace recovery keys. A signed entry also proves that the operation succeeded. For rejections and actions outside the log, consult `sync.operation_receipts` or, for a restart, `sync.restarts`.
+- `sync.encrypted_objects` tracks uploads, retained ciphertext and identifiers whose bytes have been reclaimed. Download leases protect revisions in use.
+- `public.service_state` holds the service namespace, clock floors and storage limits and usage. After account deletion, `public.retired_identifiers` prevents reuse of account and copy IDs. The layout version in `public.store_format` is independent of the wire protocol.
 
-Run the new image with `--migrate-v15-to-v16 <system-identifier>:<database-oid>` and a direct `SITUATE_SYNC_DATABASE_URL` to that server, not a transaction pooler. For earlier stores, run each preceding step in order (`--migrate-v1-to-v2`, `--migrate-v2-to-v3`, `--migrate-v3-to-v4`, `--migrate-v4-to-v5`, `--migrate-v5-to-v6`, `--migrate-v6-to-v7`, `--migrate-v7-to-v8`, `--migrate-v8-to-v9`, `--migrate-v9-to-v10`, `--migrate-v10-to-v11`, `--migrate-v11-to-v12`, `--migrate-v12-to-v13`, `--migrate-v13-to-v14`, `--migrate-v14-to-v15`, as applicable) with the same identity and URL. These commands open no HTTP listener. Each compares both identity values on the upgrade connection. A physical clone or promoted replica can share both values with the original; independently verify the server and volume as well.
-
-Run the upgrade as the owner of the affected PostgreSQL objects or a role with equivalent permissions. The upgrade creates, alters, or removes schema objects depending on the starting version. It also requires `EXECUTE` on `pg_catalog.pg_control_system()`. A lookup failure, identity mismatch, running service, wrong schema version, or unrecognized schema stops the upgrade.
-
-All steps preserve limits, sessions, ciphertext and publication outcomes. The v1-to-v2 step gives existing unpublished bytes a fresh seven-day grace period. The v2-to-v3 step adds a separate reservation store without converting legacy copies or grants. The v3-to-v4 step adds ordinary genesis storage without rewriting reservations, their deadlines, or the deployment namespace. The v4-to-v5 step adds v1 staging. It preserves committed genesis and replaces any rejected genesis attachment with an exact request digest so receipts remain usable without retaining the rejected ciphertext. The v5-to-v6 step adds signed first-publication records and preserves unpublished units and their deadlines. The v6-to-v7 step adds storage for recovery challenges and admissions. The v7-to-v8 step adds subsequent publication receipts and permits recovery admissions to follow those publications. The v8-to-v9 step adds restart reservations and scoped verification records without rewriting existing signed entries or staged bytes. The v9-to-v10 step adds restart cutover receipts and supersession records. The v10-to-v11 step adds pairing attempts, receipts, and signed admissions without rewriting existing entries. The v11-to-v12 step adds copy management receipts. The v12-to-v13 step adds scoped copy deletion and its verification records. The v13-to-v14 step verifies and saves genesis recovery descriptors separately from the current attachments, so a replacement can discard obsolete ciphertext without invalidating the signed log. The v14-to-v15 step adds account deletion verification and non-reuse records without deleting existing accounts or copies. The v15-to-v16 step adds download leases, tracking for superseded payloads, and tables for display names. It does not mark existing payloads for collection. Each step commits as a single transaction. If the outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` on the intended database before retrying. Start the new image after confirming v16; older images cannot open it. Use a client that supports download leases.
+Initialization requires an empty database and permission to create schemas. It creates all tables in one transaction. On startup the backend checks the PostgreSQL 17 or 18 catalog and the stored fingerprint. It refuses incompatible databases. To preserve an earlier development database, use a different local project name for the new store.
 
 ### Unpublished uploads
 
-The service checks for expired uploads on startup and once a minute while running. Each pass removes up to 64 expired units and releases their account and staging usage. On `/v1/sync/records`, staged units expire after 24 hours or, for a provisional copy, at reservation expiry if earlier. An exact retry does not extend a live staging deadline. While a copy accepts uploads, an expired unit ID remains bound to its original length and digest. On `/v1/copies`, unpublished units have a seven-day lifetime that an accepted exact retry can refresh. Inspection never extends a deadline.
+The service checks for expired uploads on startup and once a minute while running. Each pass removes up to 64 expired units and releases their account and staging usage. On `/v1/sync/records`, staged units expire after 24 hours or, for a provisional copy, at reservation expiry if earlier. An exact retry does not extend a live staging deadline. While a copy accepts uploads, an expired unit ID remains bound to its original length and digest. Inspection never extends a deadline.
 
 ### Superseded payloads
 
-The service also sweeps up to 64 eligible payloads per pass. It releases ciphertext only once a later publication no longer needs it and no active download lease protects it. A download lease expires after 15 minutes without renewal. Collection releases the corresponding account usage but keeps the unit identities, signed manifests and publication receipts. It does not remove any content referenced by the current revision.
+The service also sweeps up to 64 eligible payloads per pass. It releases ciphertext only once a later publication no longer needs it and no active download lease protects it. A download lease expires after 15 minutes without renewal. Collection releases both account and server capacity but keeps the unit identities, signed manifests and publication receipts. It does not remove any content referenced by the current revision.
 
 ## Publishing the image
 

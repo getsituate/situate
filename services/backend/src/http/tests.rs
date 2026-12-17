@@ -15,7 +15,53 @@ use super::*;
 #[path = "../../tests/support/postgres.rs"]
 mod fixture_database;
 mod reservations;
-mod workspace;
+
+async fn sign_in(app: &Router, state: &AccountState<Inbox>, email: &str, device: u8) -> String {
+    sign_in_with_hostname(app, state, email, device, None).await
+}
+
+async fn sign_in_with_hostname(
+    app: &Router,
+    state: &AccountState<Inbox>,
+    email: &str,
+    device: u8,
+    hostname: Option<&str>,
+) -> String {
+    let challenge = object(call(app, EMAIL_CODE, json!({"email": email})).await).await;
+    let (_, code) = state.lock().await.mail.delivery.take().unwrap();
+    let device = hex::encode([device; 32]);
+    let verified = object(call(app, VERIFY, json!({
+        "email": email, "challengeId": challenge["challengeId"], "code": code, "deviceCredential": device, "hostname": hostname
+    })).await).await;
+    if verified["kind"] == "signedIn" {
+        return verified["bearer"].as_str().unwrap().to_owned();
+    }
+    let confirmed = object(
+        call(
+            app,
+            CONFIRM,
+            json!({"ticket": verified["ticket"], "deviceCredential": device, "hostname": hostname}),
+        )
+        .await,
+    )
+    .await;
+    confirmed["bearer"].as_str().unwrap().to_owned()
+}
+
+async fn end_email_cooldown(state: &AccountState<Inbox>, url: &str, email: &str) {
+    let (url, email) = (url.to_owned(), email.to_owned());
+    blocking(state.clone(), move |_| {
+        fixture_database::connect(&url)
+            .execute(
+                "UPDATE email_requests SET requested_at = 0 WHERE email = $1",
+                &[&email],
+            )
+            .unwrap();
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
 
 const EMAIL_CODE: &str = "/v1/account/email-code";
 const VERIFY: &str = "/v1/account/verify-code";
@@ -65,17 +111,27 @@ impl MailDelivery for Inbox {
     }
 }
 
+impl ServiceState<Inbox> {
+    async fn lock(&self) -> tokio::sync::MutexGuard<'_, LocalAccount<Inbox>> {
+        self.account.lock().await
+    }
+}
+
 fn fixture(test: impl AsyncFnOnce(AccountState<Inbox>)) {
     fixture_with_limits(Limits::default(), async |state, _| test(state).await);
 }
 
 fn fixture_with_limits(limits: Limits, test: impl AsyncFnOnce(AccountState<Inbox>, &str)) {
     let db = fixture_database::TestDatabase::new();
-    let state = Arc::new(Mutex::new(LocalAccount {
-        store: Store::open_with_limits(db.url(), true, limits).unwrap(),
-        auth: AccountAuth::new([42; 32]),
-        mail: Inbox::default(),
-    }));
+    let state = ServiceState::open(
+        LocalAccount {
+            store: Store::open_with_limits(db.url(), true, limits).unwrap(),
+            auth: AccountAuth::new([42; 32]),
+            mail: Inbox::default(),
+        },
+        db.url(),
+    )
+    .unwrap();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -139,18 +195,21 @@ fn check_sign_out(path: &'static str) {
             object(call(&app, EMAIL_CODE, json!({"email": "owner@EXAMPLE.TEST"})).await).await;
         let challenge = response["challengeId"].as_str().unwrap();
         assert_eq!(response, json!({"challengeId": challenge}));
-        empty(
-            call(&app, EMAIL_CODE, json!({"email": EMAIL})).await,
-            StatusCode::TOO_MANY_REQUESTS,
-        )
-        .await;
+        let limited = call(&app, EMAIL_CODE, json!({"email": EMAIL})).await;
+        let seconds = limited.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!((1..=60).contains(&seconds));
+        empty(limited, StatusCode::TOO_MANY_REQUESTS).await;
         let (recipient, code) = state.lock().await.mail.delivery.take().unwrap();
         assert_eq!(recipient, EMAIL);
         assert_eq!(code.len(), 6);
         assert!(code.bytes().all(|byte| byte.is_ascii_digit()));
         let device = "01".repeat(32);
         let wrong_code = if code == "000000" { "000001" } else { "000000" };
-        let mut verification = json!({"email": EMAIL, "challengeId": challenge, "code": wrong_code, "deviceCredential": device});
+        let mut verification = json!({"email": EMAIL, "challengeId": challenge, "code": wrong_code, "deviceCredential": device, "hostname": null});
         empty(
             call(&app, VERIFY, verification.clone()).await,
             StatusCode::FORBIDDEN,
@@ -167,13 +226,13 @@ fn check_sign_out(path: &'static str) {
             call(
                 &app,
                 CONFIRM,
-                json!({"ticket": ticket, "deviceCredential": "02".repeat(32)}),
+                json!({"ticket": ticket, "deviceCredential": "02".repeat(32), "hostname": null}),
             )
             .await,
             StatusCode::FORBIDDEN,
         )
         .await;
-        let confirmation = json!({"ticket": ticket, "deviceCredential": device});
+        let confirmation = json!({"ticket": ticket, "deviceCredential": device, "hostname": null});
         let response = object(call(&app, CONFIRM, confirmation.clone()).await).await;
         let bearer = response["bearer"].as_str().unwrap();
         assert_eq!(response, json!({"bearer": bearer}));
@@ -341,6 +400,7 @@ fn sends_and_verifies_a_code_for_the_approved_address_only() {
                 "challengeId": body["challengeId"],
                 "code": code,
                 "deviceCredential": credential,
+                "hostname": null,
             }),
         )
         .await;

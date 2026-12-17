@@ -99,6 +99,244 @@ async fn fixture_sql(state: &AccountState<Inbox>, url: &str, sql: &'static str) 
     .unwrap();
 }
 
+const SESSIONS: &str = "/v1/account/sessions";
+const SIGN_OUT_SESSION: &str = "/v1/account/sign-out-session";
+
+async fn list_sessions(app: &Router, bearer: &str) -> Value {
+    object(sign_out_at(app, SESSIONS, Some(&format!("Bearer {bearer}"))).await).await
+}
+
+async fn session_request(app: &Router, path: &str, bearer: &str, body: Value) -> Response {
+    app.clone()
+        .oneshot(
+            post(path)
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn revoke(app: &Router, bearer: &str, id: &Value, status: StatusCode) {
+    empty(
+        session_request(app, SIGN_OUT_SESSION, bearer, json!({"sessionId": id})).await,
+        status,
+    )
+    .await;
+}
+
+#[test]
+fn sign_in_requires_a_nullable_hostname_and_only_session_issuance_changes_it() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let app = local_router(state.clone());
+        let device = "01".repeat(32);
+        let challenge = object(call(&app, EMAIL_CODE, json!({"email":EMAIL})).await).await;
+        let (_, code) = state.lock().await.mail.delivery.take().unwrap();
+        let mut body = json!({"email":EMAIL, "challengeId":challenge["challengeId"], "code":code, "deviceCredential":device});
+        let hostname = "a".repeat(255);
+        for route in [VERIFY, CONFIRM] {
+            empty(
+                call(&app, route, body.clone()).await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+            body["hostname"] = json!(false);
+            empty(
+                call(&app, route, body.clone()).await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+            for invalid in ["", "  ", "bad\nname", &"é".repeat(128)] {
+                body["hostname"] = json!(invalid);
+                empty(
+                    call(&app, route, body.clone()).await,
+                    StatusCode::BAD_REQUEST,
+                )
+                .await;
+            }
+            if route == VERIFY {
+                body["hostname"] = json!("not-yet-registered");
+                let ticket = object(call(&app, VERIFY, body).await).await;
+                body = json!({"ticket":ticket["ticket"], "deviceCredential":device});
+            }
+        }
+        body["hostname"] = json!(hostname);
+        let created = object(call(&app, CONFIRM, body).await).await;
+        let bearer = created["bearer"].as_str().unwrap();
+        assert_eq!(
+            list_sessions(&app, bearer).await["sessions"][0]["hostname"],
+            hostname
+        );
+
+        end_email_cooldown(&state, url, EMAIL).await;
+        let challenge = object(call(&app, EMAIL_CODE, json!({"email":EMAIL})).await).await;
+        let (_, code) = state.lock().await.mail.delivery.take().unwrap();
+        let mut login = json!({"email":EMAIL, "challengeId":challenge["challengeId"], "code":"bad", "deviceCredential":device, "hostname":"renamed.local"});
+        empty(
+            call(&app, VERIFY, login.clone()).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        assert_eq!(
+            list_sessions(&app, bearer).await["sessions"][0]["hostname"],
+            hostname
+        );
+        login["code"] = json!(code);
+        let renewed = object(call(&app, VERIFY, login).await).await;
+        assert_eq!(
+            list_sessions(&app, renewed["bearer"].as_str().unwrap()).await["sessions"][0]["hostname"],
+            "renamed.local"
+        );
+        end_email_cooldown(&state, url, EMAIL).await;
+        let unnamed = sign_in(&app, &state, EMAIL, 1).await;
+        assert_eq!(
+            list_sessions(&app, &unnamed).await["sessions"][0]["hostname"],
+            Value::Null
+        );
+    });
+}
+
+#[test]
+fn session_selection_is_private_and_bound_to_one_sign_in() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let app = local_router(state.clone());
+        let hostname = Some("shared.local");
+        let manager = sign_in_with_hostname(&app, &state, EMAIL, 1, hostname).await;
+        let foreign = sign_in(&app, &state, "other@example.test", 2).await;
+        let own = list_sessions(&app, &manager).await["sessions"][0]["sessionId"].clone();
+        let other = list_sessions(&app, &foreign).await["sessions"][0]["sessionId"].clone();
+        assert_eq!(
+            list_sessions(&app, &manager).await,
+            json!({"sessions":[{"sessionId":own, "hostname":hostname, "current":true}]})
+        );
+        empty(
+            sign_out_at(&app, SESSIONS, None).await,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        empty(
+            call(&app, SIGN_OUT_SESSION, json!({"sessionId":own})).await,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        empty(
+            session_request(&app, SESSIONS, &manager, json!({})).await,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        for body in [
+            json!({}),
+            json!([own]),
+            json!({"sessionId":null}),
+            json!({"sessionId":own,"all":true}),
+            json!({"sessionId":"aaaaaaaa-aaaa-1aaa-8aaa-aaaaaaaaaaaa"}),
+            json!({"sessionId":"AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"}),
+            json!({"sessionId":"aaaaaaaa-aaaa-4aaa-0aaa-aaaaaaaaaaaa"}),
+        ] {
+            empty(
+                session_request(&app, SIGN_OUT_SESSION, &manager, body).await,
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        }
+        for id in [&own, &other, &json!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")] {
+            revoke(&app, &manager, id, StatusCode::CONFLICT).await;
+        }
+        end_email_cooldown(&state, url, EMAIL).await;
+        let old = sign_in(&app, &state, EMAIL, 3).await;
+        let stale = list_sessions(&app, &old).await["sessions"][0]["sessionId"].clone();
+        end_email_cooldown(&state, url, EMAIL).await;
+        let replacement = sign_in_with_hostname(&app, &state, EMAIL, 3, hostname).await;
+        let selected = list_sessions(&app, &replacement).await["sessions"][0]["sessionId"].clone();
+        assert_ne!(selected, stale);
+        revoke(&app, &manager, &stale, StatusCode::CONFLICT).await;
+        revoke(&app, &old, &own, StatusCode::UNAUTHORIZED).await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let third = sign_in_with_hostname(&app, &state, EMAIL, 4, hostname).await;
+        let third_id = list_sessions(&app, &third).await["sessions"][0]["sessionId"].clone();
+        let mut rows = vec![];
+        for id in [&own, &selected, &third_id] {
+            id.as_str().unwrap().parse::<UuidV4>().unwrap();
+            rows.push(json!({"sessionId":id, "hostname":"shared.local", "current":id==&own}));
+        }
+        rows[1..].sort_by_key(|row| row["sessionId"].to_string());
+        assert_eq!(
+            list_sessions(&app, &manager).await,
+            json!({"sessions":rows})
+        );
+        revoke(&app, &manager, &selected, StatusCode::NO_CONTENT).await;
+        revoke(&app, &manager, &selected, StatusCode::CONFLICT).await;
+        empty(
+            sign_out_at(&app, SESSIONS, Some(&format!("Bearer {replacement}"))).await,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        for (bearer, id) in [(&manager, own), (&third, third_id), (&foreign, other)] {
+            let list = list_sessions(&app, bearer).await;
+            assert_eq!(list["sessions"][0]["sessionId"], id);
+            assert!(
+                !list["sessions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["sessionId"] == selected)
+            );
+        }
+    });
+}
+
+#[test]
+fn remote_sign_out_pauses_both_copies_without_changing_membership_or_receipts() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let app = local_router(state.clone());
+        let owner = sign_in(&app, &state, EMAIL, 1).await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let manager = sign_in(&app, &state, EMAIL, 2).await;
+        let copies = [
+            published_copy(&state, &app, &owner, [31; 32]).await,
+            published_copy(&state, &app, &owner, [32; 32]).await,
+        ];
+        let list = list_sessions(&app, &manager).await;
+        revoke(
+            &app,
+            &manager,
+            &list["sessions"][1]["sessionId"],
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let resumed = sign_in(&app, &state, EMAIL, 1).await;
+        for (scope, entry, unit, _) in copies {
+            let read = RetainedUnitRequest { scope, id: unit.id };
+            for (bearer, status) in [
+                (&owner, StatusCode::UNAUTHORIZED),
+                (&manager, StatusCode::FORBIDDEN),
+                (&resumed, StatusCode::OK),
+            ] {
+                assert_eq!(
+                    call_records(&app, Some(bearer), CBOR, read.encode())
+                        .await
+                        .status(),
+                    status
+                );
+            }
+            let expected = EntryReceipt::Committed {
+                entry_hash: entry.hash(&scope),
+            };
+            assert_eq!(
+                publication_reply(
+                    &app,
+                    &resumed,
+                    &PublicationRequest::publish(scope, entry).unwrap()
+                )
+                .await,
+                expected
+            );
+        }
+    });
+}
+
 #[test]
 fn deletion_needs_scoped_verification_and_separate_confirmation() {
     fixture_with_limits(Limits::default(), async |state, url| {
@@ -253,7 +491,7 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
             url,
             "CREATE FUNCTION fail_management_receipt() RETURNS trigger LANGUAGE plpgsql
              AS $$ BEGIN RAISE EXCEPTION 'fixture failure'; END; $$;
-             CREATE TRIGGER reject_receipt BEFORE INSERT ON v1_management_receipts
+             CREATE TRIGGER reject_receipt BEFORE INSERT ON operation_receipts
              FOR EACH ROW EXECUTE FUNCTION fail_management_receipt()",
         )
         .await;
@@ -283,7 +521,7 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
         })
         .await
         .unwrap();
-        fixture_sql(&state, url, "DROP TRIGGER reject_receipt ON v1_management_receipts; DROP FUNCTION fail_management_receipt()").await;
+        fixture_sql(&state, url, "DROP TRIGGER reject_receipt ON operation_receipts; DROP FUNCTION fail_management_receipt()").await;
         assert_eq!(management(&app, &manager, delete).await, Reply::Committed);
 
         let test_url = url.to_owned();
@@ -303,18 +541,18 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
             let copy = uuid::Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
             let successor = uuid::Uuid::from_bytes(*successor.copy.as_bytes()).to_string();
             assert!(db.query_one(
-                "SELECT attachment IS NULL
-                    AND EXISTS (SELECT 1 FROM v1_genesis_recovery_records WHERE copy_id = $1)
-                    AND EXISTS (SELECT 1 FROM v1_recovery_replacements WHERE copy_id = $1 AND record IS NOT NULL)
-                    AND EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = $1)
-                    AND NOT EXISTS (SELECT 1 FROM v1_staged_units WHERE copy_id = $1 AND unit IS NOT NULL)
-                    AND NOT EXISTS (SELECT 1 FROM v1_deletion_verifications WHERE copy_id = $1)
-                    AND (SELECT ciphertext_bytes FROM limits) = $2
-                    AND (SELECT cancelled AND attachment IS NULL FROM v1_restarts s
-                         JOIN v1_genesis g ON g.copy_id = s.successor_id WHERE s.successor_id = $3)
-                    AND NOT EXISTS (SELECT 1 FROM v1_staged_units WHERE copy_id = $3 AND unit IS NOT NULL)
-                    AND NOT EXISTS (SELECT 1 FROM v1_workspace_names WHERE copy_id IN ($1, $3))
-                 FROM v1_reservations JOIN v1_genesis USING (copy_id) WHERE copy_id = $1",
+                "SELECT recovery_attachment IS NULL
+                    AND record IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM workspace_log WHERE copy_id = $1 AND kind = 'replace' AND record IS NOT NULL)
+                    AND deleted
+                    AND NOT EXISTS (SELECT 1 FROM encrypted_objects WHERE copy_id = $1 AND unit IS NOT NULL)
+                    AND NOT EXISTS (SELECT 1 FROM deletion_verifications WHERE copy_id = $1)
+                    AND (SELECT ciphertext_bytes FROM service_state) = $2
+                    AND (SELECT cancelled AND recovery_attachment IS NULL FROM restarts s
+                         JOIN workspaces g ON g.copy_id = s.successor_id WHERE s.successor_id = $3)
+                    AND NOT EXISTS (SELECT 1 FROM encrypted_objects WHERE copy_id = $3 AND unit IS NOT NULL)
+                    AND NOT EXISTS (SELECT 1 FROM workspaces WHERE copy_id IN ($1, $3) AND workspace_name IS NOT NULL)
+                 FROM workspaces JOIN workspace_log USING (copy_id) WHERE copy_id = $1 AND counter = 0",
                 &[&copy, &(other_unit.byte_length() as i64), &successor],
             ).unwrap().get::<_, bool>(0));
             Ok(())
@@ -364,11 +602,11 @@ fn expiry_at_receipt_write_rolls_back_deletion_and_persists_observed_time() {
              CREATE FUNCTION advance_receipt_clock() RETURNS trigger LANGUAGE plpgsql
                AS $$ BEGIN
                  IF NEW.rejection IS NULL THEN
-                   PERFORM set_config('search_path', 'receipt_clock, pg_catalog, public', true);
+                   PERFORM set_config('search_path', 'receipt_clock, pg_catalog, account, sync, public', true);
                  END IF;
                  RETURN NEW;
                END $$;
-             CREATE TRIGGER advance_receipt_clock BEFORE INSERT ON v1_management_receipts
+             CREATE TRIGGER advance_receipt_clock BEFORE INSERT ON operation_receipts
                FOR EACH ROW EXECUTE FUNCTION advance_receipt_clock()",
         )
         .await;
@@ -390,9 +628,9 @@ fn expiry_at_receipt_write_rolls_back_deletion_and_persists_observed_time() {
         let url = url.to_owned();
         blocking(state.clone(), move |_| {
             let row = fixture_database::connect(&url).query_one(
-                "SELECT clock_floor, NOT EXISTS (SELECT 1 FROM v1_deletion_verifications WHERE id = $1),
-                        (SELECT count(*) FROM v1_deleted_copies)
-                 FROM v1_deployment WHERE id = 1", &[&deadline.transaction.as_slice()],
+                "SELECT clock_floor, NOT EXISTS (SELECT 1 FROM deletion_verifications WHERE id = $1),
+                        (SELECT count(*) FROM workspaces WHERE deleted)
+                 FROM service_state WHERE id = 1", &[&deadline.transaction.as_slice()],
             ).unwrap();
             assert_eq!(row.get::<_, i64>(0), 4_102_444_800);
             assert!(row.get::<_, bool>(1));
@@ -480,7 +718,7 @@ fn verified_deletion_code_expires_before_confirmation() {
         let test_url = url.to_owned();
         blocking(state.clone(), move |_| {
             fixture_database::connect(&test_url).execute(
-                "UPDATE v1_deletion_verifications SET expires_at = floor(extract(epoch FROM clock_timestamp()))::bigint WHERE id = $1",
+                "UPDATE deletion_verifications SET expires_at = floor(extract(epoch FROM clock_timestamp()))::bigint WHERE id = $1",
                 &[&deadline.transaction.as_slice()],
             ).unwrap();
             Ok(())
@@ -503,81 +741,5 @@ fn verified_deletion_code_expires_before_confirmation() {
             StatusCode::FORBIDDEN,
         )
         .await;
-    });
-}
-
-#[test]
-fn ordinary_fence_targets_one_admitted_device_in_one_copy() {
-    fixture_with_limits(Limits::default(), async |state, url| {
-        let app = local_router(state.clone());
-        let owner = sign_in(&app, &state, EMAIL, 1).await;
-        end_email_cooldown(&state, url, EMAIL).await;
-        let manager = sign_in(&app, &state, EMAIL, 2).await;
-        let (scope, entry, unit, target) = published_copy(&state, &app, &owner, [31; 32]).await;
-        let (other, _, other_unit, manager_device) =
-            published_copy(&state, &app, &manager, [32; 32]).await;
-        let operation = [33; 32];
-        let wrong_copy = Request::Fence {
-            scope: other,
-            operation,
-            target,
-        };
-        assert_eq!(
-            management(&app, &manager, wrong_copy).await,
-            Reply::Rejected(ReservationRejection::InvalidTransition)
-        );
-        let fence = Request::Fence {
-            scope,
-            operation,
-            target,
-        };
-        assert_eq!(management(&app, &manager, fence).await, Reply::Committed);
-        assert_eq!(management(&app, &manager, fence).await, Reply::Committed);
-        let lookup = Request::ReadReceipt {
-            scope,
-            action: CopyManagementAction::Fence,
-            operation,
-        };
-        assert_eq!(management(&app, &manager, lookup).await, Reply::Committed);
-        assert_eq!(management(&app, &owner, lookup).await, Reply::NotRecorded);
-        assert_eq!(
-            management(&app, &manager, wrong_copy).await,
-            Reply::Rejected(ReservationRejection::InvalidTransition)
-        );
-        let changed = Request::Fence {
-            scope,
-            operation,
-            target: manager_device,
-        };
-        assert_eq!(
-            call_records(&app, Some(&manager), CBOR, changed.encode())
-                .await
-                .status(),
-            StatusCode::CONFLICT
-        );
-        blocking(state.clone(), move |account| {
-            let store = &mut account.store;
-            let owner = store.authenticate(&owner).unwrap();
-            let manager = store.authenticate(&manager).unwrap();
-            assert!(matches!(
-                store.publish_v1(&owner, scope, &entry),
-                Err(situate_backend::Error::Denied)
-            ));
-            for session in [&owner, &manager] {
-                assert!(matches!(
-                    store.read_v1_retained_unit(session, scope, unit.id),
-                    Err(situate_backend::Error::Denied)
-                ));
-            }
-            assert!(
-                store
-                    .read_v1_retained_unit(&manager, other, other_unit.id)
-                    .unwrap()
-                    .is_some()
-            );
-            Ok(())
-        })
-        .await
-        .unwrap();
     });
 }

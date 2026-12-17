@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{
     Digest, Error, Result, Session, Store, read_digest,
-    v1_management::owned_published_copy,
-    v1_restart::{require_active_copy, strict_restart_time},
+    sync::management::owned_published_copy,
+    sync::restart::{require_active_copy, strict_restart_time},
 };
 
 impl AccountAuth {
@@ -27,7 +27,7 @@ impl AccountAuth {
         let now = strict_restart_time(&mut tx)?;
         // Action 55 has no request ID. Reuse an unexpired issuance without replacing its proof.
         if let Some(row) = tx.query_opt(
-            "SELECT id, expires_at FROM v1_deletion_verifications
+            "SELECT id, expires_at FROM deletion_verifications
              WHERE copy_id = $1 AND device_id = $2 AND expires_at > $3",
             &[&copy, &session.device, &now],
         )? {
@@ -35,15 +35,11 @@ impl AccountAuth {
             tx.commit()?;
             return Ok(deadline);
         }
-        let email: String = tx
-            .query_opt(
-                "SELECT email FROM account_emails WHERE account_id = $1",
-                &[&session.account],
-            )?
-            .ok_or(Error::Denied)?
-            .try_get(0)?;
+        let email = super::address(&mut tx, &session.account)?;
         prune(&mut tx, mail_now)?;
-        if !spend_email_request(&mut tx, &email, mail_now)? {
+        if spend_email_request(&mut tx, &email, mail_now, super::MailPurpose::Verification)?
+            .is_some()
+        {
             tx.commit()?;
             return Err(Error::Capacity("verification email requests"));
         }
@@ -55,7 +51,7 @@ impl AccountAuth {
             .finalize()
             .into_bytes();
         tx.execute(
-            "INSERT INTO v1_deletion_verifications (copy_id, device_id, id, expires_at, verifier, attempts_left)
+            "INSERT INTO deletion_verifications (copy_id, device_id, id, expires_at, verifier, attempts_left)
              VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (copy_id, device_id) DO UPDATE SET
              id = excluded.id, expires_at = excluded.expires_at, verifier = excluded.verifier,
              attempts_left = excluded.attempts_left, delivered = FALSE, verified = FALSE",
@@ -78,12 +74,12 @@ impl AccountAuth {
             false
         };
         let accepted = live && tx.execute(
-            "UPDATE v1_deletion_verifications SET delivered = TRUE WHERE id = $1 AND copy_id = $2 AND device_id = $3",
+            "UPDATE deletion_verifications SET delivered = TRUE WHERE id = $1 AND copy_id = $2 AND device_id = $3",
             &[&id.as_slice(), &copy, &session.device],
         )? == 1;
         if !accepted {
             tx.execute(
-                "DELETE FROM v1_deletion_verifications WHERE id = $1",
+                "DELETE FROM deletion_verifications WHERE id = $1",
                 &[&id.as_slice()],
             )?;
         }
@@ -107,7 +103,7 @@ impl AccountAuth {
         let mut tx = store.write()?;
         let copy = owned_published_copy(&mut tx, session, scope, namespace)?;
         let Some(row) = tx.query_opt(
-            "SELECT expires_at, verifier, attempts_left, delivered FROM v1_deletion_verifications
+            "SELECT expires_at, verifier, attempts_left, delivered FROM deletion_verifications
              WHERE id = $1 AND copy_id = $2 AND device_id = $3",
             &[&id.as_slice(), &copy, &session.device],
         )?
@@ -127,16 +123,19 @@ impl AccountAuth {
                 .is_ok();
         if matches {
             tx.execute(
-                "UPDATE v1_deletion_verifications SET verified = TRUE WHERE id = $1",
+                "UPDATE deletion_verifications SET verified = TRUE WHERE id = $1",
                 &[&id.as_slice()],
             )?;
         } else if expired || (delivered && row.try_get::<_, i16>(2)? == 1) {
             tx.execute(
-                "DELETE FROM v1_deletion_verifications WHERE id = $1",
+                "DELETE FROM deletion_verifications WHERE id = $1",
                 &[&id.as_slice()],
             )?;
         } else if delivered {
-            tx.execute("UPDATE v1_deletion_verifications SET attempts_left = attempts_left - 1 WHERE id = $1", &[&id.as_slice()])?;
+            tx.execute(
+                "UPDATE deletion_verifications SET attempts_left = attempts_left - 1 WHERE id = $1",
+                &[&id.as_slice()],
+            )?;
         }
         tx.commit()?;
         if matches { Ok(()) } else { Err(Error::Denied) }

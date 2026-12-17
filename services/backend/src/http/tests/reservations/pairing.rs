@@ -628,7 +628,7 @@ fn pairing_routes_keep_payload_private_until_exact_recipient_proof_commits() {
             let mut db = fixture_database::connect(&url);
             assert!(
                 db.query_one(
-                    "SELECT cancelled FROM v1_restarts WHERE successor_id = $1",
+                    "SELECT cancelled FROM restarts WHERE successor_id = $1",
                     &[&uuid::Uuid::from_bytes(*successor.as_bytes()).to_string()],
                 )
                 .unwrap()
@@ -636,7 +636,7 @@ fn pairing_routes_keep_payload_private_until_exact_recipient_proof_commits() {
             );
             let count = db
                 .execute(
-                    "UPDATE v1_pairing_admissions SET entry_hash = $1, entry = $2",
+                    "UPDATE workspace_log SET entry_hash = $1, entry = $2 WHERE kind = 'pair'",
                     &[&&hash[..], &changed.encode()],
                 )
                 .unwrap();
@@ -784,7 +784,7 @@ fn pairing_attempts_do_not_survive_publication_conflict_cancellation_or_clock_ro
             let url = url.to_owned();
             blocking(state.clone(), move |_| {
                 fixture_database::connect(&url).execute(
-                    "UPDATE v1_deployment SET clock_floor = floor(extract(epoch FROM clock_timestamp()))::bigint + $1",
+                    "UPDATE service_state SET clock_floor = floor(extract(epoch FROM clock_timestamp()))::bigint + $1",
                     &[&delta],
                 ).unwrap();
                 Ok(())
@@ -820,13 +820,13 @@ fn pairing_attempts_do_not_survive_publication_conflict_cancellation_or_clock_ro
         let db_url = url.to_owned();
         blocking(state.clone(), move |account| {
             let mut db = fixture_database::connect(&db_url);
-            db.execute("UPDATE v1_pairing_attempts SET expires_at = 600, context = $1 WHERE id = $2",
+            db.execute("UPDATE pairing_attempts SET expires_at = 600, context = $1 WHERE id = $2",
                 &[&expired.encode(), &&expired.attempt[..]],
             ).unwrap();
             account.store.expire_pairing_batch().unwrap();
             let row = db.query_one(
-                "SELECT context IS NULL, NOT EXISTS (SELECT 1 FROM v1_pairing_phases p WHERE p.attempt_id = a.id)
-                 FROM v1_pairing_attempts a WHERE id = $1", &[&&expired.attempt[..]],
+                "SELECT context IS NULL, NOT EXISTS (SELECT 1 FROM pairing_messages p WHERE p.attempt_id = a.id)
+                 FROM pairing_attempts a WHERE id = $1", &[&&expired.attempt[..]],
             ).unwrap();
             assert!(row.get::<_, bool>(0) && row.get::<_, bool>(1));
             Ok(())
@@ -850,44 +850,59 @@ fn pairing_attempts_do_not_survive_publication_conflict_cancellation_or_clock_ro
 }
 
 #[test]
-fn fencing_the_approver_allows_terminal_admission_resolution_without_payload_access() {
-    use situate_sync_protocol::{CopyManagementReply, CopyManagementRequest};
-
+fn pairing_requires_signed_in_peers_but_sign_out_does_not_change_the_attempt() {
     fixture_with_limits(Limits::default(), async |state, url| {
-        let copy = CopyFixture::publish(&state, url).await;
-        let (entry, _) = copy.prepare_admission(copy.open().await).await;
-        let fence = CopyManagementRequest::Fence {
-            scope: copy.scope,
-            operation: [0x81; 32],
-            target: copy.owner_identity.device,
-        };
-        let response = call_records(&copy.app, Some(&copy.owner), CBOR, fence.encode()).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let receipt = to_bytes(response.into_body(), 128).await.unwrap();
-        assert_eq!(
-            fence.decode_reply(&receipt).unwrap(),
-            CopyManagementReply::Committed
-        );
-
-        let expected =
-            Reply::Admission(EntryReceipt::Rejected(ReservationRejection::UnusableProof));
-        let lookup = Action::AdmissionReceipt {
-            operation: entry.body().operation,
+        let mut copy = CopyFixture::publish(&state, url).await;
+        let view = copy.open().await;
+        empty(
+            sign_out_at(
+                &copy.app,
+                "/v1/account/sign-out",
+                Some(&format!("Bearer {}", copy.candidate)),
+            )
+            .await,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        let inbox = Action::Inbox {
+            after: None,
+            limit: 128,
         };
         assert_eq!(
-            pairing_reply(&copy.app, &copy.candidate, copy.scope, lookup.clone()).await,
-            Reply::Admission(EntryReceipt::NotRecorded)
+            pairing_reply(&copy.app, &copy.owner, copy.scope, inbox).await,
+            Reply::Inbox(vec![])
         );
+        end_email_cooldown(&state, url, EMAIL).await;
+        copy.candidate = sign_in(&copy.app, &state, EMAIL, 2).await;
+        let (entry, _) = copy.prepare_admission(view).await;
+        empty(
+            sign_out_at(
+                &copy.app,
+                "/v1/account/sign-out",
+                Some(&format!("Bearer {}", copy.owner)),
+            )
+            .await,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        let expected = EntryReceipt::Committed {
+            entry_hash: entry.hash(&copy.scope),
+        };
         let admit = Action::Admit(Box::new(entry));
+        for action in [copy.open_request(), admit.clone()] {
+            empty(
+                pairing_call(&copy.app, &copy.candidate, copy.scope, action).await,
+                StatusCode::FORBIDDEN,
+            )
+            .await;
+        }
+        copy.refuse_unit().await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        sign_in(&copy.app, &state, EMAIL, 1).await;
         assert_eq!(
             pairing_reply(&copy.app, &copy.candidate, copy.scope, admit).await,
-            expected
+            Reply::Admission(expected)
         );
-        assert_eq!(
-            pairing_reply(&copy.app, &copy.candidate, copy.scope, lookup).await,
-            expected
-        );
-        copy.refuse_unit().await;
     });
 }
 
@@ -906,11 +921,11 @@ fn expiry_at_admission_write_rolls_back_membership_and_keeps_the_clock_floor() {
                    AS $$ SELECT to_timestamp(4102444800) $$;
                  CREATE FUNCTION advance_admission_clock() RETURNS trigger LANGUAGE plpgsql
                    AS $$ BEGIN
-                     PERFORM set_config('search_path', 'admission_clock, pg_catalog, public', true);
+                     PERFORM set_config('search_path', 'admission_clock, pg_catalog, account, sync, public', true);
                      RETURN NEW;
                    END $$;
-                 CREATE TRIGGER advance_admission_clock BEFORE INSERT ON v1_pairing_admissions
-                   FOR EACH ROW EXECUTE FUNCTION advance_admission_clock()",
+                 CREATE TRIGGER advance_admission_clock BEFORE INSERT ON workspace_log
+                   FOR EACH ROW WHEN (NEW.kind = 'pair') EXECUTE FUNCTION advance_admission_clock()",
                 )
                 .unwrap();
             Ok(())
@@ -942,10 +957,10 @@ fn expiry_at_admission_write_rolls_back_membership_and_keeps_the_clock_floor() {
         blocking(state.clone(), move |_| {
             let row = fixture_database::connect(&database)
                 .query_one(
-                    "SELECT clock_floor, NOT EXISTS (SELECT 1 FROM v1_pairing_admissions),
-                        (SELECT context IS NULL FROM v1_pairing_attempts WHERE id = $1),
-                        NOT EXISTS (SELECT 1 FROM v1_pairing_phases WHERE attempt_id = $1)
-                 FROM v1_deployment WHERE id = 1",
+                    "SELECT clock_floor, NOT EXISTS (SELECT 1 FROM workspace_log WHERE kind = 'pair'),
+                        (SELECT context IS NULL FROM pairing_attempts WHERE id = $1),
+                        NOT EXISTS (SELECT 1 FROM pairing_messages WHERE attempt_id = $1)
+                 FROM service_state WHERE id = 1",
                     &[&view.context.attempt.as_slice()],
                 )
                 .unwrap();

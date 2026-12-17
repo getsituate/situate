@@ -62,11 +62,18 @@ impl RestartBinding {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct GitRange {
+    base: Option<[u8; 20]>,
+    target: [u8; 20],
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Head {
     revision: Id,
     manifest: UnitRef,
     payload: Vec<UnitRef>,
+    git: Option<GitRange>,
 }
 
 impl Head {
@@ -85,7 +92,28 @@ impl Head {
             revision,
             manifest,
             payload,
+            git: None,
         })
+    }
+
+    pub fn with_git_range(
+        mut self,
+        base: Option<[u8; 20]>,
+        target: [u8; 20],
+    ) -> Result<Self, Error> {
+        if base == Some([0; 20]) || target == [0; 20] {
+            return Err(Error::InvalidHead);
+        }
+        self.git = Some(GitRange { base, target });
+        Ok(self)
+    }
+
+    pub fn git_target(&self) -> Option<[u8; 20]> {
+        self.git.map(|range| range.target)
+    }
+
+    pub fn git_base(&self) -> Option<[u8; 20]> {
+        self.git.and_then(|range| range.base)
     }
 
     pub fn revision(&self) -> Id {
@@ -101,17 +129,27 @@ impl Head {
     }
 
     fn write(&self, out: &mut Vec<u8>) {
-        cbor::array(out, 3);
+        cbor::array(out, if self.git.is_some() { 5 } else { 3 });
         cbor::bytes(out, &self.revision);
         self.manifest.write(out);
         cbor::array(out, self.payload.len() as u64);
         for unit in &self.payload {
             unit.write(out);
         }
+        if let Some(range) = self.git {
+            match range.base {
+                Some(base) => cbor::bytes(out, &base),
+                None => cbor::null(out),
+            }
+            cbor::bytes(out, &range.target);
+        }
     }
 
     fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
-        input.array(3)?;
+        let fields = input.array_len()?;
+        if !matches!(fields, 3 | 5) {
+            return Err(Error::InvalidCbor);
+        }
         let revision = input.bytes_fixed()?;
         let manifest = UnitRef::read(input)?;
         let count = input.array_len()?;
@@ -124,7 +162,16 @@ impl Head {
         let payload = (0..count)
             .map(|_| UnitRef::read(input))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::new(revision, manifest, payload)
+        let head = Self::new(revision, manifest, payload)?;
+        if fields == 3 {
+            return Ok(head);
+        }
+        let base = if input.consume_null() {
+            None
+        } else {
+            Some(input.bytes_fixed()?)
+        };
+        head.with_git_range(base, input.bytes_fixed()?)
     }
 }
 

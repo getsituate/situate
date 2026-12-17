@@ -107,7 +107,7 @@ fn refuses_inconsistent_echoes_partial_rows_and_bad_order() {
     duplicate.extend(&page[58..]);
     assert!(CopyCatalogPage::decode(request, &duplicate).is_err());
     let mut wrong_status = page.clone();
-    wrong_status[page.len() - 2] = 2;
+    wrong_status[page.len() - 2] = 1;
     assert!(CopyCatalogPage::decode(request, &wrong_status).is_err());
     assert!(CopyCatalogPage::decode(request, &page[..page.len() - 1]).is_err());
     let mut both = page.clone();
@@ -131,7 +131,7 @@ fn refuses_inconsistent_echoes_partial_rows_and_bad_order() {
 fn enforces_page_and_device_bounds() {
     let request = CopyCatalogRequest::new(request().scope, None, 128).unwrap();
     let devices = (0..64)
-        .map(|i| (uuid(i), CopyDeviceStatus::FencedOrRetired))
+        .map(|i| (uuid(i), CopyDeviceStatus::SignedOut))
         .collect();
     let state = CopyCatalogState::Active {
         tip: [0; 32],

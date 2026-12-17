@@ -248,7 +248,14 @@ impl Manifest {
             other => other.into(),
         })?;
         let manifest = Self::decode(&plaintext, policy)?;
-        if manifest.revision != head.revision() || manifest.parent != expected_parent {
+        if manifest.revision != head.revision()
+            || manifest.parent != expected_parent
+            || head.git_target().is_some_and(|target| {
+                manifest.active != target
+                    || manifest.packs.is_empty()
+                    || !manifest.exports.is_empty()
+            })
+        {
             return Err(ManifestError::HeadMismatch);
         }
         let mut units: Vec<_> = manifest

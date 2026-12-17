@@ -1,26 +1,23 @@
-use postgres::Transaction;
+pub(super) mod member;
+
+use postgres::{Row, Transaction};
 use situate_sync_protocol::{
     DeviceRecord, EntryReceipt, Error as ProtocolError, LogPin, MAX_LOG_COUNTER,
     MAX_RECOVERY_LOG_BYTES, OperationBinding, RECOVERY_CIPHERTEXT_BYTES, RecoveryAdmissionContext,
     RecoveryChallenge, RecoveryRecord, ReservationRejection, Scope, SessionIdentity, SignedEntry,
-    Transition, UnitRef, UuidV4, VerifiedLog,
+    Transition, UuidV4, VerifiedLog,
 };
 
 use crate::{
-    Digest, Error, Result, Session, Store,
-    genesis::OrdinaryReservation,
-    read_digest,
-    reservations::observe_time,
-    v1_pairing::invalidate_pairing,
-    v1_publication::{committed_entry, verify_retained_metadata},
+    Digest, Error, Result, Session, Store, read_digest,
+    sync::genesis::OrdinaryReservation,
+    sync::pairing::invalidate_pairing,
+    sync::publication::{committed_entry, verify_retained_metadata},
+    sync::reservations::observe_time,
 };
 
 const CHALLENGE_SECONDS: i64 = 300;
 const MAX_PENDING_PER_COPY: i64 = 64;
-// The store replays the complete signed history to authorize requests.
-pub(crate) const MAX_FOLLOWING_LOG_BYTES: i64 = 16 * 1024 * 1024;
-const MAX_FOLLOWING_ROWS: i64 = MAX_LOG_COUNTER as i64 - 1;
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct V1RecoveryOpening {
     pub challenge: RecoveryChallenge,
@@ -47,19 +44,19 @@ impl Store {
         if recipient.device != device(session)? {
             return Err(Error::Denied);
         }
-        let published = PublishedCopy::load(&mut tx, &copy)?;
+        let (published, ciphertext) = member::current_with_ciphertext(&mut tx, &copy)?;
         require_candidate(&published.log, &recipient)?;
         let Some(now) = proof_time(&mut tx)? else {
             tx.commit()?;
             return Err(Error::InvalidClock);
         };
         tx.execute(
-            "DELETE FROM v1_recovery_challenges WHERE copy_id = $1 AND expires_at <= $2",
+            "DELETE FROM recovery_challenges WHERE copy_id = $1 AND expires_at <= $2",
             &[&copy.copy, &now],
         )?;
         let record = *published.log.record();
         if let Some(row) = tx.query_opt(
-            "SELECT id FROM v1_recovery_challenges WHERE copy_id = $1 AND device_id = $2
+            "SELECT id FROM recovery_challenges WHERE copy_id = $1 AND device_id = $2
              ORDER BY expires_at, id LIMIT 1",
             &[&copy.copy, &session.device],
         )? {
@@ -75,12 +72,12 @@ impl Store {
             return Ok(V1RecoveryOpening {
                 challenge,
                 record,
-                ciphertext: published.ciphertext,
+                ciphertext,
             });
         }
         let count: i64 = tx
             .query_one(
-                "SELECT count(*) FROM v1_recovery_challenges WHERE copy_id = $1",
+                "SELECT count(*) FROM recovery_challenges WHERE copy_id = $1",
                 &[&copy.copy],
             )?
             .try_get(0)?;
@@ -103,9 +100,9 @@ impl Store {
             recipient,
         };
         if tx.execute(
-            "INSERT INTO v1_recovery_challenges (copy_id, device_id, id, expires_at, challenge)
+            "INSERT INTO recovery_challenges (copy_id, device_id, id, expires_at, challenge)
              SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (
-                 SELECT 1 FROM v1_recovery_admissions WHERE copy_id = $1 AND challenge_id = $3)
+                 SELECT 1 FROM workspace_log WHERE copy_id = $1 AND challenge_id = $3)
              ON CONFLICT DO NOTHING",
             &[
                 &copy.copy,
@@ -123,7 +120,7 @@ impl Store {
         Ok(V1RecoveryOpening {
             challenge,
             record,
-            ciphertext: published.ciphertext,
+            ciphertext,
         })
     }
 
@@ -139,18 +136,56 @@ impl Store {
         let namespace = self.namespace;
         let mut tx = self.write()?;
         let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
-        let published = PublishedCopy::load(&mut tx, &copy)?;
+        let published = member::current(&mut tx, &copy)?;
         let challenge = pending(&mut tx, &copy, session, challenge_id)?;
         let now = proof_time(&mut tx)?;
-        tx.commit()?;
-        let (Some(challenge), Some(now)) = (challenge, now) else {
-            return Err(Error::Denied);
+        let result = match (challenge, now) {
+            (Some(challenge), Some(now))
+                if (now as u64) < challenge.expires
+                    && challenge_current(&published.log, &challenge) =>
+            {
+                require_candidate(&published.log, &challenge.recipient)
+                    .and_then(|()| published.page(&mut tx, &copy, anchor, limit))
+            }
+            _ => Err(Error::Denied),
         };
-        if now as u64 >= challenge.expires || !challenge_current(&published.log, &challenge) {
-            return Err(Error::Denied);
-        }
-        require_candidate(&published.log, &challenge.recipient)?;
-        page(scope, &published.log, published.entries, anchor, limit)
+        tx.commit()?;
+        result
+    }
+
+    pub fn poll_published_member_log(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        anchor: Option<Digest>,
+        limit: usize,
+    ) -> Result<crate::MemberLogPoll> {
+        let namespace = self.namespace;
+        let mut tx = self.read()?;
+        let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        let result = member::poll(&mut tx, &copy, session, anchor, limit)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Unpublished reservations require a clock check on the writer connection.
+    pub fn read_published_member_log(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        anchor: Option<Digest>,
+        limit: usize,
+    ) -> Result<Option<V1RecoveryLogPage>> {
+        let namespace = self.namespace;
+        let mut tx = self.read()?;
+        let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        let page = if copy.is_published(&mut tx)? {
+            Some(member::read(&mut tx, &copy, session, anchor, limit)?)
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(page)
     }
 
     /// Before publication only the reservation's creator can read genesis metadata.
@@ -162,14 +197,29 @@ impl Store {
         anchor: Option<Digest>,
         limit: usize,
     ) -> Result<V1RecoveryLogPage> {
+        loop {
+            if let Some(page) = self.read_published_member_log(session, scope, anchor, limit)? {
+                return Ok(page);
+            }
+            if let Some(page) = self.read_provisional_member_log(session, scope, anchor, limit)? {
+                return Ok(page);
+            }
+        }
+    }
+
+    /// None means publication won the race with the provisional read.
+    pub fn read_provisional_member_log(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        anchor: Option<Digest>,
+        limit: usize,
+    ) -> Result<Option<V1RecoveryLogPage>> {
         let namespace = self.namespace;
         let mut tx = self.write()?;
         let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
         if copy.is_published(&mut tx)? {
-            let published = PublishedCopy::load(&mut tx, &copy)?;
-            require_member(&published.log, session)?;
-            tx.commit()?;
-            return page(scope, &published.log, published.entries, anchor, limit);
+            return Ok(None);
         }
         if copy.creator != device(session)? {
             return Err(Error::Denied);
@@ -190,6 +240,7 @@ impl Store {
             anchor,
             limit,
         )
+        .map(Some)
     }
 
     pub fn admit_v1_recovery(
@@ -205,7 +256,6 @@ impl Store {
         let Transition::RecoveryAdmission {
             challenge,
             recipient,
-            counter,
             previous,
             ..
         } = &entry.body().transition
@@ -215,7 +265,7 @@ impl Store {
         if entry.body().actor != actor || recipient.device != actor {
             return Err(Error::Denied);
         }
-        let mut published = PublishedCopy::load(&mut tx, &copy)?;
+        let published = member::current(&mut tx, &copy)?;
         let operation = entry.body().operation;
         if let Some(saved) = admission_receipt(&published, actor, operation) {
             return if saved == entry {
@@ -237,7 +287,7 @@ impl Store {
         }
         if now as u64 >= challenge.expires || published.log.tip().1 != *previous {
             // Commit the clock floor before replying: the deadline cannot become live again.
-            published.verify_at(entry, None, *previous, "v1 recovery proof or entry")?;
+            published.verify_at(&mut tx, &copy, entry, None, "v1 recovery proof or entry")?;
             tx.commit()?;
             return Ok(EntryReceipt::Rejected(ReservationRejection::UnusableProof));
         }
@@ -247,7 +297,7 @@ impl Store {
             return Err(Error::Denied);
         };
         published.require_following_slot()?;
-        let admitted = published.log.admit_recovery(
+        let admitted = published.log.verify_recovery(
             entry,
             RecoveryAdmissionContext {
                 caller: SessionIdentity {
@@ -257,7 +307,6 @@ impl Store {
                 operation: OperationBinding::Unused,
                 stored_challenge,
                 now: now as u64,
-                // PublishedCopy loads only ordinary published state. This store has no cut or supersession transitions.
                 copy_current: true,
                 cut_open: false,
                 candidate_eligible: true,
@@ -275,18 +324,13 @@ impl Store {
             tx.commit()?;
             return Ok(EntryReceipt::Rejected(ReservationRejection::UnusableProof));
         }
-        let hash = published.log.tip().1;
-        let counter = i64::try_from(counter.get()).map_err(|_| Error::CorruptData)?;
-        tx.execute(
-            "INSERT INTO v1_recovery_admissions (copy_id, counter, device_id, challenge_id, operation, entry_hash, entry)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            &[&copy.copy, &counter, &session.device, &challenge.id.as_slice(), &operation.as_slice(), &hash.as_slice(), &entry.encode()],
-        )?;
-        crate::v1_restart::invalidate_for_changed_tip(&mut tx, &copy.copy)?;
+        let hash = entry.hash(&scope);
+        super::journal::append(&mut tx, &copy.copy, entry, hash, &entry.encode(), None)?;
+        crate::sync::restart::invalidate_for_changed_tip(&mut tx, &copy.copy)?;
         // Every pending proof on this copy is bound to the predecessor just replaced.
         invalidate_pairing(&mut tx, Some(&copy.copy))?;
         tx.execute(
-            "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
+            "DELETE FROM recovery_challenges WHERE copy_id = $1",
             &[&copy.copy],
         )?;
         tx.commit()?;
@@ -302,185 +346,83 @@ impl Store {
         let namespace = self.namespace;
         let mut tx = self.read()?;
         let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
-        let published = PublishedCopy::load(&mut tx, &copy)?;
+        let published = member::current(&mut tx, &copy)?;
         Ok(admission_receipt(&published, device(session)?, operation)
             .map(|entry| entry.hash(&scope)))
     }
 }
 
-pub(crate) struct PublishedCopy {
-    pub(crate) log: VerifiedLog,
-    pub(crate) entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
-    pub(crate) following_bytes: i64,
-    ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
+fn following(
+    tx: &mut Transaction<'_>,
+    copy: &OrdinaryReservation,
+    log: &mut VerifiedLog,
+    through: i64,
+    mut observe: impl FnMut(SignedEntry, Option<RecoveryRecord>) -> bool,
+) -> Result<()> {
+    // Limit each read independently of the age of the copy.
+    loop {
+        let rows = tx.query(
+            "SELECT counter, device_id, coalesce(challenge_id, attempt_id), operation, entry_hash,
+                    CASE WHEN octet_length(entry) <= $3 THEN entry END, kind, record
+             FROM workspace_log WHERE copy_id = $1 AND counter > $2 AND counter <= $4
+             ORDER BY counter LIMIT 128",
+            &[
+                &copy.copy,
+                &(log.tip().0 as i64),
+                &(MAX_RECOVERY_LOG_BYTES as i32),
+                &through,
+            ],
+        )?;
+        let last = rows.len() < 128;
+        for row in rows {
+            let (entry, descriptor) = decode_item(&row, log.scope())?;
+            log.replay_item(&entry, descriptor)
+                .map_err(|_| Error::CorruptData)?;
+            if !observe(entry, descriptor) {
+                return Ok(());
+            }
+        }
+        if last {
+            return Ok(());
+        }
+    }
 }
 
-impl PublishedCopy {
-    pub(crate) fn require_following_slot(&self) -> Result<()> {
-        if self.log.tip().0 >= MAX_LOG_COUNTER {
-            return Err(Error::Capacity("v1 following log"));
-        }
-        Ok(())
+fn decode_item(row: &Row, scope: &Scope) -> Result<(SignedEntry, Option<RecoveryRecord>)> {
+    let entry = SignedEntry::decode(
+        row.try_get::<_, Option<&[u8]>>(5)?
+            .ok_or(Error::CorruptData)?,
+    )
+    .map_err(|_| Error::CorruptData)?;
+    let proof_id: Option<&[u8]> = row.try_get(2)?;
+    let kind: &str = row.try_get(6)?;
+    match (&entry.body().transition, kind) {
+        (Transition::PairingAdmission { approval, .. }, "pair")
+            if proof_id == Some(approval.context().attempt.as_slice()) => {}
+        (Transition::RecoveryAdmission { challenge, .. }, "recover")
+            if proof_id == Some(challenge.id.as_slice()) => {}
+        (Transition::Publication { .. }, "publish")
+        | (Transition::RecoveryReplacement { .. }, "replace") => {}
+        _ => return Err(Error::CorruptData),
+    }
+    let descriptor = row
+        .try_get::<_, Option<&[u8]>>(7)?
+        .map(RecoveryRecord::decode)
+        .transpose()
+        .map_err(|_| Error::CorruptData)?;
+    let actor: UuidV4 = row
+        .try_get::<_, &str>(1)?
+        .parse()
+        .map_err(|_| Error::CorruptData)?;
+    if entry.body().counter() != row.try_get::<_, i64>(0)? as u64
+        || entry.body().actor != actor
+        || entry.body().operation != read_digest(row, 3)?
+        || entry.hash(scope) != read_digest(row, 4)?
+    {
+        return Err(Error::CorruptData);
     }
 
-    pub(crate) fn load_member(
-        tx: &mut Transaction<'_>,
-        copy: &OrdinaryReservation,
-        session: &Session,
-    ) -> Result<Self> {
-        let published = Self::load(tx, copy)?;
-        require_member(&published.log, session)?;
-        Ok(published)
-    }
-
-    pub(crate) fn retained_reference(&self, id: Digest) -> Option<(UnitRef, Digest, bool)> {
-        // Reused payloads keep the origin of their first signed reference.
-        self.entries.iter().find_map(|(entry, _)| {
-            let Transition::Publication { head, .. } = &entry.body().transition else {
-                return None;
-            };
-            if head.manifest().id == id {
-                Some((*head.manifest(), head.revision(), true))
-            } else {
-                let index = head
-                    .payload()
-                    .binary_search_by_key(&id, |unit| unit.id)
-                    .ok()?;
-                Some((head.payload()[index], head.revision(), false))
-            }
-        })
-    }
-
-    pub(crate) fn verify_at(
-        &mut self,
-        entry: &SignedEntry,
-        descriptor: Option<RecoveryRecord>,
-        predecessor: Digest,
-        invalid: &'static str,
-    ) -> Result<()> {
-        if self.log.tip().1 == predecessor {
-            return self
-                .log
-                .replay_item(entry, descriptor)
-                .map_err(|_| Error::Invalid(invalid));
-        }
-        let Some(((genesis, Some(record)), following)) = self.entries.split_first() else {
-            return Err(Error::CorruptData);
-        };
-        let Transition::Genesis { creator, .. } = &genesis.body().transition else {
-            return Err(Error::CorruptData);
-        };
-        let mut prefix =
-            VerifiedLog::from_genesis(*self.log.scope(), creator.signing_key, genesis, *record)
-                .map_err(|_| Error::CorruptData)?;
-        for (next, record) in following {
-            if prefix.tip().1 == predecessor {
-                break;
-            }
-            prefix
-                .replay_item(next, *record)
-                .map_err(|_| Error::CorruptData)?;
-        }
-        prefix
-            .replay_item(entry, descriptor)
-            .map_err(|_| Error::Invalid(invalid))
-    }
-
-    pub(crate) fn load(tx: &mut Transaction<'_>, copy: &OrdinaryReservation) -> Result<Self> {
-        if !copy.is_published(tx)? {
-            return Err(Error::Denied);
-        }
-        let mut genesis = copy.committed(tx)?.ok_or(Error::CorruptData)?;
-        let first = committed_entry(tx, copy, &mut genesis.verified)?;
-        let mut entries = vec![(genesis.log.entry, Some(genesis.log.record)), (first, None)];
-        let replacement_bytes: i64 = tx
-            .query_one(
-                "SELECT coalesce(sum(octet_length(entry) + octet_length(record)), 0)
-               FROM v1_recovery_replacements WHERE copy_id = $1 AND counter IS NOT NULL",
-                &[&copy.copy],
-            )?
-            .try_get(0)?;
-        let publication_bytes: i64 = tx
-            .query_one(
-                "SELECT coalesce(sum(octet_length(entry)), 0) FROM v1_following_publications
-             WHERE copy_id = $1 AND counter IS NOT NULL",
-                &[&copy.copy],
-            )?
-            .try_get(0)?;
-        let following_bytes = publication_bytes
-            .checked_add(replacement_bytes)
-            .ok_or(Error::CorruptData)?;
-        if following_bytes > MAX_FOLLOWING_LOG_BYTES {
-            return Err(Error::CorruptData);
-        }
-        let rows = tx.query(
-            "SELECT counter, device_id, challenge_id, operation, entry_hash, entry, 2 AS kind, NULL::bytea AS record
-               FROM v1_recovery_admissions WHERE copy_id = $1
-             UNION ALL
-             SELECT counter, device_id, attempt_id, operation, entry_hash, entry, 1, NULL
-               FROM v1_pairing_admissions WHERE copy_id = $1
-             UNION ALL
-             SELECT counter, device_id, NULL, operation, input_digest, entry, 4, NULL
-               FROM v1_following_publications WHERE copy_id = $1 AND counter IS NOT NULL
-             UNION ALL
-             SELECT counter, device_id, NULL, operation, input_digest, entry, 3, record
-               FROM v1_recovery_replacements WHERE copy_id = $1 AND counter IS NOT NULL
-             ORDER BY counter LIMIT $2",
-            &[&copy.copy, &(MAX_FOLLOWING_ROWS + 1)],
-        )?;
-        if rows.len() as i64 > MAX_FOLLOWING_ROWS {
-            return Err(Error::CorruptData);
-        }
-        for row in rows {
-            let entry = SignedEntry::decode(row.try_get(5)?).map_err(|_| Error::CorruptData)?;
-            let proof_id: Option<&[u8]> = row.try_get(2)?;
-            let kind: i32 = row.try_get(6)?;
-            match (&entry.body().transition, kind) {
-                (Transition::PairingAdmission { approval, .. }, 1)
-                    if proof_id == Some(approval.context().attempt.as_slice()) => {}
-                (Transition::RecoveryAdmission { challenge, .. }, 2)
-                    if proof_id == Some(challenge.id.as_slice()) => {}
-                (Transition::Publication { .. }, 4) if proof_id.is_none() => {}
-                (Transition::RecoveryReplacement { .. }, 3) if proof_id.is_none() => {}
-                _ => return Err(Error::CorruptData),
-            }
-            let descriptor = row
-                .try_get::<_, Option<&[u8]>>(7)?
-                .map(RecoveryRecord::decode)
-                .transpose()
-                .map_err(|_| Error::CorruptData)?;
-            let actor: UuidV4 = row
-                .try_get::<_, &str>(1)?
-                .parse()
-                .map_err(|_| Error::CorruptData)?;
-            if entry.body().counter() != row.try_get::<_, i64>(0)? as u64
-                || entry.body().actor != actor
-                || entry.body().operation != read_digest(&row, 3)?
-                || entry.hash(genesis.verified.scope()) != read_digest(&row, 4)?
-            {
-                return Err(Error::CorruptData);
-            }
-            genesis
-                .verified
-                .replay_item(&entry, descriptor)
-                .map_err(|_| Error::CorruptData)?;
-            entries.push((entry, descriptor));
-        }
-        if genesis.verified.record() != &genesis.current_record {
-            return Err(Error::CorruptData);
-        }
-        verify_retained_metadata(
-            tx,
-            &copy.copy,
-            genesis.verified.head().ok_or(Error::CorruptData)?,
-        )?;
-        Ok(Self {
-            log: genesis.verified,
-            entries,
-            following_bytes,
-            ciphertext: genesis.ciphertext,
-        })
-    }
+    Ok((entry, descriptor))
 }
 
 fn device(session: &Session) -> Result<UuidV4> {
@@ -506,22 +448,17 @@ fn require_candidate(log: &VerifiedLog, recipient: &DeviceRecord) -> Result<()> 
 }
 
 fn admission_receipt(
-    published: &PublishedCopy,
+    published: &member::Index,
     actor: UuidV4,
     operation: Digest,
 ) -> Option<&SignedEntry> {
-    published
-        .entries
-        .iter()
-        .skip(2)
-        .map(|(entry, _)| entry)
-        .find(|entry| {
-            matches!(
-                entry.body().transition,
-                Transition::RecoveryAdmission { .. }
-            ) && entry.body().actor == actor
-                && entry.body().operation == operation
-        })
+    published.admissions().find(|entry| {
+        matches!(
+            entry.body().transition,
+            Transition::RecoveryAdmission { .. }
+        ) && entry.body().actor == actor
+            && entry.body().operation == operation
+    })
 }
 
 fn pending(
@@ -531,7 +468,7 @@ fn pending(
     id: Digest,
 ) -> Result<Option<RecoveryChallenge>> {
     tx.query_opt(
-        "SELECT expires_at, challenge FROM v1_recovery_challenges
+        "SELECT expires_at, challenge FROM recovery_challenges
          WHERE copy_id = $1 AND device_id = $2 AND id = $3",
         &[&copy.copy, &session.device, &id.as_slice()],
     )?
@@ -558,10 +495,10 @@ fn challenge_current(log: &VerifiedLog, challenge: &RecoveryChallenge) -> bool {
 }
 
 pub(crate) fn proof_time(tx: &mut Transaction<'_>) -> Result<Option<i64>> {
-    tx.query_one("SELECT id FROM v1_deployment WHERE id = 1 FOR UPDATE", &[])?;
+    tx.query_one("SELECT id FROM service_state WHERE id = 1 FOR UPDATE", &[])?;
     let row = tx.query_one(
         "WITH sample AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS wall)
-         UPDATE v1_deployment SET clock_floor = greatest(clock_floor, sample.wall) FROM sample
+         UPDATE service_state SET clock_floor = greatest(clock_floor, sample.wall) FROM sample
          WHERE id = 1 RETURNING sample.wall, clock_floor",
         &[],
     )?;
@@ -569,14 +506,14 @@ pub(crate) fn proof_time(tx: &mut Transaction<'_>) -> Result<Option<i64>> {
     let floor: i64 = row.try_get(1)?;
     if now < floor {
         // After observed rollback, catching up to the floor must not reactivate a proof.
-        tx.execute("DELETE FROM v1_recovery_challenges", &[])?;
+        tx.execute("DELETE FROM recovery_challenges", &[])?;
         invalidate_pairing(tx, None)?;
         return Ok(None);
     }
     Ok(Some(now))
 }
 
-pub(crate) fn page(
+fn page(
     scope: Scope,
     log: &VerifiedLog,
     mut entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
@@ -596,21 +533,29 @@ pub(crate) fn page(
                 + 1
         }
     };
-    let (counter, hash) = log.tip();
-    // Allow room for the envelope, tip and array header before counting complete items.
-    let mut bytes = 128;
-    let count = entries
+    let sizes = entries[start..]
         .iter()
-        .skip(start)
-        .take(limit)
-        .take_while(|(entry, record)| {
-            bytes += 1 + entry.encode().len() + record.map_or(1, |record| record.encode().len());
-            bytes <= MAX_RECOVERY_LOG_BYTES
-        })
-        .count();
-    entries.truncate(start + count);
+        .map(|(entry, record)| item_size(entry, *record));
+    entries.truncate(start + page_count(sizes, limit));
+    let (counter, hash) = log.tip();
     Ok(V1RecoveryLogPage {
         tip: LogPin { counter, hash },
         entries: entries.split_off(start),
     })
+}
+
+fn item_size(entry: &SignedEntry, record: Option<RecoveryRecord>) -> usize {
+    1 + entry.encode().len() + record.map_or(1, |record| record.encode().len())
+}
+
+fn page_count(sizes: impl Iterator<Item = usize>, limit: usize) -> usize {
+    // Allow room for the envelope, tip and array header before counting complete items.
+    let mut bytes = 128;
+    sizes
+        .take(limit)
+        .take_while(|size| {
+            bytes += size;
+            bytes <= MAX_RECOVERY_LOG_BYTES
+        })
+        .count()
 }

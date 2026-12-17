@@ -54,9 +54,12 @@ impl Drop for TestDatabase {
 }
 
 pub fn connect(url: &str) -> Client {
-    loopback_config(url)
+    let mut db = loopback_config(url)
         .connect(NoTls)
-        .expect("connect to disposable test PostgreSQL")
+        .expect("connect to disposable test PostgreSQL");
+    db.batch_execute("SET search_path TO account, sync, public")
+        .unwrap();
+    db
 }
 
 fn loopback_config(url: &str) -> Config {

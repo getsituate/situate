@@ -81,7 +81,7 @@ pub enum CopyCatalogState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CopyDeviceStatus {
     Eligible,
-    FencedOrRetired,
+    SignedOut,
 }
 
 impl CopyCatalogPage {
@@ -124,7 +124,7 @@ impl CopyCatalogPage {
                             &mut out,
                             match status {
                                 CopyDeviceStatus::Eligible => 0,
-                                CopyDeviceStatus::FencedOrRetired => 1,
+                                CopyDeviceStatus::SignedOut => 2,
                             },
                         );
                     }
@@ -189,7 +189,7 @@ impl CopyCatalogRow {
                 let device = UuidV4::from_bytes(input.bytes_fixed()?)?;
                 let status = match input.uint()? {
                     0 => CopyDeviceStatus::Eligible,
-                    1 => CopyDeviceStatus::FencedOrRetired,
+                    2 => CopyDeviceStatus::SignedOut,
                     _ => return Err(Error::InvalidRecord),
                 };
                 Ok((device, status))

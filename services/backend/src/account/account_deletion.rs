@@ -1,8 +1,8 @@
 use postgres::Transaction;
 
 use super::{
-    AccountAuth, CODE_ATTEMPTS, CODE_LIFETIME, CodeMac, CodeRequest, MailDelivery, prune, random,
-    sample_code, spend_email_request,
+    AccountAuth, CODE_ATTEMPTS, CODE_LIFETIME, CodeMac, CodeRequest, MailDelivery, address, prune,
+    random, sample_code, spend_email_request,
 };
 use crate::{Digest, Error, Result, Session, Store, check_session};
 use hmac::{KeyInit, Mac};
@@ -20,9 +20,13 @@ impl AccountAuth {
         let email = address(&mut tx, account)?;
         let now = self.advance_clock(&mut tx)?;
         prune(&mut tx, now)?;
-        if !spend_email_request(&mut tx, &email, now)? {
+        if let Some(retry_after_seconds) =
+            spend_email_request(&mut tx, &email, now, super::MailPurpose::Verification)?
+        {
             tx.commit()?;
-            return Ok(CodeRequest::Throttled);
+            return Ok(CodeRequest::Throttled {
+                retry_after_seconds,
+            });
         }
         let id = random::<32>()?;
         let code = sample_code(|| Ok(u32::from_ne_bytes(random()?)))?;
@@ -145,106 +149,14 @@ fn authorize(tx: &mut Transaction<'_>, session: &Session, account: &str) -> Resu
     check_session(tx, session)
 }
 
-fn address(tx: &mut Transaction<'_>, account: &str) -> Result<String> {
-    Ok(tx
-        .query_opt(
-            "SELECT email FROM account_emails WHERE account_id = $1",
-            &[&account],
-        )?
-        .ok_or(Error::CorruptData)?
-        .try_get(0)?)
-}
-
 fn delete_account(tx: &mut Transaction<'_>, account: &str) -> Result<()> {
     let email = address(tx, account)?;
-    tx.execute("INSERT INTO deleted_accounts VALUES ($1)", &[&account])?;
-    let ids = tx
-        .query(
-            "INSERT INTO account_deleted_copies
-         SELECT id FROM copies WHERE account_id = $1
-         UNION ALL SELECT copy_id FROM v1_reservations WHERE account_id = $1
-         RETURNING id",
-            &[&account],
-        )?
-        .into_iter()
-        .map(|row| row.try_get::<_, String>(0))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-
-    // Clear the legacy head before removing the publications it references.
     tx.execute(
-        "UPDATE copies SET head = NULL WHERE account_id = $1",
+        "INSERT INTO retired_identifiers VALUES ('account', $1)",
         &[&account],
     )?;
-    for table in ["revision_units", "publications", "grants"] {
-        tx.execute(
-            &format!("DELETE FROM {table} WHERE copy_id = ANY($1)"),
-            &[&ids],
-        )?;
-    }
-    let released: i64 = tx
-        .query_one(
-            "WITH legacy AS (DELETE FROM units WHERE copy_id = ANY($1) RETURNING byte_length),
-              v1 AS (DELETE FROM v1_staged_units WHERE copy_id = ANY($1)
-                     RETURNING byte_length, unit IS NOT NULL AS charged)
-         SELECT coalesce((SELECT sum(byte_length) FROM legacy),0)
-              + coalesce((SELECT sum(byte_length) FROM v1 WHERE charged),0)",
-            &[&ids],
-        )?
-        .try_get(0)?;
-    if tx.execute(
-        "UPDATE limits SET ciphertext_bytes = ciphertext_bytes - $1 WHERE id = 1 AND ciphertext_bytes >= $1",
-        &[&released],
-    )? != 1 {
-        return Err(Error::CorruptData);
-    }
-
-    // Delete dependent rows before their genesis or reservation, including both ends of a restart.
-    for table in [
-        "v1_pairing_phases",
-        "v1_pairing_admissions",
-        "v1_pairing_attempts",
-        "v1_pairing_receipts",
-        "v1_deleted_copies",
-        "v1_deletion_verifications",
-        "v1_management_receipts",
-        "v1_recovery_challenges",
-        "v1_recovery_admissions",
-        "v1_device_fences",
-        "v1_genesis_rejections",
-        "v1_genesis_recovery_records",
-        "v1_recovery_replacements",
-        "v1_first_publications",
-        "v1_following_publications",
-    ] {
-        tx.execute(
-            &format!("DELETE FROM {table} WHERE copy_id = ANY($1)"),
-            &[&ids],
-        )?;
-    }
-    for table in [
-        "v1_restart_supersession_members",
-        "v1_restart_cutovers",
-        "v1_restart_verifications",
-    ] {
-        tx.execute(
-            &format!("DELETE FROM {table} WHERE successor_id = ANY($1)"),
-            &[&ids],
-        )?;
-    }
-    tx.execute(
-        "DELETE FROM v1_restart_reservation_rejections WHERE old_copy_id = ANY($1)",
-        &[&ids],
-    )?;
-    tx.execute("DELETE FROM v1_restarts WHERE account_id = $1", &[&account])?;
-    tx.execute("DELETE FROM v1_genesis WHERE copy_id = ANY($1)", &[&ids])?;
-    for table in [
-        "v1_reservations",
-        "copies",
-        "account_deletion_challenges",
-        "sessions",
-        "devices",
-        "account_emails",
-    ] {
+    crate::sync::delete_account_copies(tx, account)?;
+    for table in ["account_deletion_challenges", "sessions", "devices"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE account_id = $1"),
             &[&account],

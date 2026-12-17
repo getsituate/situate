@@ -7,15 +7,12 @@ use axum::{
     routing::post,
 };
 use serde::Deserialize;
-use situate_backend::{
-    Error, Session,
-    account::{CodeRequest, MailDelivery},
-};
+use situate_backend::{Session, account::MailDelivery};
 use tower_http::limit::RequestBodyLimitLayer;
 
 use super::{
-    AccountState, EmailCodeResponse, HttpError, HttpResult, LocalAccount, MAX_BODY_BYTES,
-    bearer_token, blocking, json_body, request_log::reason,
+    AccountState, HttpResult, LocalAccount, MAX_BODY_BYTES, auth_error, bearer_token, blocking,
+    code_response, json_body,
 };
 
 pub(super) fn routes<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Router {
@@ -38,16 +35,7 @@ async fn authenticate<M: Send + 'static>(
 ) -> HttpResult<Response> {
     let bearer = bearer_token(request.headers())?.to_owned();
     let session = blocking(state, move |account| {
-        account
-            .store
-            .authenticate(&bearer)
-            .map_err(|error| match error {
-                Error::Denied => {
-                    reason("session_rejected");
-                    HttpError(StatusCode::UNAUTHORIZED)
-                }
-                other => other.into(),
-            })
+        account.store.authenticate(&bearer).map_err(auth_error)
     })
     .await?;
     request.extensions_mut().insert(session);
@@ -79,20 +67,15 @@ async fn request_code<M: MailDelivery + Send + 'static>(
     State(state): State<AccountState<M>>,
     Extension(session): Extension<Session>,
     body: Result<Json<Start>, JsonRejection>,
-) -> HttpResult<Json<EmailCodeResponse>> {
+) -> HttpResult<Response> {
     let request = json_body(body)?;
-    blocking(state, move |LocalAccount { store, auth, mail }| match auth
-        .request_account_deletion_code(store, mail, &session, &request.account_id)?
-    {
-        CodeRequest::Sent(challenge_id) => Ok(Json(EmailCodeResponse { challenge_id })),
-        CodeRequest::Throttled => {
-            reason("code_throttled");
-            Err(HttpError(StatusCode::TOO_MANY_REQUESTS))
-        }
-        CodeRequest::Unavailable => {
-            reason("code_unavailable");
-            Err(HttpError(StatusCode::SERVICE_UNAVAILABLE))
-        }
+    blocking(state, move |LocalAccount { store, auth, mail }| {
+        code_response(auth.request_account_deletion_code(
+            store,
+            mail,
+            &session,
+            &request.account_id,
+        )?)
     })
     .await
 }

@@ -172,6 +172,10 @@ fn read_ids(input: &mut Decoder<'_>) -> Result<Vec<UuidV4>, Error> {
         .collect()
 }
 
+pub fn valid_hostname(hostname: &str) -> bool {
+    name_bytes(hostname, MAX_HOST).is_ok()
+}
+
 fn name_bytes(name: &str, max: usize) -> Result<&[u8], Error> {
     if name.len() > max || name.trim().is_empty() || name.chars().any(char::is_control) {
         return Err(Error::InvalidRecord);

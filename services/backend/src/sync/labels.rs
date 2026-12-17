@@ -1,7 +1,7 @@
 use situate_sync_protocol::{LabelRequest, Labels, UuidV4};
 use uuid::Uuid;
 
-use crate::{Error, Result, Session, Store, V1AccountScope, reservations::authorize};
+use crate::{Error, Result, Session, Store, V1AccountScope, sync::reservations::authorize};
 
 impl Store {
     pub fn v1_labels(
@@ -24,15 +24,14 @@ impl Store {
                 let copies: Vec<_> = copies.iter().copied().map(uuid_text).collect();
                 let devices: Vec<_> = devices.iter().copied().map(uuid_text).collect();
                 let copies = tx.query(
-                    "SELECT r.copy_id, n.name FROM v1_reservations r
-                     JOIN v1_workspace_names n USING (copy_id)
-                     JOIN v1_first_publications p USING (copy_id)
+                    "SELECT r.copy_id, r.workspace_name FROM workspaces r
+                     JOIN workspace_log p USING (copy_id)
                      WHERE r.account_id = $1 AND r.copy_id = ANY($2)
-                     AND p.rejection IS NULL AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies d WHERE d.copy_id = r.copy_id)",
+                     AND r.workspace_name IS NOT NULL AND p.counter = 1 AND NOT r.deleted",
                     &[&session.account, &copies],
                 )?;
                 let devices = tx.query(
-                    "SELECT device_id, hostname FROM v1_device_hostnames WHERE account_id = $1 AND device_id = ANY($2)",
+                    "SELECT id, hostname FROM devices WHERE account_id = $1 AND id = ANY($2) AND hostname IS NOT NULL",
                     &[&session.account, &devices],
                 )?;
                 let read = |rows: Vec<postgres::Row>| -> Result<std::collections::BTreeMap<UuidV4, String>> {
@@ -60,15 +59,12 @@ impl Store {
                 if let Some((copy, name)) = workspace {
                     let copy = uuid_text(*copy);
                     if tx.execute(
-                        "INSERT INTO v1_workspace_names (copy_id, name)
-                         SELECT r.copy_id, $1 FROM v1_reservations r
+                        "UPDATE workspaces r SET workspace_name = $1
                          WHERE r.account_id = $2 AND r.creator_id = $3 AND r.copy_id = $4
-                         AND EXISTS (SELECT 1 FROM v1_genesis g WHERE g.copy_id = r.copy_id)
-                         AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies d WHERE d.copy_id = r.copy_id)
-                         AND NOT EXISTS (SELECT 1 FROM v1_restarts s WHERE s.successor_id = r.copy_id AND s.cancelled)
-                         AND NOT EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.old_copy_id = r.copy_id AND c.rejection IS NULL)
-                         AND NOT EXISTS (SELECT 1 FROM v1_device_fences f WHERE f.copy_id = r.copy_id AND f.device_id = r.creator_id)
-                         ON CONFLICT (copy_id) DO UPDATE SET name = EXCLUDED.name",
+                         AND EXISTS (SELECT 1 FROM workspace_log g WHERE g.genesis_id = r.copy_id)
+                         AND NOT r.deleted
+                         AND NOT EXISTS (SELECT 1 FROM restarts s WHERE s.successor_id = r.copy_id AND s.cancelled)
+                         AND NOT EXISTS (SELECT 1 FROM restarts c WHERE c.old_copy_id = r.copy_id AND c.entry_hash IS NOT NULL)",
                         &[name, &session.account, &session.device, &copy],
                     )? != 1 {
                         return Err(Error::Denied);
@@ -76,9 +72,7 @@ impl Store {
                 }
                 if let Some(hostname) = hostname {
                     tx.execute(
-                        "INSERT INTO v1_device_hostnames (account_id, device_id, hostname) VALUES ($2, $3, $1)
-                         ON CONFLICT (account_id, device_id) DO UPDATE SET hostname = EXCLUDED.hostname
-                         WHERE v1_device_hostnames.hostname IS DISTINCT FROM EXCLUDED.hostname",
+                        "UPDATE devices SET hostname = $1 WHERE account_id = $2 AND id = $3 AND hostname IS DISTINCT FROM $1",
                         &[hostname, &session.account, &session.device],
                     )?;
                 }

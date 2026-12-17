@@ -4,12 +4,10 @@ import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import {
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
-  rmdirSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -109,7 +107,29 @@ case "$1" in
     printf '%s\\n' "\${@: -2:1}" > "$TMPDIR/build"
     if [[ "$WAIT_IN_BUILD" == yes ]]; then sleep 20; fi ;;
   ps)
-    if [[ "$*" == *com.docker.compose.service=postgres* ]]; then
+    if [[ "$*" == *'{{.State}}'* ]]; then
+      [[ "$*" == *"com.docker.compose.project=$PROJECT"* &&
+         "$*" == *"org.getsituate.sync.run=$SYNC_STACK_RUN"* &&
+         "$*" == *'--all'* && "$*" == *'com.docker.compose.service'* ]]
+      mode=running
+      if [[ -f "$TMPDIR/probe" ]]; then mode="$(<"$TMPDIR/probe")"; fi
+      echo "probe=$mode" >> "$TRACE"
+      case "$mode" in
+        timeout) sleep 20 ;;
+        failed) printf '%s\\n' 'backend exited' 'postgres running' 'mailpit running'; exit 92 ;;
+        partial) echo 'postgres exited'; exit 0 ;;
+      esac
+      printf '%s\\n' 'postgres running' "mailpit $mode" 'backend running'
+    elif [[ -f "$TMPDIR/stale" ]]; then
+      if [[ "$*" == *"--filter volume="* ]]; then
+        echo "$POSTGRES_ID"
+        if [[ "$FOREIGN" == attached-volume ]]; then echo foreign-container; fi
+      elif [[ "$*" == *"--filter network="* && "$FOREIGN" == attached-network ]]; then
+        echo foreign-container
+      else
+        printf '%s\\n' "$SYNC_ID" "$POSTGRES_ID" "$MAIL_ID"
+      fi
+    elif [[ "$*" == *com.docker.compose.service=postgres* ]]; then
       [[ "$*" == *"com.docker.compose.project=$(<"$TMPDIR/project")"* &&
          "$*" == *"org.getsituate.sync.run=$SYNC_STACK_RUN"* &&
          "$*" == *"volume=$(<"$TMPDIR/project")_pgdata"* ]]
@@ -123,8 +143,45 @@ case "$1" in
     elif [[ "$*" == *"--filter volume="* ]]; then
       if [[ "$FOREIGN" == attached-volume || ( "$FOREIGN" == late-attachment && -f "$TMPDIR/build" ) ]]; then echo foreign-container; fi
     elif [[ "$FOREIGN" == container || -f "$TMPDIR/containers" ]]; then echo foreign-container; fi ;;
+  container)
+    [[ "$2" == inspect && "$3" == --format ]]
+    state=exited
+    run="$OLD_RUN"
+    directory="$STACK_DIR"
+    mount=volumes:
+    case "\${@: -1}" in
+      "$SYNC_ID") service=backend ;;
+      "$POSTGRES_ID")
+        service=postgres
+        mount="volumes:\${PROJECT}_pgdata:/var/lib/postgresql/data"
+        if [[ "$FOREIGN" == mount ]]; then mount=volumes:other; fi ;;
+      "$MAIL_ID")
+        service=mailpit
+        case "$FOREIGN" in
+          active) state=running ;;
+          restarting) state=restarting ;;
+          no-run) run= ;;
+          inspect) exit 91 ;;
+          other-run) run=ffffffffffffffffffffffffffffffff ;;
+          other-tree) directory=/other ;;
+          unknown-service) service=other ;;
+        esac ;;
+      *) exit 88 ;;
+    esac
+    echo "$run $service $state /$PROJECT-$service-1 \${PROJECT}_default $mount $directory" ;;
   network)
-    if [[ "$2" == ls && "$*" == *org.getsituate.sync.run=* && -f "$TMPDIR/up" ]]; then
+    if [[ "$2" == ls && -f "$TMPDIR/stale-net" ]]; then
+      echo "$NETWORK_ID"
+    elif [[ "$2" == inspect ]]; then
+      [[ "\${@: -1}" == "$NETWORK_ID" ]]
+      run="$OLD_RUN"
+      if [[ "$FOREIGN" == network ]]; then run=other; fi
+      endpoints=0
+      if [[ "$FOREIGN" == endpoint ]]; then endpoints=1; fi
+      echo "\${PROJECT}_default $PROJECT default $run $endpoints"
+    elif [[ "$2" == rm && "$3" == "$NETWORK_ID" ]]; then
+      rm "$TMPDIR/stale-net"
+    elif [[ "$2" == ls && "$*" == *org.getsituate.sync.run=* && -f "$TMPDIR/up" ]]; then
       if [[ "$CLEANUP" == hang ]]; then sleep 20; fi
       echo owned-net
     elif [[ "$2" == ls && ( "$FOREIGN" == network || -f "$TMPDIR/network" ) ]]; then
@@ -141,8 +198,6 @@ case "$1" in
         if [[ -f "$TMPDIR/\${PROJECT}_pgdata" ]]; then
           head -n 1 "$TMPDIR/\${PROJECT}_pgdata"
         fi
-      elif [[ -f "$TMPDIR/retained-volume" ]]; then
-        echo "$(<"$TMPDIR/retained-volume")/$SYNC_STACK_VOLUME_OWNER"
       elif [[ -f "$TMPDIR/up" ]]; then
         if [[ "$CLEANUP" == foreign-volume ]]; then
           echo "$(<"$TMPDIR/project")/not-this-run"
@@ -202,26 +257,14 @@ case "$1" in
     esac ;;
   exec)
     [[ "$2" == "$POSTGRES_ID" && "$*" == *"psql -X -U situate -d situate"* ]]
-    if [[ "$*" == *pg_catalog.pg_control_system* ]]; then
-      [[ "$DATABASE_IDENTITY" != unavailable ]] || exit 1
-      echo "$DATABASE_IDENTITY"
+    [[ "$*" == *"FROM public.service_state WHERE id = 1"* ]]
+    [[ "$STORE_NAMESPACE" != unavailable ]] || exit 1
+    if [[ "$MODEL_STORE" == yes ]]; then
+      awk 'NR == 2' "$TMPDIR/\${PROJECT}_pgdata"
     else
-      [[ "$*" == *"FROM public.v1_deployment WHERE id = 1"* ]]
-      [[ "$STORE_NAMESPACE" != unavailable ]] || exit 1
-      if [[ "$MODEL_STORE" == yes ]]; then
-        awk 'NR == 2' "$TMPDIR/\${PROJECT}_pgdata"
-      else
-        printf '%s\\n' "$STORE_NAMESPACE"
-      fi
+      printf '%s\\n' "$STORE_NAMESPACE"
     fi ;;
-  inspect)
-    if [[ "\${*: -1}" == "$POSTGRES_ID" ]]; then
-      echo "\${MOUNTED_VOLUME:-$(<"$TMPDIR/project")_pgdata}"
-    else
-      echo 'exited:1:false:'
-    fi ;;
-  run)
-    [[ "$SITUATE_SYNC_DATABASE_URL" == postgres://situate:local-only@127.0.0.1:5432/situate ]] ;;
+  inspect) echo 'exited:1:false:' ;;
   logs)
     if [[ "$2" == --follow ]]; then
       [[ $# -eq 3 && "$3" == "$SYNC_ID" && "$SITUATE_BACKEND_LOG_LEVEL" == debug ]]
@@ -232,7 +275,12 @@ case "$1" in
     fi
     echo 'situate-backend: cannot open store: synchronization store is not initialized' ;;
   stop) ;;
-  rm) rm -f "$TMPDIR/containers" ;;
+  rm)
+    if [[ -f "$TMPDIR/stale" ]]; then
+      [[ "$*" == "rm $SYNC_ID $POSTGRES_ID $MAIL_ID" ]]
+      if [[ "$CLEANUP" == fail ]]; then exit 90; fi
+      rm "$TMPDIR/stale"
+    else rm -f "$TMPDIR/containers"; fi ;;
   *) exit 88 ;;
 esac
 `;
@@ -294,8 +342,11 @@ if [[ "$url" == *:43211/readyz && ! -e "$TMPDIR/mail-ready" ]]; then echo 503; e
       PROJECT: project,
       POSTGRES_ID: "a1".repeat(32),
       SYNC_ID: "a2".repeat(32),
+      MAIL_ID: "a3".repeat(32),
+      NETWORK_ID: "a4".repeat(32),
+      OLD_RUN: "b5".repeat(16),
+      STACK_DIR: realpathSync(service),
       STORE_NAMESPACE: "ab".repeat(32),
-      DATABASE_IDENTITY: "76259304758002:16384",
       CLEANUP: "",
       ...options,
     },
@@ -338,7 +389,7 @@ for (const collision of [false, true]) {
       commands().includes("curl http://127.0.0.1:43211/readyz"),
     );
     assert.equal(existsSync(ready), false);
-    assert.doesNotMatch(commands(), /FROM public\.v1_deployment/);
+    assert.doesNotMatch(commands(), /FROM public\.service_state/);
     if (collision) writeFileSync(ready, "existing\n");
     writeFileSync(join(root, "mail-ready"), "");
     if (collision) {
@@ -484,6 +535,8 @@ test("failed builds, unsafe volumes and failed removal never start a replacement
     [["--reset-database"], { FAIL_BUILD: "yes" }],
     [[], { FOREIGN: "attached-volume" }],
     [["--reset-database"], { FOREIGN: "attached-volume" }],
+    [[], { FOREIGN: "late-owner" }],
+    [[], { FOREIGN: "late-attachment" }],
     [["--reset-database"], { FOREIGN: "late-owner" }],
     [["--reset-database"], { FOREIGN: "late-attachment" }],
     [["--reset-database"], { FAIL_REMOVE: "yes" }],
@@ -507,13 +560,13 @@ test("failed builds, unsafe volumes and failed removal never start a replacement
   }
 });
 
-test("reset cannot be combined with disposable storage or a migration", (t) => {
+test("the supervisor rejects obsolete upgrade flags and conflicting storage options before starting Docker", (t) => {
   const { args, env, trace } = fixture(t);
   for (const flags of [
-    ["--disposable", ...args],
-    ["--migrate-v15-to-v16", ...args.slice(0, 2)],
+    ["--reset-database", "--disposable", ...args],
+    ["--migrate-v15-to-v16", ...args],
   ]) {
-    const result = run(supervisor, ["--reset-database", ...flags], env);
+    const result = run(supervisor, flags, env);
     assert.match(result.stderr, /Usage:/);
     assert.equal(existsSync(trace), false);
   }
@@ -531,6 +584,54 @@ test("a retained incompatible database stops startup without migration or reset"
   assert.doesNotMatch(
     readFileSync(trace, "utf8"),
     /volume rm|--initialize|--migrate-/,
+  );
+});
+
+test("the supervisor retries uncertain Docker checks and stops only on a confirmed exit", async (t) => {
+  const { args, env, root, ready, trace } = fixture(t);
+  const probe = (mode) => writeFileSync(join(root, "probe"), mode);
+  const commands = () => readFileSync(trace, "utf8");
+  writeFileSync(join(root, "mail-ready"), "");
+  probe("timeout");
+  const child = spawn("bash", [supervisor, ...args], { env });
+  const close = once(child, "close");
+  t.after(() => child.kill("SIGTERM"));
+  let errors = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (errors += chunk));
+  await until(() => existsSync(ready));
+  await until(() => errors.includes("Retrying") || child.exitCode !== null);
+  assert.equal(child.exitCode, null, errors);
+  assert.match(commands(), /probe=timeout/);
+  for (const mode of ["failed", "partial", "paused", "running"]) {
+    probe(mode);
+    await until(() => commands().includes(`probe=${mode}`));
+  }
+  await until(() => errors.includes("All backend services are running"));
+  assert.equal(errors.match(/Retrying/g)?.length, 1);
+  assert.doesNotMatch(commands(), / stop | rm | compose .* logs /);
+  probe("exited");
+  await until(() => child.exitCode !== null);
+  assert.deepEqual(await close, [1, null]);
+  assert.match(errors, /Synchronization stack service stopped: mailpit/);
+  assert.match(commands(), / stop --time 1 owned-1 owned-2 owned-3/);
+  assert.doesNotMatch(commands(), /volume rm/);
+});
+
+test("a requested stop still works during a Docker status timeout", async (t) => {
+  const { args, env, root, ready, trace } = fixture(t);
+  writeFileSync(join(root, "mail-ready"), "");
+  writeFileSync(join(root, "probe"), "timeout");
+  const child = spawn("bash", [supervisor, ...args], { env, stdio: "ignore" });
+  const close = once(child, "close");
+  t.after(() => child.kill("SIGTERM"));
+  await until(() => existsSync(ready));
+  await until(() => readFileSync(trace, "utf8").includes("probe=timeout"));
+  child.kill("SIGTERM");
+  await until(() => child.exitCode !== null);
+  assert.deepEqual(await close, [0, null]);
+  assert.match(
+    readFileSync(trace, "utf8"),
+    / stop --time 1 owned-1 owned-2 owned-3/,
   );
 });
 
@@ -722,7 +823,75 @@ test(
   },
 );
 
-test("preexisting project resources are not removed", (t) => {
+test("a retained restart removes only the stopped services and network from one verified run", (t) => {
+  const { args, env, root, trace, project } = fixture(t, {
+    MODEL_STORE: "yes",
+    FAIL_BUILD: "yes",
+  });
+  const volume = join(root, project + "_pgdata");
+  const owner = createHash("sha256")
+    .update(join(dirname(env.STACK_DIR), "sync"))
+    .digest("hex");
+  const stored = project + "/" + owner + "\n" + env.STORE_NAMESPACE + "\n";
+  writeFileSync(volume, stored);
+  writeFileSync(join(root, "stale"), "");
+  writeFileSync(join(root, "stale-net"), "");
+
+  for (const foreign of [
+    "active",
+    "restarting",
+    "no-run",
+    "inspect",
+    "other-run",
+    "other-tree",
+    "unknown-service",
+    "network",
+    "endpoint",
+    "volume",
+    "mount",
+    "attached-volume",
+    "attached-network",
+  ]) {
+    writeFileSync(trace, "");
+    const result = run(supervisor, args, { ...env, FOREIGN: foreign });
+    assert.notEqual(result.status, 0, foreign);
+    assert.doesNotMatch(
+      readFileSync(trace, "utf8"),
+      / rm | stop | build | up /,
+      foreign,
+    );
+  }
+  writeFileSync(trace, "");
+  const failed = run(supervisor, ["--reset-database", ...args], {
+    ...env,
+    CLEANUP: "fail",
+  });
+  assert.notEqual(failed.status, 0);
+  assert.match(readFileSync(trace, "utf8"), / rm [0-9a-f]{64} /);
+  assert.doesNotMatch(
+    readFileSync(trace, "utf8"),
+    /network rm |volume rm | build | up /,
+  );
+
+  writeFileSync(trace, "");
+  const result = run(supervisor, args, env);
+  const commands = readFileSync(trace, "utf8");
+  assert.ok(
+    commands.includes(` rm ${env.SYNC_ID} ${env.POSTGRES_ID} ${env.MAIL_ID}\n`),
+    result.stderr,
+  );
+  assert.ok(commands.includes(`network rm ${env.NETWORK_ID}\n`));
+  assert.match(commands, / build /);
+  assert.notEqual(
+    result.status,
+    0,
+    "the failed build must still block startup",
+  );
+  assert.doesNotMatch(commands, / stop | rm -|volume rm | up /);
+  assert.equal(readFileSync(volume, "utf8"), stored);
+});
+
+test("unverified project resources are not removed", (t) => {
   const { args, env, trace } = fixture(t);
   for (const resource of ["container", "network", "volume"]) {
     assert.match(
@@ -734,81 +903,6 @@ test("preexisting project resources are not removed", (t) => {
       / build | up | stop | rm /,
     );
   }
-});
-
-test("an upgrade only mounts the retained project volume and does not launch the backend or Mailpit", (t) => {
-  const { root, trace, env, project } = fixture(t);
-  writeFileSync(join(root, "retained-volume"), project);
-  const migration = "--migrate-v5-to-v6";
-  const args = ["--project", project, migration];
-  const result = run(supervisor, args, env);
-  assert.equal(result.status, 0, result.stderr);
-  const commands = readFileSync(trace, "utf8").split("\n");
-  assert.deepEqual(
-    commands
-      .filter((command) => command.includes(" up "))
-      .map((command) => command.split(" up ")[1]),
-    ["--detach --no-build --wait --wait-timeout 60 postgres"],
-  );
-  const upgrade = commands.find((command) =>
-    command.startsWith("--host unix:///test/docker.sock run "),
-  );
-  assert.ok(upgrade);
-  assert.ok(upgrade.includes(`--network container:${env.POSTGRES_ID} `));
-  assert.ok(upgrade.endsWith(` ${migration} ${env.DATABASE_IDENTITY}`));
-  assert.ok(
-    commands.some((command) =>
-      command.endsWith("stop --time 1 owned-1 owned-2 owned-3"),
-    ),
-  );
-  assert.doesNotMatch(commands.join("\n"), /curl |volume rm|--initialize/);
-});
-
-test("an upgrade refuses missing or foreign volumes, active project locks, and an unverified target", (t) => {
-  const { root, trace, env, project, ready } = fixture(t);
-  const migration = "--migrate-v5-to-v6";
-  const args = ["--project", project, migration];
-
-  assert.ok(run(supervisor, ["--help"], env).stdout.includes(migration));
-  assert.match(
-    run(supervisor, ["--disposable", ...args], env).stderr,
-    /Usage:/,
-  );
-  assert.equal(existsSync(trace), false);
-  for (const extra of [
-    [migration],
-    ["--migrate-v4-to-v5"],
-    ["--ready-file", ready],
-  ]) {
-    assert.match(run(supervisor, [...args, ...extra], env).stderr, /Usage:/);
-    assert.equal(existsSync(trace), false);
-  }
-  assert.match(run(supervisor, args, env).stderr, /No PostgreSQL volume found/);
-  assert.match(
-    run(supervisor, args, { ...env, FOREIGN: "volume" }).stderr,
-    /volume belongs to another stack/,
-  );
-  writeFileSync(join(root, "retained-volume"), project);
-  const lock = `/tmp/situate-sync-${project}.lock`;
-  mkdirSync(lock);
-  try {
-    assert.match(
-      run(supervisor, args, env).stderr,
-      /Cannot acquire the synchronization project lock/,
-    );
-  } finally {
-    rmdirSync(lock);
-  }
-  assert.doesNotMatch(readFileSync(trace, "utf8"), / build | up | run /);
-  assert.match(
-    run(supervisor, args, { ...env, MOUNTED_VOLUME: "other_pgdata" }).stderr,
-    /did not mount the project volume/,
-  );
-  assert.equal(
-    run(supervisor, args, { ...env, DATABASE_IDENTITY: "unavailable" }).status,
-    1,
-  );
-  assert.doesNotMatch(readFileSync(trace, "utf8"), / run |volume rm/);
 });
 
 test("smoke uses the supplied image ID unchanged and disposes its own volume on failure", (t) => {

@@ -87,7 +87,9 @@ pub trait MailDelivery {
 pub enum CodeRequest {
     /// The public challenge identifier to send back with the code and address.
     Sent(String),
-    Throttled,
+    Throttled {
+        retry_after_seconds: i64,
+    },
     Unavailable,
 }
 
@@ -126,9 +128,13 @@ impl AccountAuth {
         let mut tx = store.write()?;
         let now = self.advance_clock(&mut tx)?;
         prune(&mut tx, now)?;
-        if !spend_email_request(&mut tx, &email, now)? {
+        if let Some(retry_after_seconds) =
+            spend_email_request(&mut tx, &email, now, MailPurpose::SignIn)?
+        {
             tx.commit()?;
-            return Ok(CodeRequest::Throttled);
+            return Ok(CodeRequest::Throttled {
+                retry_after_seconds,
+            });
         }
         let challenge = random::<16>()?;
         let code = sample_code(|| Ok(u32::from_ne_bytes(random()?)))?;
@@ -172,7 +178,9 @@ impl AccountAuth {
         challenge: &str,
         code: &str,
         device_credential: &str,
+        hostname: Option<&str>,
     ) -> Result<VerifiedCode> {
+        check_hostname(hostname)?;
         let email = canonical_email(email)?;
         let mut id = [0; 16];
         hex::decode_to_slice(challenge, &mut id).map_err(|_| Error::Denied)?;
@@ -191,21 +199,20 @@ impl AccountAuth {
                     .code_mac(&email, &id, code)
                     .verify_slice(verifier)
                     .is_ok();
-            if valid || attempts == 1 {
-                tx.execute("DELETE FROM email_challenges WHERE email = $1", &[&email])?;
-            } else {
-                tx.execute(
-                    "UPDATE email_challenges SET attempts_left = attempts_left - 1
-                     WHERE email = $1",
-                    &[&email],
-                )?;
-            }
             if !valid {
+                // Exhausting the guesses must not unlock an immediate resend.
+                let update = if attempts == 1 {
+                    "UPDATE email_challenges SET delivered = FALSE WHERE email = $1"
+                } else {
+                    "UPDATE email_challenges SET attempts_left = attempts_left - 1 WHERE email = $1"
+                };
+                tx.execute(update, &[&email])?;
                 return Err(Error::Denied);
             }
+            tx.execute("DELETE FROM email_challenges WHERE email = $1", &[&email])?;
             match (find_account(tx, &email)?, find_device(tx, &device_digest)?) {
                 (Some(account), Some((owner, device))) if account == owner => {
-                    issue_session(tx, &account, &device).map(VerifiedCode::SignedIn)
+                    issue_session(tx, &account, &device, hostname).map(VerifiedCode::SignedIn)
                 }
                 (_, Some(_)) => Err(Error::Denied),
                 (Some(account), None) => {
@@ -217,7 +224,7 @@ impl AccountAuth {
                         return Err(Error::Capacity("devices"));
                     }
                     let device = enroll_device(tx, &account, &device_digest)?;
-                    issue_session(tx, &account, &device).map(VerifiedCode::SignedIn)
+                    issue_session(tx, &account, &device, hostname).map(VerifiedCode::SignedIn)
                 }
                 (None, None) => {
                     let (ticket, digest) = generate_token()?;
@@ -240,7 +247,9 @@ impl AccountAuth {
         store: &mut Store,
         ticket: &str,
         device_credential: &str,
+        hostname: Option<&str>,
     ) -> Result<Secret> {
+        check_hostname(hostname)?;
         let digest = token_digest(ticket)?;
         let device_digest = device_digest(device_credential)?;
         self.timed_decision(store, |tx, now| {
@@ -256,13 +265,12 @@ impl AccountAuth {
                 return Err(Error::Capacity("accounts"));
             }
             let account = new_id();
-            if tx.query_opt("SELECT 1 FROM deleted_accounts WHERE id = $1", &[&account])?.is_some() {
+            if tx.query_opt("SELECT 1 FROM retired_identifiers WHERE kind = 'account' AND id = $1", &[&account])?.is_some() {
                 return Err(Error::Conflict);
             }
-            tx.execute("INSERT INTO accounts VALUES ($1)", &[&account])?;
-            tx.execute("INSERT INTO account_emails VALUES ($1, $2)", &[&email, &account])?;
+            tx.execute("INSERT INTO accounts (id, email) VALUES ($1, $2)", &[&account, &email])?;
             let device = enroll_device(tx, &account, &device_digest)?;
-            let bearer = issue_session(tx, &account, &device)?;
+            let bearer = issue_session(tx, &account, &device, hostname)?;
             tx.execute("DELETE FROM creation_tickets WHERE email = $1", &[&email])?;
             Ok(bearer)
         })
@@ -291,7 +299,7 @@ impl AccountAuth {
     fn advance_clock(&self, tx: &mut Transaction<'_>) -> Result<i64> {
         let now = self.now()?;
         let floor: i64 = tx
-            .query_one("SELECT floor FROM auth_clock WHERE id = 1", &[])?
+            .query_one("SELECT auth_floor FROM service_state WHERE id = 1", &[])?
             .try_get(0)?;
         if floor > i64::MAX - REQUEST_WINDOW {
             return Err(Error::CorruptData);
@@ -299,7 +307,10 @@ impl AccountAuth {
         if now < floor {
             return Err(Error::InvalidClock);
         }
-        tx.execute("UPDATE auth_clock SET floor = $1 WHERE id = 1", &[&now])?;
+        tx.execute(
+            "UPDATE service_state SET auth_floor = $1 WHERE id = 1",
+            &[&now],
+        )?;
         Ok(now)
     }
 
@@ -328,7 +339,52 @@ impl AccountAuth {
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSession {
+    pub session_id: String,
+    pub hostname: Option<String>,
+    pub current: bool,
+}
+
 impl Store {
+    pub fn account_sessions(&mut self, session: &Session) -> Result<Vec<AccountSession>> {
+        let mut tx = self.read()?;
+        check_session(&mut tx, session)?;
+        tx.query(
+            "SELECT s.session_id, d.hostname, s.device_id = $2 AS current
+             FROM sessions s JOIN devices d ON (d.account_id, d.id) = (s.account_id, s.device_id)
+             WHERE s.account_id = $1 ORDER BY current DESC, s.session_id",
+            &[&session.account, &session.device],
+        )?
+        .into_iter()
+        .map(|row| {
+            Ok(AccountSession {
+                session_id: row.try_get(0)?,
+                hostname: row.try_get(1)?,
+                current: row.try_get(2)?,
+            })
+        })
+        .collect()
+    }
+
+    pub fn sign_out_session(&mut self, session: &Session, session_id: &str) -> Result<()> {
+        session_id
+            .parse::<situate_sync_protocol::UuidV4>()
+            .map_err(|_| Error::Invalid("session ID"))?;
+        let mut tx = self.write()?;
+        check_session(&mut tx, session)?;
+        if tx.execute(
+            "DELETE FROM sessions WHERE account_id = $1 AND device_id <> $2 AND session_id = $3",
+            &[&session.account, &session.device, &session_id],
+        )? != 1
+        {
+            return Err(Error::Conflict);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Resolves an opaque bearer, not a caller-supplied account or device ID.
     pub fn authenticate(&self, bearer: &str) -> Result<Session> {
         let digest = token_digest(bearer)?;
@@ -371,12 +427,16 @@ impl Store {
     }
 }
 
+fn address(tx: &mut Transaction<'_>, account: &str) -> Result<String> {
+    Ok(tx
+        .query_opt("SELECT email FROM accounts WHERE id = $1", &[&account])?
+        .ok_or(Error::CorruptData)?
+        .try_get(0)?)
+}
+
 fn find_account(tx: &mut Transaction<'_>, email: &str) -> Result<Option<String>> {
     Ok(tx
-        .query_opt(
-            "SELECT account_id FROM account_emails WHERE email = $1",
-            &[&email],
-        )?
+        .query_opt("SELECT id FROM accounts WHERE email = $1", &[&email])?
         .map(|row| row.try_get(0))
         .transpose()?)
 }
@@ -400,37 +460,77 @@ fn enroll_device(tx: &mut Transaction<'_>, account: &str, digest: &Digest) -> Re
     Ok(device)
 }
 
-fn issue_session(tx: &mut Transaction<'_>, account: &str, device: &str) -> Result<Secret> {
+fn check_hostname(hostname: Option<&str>) -> Result<()> {
+    if hostname.is_some_and(|name| !situate_sync_protocol::valid_hostname(name)) {
+        return Err(Error::Invalid("hostname"));
+    }
+    Ok(())
+}
+
+fn issue_session(
+    tx: &mut Transaction<'_>,
+    account: &str,
+    device: &str,
+    hostname: Option<&str>,
+) -> Result<Secret> {
+    tx.execute(
+        "UPDATE devices SET hostname = $3 WHERE account_id = $1 AND id = $2 AND hostname IS DISTINCT FROM $3",
+        &[&account, &device, &hostname],
+    )?;
     let (bearer, digest) = generate_token()?;
     tx.execute(
-        "INSERT INTO sessions VALUES ($1, $2, $3)
-         ON CONFLICT(account_id, device_id) DO UPDATE SET digest = excluded.digest",
-        &[&digest.as_slice(), &account, &device],
+        "INSERT INTO sessions (session_id, digest, account_id, device_id) VALUES ($1, $2, $3, $4)
+         ON CONFLICT(account_id, device_id) DO UPDATE SET session_id = excluded.session_id, digest = excluded.digest",
+        &[&new_id(), &digest.as_slice(), &account, &device],
     )?;
     Ok(bearer)
 }
 
-fn spend_email_request(tx: &mut Transaction<'_>, email: &str, now: i64) -> Result<bool> {
+enum MailPurpose {
+    SignIn,
+    Verification,
+}
+
+// All purposes share the rolling budgets. Only sign-in resends depend on an outstanding code.
+fn spend_email_request(
+    tx: &mut Transaction<'_>,
+    email: &str,
+    now: i64,
+    purpose: MailPurpose,
+) -> Result<Option<i64>> {
     let row = tx.query_one(
-        "SELECT count(*), max(requested_at) FROM email_requests WHERE email = $1",
+        "SELECT count(*) AS total, min(requested_at) AS first_send,
+                count(*) FILTER (WHERE email = $1) AS address_count,
+                min(requested_at) FILTER (WHERE email = $1) AS first_for_address,
+                max(requested_at) FILTER (WHERE email = $1) AS latest_for_address,
+                (SELECT expires_at FROM email_challenges WHERE email = $1) AS sign_in_expiry
+         FROM email_requests",
         &[&email],
     )?;
-    let count: i64 = row.try_get(0)?;
-    let latest: Option<i64> = row.try_get(1)?;
-    let total: i64 = tx
-        .query_one("SELECT count(*) FROM email_requests", &[])?
-        .try_get(0)?;
-    if count >= REQUESTS_PER_ADDRESS
-        || total >= REQUESTS_PER_STORE
-        || latest.is_some_and(|latest| latest > now - RESEND_DELAY)
-    {
-        return Ok(false);
+    let mut next = now;
+    if row.try_get::<_, i64>("total")? >= REQUESTS_PER_STORE {
+        next = next.max(row.try_get::<_, i64>("first_send")? + REQUEST_WINDOW);
+    }
+    if row.try_get::<_, i64>("address_count")? >= REQUESTS_PER_ADDRESS {
+        next = next.max(row.try_get::<_, i64>("first_for_address")? + REQUEST_WINDOW);
+    }
+    let previous = match purpose {
+        MailPurpose::SignIn => row
+            .try_get::<_, Option<i64>>("sign_in_expiry")?
+            .map(|expires| expires - CODE_LIFETIME),
+        MailPurpose::Verification => row.try_get::<_, Option<i64>>("latest_for_address")?,
+    };
+    if let Some(sent) = previous {
+        next = next.max(sent + RESEND_DELAY);
+    }
+    if next > now {
+        return Ok(Some(next - now));
     }
     tx.execute(
         "INSERT INTO email_requests (email, requested_at) VALUES ($1, $2)",
         &[&email, &now],
     )?;
-    Ok(true)
+    Ok(None)
 }
 
 fn prune(tx: &mut Transaction<'_>, now: i64) -> Result<()> {

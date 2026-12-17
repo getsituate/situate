@@ -7,15 +7,14 @@ use situate_sync_protocol::{
 };
 
 use crate::{
-    Digest, Error, Result, Session, Store,
-    genesis::OrdinaryReservation,
-    read_digest,
-    v1_recovery::{PublishedCopy, page, proof_time},
-    v1_restart::copy_text,
+    Digest, Error, Result, Session, Store, read_digest,
+    sync::genesis::OrdinaryReservation,
+    sync::recovery::{member, proof_time},
+    sync::restart::copy_text,
 };
 
-const ADMISSION: i16 = 1;
-const CANCELLATION: i16 = 34;
+const ADMISSION: &str = "pair";
+const CANCELLATION: &str = "cancel_pairing";
 const PENDING: &str = "v1 pairing attempt";
 const EVIDENCE: &str = "v1 pairing evidence";
 
@@ -49,12 +48,12 @@ impl Store {
         if let Some(now) = proof_time(&mut tx)? {
             tx.execute(
                 "WITH expired AS (
-                    SELECT copy_id, id FROM v1_pairing_attempts WHERE context IS NOT NULL AND expires_at <= $1
+                    SELECT copy_id, id FROM pairing_attempts WHERE context IS NOT NULL AND expires_at <= $1
                     ORDER BY expires_at, copy_id, id LIMIT 64
                  ), ended AS (
-                    UPDATE v1_pairing_attempts a SET context = NULL FROM expired e
+                    UPDATE pairing_attempts a SET context = NULL FROM expired e
                     WHERE (a.copy_id, a.id) = (e.copy_id, e.id) RETURNING a.copy_id, a.id
-                 ) DELETE FROM v1_pairing_phases p USING ended e
+                 ) DELETE FROM pairing_messages p USING ended e
                     WHERE (p.copy_id, p.attempt_id) = (e.copy_id, e.id)",
                 &[&now],
             )?;
@@ -83,7 +82,7 @@ fn finish<T>(tx: Transaction<'_>, reply: Result<T>) -> Result<T> {
 
 struct PairingCopy<'a> {
     copy: OrdinaryReservation,
-    published: PublishedCopy,
+    published: std::sync::Arc<member::Index>,
     session: &'a Session,
     caller: SessionIdentity,
 }
@@ -96,7 +95,7 @@ impl<'a> PairingCopy<'a> {
         namespace: Digest,
     ) -> Result<Self> {
         let copy = OrdinaryReservation::load_scoped(tx, session, scope, namespace)?;
-        let published = PublishedCopy::load(tx, &copy)?;
+        let published = member::current(tx, &copy)?;
         let caller = SessionIdentity {
             account: scope.account,
             device: session.device.parse().map_err(|_| Error::CorruptData)?,
@@ -109,11 +108,7 @@ impl<'a> PairingCopy<'a> {
         })
     }
 
-    fn handle(
-        mut self,
-        tx: &mut Transaction<'_>,
-        request: &PairingRequest,
-    ) -> Result<PairingResponse> {
+    fn handle(self, tx: &mut Transaction<'_>, request: &PairingRequest) -> Result<PairingResponse> {
         use {PairingAction as A, PairingResponse as R};
         match &request.action {
             A::Open {
@@ -138,7 +133,7 @@ impl<'a> PairingCopy<'a> {
                 self.ensure_live_time(tx, mailbox.view())?;
                 let message = request.encode().map_err(protocol)?;
                 tx.execute(
-                    "INSERT INTO v1_pairing_phases (copy_id, attempt_id, phase, message)
+                    "INSERT INTO pairing_messages (copy_id, attempt_id, phase, message)
                      VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
                     &[&self.copy.copy, &&attempt[..], &(*phase as i16), &message],
                 )?;
@@ -188,10 +183,10 @@ impl<'a> PairingCopy<'a> {
         if self.published.log.device(approver).is_none() {
             return Err(Error::Denied);
         }
-        self.require_registered_unfenced(tx, approver)?;
+        self.require_signed_in(tx, approver)?;
         let now = current_time(tx)?;
         if let Some(row) = tx.query_opt(
-            "SELECT id, requester, approver, pin, expires_at, context FROM v1_pairing_attempts
+            "SELECT id, requester, approver, pin, expires_at, context FROM pairing_attempts
              WHERE copy_id = $1 AND requester = $2 AND context IS NOT NULL",
             &[&self.copy.copy, &self.session.device],
         )? {
@@ -220,7 +215,7 @@ impl<'a> PairingCopy<'a> {
         let context = mailbox.view().context;
         let deadline = i64::try_from(context.expires).map_err(|_| Error::InvalidClock)?;
         if tx.execute(
-            "INSERT INTO v1_pairing_attempts (copy_id, id, requester, approver, pin, expires_at, context)
+            "INSERT INTO pairing_attempts (copy_id, id, requester, approver, pin, expires_at, context)
              VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
             &[&self.copy.copy, &&id[..], &self.session.device, &copy_text(approver), &&context.pin[..], &deadline, &context.encode()],
         )? != 1 {
@@ -245,10 +240,9 @@ impl<'a> PairingCopy<'a> {
         let tip = self.published.log.tip().1;
         let rows = tx.query(
             "SELECT a.id, a.requester, a.approver, a.pin, a.expires_at, a.context
-               FROM v1_pairing_attempts a JOIN devices d ON d.id = a.requester AND d.account_id = $2
+               FROM pairing_attempts a JOIN sessions s ON s.device_id = a.requester AND s.account_id = $2
               WHERE a.copy_id = $1 AND a.approver = $3 AND a.context IS NOT NULL
                 AND a.pin = $4 AND a.expires_at > $5 AND ($6::bytea IS NULL OR a.id > $6)
-                AND NOT EXISTS (SELECT 1 FROM v1_device_fences f WHERE (f.copy_id, f.device_id) = (a.copy_id, a.requester))
               ORDER BY a.id LIMIT $7",
             &[&self.copy.copy, &self.session.account, &self.session.device, &&tip[..], &now, &after.as_ref().map(|id| &id[..]), &i64::from(limit)],
         )?;
@@ -264,7 +258,7 @@ impl<'a> PairingCopy<'a> {
     }
 
     fn candidate_page(
-        mut self,
+        self,
         tx: &mut Transaction<'_>,
         request: PairingLogRequest,
     ) -> Result<(PairingView, RecoveryLogPage)> {
@@ -277,13 +271,9 @@ impl<'a> PairingCopy<'a> {
             scope: self.copy.scope,
             context,
         };
-        let page = page(
-            self.copy.scope,
-            &self.published.log,
-            std::mem::take(&mut self.published.entries),
-            request.anchor(),
-            request.limit().into(),
-        )?;
+        let page = self
+            .published
+            .page(tx, &self.copy, request.anchor(), request.limit().into())?;
         let now = current_time(tx)?;
         if now >= context.expires {
             self.invalidate_attempt(tx, context.attempt)?;
@@ -352,15 +342,17 @@ impl<'a> PairingCopy<'a> {
         } else {
             context.recipient.device
         };
-        self.require_registered_unfenced(tx, other)
+        self.require_signed_in(tx, other)
     }
 
-    fn require_registered_unfenced(&self, tx: &mut Transaction<'_>, device: UuidV4) -> Result<()> {
-        if !tx.query_one(
-            "SELECT EXISTS (SELECT 1 FROM devices d WHERE d.id = $1 AND d.account_id = $2
-               AND NOT EXISTS (SELECT 1 FROM v1_device_fences f WHERE f.copy_id = $3 AND f.device_id = d.id))",
-            &[&copy_text(device), &self.session.account, &self.copy.copy],
-        )?.try_get::<_, bool>(0)? {
+    fn require_signed_in(&self, tx: &mut Transaction<'_>, device: UuidV4) -> Result<()> {
+        if !tx
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE device_id = $1 AND account_id = $2)",
+                &[&copy_text(device), &self.session.account],
+            )?
+            .try_get::<_, bool>(0)?
+        {
             return Err(Error::Denied);
         }
         Ok(())
@@ -374,7 +366,7 @@ impl<'a> PairingCopy<'a> {
     ) -> Result<PairingMailbox> {
         let mut mailbox = PairingMailbox::new(view).map_err(|_| Error::CorruptData)?;
         for row in tx.query(
-            "SELECT phase, message FROM v1_pairing_phases WHERE copy_id = $1 AND attempt_id = $2 ORDER BY phase",
+            "SELECT phase, message FROM pairing_messages WHERE copy_id = $1 AND attempt_id = $2 ORDER BY phase",
             &[&self.copy.copy, &&view.context.attempt[..]],
         )? {
             let request = PairingRequest::decode(row.try_get(1)?).map_err(|_| Error::CorruptData)?;
@@ -394,7 +386,7 @@ impl<'a> PairingCopy<'a> {
 
     fn load_attempt(&self, tx: &mut Transaction<'_>, id: Digest) -> Result<Attempt> {
         let row = tx.query_opt(
-            "SELECT id, requester, approver, pin, expires_at, context FROM v1_pairing_attempts WHERE copy_id = $1 AND id = $2",
+            "SELECT id, requester, approver, pin, expires_at, context FROM pairing_attempts WHERE copy_id = $1 AND id = $2",
             &[&self.copy.copy, &&id[..]],
         )?.ok_or(Error::Denied)?;
         Attempt::read(&row)
@@ -402,9 +394,9 @@ impl<'a> PairingCopy<'a> {
 
     fn invalidate_attempt(&self, tx: &mut Transaction<'_>, id: Digest) -> Result<()> {
         tx.execute(
-            "WITH ended AS (UPDATE v1_pairing_attempts SET context = NULL WHERE copy_id = $1 AND id = $2
+            "WITH ended AS (UPDATE pairing_attempts SET context = NULL WHERE copy_id = $1 AND id = $2
                  AND context IS NOT NULL RETURNING copy_id, id)
-             DELETE FROM v1_pairing_phases p USING ended e WHERE (p.copy_id, p.attempt_id) = (e.copy_id, e.id)",
+             DELETE FROM pairing_messages p USING ended e WHERE (p.copy_id, p.attempt_id) = (e.copy_id, e.id)",
             &[&self.copy.copy, &&id[..]],
         )?;
         Ok(())
@@ -425,7 +417,7 @@ impl<'a> PairingCopy<'a> {
         if self.caller.device != attempt.requester && self.caller.device != attempt.approver {
             return Err(Error::Denied);
         }
-        if self.published.entries.iter().any(|(entry, _)| {
+        if self.published.admissions().any(|entry| {
             matches!(&entry.body().transition, Transition::PairingAdmission { approval, .. }
                 if approval.context().attempt == id)
         }) {
@@ -445,12 +437,9 @@ impl<'a> PairingCopy<'a> {
         Ok(receipt.cancellation())
     }
 
-    fn admit(&mut self, tx: &mut Transaction<'_>, entry: &SignedEntry) -> Result<EntryReceipt> {
+    fn admit(&self, tx: &mut Transaction<'_>, entry: &SignedEntry) -> Result<EntryReceipt> {
         let Transition::PairingAdmission {
-            counter,
-            previous,
-            approval,
-            ..
+            previous, approval, ..
         } = &entry.body().transition
         else {
             return Err(Error::Invalid(EVIDENCE));
@@ -463,18 +452,12 @@ impl<'a> PairingCopy<'a> {
         }
         let digest = entry.hash(&self.copy.scope);
         let operation = entry.body().operation;
-        if let Some(saved) = self.committed(operation) {
-            return if saved == entry {
-                Ok(EntryReceipt::Committed { entry_hash: digest })
-            } else {
-                Err(Error::Conflict)
-            };
-        }
         if let Some(receipt) = self.receipt(tx, ADMISSION, operation)? {
             receipt.require_exact(digest)?;
-            return Ok(EntryReceipt::Rejected(
-                receipt.reason.ok_or(Error::CorruptData)?,
-            ));
+            if receipt.reason.is_none() && self.committed(operation) != Some(entry) {
+                return Err(Error::Conflict);
+            }
+            return Ok(receipt.admission());
         }
         if self.published.log.device(self.caller.device).is_some() {
             return Err(Error::Denied);
@@ -497,7 +480,8 @@ impl<'a> PairingCopy<'a> {
             None
         };
         if let Some(reason) = reason {
-            self.published.verify_at(entry, None, *previous, EVIDENCE)?;
+            self.published
+                .verify_at(tx, &self.copy, entry, None, EVIDENCE)?;
             return self.reject_admission(tx, context.attempt, operation, digest, reason);
         }
         self.require_peers(tx, context)?;
@@ -510,18 +494,17 @@ impl<'a> PairingCopy<'a> {
         self.published.require_following_slot()?;
         self.published
             .log
-            .admit_pairing(
+            .verify_pairing(
                 entry,
                 PairingAdmissionContext {
                     caller: self.caller,
                     operation: OperationBinding::Unused,
                     pending_mailbox: &mailbox,
                     now,
-                    // Scoped loading denies superseded copies and fences; this store does not implement cuts.
+                    // Scoped loading denies superseded copies; this store does not implement cuts.
                     copy_current: true,
                     cut_open: false,
                     candidate_eligible: true,
-                    approver_unfenced: true,
                 },
             )
             .map_err(protocol)?;
@@ -534,18 +517,20 @@ impl<'a> PairingCopy<'a> {
                 ReservationRejection::UnusableProof,
             );
         }
-        let counter = i64::try_from(counter.get()).map_err(|_| Error::CorruptData)?;
         let deadline = i64::try_from(context.expires).map_err(|_| Error::CorruptData)?;
         let mut admission = tx.transaction()?;
-        admission.execute(
-            "INSERT INTO v1_pairing_admissions (copy_id, counter, device_id, attempt_id, operation, entry_hash, entry)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            &[&self.copy.copy, &counter, &self.session.device, &&context.attempt[..], &&operation[..], &&digest[..], &entry.encode()],
+        super::journal::append(
+            &mut admission,
+            &self.copy.copy,
+            entry,
+            digest,
+            &entry.encode(),
+            None,
         )?;
-        crate::v1_restart::invalidate_for_changed_tip(&mut admission, &self.copy.copy)?;
+        crate::sync::restart::invalidate_for_changed_tip(&mut admission, &self.copy.copy)?;
         invalidate_pairing(&mut admission, Some(&self.copy.copy))?;
         admission.execute(
-            "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
+            "DELETE FROM recovery_challenges WHERE copy_id = $1",
             &[&self.copy.copy],
         )?;
         let observed = proof_time(&mut admission)?;
@@ -557,11 +542,11 @@ impl<'a> PairingCopy<'a> {
         // Keep the clock observation even when the admission writes are rolled back.
         if let Some(now) = observed {
             tx.execute(
-                "UPDATE v1_deployment SET clock_floor = $1 WHERE id = 1",
+                "UPDATE service_state SET clock_floor = $1 WHERE id = 1",
                 &[&now],
             )?;
         } else {
-            tx.execute("DELETE FROM v1_recovery_challenges", &[])?;
+            tx.execute("DELETE FROM recovery_challenges", &[])?;
             invalidate_pairing(tx, None)?;
         }
         self.reject_admission(
@@ -595,15 +580,11 @@ impl<'a> PairingCopy<'a> {
     }
 
     fn committed(&self, operation: Digest) -> Option<&SignedEntry> {
-        self.published
-            .entries
-            .iter()
-            .map(|(entry, _)| entry)
-            .find(|entry| {
-                matches!(entry.body().transition, Transition::PairingAdmission { .. })
-                    && entry.body().actor == self.caller.device
-                    && entry.body().operation == operation
-            })
+        self.published.admissions().find(|entry| {
+            matches!(entry.body().transition, Transition::PairingAdmission { .. })
+                && entry.body().actor == self.caller.device
+                && entry.body().operation == operation
+        })
     }
 
     fn admission_receipt(
@@ -611,42 +592,52 @@ impl<'a> PairingCopy<'a> {
         tx: &mut Transaction<'_>,
         operation: Digest,
     ) -> Result<EntryReceipt> {
-        if let Some(entry) = self.committed(operation) {
-            return Ok(EntryReceipt::Committed {
-                entry_hash: entry.hash(&self.copy.scope),
-            });
-        }
-        Ok(match self.receipt(tx, ADMISSION, operation)? {
-            Some(receipt) => EntryReceipt::Rejected(receipt.reason.ok_or(Error::CorruptData)?),
-            None => EntryReceipt::NotRecorded,
-        })
+        Ok(self
+            .receipt(tx, ADMISSION, operation)?
+            .map_or(EntryReceipt::NotRecorded, SavedReceipt::admission))
     }
 
     fn receipt(
         &self,
         tx: &mut Transaction<'_>,
-        action: i16,
+        action: &str,
         operation: Digest,
     ) -> Result<Option<SavedReceipt>> {
-        tx.query_opt(
-            "SELECT input_digest, rejection FROM v1_pairing_receipts WHERE copy_id = $1 AND device_id = $2 AND action = $3 AND operation = $4",
-            &[&self.copy.copy, &self.session.device, &action, &&operation[..]],
-        )?.map(|row| SavedReceipt::read(&row)).transpose()
+        let receipt =
+            super::journal::receipt(tx, &self.copy.copy, &self.session.device, action, operation)?
+                .map(|(digest, reason)| SavedReceipt::read(digest, reason))
+                .transpose()?;
+        if action == ADMISSION {
+            let committed = self
+                .committed(operation)
+                .map(|entry| entry.hash(&self.copy.scope));
+            if receipt
+                .filter(|saved| saved.reason.is_none())
+                .map(|saved| saved.digest)
+                != committed
+            {
+                return Err(Error::CorruptData);
+            }
+        }
+        Ok(receipt)
     }
 
     fn save_receipt(
         &self,
         tx: &mut Transaction<'_>,
-        action: i16,
+        action: &str,
         operation: Digest,
         receipt: SavedReceipt,
     ) -> Result<()> {
-        tx.execute(
-            "INSERT INTO v1_pairing_receipts (copy_id, device_id, action, operation, input_digest, rejection)
-             VALUES ($1, $2, $3, $4, $5, $6)",
-            &[&self.copy.copy, &self.session.device, &action, &&operation[..], &&receipt.digest[..], &receipt.reason.map(|reason| reason as i16)],
-        )?;
-        Ok(())
+        super::journal::save_receipt(
+            tx,
+            &self.copy.copy,
+            &self.session.device,
+            action,
+            operation,
+            receipt.digest,
+            receipt.reason.map(|reason| reason as i16),
+        )
     }
 }
 
@@ -699,17 +690,23 @@ struct SavedReceipt {
 }
 
 impl SavedReceipt {
-    fn read(row: &Row) -> Result<Self> {
-        let reason = match row.try_get::<_, Option<i16>>(1)? {
+    fn admission(self) -> EntryReceipt {
+        self.reason.map_or(
+            EntryReceipt::Committed {
+                entry_hash: self.digest,
+            },
+            EntryReceipt::Rejected,
+        )
+    }
+
+    fn read(digest: Digest, reason: Option<i16>) -> Result<Self> {
+        let reason = match reason {
             None => None,
             Some(0) => Some(ReservationRejection::StaleState),
             Some(1) => Some(ReservationRejection::UnusableProof),
             _ => return Err(Error::CorruptData),
         };
-        Ok(Self {
-            digest: read_digest(row, 0)?,
-            reason,
-        })
+        Ok(Self { digest, reason })
     }
 
     fn require_exact(self, digest: Digest) -> Result<()> {
@@ -736,9 +733,9 @@ fn current_time(tx: &mut Transaction<'_>) -> Result<u64> {
 
 pub(crate) fn invalidate_pairing(tx: &mut Transaction<'_>, copy: Option<&str>) -> Result<()> {
     tx.execute(
-        "WITH ended AS (UPDATE v1_pairing_attempts SET context = NULL
+        "WITH ended AS (UPDATE pairing_attempts SET context = NULL
                  WHERE context IS NOT NULL AND ($1::text IS NULL OR copy_id = $1) RETURNING copy_id, id)
-         DELETE FROM v1_pairing_phases p USING ended e WHERE (p.copy_id, p.attempt_id) = (e.copy_id, e.id)",
+         DELETE FROM pairing_messages p USING ended e WHERE (p.copy_id, p.attempt_id) = (e.copy_id, e.id)",
         &[&copy],
     )?;
     Ok(())

@@ -102,6 +102,31 @@ fn admission_at(
 }
 
 #[test]
+fn published_polls_recheck_scope_membership_and_deletion() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let candidate = sign_in(&db, &mut store, &support::fresh_device());
+    let outsider = support::register(&mut store, "other@example.test");
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    let scope = copy.scope;
+    let tip = publish(&copy, &mut store, &owner).hash(&scope);
+    let mut poll = |caller: &Session, scope| store.read_v1_member_log(caller, scope, Some(tip), 1);
+    assert!(poll(&owner, scope).unwrap().entries.is_empty());
+    let mut wrong_service = scope;
+    wrong_service.service[0] ^= 1;
+    for (caller, requested) in [
+        (&candidate, scope),
+        (&outsider, scope),
+        (&owner, wrong_service),
+    ] {
+        assert!(matches!(poll(caller, requested), Err(Error::Denied)));
+    }
+    connect(db.url()).execute("UPDATE workspaces SET deleted = TRUE, recovery_attachment = NULL, workspace_name = NULL", &[]).unwrap();
+    assert!(matches!(poll(&owner, scope), Err(Error::Denied)));
+}
+
+#[test]
 fn opening_binds_the_exact_device_copy_and_published_chain_without_unit_access() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
@@ -150,7 +175,7 @@ fn opening_binds_the_exact_device_copy_and_published_chain_without_unit_access()
         .open_v1_recovery(&candidate, scope, local.record())
         .unwrap();
     let issued: i64 = connect(db.url())
-        .query_one("SELECT clock_floor FROM v1_deployment", &[])
+        .query_one("SELECT clock_floor FROM service_state", &[])
         .unwrap()
         .get(0);
     assert_eq!(
@@ -205,8 +230,7 @@ fn opening_binds_the_exact_device_copy_and_published_chain_without_unit_access()
         Err(Error::Denied)
     ));
 
-    // Fences are v1 copy-scoped, not legacy transport grants.
-    fence(db.url(), scope, &candidate);
+    store.sign_out(&candidate).unwrap();
     assert!(matches!(
         store.read_v1_recovery_log(&candidate, scope, id, None, 1),
         Err(Error::Denied)
@@ -215,19 +239,10 @@ fn opening_binds_the_exact_device_copy_and_published_chain_without_unit_access()
         store.open_v1_recovery(&candidate, scope, local.record()),
         Err(Error::Denied)
     ));
-    store
-        .open_v1_recovery(&candidate, other.scope, local.record())
-        .unwrap();
-}
-
-fn fence(url: &str, scope: Scope, session: &Session) {
-    let copy_id = Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
-    connect(url)
-        .execute(
-            "INSERT INTO v1_device_fences VALUES ($1, $2)",
-            &[&copy_id, &session.device_id()],
-        )
-        .unwrap();
+    assert!(matches!(
+        store.open_v1_recovery(&candidate, other.scope, local.record()),
+        Err(Error::Denied)
+    ));
 }
 
 #[test]
@@ -317,7 +332,7 @@ fn admission_consumes_challenge_and_enables_only_scoped_member_reads_and_exact_r
     drop(store);
     connect(db.url())
         .execute(
-            "UPDATE v1_deployment SET clock_floor = $1",
+            "UPDATE service_state SET clock_floor = $1",
             &[&(opening.challenge.expires as i64 + 1)],
         )
         .unwrap();
@@ -360,7 +375,7 @@ fn admission_consumes_challenge_and_enables_only_scoped_member_reads_and_exact_r
             .unwrap(),
         Some(copy.manifest.bytes)
     );
-    fence(db.url(), scope, &renewed);
+    store.sign_out(&renewed).unwrap();
     assert!(matches!(
         store.v1_recovery_receipt(&renewed, scope, operation),
         Err(Error::Denied)
@@ -408,7 +423,7 @@ fn each_device_has_at_most_one_live_challenge_per_copy() {
     let second = open(&mut store, &sibling, &sibling_keys).unwrap();
     assert_ne!(first.challenge.id, second.challenge.id);
     let count: i64 = connect(db.url())
-        .query_one("SELECT count(*) FROM v1_recovery_challenges", &[])
+        .query_one("SELECT count(*) FROM recovery_challenges", &[])
         .unwrap()
         .get(0);
     assert_eq!(count, 2);
@@ -437,7 +452,7 @@ fn expired_or_rollback_invalidated_challenges_never_admit() {
         .get(0);
     opening.challenge.expires = expired as u64;
     pg.execute(
-        "UPDATE v1_recovery_challenges SET expires_at = $1, challenge = $2",
+        "UPDATE recovery_challenges SET expires_at = $1, challenge = $2",
         &[&expired, &opening.challenge.encode()],
     )
     .unwrap();
@@ -476,14 +491,17 @@ fn expired_or_rollback_invalidated_challenges_never_admit() {
         EntryReceipt::Rejected(ReservationRejection::UnusableProof)
     );
     let entry = admission(&copy, &first, &opening, &key, &signer, &local, [2; 32]);
-    pg.batch_execute("UPDATE v1_deployment SET clock_floor = clock_floor + 60")
+    pg.batch_execute("UPDATE service_state SET clock_floor = clock_floor + 60")
         .unwrap();
     assert!(matches!(
         store.open_v1_recovery(&candidate, scope, local.record()),
         Err(Error::InvalidClock)
     ));
     // Simulate the clock catching up, without waiting or changing the host clock.
-    pg.batch_execute("UPDATE v1_deployment SET clock_floor = floor(extract(epoch FROM clock_timestamp()))::bigint").unwrap();
+    pg.batch_execute(
+        "UPDATE service_state SET clock_floor = floor(extract(epoch FROM clock_timestamp()))::bigint",
+    )
+    .unwrap();
     assert!(matches!(
         store.read_v1_recovery_log(&candidate, scope, opening.challenge.id, None, 2),
         Err(Error::Denied)
@@ -509,128 +527,12 @@ fn expired_or_rollback_invalidated_challenges_never_admit() {
 }
 
 #[test]
-fn v7_to_v8_preserves_existing_published_recovery_material_and_receipts() {
-    let db = TestDatabase::new();
-    let mut store = Store::open(db.url(), true).unwrap();
-    let owner = support::register(&mut store, OWNER);
-    let candidate = sign_in(&db, &mut store, &support::fresh_device());
-    let (signer, local) = recipient(&candidate, 8);
-    let (copy, key, envelope) = CopyFixture::with_recovery(&mut store, &owner, 1);
-    let first = publish(&copy, &mut store, &owner);
-    let scope = copy.scope;
-    let opening = store
-        .open_v1_recovery(&candidate, scope, local.record())
-        .unwrap();
-    let operation = [36; 32];
-    let entry = admission(&copy, &first, &opening, &key, &signer, &local, operation);
-    let committed = entry.hash(&scope);
-    assert_eq!(
-        store.admit_v1_recovery(&candidate, scope, &entry).unwrap(),
-        EntryReceipt::Committed {
-            entry_hash: committed
-        }
-    );
-    drop(store);
-    let mut pg = connect(db.url());
-    let mut fixture = pg.transaction().unwrap();
-    fixture.batch_execute(
-        "CREATE TEMP TABLE staged_fixture ON COMMIT DROP AS
-             SELECT copy_id, id, byte_length, digest, expires_at, unit, retained FROM v1_staged_units;
-         CREATE TEMP TABLE first_fixture ON COMMIT DROP AS SELECT * FROM v1_first_publications;
-         DROP TABLE v1_device_hostnames, v1_workspace_names;
-         DROP TABLE v1_download_leases, account_deletion_challenges, deleted_accounts, account_deleted_copies;
-         DROP TABLE v1_recovery_replacements, v1_genesis_recovery_records;
-         DROP TABLE v1_deleted_copies, v1_deletion_verifications, v1_management_receipts;
-         DROP TABLE v1_pairing_receipts, v1_pairing_admissions, v1_pairing_phases, v1_pairing_attempts;
-         DROP TABLE v1_restart_supersession_members, v1_restart_cutovers, v1_restart_reservation_rejections;
-         ALTER TABLE v1_genesis ALTER COLUMN attachment SET NOT NULL;
-         DROP TABLE v1_restart_verifications, v1_restarts;
-         DROP TABLE v1_following_publications, v1_first_publications, v1_staged_units;
-         DROP INDEX v1_reservation_expiry;
-         ALTER TABLE v1_recovery_admissions DROP CONSTRAINT v1_recovery_admissions_counter_check;
-         ALTER TABLE v1_recovery_admissions ADD CONSTRAINT v1_recovery_admissions_counter_check
-             CHECK (counter BETWEEN 2 AND 64);",
-    ).unwrap();
-    let (_, staging_ddl) = include_str!("../../src/schema/v5.sql")
-        .split_once("CREATE TABLE public.v1_staged_units")
-        .unwrap();
-    fixture
-        .batch_execute(&format!("CREATE TABLE public.v1_staged_units{staging_ddl}"))
-        .unwrap();
-    fixture
-        .batch_execute(include_str!("../../src/schema/v6.sql"))
-        .unwrap();
-    fixture
-        .batch_execute(
-            "INSERT INTO v1_staged_units SELECT * FROM staged_fixture;
-         INSERT INTO v1_first_publications SELECT * FROM first_fixture;
-         UPDATE store_format SET version = 7, fingerprint = decode(CASE
-             WHEN current_setting('server_version_num')::int >= 180000
-               THEN '8a2bc16665c8dc7fe7112bb4e892108609955eb5cb184ba620b49e70a282411b'
-             ELSE 'bf0729dfd7db6719e58316ac564d092f42efc33f8e7bf4103eacb65d14438048' END, 'hex');",
-        )
-        .unwrap();
-    fixture.commit().unwrap();
-    assert!(matches!(
-        Store::open(db.url(), false),
-        Err(Error::IncompatibleStore)
-    ));
-    let target: String = pg.query_one(
-        "SELECT system_identifier::text || ':' || oid::text FROM pg_control_system(), pg_database
-         WHERE datname = current_database()", &[],
-    ).unwrap().get(0);
-    Store::migrate_v7_to_v8(db.url(), target.parse().unwrap()).unwrap();
-    Store::migrate_v8_to_v9(db.url(), target.parse().unwrap()).unwrap();
-    Store::migrate_v9_to_v10(db.url(), target.parse().unwrap()).unwrap();
-    Store::migrate_v10_to_v11(db.url(), target.parse().unwrap()).unwrap();
-    Store::migrate_v11_to_v12(db.url(), target.parse().unwrap()).unwrap();
-    Store::migrate_v12_to_v13(db.url(), target.parse().unwrap()).unwrap();
-    Store::migrate_v13_to_v14(db.url(), target.parse().unwrap()).unwrap();
-    Store::migrate_v14_to_v15(db.url(), target.parse().unwrap()).unwrap();
-    Store::migrate_v15_to_v16(db.url(), target.parse().unwrap()).unwrap();
-    let mut store = Store::open(db.url(), false).unwrap();
-    let next_candidate = sign_in(&db, &mut store, &support::fresh_device());
-    let (_, next_recipient) = recipient(&next_candidate, 9);
-    let opening = store
-        .open_v1_recovery(&next_candidate, scope, next_recipient.record())
-        .unwrap();
-    assert_eq!(opening.challenge.pin, committed);
-    assert_eq!(
-        (opening.record, opening.ciphertext),
-        (envelope.record, envelope.ciphertext)
-    );
-    assert_eq!(
-        store
-            .v1_publication_receipt(&owner, scope, first.body().operation)
-            .unwrap(),
-        Some(Committed(first.hash(&scope)))
-    );
-    assert_eq!(
-        store
-            .read_v1_retained_unit(&owner, scope, copy.manifest.reference.id)
-            .unwrap(),
-        Some(copy.manifest.bytes.clone())
-    );
-    assert_eq!(
-        store
-            .v1_recovery_receipt(&candidate, scope, operation)
-            .unwrap(),
-        Some(committed)
-    );
-    assert_eq!(
-        store.admit_v1_recovery(&candidate, scope, &entry).unwrap(),
-        EntryReceipt::Committed {
-            entry_hash: committed
-        }
-    );
-}
-
-#[test]
 fn competing_member_publications_preserve_receipts_and_signed_material() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
     let owner = support::register(&mut store, OWNER);
-    let member = sign_in(&db, &mut store, &support::fresh_device());
+    let credential = support::fresh_device();
+    let member = sign_in(&db, &mut store, &credential);
     let (signer, local) = recipient(&member, 8);
     let (copy, key, envelope) = CopyFixture::with_recovery(&mut store, &owner, 1);
     let scope = copy.scope;
@@ -736,7 +638,10 @@ fn competing_member_publications_preserve_receipts_and_signed_material() {
     ));
 
     let mut pg = connect(db.url());
-    pg.batch_execute("ALTER TABLE v1_following_publications ADD CONSTRAINT refuse_commit CHECK (counter IS NULL) NOT VALID").unwrap();
+    pg.batch_execute(
+        "ALTER TABLE workspace_log ADD CONSTRAINT refuse_commit CHECK (counter IS NULL) NOT VALID",
+    )
+    .unwrap();
     assert!(matches!(
         store.publish_v1(&member, scope, &attempts[0].0),
         Err(Error::Database(_))
@@ -759,7 +664,7 @@ fn competing_member_publications_preserve_receipts_and_signed_material() {
             .unwrap(),
         challenge
     );
-    pg.batch_execute("ALTER TABLE v1_following_publications DROP CONSTRAINT refuse_commit")
+    pg.batch_execute("ALTER TABLE workspace_log DROP CONSTRAINT refuse_commit")
         .unwrap();
 
     let barrier = Barrier::new(2);
@@ -849,9 +754,64 @@ fn competing_member_publications_preserve_receipts_and_signed_material() {
     *previous = tip;
     let pending = body.sign(&scope, &signer).unwrap();
     copy.stage(&mut store, &member, &staging);
-    fence(db.url(), scope, &member);
+    let selected = store
+        .account_sessions(&member)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.current)
+        .unwrap()
+        .session_id;
+    let mut writer = Store::open(db.url(), false).unwrap();
+    let mut reader = Store::open(db.url(), false).unwrap();
+    let mut lock = pg.transaction().unwrap();
+    lock.query_one(
+        "SELECT session_id FROM sessions WHERE session_id = $1 FOR UPDATE",
+        &[&selected],
+    )
+    .unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    thread::scope(|threads| {
+        let revoke = threads.spawn(|| store.sign_out_session(&owner, &selected));
+        let mut monitor = connect(db.url());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut wait_for_blocked = |count: i64| {
+            while monitor
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+                 AND cardinality(pg_blocking_pids(pid)) > 0",
+                    &[],
+                )
+                .unwrap()
+                .get::<_, i64>(0)
+                < count
+            {
+                assert!(Instant::now() < deadline, "writer did not queue");
+                thread::yield_now();
+            }
+        };
+        wait_for_blocked(1);
+        let publish = threads.spawn(|| writer.publish_v1(&member, scope, &pending));
+        wait_for_blocked(2);
+        threads.spawn(|| {
+            let poll = reader
+                .read_v1_member_log(&member, scope, Some(tip), 1)
+                .unwrap();
+            assert!(poll.entries.is_empty());
+            assert_eq!(poll.tip.hash, tip);
+            let page = reader
+                .read_v1_member_log(&member, scope, Some(pin), 1)
+                .unwrap();
+            assert_eq!(page.entries, [(winner.0.clone(), None)]);
+            send.send(()).unwrap();
+        });
+        let completed = receive.recv_timeout(Duration::from_secs(3));
+        lock.commit().unwrap();
+        completed.expect("published reads waited for the pending session revocation");
+        revoke.join().unwrap().unwrap();
+        assert!(matches!(publish.join().unwrap(), Err(Error::Denied)));
+    });
     assert!(matches!(
-        store.publish_v1(&member, scope, &pending),
+        reader.read_v1_member_log(&member, scope, Some(tip), 1),
         Err(Error::Denied)
     ));
     assert!(matches!(
@@ -878,6 +838,23 @@ fn competing_member_publications_preserve_receipts_and_signed_material() {
             .hash,
         tip
     );
+    let returned = sign_in(&db, &mut store, &credential);
+    assert_eq!(
+        store
+            .v1_publication_receipt(&returned, scope, pending.body().operation)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .v1_publication_receipt(&returned, scope, winner.0.body().operation)
+            .unwrap(),
+        Some(Committed(tip))
+    );
+    assert_eq!(
+        store.publish_v1(&returned, scope, &winner.0).unwrap(),
+        Committed(tip)
+    );
     verified.replay(&winner.0).unwrap();
     let next = admission_at(
         &verified,
@@ -893,6 +870,7 @@ fn competing_member_publications_preserve_receipts_and_signed_material() {
             entry_hash: next.hash(&scope)
         }
     );
+    let tip = next.hash(&scope);
     assert_eq!(
         store
             .read_v1_member_log(&owner, scope, Some(pin), 128)
@@ -900,6 +878,15 @@ fn competing_member_publications_preserve_receipts_and_signed_material() {
             .entries,
         [(winner.0.clone(), None), (next, None)]
     );
+    pg.execute(
+        "UPDATE workspace_log SET challenge_id = $1 WHERE counter = 2",
+        &[&[0u8; 32].as_slice()],
+    )
+    .unwrap();
+    assert!(matches!(
+        reader.read_v1_member_log(&returned, scope, Some(tip), 1),
+        Err(Error::CorruptData)
+    ));
 }
 
 #[test]

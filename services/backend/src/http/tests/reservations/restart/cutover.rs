@@ -176,6 +176,88 @@ async fn prepare_admission(
 }
 
 #[test]
+fn returning_predecessor_member_gets_a_hint_but_no_successor_access() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let app = local_router(state.clone());
+        let owner = sign_in(&app, &state, EMAIL, 1).await;
+        let (scope, first, _, _) =
+            super::super::management::published_copy(&state, &app, &owner, [1; 32]).await;
+        empty(
+            sign_out_at(
+                &app,
+                "/v1/account/sign-out",
+                Some(&format!("Bearer {owner}")),
+            )
+            .await,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let manager = sign_in(&app, &state, EMAIL, 2).await;
+        let ReservationResponse::Identity(identity) = reply(
+            &app,
+            &manager,
+            ReservationRequest::Identify {
+                service: scope.service,
+            },
+        )
+        .await
+        else {
+            panic!()
+        };
+        end_email_cooldown(&state, url, EMAIL).await;
+        let (cutover, target, _, manifest) = reserve_and_verify(
+            &app,
+            &state,
+            &manager,
+            scope,
+            identity.device,
+            first.hash(&scope),
+            5,
+        )
+        .await;
+        assert!(matches!(
+            restart_record(&app, &manager, &cutover).await,
+            RestartReceipt::Committed { .. }
+        ));
+        end_email_cooldown(&state, url, EMAIL).await;
+        let returning = sign_in(&app, &state, EMAIL, 1).await;
+        let listing = CopyCatalogRequest::new(
+            AccountScope {
+                service: scope.service,
+                account: scope.account,
+            },
+            None,
+            2,
+        )
+        .unwrap();
+        assert_eq!(catalog(&app, &manager, listing).await.rows.len(), 1);
+        let rows = catalog(&app, &returning, listing).await.rows;
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.copy == scope.copy)
+                .unwrap()
+                .state,
+            CopyCatalogState::Superseded {
+                successor: target.successor
+            }
+        );
+        let read = RetainedUnitRequest {
+            scope: Scope {
+                copy: target.successor,
+                ..scope
+            },
+            id: manifest.id,
+        };
+        empty(
+            call_records(&app, Some(&returning), CBOR, read.encode()).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    });
+}
+
+#[test]
 fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publication() {
     fixture_with_limits(
         Limits {
@@ -311,12 +393,24 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
             let successor = target.successor;
             let db_url = url.to_owned();
             blocking(state.clone(), move |_| {
-                fixture_database::connect(&db_url)
+                let mut db = fixture_database::connect(&db_url);
+                let copy = uuid::Uuid::from_bytes(*successor.as_bytes()).to_string();
+                let premature = db
                     .execute(
-                        "UPDATE v1_staged_units SET expires_at = 1 WHERE copy_id = $1",
-                        &[&uuid::Uuid::from_bytes(*successor.as_bytes()).to_string()],
+                        "INSERT INTO restart_members (successor_id, device_id)
+                     SELECT successor_id, caller_id FROM restarts WHERE successor_id = $1",
+                        &[&copy],
                     )
-                    .unwrap();
+                    .unwrap_err();
+                assert_eq!(
+                    premature.code(),
+                    Some(&postgres::error::SqlState::FOREIGN_KEY_VIOLATION)
+                );
+                db.execute(
+                    "UPDATE encrypted_objects SET expires_at = 1 WHERE copy_id = $1",
+                    &[&copy],
+                )
+                .unwrap();
                 Ok(())
             })
             .await
@@ -364,13 +458,13 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
                 StatusCode::FORBIDDEN,
             )
             .await;
-            clock_fixture(&state, url, "auth_clock", "floor", 30).await;
+            clock_fixture(&state, url, "auth_floor", 30).await;
             empty(
                 call_records(&app, Some(&owner), CBOR, request.encode()).await,
                 StatusCode::SERVICE_UNAVAILABLE,
             )
             .await;
-            clock_fixture(&state, url, "auth_clock", "floor", 0).await;
+            clock_fixture(&state, url, "auth_floor", 0).await;
             assert_eq!(
                 restart_record(&app, &owner, &receipt_lookup).await,
                 RestartReceipt::NotRecorded
@@ -379,9 +473,9 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
             let db_url = url.to_owned();
             blocking(state.clone(), move |_| {
             let mut db = fixture_database::connect(&db_url);
-            assert_eq!(db.query_one("SELECT ciphertext_bytes FROM limits", &[]).unwrap().get::<_, i64>(0), 291);
+            assert_eq!(db.query_one("SELECT ciphertext_bytes FROM service_state", &[]).unwrap().get::<_, i64>(0), 291);
             db.batch_execute("CREATE FUNCTION reject_retirement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture failure'; END; $$;
-                CREATE TRIGGER reject_retirement BEFORE DELETE ON v1_staged_units FOR EACH ROW EXECUTE FUNCTION reject_retirement();").unwrap();
+                CREATE TRIGGER reject_retirement BEFORE DELETE ON encrypted_objects FOR EACH ROW EXECUTE FUNCTION reject_retirement();").unwrap();
             Ok(())
         }).await.unwrap();
             empty(
@@ -412,7 +506,7 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
             );
             let db_url = url.to_owned();
             blocking(state.clone(), move |_| {
-            fixture_database::connect(&db_url).batch_execute("DROP TRIGGER reject_retirement ON v1_staged_units; DROP FUNCTION reject_retirement();").unwrap();
+            fixture_database::connect(&db_url).batch_execute("DROP TRIGGER reject_retirement ON encrypted_objects; DROP FUNCTION reject_retirement();").unwrap();
             Ok(())
         }).await.unwrap();
 
@@ -433,25 +527,36 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
             let successor_id = uuid::Uuid::from_bytes(*target.successor.as_bytes()).to_string();
             let old_actor = uuid::Uuid::from_bytes(*identity.device.as_bytes()).to_string();
             blocking(state.clone(), move |account| {
-            account.store = Store::open(&db_url, false).unwrap();
-            let row = fixture_database::connect(&db_url).query_one(
-                "SELECT ciphertext_bytes,
-                  (SELECT count(*) FROM v1_staged_units WHERE copy_id = $1),
-                  (SELECT count(*) FROM v1_recovery_challenges WHERE copy_id = $1),
-                  (SELECT attachment IS NULL FROM v1_genesis WHERE copy_id = $1),
-                  (SELECT array_agg(device_id) FROM v1_restart_supersession_members WHERE successor_id = $2),
-                  (SELECT verifier IS NULL FROM v1_restart_verifications WHERE successor_id = $2),
-                  (SELECT count(*) FROM v1_pairing_phases WHERE copy_id = $1),
-                  (SELECT count(*) FROM v1_pairing_attempts WHERE copy_id = $1 AND context IS NULL)
-                 FROM limits",
-                &[&old_id, &successor_id],
-            ).unwrap();
-            assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1), row.get::<_, i64>(2)), (100, 0, 0));
-            assert!(row.get::<_, bool>(3) && row.get::<_, bool>(5));
-            assert_eq!(row.get::<_, Vec<String>>(4), vec![old_actor]);
-            assert_eq!((row.get::<_, i64>(6), row.get::<_, i64>(7)), (0, 1));
-            Ok(())
-        }).await.unwrap();
+                account.store = Store::open(&db_url, false).unwrap();
+                let row = fixture_database::connect(&db_url)
+                    .query_one(
+                        "SELECT ciphertext_bytes,
+                  (SELECT count(*) FROM encrypted_objects WHERE copy_id = $1),
+                  (SELECT count(*) FROM recovery_challenges WHERE copy_id = $1),
+                  (SELECT recovery_attachment IS NULL FROM workspaces WHERE copy_id = $1),
+                  (SELECT array_agg(device_id) FROM restart_members WHERE successor_id = $2),
+                  (SELECT verifier IS NULL FROM restart_verifications WHERE successor_id = $2),
+                  (SELECT count(*) FROM pairing_messages WHERE copy_id = $1),
+                  (SELECT count(*) FROM pairing_attempts WHERE copy_id = $1 AND context IS NULL)
+                 FROM service_state",
+                        &[&old_id, &successor_id],
+                    )
+                    .unwrap();
+                assert_eq!(
+                    (
+                        row.get::<_, i64>(0),
+                        row.get::<_, i64>(1),
+                        row.get::<_, i64>(2)
+                    ),
+                    (100, 0, 0)
+                );
+                assert!(row.get::<_, bool>(3) && row.get::<_, bool>(5));
+                assert_eq!(row.get::<_, Vec<String>>(4), vec![old_actor]);
+                assert_eq!((row.get::<_, i64>(6), row.get::<_, i64>(7)), (0, 1));
+                Ok(())
+            })
+            .await
+            .unwrap();
             empty(
                 pairing_call(&app, &candidate, scope, pairing_read).await,
                 StatusCode::FORBIDDEN,
@@ -603,7 +708,7 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
                     if allowed {
                         result.unwrap();
                         db.execute(
-                            "UPDATE v1_staged_units SET expires_at = 1 WHERE id = $1",
+                            "UPDATE encrypted_objects SET expires_at = 1 WHERE id = $1",
                             &[&&extra.reference.id[..]],
                         )
                         .unwrap();
@@ -613,7 +718,7 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
                 }
                 assert_eq!(store.expire_staged_batch().unwrap(), 1);
                 assert_eq!(
-                    db.query_one("SELECT ciphertext_bytes FROM limits", &[])
+                    db.query_one("SELECT ciphertext_bytes FROM service_state", &[])
                         .unwrap()
                         .get::<_, i64>(0),
                     100
@@ -634,7 +739,7 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
             })
             .await
             .unwrap();
-            clock_fixture(&state, url, "v1_deployment", "clock_floor", 900).await;
+            clock_fixture(&state, url, "clock_floor", 900).await;
             assert_eq!(
                 verification(&app, &owner, &Request::Status(target)).await,
                 Reply::Recorded {

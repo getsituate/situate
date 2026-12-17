@@ -7,25 +7,19 @@ use super::*;
 
 mod cutover;
 
-async fn clock_fixture(
-    state: &AccountState<Inbox>,
-    url: &str,
-    table: &'static str,
-    column: &'static str,
-    seconds: i64,
-) {
+async fn clock_fixture(state: &AccountState<Inbox>, url: &str, column: &'static str, seconds: i64) {
     let url = url.to_owned();
     blocking(state.clone(), move |_| {
-        set_clock(&url, table, column, seconds);
+        set_clock(&url, column, seconds);
         Ok(())
     })
     .await
     .unwrap();
 }
 
-fn set_clock(url: &str, table: &str, column: &str, seconds: i64) {
+fn set_clock(url: &str, column: &str, seconds: i64) {
     fixture_database::connect(url).execute(
-        &format!("UPDATE {table} SET {column} = floor(extract(epoch FROM clock_timestamp()))::bigint + $1"),
+        &format!("UPDATE service_state SET {column} = floor(extract(epoch FROM clock_timestamp()))::bigint + $1"),
         &[&seconds],
     ).unwrap();
 }
@@ -315,14 +309,14 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
             StatusCode::FORBIDDEN,
         )
         .await;
-        for (table, column) in [("auth_clock", "floor"), ("v1_deployment", "clock_floor")] {
-            clock_fixture(&state, url, table, column, 30).await;
+        for column in ["auth_floor", "clock_floor"] {
+            clock_fixture(&state, url, column, 30).await;
             empty(
                 call_records(&app, Some(&owner), CBOR, correct.encode().unwrap()).await,
                 StatusCode::SERVICE_UNAVAILABLE,
             )
             .await;
-            clock_fixture(&state, url, table, column, 0).await;
+            clock_fixture(&state, url, column, 0).await;
         }
         assert_eq!(verification(&app, &owner, &correct).await, Reply::Checked);
         assert_eq!(verification(&app, &owner, &correct).await, Reply::Checked);
@@ -414,7 +408,7 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
         let next_start = Request::Start(next);
         let db_url = url.to_owned();
         state.lock().await.mail.after_restart_delivery = Some(Box::new(move || {
-            set_clock(&db_url, "v1_deployment", "clock_floor", 30);
+            set_clock(&db_url, "clock_floor", 30);
         }));
         empty(
             call_records(&app, Some(&owner), CBOR, next_start.encode().unwrap()).await,
@@ -422,7 +416,7 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
         )
         .await;
         let (_, next_code) = state.lock().await.mail.delivery.take().unwrap();
-        clock_fixture(&state, url, "v1_deployment", "clock_floor", 0).await;
+        clock_fixture(&state, url, "clock_floor", 0).await;
         let Reply::Recorded {
             deadline: next_deadline,
             state: VerificationState::Unusable,

@@ -24,27 +24,39 @@ fn scope() -> Scope {
 }
 
 #[test]
-fn fence_has_canonical_wire_bytes_and_actor_bound_digest() {
-    let fence = CopyManagementRequest::Fence {
-        scope: scope(),
-        operation: [0x55; 32],
-        target: uuid(0x66),
-    };
+fn preserves_deletion_bytes_and_digest_but_rejects_retired_requests() {
     let expected = unhex(concat!(
         "84018358201111111111111111111111111111111111111111111111111111111111111111",
         "50222222222222400080002222222222225033333333333340008000333333333333",
         "18218258205555555555555555555555555555555555555555555555555555555555555555",
         "815066666666666640008000666666666666",
     ));
-    assert_eq!(fence.encode(), expected);
-    assert_eq!(CopyManagementRequest::decode(&expected), Ok(fence));
     assert_eq!(
-        fence.input_digest(uuid(0x44)).unwrap().as_slice(),
-        unhex("15bba929a244dcf5c1833151c2486eb928781e16c1e00b15b12e98982c366118")
+        CopyManagementRequest::decode(&expected),
+        Err(Error::InvalidCbor)
     );
-    let mut noncanonical = expected;
-    noncanonical.splice(69..71, [0x19, 0, 33]);
-    assert!(CopyManagementRequest::decode(&noncanonical).is_err());
+    let mut lookup = expected[..71].to_vec();
+    let mut delete = lookup.clone();
+    delete.extend([0x18, 35, 0x82, 0x58, 32]);
+    delete.extend([7; 32]);
+    delete.extend([0x81, 0x58, 32]);
+    delete.extend([8; 32]);
+    let request = CopyManagementRequest::Delete {
+        scope: scope(),
+        operation: [7; 32],
+        verification: [8; 32],
+    };
+    assert_eq!(request.encode(), delete);
+    assert_eq!(
+        request.input_digest(uuid(0x44)).unwrap().as_slice(),
+        unhex("8240b4e379f45aef8064d3cef95dcd73e56c0feeec62b578eb0b59a988a7981c")
+    );
+    lookup.extend([0x18, 51, 0x82, 0x18, 33, 0x58, 32]);
+    lookup.extend([7; 32]);
+    assert_eq!(
+        CopyManagementRequest::decode(&lookup),
+        Err(Error::InvalidCbor)
+    );
 }
 
 #[test]

@@ -11,17 +11,11 @@ const START_DELETION: u64 = 55;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CopyManagementAction {
-    Fence = 33,
     Delete = 35,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CopyManagementRequest {
-    Fence {
-        scope: Scope,
-        operation: Id,
-        target: UuidV4,
-    },
     Delete {
         scope: Scope,
         operation: Id,
@@ -48,8 +42,7 @@ pub enum CopyManagementReply {
 impl CopyManagementRequest {
     pub fn scope(self) -> Scope {
         match self {
-            Self::Fence { scope, .. }
-            | Self::Delete { scope, .. }
+            Self::Delete { scope, .. }
             | Self::ReadReceipt { scope, .. }
             | Self::StartDeletion { scope } => scope,
         }
@@ -57,7 +50,6 @@ impl CopyManagementRequest {
 
     fn wire_action(self) -> u64 {
         match self {
-            Self::Fence { .. } => CopyManagementAction::Fence as u64,
             Self::Delete { .. } => CopyManagementAction::Delete as u64,
             Self::ReadReceipt { .. } => READ_RECEIPT,
             Self::StartDeletion { .. } => START_DELETION,
@@ -75,40 +67,38 @@ impl CopyManagementRequest {
                 cbor::bytes(&mut out, &operation);
             }
             Self::StartDeletion { .. } => cbor::array(&mut out, 0),
-            _ => {
+            Self::Delete {
+                operation,
+                verification,
+                ..
+            } => {
                 cbor::array(&mut out, 2);
-                self.write_mutation(&mut out);
+                Self::write_deletion(&mut out, operation, verification);
             }
         }
         out
     }
 
-    fn write_mutation(self, out: &mut Vec<u8>) {
-        let (operation, argument): (Id, &[u8]) = match &self {
-            Self::Fence {
-                operation, target, ..
-            } => (*operation, target.as_bytes()),
-            Self::Delete {
-                operation,
-                verification,
-                ..
-            } => (*operation, verification),
-            _ => unreachable!("not a management mutation"),
-        };
+    fn write_deletion(out: &mut Vec<u8>, operation: Id, verification: Id) {
         cbor::bytes(out, &operation);
         cbor::array(out, 1);
-        cbor::bytes(out, argument);
+        cbor::bytes(out, &verification);
     }
 
     pub fn input_digest(self, actor: UuidV4) -> Option<Digest> {
-        if !matches!(self, Self::Fence { .. } | Self::Delete { .. }) {
+        let Self::Delete {
+            operation,
+            verification,
+            ..
+        } = self
+        else {
             return None;
-        }
+        };
         let mut out = cbor::binding(23, &self.scope());
         cbor::array(&mut out, 4);
         cbor::uint(&mut out, self.wire_action());
         cbor::bytes(&mut out, actor.as_bytes());
-        self.write_mutation(&mut out);
+        Self::write_deletion(&mut out, operation, verification);
         Some(Sha256::digest(out).into())
     }
 
@@ -119,28 +109,19 @@ impl CopyManagementRequest {
         let mut input = Decoder(bytes);
         let (scope, action) = cbor::read_record_envelope(&mut input)?;
         let request = match action {
-            33 | 35 => {
+            35 => {
                 input.array(2)?;
                 let operation = input.bytes_fixed()?;
                 input.array(1)?;
-                if action == 33 {
-                    Self::Fence {
-                        scope,
-                        operation,
-                        target: UuidV4::from_bytes(input.bytes_fixed()?)?,
-                    }
-                } else {
-                    Self::Delete {
-                        scope,
-                        operation,
-                        verification: input.bytes_fixed()?,
-                    }
+                Self::Delete {
+                    scope,
+                    operation,
+                    verification: input.bytes_fixed()?,
                 }
             }
             READ_RECEIPT => {
                 input.array(2)?;
                 let action = match input.uint()? {
-                    33 => CopyManagementAction::Fence,
                     35 => CopyManagementAction::Delete,
                     _ => return Err(Error::InvalidCbor),
                 };

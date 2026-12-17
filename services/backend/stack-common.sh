@@ -63,8 +63,8 @@ cleanup_docker() { before_deadline "$cleanup_deadline" docker --host "$endpoint"
 stack_cleanup() {
   local status=$? ids id volume_owner attempt pid child_status cleanup_deadline cleanup_seconds=3
   trap '' INT TERM HUP
-  # A requested stop must fit the supervisor's grace period.
-  if (( disposable && status == 0 && ! stop_requested )); then cleanup_seconds=15; fi
+  # The dev terminal supervises retained stacks. Disposable tests also remove a volume.
+  if (( disposable && status == 0 )); then cleanup_seconds=15; fi
   cleanup_deadline="$(python3 -c 'import sys, time; print(time.monotonic() + int(sys.argv[1]))' "$cleanup_seconds")"
   for pid in "$child" "$log_child"; do
     [[ -n "$pid" ]] || continue
@@ -130,16 +130,82 @@ existing_volume_owner() {
     --format "{{.Label \"com.docker.compose.project\"}}/{{.Label \"$volume_label\"}}"
 }
 
+project_containers() {
+  docker_local ps -aq --no-trunc --filter "label=com.docker.compose.project=$project"
+}
+
+project_network() {
+  docker_local network ls -q --no-trunc --filter "name=^${project}_default\$"
+}
+
+remove_stopped_run() {
+  local ids="$1" network="$2" id info run service state name mode mount directory
+  local previous='' postgres='' services='' attached members containers=()
+  local format='{{index .Config.Labels "org.getsituate.sync.run"}} {{index .Config.Labels "com.docker.compose.service"}}'
+  format+=' {{.State.Status}} {{.Name}} {{.HostConfig.NetworkMode}}'
+  format+=' volumes:{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}:{{.Destination}}{{end}}{{end}}'
+  format+=' {{index .Config.Labels "com.docker.compose.project.working_dir"}}'
+  local network_format='{{.Name}} {{index .Labels "com.docker.compose.project"}} {{index .Labels "com.docker.compose.network"}} {{index .Labels "org.getsituate.sync.run"}} {{len .Containers}}'
+
+  [[ "$network" =~ ^[0-9a-f]{64}$ ]] || die "Cannot verify the Compose project network: $project"
+  while IFS= read -r id; do
+    [[ "$id" =~ ^[0-9a-f]{64}$ ]] || die "Invalid Compose project container ID: $project"
+    info="$(docker_local container inspect --format "$format" "$id")"
+    IFS=' ' read -r run service state name mode mount directory <<< "$info"
+    [[ "$run" =~ ^[0-9a-f]{32}$ && "$run" == "${previous:-$run}" &&
+       "$service" =~ ^(backend|postgres|mailpit)$ && "$services" != *"/$service/"* &&
+       "$state" == exited && "$name" == "/$project-$service-1" && "$mode" == "${project}_default" &&
+       "$directory" == "$stack_dir" && "$info" != *$'\n'* ]] ||
+      die "Compose project has active or unrecognized containers: $project"
+    previous="$run"
+    services+="/$service/"
+    if [[ "$service" == postgres ]]; then
+      [[ "$mount" == "volumes:${project}_pgdata:/var/lib/postgresql/data" ]] ||
+        die "Unexpected PostgreSQL data volume: $project"
+      postgres="$id"
+    else
+      [[ "$mount" == volumes: ]] || die "Unexpected Compose project volume: $project"
+    fi
+    containers+=("$id")
+  done <<< "$ids"
+
+  attached="$(docker_local ps -aq --no-trunc --filter "volume=${project}_pgdata")"
+  [[ "$attached" == "$postgres" ]] || die "Unexpected Compose project volume attachment: $project"
+  members="$(docker_local ps -aq --no-trunc --filter "network=$network")"
+  while IFS= read -r id; do
+    [[ -z "$id" || ( "$id" =~ ^[0-9a-f]{64}$ && "$ids" == *"$id"* ) ]] ||
+      die "Unexpected Compose project network attachment: $project"
+  done <<< "$members"
+  info="$(docker_local network inspect --format "$network_format" "$network")"
+  [[ "$info" == "${project}_default $project default $previous 0" ]] ||
+    die "Cannot verify an unused Compose project network: $project"
+
+  # Full IDs and non-forced removal protect replacements and containers that restarted.
+  docker_local rm "${containers[@]}" >/dev/null
+  docker_local network rm "$network" >/dev/null
+  printf '%s\n' 'Removed stopped backend containers and their unused network.'
+}
+
 check_idle_project() {
-  local existing
-  existing="$(docker_local ps -aq --filter "label=com.docker.compose.project=$project")"
-  [[ -z "$existing" ]] || die "Compose project already has containers: $project"
-  existing="$(docker_local network ls -q --filter "name=^${project}_default\$")"
-  [[ -z "$existing" ]] || die "Compose project network already exists: $project"
+  local existing network
   project_volume_owner="$(existing_volume_owner docker_local)"
   if [[ -n "$project_volume_owner" ]]; then
     [[ "$disposable" == 0 && "$project_volume_owner" == "$project/$SYNC_STACK_VOLUME_OWNER" ]] ||
       die "Compose project volume belongs to another stack: $project"
+  fi
+  existing="$(project_containers)"
+  network="$(project_network)"
+  if [[ "${1:-}" == supervisor && -n "$existing" && -n "$project_volume_owner" ]]; then
+    remove_stopped_run "$existing" "$network"
+    existing="$(project_containers)"
+    network="$(project_network)"
+    local owner
+    owner="$(existing_volume_owner docker_local)"
+    [[ "$owner" == "$project_volume_owner" ]] || die 'The project volume changed during cleanup.'
+  fi
+  [[ -z "$existing" ]] || die "Compose project already has containers: $project"
+  [[ -z "$network" ]] || die "Compose project network already exists: $project"
+  if [[ -n "$project_volume_owner" ]]; then
     existing="$(docker_local ps -aq --filter "volume=${project}_pgdata")"
     [[ -z "$existing" ]] || die "Compose project volume is already attached to a container: $project"
   fi
@@ -178,7 +244,7 @@ prepare_stack() {
   fi
   export SYNC_STACK_RUN SYNC_STACK_VOLUME_OWNER
   export SYNC_STACK_INITIALIZE=''
-  check_idle_project
+  check_idle_project "$supervisor"
   work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
   work_dir="$(cd "$work_dir" && pwd -P)"
   export SYNC_STACK_TLS_DIR="$work_dir/tls"
@@ -276,18 +342,21 @@ probe_compose() {
   SYNC_STACK_CODE_KEY="$code_key" before_deadline "$deadline" "${compose_command[@]}" "$@"
 }
 
+service_stopped() {
+  local service="$1" logs
+  logs="$(probe_compose logs --no-color --tail 20 "$service" 2>&1)" || true
+  printf '%s\n' "$logs" >&2
+  if [[ "$service" == backend && "$logs" == *store_incompatible* ]]; then
+    die 'Incompatible backend database. Use a matching backend to keep the data, or reset the database to discard it.'
+  fi
+  die "Synchronization stack service stopped: $service"
+}
+
 assert_running() {
-  local services service logs
+  local services service
   services="$(probe_compose ps --status running --services)"
   for service in backend postgres mailpit; do
-    if ! grep -Fxq -- "$service" <<< "$services"; then
-      logs="$(probe_compose logs --no-color --tail 20 "$service" 2>&1)" || true
-      printf '%s\n' "$logs" >&2
-      if [[ "$service" == backend && "$logs" == *store_incompatible* ]]; then
-        die 'Incompatible backend database. Use a matching backend to keep the data, or reset the database to discard it.'
-      fi
-      die "Synchronization stack service stopped: $service"
-    fi
+    grep -Fxq -- "$service" <<< "$services" || service_stopped "$service"
   done
 }
 
@@ -324,26 +393,6 @@ wait_ready() {
   die 'Synchronization API or Mailpit did not become ready.'
 }
 
-migrate_store() {
-  local migration="$1" postgres mounted identity
-  owned=1
-  stack_compose up --detach --no-build --wait --wait-timeout 60 postgres
-  postgres="$(probe_compose ps --quiet postgres)"
-  [[ "$postgres" =~ ^[0-9a-f]{12,64}$ ]] || die 'Missing local PostgreSQL container.'
-  mounted="$(docker_local inspect --format \
-    '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$postgres")"
-  [[ "$mounted" == "${project}_pgdata" ]] || die 'PostgreSQL did not mount the project volume.'
-  identity="$(docker_local exec "$postgres" psql -X -U situate -d situate -Atq -v ON_ERROR_STOP=1 -c \
-    "SELECT c.system_identifier || ':' || d.oid
-       FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d
-      WHERE d.datname = pg_catalog.current_database()")"
-  SITUATE_SYNC_DATABASE_URL=postgres://situate:local-only@127.0.0.1:5432/situate \
-    stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
-    --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
-    --env SITUATE_SYNC_DATABASE_URL --read-only --cap-drop ALL --security-opt no-new-privileges \
-    "$SYNC_STACK_IMAGE" "$migration" "$identity"
-}
-
 start_dependencies() {
   owned=1
   stack_compose up --detach --no-build --wait --wait-timeout 60 postgres mailpit
@@ -373,7 +422,7 @@ read_store_namespace() {
     die 'Could not identify the running PostgreSQL container for this synchronization stack.'
   namespace="$(before_deadline "$deadline" docker --host "$endpoint" exec "$postgres" \
     psql -X -U situate -d situate -Atq -v ON_ERROR_STOP=1 -c \
-    "SELECT pg_catalog.encode(namespace, 'hex') FROM public.v1_deployment WHERE id = 1")" &&
+    "SELECT pg_catalog.encode(namespace, 'hex') FROM public.service_state WHERE id = 1")" &&
     [[ "$namespace" =~ ^[0123456789abcdef]{64}$ ]] ||
     die 'Could not read the v1 namespace from the synchronization store.'
   if [[ -n "${1:-}" ]]; then

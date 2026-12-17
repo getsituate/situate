@@ -138,16 +138,8 @@ mod verify {
             operation: OperationBinding::Unused,
             copy_current: true,
             cut_open: false,
-            member_unfenced: true,
         };
         for (invalid, error) in [
-            (
-                RecoveryReplacementContext {
-                    member_unfenced: false,
-                    ..context
-                },
-                Error::RecoveryUnavailable,
-            ),
             (
                 RecoveryReplacementContext {
                     cut_open: true,

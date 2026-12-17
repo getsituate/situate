@@ -2,8 +2,8 @@ use postgres::Transaction;
 use situate_sync_protocol::{DownloadLease, DownloadLeaseRequest, Head};
 
 use crate::{
-    Error, Result, Session, Store, genesis::OrdinaryReservation, reservations::observe_time,
-    v1_recovery::PublishedCopy,
+    Error, Result, Session, Store, sync::genesis::OrdinaryReservation, sync::recovery::member,
+    sync::reservations::observe_time,
 };
 
 const LIFETIME_SECONDS: i64 = 15 * 60;
@@ -24,7 +24,7 @@ impl Store {
         let mut tx = self.write()?;
         let reservation =
             OrdinaryReservation::load_scoped(&mut tx, session, lease.scope, namespace)?;
-        let published = PublishedCopy::load_member(&mut tx, &reservation, session)?;
+        let published = member::authorized(&mut tx, &reservation, session)?;
         let copy = reservation.copy;
         match request {
             DownloadLeaseRequest::Protect(lease) => {
@@ -38,7 +38,7 @@ impl Store {
             }
             DownloadLeaseRequest::Release(lease) => {
                 tx.execute(
-                    "DELETE FROM v1_download_leases WHERE copy_id = $1 AND lease = $2 AND device_id = $3 AND revision = $4",
+                    "DELETE FROM download_leases WHERE copy_id = $1 AND lease = $2 AND device_id = $3 AND revision = $4",
                     &[&copy, &lease.id.as_slice(), &session.device, &lease.revision.as_slice()],
                 )?;
             }
@@ -54,15 +54,15 @@ impl Store {
         let mut tx = self.write()?;
         let now = observe_time(&mut tx)?;
         tx.execute(
-            "WITH expired AS (SELECT copy_id, lease FROM v1_download_leases WHERE expires_at <= $1
+            "WITH expired AS (SELECT copy_id, lease FROM download_leases WHERE expires_at <= $1
                 ORDER BY expires_at, copy_id, lease LIMIT $2)
-             DELETE FROM v1_download_leases l USING expired e WHERE l.copy_id = e.copy_id AND l.lease = e.lease",
+             DELETE FROM download_leases l USING expired e WHERE l.copy_id = e.copy_id AND l.lease = e.lease",
             &[&now, &SWEEP_BATCH],
         )?;
         let candidates: Vec<_> = tx.query(
-            "SELECT u.copy_id, u.id FROM v1_staged_units u
+            "SELECT u.copy_id, u.id FROM encrypted_objects u
              WHERE u.copy_id > $3 AND u.retired_at IS NOT NULL AND u.unit IS NOT NULL AND NOT EXISTS (
-                 SELECT 1 FROM v1_download_leases l WHERE l.copy_id = u.copy_id
+                 SELECT 1 FROM download_leases l WHERE l.copy_id = u.copy_id
                    AND l.expires_at > $1 AND u.id = ANY(l.units)
              ) ORDER BY u.copy_id, u.id LIMIT $2",
             &[&now, &SWEEP_BATCH, &after],
@@ -74,6 +74,7 @@ impl Store {
             after.clone_from(copy);
         }
         let mut removed = 0;
+        let mut released = 0;
         for group in candidates.chunk_by(|a, b| a.0 == b.0) {
             let copy = &group[0].0;
             let published =
@@ -91,17 +92,22 @@ impl Store {
                         .binary_search_by_key(id, |unit| unit.id)
                         .is_err()
                         && published
+                            .log
                             .retained_reference(*id)
                             .is_some_and(|(_, _, manifest)| !manifest))
                     .then_some(id.as_slice())
                 })
                 .collect();
-            removed += tx.execute(
-                "UPDATE v1_staged_units SET unit = NULL WHERE copy_id = $1 AND id = ANY($2)
-                AND retired_at IS NOT NULL AND unit IS NOT NULL",
+            for row in tx.query(
+                "UPDATE encrypted_objects SET unit = NULL WHERE copy_id = $1 AND id = ANY($2)
+                 AND retired_at IS NOT NULL AND unit IS NOT NULL RETURNING byte_length",
                 &[copy, &ids],
-            )?;
+            )? {
+                removed += 1;
+                released += i64::from(row.try_get::<_, i32>(0)?);
+            }
         }
+        super::quota::release(&mut tx, released)?;
         tx.commit()?;
         self.retired_cleanup_after = after;
         Ok(removed)
@@ -122,14 +128,14 @@ fn protect(
     let id = lease.id.as_slice();
     let revision = lease.revision.as_slice();
     if let Some(row) = tx.query_opt(
-        "SELECT device_id = $3 AND revision = $4, expires_at FROM v1_download_leases WHERE copy_id = $1 AND lease = $2",
+        "SELECT device_id = $3 AND revision = $4, expires_at FROM download_leases WHERE copy_id = $1 AND lease = $2",
         &[&copy, &id, &session.device, &revision],
     )? {
         if !row.try_get::<_, bool>(0)? {
             return Err(Error::Denied);
         }
         if row.try_get::<_, i64>(1)? > now {
-            tx.execute("UPDATE v1_download_leases SET expires_at = $3 WHERE copy_id = $1 AND lease = $2", &[&copy, &id, &deadline])?;
+            tx.execute("UPDATE download_leases SET expires_at = $3 WHERE copy_id = $1 AND lease = $2", &[&copy, &id, &deadline])?;
             return Ok(());
         }
     }
@@ -137,7 +143,7 @@ fn protect(
         return Err(Error::Conflict);
     }
     let row = tx.query_one(
-        "SELECT count(*) FROM v1_download_leases WHERE copy_id = $1 AND device_id = $2 AND expires_at > $3",
+        "SELECT count(*) FROM download_leases WHERE copy_id = $1 AND device_id = $2 AND expires_at > $3",
         &[&copy, &session.device, &now],
     )?;
     if row.try_get::<_, i64>(0)? >= MAX_LEASES_PER_DEVICE {
@@ -149,7 +155,7 @@ fn protect(
         .map(|unit| unit.id.as_slice())
         .collect();
     tx.execute(
-        "INSERT INTO v1_download_leases (copy_id, lease, device_id, revision, units, expires_at)
+        "INSERT INTO download_leases (copy_id, lease, device_id, revision, units, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (copy_id, lease) DO UPDATE SET expires_at = $6",
         &[&copy, &id, &session.device, &revision, &units, &deadline],
     )?;

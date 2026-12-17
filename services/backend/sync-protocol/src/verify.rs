@@ -12,13 +12,10 @@ use crate::{
 
 const INITIAL_GENERATION: NonZeroU64 = NonZeroU64::MIN;
 
-/// Per-copy replay ceiling, matching the pilot service's 8192-publication
-/// account ceiling. The service still counts rejected operations across copies.
-pub const MAX_LOG_PUBLICATIONS: u64 = 8192;
 /// Pilot roster ceiling, matching the account device limit.
 pub const MAX_LOG_ROSTER: usize = 64;
-/// Aggregate number of entries after genesis, across all transition kinds.
-pub const MAX_LOG_COUNTER: u64 = MAX_LOG_PUBLICATIONS + MAX_LOG_ROSTER as u64 - 1;
+/// Publication counters are stored in PostgreSQL BIGINT columns.
+pub const MAX_LOG_COUNTER: u64 = i64::MAX as u64;
 
 /// Maximum aggregate ciphertext bytes in a publication, including the manifest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,15 +75,13 @@ pub struct RecoveryAdmissionContext {
     pub candidate_eligible: bool,
 }
 
-/// Authorization facts loaded in the commit transaction. An unfenced grant
-/// is required in addition to the signed predecessor roster membership.
+/// Authorization facts loaded in the commit transaction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecoveryReplacementContext {
     pub caller: SessionIdentity,
     pub operation: OperationBinding,
     pub copy_current: bool,
     pub cut_open: bool,
-    pub member_unfenced: bool,
 }
 
 /// Pending mailbox and authorization facts loaded under the same copy in the
@@ -99,7 +94,6 @@ pub struct PairingAdmissionContext<'a> {
     pub copy_current: bool,
     pub cut_open: bool,
     pub candidate_eligible: bool,
-    pub approver_unfenced: bool,
 }
 
 /// Exact checkpoint loaded from trusted local state for this scope and genesis key.
@@ -189,6 +183,10 @@ pub struct VerifiedManifestHead<'a> {
 
 #[cfg(feature = "client")]
 impl VerifiedManifestHead<'_> {
+    pub fn git_target(&self) -> Option<[u8; 20]> {
+        self.head.git_target()
+    }
+
     pub(crate) fn binding(&self) -> (&Scope, NonZeroU64, &Head, Option<Id>) {
         (
             &self.log.scope,
@@ -223,7 +221,9 @@ pub struct VerifiedLog {
     publication_operations: HashSet<(UuidV4, Id)>,
     revisions: HashSet<Id>,
     payload_history: HashMap<Id, (UnitRef, Id)>,
-    manifest_ids: HashSet<Id>,
+    manifests: HashMap<Id, (UnitRef, Id)>,
+    #[cfg(feature = "client")]
+    git_targets: Vec<[u8; 20]>,
 }
 
 impl VerifiedLog {
@@ -286,7 +286,9 @@ impl VerifiedLog {
             publication_operations: HashSet::new(),
             revisions: HashSet::new(),
             payload_history: HashMap::new(),
-            manifest_ids: HashSet::new(),
+            manifests: HashMap::new(),
+            #[cfg(feature = "client")]
+            git_targets: Vec::new(),
         })
     }
 
@@ -326,7 +328,7 @@ impl VerifiedLog {
         &self.creator
     }
 
-    /// Signed members in device ID order; service fences are not part of this roster.
+    /// Signed members in device ID order.
     pub fn roster(&self) -> &[DeviceRecord] {
         &self.roster
     }
@@ -348,6 +350,43 @@ impl VerifiedLog {
 
     pub fn head(&self) -> Option<&Head> {
         self.head.as_ref()
+    }
+
+    /// Check a local proposal without treating it as a committed log entry.
+    #[cfg(feature = "client")]
+    pub fn check_publication_entry(&self, entry: &SignedEntry) -> Result<(), Error> {
+        self.check_publication(entry).map(|_| ())
+    }
+
+    /// Published commits in signature order, excluding membership and key changes.
+    #[cfg(feature = "client")]
+    pub fn git_targets(&self) -> &[[u8; 20]] {
+        &self.git_targets
+    }
+
+    /// Approximate retained memory, including spare table capacity. Repeated
+    /// references to the same payload incur only one allocation.
+    #[cfg(feature = "client")]
+    pub fn cache_weight(&self) -> usize {
+        fn set<T>(values: &HashSet<T>) -> usize {
+            values.capacity() * (size_of::<T>() + 1)
+        }
+        fn map<K, V>(values: &HashMap<K, V>) -> usize {
+            values.capacity() * (size_of::<(K, V)>() + 1)
+        }
+        let tables = set(&self.recovery_challenges)
+            + set(&self.pairing_attempts)
+            + set(&self.replacement_operations)
+            + set(&self.recovery_record_ids)
+            + set(&self.publication_operations)
+            + set(&self.revisions)
+            + map(&self.payload_history)
+            + map(&self.manifests);
+        size_of::<Self>()
+            + 2 * tables
+            + self.git_targets.capacity() * size_of::<[u8; 20]>()
+            + self.roster.capacity() * size_of::<DeviceRecord>()
+            + crate::MAX_PAYLOAD_REFS * size_of::<UnitRef>()
     }
 
     /// Reports membership in the verified publication chain, not whether the data is retained.
@@ -398,17 +437,38 @@ impl VerifiedLog {
         attachment: RecoveryAttachment<'_>,
         context: RecoveryReplacementContext,
     ) -> Result<(), Error> {
+        self.check_recovery_replacement_context(entry, attachment, context)?;
+        self.replay_recovery_replacement(entry, attachment.record)
+    }
+
+    pub fn verify_recovery_replacement(
+        &self,
+        entry: &SignedEntry,
+        attachment: RecoveryAttachment<'_>,
+        context: RecoveryReplacementContext,
+    ) -> Result<(), Error> {
+        self.check_recovery_replacement_context(entry, attachment, context)?;
+        self.check_recovery_replacement(entry, attachment.record)
+            .map(|_| ())
+    }
+
+    fn check_recovery_replacement_context(
+        &self,
+        entry: &SignedEntry,
+        attachment: RecoveryAttachment<'_>,
+        context: RecoveryReplacementContext,
+    ) -> Result<(), Error> {
         context.operation.require_unused()?;
         if context.caller.account != self.scope.account
             || context.caller.device != entry.body().actor
         {
             return Err(Error::InvalidSigner);
         }
-        if !context.copy_current || context.cut_open || !context.member_unfenced {
+        if !context.copy_current || context.cut_open {
             return Err(Error::RecoveryUnavailable);
         }
         attachment.verify_ciphertext(&self.scope)?;
-        self.replay_recovery_replacement(entry, attachment.record)
+        Ok(())
     }
 
     fn replay_recovery_replacement(
@@ -416,6 +476,21 @@ impl VerifiedLog {
         entry: &SignedEntry,
         record: RecoveryRecord,
     ) -> Result<(), Error> {
+        let counter = self.check_recovery_replacement(entry, record)?;
+        self.replacement_operations
+            .insert((entry.body().actor, entry.body().operation));
+        self.recovery_record_ids.insert(record.id);
+        self.record = record;
+        self.counter = counter.get();
+        self.tip = entry.hash(&self.scope);
+        Ok(())
+    }
+
+    fn check_recovery_replacement(
+        &self,
+        entry: &SignedEntry,
+        record: RecoveryRecord,
+    ) -> Result<NonZeroU64, Error> {
         let EntryBody {
             actor,
             operation,
@@ -452,12 +527,7 @@ impl VerifiedLog {
             &entry.body().signing_bytes(&self.scope),
             entry.signature(),
         )?;
-        self.replacement_operations.insert((*actor, *operation));
-        self.recovery_record_ids.insert(record.id);
-        self.record = record;
-        self.counter = counter.get();
-        self.tip = entry.hash(&self.scope);
-        Ok(())
+        Ok(*counter)
     }
 
     fn check_successor(&self, counter: NonZeroU64, previous: Digest) -> Result<(), Error> {
@@ -471,7 +541,7 @@ impl VerifiedLog {
     }
 
     /// Validate signed-state bindings before using an attempt. The service must
-    /// separately check session ownership, lifetime, fence and cut state.
+    /// separately check session ownership, lifetime and cut state.
     pub fn check_pairing_view(&self, view: &PairingView) -> Result<(), Error> {
         let context = &view.context;
         if view.scope != self.scope
@@ -501,17 +571,31 @@ impl VerifiedLog {
         entry: &SignedEntry,
         context: PairingAdmissionContext<'_>,
     ) -> Result<(), Error> {
+        self.check_pairing_context(entry, context)?;
+        self.replay_pairing_admission(entry)
+    }
+
+    pub fn verify_pairing(
+        &self,
+        entry: &SignedEntry,
+        context: PairingAdmissionContext<'_>,
+    ) -> Result<(), Error> {
+        self.check_pairing_context(entry, context)?;
+        self.check_pairing_admission(entry).map(|_| ())
+    }
+
+    fn check_pairing_context(
+        &self,
+        entry: &SignedEntry,
+        context: PairingAdmissionContext<'_>,
+    ) -> Result<(), Error> {
         context.operation.require_unused()?;
         if context.caller.account != self.scope.account
             || context.caller.device != entry.body().actor
         {
             return Err(Error::InvalidSigner);
         }
-        if !context.copy_current
-            || context.cut_open
-            || !context.candidate_eligible
-            || !context.approver_unfenced
-        {
+        if !context.copy_current || context.cut_open || !context.candidate_eligible {
             return Err(Error::PairingStopped);
         }
         let Transition::PairingAdmission { approval, .. } = &entry.body().transition else {
@@ -525,12 +609,22 @@ impl VerifiedLog {
         if view.scope != self.scope || mailbox.approval() != Some(approval.as_ref()) {
             return Err(Error::PairingViewMismatch);
         }
-        self.replay_pairing_admission(entry)
+        Ok(())
     }
 
     /// Verify the signed admission at its predecessor without imposing today's
     /// expiry or needing any mailbox data. On error the roster is unchanged.
     pub fn replay_pairing_admission(&mut self, entry: &SignedEntry) -> Result<(), Error> {
+        let (counter, context) = self.check_pairing_admission(entry)?;
+        self.pairing_attempts.insert(context.attempt);
+        self.apply_admission(entry, counter, context.recipient);
+        Ok(())
+    }
+
+    fn check_pairing_admission(
+        &self,
+        entry: &SignedEntry,
+    ) -> Result<(NonZeroU64, crate::PairingContext), Error> {
         let EntryBody {
             actor,
             operation,
@@ -561,9 +655,7 @@ impl VerifiedLog {
             &entry.body().signing_bytes(&self.scope),
             entry.signature(),
         )?;
-        self.pairing_attempts.insert(context.attempt);
-        self.apply_admission(entry, *counter, context.recipient);
-        Ok(())
+        Ok((*counter, context))
     }
 
     /// Check a new admission against transactional service facts, then advance
@@ -572,6 +664,24 @@ impl VerifiedLog {
     /// any grant and receipt. Resolve the session under the configured deployment.
     pub fn admit_recovery(
         &mut self,
+        entry: &SignedEntry,
+        context: RecoveryAdmissionContext,
+    ) -> Result<(), Error> {
+        self.check_recovery_context(entry, context)?;
+        self.replay_recovery_admission(entry)
+    }
+
+    pub fn verify_recovery(
+        &self,
+        entry: &SignedEntry,
+        context: RecoveryAdmissionContext,
+    ) -> Result<(), Error> {
+        self.check_recovery_context(entry, context)?;
+        self.check_recovery_admission(entry).map(|_| ())
+    }
+
+    fn check_recovery_context(
+        &self,
         entry: &SignedEntry,
         context: RecoveryAdmissionContext,
     ) -> Result<(), Error> {
@@ -593,11 +703,21 @@ impl VerifiedLog {
         if context.now >= challenge.expires {
             return Err(Error::RecoveryChallengeExpired);
         }
-        self.replay_recovery_admission(entry)
+        Ok(())
     }
 
     /// Replay a committed admission's signed evidence without testing expiry.
     pub fn replay_recovery_admission(&mut self, entry: &SignedEntry) -> Result<(), Error> {
+        let (counter, id, recipient) = self.check_recovery_admission(entry)?;
+        self.recovery_challenges.insert(id);
+        self.apply_admission(entry, counter, recipient);
+        Ok(())
+    }
+
+    fn check_recovery_admission(
+        &self,
+        entry: &SignedEntry,
+    ) -> Result<(NonZeroU64, Digest, DeviceRecord), Error> {
         let EntryBody {
             actor,
             operation,
@@ -626,9 +746,7 @@ impl VerifiedLog {
             &entry.body().signing_bytes(&self.scope),
             entry.signature(),
         )?;
-        self.recovery_challenges.insert(challenge.id);
-        self.apply_admission(entry, *counter, *recipient);
-        Ok(())
+        Ok((*counter, challenge.id, *recipient))
     }
 
     fn apply_admission(
@@ -645,8 +763,8 @@ impl VerifiedLog {
         self.tip = entry.hash(&self.scope);
     }
 
-    /// Check signed-state eligibility only. The caller must enforce service fences,
-    /// the authenticated session, and the current copy and cut status separately.
+    /// Check signed-state eligibility only. The caller must check the session,
+    /// current copy and cut status separately.
     pub fn check_recovery_candidate(&self, recipient: &DeviceRecord) -> Result<(), Error> {
         self.check_admission_candidate(recipient)
     }
@@ -693,8 +811,38 @@ impl VerifiedLog {
         operation: OperationBinding,
         route: PublicationRoute,
         budget: PublicationByteBudget,
-        mut find_unit: impl FnMut(&Scope, NonZeroU64, &UnitRef) -> Option<B>,
+        find_unit: impl FnMut(&Scope, NonZeroU64, &UnitRef) -> Option<B>,
     ) -> Result<(), Error> {
+        let (counter, head) =
+            self.check_publication_admission(entry, caller, operation, route, budget, find_unit)?;
+        self.apply_publication(entry, counter, head);
+        Ok(())
+    }
+
+    /// Check a proposed publication without advancing the verified committed prefix.
+    /// The caller must commit the same entry against the same predecessor.
+    pub fn verify_publication<B: AsRef<[u8]>>(
+        &self,
+        entry: &SignedEntry,
+        caller: UuidV4,
+        operation: OperationBinding,
+        route: PublicationRoute,
+        budget: PublicationByteBudget,
+        find_unit: impl FnMut(&Scope, NonZeroU64, &UnitRef) -> Option<B>,
+    ) -> Result<(), Error> {
+        self.check_publication_admission(entry, caller, operation, route, budget, find_unit)
+            .map(|_| ())
+    }
+
+    fn check_publication_admission<'a, B: AsRef<[u8]>>(
+        &self,
+        entry: &'a SignedEntry,
+        caller: UuidV4,
+        operation: OperationBinding,
+        route: PublicationRoute,
+        budget: PublicationByteBudget,
+        mut find_unit: impl FnMut(&Scope, NonZeroU64, &UnitRef) -> Option<B>,
+    ) -> Result<(u64, &'a Head), Error> {
         operation.require_unused()?;
         if caller != entry.body().actor {
             return Err(Error::InvalidSigner);
@@ -730,8 +878,19 @@ impl VerifiedLog {
                 return Err(Error::HeaderMismatch);
             }
         }
-        self.apply_publication(entry, counter, head);
-        Ok(())
+        Ok((counter, head))
+    }
+
+    /// Signed binding and original revision of a manifest or payload, even after collection.
+    pub fn retained_reference(&self, id: Id) -> Option<(UnitRef, Id, bool)> {
+        self.manifests
+            .get(&id)
+            .map(|&(unit, origin)| (unit, origin, true))
+            .or_else(|| {
+                self.payload_history
+                    .get(&id)
+                    .map(|&(unit, origin)| (unit, origin, false))
+            })
     }
 
     /// Returns where these exact ciphertext bytes first entered this verified log.
@@ -760,17 +919,14 @@ impl VerifiedLog {
             return Err(Error::DuplicateOperation);
         }
         self.check_successor(*counter, *previous)?;
-        if self.revisions.len() as u64 >= MAX_LOG_PUBLICATIONS {
-            return Err(Error::LogCapacityExceeded);
-        }
         if self.revisions.contains(&head.revision()) {
             return Err(Error::DuplicateRevision);
         }
         let manifest_id = &head.manifest().id;
-        if self.manifest_ids.contains(manifest_id)
+        if self.manifests.contains_key(manifest_id)
             || self.payload_history.contains_key(manifest_id)
             || head.payload().iter().any(|unit| {
-                self.manifest_ids.contains(&unit.id)
+                self.manifests.contains_key(&unit.id)
                     || self
                         .payload_history
                         .get(&unit.id)
@@ -784,6 +940,14 @@ impl VerifiedLog {
             &entry.body().signing_bytes(&self.scope),
             entry.signature(),
         )?;
+        if let Some(last) = self.head()
+            && last.git_target().is_some() != head.git_target().is_some()
+        {
+            return Err(Error::InvalidHead);
+        }
+        if head.git_base() != self.head().and_then(Head::git_target) {
+            return Err(Error::InvalidPredecessor);
+        }
         Ok((counter.get(), head))
     }
 
@@ -791,7 +955,12 @@ impl VerifiedLog {
         self.publication_operations
             .insert((entry.body().actor, entry.body().operation));
         self.revisions.insert(head.revision());
-        self.manifest_ids.insert(head.manifest().id);
+        #[cfg(feature = "client")]
+        if let Some(target) = head.git_target() {
+            self.git_targets.push(target);
+        }
+        self.manifests
+            .insert(head.manifest().id, (*head.manifest(), head.revision()));
         for unit in head.payload() {
             self.payload_history
                 .entry(unit.id)

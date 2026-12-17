@@ -1,5 +1,5 @@
 use sha2::{Digest as _, Sha256};
-use situate_backend::{Limits, Publication, PublicationOutcome, StagedUnit, UnitInfo};
+use situate_backend::Limits;
 use situate_sync_protocol::UnitRef;
 
 use super::*;
@@ -23,17 +23,6 @@ fn unit(id: [u8; 32], epoch: u8, ciphertext: u8) -> (UnitRef, Vec<u8>) {
 
 fn reference(id: [u8; 32], bytes: &[u8]) -> UnitRef {
     UnitRef::new(id, bytes.len(), Sha256::digest(bytes).into()).unwrap()
-}
-
-fn legacy_unit(id: &str) -> StagedUnit<'_> {
-    StagedUnit {
-        id,
-        info: UnitInfo {
-            byte_length: 3,
-            digest: Sha256::digest(b"abc").into(),
-        },
-        ciphertext: b"abc",
-    }
 }
 
 #[test]
@@ -71,7 +60,6 @@ fn staging_requires_exact_authorized_scope_and_verified_genesis() {
     };
     let other_device = store.authenticate(other_device.expose()).unwrap();
     let (outside_account, _) = store.v1_session_identity(&outsider).unwrap();
-    let legacy = store.create_copy(&owner, "legacy", b"recovery").unwrap();
     let other = reserve(&mut store, &owner, 2);
     for (caller, target) in [
         (&other_device, scope),
@@ -93,7 +81,7 @@ fn staging_requires_exact_authorized_scope_and_verified_genesis() {
         (
             &owner,
             Scope {
-                copy: legacy.parse().unwrap(),
+                copy: UuidV4::from_bytes(*Uuid::new_v4().as_bytes()).unwrap(),
                 ..scope
             },
         ),
@@ -140,26 +128,17 @@ fn staging_requires_exact_authorized_scope_and_verified_genesis() {
         Some(expected)
     );
     assert_denied(&mut store, &other_device, scope);
-    assert!(matches!(
-        store.read_unit(
-            &owner,
-            &Uuid::from_bytes(*scope.copy.as_bytes()).to_string(),
-            &hex::encode(expected.id)
-        ),
-        Err(Error::Denied)
-    ));
     let row = pg
         .query_one(
-            "SELECT unit, u.expires_at = r.expires_at, (SELECT count(*) FROM units)
-         FROM v1_staged_units u JOIN v1_reservations r USING (copy_id)",
+            "SELECT unit, u.expires_at = r.reservation_expires_at
+         FROM encrypted_objects u JOIN workspaces r USING (copy_id)",
             &[],
         )
         .unwrap();
     assert_eq!(row.get::<_, Vec<u8>>(0), bytes);
     assert!(row.get::<_, bool>(1));
-    assert_eq!(row.get::<_, i64>(2), 0);
 
-    pg.batch_execute("UPDATE v1_staged_units SET unit = set_byte(unit, 90, 0)")
+    pg.batch_execute("UPDATE encrypted_objects SET unit = set_byte(unit, 90, 0)")
         .unwrap();
     assert!(matches!(
         store.inspect_v1_unit(&owner, scope, expected.id),
@@ -168,7 +147,7 @@ fn staging_requires_exact_authorized_scope_and_verified_genesis() {
     for (id, epoch) in [([2; 32], 1), (expected.id, 2)] {
         let (altered, bytes) = unit(id, epoch, 0x67);
         pg.execute(
-            "UPDATE v1_staged_units SET unit = $1, digest = $2",
+            "UPDATE encrypted_objects SET unit = $1, digest = $2",
             &[&bytes, &altered.digest.as_slice()],
         )
         .unwrap();
@@ -178,13 +157,15 @@ fn staging_requires_exact_authorized_scope_and_verified_genesis() {
         ));
     }
     pg.execute(
-        "UPDATE v1_staged_units SET unit = $1, digest = $2",
+        "UPDATE encrypted_objects SET unit = $1, digest = $2",
         &[&bytes, &expected.digest.as_slice()],
     )
     .unwrap();
 
-    pg.batch_execute("UPDATE v1_genesis SET entry_hash = decode(repeat('00', 32), 'hex')")
-        .unwrap();
+    pg.batch_execute(
+        "UPDATE workspace_log SET entry_hash = decode(repeat('00', 32), 'hex') WHERE counter = 0",
+    )
+    .unwrap();
     assert!(matches!(
         store.inspect_v1_unit(&owner, scope, expected.id),
         Err(Error::CorruptData)
@@ -202,44 +183,6 @@ fn staging_requires_exact_authorized_scope_and_verified_genesis() {
 }
 
 #[test]
-fn cleanup_makes_v1_progress_while_legacy_has_a_full_batch_backlog() {
-    let db = TestDatabase::new();
-    let mut store = Store::open(db.url(), true).unwrap();
-    let mut pg = connect(db.url());
-    let owner = support::register(&mut store, OWNER);
-    let scope = reserve(&mut store, &owner, 1);
-    install(&mut store, &owner, scope);
-    let (reference, bytes) = unit([1; 32], 1, 4);
-    store
-        .put_v1_unit(&owner, scope, None, reference.id, &bytes)
-        .unwrap();
-    let legacy = store.create_copy(&owner, "legacy", b"recovery").unwrap();
-    for ordinal in 0..70 {
-        store
-            .stage_unit(&owner, &legacy, legacy_unit(&format!("unit-{ordinal}")))
-            .unwrap();
-    }
-    pg.batch_execute(
-        "UPDATE units SET expires_at = statement_timestamp() - interval '1 minute';
-         UPDATE v1_staged_units SET expires_at = (SELECT clock_floor FROM v1_deployment)",
-    )
-    .unwrap();
-
-    assert_eq!(store.expire_staged_batch().unwrap(), 64);
-    let remaining = pg
-        .query_one(
-            "SELECT ciphertext_bytes, (SELECT count(*) FROM units),
-                (SELECT count(*) FROM v1_staged_units WHERE unit IS NOT NULL)
-         FROM limits",
-            &[],
-        )
-        .unwrap();
-    assert_eq!(remaining.get::<_, i64>(0), 21);
-    assert_eq!(remaining.get::<_, i64>(1), 7);
-    assert_eq!(remaining.get::<_, i64>(2), 0);
-}
-
-#[test]
 fn expiry_clears_bytes_but_not_bindings_and_does_not_extend_retries() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
@@ -250,12 +193,12 @@ fn expiry_clears_bytes_but_not_bindings_and_does_not_extend_retries() {
     let (initial, bytes) = unit([1; 32], 1, 4);
     let (changed, changed_bytes) = unit(initial.id, 1, 6);
     let deadline = |pg: &mut postgres::Client| {
-        pg.query_one("SELECT expires_at FROM v1_staged_units", &[])
+        pg.query_one("SELECT expires_at FROM encrypted_objects", &[])
             .unwrap()
             .get::<_, i64>(0)
     };
     let charge = |pg: &mut postgres::Client| {
-        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+        pg.query_one("SELECT ciphertext_bytes FROM service_state", &[])
             .unwrap()
             .get::<_, i64>(0)
     };
@@ -263,7 +206,7 @@ fn expiry_clears_bytes_but_not_bindings_and_does_not_extend_retries() {
         .put_v1_unit(&owner, scope, None, initial.id, &bytes)
         .unwrap();
 
-    pg.batch_execute("UPDATE v1_staged_units SET expires_at = expires_at - 3600")
+    pg.batch_execute("UPDATE encrypted_objects SET expires_at = expires_at - 3600")
         .unwrap();
     let original_deadline = deadline(&mut pg);
     assert_eq!(
@@ -284,7 +227,7 @@ fn expiry_clears_bytes_but_not_bindings_and_does_not_extend_retries() {
     ));
 
     pg.batch_execute(
-        "UPDATE v1_deployment SET clock_floor = (SELECT expires_at FROM v1_staged_units)",
+        "UPDATE service_state SET clock_floor = (SELECT expires_at FROM encrypted_objects)",
     )
     .unwrap();
     assert_eq!(
@@ -310,7 +253,7 @@ fn expiry_clears_bytes_but_not_bindings_and_does_not_extend_retries() {
     );
 
     pg.batch_execute(
-        "UPDATE v1_deployment SET clock_floor = (SELECT expires_at FROM v1_reservations)",
+        "UPDATE service_state SET clock_floor = (SELECT reservation_expires_at FROM workspaces)",
     )
     .unwrap();
     assert!(matches!(
@@ -342,15 +285,17 @@ fn unit_ids_are_copy_scoped_and_acceptance_is_capped_at_24_hours() {
     assert_eq!(store.inspect_v1_unit(&owner, second, a.id).unwrap(), None);
 
     let mut pg = connect(db.url());
-    pg.batch_execute("UPDATE v1_reservations SET expires_at = expires_at + 86400")
-        .unwrap();
+    pg.batch_execute(
+        "UPDATE workspaces SET reservation_expires_at = reservation_expires_at + 86400",
+    )
+    .unwrap();
     store
         .put_v1_unit(&owner, second, None, b.id, &b_bytes)
         .unwrap();
     assert!(
         pg.query_one(
-            "SELECT u.expires_at = d.clock_floor + 86400 AND u.expires_at < r.expires_at
-         FROM v1_staged_units u JOIN v1_reservations r USING (copy_id) CROSS JOIN v1_deployment d
+            "SELECT u.expires_at = d.clock_floor + 86400 AND u.expires_at < r.reservation_expires_at
+         FROM encrypted_objects u JOIN workspaces r USING (copy_id) CROSS JOIN service_state d
          WHERE u.copy_id = $1",
             &[&Uuid::from_bytes(*second.copy.as_bytes()).to_string()],
         )
@@ -365,7 +310,7 @@ fn unit_ids_are_copy_scoped_and_acceptance_is_capped_at_24_hours() {
 }
 
 #[test]
-fn legacy_and_v1_admission_serialize_against_the_same_staging_budget() {
+fn concurrent_copies_share_the_staging_budget() {
     let db = TestDatabase::new();
     let mut store = Store::open_with_limits(
         db.url(),
@@ -379,29 +324,30 @@ fn legacy_and_v1_admission_serialize_against_the_same_staging_budget() {
     let owner = support::register(&mut store, OWNER);
     let scope = reserve(&mut store, &owner, 1);
     install(&mut store, &owner, scope);
-    let copy = store.create_copy(&owner, "legacy", b"recovery").unwrap();
+    let other = reserve(&mut store, &owner, 2);
+    install(&mut store, &owner, other);
     let (reference, bytes) = unit([1; 32], 1, 5);
     let barrier = Barrier::new(2);
     let url = db.url();
-    let (legacy, provisional) = thread::scope(|threads| {
-        let legacy = threads.spawn(|| {
+    let (other_copy, provisional) = thread::scope(|threads| {
+        let other_copy = threads.spawn(|| {
             let mut store = Store::open(url, false).unwrap();
             barrier.wait();
-            store.stage_unit(&owner, &copy, legacy_unit("manifest"))
+            store.put_v1_unit(&owner, other, None, reference.id, &bytes)
         });
         barrier.wait();
         let provisional = store.put_v1_unit(&owner, scope, None, reference.id, &bytes);
-        (legacy.join().unwrap(), provisional)
+        (other_copy.join().unwrap(), provisional)
     });
     assert!(matches!(
-        (legacy, provisional),
-        (Ok(()), Err(Error::Capacity("staged ciphertext")))
+        (other_copy, provisional),
+        (Ok(_), Err(Error::Capacity("staged ciphertext")))
             | (Err(Error::Capacity("staged ciphertext")), Ok(_))
     ));
 }
 
 #[test]
-fn v1_admission_charges_legacy_retained_bytes_and_never_uses_restart_credit() {
+fn retained_bytes_count_toward_account_capacity() {
     let db = TestDatabase::new();
     let mut store = Store::open_with_limits(
         db.url(),
@@ -415,25 +361,13 @@ fn v1_admission_charges_legacy_retained_bytes_and_never_uses_restart_credit() {
     let owner = support::register(&mut store, OWNER);
     let scope = reserve(&mut store, &owner, 1);
     install(&mut store, &owner, scope);
-    let copy = store.create_copy(&owner, "legacy", b"recovery").unwrap();
+    let (retained, data) = unit([2; 32], 1, 5);
     store
-        .stage_unit(&owner, &copy, legacy_unit("manifest"))
+        .put_v1_unit(&owner, scope, None, retained.id, &data)
         .unwrap();
-    assert!(matches!(
-        store
-            .publish(
-                &owner,
-                &copy,
-                Publication {
-                    id: "first",
-                    expected_head: None,
-                    manifest: "manifest",
-                    payloads: &[],
-                }
-            )
-            .unwrap(),
-        PublicationOutcome::Committed { .. }
-    ));
+    connect(db.url())
+        .execute("UPDATE encrypted_objects SET retained = TRUE", &[])
+        .unwrap();
     let (reference, bytes) = unit([1; 32], 1, 5);
     assert!(matches!(
         store.put_v1_unit(&owner, scope, None, reference.id, &bytes),
@@ -442,43 +376,121 @@ fn v1_admission_charges_legacy_retained_bytes_and_never_uses_restart_credit() {
 }
 
 #[test]
-fn v1_and_legacy_share_service_bytes_and_the_cleanup_batch() {
+fn cleanup_timeout_preserves_expired_ciphertext_and_its_charge() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
     let owner = support::register(&mut store, OWNER);
     let scope = reserve(&mut store, &owner, 1);
     install(&mut store, &owner, scope);
-    let copy = store.create_copy(&owner, "legacy", b"recovery").unwrap();
+    let (reference, bytes) = unit([1; 32], 1, 5);
+    store
+        .put_v1_unit(&owner, scope, None, reference.id, &bytes)
+        .unwrap();
+
+    let mut pg = connect(db.url());
+    pg.batch_execute("UPDATE encrypted_objects SET expires_at = 1")
+        .unwrap();
+    let mut blocker = pg.transaction().unwrap();
+    blocker
+        .query_one("SELECT id FROM service_state FOR UPDATE", &[])
+        .unwrap();
+    assert!(matches!(
+        store.expire_staged_batch(),
+        Err(Error::Database(error)) if error.code() == Some(&postgres::error::SqlState::QUERY_CANCELED)
+    ));
+    blocker.rollback().unwrap();
+    let state = |pg: &mut postgres::Client| {
+        let row = pg
+            .query_one(
+                "SELECT unit, ciphertext_bytes FROM encrypted_objects CROSS JOIN service_state",
+                &[],
+            )
+            .unwrap();
+        (row.get::<_, Option<Vec<u8>>>(0), row.get::<_, i64>(1))
+    };
+    let length = bytes.len() as i64;
+    assert_eq!(state(&mut pg), (Some(bytes), length));
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    assert_eq!(state(&mut pg), (None, 0));
+}
+
+#[test]
+fn concurrent_accounts_cannot_overbook_the_store_or_double_charge_retries() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let attempts = [OWNER, "other@example.test"].map(|email| {
+        let session = support::register(&mut store, email);
+        let scope = reserve(&mut store, &session, 1);
+        install(&mut store, &session, scope);
+        (session, scope)
+    });
+    let (reference, bytes) = unit([1; 32], 1, 5);
+    let mut pg = connect(db.url());
+    let limit = 8_589_934_592_i64;
+    pg.execute(
+        "UPDATE service_state SET ciphertext_bytes = $1",
+        &[&(limit - bytes.len() as i64)],
+    )
+    .unwrap();
+    let barrier = Barrier::new(2);
+    let put = |store: &mut Store, (session, scope): &(Session, Scope)| {
+        store.put_v1_unit(session, *scope, None, reference.id, &bytes)
+    };
+    let mut other = Store::open(db.url(), false).unwrap();
+    let results = thread::scope(|threads| {
+        let peer = threads.spawn(|| {
+            barrier.wait();
+            put(&mut other, &attempts[1])
+        });
+        barrier.wait();
+        [put(&mut store, &attempts[0]), peer.join().unwrap()]
+    });
+    let winner = match results {
+        [Ok(_), Err(Error::Capacity("store ciphertext"))] => &attempts[0],
+        [Err(Error::Capacity("store ciphertext")), Ok(_)] => &attempts[1],
+        results => panic!("expected exactly one upload to fit: {results:?}"),
+    };
+    assert_eq!(put(&mut store, winner).unwrap(), reference);
+    assert_eq!(
+        pg.query_one("SELECT ciphertext_bytes FROM service_state", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        limit
+    );
+}
+
+#[test]
+fn service_capacity_is_released_in_bounded_batches() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let scope = reserve(&mut store, &owner, 1);
+    install(&mut store, &owner, scope);
     let mut pg = connect(db.url());
     let charge = |pg: &mut postgres::Client| {
-        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+        pg.query_one("SELECT ciphertext_bytes FROM service_state", &[])
             .unwrap()
             .get::<_, i64>(0)
     };
-    let base_charge = 8_589_934_592_i64 - 64 * 91 - 3;
-    pg.execute("UPDATE limits SET ciphertext_bytes = $1", &[&base_charge])
-        .unwrap();
-    store
-        .stage_unit(&owner, &copy, legacy_unit("manifest"))
-        .unwrap();
-    for id in 0..64 {
+    let base_charge = 8_589_934_592_i64 - 65 * 91;
+    pg.execute(
+        "UPDATE service_state SET ciphertext_bytes = $1",
+        &[&base_charge],
+    )
+    .unwrap();
+    for id in 0..65 {
         let (reference, bytes) = unit([id; 32], 1, 5);
         store
             .put_v1_unit(&owner, scope, None, reference.id, &bytes)
             .unwrap();
     }
-    let (overflow, bytes) = unit([64; 32], 1, 5);
+    let (overflow, bytes) = unit([65; 32], 1, 5);
     assert!(matches!(
         store.put_v1_unit(&owner, scope, None, overflow.id, &bytes),
         Err(Error::Capacity("store ciphertext"))
     ));
-    assert!(matches!(
-        store.stage_unit(&owner, &copy, legacy_unit("payload")),
-        Err(Error::Capacity("store ciphertext"))
-    ));
     pg.batch_execute(
-        "UPDATE units SET expires_at = clock_timestamp() - interval '1 second';
-         UPDATE v1_deployment SET clock_floor = (SELECT expires_at FROM v1_reservations)",
+        "UPDATE service_state SET clock_floor = (SELECT reservation_expires_at FROM workspaces)",
     )
     .unwrap();
     assert_eq!(store.expire_staged_batch().unwrap(), 64);
@@ -486,7 +498,7 @@ fn v1_and_legacy_share_service_bytes_and_the_cleanup_batch() {
     assert_eq!(store.expire_staged_batch().unwrap(), 1);
     assert_eq!(charge(&mut pg), base_charge);
     assert_eq!(
-        pg.query_one("SELECT count(*) FROM v1_staged_units", &[])
+        pg.query_one("SELECT count(*) FROM encrypted_objects", &[])
             .unwrap()
             .get::<_, i64>(0),
         0
@@ -510,17 +522,17 @@ fn expired_unpublished_bindings_release_capacity_and_roll_back_with_the_charge()
     let copy = Uuid::from_bytes(*expired.copy.as_bytes()).to_string();
     let mut pg = connect(db.url());
     pg.execute(
-        "INSERT INTO v1_staged_units (copy_id, id, byte_length, digest, expires_at, unit)
-         SELECT $1, decode(lpad(to_hex(i), 64, '0'), 'hex'), 91, decode(repeat('00', 32), 'hex'), 1, NULL
-         FROM generate_series(1, 65535) i", &[&copy],
+        "INSERT INTO encrypted_objects (copy_id, id, byte_length, digest, expires_at, uploader_id)
+         SELECT copy_id, decode(lpad(to_hex(i), 64, '0'), 'hex'), 91, decode(repeat('00', 32), 'hex'), 1, creator_id
+         FROM workspaces CROSS JOIN generate_series(1, 65535) i WHERE copy_id = $1", &[&copy],
     ).unwrap();
     pg.execute(
-        "UPDATE v1_reservations SET expires_at = 86400 WHERE copy_id = $1",
+        "UPDATE workspaces SET reservation_expires_at = 86400 WHERE copy_id = $1",
         &[&copy],
     )
     .unwrap();
     pg.execute(
-        "UPDATE v1_staged_units SET expires_at = 86400 WHERE copy_id = $1 AND unit IS NOT NULL",
+        "UPDATE encrypted_objects SET expires_at = 86400 WHERE copy_id = $1 AND unit IS NOT NULL",
         &[&copy],
     )
     .unwrap();
@@ -529,7 +541,7 @@ fn expired_unpublished_bindings_release_capacity_and_roll_back_with_the_charge()
         Err(Error::Capacity("v1 unit bindings"))
     ));
 
-    pg.batch_execute("UPDATE limits SET ciphertext_bytes = 0")
+    pg.batch_execute("UPDATE service_state SET ciphertext_bytes = 0")
         .unwrap();
     assert!(matches!(
         store.expire_staged_batch(),
@@ -538,20 +550,20 @@ fn expired_unpublished_bindings_release_capacity_and_roll_back_with_the_charge()
     let remaining = |pg: &mut postgres::Client| {
         let row = pg
             .query_one(
-                "SELECT count(*), count(unit) FROM v1_staged_units WHERE copy_id = $1",
+                "SELECT count(*), count(unit) FROM encrypted_objects WHERE copy_id = $1",
                 &[&copy],
             )
             .unwrap();
         (row.get::<_, i64>(0), row.get::<_, i64>(1))
     };
     assert_eq!(remaining(&mut pg), (65_536, 1));
-    pg.batch_execute("UPDATE limits SET ciphertext_bytes = 91")
+    pg.batch_execute("UPDATE service_state SET ciphertext_bytes = 91")
         .unwrap();
     let count = store.expire_staged_batch().unwrap();
     assert!((2..=64).contains(&count));
     assert_eq!(remaining(&mut pg), (65_536 - count, 0));
     assert_eq!(
-        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+        pg.query_one("SELECT ciphertext_bytes FROM service_state", &[])
             .unwrap()
             .get::<_, i64>(0),
         0
@@ -573,20 +585,36 @@ fn expired_unpublished_bindings_release_capacity_and_roll_back_with_the_charge()
 }
 
 #[test]
-fn binding_cap_counts_tombstones_and_item_cap_counts_legacy_and_v1_payloads() {
+fn publication_frees_a_staging_slot_but_expired_bindings_still_count() {
+    use situate_backend::V1PublicationOutcome;
+    use situate_sync_protocol::{Head, UnitPosition, seal};
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
     let owner = support::register(&mut store, OWNER);
     let scope = reserve(&mut store, &owner, 1);
-    install(&mut store, &owner, scope);
-    let copy = store.create_copy(&owner, "legacy", b"recovery").unwrap();
+    let actor = owner.device_id().parse().unwrap();
+    let (genesis, envelope) = genesis(scope, actor, 1, None);
+    store
+        .install_v1_genesis(&owner, scope, &genesis, attach(&envelope))
+        .unwrap();
     let mut pg = connect(db.url());
     pg.execute(
-        "INSERT INTO v1_staged_units
-         SELECT r.copy_id, decode(lpad(to_hex(i), 64, '0'), 'hex'), 91, decode(repeat('00', 32), 'hex'), 1, NULL
-         FROM v1_reservations r CROSS JOIN generate_series(1, 65535) i", &[],
+        "INSERT INTO encrypted_objects (copy_id, id, byte_length, digest, expires_at, uploader_id)
+         SELECT r.copy_id, decode(lpad(to_hex(i), 64, '0'), 'hex'), 91, decode(repeat('00', 32), 'hex'), 1, r.creator_id
+         FROM workspaces r CROSS JOIN generate_series(1, 65535) i", &[],
     ).unwrap();
-    let (reference, bytes) = unit([0; 32], 1, 5);
+    let revision = [5; 32];
+    let manifest = seal(
+        &scope,
+        NonZeroU64::MIN,
+        &[3; 32],
+        revision,
+        UnitPosition::Manifest,
+        b"inventory",
+    )
+    .unwrap();
+    let reference = manifest.reference;
+    let bytes = manifest.bytes;
     store
         .put_v1_unit(&owner, scope, None, reference.id, &bytes)
         .unwrap();
@@ -596,18 +624,35 @@ fn binding_cap_counts_tombstones_and_item_cap_counts_legacy_and_v1_payloads() {
         Err(Error::Capacity("v1 unit bindings"))
     ));
     store
-        .stage_unit(&owner, &copy, legacy_unit("manifest"))
-        .unwrap();
-    pg.batch_execute(
-        "UPDATE v1_staged_units SET unit = decode(repeat('00', 91), 'hex')
-         WHERE unit IS NULL AND id <> decode(lpad('ffff', 64, '0'), 'hex')",
-    )
-    .unwrap();
-    assert!(matches!(
-        store.stage_unit(&owner, &copy, legacy_unit("payload")),
-        Err(Error::Capacity("account ciphertext"))
-    ));
-    store
         .put_v1_unit(&owner, scope, None, reference.id, &bytes)
         .unwrap();
+    let entry = EntryBody {
+        actor,
+        operation: [2; 32],
+        transition: Transition::Publication {
+            counter: NonZeroU64::MIN,
+            previous: genesis.hash(&scope),
+            head: Head::new(revision, reference, vec![]).unwrap(),
+        },
+    }
+    .sign(
+        &scope,
+        &Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        store.publish_v1(&owner, scope, &entry).unwrap(),
+        V1PublicationOutcome::Committed(entry.hash(&scope))
+    );
+    assert_eq!(
+        store
+            .put_v1_unit(&owner, scope, None, overflow.id, &surplus)
+            .unwrap(),
+        overflow
+    );
+    let (extra, bytes) = unit([0xfe; 32], 1, 5);
+    assert!(matches!(
+        store.put_v1_unit(&owner, scope, None, extra.id, &bytes),
+        Err(Error::Capacity("v1 unit bindings"))
+    ));
 }

@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use axum::{
     Extension, Router,
-    body::to_bytes,
+    body::{Bytes, to_bytes},
     extract::{Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
 };
 use situate_backend::{
-    Error, Session, Store, V1AccountScope, V1GenesisOutcome, V1PublicationOutcome,
+    Error, MemberLogPoll, Session, Store, V1AccountScope, V1GenesisOutcome, V1PublicationOutcome,
     V1PublicationRejection, account::MailDelivery,
 };
 use situate_sync_protocol::{
@@ -23,15 +23,29 @@ use situate_sync_protocol::{
     RestartVerificationReply, RestartVerificationRequest, RetainedUnitRequest, SessionIdentity,
     StagedUnitRequest, UuidV4,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{
-    AccountState, HttpError, HttpResult, bearer_token, blocking,
+    AccountState, HttpError, HttpResult, auth_error, bearer_token, blocking,
     request_log::{operation, outcome, reason},
-    workspace::buffered_download,
 };
 
 const CONTENT_TYPE: &str = "application/vnd.situate.sync+cbor";
+
+struct DownloadBuffer {
+    bytes: Vec<u8>,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for DownloadBuffer {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+fn buffered_download(bytes: Vec<u8>, slot: OwnedSemaphorePermit) -> Bytes {
+    Bytes::from_owner(DownloadBuffer { bytes, _slot: slot })
+}
 
 #[derive(Clone)]
 struct RecordSlots {
@@ -49,6 +63,18 @@ pub(super) fn routes<M: MailDelivery + Send + 'static>(state: AccountState<M>) -
         .with_state(state)
 }
 
+async fn read<M, T: Send + 'static>(
+    state: &AccountState<M>,
+    operation: impl FnOnce(&mut Store) -> HttpResult<T> + Send + 'static,
+) -> HttpResult<T> {
+    let [first, second] = &state.readers;
+    let reader = tokio::select! {
+        guard = first.clone().lock_owned() => guard,
+        guard = second.clone().lock_owned() => guard,
+    };
+    super::worker(reader, operation).await
+}
+
 async fn records<M: MailDelivery + Send + 'static>(
     State(state): State<AccountState<M>>,
     Extension(slots): Extension<RecordSlots>,
@@ -56,12 +82,8 @@ async fn records<M: MailDelivery + Send + 'static>(
 ) -> HttpResult<Response> {
     let bearer = bearer_token(request.headers())?.to_owned();
     let initial = bearer.clone();
-    blocking(state.clone(), move |account| {
-        account
-            .store
-            .authenticate(&initial)
-            .map_err(auth_error)
-            .map(drop)
+    read(&state, move |store| {
+        store.authenticate(&initial).map_err(auth_error).map(drop)
     })
     .await?;
 
@@ -76,6 +98,15 @@ async fn records<M: MailDelivery + Send + 'static>(
         reason("unsupported_media_type");
         return Err(HttpError(StatusCode::UNSUPPORTED_MEDIA_TYPE));
     }
+    if request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+        .is_some_and(|length| length > MAX_STAGED_UNIT_REQUEST_BYTES as u64)
+    {
+        reason("record_body_unavailable");
+        return Err(HttpError(StatusCode::PAYLOAD_TOO_LARGE));
+    }
     let slot = slots.requests.try_acquire_owned().map_err(|_| {
         reason("request_slots_exhausted");
         HttpError(StatusCode::SERVICE_UNAVAILABLE)
@@ -86,6 +117,55 @@ async fn records<M: MailDelivery + Send + 'static>(
             reason("record_body_unavailable");
             HttpError(StatusCode::PAYLOAD_TOO_LARGE)
         })?;
+    if let Ok(request) = RecoveryLogRequest::decode(&bytes)
+        && request.challenge().is_none()
+    {
+        operation("read_member_log");
+        let token = bearer.clone();
+        let (slot, poll) = read(&state, move |store| {
+            let session = store.authenticate(&token).map_err(auth_error)?;
+            require_deployment(store, request.scope().service)?;
+            let poll = store
+                .poll_published_member_log(
+                    &session,
+                    request.scope(),
+                    request.anchor(),
+                    request.limit().into(),
+                )
+                .map_err(|error| record_error(store, &token, error))?;
+            Ok((slot, poll))
+        })
+        .await?;
+        let page = match poll {
+            MemberLogPoll::Ready(page) => Some(page),
+            MemberLogPoll::Verifying => None,
+            MemberLogPoll::Provisional => {
+                blocking(state, move |account| {
+                    let _slot = slot;
+                    let store = &mut account.store;
+                    let session = store.authenticate(&bearer).map_err(auth_error)?;
+                    require_deployment(store, request.scope().service)?;
+                    store
+                        .read_provisional_member_log(
+                            &session,
+                            request.scope(),
+                            request.anchor(),
+                            request.limit().into(),
+                        )
+                        .map_err(|error| record_error(store, &bearer, error))
+                })
+                .await?
+            }
+        };
+        return match page {
+            Some(page) => Ok((
+                [(header::CONTENT_TYPE, CONTENT_TYPE)],
+                encode_log_page(request, page)?,
+            )
+                .into_response()),
+            None => Ok(StatusCode::ACCEPTED.into_response()),
+        };
+    }
     let download = match RetainedUnitRequest::decode(&bytes) {
         Ok(read) => {
             operation("retained_unit_download");
@@ -236,7 +316,6 @@ fn dispatch(
     }
     if let Ok(request) = CopyManagementRequest::decode(bytes) {
         operation(match request {
-            CopyManagementRequest::Fence { .. } => "fence_device",
             CopyManagementRequest::Delete { .. } => "delete_copy",
             CopyManagementRequest::ReadReceipt { .. } => "copy_management_receipt",
             CopyManagementRequest::StartDeletion { .. } => "copy_deletion_request_code",
@@ -244,7 +323,6 @@ fn dispatch(
         let scope = request.scope();
         require_deployment(store, scope.service)?;
         let reply = match request {
-            CopyManagementRequest::Fence { .. } => store.fence_v1_device(session, request),
             CopyManagementRequest::Delete { .. } => store.delete_v1_copy(session, request),
             CopyManagementRequest::ReadReceipt {
                 action, operation, ..
@@ -466,20 +544,28 @@ fn dispatch(
         reason("invalid_record");
         HttpError(StatusCode::BAD_REQUEST)
     })?;
-    operation(if request.challenge().is_some() {
-        "read_recovery_log"
-    } else {
-        "read_member_log"
-    });
+    let challenge = request
+        .challenge()
+        .ok_or(HttpError(StatusCode::BAD_REQUEST))?;
+    operation("read_recovery_log");
     let scope = request.scope();
     require_deployment(store, scope.service)?;
-    let anchor = request.anchor();
-    let limit = usize::from(request.limit());
-    let page = match request.challenge() {
-        Some(challenge) => store.read_v1_recovery_log(session, scope, challenge, anchor, limit),
-        None => store.read_v1_member_log(session, scope, anchor, limit),
-    }
-    .map_err(|error| record_error(store, bearer, error))?;
+    let page = store
+        .read_v1_recovery_log(
+            session,
+            scope,
+            challenge,
+            request.anchor(),
+            request.limit().into(),
+        )
+        .map_err(|error| record_error(store, bearer, error))?;
+    encode_log_page(request, page)
+}
+
+fn encode_log_page(
+    request: RecoveryLogRequest,
+    page: situate_backend::V1RecoveryLogPage,
+) -> HttpResult<Vec<u8>> {
     RecoveryLogPage {
         tip: page.tip.hash,
         entries: page.entries,
@@ -559,16 +645,6 @@ fn account_scope(scope: AccountScope) -> V1AccountScope {
 
 fn uuid(bytes: [u8; 16]) -> Result<UuidV4, Error> {
     UuidV4::from_bytes(bytes).map_err(|_| Error::CorruptData)
-}
-
-fn auth_error(error: Error) -> HttpError {
-    match error {
-        Error::Denied => {
-            reason("session_rejected");
-            HttpError(StatusCode::UNAUTHORIZED)
-        }
-        error => error.into(),
-    }
 }
 
 fn record_error(store: &Store, bearer: &str, error: Error) -> HttpError {

@@ -264,7 +264,6 @@ mod verification {
             copy_current: true,
             cut_open: false,
             candidate_eligible: true,
-            approver_unfenced: true,
         }
     }
 
@@ -397,7 +396,7 @@ mod verification {
     }
 
     #[test]
-    fn live_attempts_do_not_survive_expiry_stale_tips_fences_or_conflicts() {
+    fn live_attempts_do_not_survive_expiry_stale_tips_or_conflicts() {
         let mut log = predecessor();
         let mut mailbox = PairingMailbox::new(view()).unwrap();
         let (salt_phase, salt) = phase("write2");
@@ -414,12 +413,6 @@ mod verification {
         }
         let mut context = live_context(&mailbox);
         context.now = view().context.expires;
-        assert_eq!(
-            log.admit_pairing(&entry("entry"), context),
-            Err(Error::PairingStopped)
-        );
-        let mut context = live_context(&mailbox);
-        context.approver_unfenced = false;
         assert_eq!(
             log.admit_pairing(&entry("entry"), context),
             Err(Error::PairingStopped)
