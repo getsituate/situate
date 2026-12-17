@@ -92,8 +92,21 @@ impl ConversationContinuation<'_> {
         let wire = self.changes.id;
         let id = identities.physical(&wire);
         let current = directory.open_dir_nofollow(id)?;
+        let stage = open_records(self.stage, "portable-validation")?;
+        let source = stage.dir.open_dir_nofollow("conversations")?;
+        let replacement = source.open_dir_nofollow(&wire)?;
         for entry in current.entries()? {
             let entry = entry?;
+            if crate::ignored_files::local_artifact(&entry)? {
+                // The old chat is discarded after the swap. Preserve open
+                // editor handles without adding their bytes to the export.
+                let name = entry.file_name();
+                current.hard_link(&name, &replacement, &name)?;
+                if !replacement.symlink_metadata(&name)?.is_file() {
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
+                continue;
+            }
             if !entry.file_type()?.is_file()
                 || !matches!(
                     entry.file_name().to_str(),
@@ -103,9 +116,6 @@ impl ConversationContinuation<'_> {
                 return Err(io::ErrorKind::Unsupported.into());
             }
         }
-        let stage = open_records(self.stage, "portable-validation")?;
-        let source = stage.dir.open_dir_nofollow("conversations")?;
-        let replacement = source.open_dir_nofollow(&wire)?;
         identities::localize(&replacement, &identities)?;
         let mut suffix = replacement.open_with(
             "history.jsonl",

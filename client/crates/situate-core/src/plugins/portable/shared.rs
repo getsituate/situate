@@ -32,10 +32,12 @@ fn workspace_repo(marker: &Dir, path: &Path) -> io::Result<Repository> {
     {
         return Err(invalid("Unexpected workspace history location"));
     }
-    if let Some(info) = optional_child(&objects, "info").map_err(io::Error::other)?
-        && info.entries()?.next().is_some()
-    {
-        return Err(invalid("Unsupported Git object location"));
+    if let Some(info) = optional_child(&objects, "info").map_err(io::Error::other)? {
+        for entry in info.entries()? {
+            if !crate::ignored_files::git_artifact(&entry?)? {
+                return Err(invalid("Unsupported Git object location"));
+            }
+        }
     }
     let repo = Repository::open_bare(path.join("history.git")).map_err(io::Error::other)?;
     let handle = same_file::Handle::from_file(directory.into_std_file())?;
@@ -320,19 +322,21 @@ fn copy_loose(
     let mut inflated = Vec::new();
     let bad_name = || invalid("Invalid plugin object name");
     for entry in objects.entries()? {
-        let prefix = entry?.file_name().into_string().map_err(|_| bad_name())?;
-        if crate::ignored_files::is_ignored(&prefix) {
+        let entry = entry?;
+        if crate::ignored_files::git_artifact(&entry)? {
             continue;
         }
+        let prefix = entry.file_name().into_string().map_err(|_| bad_name())?;
         if !history::entry(&["objects", &prefix], true) {
             return Err(bad_name());
         }
         let dir = objects.open_dir_nofollow(&prefix)?;
         for entry in dir.entries()? {
-            let name = entry?.file_name().into_string().map_err(|_| bad_name())?;
-            if crate::ignored_files::is_ignored(&name) {
+            let entry = entry?;
+            if crate::ignored_files::git_artifact(&entry)? {
                 continue;
             }
+            let name = entry.file_name().into_string().map_err(|_| bad_name())?;
             if !history::entry(&["objects", &prefix, &name], false) {
                 return Err(bad_name());
             }
@@ -474,6 +478,7 @@ impl Records {
         &mut self,
         marker: &Dir,
         marker_path: &Path,
+        mut track: impl FnMut(Oid),
     ) -> io::Result<()> {
         let mut normalized = Vec::new();
         let files: Entries = self
@@ -504,6 +509,7 @@ impl Records {
             };
             let mut fanout = HashSet::new();
             git::revisions::walk(repo, roots, Some(&mut remaining), |id, kind, body| {
+                track(id);
                 git::revisions::append_object(
                     &mut normalized,
                     &mut budget,

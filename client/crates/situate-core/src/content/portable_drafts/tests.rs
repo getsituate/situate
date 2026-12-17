@@ -30,6 +30,21 @@ fn framed(records: &[&[u8]]) -> Vec<u8> {
 }
 
 #[test]
+fn local_artifacts_do_not_enter_drafts_or_relax_staging_checks() {
+    let source = fixture();
+    let dir = draft_dir(source.path());
+    fs::write(dir.join(EDIT_NAME), EDIT).unwrap();
+    let bundle = capture(source.path()).unwrap();
+    for name in [".DS_Store", ".draft.swp", "Thumbs.db"] {
+        fs::write(dir.join(name), b"local").unwrap();
+        assert_eq!(capture(source.path()).unwrap(), bundle);
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"local");
+    }
+    let stage = Dir::open_ambient_dir(dir, ambient_authority()).unwrap();
+    assert!(read_records(&stage).is_err());
+}
+
+#[test]
 fn git_drafts_preserve_original_json_and_bind_each_name_to_its_path() {
     let dir = tempfile::tempdir().unwrap();
     let repo = Repository::init_bare(dir.path()).unwrap();

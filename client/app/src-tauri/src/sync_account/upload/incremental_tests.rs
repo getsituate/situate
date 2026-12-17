@@ -142,20 +142,26 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         let pack = inventory.open_assembled_pack(index, payload).unwrap();
         let roots = crate::sync_account::reconstruct::git::roots(manifest).unwrap();
         use situate_core::sync_git_snapshot::workspace;
+        let history = match basis {
+            Some(prior) => workspace::extend(
+                prior.history,
+                vec![pack],
+                &roots,
+                log.git_targets(),
+                PACK_LIMITS,
+            ),
+            None => workspace::stage(
+                vec![pack],
+                &roots,
+                log.git_targets(),
+                PACK_LIMITS,
+                private.path(),
+            ),
+        }
+        .unwrap();
         basis = Some(
-            match basis {
-                Some(prior) => {
-                    workspace::extend(prior, vec![pack], &roots, log.git_targets(), PACK_LIMITS)
-                }
-                None => workspace::stage(
-                    vec![pack],
-                    &roots,
-                    log.git_targets(),
-                    PACK_LIMITS,
-                    private.path(),
-                ),
-            }
-            .unwrap(),
+            crate::sync_account::reconstruct::git::GitWorkspace::open(history, private.path())
+                .unwrap(),
         );
         previous = Some(manifest.clone());
     }

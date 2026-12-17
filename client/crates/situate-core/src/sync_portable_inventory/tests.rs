@@ -485,6 +485,18 @@ fn reopened_copy_upgrades_and_older_recipient_refuses_new_marker() {
 }
 
 #[test]
+fn local_artifacts_do_not_change_the_bootstrap_inventory() {
+    let source = fixture(V3);
+    let expected = capture(source.path()).unwrap();
+    for file in [".Garden.md.swp", ".situate/.DS_Store", "Thumbs.db"] {
+        let path = source.path().join(file);
+        fs::write(&path, "local").unwrap();
+        assert_eq!(capture(source.path()).unwrap(), expected);
+        assert_eq!(fs::read(path).unwrap(), b"local");
+    }
+}
+
+#[test]
 fn unsupported_source_entries_block_capture_without_being_read_or_removed() {
     let source = fixture(V3);
     for name in [

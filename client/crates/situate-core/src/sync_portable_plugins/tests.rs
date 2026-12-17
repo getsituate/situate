@@ -162,6 +162,18 @@ fn source_update_keeps_the_displaced_package_for_later_external_writes() {
         .path()
         .join(".situate/plugins/sample/code/SKILL.md");
     let mut editor = fs::OpenOptions::new().append(true).open(&local).unwrap();
+    fs::write(local.with_file_name(".SKILL.md.swp"), b"unsaved").unwrap();
+    let extra = package.path().join("plugins/sample/code/.SKILL.md.swp");
+    fs::write(&extra, b"unexpected").unwrap();
+    assert!(
+        package
+            .plan_change(&before)
+            .unwrap()
+            .unwrap()
+            .install(receiver.path())
+            .is_err()
+    );
+    fs::remove_file(extra).unwrap();
 
     package
         .plan_change(&before)
@@ -181,6 +193,10 @@ fn source_update_keeps_the_displaced_package_for_later_external_writes() {
     assert_eq!(
         fs::read(entries[0].join("code/SKILL.md")).unwrap(),
         b"Before\nLate local edit\n"
+    );
+    assert_eq!(
+        fs::read(entries[0].join("code/.SKILL.md.swp")).unwrap(),
+        b"unsaved"
     );
     assert_eq!(fs::read(local).unwrap(), b"Remote notes\n");
     assert_eq!(capture(receiver.path()).unwrap(), incoming);

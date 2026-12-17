@@ -32,8 +32,19 @@ use super::portable::{
     PACK_LIMITS, PLUGINS, SINGLETON_EXPORT_ID, WORKSPACE_HEADER, manifest_policy, staging_dir,
 };
 
+#[cfg(target_os = "macos")]
+mod cache;
 pub(crate) mod publication;
 mod segments;
+
+#[derive(Default)]
+pub(in crate::sync_account) struct CaptureBasis {
+    history: situate_core::content::GitHistoryBasis,
+    #[cfg(target_os = "macos")]
+    owners: Option<cache::Cached>,
+    #[cfg(all(test, target_os = "macos"))]
+    exports: [usize; 2],
+}
 
 const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -350,12 +361,12 @@ impl WorkspaceCapture {
         ctx: SealContext<'_>,
         data: &Path,
         available: u64,
-        base: Option<(
-            &Manifest,
-            &situate_core::sync_git_snapshot::workspace::WorkspaceHistory,
-        )>,
+        base: Option<(&Manifest, &super::reconstruct::git::GitWorkspace)>,
     ) -> Result<PreparedRevision, PrepareError> {
         use situate_core::sync_git_snapshot::workspace;
+        let files_only =
+            base.filter(|(_, git)| self.snapshot.records.digests() == git.records.digests());
+        let base = base.map(|(manifest, git)| (manifest, &git.history));
         if ctx.parent != base.map(|(manifest, _)| manifest.revision)
             || base.is_some_and(|(manifest, history)| {
                 manifest.active != history.target().as_bytes() || !manifest.exports.is_empty()
@@ -370,20 +381,24 @@ impl WorkspaceCapture {
         );
         let records = &mut self.snapshot.records;
         let mut capture = |repack| {
-            records.conversations.file.rewind()?;
-            workspace::capture(
-                &self.snapshot.git,
-                workspace::Records {
-                    settings: &records.header,
-                    conversations: &records.conversations.file,
-                    conversation_limit: MAX_STAGED_BYTES,
-                    plugins: &records.plugins,
-                    drafts: &records.file_drafts,
-                },
-                base.map(|(_, history)| history),
-                repack,
-                limit,
-            )
+            if let Some((_, git)) = files_only {
+                workspace::capture_files(&self.snapshot.git, &git.history, repack, limit)
+            } else {
+                records.conversations.file.rewind()?;
+                workspace::capture(
+                    &self.snapshot.git,
+                    workspace::Records {
+                        settings: &records.header,
+                        conversations: &records.conversations.file,
+                        conversation_limit: MAX_STAGED_BYTES,
+                        plugins: &records.plugins,
+                        drafts: &records.file_drafts,
+                    },
+                    base.map(|(_, history)| history),
+                    repack,
+                    limit,
+                )
+            }
             .map_err(|error| match error {
                 ContentError::Io(e) if e.kind() == io::ErrorKind::FileTooLarge => {
                     PrepareError::ProcessingLimit
@@ -634,7 +649,7 @@ pub(in crate::sync_account) fn capture_with_history(
     authorization: &crate::workspaces::AuthorizationSession,
     quit_pending: impl Fn() -> bool,
     data: &Path,
-    history: Option<&mut situate_core::content::GitHistoryBasis>,
+    mut basis: Option<&mut CaptureBasis>,
 ) -> Result<WorkspaceCapture, PrepareError> {
     let staging = staging_dir(data, ".sync-capture-")?;
     let stamp = workspaces.sync_capture_stamp(window, authorization, &quit_pending)?;
@@ -642,16 +657,17 @@ pub(in crate::sync_account) fn capture_with_history(
     let confirm_polls = crate::native_smoke::sync::pause_for_capture_polls();
     let source = authorization.sync_capture_root()?;
     let workspace_id = authorization.workspace_id();
+    #[cfg(target_os = "macos")]
+    let mut next_owners = None;
     let snapshot = (|| {
         let reader = situate_core::content::GitHistoryReader::open(&source)
             .map_err(PrepareError::Content)?;
         sync_portable_inventory::validate_workspace_inventory(&source)?;
-        let git = match history {
-            Some(basis) => reader.select_git_history_with_basis(staging.path(), basis),
+        let git = match basis.as_deref_mut() {
+            Some(cache) => reader.select_git_history_with_basis(staging.path(), &mut cache.history),
             None => reader.select_git_history(staging.path()),
         }
         .map_err(PrepareError::Content)?;
-        let records = WorkspaceRecords::capture(&source, workspace_id, staging.path())?;
         if !stamp.files.pending_paths.is_empty() {
             let drafts = situate_core::content::read_recovery_drafts(&source)
                 .map_err(PrepareError::Content)?;
@@ -664,10 +680,24 @@ pub(in crate::sync_account) fn capture_with_history(
                 return Err(PrepareError::SourceBusy);
             }
         }
-        sync_portable_inventory::validate_workspace_inventory(&source)?;
-        if !records.matches(&source, workspace_id)? {
-            return Err(PrepareError::SourceChanged);
-        }
+        let (git, records) = match basis.as_deref_mut() {
+            #[cfg(target_os = "macos")]
+            Some(cache) => {
+                let mut git = git;
+                let (records, candidate) =
+                    cache.records(&mut git, &source, workspace_id, staging.path())?;
+                next_owners = candidate;
+                (git, records)
+            }
+            _ => {
+                let records = WorkspaceRecords::capture(&source, workspace_id, staging.path())?;
+                sync_portable_inventory::validate_workspace_inventory(&source)?;
+                if !records.matches(&source, workspace_id)? {
+                    return Err(PrepareError::SourceChanged);
+                }
+                (git, records)
+            }
+        };
         if !reader
             .git_selection_is_current(&git)
             .map_err(PrepareError::Content)?
@@ -688,6 +718,10 @@ pub(in crate::sync_account) fn capture_with_history(
     // this capture and start over under the new generation, before sealing.
     if current != stamp {
         return Err(PrepareError::SourceBusy);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(cache) = basis {
+        cache.owners = next_owners;
     }
     #[cfg(all(target_os = "macos", feature = "native-smoke"))]
     if confirm_polls {

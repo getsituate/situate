@@ -170,7 +170,7 @@ fn capture_records(root: &Dir) -> Result<Records<Vec<u8>>> {
 
 fn read_owner_records(marker: &Dir, name: &str) -> Result<Records<Vec<u8>>> {
     match child_dir(marker, name) {
-        Ok(drafts) => read_records(&drafts),
+        Ok(drafts) => read_local_records(&drafts),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             require_absent(marker, name, "native.content.path.unsafe")?;
             Ok(BTreeMap::new())
@@ -179,11 +179,25 @@ fn read_owner_records(marker: &Dir, name: &str) -> Result<Records<Vec<u8>>> {
     }
 }
 
+fn read_local_records(drafts: &Dir) -> Result<Records<Vec<u8>>> {
+    collect_records(drafts, crate::ignored_files::local_artifact)
+}
+
 fn read_records(drafts: &Dir) -> Result<Records<Vec<u8>>> {
+    collect_records(drafts, |_| Ok(false))
+}
+
+fn collect_records(
+    drafts: &Dir,
+    skip: impl Fn(&cap_std::fs::DirEntry) -> io::Result<bool>,
+) -> Result<Records<Vec<u8>>> {
     let mut records = BTreeMap::new();
     let mut remaining = MAX_BUNDLE_BYTES - HEADER_BYTES;
     for entry in drafts.entries()? {
         let entry = entry?;
+        if skip(&entry)? {
+            continue;
+        }
         let name = entry.file_name().into_string().map_err(|_| invalid())?;
         if records.len() == MAX_RECORDS || !is_draft_name(&name) || !entry.file_type()?.is_file() {
             return Err(invalid());
@@ -316,7 +330,9 @@ impl DraftRecoveryChange<'_> {
         let publication = if self.replace {
             let previous = decode_bundle(self.original, BUNDLE_LIMITS)?;
             if read_owner_records(&marker, "drafts")?.contains_key(&self.name)
-                || read_records(&drafts)?.get(&self.name).map(Vec::as_slice)
+                || read_local_records(&drafts)?
+                    .get(&self.name)
+                    .map(Vec::as_slice)
                     != previous.get(&self.name).copied()
             {
                 return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
@@ -352,7 +368,14 @@ impl ContentStore {
     pub fn has_received_drafts(&self) -> bool {
         child_dir(&self.marker, DETACHED)
             .and_then(|dir| dir.entries())
-            .is_ok_and(|mut entries| entries.next().is_some())
+            .is_ok_and(|mut entries| {
+                entries.any(|entry| {
+                    !matches!(
+                        entry.and_then(|e| crate::ignored_files::local_artifact(&e)),
+                        Ok(true)
+                    )
+                })
+            })
     }
 
     pub fn received_drafts(&self) -> Result<Vec<ReceivedDraft>> {

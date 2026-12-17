@@ -134,7 +134,15 @@ fn append_source(
 }
 
 fn capture_records(root: &Path, include_activation: bool) -> io::Result<Vec<u8>> {
-    let records = Records::capture(root, include_activation)?;
+    capture_tracking(root, include_activation, |_| {})
+}
+
+pub(crate) fn capture_tracking(
+    root: &Path,
+    include_activation: bool,
+    track: impl FnMut(git2::Oid),
+) -> io::Result<Vec<u8>> {
+    let records = Records::capture_tracking(root, include_activation, track)?;
     if records != Records::capture(root, include_activation)? {
         return Err(io::Error::other("Plugin records changed during capture"));
     }

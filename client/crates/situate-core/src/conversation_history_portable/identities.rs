@@ -52,7 +52,11 @@ impl Identities {
         let mut aliases = BTreeMap::<String, BranchAlias>::new();
         let mut known = ids.iter().cloned().collect::<BTreeSet<_>>();
         for entry in records.entries()? {
-            let name = entry?.file_name();
+            let entry = entry?;
+            if crate::ignored_files::local_artifact(&entry)? {
+                continue;
+            }
+            let name = entry.file_name();
             let id = name.to_str().ok_or_else(invalid)?;
             validate_portable_id(id)?;
             let record = records.open_dir_nofollow(id)?;

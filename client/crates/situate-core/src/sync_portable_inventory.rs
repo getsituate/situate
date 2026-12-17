@@ -399,7 +399,7 @@ impl WorkspaceHeader {
 
 /// The caller must keep the source closed and quiescent throughout capture. Two
 /// observations detect visible drift but are not an atomic filesystem snapshot.
-/// Any other entry, even an empty directory or a device-local file, blocks capture.
+/// Apart from known editor and system artifacts, any extra entry blocks capture.
 pub fn capture(root: &Path) -> io::Result<Vec<u8>> {
     let root = std::path::absolute(root)?;
     let first = open_root(&root)?;
@@ -563,7 +563,11 @@ fn write_markers(
 fn scan(root: &Dir, marker_name: &str, marker: &Dir) -> io::Result<Inventory> {
     let mut notes = Vec::new();
     for entry in marker.entries()? {
-        match entry?.file_name().to_str() {
+        let entry = entry?;
+        if marker_name == MARKER && crate::ignored_files::local_artifact(&entry)? {
+            continue;
+        }
+        match entry.file_name().to_str() {
             Some(workspace_identity::FILE | WORKSPACE_METADATA_FILE) => {}
             Some(WORKING_METHOD) => notes.push(Note {
                 path: content::WORKING_METHOD_PATH.into(),
@@ -575,7 +579,11 @@ fn scan(root: &Dir, marker_name: &str, marker: &Dir) -> io::Result<Inventory> {
     let marker_identity = identity(marker)?;
     let mut found_marker = false;
     for entry in root.entries()? {
-        let name = entry?.file_name();
+        let entry = entry?;
+        if marker_name == MARKER && crate::ignored_files::local_artifact(&entry)? {
+            continue;
+        }
+        let name = entry.file_name();
         let name = name
             .to_str()
             .ok_or_else(|| invalid("Unsupported workspace path"))?;

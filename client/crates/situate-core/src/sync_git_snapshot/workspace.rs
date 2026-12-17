@@ -43,6 +43,10 @@ struct Owners {
 }
 
 impl WorkspaceHistory {
+    pub fn owner_trees(&self) -> [Oid; 4] {
+        self.owners.trees
+    }
+
     pub fn target(&self) -> Oid {
         self.target
     }
@@ -134,6 +138,44 @@ pub fn capture(
     repack: bool,
     limit: u64,
 ) -> Result<WorkspaceCapture> {
+    build(files, base, repack, limit, |repo| {
+        let (packages, sources) = plugins::write_workspace_tree(repo, records.plugins)?;
+        Ok(Owners {
+            trees: [
+                chats::write_git_tree(repo, records.conversations, records.conversation_limit)?,
+                portable_drafts::write_git_tree(repo, records.drafts)?,
+                packages,
+                settings::write_git_tree(repo, records.settings)?,
+            ],
+            sources,
+        })
+    })
+}
+
+/// Publish a file change over a verified predecessor. The caller must compare
+/// every portable owner digest with the predecessor's decoded records first.
+#[cfg(target_os = "macos")]
+pub fn capture_files(
+    files: &GitHistorySelection,
+    base: &WorkspaceHistory,
+    repack: bool,
+    limit: u64,
+) -> Result<WorkspaceCapture> {
+    build(files, Some(base), repack, limit, |_| {
+        Ok(Owners {
+            trees: base.owners.trees,
+            sources: base.owners.sources.clone(),
+        })
+    })
+}
+
+fn build(
+    files: &GitHistorySelection,
+    base: Option<&WorkspaceHistory>,
+    repack: bool,
+    limit: u64,
+    owners: impl FnOnce(&Repository) -> Result<Owners>,
+) -> Result<WorkspaceCapture> {
     let private = tempfile::tempdir_in(files.staging())?;
     let mut options = RepositoryInitOptions::new();
     options.bare(true).external_template(false);
@@ -149,13 +191,10 @@ pub fn capture(
     }
     // Write owner records before attaching the file ODB. Otherwise an unrelated
     // loose object there could suppress an owner write without being selected.
-    let (packages, sources) = plugins::write_workspace_tree(&repo, records.plugins)?;
-    let owners = [
-        chats::write_git_tree(&repo, records.conversations, records.conversation_limit)?,
-        portable_drafts::write_git_tree(&repo, records.drafts)?,
-        packages,
-        settings::write_git_tree(&repo, records.settings)?,
-    ];
+    let Owners {
+        trees: owners,
+        sources,
+    } = owners(&repo)?;
     let selected = files.stage_workspace_files(&repo, base.map(|b| b.files.roots()))?;
     let file_tip = repo.find_commit(files.roots().active)?;
     let root = repo.find_tree(crate::workspace_history::workspace_tree(

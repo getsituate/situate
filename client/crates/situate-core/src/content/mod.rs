@@ -19,6 +19,8 @@ mod file_kind;
 pub(crate) mod git_snapshot;
 pub use file_kind::{FileContent, classify_file};
 pub use git_snapshot::{GitHistoryBasis, GitHistoryReader, GitHistorySelection, GitPackExtension};
+#[cfg(target_os = "macos")]
+pub use git_snapshot::{OwnerInputs, PluginBasis};
 mod import_batch;
 pub(crate) use import_batch::read_direct_source;
 pub use import_batch::{CreateBatchOutcome, CreatedFile, PreparedFile, is_batch_manifest_path};

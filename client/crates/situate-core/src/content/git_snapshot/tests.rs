@@ -581,6 +581,36 @@ fn working_file_hardlink_cannot_alias_a_path_outside_the_workspace() {
 }
 
 #[test]
+fn directory_operations_keep_local_artifacts_out_of_copies_and_retained_trees() {
+    let (root, mut store) = fixture(&[]);
+    let stage = tempfile::tempdir().unwrap();
+    let dir = root.path().join("notes");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("note.md"), "real").unwrap();
+    fs::write(dir.join(".note.md.swp"), "local").unwrap();
+    fs::write(dir.join(".DS_Store"), "metadata").unwrap();
+    store.record_external_changes().unwrap();
+    store.copy_entry("notes", "copy").unwrap();
+    assert_eq!(fs::read_dir(root.path().join("copy")).unwrap().count(), 1);
+    store.move_entry("notes", "moved").unwrap();
+    assert_eq!(
+        fs::read(root.path().join("moved/.note.md.swp")).unwrap(),
+        b"local"
+    );
+    store.delete_entry("moved").unwrap();
+    let retained = fs::read_dir(root.path().join(".situate"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("deleted-"))
+        .unwrap();
+    assert_eq!(
+        fs::read(retained.path().join(".DS_Store")).unwrap(),
+        b"metadata"
+    );
+    store.select_git_history(root.path(), stage.path()).unwrap();
+}
+
+#[test]
 fn working_method_is_captured_without_other_marker_records() {
     let (source, mut store) = fixture(&[]);
     let marker = source.path().join(".situate");

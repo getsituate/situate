@@ -3,7 +3,7 @@ use std::{cell::RefCell, fs};
 use super::*;
 
 thread_local! {
-    static BEFORE_RECORDS: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    pub(super) static BEFORE_RECORDS: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 pub(super) fn before_records() {

@@ -218,7 +218,7 @@ pub(crate) mod stream;
 #[path = "conversation_history_portable/work_history.rs"]
 mod work_history;
 
-fn portable_root(storage: &Storage) -> io::Result<Option<Dir>> {
+pub(crate) fn portable_root(storage: &Storage) -> io::Result<Option<Dir>> {
     let mut has_conversations = false;
     for entry in storage.dir.entries()? {
         let entry = entry?;

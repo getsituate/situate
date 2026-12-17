@@ -50,7 +50,7 @@ pub(super) fn select(
         && prefix.binding == *binding
         && prefix.roots.retained == roots.retained
         && let Some(storage) = &storage
-        && storage.extends(&prefix.storage, &prefix.range)
+        && storage.extends(&prefix.storage, prefix.range.ids.iter())
     {
         state = prefix.state;
         verified.range = prefix.range;
@@ -151,6 +151,9 @@ impl Storage {
             let Ok(name) = entry.file_name().into_string() else {
                 return Ok(None);
             };
+            if crate::ignored_files::git_artifact(&entry)? {
+                continue;
+            }
             if !entry.file_type()?.is_dir()
                 || !(matches!(name.as_str(), "pack" | "info") || hex(&name, 2))
             {
@@ -160,6 +163,11 @@ impl Storage {
             for file in child_dir(&objects, &name)?.entries()? {
                 window.step();
                 let file = file?;
+                let filename = file.file_name();
+                let suffix = filename.to_str().filter(|s| hex(s, 38));
+                if suffix.is_none() && crate::ignored_files::git_artifact(&file)? {
+                    continue;
+                }
                 if !file.file_type()?.is_file() {
                     return Ok(None);
                 }
@@ -168,14 +176,11 @@ impl Storage {
                     return Ok(None);
                 }
                 if name == "pack" {
-                    storage.packs.insert(file.file_name(), stamp);
+                    storage.packs.insert(filename, stamp);
                 } else {
-                    let Ok(suffix) = file.file_name().into_string() else {
+                    let Some(suffix) = suffix.filter(|_| name != "info") else {
                         return Ok(None);
                     };
-                    if name == "info" || !hex(&suffix, 38) {
-                        return Ok(None);
-                    }
                     let id = Oid::from_str(&format!("{name}{suffix}"))?;
                     if fanout.insert(id, stamp).is_some() {
                         return Ok(None);
@@ -203,7 +208,11 @@ impl Storage {
             .is_some_and(|files| files.contains_key(id))
     }
 
-    fn extends(&self, old: &Self, range: &ObjectRange) -> bool {
+    pub(super) fn extends<'a>(
+        &self,
+        old: &Self,
+        mut protected: impl Iterator<Item = &'a Oid>,
+    ) -> bool {
         if self.objects != old.objects || self.config != old.config || self.packs != old.packs {
             return false;
         }
@@ -225,15 +234,21 @@ impl Storage {
         }
         old.packs.is_empty()
             || !added
-            || range
-                .ids
-                .iter()
-                .all(|id| old.contains_loose(id) || !self.contains_loose(id))
+            || protected.all(|id| old.contains_loose(id) || !self.contains_loose(id))
     }
 
-    pub(super) fn matches(&self, history: &Dir, range: &ObjectRange) -> Result<bool> {
+    pub(super) fn matches(&self, history: &Dir, selection: &GitHistorySelection) -> Result<bool> {
         // Receive imports new objects before its final worktree and ref check.
-        Ok(Self::read(history, Some(self))?.is_some_and(|current| current.extends(self, range)))
+        Ok(Self::read(history, Some(self))?.is_some_and(|current| {
+            current.extends(
+                self,
+                selection
+                    .range
+                    .ids
+                    .iter()
+                    .chain(selection.plugin_objects.iter()),
+            )
+        }))
     }
 }
 

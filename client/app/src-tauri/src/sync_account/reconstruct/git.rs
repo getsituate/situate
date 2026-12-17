@@ -22,8 +22,26 @@ impl GitWorkspace {
         history: WorkspaceHistory,
         staging: &Path,
     ) -> Result<Self, ReconstructionError> {
+        Self::open_or_reuse(history, staging, None)
+    }
+
+    pub(in crate::sync_account) fn open_or_reuse(
+        history: WorkspaceHistory,
+        staging: &Path,
+        same_trees: Option<WorkspaceRecords>,
+    ) -> Result<Self, ReconstructionError> {
         history.files().validate_checkout_paths()?;
-        let records = WorkspaceRecords::from_git(&history, staging)?;
+        let records = match same_trees {
+            Some(records)
+                if records
+                    .conversations
+                    .verify_into(std::io::sink())
+                    .unwrap_or(false) =>
+            {
+                records
+            }
+            _ => WorkspaceRecords::from_git(&history, staging)?,
+        };
         Ok(Self { history, records })
     }
 

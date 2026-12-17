@@ -862,6 +862,13 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     const receiver = await relay(paths.api);
     const mail = await relay(paths.mail);
     const reconnect = reconnectObservations(root);
+    const artifacts = [
+      ".gate.md.swp",
+      ".situate/history.git/objects/.DS_Store",
+      ".situate/conversations/.DS_Store",
+    ];
+    const source = join(root, "publisher", "Garden");
+    let writeStart;
     const bridge = await pairBridge(
       join(dirname(paths.api), "pair.sock"),
       { publisher, receiver },
@@ -912,12 +919,29 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
         },
         verifyDirectoryReceived: async () => {
           await verifyNewDirectory(await receiverWorkspace(root));
+          for (const path of artifacts) {
+            await writeFile(join(source, path), "local only", { flag: "wx" });
+          }
+          writeStart = performance.now();
         },
         verifyWriteReceived: async () => {
           const installed = await receiverWorkspace(root);
           assert.deepEqual(
             await readFile(join(installed, "gate.md")),
             Buffer.from(oneSidedGate),
+          );
+          const elapsed = Math.round(performance.now() - writeStart);
+          for (const path of artifacts) {
+            assert.equal(
+              await readFile(join(source, path), "utf8"),
+              "local only",
+            );
+            await assert.rejects(lstat(join(installed, path)), {
+              code: "ENOENT",
+            });
+          }
+          console.log(
+            `Existing file edit through verified peer read: ${elapsed} ms`,
           );
         },
       },
@@ -990,7 +1014,6 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
       bridge.verifyAuthorizationComplete();
       return;
     }
-    const source = join(root, "publisher", "Garden");
     const restoredFile = "after-restore.md";
     const expected = "Seeds.\n";
     for (const workspace of [source, await receiverWorkspace(root)]) {

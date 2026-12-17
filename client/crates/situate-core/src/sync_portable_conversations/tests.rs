@@ -308,6 +308,9 @@ fn installs_a_completed_continuation_without_removing_local_provider_details() {
     assert_eq!(fs::read(&local_file).unwrap(), b"unclassified local data");
     assert_eq!(snapshot(&receiver.storage()).0, base);
     fs::remove_file(local_file).unwrap();
+    let artifact = receiver.chat.join(".history.jsonl.swp");
+    fs::write(&artifact, b"local only").unwrap();
+    let mut editor = fs::OpenOptions::new().append(true).open(&artifact).unwrap();
 
     right
         .plan_live_change(&left, before, after, STREAM_LIMIT)
@@ -318,6 +321,8 @@ fn installs_a_completed_continuation_without_removing_local_provider_details() {
     let reopened = receiver.storage();
     confirm_conversation_addition(&reopened, after, STREAM_LIMIT).unwrap();
     assert_eq!(snapshot(&reopened).0, next);
+    std::io::Write::write_all(&mut editor, b" later").unwrap();
+    assert_eq!(fs::read(artifact).unwrap(), b"local only later");
     let installed = fs::read_to_string(receiver.chat.join("history.jsonl")).unwrap();
     assert!(installed.starts_with(&local));
     assert!(!installed.contains("SOURCE_DETAILS"));

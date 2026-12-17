@@ -22,6 +22,64 @@ fn extension(selection: &GitHistorySelection, previous: &GitHistoryRoots) -> Vec
 }
 
 #[test]
+fn local_artifacts_do_not_invalidate_verified_objects_or_become_refs() {
+    let (root, mut store) = fixture(&[("note.md", "old")]);
+    let staging = tempfile::tempdir().unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let read = |basis: &mut GitHistoryBasis| select(root.path(), staging.path(), basis);
+    let initial = read(&mut basis).unwrap();
+    let git = store.repo.path().to_owned();
+    let loose = format!(
+        "objects/{}/.object.swp",
+        &initial.roots().active.to_string()[..2]
+    );
+    for path in [
+        "objects/.DS_Store",
+        "objects/pack/Thumbs.db",
+        "objects/info/Desktop.ini",
+        &loose,
+        "refs/heads/.main.swo",
+    ] {
+        let path = git.join(path);
+        fs::write(&path, "local").unwrap();
+        let same = read(&mut basis).unwrap();
+        assert_eq!(HASH_READS.get(), 0, "{}", path.display());
+        assert_eq!(VISITS.get(), 0);
+        assert!(Arc::ptr_eq(&initial.range, &same.range));
+        fs::write(&path, "modified").unwrap();
+        assert!(store.git_selection_is_current(&same).unwrap());
+        assert_eq!(fs::read(path).unwrap(), b"modified");
+    }
+    fs::write(root.path().join(".note.md.swp"), "not portable").unwrap();
+    fs::write(root.path().join("note.md"), "edited").unwrap();
+    store.record_external_changes().unwrap();
+    read(&mut basis).unwrap();
+    assert_eq!(VISITS.get(), 1);
+    fs::write(git.join("refs/heads/main.lock"), "busy").unwrap();
+    assert!(read(&mut basis).is_err());
+}
+
+#[test]
+fn ignored_names_never_hide_unsupported_object_layouts() {
+    let (root, store) = fixture(&[("note.md", "old")]);
+    let stage = tempfile::tempdir().unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let read = |basis: &mut GitHistoryBasis| select(root.path(), stage.path(), basis);
+    let objects = store.repo.path().join("objects");
+    read(&mut basis).unwrap();
+    for file in ["unknown", "._main.lock"] {
+        fs::write(objects.join(file), "unexpected").unwrap();
+        assert!(read(&mut basis).unwrap().storage.is_none());
+        fs::remove_file(objects.join(file)).unwrap();
+    }
+    fs::create_dir(objects.join(".DS_Store")).unwrap();
+    assert!(read(&mut basis).unwrap().storage.is_none());
+    fs::remove_dir(objects.join(".DS_Store")).unwrap();
+    situate_host::unix_test_support::symlink("info", objects.join(".DS_Store")).unwrap();
+    assert!(!matches!(read(&mut basis), Ok(selection) if selection.storage.is_some()));
+}
+
+#[test]
 fn staging_reads_selected_history_without_copying_it_or_persisting_an_alternate() {
     let (workspace, store) = fixture(&[("note.md", "original")]);
     let stage = tempfile::tempdir().unwrap();

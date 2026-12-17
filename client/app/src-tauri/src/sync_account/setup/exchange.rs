@@ -29,7 +29,7 @@ use crate::{
         records::{RecordError, Records},
         recovery::{RecoveryError, RecoveryTarget, key_handoff::KEY_VAULT, load_exchange_member},
         upload::{
-            PrepareError, SealContext, WorkspaceCapture, capture_with_history,
+            CaptureBasis, PrepareError, SealContext, WorkspaceCapture, capture_with_history,
             publication::{
                 NewPublication, PublicationAttempt, PublicationError, coordinate_selected,
             },
@@ -96,10 +96,7 @@ impl OpenSession<'_> {
             .is_ok()
     }
 
-    fn capture(
-        &self,
-        history: &mut situate_core::content::GitHistoryBasis,
-    ) -> Result<WorkspaceCapture, PrepareError> {
+    fn capture(&self, basis: &mut CaptureBasis) -> Result<WorkspaceCapture, PrepareError> {
         // The selected history may be materialized for comparison outside the checkout.
         capture_with_history(
             self.workspaces,
@@ -107,7 +104,7 @@ impl OpenSession<'_> {
             self.authorization,
             self.quit_pending,
             &std::env::temp_dir(),
-            Some(history),
+            Some(basis),
         )
     }
 }
@@ -203,7 +200,7 @@ struct Caches {
     log: Option<verified::Cache>,
     files: Option<file_history::Basis>,
     workspace: Option<workspace::Basis>,
-    history: situate_core::content::GitHistoryBasis,
+    capture: CaptureBasis,
 }
 
 struct SourceSelection {
@@ -445,7 +442,7 @@ async fn exchange_bound(
         return Err(ExchangeError::Closed);
     }
     let capture = records
-        .prepare_unlocked(|| session.capture(&mut poll.cache.history))
+        .prepare_unlocked(|| session.capture(&mut poll.cache.capture))
         .await?
         .map_err(apply::capture_error)?;
     let previous_cache = poll.cache.log.take();
@@ -1067,7 +1064,7 @@ async fn exchange_bound(
                         ctx,
                         &data,
                         MAX_STAGED_BYTES,
-                        Some((&previous, &stage.git.history)),
+                        Some((&previous, &stage.git)),
                     ),
                     None => capture.seal_after(ctx, &data, &previous),
                 }

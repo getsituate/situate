@@ -131,7 +131,10 @@ pub(super) fn confirm(target: &Dir) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     for entry in aliases.entries()? {
-        sync_directory(&aliases.open_dir_nofollow(entry?.file_name())?)?;
+        let entry = entry?;
+        if !crate::ignored_files::local_artifact(&entry)? {
+            sync_directory(&aliases.open_dir_nofollow(entry.file_name())?)?;
+        }
     }
     sync_directory(&aliases)
 }

@@ -23,6 +23,10 @@ use std::{
 mod additions;
 mod basis;
 #[cfg(target_os = "macos")]
+mod inputs;
+#[cfg(target_os = "macos")]
+pub use inputs::{OwnerInputs, PluginBasis};
+#[cfg(target_os = "macos")]
 mod workspace_install;
 pub(crate) use additions::ResolvedAdditions;
 pub use basis::GitHistoryBasis;
@@ -362,6 +366,7 @@ impl HistorySource<'_> {
             deleted: verified.deleted,
             range: verified.range,
             storage: verified.storage,
+            plugin_objects: Arc::default(),
             staging,
         };
         self.validate_active_size(&selection.roots)?;
@@ -393,7 +398,7 @@ impl HistorySource<'_> {
         selection.binding.check_repo(self.repo)?;
         if let Some(storage) = &selection.storage {
             return Ok(matches
-                && storage.matches(self.history, &selection.range)?
+                && storage.matches(self.history, selection)?
                 && self.roots_match(selection)?);
         }
         Ok(matches)
@@ -514,6 +519,7 @@ pub struct GitHistorySelection {
     deleted: Arc<DeletedPreimages>,
     range: Arc<ObjectRange>,
     storage: Option<Arc<basis::Storage>>,
+    plugin_objects: Arc<[Oid]>,
     staging: PathBuf,
 }
 
@@ -544,9 +550,7 @@ impl GitHistorySelection {
             return Ok(None);
         };
         let history = Dir::open_ambient_dir(self.repo.path(), ambient_authority())?;
-        if !storage.matches(&history, &self.range)?
-            || read_roots(&self.repo, &history)? != self.roots
-        {
+        if !storage.matches(&history, self)? || read_roots(&self.repo, &history)? != self.roots {
             return Err(ContentError::Busy);
         }
         Ok(Some(&self.repo))
@@ -786,7 +790,7 @@ fn read_loose_refs(
         let name = entry.file_name().into_string().map_err(|_| invalid())?;
         let path = format!("{prefix}/{name}");
         let kind = entry.file_type()?;
-        if kind.is_file() && name.eq_ignore_ascii_case(".DS_Store") {
+        if crate::ignored_files::git_artifact(&entry)? && !git2::Reference::is_valid_name(&path) {
             continue;
         }
         if kind.is_dir()
@@ -1546,7 +1550,11 @@ fn retained_entry_id(
     let dir = child_dir(parent, name)?;
     let mut children = BTreeMap::new();
     for entry in dir.entries()? {
-        let name = entry?.file_name().into_string().map_err(|_| invalid())?;
+        let entry = entry?;
+        if crate::ignored_files::local_artifact(&entry)? {
+            continue;
+        }
+        let name = entry.file_name().into_string().map_err(|_| invalid())?;
         portable_name(&name)?;
         let id = retained_entry_id(&dir, &name, depth + 1, entries, remaining)?;
         if children.insert(name, id).is_some() {

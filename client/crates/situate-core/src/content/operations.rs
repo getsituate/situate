@@ -913,11 +913,15 @@ fn capture_entry(
         let dir = child_dir(parent, name)?;
         let mut names = Vec::new();
         for entry in dir.entries()? {
+            let entry = entry?;
+            if crate::ignored_files::local_artifact(&entry)? {
+                continue;
+            }
             if image.entries.len() + names.len() >= MAX_OPERATION_ENTRIES {
                 return Err(size_limit());
             }
             names.push(
-                entry?
+                entry
                     .file_name()
                     .into_string()
                     .map_err(|_| ContentError::InvalidPath)?,

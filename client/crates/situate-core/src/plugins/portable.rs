@@ -465,7 +465,7 @@ impl Records {
     }
 
     pub(crate) fn matches_staged_package(&self, dir: &Dir, id: &str) -> io::Result<bool> {
-        if !self.package_contains_only_portable_entries(dir, id)? {
+        if !self.check_package(dir, id, false)? {
             return Ok(false);
         }
         let prefix = format!("plugins/{id}");
@@ -493,9 +493,18 @@ impl Records {
         dir: &Dir,
         id: &str,
     ) -> io::Result<bool> {
-        fn check(dir: &Dir, parent: &str, paths: &HashSet<&str>) -> io::Result<bool> {
+        self.check_package(dir, id, true)
+    }
+
+    fn check_package(&self, dir: &Dir, id: &str, local: bool) -> io::Result<bool> {
+        fn check(dir: &Dir, parent: &str, paths: &HashSet<&str>, local: bool) -> io::Result<bool> {
             for entry in dir.entries()? {
                 let entry = entry?;
+                // Only an installed package is retained in local recovery.
+                // A staged package must match its verified inventory exactly.
+                if local && crate::ignored_files::git_artifact(&entry)? {
+                    continue;
+                }
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else {
                     return Ok(false);
@@ -534,23 +543,32 @@ impl Records {
                 {
                     return Ok(false);
                 }
-                if metadata.is_dir() && !check(&dir.open_dir_nofollow(name)?, &path, paths)? {
+                if metadata.is_dir() && !check(&dir.open_dir_nofollow(name)?, &path, paths, local)?
+                {
                     return Ok(false);
                 }
             }
             Ok(true)
         }
         let paths = self.0.iter().map(|entry| entry.path.as_str()).collect();
-        check(dir, &format!("plugins/{id}"), &paths)
+        check(dir, &format!("plugins/{id}"), &paths, local)
     }
 
     pub(crate) fn capture(root: &Path, include_activation: bool) -> io::Result<Self> {
+        Self::capture_tracking(root, include_activation, |_| {})
+    }
+
+    pub(crate) fn capture_tracking(
+        root: &Path,
+        include_activation: bool,
+        track: impl FnMut(git2::Oid),
+    ) -> io::Result<Self> {
         let workspace = std::path::absolute(root)?;
         let root = storage::workspace(&workspace).map_err(io::Error::other)?;
         let marker = root.open_dir_nofollow(".situate")?;
         let (mut records, mut deleted) =
             Self::scan_workspace(&marker, include_activation, Projection::Transport)?;
-        records.normalize_histories(&marker, &workspace.join(".situate"))?;
+        records.normalize_histories(&marker, &workspace.join(".situate"), track)?;
         records.0.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         if !deleted.is_empty() {
             let required = marker.open_dir_nofollow("plugins")?;
@@ -573,11 +591,7 @@ impl Records {
         Ok(records)
     }
 
-    fn scan_workspace(
-        marker: &Dir,
-        include_activation: bool,
-        projection: Projection,
-    ) -> io::Result<(Self, HashSet<String>)> {
+    pub(crate) fn has_packages(marker: &Dir) -> io::Result<bool> {
         let mut plugins = false;
         for entry in marker.entries()? {
             let entry = entry?;
@@ -602,6 +616,15 @@ impl Records {
                 }
             }
         }
+        Ok(plugins)
+    }
+
+    fn scan_workspace(
+        marker: &Dir,
+        include_activation: bool,
+        projection: Projection,
+    ) -> io::Result<(Self, HashSet<String>)> {
+        let plugins = Self::has_packages(marker)?;
         let mut records = Self(vec![]);
         let mut deleted = HashSet::new();
         if plugins {

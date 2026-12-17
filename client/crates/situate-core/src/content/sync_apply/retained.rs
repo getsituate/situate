@@ -62,6 +62,9 @@ pub(in crate::content) fn verify_unchanged(history: &Dir, repo: &git2::Repositor
     for item in retained.entries()? {
         window.step();
         let item = item?;
+        if crate::ignored_files::local_artifact(&item)? {
+            continue;
+        }
         let name = item.file_name().into_string().map_err(|_| invalid())?;
         let Some(id) = uuid::Uuid::parse_str(&name).ok() else {
             return Err(invalid());

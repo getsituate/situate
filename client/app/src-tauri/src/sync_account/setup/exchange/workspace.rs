@@ -94,7 +94,11 @@ pub(super) async fn stage(
         return records
             .prepare_unlocked(|| {
                 cached.git.history.recheck(&roots, log.git_targets())?;
-                let git = GitWorkspace::open(cached.git.history, cached.private.path())?;
+                let git = GitWorkspace::open_or_reuse(
+                    cached.git.history,
+                    cached.private.path(),
+                    Some(cached.git.records),
+                )?;
                 Ok::<_, ReconstructionError>(Stage { git, pin, ..cached })
             })
             .await?
@@ -109,8 +113,9 @@ pub(super) async fn stage(
         release(records, Some(lease)).await;
         let result = records
             .prepare_unlocked(|| {
-                let (history, private) = match previous.take() {
+                let (history, private, reusable) = match previous.take() {
                     Some(b) => {
+                        let trees = b.git.history.owner_trees();
                         let Ok(history) = workspace::extend(
                             b.git.history,
                             packs,
@@ -120,7 +125,8 @@ pub(super) async fn stage(
                         ) else {
                             return Ok(None);
                         };
-                        (history, b.private)
+                        let records = (history.owner_trees() == trees).then_some(b.git.records);
+                        (history, b.private, records)
                     }
                     None => {
                         let private =
@@ -132,10 +138,10 @@ pub(super) async fn stage(
                             PACK_LIMITS,
                             private.path(),
                         )?;
-                        (history, private)
+                        (history, private, None)
                     }
                 };
-                let git = GitWorkspace::open(history, private.path())?;
+                let git = GitWorkspace::open_or_reuse(history, private.path(), reusable)?;
                 Ok::<_, ReconstructionError>(Some(Stage {
                     git,
                     private,
