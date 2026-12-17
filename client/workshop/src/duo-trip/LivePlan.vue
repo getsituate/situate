@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useId } from "vue";
 import { SituateButton, SituateIcon, SituateTextarea } from "../ui";
 import {
   copy,
@@ -11,6 +12,7 @@ import ScheduleList from "./ScheduleList.vue";
 import bend from "../brand/bend/svg/rest-welcome.svg";
 defineProps<{ trip: Trip; side: Side }>();
 const emit = defineEmits<{ action: [action: TripAction] }>();
+const noteId = useId();
 const c = copy.work;
 </script>
 
@@ -61,9 +63,10 @@ const c = copy.work;
       <ScheduleList v-if="trip.completed" :count="trip.completed" />
       <p v-else class="meta">{{ c.empty }}</p>
     </div>
-    <label class="note"
+    <label :for="noteId" class="note"
       >{{ c.note }}
       <SituateTextarea
+        :id="noteId"
         rows="4"
         :placeholder="c.placeholder"
         :model-value="trip.note"

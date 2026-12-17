@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -18,10 +19,18 @@ import {
 } from "./test-native-ios.mjs";
 
 function inventory() {
+  const cli = [
+    "/opt/homebrew/bin/xcodebuildmcp",
+    "/usr/local/bin/xcodebuildmcp",
+  ].find(existsSync);
+  if (!cli)
+    throw new Error(
+      "Install xcodebuildmcp with Homebrew to list iOS simulators.",
+    );
   try {
     const result = JSON.parse(
       execFileSync(
-        "xcodebuildmcp",
+        cli,
         ["simulator-management", "list", "--enabled", "--output", "json"],
         { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] },
       ),
@@ -112,7 +121,7 @@ function requireStopped(target, execute) {
       "Cannot verify whether Situate is running on the simulator.",
     );
   for (const line of lines) {
-    const row = /^\s*(-|\d+)\s+-?\d+\s+(.+)$/.exec(line);
+    const row = /^(-|\d+)\s+-?\d+\s+(\S.*)$/.exec(line.trim());
     if (!row) throw new Error("Cannot read the simulator process list.");
     const [, pid, label] = row;
     if (pid !== "-" && label.split("[")[0].split(":").at(-1) === target.bundle)
@@ -167,7 +176,7 @@ function loadRegistry(directory) {
   // JSON.parse silently drops earlier entries with the same key. Reject them
   // before replacing a registry that the app itself would refuse to open.
   const check = spawnSync(
-    "python3",
+    "/usr/bin/python3",
     [
       "-I",
       "-c",

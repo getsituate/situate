@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, useId } from "vue";
 import {
   SituateButton,
   SituateCheckbox,
@@ -19,6 +19,8 @@ import tray from "../brand/assets/paper-tray.svg";
 
 const props = defineProps<{ trip: Trip; side: Side }>();
 const emit = defineEmits<{ action: [action: TripAction] }>();
+const taskId = useId();
+const reminderId = useId();
 const c = copy.collect;
 const dragType = "application/x-situate-trip-source";
 const over = ref(false);
@@ -82,8 +84,14 @@ function toggle(source: Source) {
   >
     <template v-if="trip.checklist">
       <h2>{{ c.checklist }}</h2>
-      <label v-for="id in trip.selected" :key="id" class="task">
+      <label
+        v-for="id in trip.selected"
+        :key="id"
+        class="task"
+        :for="`${taskId}-${id}`"
+      >
         <SituateCheckbox
+          :id="`${taskId}-${id}`"
           :checked="trip.checked.includes(id)"
           @change="emit('action', { type: 'check', key: id })"
         />
@@ -114,9 +122,10 @@ function toggle(source: Source) {
           }}<SituateIcon name="close" />
         </button>
       </div>
-      <label class="note"
+      <label class="note" :for="reminderId"
         >{{ c.reminder }}
         <SituateInput
+          :id="reminderId"
           :model-value="trip.note"
           :placeholder="c.placeholder"
           @update:model-value="

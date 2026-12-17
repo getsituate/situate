@@ -4,13 +4,11 @@ import { copy, times, workSteps } from "./model";
 
 const props = defineProps<{ count?: number; call?: string }>();
 const rows = computed(() => {
-  const events = workSteps
-    .slice(0, props.count)
-    .map((id, index) => ({
-      id: String(id),
-      time: times[id],
-      label: copy.work.steps[index],
-    }));
+  const events = workSteps.slice(0, props.count).map((id, index) => ({
+    id: String(id),
+    time: times[id],
+    label: copy.work.steps[index],
+  }));
   if (props.call)
     events.push({ id: "call", time: props.call, label: copy.table.call });
   return events.sort((a, b) => a.time.localeCompare(b.time));

@@ -913,6 +913,14 @@ test("registration leaves a running app alone, including a launch during creatio
     ),
     /Cannot verify/,
   );
+  await assert.rejects(
+    run("Malformed", "template", (...args) =>
+      args[0] === "cargo"
+        ? execute(...args)
+        : { status: 0, stdout: "PID Status Label\n123 0     \n456 0 Other" },
+    ),
+    /Cannot read the simulator process list/,
+  );
   assert.equal(generated.length, 0);
   await assert.rejects(
     run("Existing", "template", (...args) => {

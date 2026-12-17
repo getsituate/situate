@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { useId } from "vue";
 import { SituateCheckbox, SituateTextarea } from "../ui";
 import { copy, type Trip, type Side, type TripAction } from "./model";
 import map from "../brand/assets/folded-map.svg";
 defineProps<{ trip: Trip; side: Side }>();
 const emit = defineEmits<{ action: [action: TripAction] }>();
+const taskId = useId();
 const c = copy.desk;
 </script>
 
@@ -13,8 +15,14 @@ const c = copy.desk;
     <p class="meta">{{ copy.city }} · {{ copy.date }}</p>
     <h2>{{ c.heading }}</h2>
     <div class="tasks">
-      <label v-for="(task, index) in c.items" :key="task" class="task">
+      <label
+        v-for="(task, index) in c.items"
+        :key="task"
+        class="task"
+        :for="`${taskId}-${index}`"
+      >
         <SituateCheckbox
+          :id="`${taskId}-${index}`"
           :checked="trip.checked.includes(String(index))"
           @change="emit('action', { type: 'check', key: String(index) })"
         />

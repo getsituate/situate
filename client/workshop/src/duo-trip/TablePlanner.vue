@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { useId } from "vue";
 import { SituateButton, SituateIcon, SituateInput } from "../ui";
 import { copy, type Side, type Trip, type TripAction } from "./model";
 import ScheduleList from "./ScheduleList.vue";
 defineProps<{ trip: Trip; side: Side }>();
 const emit = defineEmits<{ action: [action: TripAction] }>();
+const timeId = useId();
 const c = copy.table;
 </script>
 
@@ -46,9 +48,10 @@ const c = copy.table;
       </template>
       <template v-else>
         <p v-if="trip.voice === 'review'">{{ c.transcript }}</p>
-        <label
+        <label :for="timeId"
           >{{ c.time }}
           <SituateInput
+            :id="timeId"
             type="time"
             :model-value="trip.proposedTime"
             @update:model-value="
