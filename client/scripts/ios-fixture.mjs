@@ -146,6 +146,7 @@ function validLocations(list) {
       (item) =>
         item?.id &&
         item.handle &&
+        Object.keys(item).length === 5 &&
         ["id", "handle", "name", "kind", "display"].every(
           (key) => typeof item[key] === "string",
         ),
@@ -160,11 +161,32 @@ function loadRegistry(directory) {
   if (!info) return { version: 1, known: [], restore: [] };
   if (!info.isFile() || info.nlink !== 1)
     throw new Error("Unsafe simulator workspace list.");
-  const registry = JSON.parse(
-    new TextDecoder("utf-8", { fatal: true }).decode(regularBytes(path)),
+  const source = new TextDecoder("utf-8", { fatal: true }).decode(
+    regularBytes(path),
   );
+  // JSON.parse silently drops earlier entries with the same key. Reject them
+  // before replacing a registry that the app itself would refuse to open.
+  const check = spawnSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      `
+import json, sys
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("Duplicate workspace field")
+json.loads(sys.stdin.buffer.read(), object_pairs_hook=unique)
+`,
+    ],
+    { input: source },
+  );
+  if (check.status !== 0)
+    throw new Error("Cannot validate simulator workspace list.");
+  const registry = JSON.parse(source);
   if (
     registry?.version !== 1 ||
+    Object.keys(registry).length !== 3 ||
     !validLocations(registry.known) ||
     !validLocations(registry.restore)
   )

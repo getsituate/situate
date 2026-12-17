@@ -938,6 +938,9 @@ test("invalid registry data, generation failure and linked folders never replace
     "{",
     '{"version":2,"known":[],"restore":[]}',
     '{"version":1,"known":[],"restore":[{}]}',
+    '{"version":1,"known":[{}],"known":[],"restore":[]}',
+    '{"version":1,"known":[],"restore":[],"extra":false}',
+    String.raw`{"version":1,"known":[{"id":"a","\u0069d":"b","handle":"a","kind":"local","name":"A","display":"A"}],"restore":[]}`,
   ]) {
     writeFileSync(registry, invalid);
     await assert.rejects(run("Skip"));
