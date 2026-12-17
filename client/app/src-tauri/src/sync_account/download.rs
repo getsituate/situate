@@ -173,7 +173,15 @@ pub(super) async fn stage_verified_revision(
     let context = log.manifest_head().ok_or(RecoveryError::Unconfirmed)?;
     let bytes = read_manifest_unit(records, log).await?;
     let inventory = open_inventory(&context, key, &bytes, max_staged_bytes)?;
-    stage_inventory(records, data, log, pin, &inventory, max_staged_bytes).await
+    stage_inventory(
+        records,
+        data,
+        log,
+        pin,
+        &inventory,
+        DownloadPurpose::NewFolder { max_staged_bytes },
+    )
+    .await
 }
 
 pub(in crate::sync_account) async fn read_manifest_unit(
@@ -209,12 +217,23 @@ pub(in crate::sync_account) fn open_inventory<'a>(
     Ok(inventory)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DownloadPurpose {
+    NewFolder {
+        max_staged_bytes: u64,
+    },
+    #[cfg(target_os = "macos")]
+    Exchange,
+}
+
 struct DownloadStage {
     protection: Protection,
     budget: u64,
     staging: Arc<tempfile::TempDir>,
     #[cfg(target_os = "macos")]
     cache: Option<Arc<cache::UnitCache>>,
+    #[cfg(target_os = "macos")]
+    purpose: DownloadPurpose,
 }
 
 impl DownloadStage {
@@ -223,7 +242,7 @@ impl DownloadStage {
         data: &Path,
         log: &VerifiedLog,
         inventory: &AuthenticatedInventory<'_>,
-        max_staged_bytes: u64,
+        purpose: DownloadPurpose,
     ) -> Result<Self, DownloadError> {
         let protection =
             Protection::acquire(records, *log.scope(), inventory.manifest().revision).await?;
@@ -243,7 +262,15 @@ impl DownloadStage {
         );
         Ok(Self {
             protection,
-            budget: max_staged_bytes.min(MAX_STAGED_BYTES),
+            budget: match purpose {
+                DownloadPurpose::NewFolder { max_staged_bytes } => {
+                    max_staged_bytes.min(MAX_STAGED_BYTES)
+                }
+                #[cfg(target_os = "macos")]
+                DownloadPurpose::Exchange => MAX_STAGED_BYTES,
+            },
+            #[cfg(target_os = "macos")]
+            purpose,
             staging,
             #[cfg(target_os = "macos")]
             cache,
@@ -259,17 +286,7 @@ impl DownloadStage {
         byte_length: u64,
     ) -> Result<AssembledPayload, DownloadError> {
         let plan = inventory.plan(descriptor, self.budget)?;
-        let payload = assemble(
-            records,
-            *log.scope(),
-            log.record().epoch,
-            &self.staging,
-            plan,
-            &mut self.protection,
-            #[cfg(target_os = "macos")]
-            self.cache.as_ref(),
-        )
-        .await?;
+        let payload = assemble(records, log, self, plan).await?;
         self.budget -= byte_length;
         Ok(payload)
     }
@@ -306,7 +323,8 @@ pub(super) async fn stage_git_packs(
     inventory: &AuthenticatedInventory<'_>,
     start: usize,
 ) -> Result<(Vec<AuthenticatedPack>, DownloadLease), DownloadError> {
-    let mut stage = DownloadStage::open(records, data, log, inventory, MAX_STAGED_BYTES).await?;
+    let mut stage =
+        DownloadStage::open(records, data, log, inventory, DownloadPurpose::Exchange).await?;
     let packs = stage.packs(records, log, inventory, start).await?;
     Ok((packs, stage.protection.lease))
 }
@@ -317,10 +335,10 @@ pub(in crate::sync_account) async fn stage_inventory(
     log: &VerifiedLog,
     _pin: Pin,
     inventory: &AuthenticatedInventory<'_>,
-    max_staged_bytes: u64,
+    purpose: DownloadPurpose,
 ) -> Result<StagedRevision, DownloadError> {
     let manifest = inventory.manifest();
-    let mut stage = DownloadStage::open(records, data, log, inventory, max_staged_bytes).await?;
+    let mut stage = DownloadStage::open(records, data, log, inventory, purpose).await?;
     let packs = stage.packs(records, log, inventory, 0).await?;
     let mut exports = Vec::with_capacity(manifest.exports.len());
     for (index, export) in manifest.exports.iter().enumerate() {
@@ -360,21 +378,24 @@ pub(in crate::sync_account) async fn stage_inventory(
 
 async fn assemble(
     records: &Records<'_>,
-    scope: Scope,
-    epoch: std::num::NonZeroU64,
-    staging: &Arc<tempfile::TempDir>,
+    log: &VerifiedLog,
+    stage: &mut DownloadStage,
     plan: situate_sync_protocol::assembly::PayloadPlan,
-    protection: &mut Protection,
-    #[cfg(target_os = "macos")] cache: Option<&Arc<cache::UnitCache>>,
 ) -> Result<AssembledPayload, DownloadError> {
-    let directory = Arc::clone(staging);
+    let directory = Arc::clone(&stage.staging);
+    let epoch = log.record().epoch;
+    #[cfg(target_os = "macos")]
+    let cache = stage.cache.as_ref();
     let mut assembly = records
         .prepare_selected(move || plan.begin(directory.path()))
         .await??;
     while let Some(&reference) = assembly.next_unit() {
-        protection.renew(records).await?;
+        stage.protection.renew(records).await?;
         #[cfg(target_os = "macos")]
-        if let Some(cache) = cache.filter(|_| assembly.next_reuses_unit()) {
+        if let Some(cache) = cache.filter(|_| {
+            matches!(stage.purpose, DownloadPurpose::NewFolder { .. })
+                || assembly.next_reuses_unit()
+        }) {
             let cache = cache.clone();
             if let Some(sealed) = records
                 .prepare_selected(move || cache.read(epoch, reference))
@@ -387,7 +408,7 @@ async fn assemble(
             }
         }
         let sealed = records
-            .read_retained_unit(scope, epoch, &reference)
+            .read_retained_unit(*log.scope(), epoch, &reference)
             .await
             .map_err(|error| match error {
                 RecordError::Rejected(reqwest::StatusCode::NOT_FOUND) => {

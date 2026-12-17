@@ -33,9 +33,9 @@ Keep the workspace open on the first Mac if you’ll use it to approve the secon
 . Compare the verification code shown on both Macs. Only if the codes match, select *Codes match* on the second Mac and *Approve: codes match* on the first. If they differ, select *Codes don’t match* or *Decline*. The verification code is for this request, not the email sign-in code or the recovery key.
 . On the second Mac, choose where to save the new workspace folder and select *Download and open*. When it opens, check for a note or file you know has already synced. The download does not overwrite your existing workspace folders.
 
-If approval is unconfirmed, select the same workspace and use *Check approval* when offered before sending a new request. If the download is interrupted, use *Resume download* to continue at the same location.
+If approval is unconfirmed, select the same workspace and use *Check approval* when offered before sending a new request.
 
-If you’ve already downloaded this workspace on this Mac, choose *Open existing workspace* to keep working with your local changes. To start from the online copy instead, choose *Download a new copy* and select a different folder. Unsynced changes stay in the original folder.
+If the download fails, check whether the folder already exists. You can open an existing folder from the workspace chooser. To start a new download, choose an unused folder name and select *Download and open*. The new copy contains only synced changes.
 
 [[recovery-key]]
 == Keep a recovery key for this workspace

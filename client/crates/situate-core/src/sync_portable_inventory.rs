@@ -27,9 +27,8 @@ mod assembly;
 pub(crate) use assembly::is_private_stage;
 #[cfg(target_os = "macos")]
 pub use assembly::{
-    CompleteWorkspace, DownloadBinding, InstallError, InstalledAdmission, InstalledWorkspace,
-    NewWorkspaceFolder, WorkspaceReservation, current_download, published_installation,
-    recover_installation, retire_unpublished_installation,
+    CompleteWorkspace, InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder,
+    WorkspaceReservation,
 };
 
 const MARKER: &str = ".situate";

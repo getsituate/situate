@@ -1200,7 +1200,7 @@ test("expired, mismatched and declined requests leave the workspace locked", asy
   ).toBeVisible();
 });
 
-test("recovery key can unlock directly and an interrupted download resumes to the chosen folder", async ({
+test("recovery key unlocks directly and a failed download returns to folder selection", async ({
   page,
 }, info) => {
   const preview = await open(
@@ -1234,14 +1234,9 @@ test("recovery key can unlock directly and an interrupted download resumes to th
     name: "Download interrupted",
   });
   await interrupted.getByRole("button", { name: "Dismiss" }).click();
-  await expect(
-    preview.getByRole("heading", { name: "Download paused" }),
-  ).toBeVisible();
+  await expect(preview.getByRole("button", { name: /^Save in/ })).toBeFocused();
   await expect(path).toBeVisible();
-  const resume = preview.getByRole("button", { name: "Resume download" });
-  await expect(resume).toBeFocused();
-  await preview.screenshot({ path: info.outputPath("download-paused.png") });
-  await resume.press("Enter");
+  await preview.getByRole("button", { name: "Download and open" }).click();
   await expect(
     preview.getByRole("progressbar", { name: "Downloading workspace" }),
   ).toBeVisible();

@@ -968,7 +968,8 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
             scenario.identify(&mut tls).await;
             scenario.send_committed_page(&mut tls).await;
             scenario.send_manifest(&mut tls).await;
-            for unit in &scenario.units {
+            // The manifest is always fresh. Only authenticated ciphertext survives the failed stage.
+            for unit in &scenario.units[usize::from(cfg!(target_os = "macos"))..] {
                 scenario.send_unit(&mut tls, unit).await;
             }
         },

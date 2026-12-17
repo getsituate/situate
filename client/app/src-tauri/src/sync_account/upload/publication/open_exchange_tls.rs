@@ -587,15 +587,10 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
-async fn restore_finishes_the_published_revision_after_a_successor_is_pinned() {
-    use crate::sync_account::{
-        download::stage_member_revision,
-        recovery::{confirm_content_key, load_verified_member, verify_installed_baseline},
-        restore_ipc::finish_install,
-    };
-    use situate_core::sync_portable_inventory::{
-        InstallError, NewWorkspaceFolder, recover_installation,
-    };
+async fn a_fresh_download_after_rename_installs_the_current_head_and_leaves_the_first_folder_alone()
+{
+    use crate::sync_account::{download::stage_member_revision, restore_ipc::finish_install};
+    use situate_core::sync_portable_inventory::NewWorkspaceFolder;
 
     let mut s = Scenario::new(false);
     let source = Source::new();
@@ -642,154 +637,70 @@ async fn restore_finishes_the_published_revision_after_a_successor_is_pinned() {
     let parent = tempfile::tempdir().unwrap();
     let parent = parent.path().canonicalize().unwrap();
     let folder = NewWorkspaceFolder::select(&parent, "Restored").unwrap();
-    let (installed, expected) = staged
+    let (first_copy, installed, _) = staged
         .unwrap()
         .reconstruct(data, VERSION)
         .unwrap()
         .assemble()
         .unwrap()
-        .install_new_folder(target, &folder)
+        .install_copy(data, target, &CONTENT_KEY, &*vault, &folder)
         .unwrap();
     let restored = installed.path().to_owned();
     let old = *installed.pin();
-    // Lose the in-memory baseline and open handles after rename, before attachment.
+    assert_ne!(first_copy.binding, target.binding);
+    assert!(!installed.recovery_root().join("install-v1.json").exists());
+    // Simulate process loss after rename, before recording the baseline.
     drop(installed);
     assert_eq!(read_integrated(data, old.scope).unwrap(), None);
     assert!(!data.join("sync-bindings-v1").exists());
     fs::write(restored.join("Garden.md"), b"Keep local edits").unwrap();
 
-    let (selected, ()) = tokio::join!(
-        records().select_owner(target.scope, target.device),
-        s.identify(&mut tls)
-    );
-    let selected = selected.unwrap();
-    let verify_download = |receipt| {
-        crate::sync_account::recovery::verified_download_key(
-            &selected,
-            vault.clone(),
-            data,
-            target,
-            Some(receipt),
-        )
-    };
-    let (verified, ()) = tokio::join!(verify_download(old), async {
-        s.send_log(&mut tls, Some(&later)).await;
-        retained(&mut tls, s.scope, &successor, false).await;
-    });
-    let (saved, latest, _) = verified.unwrap();
-    assert!(saved == old);
-    assert_eq!(latest.head_revision, Some([20; 32]));
-    assert!(pins.load().unwrap() == old);
-    let (current, ()) = tokio::join!(
+    let (fresh, ()) = tokio::join!(
+        stage_member_revision(records(), vault.clone(), data, target, 1 << 20),
         async {
-            let (log, key, pin) = load_verified_member(&selected, vault.clone(), data, target)
-                .await
-                .unwrap();
-            confirm_content_key(&selected, &log, &key.content_key)
-                .await
-                .unwrap();
-            (log, key, pin)
-        },
-        async {
+            s.identify(&mut tls).await;
             s.send_log(&mut tls, Some(&later)).await;
-            retained(&mut tls, s.scope, &successor, false).await;
-        }
+            retained(&mut tls, s.scope, &successor, true).await;
+        },
     );
-    let (log, key, authorized) = current;
-    assert_eq!(authorized.head_revision, Some([20; 32]));
-    assert!(pins.load().unwrap() == authorized);
-    let match_receipt = || recover_installation(data, &authorized, &folder).unwrap();
-    let installed = match_receipt();
-    assert!(*installed.pin() == old);
-
-    let mismatched = Pin {
-        entry_hash: [42; 32],
-        ..old
-    };
-    let (unproven_download, ()) = tokio::join!(
-        verify_download(mismatched),
-        s.send_log(&mut tls, Some(&later)),
-    );
-    assert!(matches!(
-        unproven_download,
-        Err(crate::sync_account::recovery::RecoveryError::PinMismatch)
-    ));
-    let (unproven, ()) = tokio::join!(
-        verify_installed_baseline(&selected, mismatched, authorized, &log, &key.content_key),
-        s.send_log(&mut tls, Some(&later)),
-    );
-    assert!(matches!(
-        unproven,
-        Err(crate::sync_account::recovery::RecoveryError::PinMismatch)
-    ));
-
-    let baseline = || verify_installed_baseline(&selected, old, authorized, &log, &key.content_key);
-    let (unknown, ()) = tokio::join!(baseline(), async {
-        // A signed prefix is insufficient if it does not reach the authorized tip.
-        s.send_log(&mut tls, None).await;
-        retained(&mut tls, s.scope, &original, false).await;
-    });
-    assert!(matches!(
-        unknown,
-        Err(crate::sync_account::recovery::RecoveryError::Unconfirmed)
-    ));
-    assert_eq!(read_integrated(data, old.scope).unwrap(), None);
-    assert!(!data.join("sync-bindings-v1").exists());
-
-    let (baseline, ()) = tokio::join!(baseline(), async {
-        s.send_log(&mut tls, Some(&later)).await;
-        retained(&mut tls, s.scope, &original, false).await;
-    });
-    let baseline = baseline.unwrap();
-    assert_eq!(baseline, expected);
-    assert_eq!(baseline.head.revision, [10; 32]);
-
-    let moved = parent.join("Moved");
-    fs::rename(&restored, &moved).unwrap();
-    fs::create_dir(&restored).unwrap();
-    fs::write(restored.join("Garden.md"), b"Separate workspace").unwrap();
-    assert!(matches!(
-        recover_installation(data, &authorized, &folder),
-        Err(InstallError::PublicationUnconfirmed(_))
-    ));
-    assert!(
-        finish_install(
-            &installed,
-            target,
-            &authorized,
-            baseline,
-            || panic!("wrong directory"),
-            |_| panic!("wrong directory")
-        )
-        .is_err()
-    );
-    assert_eq!(read_integrated(data, old.scope).unwrap(), None);
-    assert!(!data.join("sync-bindings-v1").exists());
+    let other = NewWorkspaceFolder::select(&parent, "New folder").unwrap();
+    let (copy, installed, baseline) = fresh
+        .unwrap()
+        .reconstruct(data, VERSION)
+        .unwrap()
+        .assemble()
+        .unwrap()
+        .install_copy(data, target, &CONTENT_KEY, &*vault, &other)
+        .unwrap();
+    assert_ne!(first_copy.binding, copy.binding);
+    assert_ne!(target.binding, copy.binding);
+    assert_eq!(installed.pin().head_revision, Some([20; 32]));
+    assert_eq!(pins.load().unwrap().head_revision, Some([20; 32]));
     assert_eq!(
-        fs::read(restored.join("Garden.md")).unwrap(),
-        b"Separate workspace"
+        *key_handoff::load_pinned(&*vault, installed.pin()).unwrap(),
+        CONTENT_KEY
     );
-    fs::rename(&restored, parent.join("Separate")).unwrap();
-    fs::rename(&moved, &restored).unwrap();
-
-    let opened = std::cell::Cell::new(false);
     finish_install(
-        &match_receipt(),
-        target,
-        &authorized,
+        &installed,
+        copy,
         baseline,
         || Ok(()),
         |admission| {
-            assert!(*admission.pin() == old);
             assert!(data.join("sync-bindings-v1").exists());
-            opened.set(true);
+            assert_eq!(
+                fs::read(admission.path().join("Successor.md")).unwrap(),
+                b"Not installed yet"
+            );
             Ok(())
         },
     )
     .unwrap();
-    assert!(opened.get());
-    assert_eq!(read_integrated(data, old.scope).unwrap(), Some(expected));
-    assert!(pins.load().unwrap() == authorized);
+    assert_eq!(
+        read_integrated(data, copy.pin_scope()).unwrap(),
+        Some(baseline)
+    );
+    assert!(PinStore::open(data, old.scope).unwrap().load().unwrap() == old);
+    assert_eq!(read_integrated(data, old.scope).unwrap(), None);
     assert_eq!(
         fs::read(restored.join("Garden.md")).unwrap(),
         b"Keep local edits"
@@ -968,6 +879,25 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         retained(&mut tls, s.scope, &manifest, false).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    // The local receipt must still allow a log-only poll after journal recovery.
+    poll.remote_only = true;
+    let (result, ()) = tokio::join!(run(false, &mut poll), async {
+        s.identify(&mut tls).await;
+        let tip = committed.hash(&s.scope);
+        let request = RecoveryLogRequest::new(s.scope, Some(tip), 1, None).unwrap();
+        let page = RecoveryLogPage {
+            tip,
+            entries: vec![],
+        };
+        reply(
+            &mut tls,
+            &request.encode(),
+            &record_reply(&page.encode(request).unwrap()),
+        )
+        .await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::RemoteCurrent));
+    poll.remote_only = false;
     storage
         .create_conversation("later", "Keep this local edit")
         .unwrap();

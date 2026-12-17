@@ -1,10 +1,7 @@
 use super::*;
-use crate::sync_account::{
-    download::{release, stage_git_packs},
-    upload::WorkspaceRecords,
-};
+use crate::sync_account::upload::WorkspaceRecords;
 use situate_core::sync_git_snapshot::workspace::{self, WorkspaceHistory};
-use situate_sync_protocol::{VerifiedLog, manifest::Manifest};
+use situate_sync_protocol::manifest::Manifest;
 
 pub(in crate::sync_account) fn roots(
     manifest: &Manifest,
@@ -26,7 +23,7 @@ impl GitWorkspace {
         staging: &Path,
     ) -> Result<Self, ReconstructionError> {
         history.files().validate_checkout_paths()?;
-        let (records, _) = WorkspaceRecords::from_git(&history, staging, None)?;
+        let records = WorkspaceRecords::from_git(&history, staging)?;
         Ok(Self { history, records })
     }
 
@@ -110,56 +107,4 @@ pub(super) fn restore(
         git.detach(recipient, revision.pin, head, reservation, None)?,
         identical,
     ))
-}
-
-fn recovery_error(error: DownloadError) -> RecoveryError {
-    match error {
-        DownloadError::Transport(error) => RecoveryError::Transport(error),
-        DownloadError::Recovery(error) => error,
-        _ => RecoveryError::Unconfirmed,
-    }
-}
-
-// A rename can finish before the installation cursor is saved. The old manifest
-// still names that exact checkout, even after the current packs were replaced.
-pub(super) async fn installed_domains(
-    records: &Records<'_>,
-    original: &VerifiedLog,
-    current: &VerifiedLog,
-    key: &[u8; 32],
-    installed: &Manifest,
-) -> Result<situate_core::sync_reconciliation::OwnerStates, RecoveryError> {
-    if !current.git_targets().starts_with(original.git_targets()) {
-        return Err(RecoveryError::PinMismatch);
-    }
-    let context = current.manifest_head().ok_or(RecoveryError::Unconfirmed)?;
-    let bytes = read_manifest_unit(records, current)
-        .await
-        .map_err(recovery_error)?;
-    let inventory =
-        open_inventory(&context, key, &bytes, MAX_STAGED_BYTES).map_err(recovery_error)?;
-    let private =
-        super::super::portable::staging_dir(&std::env::temp_dir(), "situate-restore-history-")?;
-    let (packs, lease) = stage_git_packs(records, private.path(), current, &inventory, 0)
-        .await
-        .map_err(recovery_error)?;
-    let result = records
-        .prepare_unlocked(|| {
-            let history = workspace::stage(
-                packs,
-                &roots(inventory.manifest())?,
-                current.git_targets(),
-                PACK_LIMITS,
-                private.path(),
-            )?;
-            let (owners, files) = WorkspaceRecords::from_git(
-                &history,
-                private.path(),
-                Some((&roots(installed)?, original.git_targets())),
-            )?;
-            Ok::<_, ReconstructionError>(fingerprint::records(&owners, &files))
-        })
-        .await?;
-    release(records, Some(lease)).await;
-    result.map_err(|_| RecoveryError::Unconfirmed)
 }

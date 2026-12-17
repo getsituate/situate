@@ -54,8 +54,9 @@ pub(in crate::sync_account) fn secure(
 
 impl SecuredPin {
     #[cfg(target_os = "macos")]
-    pub(in crate::sync_account) fn initialize(self, pins: &PinStore) -> io::Result<()> {
-        pins.initialize_new(&self.ready)
+    pub(in crate::sync_account) fn initialize(self, pins: &PinStore) -> io::Result<Pin> {
+        pins.initialize_new(&self.ready)?;
+        Ok(self.ready)
     }
 
     pub(in crate::sync_account) fn commit(

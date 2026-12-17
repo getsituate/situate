@@ -22,13 +22,7 @@ export interface RestoreCopy extends RestoreAccount {
 type Request =
   | { action: "availability" }
   | ({ action: "catalog"; email: string; after?: string } & Partial<Owner>)
-  | { action: "access" | "retire"; email: string; selected: CopySelection }
-  | {
-      action: "openExisting";
-      email: string;
-      selected: CopySelection;
-      binding: string;
-    }
+  | { action: "access"; email: string; selected: CopySelection }
   | { action: "unlock"; email: string; selected: CopySelection; key: string }
   | {
       action: "download";
@@ -37,7 +31,6 @@ type Request =
       parent: string;
       name: string;
       destination: string;
-      separateFrom?: string;
     };
 
 export type Catalog = Owner &
@@ -51,9 +44,8 @@ export type Catalog = Owner &
 type Reply =
   | { kind: "availability"; available: boolean }
   | Catalog
-  | { kind: "existing"; binding: string; folder: string }
   | { kind: "access"; unlocked: boolean }
-  | { kind: "approvalPending" | "opened" | "retired" };
+  | { kind: "approvalPending" | "opened" };
 
 export function syncRestore(request: Request) {
   return invoke<Reply>("sync_restore", { request });

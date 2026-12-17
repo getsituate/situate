@@ -66,7 +66,7 @@ image::{architecture-diagrams-root}/open-synced-workspace.svg["After sign-in and
 
 ===== Get access to the workspace
 
-After signing in, the user selects the workspace. If this device already has verified access, Situate offers to open an existing verified installation or choose a destination for a new download. Otherwise it shows *Send device request* first and keeps *Use recovery key* visible on the same screen. The user can choose the recovery key directly without first sending an approval request. A device that already has access to this workspace can approve a verified request; the recovery key for a different workspace cannot unlock it. See <<approve-sync-on-a-second-desktop,desktop pairing>> for the verification interaction and <<authorizing-a-synchronization-device>> for the technical flow.
+After signing in, the user selects the workspace. If this device already has verified access, Situate asks where to save the new workspace. Otherwise it shows *Send device request* first and keeps *Use recovery key* visible on the same screen. The user can choose the recovery key directly without first sending an approval request. A device that already has access to this workspace can approve a verified request; the recovery key for a different workspace cannot unlock it. See <<approve-sync-on-a-second-desktop,desktop pairing>> for the verification interaction and <<authorizing-a-synchronization-device>> for the technical flow.
 
 If the new device receives approval but cannot confirm access, the user can select the same workspace to check that approval again. Situate does not send a new request while the original result remains unknown. If access was denied, the user can try again or use the workspace recovery key. *Can’t unlock this workspace?* explains why the workspace remains locked if neither method is available. The download flow does not offer a sync restart from a local folder.
 
@@ -85,7 +85,7 @@ A future authorized mobile device could scan a pairing QR code shown on the new 
 
 ===== Download and open
 
-Situate proposes a location and shows the full destination path. The user can choose another location from the *Save in* row. Only *Download and open* starts the transfer. If interrupted, the user can resume to the same destination. If Situate already installed the folder but did not open it, retry finishes opening that original folder from its verified installation record. Any newer changes are integrated by normal synchronization. Device-local AI settings and credentials are not copied.
+Situate proposes a location and shows the full destination path. The user can choose another location from the *Save in* row. Only *Download and open* starts the transfer. After a failure, the user can start a new download at any free destination. If a folder appeared but did not open, it stays intact. The user can open it from the workspace chooser. Device-local AI settings and credentials are not copied.
 
 If a matching local copy already exists, the user can <<reconnect-an-existing-local-copy,reconnect it>> or choose another folder to download a separate copy. The separate download does not modify the existing folder or include its unsynced changes.
 

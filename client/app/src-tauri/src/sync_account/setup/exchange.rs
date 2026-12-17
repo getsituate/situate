@@ -19,7 +19,10 @@ use super::{binding::OpenLinkedBinding, creator::lookup_creator_device_keys};
 use crate::{
     sync_account::{
         client::Vault,
-        download::{DownloadError, open_inventory, read_manifest_unit, release, stage_inventory},
+        download::{
+            DownloadError, DownloadPurpose, open_inventory, read_manifest_unit, release,
+            stage_inventory,
+        },
         portable::MAX_STAGED_BYTES,
         recipient_keys,
         reconstruct::{DetachedWorkspace, ReconstructionError},
@@ -394,7 +397,7 @@ async fn exchange_bound(
         && (pending.is_some()
             || state.receiving.is_some()
             || state.resolution.is_some()
-            || state.offered.is_some())
+            || state.has_unconfirmed_offer())
     {
         return Err(ExchangeError::Apply(ApplyError::Stale));
     }
@@ -571,7 +574,7 @@ async fn exchange_bound(
             && incoming.domains.plugins == local.plugins
             && state.receiving.is_none()
             && state.resolution.is_none()
-            && state.offered.is_none()
+            && !state.has_unconfirmed_offer()
             && let Some(base) = state.integrated
             && base.domains == local
             && base.head.precedes(incoming.head, log)
@@ -660,9 +663,16 @@ async fn exchange_bound(
         }
         let staged = if git.is_none() {
             Some(
-                stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
-                    .await
-                    .map_err(download_error)?,
+                stage_inventory(
+                    &records,
+                    data,
+                    log,
+                    pin,
+                    &inventory,
+                    DownloadPurpose::Exchange,
+                )
+                .await
+                .map_err(download_error)?,
             )
         } else {
             None
@@ -914,7 +924,7 @@ async fn exchange_bound(
         let offer_source = head.git_target().is_some()
             && state.receiving.is_none()
             && state.resolution.is_none()
-            && state.offered.is_none()
+            && !state.has_unconfirmed_offer()
             && state
                 .integrated
                 .is_some_and(|base| base.head.precedes(remote, log))
@@ -1212,7 +1222,7 @@ async fn remote_unchanged(
     let Some(integrated) = cursor.integrated else {
         return Ok(false);
     };
-    if cursor.offered.is_some() || cursor.receiving.is_some() || cursor.resolution.is_some() {
+    if !cursor.is_settled() {
         return Ok(false);
     }
     let pins = PinStore::open(data, target.pin_scope())?;
@@ -1250,6 +1260,7 @@ fn download_error(error: DownloadError) -> ExchangeError {
     }
 }
 
+#[cfg(test)]
 pub(in crate::sync_account) fn read_integrated(
     data: &Path,
     scope: situate_core::sync_pin::PinScope,

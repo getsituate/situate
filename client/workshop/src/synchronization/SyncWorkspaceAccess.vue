@@ -263,34 +263,14 @@ function verifyKey() {
         >Download and open</SituateButton
       >
     </template>
-    <template
-      v-else-if="page.step === 'downloading' || page.step === 'download-paused'"
-    >
-      <h3>
-        {{
-          page.step === "downloading"
-            ? "Downloading workspace"
-            : copy.downloadPaused
-        }}
-      </h3>
+    <template v-else-if="page.step === 'downloading'">
+      <h3>Downloading workspace</h3>
       <WorkspacePathPreview
         class="sync-transfer-path"
         :label="copy.downloadFolder"
         :path="page.location ?? ''"
       />
-      <SituateProgress
-        v-if="page.step === 'downloading'"
-        label="Downloading workspace"
-      />
-      <template v-else>
-        <p>{{ copy.downloadPausedBody }}</p>
-        <SituateButton
-          ref="recoveryAction"
-          size="small"
-          @click="emit('action', { type: 'resume-download' })"
-          >{{ copy.resumeDownload }}</SituateButton
-        >
-      </template>
+      <SituateProgress label="Downloading workspace" />
     </template>
     <template v-else-if="page.step === 'reconnect-copy' && local">
       <h3>{{ copy.reconnectTitle }}</h3>

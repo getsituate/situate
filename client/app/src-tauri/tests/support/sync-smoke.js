@@ -262,18 +262,6 @@
     const { request } = await observeSyncIpc("sync_restore", "access", () =>
       copies[0].click(),
     );
-    if (window.syncSmokeStep === "open-restored") {
-      await heading("This workspace is already on this Mac");
-      await mark("open-registered-copy");
-      await click("Open existing workspace");
-      return;
-    }
-    if (window.syncSmokeStep === "repeat-restore") {
-      await heading("This workspace is already on this Mac");
-      if (!button("Open existing workspace"))
-        throw new Error("Missing registered workspace");
-      await click("Download a new copy");
-    }
     await heading(
       unlocked
         ? "Choose where to save this workspace"
@@ -417,11 +405,7 @@
       return original;
     }
     await click("Bring a workspace from sync");
-    if (
-      ["resume-restore", "repeat-restore", "open-restored"].includes(
-        window.syncSmokeStep,
-      )
-    ) {
+    if (["resume-restore", "repeat-restore"].includes(window.syncSmokeStep)) {
       await click(await fixture("email"));
     } else await signIn(false);
     await mark("restore-catalog");
@@ -448,19 +432,12 @@
         if (message?.includes("Couldn’t verify the selected folder.")) {
           await mark("default-destination-refused");
         }
-        if (!message?.includes("Resume to check the same folder and continue."))
+        if (!message?.includes("Start the download again."))
           throw new Error("Download reported an unexpected error");
         return open;
       }, "The interrupted download did not report an error");
       await click("Dismiss", dialog);
-      await heading("Download paused");
-      await mark("check-interrupted-destination");
-      if (
-        document
-          .querySelector('.restore > h2 + p[data-localization-content="user"]')
-          ?.textContent.trim() !== destination
-      )
-        throw new Error("The paused download changed the destination");
+      await heading("Choose where to save this workspace");
       const { known, open } = await invoke("workspace_snapshot");
       if (known.length || open.length)
         throw new Error(
@@ -468,8 +445,9 @@
         );
       await mark("verify-interrupted-download-on-disk");
       await fixture("verifyInterruptedDownload", destination);
-      await mark("resume-download");
-      await click("Resume download");
+      await mark("download-to-new-folder");
+      await fill(".restore input", "Fresh garden");
+      await click("Download and open");
     }
     checkpoint = "opening downloaded workspace";
     await wait(
@@ -486,6 +464,7 @@
     const step = window.syncSmokeStep;
     const deletion = step === "copy-deletion" || step === "account-deletion";
     const reopening =
+      step === "open-restored" ||
       step === "returning-chooser" ||
       step === "folder-chooser" ||
       step === "receiver-resume-chooser" ||
@@ -497,7 +476,6 @@
       step === "restore" ||
       step === "resume-restore" ||
       step === "repeat-restore" ||
-      step === "open-restored" ||
       step === "pair" ||
       reopening ||
       step === "restart-restore" ||
@@ -519,13 +497,15 @@
     await invoke("smoke_window_state", { focus: true });
     if (reopening) {
       const name =
-        step === "folder-chooser"
-          ? state.known.find((entry) => entry.name !== "Second garden")?.name
-          : step === "receiver-resume-chooser"
-            ? "Paired garden"
-            : step === "quota-local-chooser"
-              ? "Restored garden"
-              : "Garden";
+        step === "open-restored"
+          ? "Second garden"
+          : step === "folder-chooser"
+            ? state.known.find((entry) => entry.name !== "Second garden")?.name
+            : step === "receiver-resume-chooser"
+              ? "Paired garden"
+              : step === "quota-local-chooser"
+                ? "Restored garden"
+                : "Garden";
       if (!state.open.some((workspace) => workspace.name === name)) {
         await mark("open-remembered-workspace");
         const remembered = state.known.filter(
@@ -887,7 +867,6 @@
       await mark("pilot");
       const pilotEnabled = await invoke("sync_pilot_preference");
       const reusesPreference =
-        step === "open-restored" ||
         step === "repeat-restore" ||
         step === "resume-restore" ||
         (step === "copy-deletion" &&
@@ -1006,10 +985,6 @@
         return;
       } else {
         const original = await openCatalog();
-        if (step === "open-restored") {
-          await selectCatalogCopy(true);
-          return;
-        }
         if (step === "repeat-restore") {
           await mark("download-separate-workspace");
           await selectCatalogCopy(true);

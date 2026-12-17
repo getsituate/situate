@@ -239,35 +239,23 @@ impl WorkspaceRecords {
     pub(super) fn from_git(
         history: &situate_core::sync_git_snapshot::workspace::WorkspaceHistory,
         staging: &Path,
-        earlier: Option<(&GitHistoryRoots, &[[u8; 20]])>,
-    ) -> Result<(Self, GitHistoryRoots), ContentError> {
+    ) -> Result<Self, ContentError> {
         let mut file = tempfile::tempfile_in(staging)?;
         let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
         let out = HashWriter {
             out: &mut file,
             hash: &mut hash,
         };
-        let (roots, records) = match earlier {
-            Some((roots, targets)) => {
-                history.read_published_records(roots, targets, out, MAX_STAGED_BYTES)?
-            }
-            None => (
-                history.files().roots().clone(),
-                history.read_records(out, MAX_STAGED_BYTES)?,
-            ),
-        };
-        Ok((
-            Self {
-                header: records.settings,
-                conversations: ConversationExport {
-                    file,
-                    digest: hash.finish().as_ref().try_into().expect("SHA-256"),
-                },
-                plugins: records.plugins,
-                file_drafts: records.drafts,
+        let records = history.read_records(out, MAX_STAGED_BYTES)?;
+        Ok(Self {
+            header: records.settings,
+            conversations: ConversationExport {
+                file,
+                digest: hash.finish().as_ref().try_into().expect("SHA-256"),
             },
-            roots,
-        ))
+            plugins: records.plugins,
+            file_drafts: records.drafts,
+        })
     }
 
     pub(in crate::sync_account) fn digests(&self) -> [Digest; 4] {

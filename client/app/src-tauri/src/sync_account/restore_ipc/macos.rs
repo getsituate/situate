@@ -6,7 +6,6 @@ use situate_core::{
     sync_pin::{Pin, PinStore},
     sync_portable_inventory::{
         InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder,
-        recover_installation, retire_unpublished_installation,
     },
 };
 use situate_sync_protocol::{
@@ -30,18 +29,15 @@ use crate::{
         records::{RecordError, Records},
         recovery::{
             RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget, confirm_content_key,
-            key_handoff::KEY_VAULT, load_verified_member, verify_installed_baseline,
+            key_handoff::KEY_VAULT, load_verified_member,
         },
         setup::{
-            binding::attach_restored,
+            binding::{attach_restored, check_restore_destination},
             exchange::{Integrated, record_installed_baseline, runtime::remember_account},
         },
     },
     workspaces::{open_sync_restore, sync_restore_parent},
 };
-
-mod installation;
-use installation::Download;
 
 const UNAVAILABLE: &str = "syncRestore.unavailable";
 const FAILED: &str = "syncRestore.failed";
@@ -124,14 +120,6 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .select_owner(target.scope, target.device)
                 .await
                 .map_err(record_failure)?;
-            let download = Download::load(&records, &data, target).await?;
-            let target = download.target;
-            if let Some(reply) = download
-                .existing(&records, &data, app.clone(), None)
-                .await?
-            {
-                return Ok(reply);
-            }
             selected_access(records, &data, target, Arc::new(KEY_VAULT), move || {
                 recipient_keys::RecipientKeys::load(
                     &recipient_keys::VAULT,
@@ -214,49 +202,12 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .map_err(recovery_failure)?;
             Ok(Reply::Access { unlocked: true })
         }
-        Action::OpenExisting {
-            email,
-            selected,
-            binding,
-        } => {
-            let first = target(service, selected)?;
-            let records = state
-                .records(&data, &email)
-                .map_err(|_| FAILED)?
-                .select_owner(first.scope, first.device)
-                .await
-                .map_err(record_failure)?;
-            Download::load(&records, &data, first)
-                .await?
-                .existing(&records, &data, app.clone(), Some(binding))
-                .await?
-                .ok_or_else(|| "syncRestore.destinationChanged".into())
-        }
-        Action::Retire { email, selected } => {
-            let target = target(service, selected)?;
-            let records = state
-                .records(&data, &email)
-                .map_err(|_| FAILED)?
-                .select_owner(target.scope, target.device)
-                .await
-                .map_err(record_failure)?;
-            let target = Download::load(&records, &data, target).await?.target;
-            records
-                .prepare_selected(move || {
-                    retire_unpublished_installation(&data, target.pin_scope())
-                })
-                .await
-                .map_err(record_failure)?
-                .map_err(|_| "syncRestore.couldNotChangeFolder")?;
-            Ok(Reply::Retired)
-        }
         Action::Download {
             email,
             selected,
             parent,
             name,
             destination,
-            separate_from,
         } => {
             let target = target(service, selected)?;
             let parent = sync_restore_parent(&app, &parent)?;
@@ -267,10 +218,10 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .select_owner(target.scope, target.device)
                 .await
                 .map_err(record_failure)?;
-            let request = Download::load(&records, &data, target).await?;
-            let target = request
-                .destination(&records, &data, app.clone(), separate_from, &parent, &name)
-                .await?;
+            records
+                .prepare_selected(move || situate_core::workspaces::preflight(&parent, &name))
+                .await
+                .map_err(record_failure)??;
             let (log, key, authorized) =
                 load_verified_member(&records, Arc::new(KEY_VAULT), &data, target)
                     .await
@@ -278,53 +229,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
             confirm_content_key(&records, &log, &key.content_key)
                 .await
                 .map_err(recovery_failure)?;
-            let storage = data.clone();
-            let (target_folder, recovered) = records
-                .prepare_selected(move || {
-                    let recovered =
-                        match recover_installation(&storage, &authorized, &target_folder) {
-                            Ok(installed) => Some(installed),
-                            Err(InstallError::NoPreparedInstallation) => {
-                                situate_core::workspaces::preflight(&parent, &name)?;
-                                None
-                            }
-                            Err(InstallError::PinChanged) => {
-                                return Err("syncRestore.previousDestination".into());
-                            }
-                            Err(error) => return Err(install_failure(error)),
-                        };
-                    Ok::<_, String>((target_folder, recovered))
-                })
-                .await
-                .map_err(record_failure)??;
-            if let Some(installed) = recovered {
-                let baseline = verify_installed_baseline(
-                    &records,
-                    *installed.pin(),
-                    authorized,
-                    &log,
-                    &key.content_key,
-                )
-                .await
-                .map_err(installed_baseline_failure)?;
-                let opening_app = app.clone();
-                records
-                    .prepare_selected(move || {
-                        bind_and_open(
-                            &opening_app,
-                            &data,
-                            &email,
-                            target,
-                            &installed,
-                            &authorized,
-                            baseline,
-                        )
-                    })
-                    .await
-                    .map_err(record_failure)??;
-                return Ok(Reply::Opened);
-            }
-            let stage = stage_verified_revision(
+            let staged = stage_verified_revision(
                 &records,
                 &data,
                 &log,
@@ -332,31 +237,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 &key.content_key,
                 MAX_STAGED_BYTES,
             )
-            .await;
-            let staged = match stage {
-                Err(DownloadError::RevisionChanged) => {
-                    let records = state
-                        .records(&data, &email)
-                        .map_err(|_| FAILED)?
-                        .select_owner(target.scope, target.device)
-                        .await
-                        .map_err(record_failure)?;
-                    let (latest, key, pin) =
-                        load_verified_member(&records, Arc::new(KEY_VAULT), &data, target)
-                            .await
-                            .map_err(recovery_failure)?;
-                    stage_verified_revision(
-                        &records,
-                        &data,
-                        &latest,
-                        pin,
-                        &key.content_key,
-                        MAX_STAGED_BYTES,
-                    )
-                    .await
-                }
-                result => result,
-            }
+            .await
             .map_err(download_failure)?;
             let download = staged.lease;
             drop((records, log, key));
@@ -381,24 +262,25 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .await
                 .map_err(restore_verification_failure)?;
             let opening_app = app.clone();
-            records
+            let result = records
                 .prepare_selected(move || {
-                    let (installed, baseline) = assembled
-                        .install_new_folder(target, &target_folder)
+                    check_restore_destination(&data, &destination, &assembled.workspace, service)
+                        .map_err(|_| "syncRestore.destinationChanged")?;
+                    let (copy, installed, baseline) = assembled
+                        .install_copy(&data, target, &key.content_key, &KEY_VAULT, &target_folder)
                         .map_err(install_failure)?;
-                    bind_and_open(
-                        &opening_app,
-                        &data,
-                        &email,
-                        target,
+                    finish_install(
                         &installed,
-                        installed.pin(),
+                        copy,
                         baseline,
+                        || remember_account(&opening_app, &data, &email, copy.scope, copy.device),
+                        |admission| open_sync_restore(&opening_app, admission),
                     )
                 })
                 .await
-                .map_err(record_failure)??;
+                .map_err(record_failure)?;
             release(&records, download).await;
+            result?;
             Ok(Reply::Opened)
         }
     }
@@ -531,53 +413,25 @@ fn confirm_destination(
     NewWorkspaceFolder::select(parent, name).map_err(|_| changed)
 }
 
-fn bind_and_open(
-    app: &tauri::AppHandle,
-    data: &Path,
-    email: &str,
-    target: RecoveryTarget,
-    installed: &InstalledWorkspace,
-    authorized: &Pin,
-    baseline: Integrated,
-) -> Result<(), String> {
-    finish_install(
-        installed,
-        target,
-        authorized,
-        baseline,
-        || remember_account(app, data, email, target.scope, target.device),
-        |admission| open_sync_restore(app, admission),
-    )
-}
-
 pub(in crate::sync_account) fn finish_install(
     installed: &InstalledWorkspace,
     target: RecoveryTarget,
-    authorized: &Pin,
     baseline: Integrated,
     remember: impl FnOnce() -> Result<(), Failure>,
     open: impl FnOnce(&InstalledAdmission<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     installed
-        .with_authenticated_admission(authorized, |admission| {
+        .with_admission(|admission| {
             if admission.pin().scope != target.pin_scope() {
                 return Err("syncRestore.accountChanged".into());
             }
-            record_installed_baseline(admission, baseline).map_err(|error| {
-                if error.kind() == io::ErrorKind::InvalidData {
-                    "syncRestore.installedRevisionChanged"
-                } else {
-                    INTERRUPTED
-                }
-            })?;
-            attach_restored(admission).map_err(|_| INTERRUPTED)?;
+            record_installed_baseline(admission, baseline)
+                .and_then(|_| attach_restored(admission))
+                .map_err(|_| "syncRestore.installedRevisionChanged")?;
             let _ = remember();
             open(admission)
         })
-        .map_err(|error| match error {
-            InstallError::PinChanged => "syncRestore.installedRevisionChanged",
-            _ => "syncRestore.destinationChanged",
-        })?
+        .map_err(|_| "syncRestore.installedRevisionChanged")?
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -694,30 +548,18 @@ fn restore_verification_failure(error: RecoveryError) -> &'static str {
     }
 }
 
-fn installed_baseline_failure(error: RecoveryError) -> &'static str {
-    match error {
-        RecoveryError::Transport(error) => restore_read_failure(error),
-        _ => "syncRestore.installedRevisionChanged",
-    }
-}
-
 fn download_failure(error: DownloadError) -> &'static str {
     use situate_sync_protocol::{assembly::AssemblyError, manifest::ManifestError};
     match error {
         DownloadError::Transport(error)
-        | DownloadError::Recovery(RecoveryError::Transport(error)) => match record_failure(error) {
-            FAILED => INTERRUPTED,
-            reason => reason,
-        },
+        | DownloadError::Recovery(RecoveryError::Transport(error)) => restore_read_failure(error),
         DownloadError::Manifest(ManifestError::LimitExceeded)
         | DownloadError::Assembly(AssemblyError::StagingLimit) => "syncRestore.tooLarge",
         DownloadError::Assembly(AssemblyError::Staging(error)) | DownloadError::Staging(error) => {
             storage_failure(&error)
         }
-        DownloadError::Manifest(_) | DownloadError::IncompleteInventory => {
-            "syncRestore.invalidCopy"
-        }
-        _ => INTERRUPTED,
+        DownloadError::RevisionChanged => "syncRestore.revisionChanged",
+        _ => "syncRestore.invalidCopy",
     }
 }
 
@@ -740,25 +582,16 @@ fn storage_failure(error: &io::Error) -> &'static str {
 
 fn install_failure(error: InstallError) -> String {
     match error {
-        InstallError::DestinationOccupied => "syncRestore.destinationPending",
-        InstallError::Pending | InstallError::DestinationMismatch => {
-            "syncRestore.previousDestination"
-        }
-        InstallError::PublicationUnconfirmed(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::InvalidData | io::ErrorKind::NotFound
-            ) =>
-        {
-            "syncRestore.destinationChanged"
-        }
+        InstallError::DestinationOccupied => "native.workspace.folder.exists",
+        InstallError::PublicationUnconfirmed(_) => "syncRestore.checkFolder",
+        InstallError::PinChanged => "syncRestore.revisionChanged",
         InstallError::Storage(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             "native.workspace.folder.exists"
         }
         InstallError::Storage(error) if error.kind() == io::ErrorKind::CrossesDevices => {
             "syncRestore.sameVolume"
         }
-        _ => INTERRUPTED,
+        InstallError::Storage(error) => storage_failure(&error),
     }
     .into()
 }
@@ -768,7 +601,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lost_connection_during_the_final_access_check_can_resume_the_download() {
+    fn a_lost_connection_during_the_final_access_check_is_not_an_authorization_failure() {
         let failure = |error| restore_verification_failure(RecoveryError::Transport(error));
         for error in [
             RecordError::ReadFailed,
@@ -785,18 +618,6 @@ mod tests {
         assert_eq!(
             restore_verification_failure(RecoveryError::PinMismatch),
             FAILED
-        );
-    }
-
-    #[test]
-    fn an_interrupted_installation_check_does_not_report_a_revision_mismatch() {
-        assert_eq!(
-            installed_baseline_failure(RecoveryError::Transport(RecordError::ReadTimeout)),
-            INTERRUPTED
-        );
-        assert_eq!(
-            installed_baseline_failure(RecoveryError::PinMismatch),
-            "syncRestore.installedRevisionChanged"
         );
     }
 

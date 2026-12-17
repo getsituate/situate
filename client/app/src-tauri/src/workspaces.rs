@@ -1651,22 +1651,6 @@ pub(crate) fn sync_restore_parent(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn known_sync_restore(
-    app: &tauri::AppHandle,
-    location: &Location,
-) -> Result<bool, String> {
-    let state = app.state::<Workspaces>();
-    let inner = state
-        .inner
-        .lock()
-        .map_err(|_| "native.workspace.state.unavailable")?;
-    if let Some(error) = &inner.error {
-        return Err(error.clone());
-    }
-    Ok(inner.registry.known.contains(location))
-}
-
-#[cfg(target_os = "macos")]
 pub(crate) fn open_sync_restore(
     app: &tauri::AppHandle,
     installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,

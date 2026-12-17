@@ -30,9 +30,7 @@ type Step =
   | "approvalPending"
   | "access"
   | "key"
-  | "existing"
-  | "destination"
-  | "paused";
+  | "destination";
 const props = defineProps<{ initialAccount?: RestoreAccount | RestoreCopy }>();
 const emit = defineEmits<{ close: []; opened: [] }>();
 const id = useId();
@@ -40,8 +38,8 @@ const heading = useTemplateRef<HTMLElement>("heading");
 const keyField = useTemplateRef<InstanceType<typeof SituateInput>>("keyField");
 const folderButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("folderButton");
-const resumeButton =
-  useTemplateRef<InstanceType<typeof SituateButton>>("resumeButton");
+const downloadButton =
+  useTemplateRef<InstanceType<typeof SituateButton>>("downloadButton");
 const checkAccessButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("checkAccessButton");
 const signIn = ref(!props.initialAccount);
@@ -51,7 +49,6 @@ const initialCopy =
 const step = ref<Step>(initialCopy ? "checkingAccess" : "catalog");
 const busy = ref(false);
 const downloading = ref(false);
-const canRetire = ref(false);
 const error = ref("");
 const invalidKey = ref(false);
 const key = ref("");
@@ -61,7 +58,6 @@ const parent = ref<Workspace | null>(null);
 const email = ref(initialCopy?.email ?? "");
 const catalog = ref<Catalog | null>(null);
 const selected = ref<CopySelection | null>(null);
-const existing = ref<{ binding: string; folder: string }>();
 const approvingDevices = computed(
   () =>
     selected.value && catalog.value?.approvingDevices?.[selected.value.copy],
@@ -149,7 +145,6 @@ async function selectCopy(copy: string, event: MouseEvent) {
 
 async function openCopy(selection: CopySelection) {
   selected.value = selection;
-  existing.value = undefined;
   parent.value = null;
   const suggested = copyName(selection.copy);
   name.value = nameError(suggested) ? "" : suggested;
@@ -188,10 +183,7 @@ async function access(useKey: boolean) {
     key.value = "";
     const reply = await request;
     if (reply.kind === "approvalPending") await show("approvalPending");
-    else if (reply.kind === "existing" && !useKey) {
-      existing.value = reply;
-      await show("existing");
-    } else if (reply.kind === "access" && (!useKey || reply.unlocked)) {
+    else if (reply.kind === "access" && (!useKey || reply.unlocked)) {
       if (!reply.unlocked && initialCopy && !catalog.value)
         catalog.value = await catalogForCopy(email.value, selected.value);
       await show(reply.unlocked ? "destination" : "access");
@@ -216,25 +208,6 @@ async function access(useKey: boolean) {
   if (invalidKey.value) keyField.value?.focus();
 }
 
-async function openExisting() {
-  if (busy.value || !selected.value || !existing.value) return;
-  busy.value = true;
-  try {
-    const reply = await syncRestore({
-      action: "openExisting",
-      email: email.value,
-      selected: selected.value,
-      binding: existing.value.binding,
-    });
-    if (reply.kind !== "opened") throw new Error();
-    emit("opened");
-  } catch (cause) {
-    report(cause);
-  } finally {
-    busy.value = false;
-  }
-}
-
 async function admitted() {
   await show("destination");
   if (!parent.value) await chooseFolder(false);
@@ -253,46 +226,20 @@ async function download() {
       parent: parent.value.id,
       name: name.value,
       destination: path.value,
-      ...(existing.value && { separateFrom: existing.value.binding }),
     });
     if (reply.kind !== "opened") throw new Error();
     emit("opened");
   } catch (cause) {
-    canRetire.value =
-      cause === "syncRestore.destinationPending" ||
-      cause === "syncRestore.previousDestination";
-    if (cause === "syncRestore.interrupted" || canRetire.value) {
-      await show("paused", false);
-    }
     report(cause);
   } finally {
     downloading.value = busy.value = false;
   }
 }
 
-async function retire() {
-  if (busy.value || !selected.value) return;
-  busy.value = true;
-  try {
-    const reply = await syncRestore({
-      action: "retire",
-      email: email.value,
-      selected: selected.value,
-    });
-    if (reply.kind !== "retired") throw new Error();
-    await show("destination");
-  } catch (cause) {
-    report(cause);
-  } finally {
-    busy.value = false;
-  }
-  if (!error.value) await chooseFolder(true);
-}
-
 async function dismissError() {
   error.value = "";
   await nextTick();
-  if (step.value === "paused") resumeButton.value?.focus();
+  if (step.value === "destination") downloadButton.value?.focus();
   if (step.value === "checkingAccess" || step.value === "approvalPending") {
     checkAccessButton.value?.focus();
   }
@@ -300,10 +247,6 @@ async function dismissError() {
 
 async function back() {
   if (busy.value || signIn.value || error.value) return;
-  if (step.value === "destination" && existing.value) {
-    await show("existing");
-    return;
-  }
   if (step.value === "catalog" || (initialCopy && step.value !== "key"))
     emit("close");
   else if (step.value === "key") await show("access");
@@ -462,19 +405,6 @@ defineExpose({ back });
         t("syncRestore.unlock")
       }}</SituateButton>
     </form>
-    <div v-else-if="step === 'existing' && existing" class="restore-form">
-      <h2>{{ t("syncRestore.existingTitle") }}</h2>
-      <p data-localization-content="user">{{ existing.folder }}</p>
-      <p>{{ t("syncRestore.separateCopyHelp") }}</p>
-      <div class="restore-actions">
-        <SituateButton :disabled="busy" @click="openExisting">{{
-          t("syncRestore.openExisting")
-        }}</SituateButton>
-        <SituateButton variant="secondary" :disabled="busy" @click="admitted">{{
-          t("syncRestore.newCopy")
-        }}</SituateButton>
-      </div>
-    </div>
     <form
       v-else-if="step === 'destination' && !downloading"
       class="restore-form"
@@ -521,31 +451,17 @@ defineExpose({ back });
         <strong>{{ t("syncRestore.newFolder") }}</strong>
         <p data-localization-content="user">{{ path }}</p>
       </div>
-      <SituateButton type="submit" :disabled="!parent || busy">{{
-        t("syncRestore.download")
-      }}</SituateButton>
+      <SituateButton
+        ref="downloadButton"
+        type="submit"
+        :disabled="!parent || busy"
+        >{{ t("syncRestore.download") }}</SituateButton
+      >
     </form>
     <template v-else>
-      <h2>
-        {{ t(downloading ? "syncRestore.downloading" : "syncRestore.paused") }}
-      </h2>
+      <h2>{{ t("syncRestore.downloading") }}</h2>
       <p data-localization-content="user">{{ path }}</p>
-      <SituateProgress
-        v-if="downloading"
-        :label="t('syncRestore.downloading')"
-      />
-      <div v-else class="restore-actions">
-        <SituateButton ref="resumeButton" :disabled="busy" @click="download">{{
-          t("syncRestore.resume")
-        }}</SituateButton>
-        <SituateButton
-          v-if="canRetire"
-          variant="secondary"
-          :disabled="busy"
-          @click="retire"
-          >{{ t("syncRestore.chooseDifferentFolder") }}</SituateButton
-        >
-      </div>
+      <SituateProgress :label="t('syncRestore.downloading')" />
     </template>
     <p v-if="busy && !downloading" role="status">
       {{ t("workspace.working") }}

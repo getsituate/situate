@@ -104,26 +104,6 @@ impl WorkspaceHistory {
         Self::decode(&repo, &self.owners, out, conversation_limit)
     }
 
-    /// The installed receipt can refer to an older publication whose transfer packs
-    /// have been collected. Its commit must still be in the authenticated history.
-    pub fn read_published_records(
-        &self,
-        roots: &GitHistoryRoots,
-        targets: &[[u8; 20]],
-        out: impl Write,
-        conversation_limit: u64,
-    ) -> Result<(GitHistoryRoots, RestoredRecords)> {
-        let repo = Repository::open_bare(self.files.path())?;
-        if self.target != roots.active && !repo.graph_descendant_of(self.target, roots.active)? {
-            return Err(git_snapshot::invalid());
-        }
-        let (files, owners) = verify(&repo, roots, targets, None, &mut Default::default())?;
-        Ok((
-            files,
-            Self::decode(&repo, &owners, out, conversation_limit)?,
-        ))
-    }
-
     fn decode(
         repo: &Repository,
         owners: &Owners,

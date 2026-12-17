@@ -30,23 +30,12 @@ pub(crate) enum Action {
         selected: Selection,
         key: String,
     },
-    OpenExisting {
-        email: String,
-        selected: Selection,
-        binding: Uuid,
-    },
-    Retire {
-        email: String,
-        selected: Selection,
-    },
     Download {
         email: String,
         selected: Selection,
         parent: String,
         name: String,
         destination: String,
-        #[serde(rename = "separateFrom")]
-        separate_from: Option<Uuid>,
     },
 }
 
@@ -72,16 +61,9 @@ pub(crate) enum Reply {
         unlocked: bool,
     },
     #[cfg(target_os = "macos")]
-    Existing {
-        binding: Uuid,
-        folder: String,
-    },
-    #[cfg(target_os = "macos")]
     ApprovalPending,
     #[cfg(target_os = "macos")]
     Opened,
-    #[cfg(target_os = "macos")]
-    Retired,
 }
 
 #[tauri::command]

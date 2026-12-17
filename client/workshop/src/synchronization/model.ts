@@ -76,7 +76,6 @@ export type SyncStep =
   | "location"
   | "reconnect-copy"
   | "downloading"
-  | "download-paused"
   | "recovery-options"
   | "restart-confirm"
   | "restart-key"
@@ -520,7 +519,6 @@ export type SyncAction =
   | {
       type:
         | "interrupt-download"
-        | "resume-download"
         | "open-local-copy"
         | "download-separate-copy"
         | "download-first";
@@ -998,13 +996,10 @@ export function applySyncAction(
     }
     case "interrupt-download":
       if (page.step === "downloading") {
-        page.step = "download-paused";
+        page.location = null;
+        page.step = "location";
         page.problem = "download-interrupted";
       }
-      break;
-    case "resume-download":
-      if (page.step === "download-paused" && !page.problem && page.location)
-        page.step = "downloading";
       break;
     case "finish-download": {
       if (!selected || page.step !== "downloading" || !page.location) break;
@@ -1502,7 +1497,6 @@ export function applySyncAction(
           page.approvalDevice = false;
           break;
         case "use-key":
-        case "download-paused":
         case "reconnect-copy":
         case "recovery-options":
           page.step = "next";

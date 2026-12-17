@@ -34,8 +34,7 @@ async function start(
     | "syncManagement.busy"
     | "syncRestore.signInAgain"
     | "syncRestore.accessDenied",
-  savedAccess?:
-    "existing" | "confirmed" | "busy" | "approvalPending" | "approvalExpired",
+  savedAccess?: "confirmed" | "busy" | "approvalPending" | "approvalExpired",
 ) {
   await workspaceFixture(
     page,
@@ -161,12 +160,6 @@ async function start(
                   : {}),
               };
             case "access": {
-              if (savedAccess === "existing" && request.selected?.copy === copy)
-                return {
-                  kind: "existing",
-                  binding: "first-install",
-                  folder: "/Work/Garden",
-                };
               const check = accessChecks++;
               if (savedAccess === "approvalExpired" && check > 0)
                 throw "syncRestore.signInAgain";
@@ -189,8 +182,6 @@ async function start(
             case "unlock":
               if (request.key === "wrong key") throw "syncRestore.keyRejected";
               return { kind: "access", unlocked: true };
-            case "openExisting":
-              return { kind: "opened" };
             case "download":
               if (downloads++ === 0) throw "native.workspace.folder.exists";
               if (downloads === 2) throw "syncRestore.interrupted";
@@ -255,63 +246,41 @@ for (const [pilot, available] of [
   });
 }
 
-test("offers the registered folder without starting another download", async ({
-  page,
-}) => {
-  await start(page, true, true, true, undefined, "existing");
-  await button(page, /^Bring a workspace from sync/).click();
-  await page.getByLabel("Email address").fill(email);
-  await button(page, "Sign in").click();
-  await button(page, "Select workspace Garden log").click();
-  await expect(page.getByText("/Work/Garden", { exact: true })).toBeVisible();
-  await button(page, "Download a new copy").click();
-  await button(page, "Back").click();
-  await button(page, "Open existing workspace").click();
-  await expect(button(page, /^Bring a workspace from sync/)).toBeVisible();
-  expect((await requests(page)).slice(3)).toEqual([
-    {
-      action: "openExisting",
-      email,
-      selected: { ...owner, copy },
-      binding: "first-install",
-    },
-  ]);
-});
-
-test("a separate download keeps the reviewed copy through collisions and interruptions", async ({
+test("a fresh attempt can use another folder after collisions and interruptions", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 760 });
-  await start(page, true, true, true, undefined, "existing");
+  await start(page, true, true, true, undefined, "confirmed");
   await button(page, /^Bring a workspace from sync/).click();
   await page.getByLabel("Email address").fill(email);
   await button(page, "Sign in").click();
   await button(page, "Select workspace Garden log").click();
-  await expect(page.getByText(/only synced changes/)).toBeVisible();
-  await button(page, "Download a new copy").click();
   await button(page, "Download and open").click();
   await expect(page.getByRole("alert")).toContainText(/already exists/);
   await page.keyboard.press("Escape");
   await page.getByLabel("New folder name").fill("Second garden");
   await button(page, "Download and open").click();
   await expect(page.getByRole("alert")).toContainText(
-    /Resume to check the same folder/,
+    /Start the download again/,
   );
   await page.keyboard.press("Escape");
-  await button(page, "Resume download").click();
+  await page.getByLabel("New folder name").fill("Other garden");
+  await button(page, "Download and open").click();
   await expect(page.getByRole("progressbar")).toBeVisible();
   await page.evaluate(() => Reflect.get(window, "__confirmInstalled")());
   await expect(button(page, /^Bring a workspace from sync/)).toBeVisible();
   const calls = (await requests(page)).slice(3);
   expect(calls).toHaveLength(3);
-  for (const call of calls)
-    expect(call).toMatchObject({
+  expect(calls).toEqual(
+    ["Garden log", "Second garden", "Other garden"].map((name) => ({
       action: "download",
       selected: { ...owner, copy },
-      separateFrom: "first-install",
-    });
-  expect(calls[2]).toEqual(calls[1]);
-  expect(calls[2]).toMatchObject({ name: "Second garden" });
+      email,
+      parent: parent.id,
+      name,
+      destination: `${parent.display}/${name}`,
+    })),
+  );
 });
 
 for (const savedAccess of ["confirmed", "busy"] as const) {
@@ -496,7 +465,7 @@ test("an expired catalog sign-in can be recovered with a new code", async ({
   ]);
 });
 
-test("restores the selected copy only after explicit download and resumes the same folder", async ({
+test("a new download can reuse the same free folder without unlocking again", async ({
   page,
 }) => {
   await start(page);
@@ -539,15 +508,12 @@ test("restores the selected copy only after explicit download and resumes the sa
   await expect(button(page, "Download and open")).toBeVisible();
   await button(page, "Download and open").click();
   await expect(page.getByRole("alert")).toContainText(
-    /Resume to check the same folder/,
+    /Start the download again/,
   );
   await page.keyboard.press("Escape");
-  await expect(
-    page.getByRole("heading", { name: "Download paused" }),
-  ).toBeVisible();
   await expect(page.getByText(path, { exact: true })).toBeVisible();
-  await expect(button(page, "Resume download")).toBeFocused();
-  await button(page, "Resume download").click();
+  await expect(button(page, "Download and open")).toBeFocused();
+  await button(page, "Download and open").click();
   await expect(
     page.getByRole("progressbar", { name: "Downloading workspace" }),
   ).toBeVisible();

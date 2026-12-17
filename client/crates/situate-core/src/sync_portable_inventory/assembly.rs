@@ -15,11 +15,7 @@ use std::{
 };
 
 mod installation;
-pub use installation::{
-    DownloadBinding, InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder,
-    current_download, published_installation, recover_installation,
-    retire_unpublished_installation,
-};
+pub use installation::{InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder};
 
 const STAGING: &str = ".sync-workspace-stage-v1";
 const PRIVATE_STAGE: &str = "private-reconstruction";
@@ -51,10 +47,6 @@ struct NamespaceLease {
 
 impl NamespaceLease {
     fn acquire(app_data: &Path, create: bool) -> io::Result<Self> {
-        Self::acquire_if_present(app_data, create)?.ok_or_else(|| io::ErrorKind::NotFound.into())
-    }
-
-    fn acquire_if_present(app_data: &Path, create: bool) -> io::Result<Option<Self>> {
         let app_data = app_data.canonicalize()?;
         let app_root = installation::verified_parent(&app_data, None)?;
         if create {
@@ -64,10 +56,7 @@ impl NamespaceLease {
                 Err(error) => return Err(error),
             }
         }
-        let dir = match app_root.open_dir_nofollow(STAGING) {
-            Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            result => result?,
-        };
+        let dir = app_root.open_dir_nofollow(STAGING)?;
         let lock = dir.try_clone()?.into_std_file();
         require_private_directory(&lock.metadata()?)?;
         if installation::has_acl_grant(&lock)? {
@@ -82,7 +71,7 @@ impl NamespaceLease {
         };
         lease.verify()?;
         mark_private(&lease.dir, create)?;
-        Ok(Some(lease))
+        Ok(lease)
     }
 
     fn verify(&self) -> io::Result<()> {
@@ -119,6 +108,14 @@ pub struct CompleteWorkspace {
 impl CompleteWorkspace {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn installation_directories(&self) -> io::Result<(&Dir, &Dir)> {
+        self.reservation.verify()?;
+        Ok((
+            self.reservation.workspace.as_ref().unwrap(),
+            self.reservation.marker.as_ref().unwrap(),
+        ))
     }
 
     pub fn plugin_activation_evidence(&self) -> PathBuf {

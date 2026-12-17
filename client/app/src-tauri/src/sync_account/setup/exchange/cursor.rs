@@ -44,6 +44,20 @@ pub(super) struct Receiving {
 }
 
 impl Cursor {
+    // Keep the receipt for idempotent journal recovery. Once the journal is
+    // clear, the exact integrated capture no longer represents pending work.
+    pub(super) fn has_unconfirmed_offer(&self) -> bool {
+        self.offered
+            .is_some_and(|offer| self.integrated != Some(offer.captured))
+    }
+
+    pub(in crate::sync_account::setup) fn is_settled(&self) -> bool {
+        self.integrated.is_some()
+            && !self.has_unconfirmed_offer()
+            && self.receiving.is_none()
+            && self.resolution.is_none()
+    }
+
     fn matches_installed(&self, installed: Integrated) -> bool {
         self.integrated == Some(installed)
     }
@@ -768,6 +782,7 @@ mod tests {
         let store = Store::acquire(data.path(), target).unwrap();
         let pending = store.load().unwrap();
         assert!(pending.integrated.is_none() && pending.integrated_at.is_none());
+        assert!(pending.has_unconfirmed_offer());
         assert!(pending.can_publish_resolution(predecessor, offer.captured.domains));
         assert!(!pending.can_publish_resolution(predecessor, resolution.before));
         let mut unchanged = pending;
@@ -794,6 +809,10 @@ mod tests {
         let store = Store::acquire(data.path(), target).unwrap();
         assert_eq!(store.load().unwrap(), applied);
         assert_eq!(applied.integrated, Some(offer.captured));
+        assert!(applied.is_settled());
+        let mut changed = applied;
+        changed.integrated.as_mut().unwrap().domains = resolution.before;
+        assert!(!changed.is_settled());
         drop(store);
         let foreign = PinScope {
             copy: Uuid::new_v4(),

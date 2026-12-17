@@ -276,7 +276,7 @@ fn reconstruct_example(
     };
     use situate_core::{
         sync_pin::{KeyRef, Pin, PinStore},
-        sync_portable_inventory::{InstallError, NewWorkspaceFolder, recover_installation},
+        sync_portable_inventory::{InstallError, NewWorkspaceFolder},
     };
     use situate_sync_protocol::LogPin;
     use std::sync::Arc;
@@ -407,11 +407,15 @@ fn reconstruct_example(
     let parent = tempfile::tempdir().unwrap();
     let parent_path = parent.path().canonicalize().unwrap();
     let destination = NewWorkspaceFolder::select(&parent_path, "Restored").unwrap();
-    let (installed, baseline) = detached
-        .assemble()
-        .unwrap()
-        .install_new_folder(binding, &destination)
-        .unwrap();
+    let assembled = detached.assemble().unwrap();
+    crate::sync_account::setup::binding::check_restore_destination(
+        &receiver.path().canonicalize().unwrap(),
+        parent_path.join("Restored").to_str().unwrap(),
+        &assembled.workspace,
+        binding.scope.service,
+    )
+    .unwrap();
+    let (installed, baseline) = assembled.install_new_folder(binding, &destination).unwrap();
     let restored = installed.path();
     assert_eq!(restored, parent_path.join("Restored"));
     use crate::sync_account::setup::exchange::read_integrated;
@@ -449,17 +453,6 @@ fn reconstruct_example(
         binding: Uuid::new_v4(),
         ..binding
     };
-    let other_pin = Pin {
-        scope: other_binding.pin_scope(),
-        ..pin
-    };
-    assert!(recover_installation(receiver.path(), &other_pin, &destination).is_err());
-    assert_eq!(
-        recover_installation(receiver.path(), &pin, &destination)
-            .unwrap()
-            .path(),
-        restored
-    );
 
     let displaced = parent_path.join("Displaced");
     fs::rename(restored, &displaced).unwrap();
@@ -493,7 +486,6 @@ fn reconstruct_example(
         finish_install(
             &installed,
             other_binding,
-            &pin,
             baseline,
             || panic!("wrong binding locator"),
             |_| panic!("wrong binding open")
@@ -501,11 +493,19 @@ fn reconstruct_example(
         .is_err()
     );
     assert!(!receiver.path().join("sync-bindings-v1").exists());
+    let archive = installed
+        .with_admission(|admission| {
+            crate::sync_account::setup::binding::seed_displaced_restore(
+                admission,
+                baseline,
+                &source.canonicalize().unwrap(),
+            )
+        })
+        .unwrap();
     let remembered = std::cell::Cell::new(false);
     finish_install(
         &installed,
         binding,
-        &pin,
         baseline,
         || {
             assert!(receiver.path().join("sync-bindings-v1").exists());
@@ -534,12 +534,12 @@ fn reconstruct_example(
         .unwrap();
     assert_eq!(recorded.head.revision, log.head().unwrap().revision());
     assert_eq!(recorded.domains.conversations, expected.digests()[1]);
+    assert!(archive.is_file());
     let record = fs::read_dir(receiver.path().join("sync-bindings-v1"))
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
     let original = fs::read(&record).unwrap();
     let binding_record: serde_json::Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(binding_record["id"], pin.scope.binding.to_string());
@@ -558,9 +558,8 @@ fn reconstruct_example(
         .unwrap()
         .compare_and_replace(&pin, &advanced)
         .unwrap();
-    let recovered = recover_installation(receiver.path(), &advanced, &destination).unwrap();
     assert!(matches!(
-        recovered.with_admission(attach_restored),
+        installed.with_admission(attach_restored),
         Err(InstallError::PinChanged)
     ));
     assert_eq!(fs::read(&record).unwrap(), original);

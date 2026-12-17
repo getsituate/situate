@@ -33,9 +33,9 @@ Lass den Arbeitsbereich auf dem ersten Mac geöffnet, wenn du dort die Freigabe 
 . Vergleiche den Bestätigungscode auf beiden Macs. Nur wenn die Codes übereinstimmen, wähle auf dem zweiten Mac *Codes stimmen überein* und auf dem ersten *Bestätigen: Codes stimmen überein*. Wenn die Codes nicht übereinstimmen, wähle *Codes stimmen nicht überein* oder *Ablehnen*. Der Bestätigungscode gilt nur für diese Anfrage. Er ist weder der Anmeldecode aus der E-Mail noch der Wiederherstellungsschlüssel.
 . Wähle auf dem zweiten Mac einen Speicherort für den neuen Arbeitsbereichsordner und dann *Herunterladen und öffnen*. Prüfe nach dem Öffnen, ob eine Notiz oder Datei vorhanden ist, die bereits synchronisiert wurde. Der Download überschreibt keine vorhandenen Arbeitsbereichsordner.
 
-Wenn die Freigabe noch nicht bestätigt ist, wähle denselben Arbeitsbereich erneut und nutze *Freigabe prüfen*, sobald die Aktion verfügbar ist. Sende nicht gleich eine neue Anfrage. Falls der Download unterbrochen wurde, kannst du ihn mit *Download fortsetzen* am selben Ort fortführen.
+Wenn die Freigabe noch nicht bestätigt ist, wähle denselben Arbeitsbereich erneut und nutze *Freigabe prüfen*, sobald die Aktion verfügbar ist. Sende nicht gleich eine neue Anfrage.
 
-Hast du den Arbeitsbereich schon auf diesen Mac heruntergeladen, wähle *Vorhandenen Arbeitsbereich öffnen*, um mit deinen lokalen Änderungen weiterzuarbeiten. Möchtest du stattdessen mit dem Stand der Online-Kopie beginnen, wähle *Neue Kopie herunterladen* und einen anderen Ordner. Noch nicht synchronisierte Änderungen bleiben im ursprünglichen Ordner.
+Prüfe nach einem fehlgeschlagenen Download, ob der Ordner schon vorhanden ist. Du kannst ihn über die Arbeitsbereichsauswahl öffnen. Für einen neuen Download wähle einen freien Ordnernamen und dann *Herunterladen und öffnen*. Die neue Kopie enthält nur synchronisierte Änderungen.
 
 [[recovery-key]]
 == Den Wiederherstellungsschlüssel für den Arbeitsbereich aufbewahren

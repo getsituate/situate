@@ -28,17 +28,15 @@ use zeroize::Zeroizing;
 
 #[cfg(not(target_os = "macos"))]
 use super::portable::staging_dir;
+#[cfg(target_os = "macos")]
+use super::{
+    client::Vault,
+    recovery::{RecoveryTarget, key_handoff},
+    setup::exchange::{ExactHead, Integrated, fingerprint},
+};
 use super::{
     download::StagedRevision,
     portable::{PACK_LIMITS, fits_domain_limits, lists_every_domain},
-};
-#[cfg(target_os = "macos")]
-use super::{
-    download::{DownloadError, open_inventory, read_manifest_unit},
-    portable::MAX_STAGED_BYTES,
-    records::Records,
-    recovery::{RecoveryError, RecoveryTarget},
-    setup::exchange::{ExactHead, Integrated, fingerprint},
 };
 
 #[cfg(target_os = "macos")]
@@ -121,11 +119,46 @@ impl std::ops::Deref for DetachedHistory {
 pub(crate) struct AssembledRevision {
     pin: Pin,
     integrated: Integrated,
-    workspace: CompleteWorkspace,
+    pub(super) workspace: CompleteWorkspace,
 }
 
 #[cfg(target_os = "macos")]
 impl AssembledRevision {
+    // The device grant authenticates the download. Each installed folder gets
+    // its own pin, key reference, journal and integration cursor.
+    pub(super) fn install_copy(
+        mut self,
+        data: &Path,
+        grant: RecoveryTarget,
+        key: &[u8; 32],
+        vault: &dyn Vault,
+        destination: &NewWorkspaceFolder,
+    ) -> Result<(RecoveryTarget, InstalledWorkspace, Integrated), InstallError> {
+        use situate_core::sync_pin::PinStore;
+        if self.pin.scope != grant.pin_scope() {
+            return Err(InstallError::PinChanged);
+        }
+        let copy = RecoveryTarget {
+            binding: uuid::Uuid::new_v4(),
+            ..grant
+        };
+        PinStore::open(data, grant.pin_scope())?.with_stable_pin(|current| {
+            if current != self.pin {
+                return Err(InstallError::PinChanged);
+            }
+            let checkpoint = Pin {
+                scope: copy.pin_scope(),
+                key_ref: None,
+                ..current
+            };
+            let pins = PinStore::open(data, checkpoint.scope)?;
+            self.pin = key_handoff::secure(vault, current.entry_hash, checkpoint, key)?
+                .initialize(&pins)?;
+            let (installed, baseline) = self.install_new_folder(copy, destination)?;
+            Ok((copy, installed, baseline))
+        })
+    }
+
     pub(crate) fn install_new_folder(
         self,
         binding: RecoveryTarget,
@@ -137,34 +170,6 @@ impl AssembledRevision {
         let installed = self.workspace.install(destination, &self.pin)?;
         Ok((installed, self.integrated))
     }
-}
-
-#[cfg(target_os = "macos")]
-pub(super) async fn read_installed_baseline(
-    records: &Records<'_>,
-    log: &situate_sync_protocol::VerifiedLog,
-    current: &situate_sync_protocol::VerifiedLog,
-    key: &[u8; 32],
-) -> Result<Integrated, RecoveryError> {
-    let context = log.manifest_head().ok_or(RecoveryError::Unconfirmed)?;
-    let head = log.head().ok_or(RecoveryError::Unconfirmed)?;
-    let bytes = read_manifest_unit(records, log)
-        .await
-        .map_err(|error| match error {
-            DownloadError::Transport(error) => RecoveryError::Transport(error),
-            DownloadError::Recovery(error) => error,
-            _ => RecoveryError::Unconfirmed,
-        })?;
-    let inventory = open_inventory(&context, key, &bytes, MAX_STAGED_BYTES)
-        .map_err(|_| RecoveryError::Unconfirmed)?;
-    Ok(Integrated {
-        head: ExactHead::new(log.record().epoch.get(), head),
-        domains: if head.git_target().is_some() {
-            git::installed_domains(records, log, current, key, inventory.manifest()).await?
-        } else {
-            fingerprint::manifest(inventory.manifest())?
-        },
-    })
 }
 
 #[cfg(target_os = "macos")]

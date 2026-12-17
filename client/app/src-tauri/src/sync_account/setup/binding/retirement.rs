@@ -68,7 +68,7 @@ impl BindingStore {
         self.lease(false)
     }
 
-    fn lease(&self, exclusive: bool) -> io::Result<File> {
+    pub(super) fn lease(&self, exclusive: bool) -> io::Result<File> {
         let dir = self.directory(true)?;
         let mut options = OpenOptions::new();
         options
@@ -210,13 +210,13 @@ impl BindingStore {
         Ok(self.read_record(&dir, &name)?.as_ref() == Some(binding))
     }
 
-    fn retired_prefix(&self) -> String {
+    pub(super) fn retired_prefix(&self) -> String {
         format!(".previous-{}-", self.file)
     }
 }
 
 impl Binding {
-    fn pin_scope(&self, copy: Uuid) -> PinScope {
+    pub(super) fn pin_scope(&self, copy: Uuid) -> PinScope {
         PinScope {
             binding: self.id,
             service: self.service,

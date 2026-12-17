@@ -296,7 +296,7 @@ describe("synchronization account context", () => {
     expect(store.links).toEqual({});
   });
 
-  it("rejects an occupied download folder and retains the new path across interruption", () => {
+  it("rejects an occupied folder and allows a new destination after interruption", () => {
     const store = createSyncStore("sync-no-open-workspace-two-accounts");
     const page = openSyncPage("bring", null, signedInAccounts(store));
     const send = (action: SyncAction) =>
@@ -324,10 +324,11 @@ describe("synchronization account context", () => {
     expect(store.links).toEqual({});
     expect(store.lastSyncedAt).toEqual({});
     send({ type: "dismiss-problem" });
-    send({ type: "resume-download" });
+    expect(page).toMatchObject({ step: "location", location: null });
+    send({ type: "download", folder: "/Example/Free" });
     expect(send({ type: "finish-download", completedAt })).toMatchObject({
       id: "garden-journal",
-      display: "/Example/Another folder/Garden journal",
+      display: "/Example/Free/Garden journal",
     });
   });
 

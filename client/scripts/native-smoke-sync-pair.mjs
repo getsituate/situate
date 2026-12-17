@@ -533,9 +533,19 @@ function reconnectObservations(root) {
     const names = (await readdir(directory)).filter((name) =>
       name.endsWith(".pin"),
     );
-    assert.equal(names.length, 1, `Expected one ${role} synchronization pin`);
-    if (binding) assert.equal(names[0], `${binding}.pin`);
-    const bytes = await readFile(join(directory, names[0]));
+    const selected = binding ? `${binding}.pin` : names[0];
+    if (binding) {
+      assert.equal(names.length, 2, "Expected device access and a folder pin");
+      assert.ok(names.includes(selected));
+      const grant = await readFile(
+        join(
+          directory,
+          names.find((name) => name !== selected),
+        ),
+      );
+      assert.equal(grant.subarray(73, 89).toString("hex"), copy);
+    } else assert.equal(names.length, 1, "Expected one publisher pin");
+    const bytes = await readFile(join(directory, selected));
     assert.equal(bytes.length, 262);
     assert.ok(bytes.subarray(0, 9).equals(Buffer.from("SITSYNP\0\x01")));
     // Pin v1 places the copy in the scope and the key reference before the checksum.

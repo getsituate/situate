@@ -33,10 +33,14 @@ use super::creator::CreatorTarget;
 use crate::sync_account::reservation::ReservationOwner;
 
 mod open_linked;
+mod restore;
 mod retirement;
 #[cfg(target_os = "macos")]
 pub(in crate::sync_account) use open_linked::OpenBindingCandidate;
 pub(in crate::sync_account) use open_linked::OpenLinkedBinding;
+pub(in crate::sync_account) use restore::check_restore_destination;
+#[cfg(test)]
+pub(in crate::sync_account) use restore::seed_displaced_restore;
 pub(super) use retirement::PreviousBinding;
 
 const MAX_RECORD_BYTES: u64 = 4096;
@@ -398,22 +402,11 @@ fn restored_record(installed: &InstalledAdmission<'_>) -> io::Result<(BindingSto
     Ok((store, record))
 }
 
-pub(in crate::sync_account) fn matches_restored(
-    installed: &InstalledAdmission<'_>,
-) -> io::Result<bool> {
-    let (store, record) = restored_record(installed)?;
-    Ok(store.load()?.as_ref() == Some(&record))
-}
-
 pub(in crate::sync_account) fn attach_restored(
     installed: &InstalledAdmission<'_>,
 ) -> io::Result<()> {
     let (store, record) = restored_record(installed)?;
-    match store.load()? {
-        Some(existing) if existing == record => (),
-        Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-        None => store.persist(&record)?,
-    }
+    store.attach(installed, &record)?;
     installed.verify()
 }
 

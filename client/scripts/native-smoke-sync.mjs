@@ -400,11 +400,12 @@ export async function runSyncWorkspaceSmoke(
     }
     await checkGardenBytes(installed);
     if (next === "restore") {
-      assert.equal(
-        installed,
-        await readFile(join(restoredRoot, "interrupted-destination"), "utf8"),
-        "Resume did not install at the original destination",
+      const interrupted = await readFile(
+        join(restoredRoot, "interrupted-destination"),
+        "utf8",
       );
+      assert.equal(installed, join(dirname(interrupted), "Fresh garden"));
+      await assert.rejects(lstat(interrupted), { code: "ENOENT" });
     }
     if (next === "restore" || preserving) {
       const expected = (await soleCursor(setupDirectory)).integrated;
@@ -656,20 +657,39 @@ export async function runSyncWorkspaceSmoke(
       const { id } = JSON.parse(originalBinding);
       const note = join(installed, "unpublished.md");
       await writeFile(note, "Only in the original", { flag: "wx" });
+      const stage = join(restoredRoot, ".sync-workspace-stage-v1");
+      const grants = (await readdir(join(restoredRoot, "sync-pins"))).filter(
+        (file) => file.endsWith(".pin") && file !== id + ".pin",
+      );
+      assert.equal(grants.length, 1);
+      const grant = basename(grants[0], ".pin");
+      // A prior client may have crashed while writing its download selector.
+      const legacySelector = join(stage, "download-" + grant);
+      const legacyReceipt = join(stage, "install-" + grant, "install-v1.json");
+      await mkdir(dirname(legacyReceipt), { mode: 0o700 });
+      await writeFile(legacySelector, "incomplete", {
+        flag: "wx",
+        mode: 0o600,
+      });
+      await writeFile(
+        legacyReceipt,
+        JSON.stringify({ name: basename(installed) }),
+        { flag: "wx", mode: 0o600 },
+      );
       const evidence = [
+        legacySelector,
+        legacyReceipt,
         join(bindings, record),
         join(restoredRoot, "sync-pins", id + ".pin"),
         join(restoredRoot, "sync-integration-v2", id),
-        join(
-          restoredRoot,
-          ".sync-workspace-stage-v1",
-          "install-" + id,
-          "install-v1.json",
-        ),
         note,
       ];
       const snapshot = () =>
         Promise.all(evidence.map((file) => readFile(file)));
+      await assert.rejects(
+        lstat(join(stage, "install-" + id, "install-v1.json")),
+        { code: "ENOENT" },
+      );
       const before = await snapshot();
       api.setOnline(true);
       await runStep("repeat-restore", restoredRoot);
@@ -697,7 +717,7 @@ export async function runSyncWorkspaceSmoke(
       );
       await lstat(join(restoredRoot, "sync-integration-v2", sibling.id));
       console.log(
-        "Separate download preserved the first folder, pin, cursor, binding and receipt.",
+        "Separate download preserved the first folder, pin, cursor and binding.",
       );
       repeated.restore = [];
       await writeFile(registryFile, JSON.stringify(repeated));

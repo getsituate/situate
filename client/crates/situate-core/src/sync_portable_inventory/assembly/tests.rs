@@ -270,29 +270,14 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     assert!(!restored.exists());
     assert!(!attempt.exists());
 
-    assert!(matches!(
-        recover_installation(receiver.path(), &later, &target),
-        Err(InstallError::PinChanged)
-    ));
     let original_parent = destination.with_file_name("original-parent");
     fs::rename(&destination, &original_parent).unwrap();
-    let retired = retire_unpublished_installation(receiver.path(), pin.scope).unwrap();
+    fs::create_dir(&destination).unwrap();
+    assert!(assemble().install(&target, &later).is_err());
+    assert!(!restored.exists());
+    assert!(!original_parent.join("Restored").exists());
+    fs::remove_dir(&destination).unwrap();
     fs::rename(&original_parent, &destination).unwrap();
-    assert_eq!(
-        fs::read(retired.join("plugin-activation/sample/runtime-state.json")).unwrap(),
-        activation
-    );
-    let retired_draft = fs::read_dir(retired.join("file-drafts"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap();
-    assert!(
-        fs::read_to_string(retired_draft.path())
-            .unwrap()
-            .contains(&draft.text)
-    );
-    assert!(crate::workspaces::inspect(&retired.join(WORKSPACE)).is_err());
 
     let ready = assemble();
     let path = ready.path().parent().unwrap().to_owned();
@@ -304,148 +289,47 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     ));
     drop(recording);
     assert!(!restored.exists());
-    let unpublished = path
-        .with_file_name(format!("install-{}", pin.scope.binding))
-        .join(WORKSPACE);
-    assert!(unpublished.join(MARKER).is_dir());
-    assert!(crate::workspaces::inspect(&unpublished).is_err());
-    let unrelated = path.with_file_name("pending");
-    fs::create_dir(&unrelated).unwrap();
-    fs::write(unrelated.join("preserve"), b"unrelated").unwrap();
-    let held = WorkspaceReservation::reserve(receiver.path()).unwrap();
-    assert!(recover_installation(receiver.path(), &later, &target).is_err());
-    assert!(retire_unpublished_installation(receiver.path(), pin.scope).is_err());
-    drop(held);
+    assert!(!path.exists());
 
-    let marker = unpublished.join(MARKER);
-    let original_marker = marker.with_file_name("original-marker");
-    fs::rename(&marker, &original_marker).unwrap();
-    fs::create_dir(&marker).unwrap();
-    assert!(retire_unpublished_installation(receiver.path(), pin.scope).is_err());
-    assert!(marker.is_dir());
-    fs::remove_dir(&marker).unwrap();
-    fs::rename(&original_marker, &marker).unwrap();
-
-    fs::rename(&destination, &original_parent).unwrap();
-    fs::create_dir(&destination).unwrap();
-    let replacement_parent = NewWorkspaceFolder::select(&destination, "Restored").unwrap();
-    assert!(recover_installation(receiver.path(), &later, &target).is_err());
-    assert!(matches!(
-        recover_installation(receiver.path(), &later, &replacement_parent),
-        Err(InstallError::DestinationMismatch)
-    ));
-    assert!(!restored.exists());
-    assert!(!original_parent.join("Restored").exists());
-    fs::remove_dir(&destination).unwrap();
-    fs::rename(&original_parent, &destination).unwrap();
-
-    assert!(matches!(
-        recover_installation(receiver.path(), &pin, &target),
-        Err(InstallError::PinChanged)
-    ));
-    assert!(!restored.exists());
-
-    assert!(
-        published_installation(receiver.path(), pin.scope)
-            .unwrap()
-            .is_none()
-    );
-    assert!(!restored.exists());
-
-    // Create a competing directory after the install was durably prepared.
+    // A competing directory must win even if it is empty.
+    let ready = assemble();
     fs::create_dir(restored).unwrap();
     assert!(matches!(
-        recover_installation(receiver.path(), &later, &target),
+        ready.install(&target, &later),
         Err(InstallError::DestinationOccupied)
     ));
     assert_eq!(fs::read_dir(restored).unwrap().count(), 0);
     fs::remove_dir(restored).unwrap();
 
-    let recording = testing::start();
-    recording.fail_after(2);
-    assert!(matches!(
-        recover_installation(receiver.path(), &later, &target),
-        Err(InstallError::PublicationUnconfirmed(_))
-    ));
-    drop(recording);
-    assert!(restored.join(MARKER).is_dir());
-    assert!(matches!(
-        retire_unpublished_installation(receiver.path(), pin.scope),
-        Err(InstallError::PublicationUnconfirmed(_))
-    ));
-    let wrong = NewWorkspaceFolder::select(&destination, "Other").unwrap();
-    assert!(matches!(
-        recover_installation(receiver.path(), &later, &wrong),
-        Err(InstallError::DestinationMismatch)
-    ));
-    let wrong_device = Pin {
-        scope: PinScope {
-            device: uuid::Uuid::new_v4(),
-            ..pin.scope
-        },
-        ..later
-    };
-    assert!(recover_installation(receiver.path(), &wrong_device, &target).is_err());
+    let unrelated = path.with_file_name("pending");
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(unrelated.join("preserve"), b"unrelated").unwrap();
+    let installed = assemble().install(&target, &later).unwrap();
+    assert!(!installed.recovery_root().join("install-v1.json").exists());
+    installed.with_admission(|a| a.verify()).unwrap().unwrap();
     let advanced = Pin {
         counter: 3,
         entry_hash: [10; 32],
         ..later
     };
     pins.compare_and_replace(&later, &advanced).unwrap();
-    let published = published_installation(receiver.path(), pin.scope)
-        .unwrap()
-        .unwrap();
-    assert_eq!(published.path(), restored);
-    let next = Pin {
-        scope: PinScope {
-            binding: uuid::Uuid::new_v4(),
-            ..pin.scope
-        },
-        key_ref: KeyRef::new(uuid::Uuid::new_v4()),
-        ..advanced
-    };
-    let choose = || {
-        published
-            .with_authenticated_admission(&advanced, |admission| {
-                admission.select_download(pin.scope, next.scope)
-            })
-            .unwrap()
-    };
-    assert!(choose().is_err());
-    assert!(current_download(receiver.path(), pin.scope).unwrap().scope == pin.scope);
-    PinStore::open(receiver.path(), next.scope)
-        .unwrap()
-        .initialize_new(&next)
-        .unwrap();
-    choose().unwrap();
-    assert!(choose().is_err());
-    let active = current_download(receiver.path(), pin.scope).unwrap();
-    assert!(active.scope == next.scope);
-    assert_eq!(active.previous, Some(pin.scope.binding));
-    assert!(pins.load().unwrap() == advanced);
-    assert!(
-        published_installation(receiver.path(), next.scope)
-            .unwrap()
-            .is_none()
-    );
-    let receipt = recover_installation(receiver.path(), &advanced, &target).unwrap();
-    assert_eq!(receipt.path(), restored);
-    assert!(*receipt.pin() == later);
+    assert_eq!(installed.path(), restored);
+    assert!(*installed.pin() == later);
     assert!(matches!(
-        receipt.with_admission(|_| panic!("a stale pin cannot admit the workspace")),
+        installed.with_admission(|_| panic!("a stale pin cannot admit the workspace")),
         Err(InstallError::PinChanged)
     ));
     assert_eq!(fs::read(unrelated.join("preserve")).unwrap(), b"unrelated");
     assert_eq!(
         fs::read(
-            receipt
+            installed
                 .recovery_root()
                 .join("plugin-activation/sample/runtime-state.json")
         )
         .unwrap(),
         activation
     );
-    let drafts = fs::read_dir(receipt.recovery_root().join("file-drafts"))
+    let drafts = fs::read_dir(installed.recovery_root().join("file-drafts"))
         .unwrap()
         .collect::<io::Result<Vec<_>>>()
         .unwrap();
@@ -553,15 +437,17 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         assemble().install(&target, &competitor),
         Err(InstallError::DestinationOccupied)
     ));
+    let another = NewWorkspaceFolder::select(&destination, "Another").unwrap();
+    let ready = assemble();
     let recording = testing::start();
-    recording.fail_after(0);
-    let Err(InstallError::RetirementUnconfirmed { recovery_root, .. }) =
-        retire_unpublished_installation(receiver.path(), competitor.scope)
-    else {
-        panic!("expected a failure after moving the private bundle");
-    };
+    // Tree, pin and private directory are durable. Fail after the public rename.
+    recording.fail_after(3);
+    assert!(matches!(
+        ready.install(&another, &competitor),
+        Err(InstallError::PublicationUnconfirmed(_))
+    ));
     drop(recording);
-    assert!(recovery_root.join("file-drafts").is_dir());
+    assert!(destination.join("Another").join(MARKER).is_dir());
     assert_eq!(identity, same_file::Handle::from_path(restored).unwrap());
     assert_eq!(fs::read(restored.join("note.md")).unwrap(), b"same bytes");
 
@@ -569,10 +455,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     fs::rename(restored, &moved).unwrap();
     fs::create_dir_all(restored.join(MARKER)).unwrap();
     fs::write(restored.join("existing"), b"Replacement").unwrap();
-    assert!(matches!(
-        recover_installation(receiver.path(), &advanced, &target),
-        Err(InstallError::PublicationUnconfirmed(_))
-    ));
+    assert!(installed.with_admission(|_| panic!("replacement")).is_err());
     assert_eq!(fs::read(restored.join("existing")).unwrap(), b"Replacement");
     assert!(moved.join(MARKER).is_dir());
     assert_eq!(fs::read(prior.join("note.md")).unwrap(), b"Prior copy");
