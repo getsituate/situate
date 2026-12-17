@@ -2,8 +2,10 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import copy from "../localization/en.tabs.json";
 import PaneTile from "./PaneTile.vue";
+import type { PanePresentation } from "./presentation";
 import {
   dimensions,
+  leaves,
   type Layout,
   type Pane,
   type TabsAction,
@@ -12,6 +14,8 @@ import {
 } from "./model";
 const props = defineProps<{
   node: Layout;
+  compact?: boolean;
+  divider?: PanePresentation["divider"];
   tab: TopicTab;
   state: TabsState;
   dragging: string | null;
@@ -66,8 +70,17 @@ const clamp = (value: number) =>
 const ratio = computed(() =>
   clamp(live.value ?? (props.node.kind === "split" ? props.node.ratio : 0.5)),
 );
+watch([() => props.compact, () => props.divider], () => stopResize?.());
 const tracks = computed(() => {
   if (props.node.kind !== "split") return {};
+  if (props.compact) return { display: "block" };
+  if (props.divider) {
+    const { first, gap } = props.divider;
+    return {
+      [props.node.axis === "row" ? "gridTemplateColumns" : "gridTemplateRows"]:
+        `${first}px ${gap}px minmax(0,1fr)`,
+    };
+  }
   const a = dimensions(props.node.first),
     b = dimensions(props.node.second);
   const horizontal = props.node.axis === "row";
@@ -141,6 +154,7 @@ function key(event: KeyboardEvent) {
     :active="tab.active === node.id"
     :dragging="dragging"
     :maximized="false"
+    :compact="compact"
     :options-id="optionsId"
     :options-open="optionsPaneId === node.id"
     @action="emit('action', $event)"
@@ -159,6 +173,8 @@ function key(event: KeyboardEvent) {
     :style="tracks"
   >
     <SplitLayout
+      v-if="!compact || leaves(node.first).includes(tab.active)"
+      :compact="compact"
       :node="node.first"
       :tab="tab"
       :state="state"
@@ -173,7 +189,9 @@ function key(event: KeyboardEvent) {
         <slot name="pane" v-bind="slotProps" />
       </template>
     </SplitLayout>
+    <div v-if="divider && !compact" aria-hidden="true" />
     <div
+      v-else-if="!compact"
       class="split-handle"
       role="separator"
       tabindex="0"
@@ -190,6 +208,8 @@ function key(event: KeyboardEvent) {
       <span />
     </div>
     <SplitLayout
+      v-if="!compact || leaves(node.second).includes(tab.active)"
+      :compact="compact"
       :node="node.second"
       :tab="tab"
       :state="state"

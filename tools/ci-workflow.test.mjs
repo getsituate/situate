@@ -83,6 +83,99 @@ test("Verify requires the iOS simulator smoke when iOS build inputs change", () 
   );
 });
 
+test("the simulator gate runs the requested journeys and fails if the Duo is missing or fails", (t) => {
+  if (spawnSync("jq", ["--version"]).error?.code === "ENOENT")
+    return t.skip("jq is not installed");
+  const dir = mkdtempSync(join(tmpdir(), "ios-gate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, "verify-ios-simulator.sh");
+  writeFileSync(
+    script,
+    readFileSync(new URL("./verify-ios-simulator.sh", import.meta.url)),
+  );
+  writeFileSync(
+    join(dir, "ios-build-tools.sh"),
+    `
+ios_tools=$PWD
+ios_toolchain=test
+VOLTA_HOME=$PWD
+xcodebuildmcp() { echo "$INVENTORY"; }
+fetch_ios_tool() { : > "$2"; }
+rustup() { :; }
+node() {
+  case "$1" in
+    tools/npm-ci.mjs) ;;
+    tools/run-coordinated.mjs) echo kit ;;
+    client/scripts/test-native-ios.mjs)
+      echo "$@" >> calls
+      if [[ "$*" == *--duo* ]]; then
+        command -v duoctl >/dev/null
+        return "$DUO_STATUS"
+      fi ;;
+    *) exit 2 ;;
+  esac
+}
+`,
+  );
+  const ipad = {
+    name: "iPad (A16)",
+    runtime: "iOS 27.2",
+    simulatorId: "ipad",
+    isAvailable: true,
+    state: "Shutdown",
+  };
+  const duo = {
+    ...ipad,
+    name: "iPhone Duo",
+    simulatorId: "duo",
+    runtime: "iOS 27.2.iPhone19.4",
+  };
+  function run(simulators, args = [], status = 0) {
+    return spawnSync("bash", [script, ...args], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        INVENTORY: JSON.stringify({ didError: false, data: { simulators } }),
+        DUO_STATUS: String(status),
+      },
+    });
+  }
+  const verify = run([ipad, duo]);
+  assert.equal(verify.status, 0, verify.stderr);
+  const calls = () =>
+    readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+  assert.equal(calls().length, 2);
+  assert.match(
+    calls()[0],
+    /--simulator-id ipad --shell-kit kit --shell-worker/,
+  );
+  assert.match(calls()[1], /--simulator-id duo --duo/);
+  assert.equal(run([duo], ["--duo"], 7).status, 7);
+  assert.equal(run([ipad, duo], [], 7).status, 7);
+  for (const inventory of [[ipad], [duo, duo], [{ ...duo, state: "Booted" }]]) {
+    const rejected = run(inventory, ["--duo"]);
+    assert.notEqual(rejected.status, 0);
+    assert.match(
+      rejected.stderr,
+      /Expected one available, shut-down iPhone Duo/,
+    );
+  }
+});
+
+test("release creation requires an isolated Duo run on the release commit", () => {
+  const workflow = read("release-macos");
+  const duo = job(workflow, "ios-duo");
+  assert.match(duo, /needs: plan\n/);
+  assert.match(duo, /needs\.plan\.outputs\.app_impact == 'true'/);
+  assert.match(duo, /runs-on: xcode-27\n/);
+  assert.match(duo, /ref: \$\{\{ github\.sha \}\}/);
+  assert.match(duo, /run: bash tools\/verify-ios-simulator\.sh --duo\n/);
+  assert.doesNotMatch(duo, /secrets\.|environment:|: write|continue-on-error/);
+  const [header] = job(workflow, "create").split("    steps:\n");
+  assert.match(header, /needs:[\s\S]*ios-duo,/);
+});
+
 test("every desktop release also builds and uploads the iOS beta on the existing ARM64 runner", () => {
   const verify = read("verify");
   const cd = read("release-macos");
@@ -208,7 +301,10 @@ test("workflows use the shared CLI and pinned actions", () => {
         continue;
       if (
         name === "release-macos" &&
-        match[1] === "bash tools/build-ios-release.sh"
+        [
+          "bash tools/build-ios-release.sh",
+          "bash tools/verify-ios-simulator.sh --duo",
+        ].includes(match[1])
       )
         continue;
       assert.match(
@@ -274,6 +370,11 @@ test("workflows use the shared CLI and pinned actions", () => {
         body.includes("Build unsigned ARM64 installer preview")
       ) {
         assert.match(body, /run: python tools\/pipeline-bootstrap\.py/);
+      } else if (
+        name === "release-macos" &&
+        body.includes("run: bash tools/verify-ios-simulator.sh --duo")
+      ) {
+        assert.match(body, /run: python3 tools\/pipeline-bootstrap\.py/);
       } else if (body.includes("run: node ")) {
         const python = body.includes("runs-on: windows-2025")
           ? "python"
@@ -774,7 +875,7 @@ test("creator can follow a successful aggregate when unselected lanes were skipp
   const creator = job(read("release-macos"), "create");
   assert.match(
     creator,
-    /if: \$\{\{ !cancelled\(\) && needs\.plan\.outputs\.enabled == 'true' && needs\.required\.result == 'success' && needs\.hosting-ready\.result == 'success' && needs\.plan\.outputs\.app_impact == 'true' \}\}/,
+    /if: \$\{\{ !cancelled\(\) && needs\.plan\.outputs\.enabled == 'true' && needs\.required\.result == 'success' && needs\.ios-duo\.result == 'success' && needs\.hosting-ready\.result == 'success' && needs\.plan\.outputs\.app_impact == 'true' \}\}/,
   );
 });
 

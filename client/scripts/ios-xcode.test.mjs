@@ -64,6 +64,9 @@ targets:
       - sdk: UIKit.framework
     preBuildScripts:
       - script: |
+          node "$SRCROOT/../../../../scripts/generate-mobile-permissions.mjs" --plist "$SRCROOT/situate-client_iOS/Info.plist"
+        name: Generate native permission resources
+      - script: |
           npm run -- tauri ios xcode-script -v
         name: Build Rust Code
         basedOnDependencyAnalysis: false
@@ -207,10 +210,16 @@ test("generated Xcode integration is deterministic and quotes executable paths",
   assert.equal(prepareProjectSpec(spec, paths, node), prepared);
   assert.match(prepared, /runPostActionsOnFailure: true/);
   assert.match(prepared, /--finish-build/);
+  assert.match(prepared, /^ {8}IDEPreferLogStreaming: "YES"$/m);
   assert.doesNotMatch(prepared, /^ {4}scheme:|^ {8}RUST_LOG: generated-only/m);
   assert.match(prepared, /^ {4}sources:\n {6}- path: Sources/m);
   assert.match(prepared, /excludes: \["\*\*\/\*\.a"\]/);
   const quotedNode = "'/node with spaces'\\'' and quotes/node'";
+  assert.ok(
+    prepared.includes(
+      `${quotedNode} "$SRCROOT/../../../../scripts/generate-mobile-permissions.mjs" --plist "$SRCROOT/situate-client_iOS/Info.plist"`,
+    ),
+  );
   const quotedScript = [
     "'",
     "tmp",

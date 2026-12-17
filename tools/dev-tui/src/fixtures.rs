@@ -6,23 +6,28 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::oneshot;
 
-#[derive(Deserialize)]
-struct Scenario {
+const IOS_FIXTURE: &str = "scripts/ios-fixture.mjs";
+
+#[derive(Clone, Deserialize)]
+struct Choice {
     id: String,
     label: String,
 }
 
 #[derive(Deserialize)]
 struct Catalog {
-    create: Vec<Scenario>,
-    apply: Vec<Scenario>,
+    create: Vec<Choice>,
+    apply: Vec<Choice>,
 }
 
 #[derive(Default)]
 enum Step {
     #[default]
     Start,
+    Searching(oneshot::Receiver<Result<Vec<Choice>, String>>),
+    Simulator,
     Workspace,
     Path,
     Scenario(Task),
@@ -37,7 +42,8 @@ pub struct Menu {
     workspaces: Vec<PathBuf>,
     target: String,
     input: String,
-    scenarios: Vec<Scenario>,
+    choices: Vec<Choice>,
+    simulator: Option<Choice>,
     selected: usize,
     pub error: String,
 }
@@ -69,19 +75,61 @@ fn list(parent: &Path) -> Vec<PathBuf> {
 }
 
 impl Menu {
+    fn search_simulators(&mut self, root: &Path) {
+        let (sender, receiver) = oneshot::channel();
+        self.step = Step::Searching(receiver);
+        let mut command = tokio::process::Command::new("node");
+        command
+            .args([IOS_FIXTURE, "list"])
+            .current_dir(root.join("client"))
+            .env_remove("SITUATE_TEST_WORKSPACES_DIR")
+            .kill_on_drop(true);
+        tokio::spawn(async move {
+            let result = match command.output().await {
+                Ok(output) if output.status.success() => serde_json::from_slice(&output.stdout)
+                    .map_err(|_| "Cannot read the iOS simulator list.".to_string()),
+                Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+                Err(error) => Err(format!("Cannot list iOS simulators: {error}")),
+            };
+            let _ = sender.send(result);
+        });
+    }
+
+    pub fn poll(&mut self) {
+        let Step::Searching(receiver) = &mut self.step else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => return,
+            Err(oneshot::error::TryRecvError::Closed) => Err("Simulator search stopped.".into()),
+            Ok(result) => result,
+        };
+        self.step = Step::Start;
+        match result {
+            Ok(devices) if !devices.is_empty() => {
+                self.choices = devices;
+                self.selected = 0;
+                self.step = Step::Simulator;
+            }
+            Ok(_) => self.error = "No matching simulator. Run this checkout in an iOS simulator from Xcode, then press 3 to retry.".into(),
+            Err(error) => self.error = error,
+        }
+    }
+
     fn scenario(&mut self, task: Task) -> Result<(), String> {
         let catalog: Catalog = serde_json::from_str(include_str!(
             "../../../client/crates/situate-fixtures/src/catalog.json"
         ))
         .map_err(|error| error.to_string())?;
-        self.scenarios = if task == Task::FixtureCreate {
+        let choices = if task == Task::FixtureCreate {
             catalog.create
         } else {
             catalog.apply
         };
-        if self.scenarios.is_empty() {
+        if choices.is_empty() {
             return Err("No fixtures available for this action.".into());
         }
+        self.choices = choices;
         self.selected = 0;
         self.step = Step::Scenario(task);
         Ok(())
@@ -116,6 +164,14 @@ impl Menu {
                 self.selected = 0;
                 self.step = Step::Workspace;
             }
+            (Step::Start, KeyCode::Char('3')) if cfg!(target_os = "macos") => {
+                self.search_simulators(root);
+            }
+            (Step::Simulator, KeyCode::Enter) => {
+                let device = self.choices[self.selected].clone();
+                self.scenario(Task::FixtureCreate)?;
+                self.simulator = Some(device);
+            }
             (Step::Workspace, KeyCode::Char('p')) => {
                 self.input =
                     path_text(&self.parent).map_or_else(String::new, |path| format!("{path}/"));
@@ -142,15 +198,25 @@ impl Menu {
             }
             (Step::Scenario(_), KeyCode::Enter) => self.step = Step::Confirm,
             (Step::Name, KeyCode::Enter) => {
-                let parent = path_text(&self.parent).ok_or("Unsupported destination path.")?;
                 let task = Task::FixtureCreate;
-                let mut spec = task.command(root);
-                spec.args.extend([
-                    "create".into(),
-                    self.scenarios[self.selected].id.clone(),
-                    parent.into(),
-                    self.input.clone(),
-                ]);
+                let template = &self.choices[self.selected].id;
+                let spec = if let Some(device) = &self.simulator {
+                    CommandSpec::new(
+                        "node",
+                        &[IOS_FIXTURE, "create", &device.id, template, &self.input],
+                        &root.join("client"),
+                    )
+                } else {
+                    let parent = path_text(&self.parent).ok_or("Unsupported destination path.")?;
+                    let mut spec = task.command(root);
+                    spec.args.extend([
+                        "create".into(),
+                        template.clone(),
+                        parent.into(),
+                        self.input.clone(),
+                    ]);
+                    spec
+                };
                 return Ok(Some((task, spec)));
             }
             (Step::Confirm, KeyCode::Char('y')) => {
@@ -158,16 +224,19 @@ impl Menu {
                 let mut spec = task.command(root);
                 spec.args.extend([
                     "apply".into(),
-                    self.scenarios[self.selected].id.clone(),
+                    self.choices[self.selected].id.clone(),
                     self.target.clone(),
                 ]);
                 return Ok(Some((task, spec)));
             }
-            (Step::Workspace | Step::Scenario(_), KeyCode::Up | KeyCode::Down) => {
+            (
+                Step::Workspace | Step::Simulator | Step::Scenario(_),
+                KeyCode::Up | KeyCode::Down,
+            ) => {
                 let len = if matches!(self.step, Step::Workspace) {
                     self.workspaces.len()
                 } else {
-                    self.scenarios.len()
+                    self.choices.len()
                 };
                 self.selected = if key == KeyCode::Up {
                     self.selected.saturating_sub(1)
@@ -216,14 +285,15 @@ impl Menu {
                 )
             }
             Step::Path => format!("Workspace path (Delete to clear):\n\n{}▏", self.input),
-            Step::Scenario(task) => {
-                let kind = if task == Task::FixtureCreate {
-                    "template"
-                } else {
-                    "action"
+            Step::Searching(_) => "Looking for running iOS simulators…".into(),
+            Step::Simulator | Step::Scenario(_) => {
+                let kind = match self.step {
+                    Step::Simulator => "an iOS simulator",
+                    Step::Scenario(Task::FixtureCreate) => "a template",
+                    _ => "an action",
                 };
                 let rows = self
-                    .scenarios
+                    .choices
                     .iter()
                     .enumerate()
                     .skip(self.selected.saturating_sub(5))
@@ -237,16 +307,24 @@ impl Menu {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                format!("Select a {kind} (↑/↓)\n\n{rows}")
+                format!("Select {kind} (↑/↓)\n\n{rows}")
             }
             Step::Name => format!(
-                "New workspace in {}\nName (Delete to clear):\n\n{}▏",
-                self.parent.display(),
+                "New workspace in {}\n{}Name (Delete to clear):\n\n{}▏",
+                self.simulator.as_ref().map_or_else(
+                    || self.parent.to_string_lossy(),
+                    |s| s.label.as_str().into()
+                ),
+                if self.simulator.is_some() {
+                    "Stop Situate in Xcode. Leave the simulator running.\n"
+                } else {
+                    ""
+                },
                 self.input
             ),
             Step::Confirm => format!(
                 "{} in this test workspace?\n\n{}\n\nClose the workspace in all clients before applying.",
-                self.scenarios[self.selected].label, self.target
+                self.choices[self.selected].label, self.target
             ),
         };
         if self.error.is_empty() {
@@ -258,10 +336,17 @@ impl Menu {
 
     pub fn buttons(&self) -> Vec<(&'static str, KeyCode)> {
         let mut buttons = match self.step {
-            Step::Start => vec![
-                ("[1] New workspace", KeyCode::Char('1')),
-                ("[2] Existing workspace", KeyCode::Char('2')),
-            ],
+            Step::Start => {
+                let mut choices = vec![
+                    ("[1] New workspace", KeyCode::Char('1')),
+                    ("[2] Existing workspace", KeyCode::Char('2')),
+                ];
+                if cfg!(target_os = "macos") {
+                    choices.push(("[3] New workspace in iOS Simulator", KeyCode::Char('3')));
+                }
+                choices
+            }
+            Step::Searching(_) => vec![],
             Step::Workspace => vec![
                 ("[Enter] Select", KeyCode::Enter),
                 ("[p] Enter path", KeyCode::Char('p')),
@@ -288,7 +373,7 @@ mod tests {
             ..Default::default()
         };
         menu.scenario(Task::FixtureCreate).unwrap();
-        assert_eq!(menu.scenarios[0].label, "Full Workspace");
+        assert_eq!(menu.choices[0].label, "Full Workspace");
         assert!(menu.key(KeyCode::Enter, dir.path()).unwrap().is_none());
         menu.key(KeyCode::Delete, dir.path()).unwrap();
         for c in "Sample workspace".chars() {
@@ -312,6 +397,71 @@ mod tests {
                 "Sample workspace",
             ]
         );
+    }
+
+    #[test]
+    fn simulator_creation_uses_the_selected_device_and_workspace_catalog() {
+        let root = Path::new("/checkout");
+        let (sender, receiver) = oneshot::channel();
+        let mut menu = Menu {
+            step: Step::Searching(receiver),
+            ..Default::default()
+        };
+        menu.poll();
+        assert!(menu.message().contains("Looking for"));
+        assert!(menu.key(KeyCode::Enter, root).unwrap().is_none());
+        let devices = ["First", "Second"].map(|name| Choice {
+            id: format!("id-{name}"),
+            label: format!("Phone {name}"),
+        });
+        assert!(sender.send(Ok(devices.into())).is_ok());
+        menu.poll();
+        menu.key(KeyCode::Down, root).unwrap();
+        assert!(menu.message().contains("> Phone Second"));
+        menu.key(KeyCode::Enter, root).unwrap();
+        assert!(menu.message().contains("Full Workspace"));
+        menu.key(KeyCode::Enter, root).unwrap();
+        assert!(menu.message().contains("Phone Second"));
+        assert!(menu.message().contains("Stop Situate in Xcode"));
+        menu.key(KeyCode::Delete, root).unwrap();
+        for c in "My test".chars() {
+            menu.key(KeyCode::Char(c), root).unwrap();
+        }
+        let (task, spec) = menu.key(KeyCode::Enter, root).unwrap().unwrap();
+        assert_eq!(task, Task::FixtureCreate);
+        assert_eq!(spec.cwd, root.join("client"));
+        assert_eq!(spec.program, "node");
+        assert_eq!(
+            spec.args,
+            [
+                "scripts/ios-fixture.mjs",
+                "create",
+                "id-Second",
+                "used-workspace",
+                "My test"
+            ]
+        );
+    }
+
+    #[test]
+    fn unavailable_simulators_return_to_the_menu_without_creating_a_workspace() {
+        for result in [Ok(vec![]), Err("Cannot list iOS simulators.".into())] {
+            let (sender, receiver) = oneshot::channel();
+            let mut menu = Menu {
+                step: Step::Searching(receiver),
+                ..Default::default()
+            };
+            assert!(sender.send(result).is_ok());
+            menu.poll();
+            assert!(matches!(menu.step, Step::Start));
+            assert!(menu.message().contains("simulator"));
+            assert_eq!(
+                menu.buttons()
+                    .iter()
+                    .any(|(_, key)| *key == KeyCode::Char('3')),
+                cfg!(target_os = "macos")
+            );
+        }
     }
 
     #[test]

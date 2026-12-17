@@ -27,7 +27,10 @@ const index = computed(() =>
 );
 const step = computed(() => width.value * 0.5);
 const translation = computed(
-  () => width.value * 0.25 - index.value * step.value + displacement.value,
+  () =>
+    (props.panes.length === 2
+      ? 0
+      : width.value * 0.25 - index.value * step.value) + displacement.value,
 );
 const summary = computed(
   () => `${props.panes[index.value]?.title ?? ""} · ${position(index.value)}`,
@@ -179,6 +182,7 @@ onBeforeUnmount(() => {
     >
       <div
         class="pager-track"
+        :class="{ pair: panes.length === 2 }"
         :style="{ transform: `translateX(${translation}px)` }"
       >
         <SituateButton
@@ -194,7 +198,10 @@ onBeforeUnmount(() => {
           @click="click($event, at)"
         >
           <span>{{ pane.title }}</span
-          ><small v-if="at === index" class="pager-position" aria-hidden="true"
+          ><small
+            v-if="at === index && panes.length > 2"
+            class="pager-position"
+            aria-hidden="true"
             >{{ at + 1 }}/{{ panes.length }}</small
           >
         </SituateButton>
@@ -249,6 +256,10 @@ onBeforeUnmount(() => {
 .pager-track button[aria-current="true"] {
   color: var(--situate-ink);
   font-weight: 600;
+}
+.pager-track.pair button[aria-current="true"] {
+  background: var(--situate-accent-soft, var(--situate-lilac));
+  color: var(--situate-accent-strong, var(--situate-violet-deep));
 }
 .pager-track button:focus-visible {
   outline-offset: var(--situate-focus-offset);

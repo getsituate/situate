@@ -180,6 +180,11 @@ export const tabScenarios = [
     group: "Tabs and panes",
   },
   {
+    id: "tabs-tasks-chat",
+    label: copy.tasksAndChat,
+    group: "Tabs and panes",
+  },
+  {
     id: "tabs-single-topic",
     label: "One tab with three panes",
     group: "Tabs and panes",
@@ -498,13 +503,24 @@ export function createTabsState(scenario = "tabs-overview"): TabsState {
     addTab(state, "activity");
     return state;
   }
+  if (scenario === "tabs-tasks-chat") {
+    const garden = addTab(state, "tasks", copy.gardenTab);
+    const chat = `pane-${state.next++}`;
+    garden.panes[chat] = newPane(chat, "chat");
+    splitAt(state, garden, garden.active, chat, "right");
+    state.conversations.garden!.tabIds = [garden.id];
+    addTab(state, "day");
+    addTab(state, "files");
+    state.active = garden.id;
+    return state;
+  }
   const empty = ["tabs-empty", "tabs-no-pins", "tabs-new-chat"].includes(
     scenario,
   );
   const tab = addTab(
     state,
     empty ? "empty" : "note",
-    empty ? "" : "Garden weekend",
+    empty ? "" : copy.gardenTab,
   );
   if (empty)
     return scenario === "tabs-new-chat"

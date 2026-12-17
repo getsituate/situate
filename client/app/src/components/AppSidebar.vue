@@ -659,12 +659,19 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
   height: 100%;
   min-height: 0;
   min-width: 0;
-  padding: max(24px, env(safe-area-inset-top, 0px)) 12px
+  --top-inset: var(--app-safe-area-top, env(safe-area-inset-top, 0px));
+  padding: max(
+      24px,
+      var(--drawer-bar-top, 0px),
+      calc(var(--top-inset) - var(--drawer-bar-height, 0px))
+    )
+    12px
     max(12px, var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
   background: var(--app-sidebar-surface, var(--app-navigation-surface));
 }
 .sidebar-brand {
   display: flex;
+  min-height: var(--drawer-bar-height, auto);
   align-items: center;
   justify-content: space-between;
   gap: var(--situate-space-2);

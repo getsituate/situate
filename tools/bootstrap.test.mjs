@@ -193,6 +193,8 @@ function checkWorkflowBootstrap(name, workflow) {
         if (
           (context === "verify.yml: macos-arm64" &&
             command === "bash tools/verify-ios-simulator.sh") ||
+          (context === "release-macos.yml: ios-duo" &&
+            command === "bash tools/verify-ios-simulator.sh --duo") ||
           (context === "release-macos.yml: create" &&
             [
               "bash tools/build-ios-release.sh",

@@ -47,7 +47,7 @@ In browser mode, the controls URL records the starting-state ID and platform, fo
 http://localhost:1421/?workshop=controls&scenario=collision&platform=mobile
 ```
 
-Add `profile=mac|windows|kde|ios|android` and `keyboard=open|closed` for environmental assumptions, for example `?workshop=controls&scenario=files-source&profile=ios&keyboard=open`.
+Add `profile=mac|windows|kde|ios|duo|android` and `keyboard=open|closed` for environmental assumptions, for example `?workshop=controls&scenario=files-source&profile=ios&keyboard=open`.
 
 This is a starting-state link, not a saved snapshot of every later interaction. Independent browser workshop sessions receive separate communication channels.
 
@@ -66,6 +66,23 @@ Presets and custom sizes specify the preview's **content area in CSS pixels**, e
 Platform selection is independent of size. A narrow desktop window remains a desktop workspace view until **Mobile** is selected. **Platform profile** selects named desktop or phone reference geometry, updates the platform behavior and requests its size. Mobile profiles reserve synthetic safe-area space. During text entry, **Keyboard occlusion** reduces the available content area without discarding the draft. The native titlebar remains the current host's titlebar; no illustrated OS chrome is embedded in the app.
 
 Profiles do not emulate another OS, mobile WebView, input method, font rendering or device pixel density. Check actual inset delivery, keyboards, touch behavior and assistive technology on a simulator or physical device. [Platform guidance](../../design/platform-context/platform-guidance.md) records assumptions and verification boundaries.
+
+### iPhone Duo
+
+Choose **Environment → Platform profile → iPhone Duo** in any scenario. To try it with an active text selection, open [Workspace navigation → Chat draft](http://localhost:1421/?workshop=controls&scenario=navigation-draft&profile=duo&pose=closed&keyboard=open), select **Open preview**, then select a word in the message. Keep focus in the preview and press **Ctrl + Shift** with a number on the top row:
+
+| Key     | Action                                           |
+| ------- | ------------------------------------------------ |
+| 1, 2, 3 | Closed, Open (inner landscape), Portrait (inner) |
+| 4, 5, 6 | Book, Seated, Tent (outer landscape)             |
+| 7       | Rotate                                           |
+| 8, 9, 0 | Left, Right, Full screen in Open or Book         |
+
+Try **2 → 8 → 9 → 0 → 4 → 7 → 1**, then type to replace the selected word. The preview stays mounted. The fold shading marks where to check controls and text; it doesn't intercept taps or move content. Split View shows only the selected app window. Leaving inner landscape clears the split.
+
+**Show system placeholders** marks the bottom gesture area in every Duo pose. Portrait and Seated also show a status area at the top. Other poses show sample navigation and tab icons along the side. Turn the placeholders off to compare the same layout without them. They do not respond to input or reflect the current screen.
+
+The controls URL includes `pose=closed|sideways|open|portrait|book|seated|tent` and, when applicable, `split=left|right` and `rail=off`. **Target** is the requested window size. **Usable area** measures the content after edge and keyboard insets. If the browser blocks resizing, enlarge the popup to fit the largest pose. The simulated area can shrink inside it, but viewport media queries still see the browser window. Use the desktop workshop to test actual window resizing.
 
 ## Source boundaries
 

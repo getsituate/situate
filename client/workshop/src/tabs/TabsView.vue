@@ -20,6 +20,7 @@ import SituateSelect from "../ui/SituateSelect.vue";
 import MaximizedPaneHeader from "./MaximizedPaneHeader.vue";
 import copy from "../localization/en.tabs.json";
 import SplitLayout from "./SplitLayout.vue";
+import { panePresentation, type PaneSpace } from "./presentation";
 import ReplyIndicator from "./ReplyIndicator.vue";
 import PaneTile from "./PaneTile.vue";
 import PaneControls from "./PaneControls.vue";
@@ -47,6 +48,7 @@ const props = defineProps<{
   initialMove?: boolean;
   conversationTabTitles?: boolean;
   mobile: boolean;
+  space?: PaneSpace;
   workspaceName: string;
   navigationId: string;
   navigationOpen: boolean;
@@ -82,7 +84,16 @@ const tabNavigation = ref<HTMLElement>();
 const overflowing = ref(false);
 const dialog = ref<InstanceType<typeof SituateDialog>>();
 const width = ref(1200);
-const narrow = computed(() => props.mobile || width.value < 660);
+const presentation = computed(() =>
+  props.space ? panePresentation(tab.value?.layout, props.space) : undefined,
+);
+const narrow = computed(
+  () => presentation.value?.narrow ?? (props.mobile || width.value < 660),
+);
+const verticalBend = computed(() => {
+  const fold = props.space?.fold;
+  return fold && fold.height === props.space?.height ? fold : undefined;
+});
 const multipleTabs = computed(() => props.state.tabs.length > 1);
 const paneIds = computed(() => (tab.value ? leaves(tab.value.layout) : []));
 const pagerPanes = computed(() => {
@@ -230,6 +241,7 @@ watch(
 );
 watch([single, narrow, lonePane], async () => {
   dragging.value = null;
+  paneMenu.value = undefined;
   const focused = document.activeElement as HTMLElement | null;
   if (!focused || !root.value?.contains(focused)) return;
   const pane = focused.closest<HTMLElement>("[data-pane]");
@@ -478,7 +490,14 @@ defineExpose({ focusPaneHeader });
   <main
     ref="root"
     class="topic-window"
-    :class="{ 'narrow-tabs': narrow, 'lone-pane': lonePane }"
+    :class="{
+      'narrow-tabs': narrow,
+      'lone-pane': lonePane,
+      'book-tabs': verticalBend && !narrow,
+      'bend-left': verticalBend?.left === 0,
+      'bend-right':
+        verticalBend && verticalBend.left + verticalBend.width === space?.width,
+    }"
     @keydown.esc="dragging = null"
   >
     <header class="tab-header" :class="{ 'mobile-topbar': narrow }">
@@ -729,7 +748,9 @@ defineExpose({ focusPaneHeader });
             }"
           >
             <PaneTile
-              v-if="single && focusPane"
+              v-if="
+                single && focusPane && (!space || lonePane || tab.maximized)
+              "
               :key="focusPane.id"
               :pane="focusPane"
               :state="state"
@@ -746,6 +767,8 @@ defineExpose({ focusPaneHeader });
             <SplitLayout
               v-else
               :node="tab.layout"
+              :compact="narrow"
+              :divider="presentation?.divider"
               :tab="tab"
               :state="state"
               :dragging="dragging"
@@ -1009,6 +1032,22 @@ defineExpose({ focusPaneHeader });
 }
 .mobile-tabs {
   display: flex;
+}
+.bend-left {
+  padding-left: var(--app-fold-width);
+}
+.bend-right {
+  padding-right: var(--app-fold-width);
+}
+.book-tabs .tab-navigation {
+  max-width: calc(var(--app-fold-left) - 72px);
+  margin-right: auto;
+}
+.book-tabs .topic-tab-select {
+  padding-inline: 8px;
+}
+.book-tabs .topic-tab:not(.selected) .tab-close {
+  display: none;
 }
 .topic-workarea {
   display: flex;

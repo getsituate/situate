@@ -28,7 +28,10 @@ import {
 } from "../navigation/model";
 import { aiIsEditing, aiScreenLabel } from "../ai/model";
 
+import { copy as tripCopy } from "../duo-trip/model";
+
 export type WorkshopScreen =
+  | "duo-trip"
   | "recovery"
   | "auth-callback"
   | "updates"
@@ -91,6 +94,7 @@ const screens: Record<WorkshopScreen, ScreenDefinition> = {
   },
   updates: { label: updateCopy.title, controls: ["updates"] },
   dictation: { label: dictationCopy.chatScenario, controls: ["dictation"] },
+  "duo-trip": { label: tripCopy.title, controls: [] },
   components: { label: componentCopy.title, controls: ["components"] },
   "setup-finale": {
     label: finaleCopy.controls.screen,
@@ -325,6 +329,10 @@ export function screenControls(state: Simulation) {
       screen === "recovery" ||
       screen === "setup-conversation" ||
       (screen === "first-day" && state.firstDay?.stage === "brief") ||
+      (screen === "duo-trip" &&
+        (state.trip?.id === "duo-work" ||
+          state.trip?.id === "duo-desk" ||
+          state.trip?.id === "duo-collect")) ||
       screen === "components" ||
       (screen === "first-entry" && state.firstEntry.step === "create") ||
       (screen === "onboarding" &&
@@ -366,6 +374,7 @@ export function screenControls(state: Simulation) {
       screen !== "updates" &&
       screen !== "setup-conversation" &&
       screen !== "first-day" &&
+      screen !== "duo-trip" &&
       screen !== "components" &&
       screen !== "setup-finale" &&
       (screen !== "first-entry" || state.firstEntry.step === "create") &&

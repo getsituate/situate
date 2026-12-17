@@ -104,6 +104,7 @@ async fn main() -> io::Result<()> {
                 event = rx.recv() => if let Some(event) = event { app.event(event); },
                 _ = refresh.tick() => {
                     app.poll_application_logs();
+                    app.fixtures.poll();
                     for _ in 0..32 {
                         if !event::poll(Duration::ZERO)? { break; }
                         let changed = match event::read()? {

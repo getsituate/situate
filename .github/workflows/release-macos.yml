@@ -377,6 +377,25 @@ jobs:
           PIPELINE_PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
           PIPELINE_NEEDS: ${{ format('{{"plan":{{"result":{0}}},"policy":{1},"tooling":{2},"macos-arm64":{3},"docker-integration":{4},"frontend":{5},"rust":{6},"browser":{7},"browser-webkit":{8},"macos-compatibility":{9}}}', toJSON(needs.plan.result), toJSON(needs.policy), toJSON(needs.tooling), toJSON(needs.macos-arm64), toJSON(needs.docker-integration), toJSON(needs.frontend), toJSON(needs.rust), toJSON(needs.browser), toJSON(needs.browser-webkit), toJSON(needs.macos-compatibility)) }}
 
+  ios-duo:
+    name: iPhone Duo fold cycle
+    needs: plan
+    if: needs.plan.outputs.enabled == 'true' && needs.plan.outputs.app_impact == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/pipeline-bootstrap.py
+      - run: bash tools/verify-ios-simulator.sh --duo
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
   hosting-ready:
     name: Wait for verified hosting inputs
     needs: plan
@@ -482,6 +501,7 @@ jobs:
       [
         plan,
         required,
+        ios-duo,
         hosting-ready,
         policy,
         tooling,
@@ -494,7 +514,7 @@ jobs:
         macos-compatibility,
       ]
     # Implicit success() rejects skipped lanes; the aggregate verifies selected receipts.
-    if: ${{ !cancelled() && needs.plan.outputs.enabled == 'true' && needs.required.result == 'success' && needs.hosting-ready.result == 'success' && needs.plan.outputs.app_impact == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.enabled == 'true' && needs.required.result == 'success' && needs.ios-duo.result == 'success' && needs.hosting-ready.result == 'success' && needs.plan.outputs.app_impact == 'true' }}
     concurrency:
       group: situate-release-effects
       cancel-in-progress: false

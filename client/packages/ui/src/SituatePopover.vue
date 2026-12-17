@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { popupBounds } from "./popup-bounds";
+import { popupBounds, viewportBounds } from "./popup-bounds";
 defineOptions({ inheritAttrs: false });
 const props = defineProps<{
   open: boolean;
@@ -22,17 +22,20 @@ function position() {
   const popup = element.value;
   if (!props.open || !popup) return;
   const anchor = props.anchor?.getBoundingClientRect();
-  const { left, top, right, bottom } = popupBounds(popup);
-  if (
-    anchor &&
-    (anchor.bottom < top ||
+  if (anchor) {
+    // A visible toolbar button can sit above the safe area for its menu.
+    const { left, top, right, bottom } = viewportBounds();
+    if (
+      anchor.bottom < top ||
       anchor.top > bottom ||
       anchor.right < left ||
-      anchor.left > right)
-  ) {
-    dismiss();
-    return;
+      anchor.left > right
+    ) {
+      dismiss();
+      return;
+    }
   }
+  const { left, top, right, bottom } = popupBounds(popup);
   popup.style.maxWidth = `${Math.max(0, right - left)}px`;
   popup.style.maxHeight = `${Math.max(0, Math.min(bottom - top, props.maxHeight ?? Infinity))}px`;
   const y = props.point?.y ?? (anchor?.bottom ?? top) + 4;

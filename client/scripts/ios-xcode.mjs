@@ -29,6 +29,10 @@ export function sessionPaths(root) {
   };
 }
 
+export function developmentIdentifier(paths, identifier) {
+  return `${identifier}.dev.w${paths.id}`;
+}
+
 export function acquireSession(
   paths,
   device = false,
@@ -310,14 +314,20 @@ export function prepareProjectSpec(
     );
     return !entry.test(dependencySource);
   });
-  source = source.replace(target, (block) =>
-    block.replace(
+  source = source.replace(target, (block) => {
+    const permissions =
+      '"$SRCROOT/../../../../scripts/generate-mobile-permissions.mjs"';
+    block = block.replace(
+      `node ${permissions}`,
+      () => `${shellQuote(node)} ${permissions}`,
+    );
+    return block.replace(
       dependencies,
       (entries) =>
         entries +
         missingLibraries.map((library) => `      - sdk: ${library}\n`).join(""),
-    ),
-  );
+    );
+  });
   const args =
     '-v --platform "${PLATFORM_DISPLAY_NAME:?}" --sdk-root "${SDKROOT:?}" --framework-search-paths "${FRAMEWORK_SEARCH_PATHS:?}" --header-search-paths "${HEADER_SEARCH_PATHS:?}" --gcc-preprocessor-definitions "${GCC_PREPROCESSOR_DEFINITIONS:-}" --configuration "${CONFIGURATION:?}" ${FORCE_COLOR:-} ${ARCHS:?}';
   const script = [
@@ -383,7 +393,8 @@ export function prepareProjectSpec(
   source = source.replace(/^ {4}scheme:\n(?: {6}.*\n)*/gm, "");
   // A Rust pre-build phase ends before native linking; release ownership only
   // after the entire scheme build, including failed builds, has finished.
-  return `${source}\nschemes:\n  situate-client_iOS:\n    build:\n      targets:\n        situate-client_iOS: all\n      runPostActionsOnFailure: true\n      postActions:\n        - name: Finish iOS build\n          script: |\n            ${shellQuote(node)} ${shellQuote(join(paths.root, "scripts/ios-xcode-build.mjs"))} --finish-build ${process.pid}\n    run:\n      config: debug\n      environmentVariables:\n        RUST_BACKTRACE: full\n        RUST_LOG: info\n`;
+  // Xcode's stderr capture can deadlock Tauri's stderr-to-OSLog reader (tauri-apps/tauri#16482).
+  return `${source}\nschemes:\n  situate-client_iOS:\n    build:\n      targets:\n        situate-client_iOS: all\n      runPostActionsOnFailure: true\n      postActions:\n        - name: Finish iOS build\n          script: |\n            ${shellQuote(node)} ${shellQuote(join(paths.root, "scripts/ios-xcode-build.mjs"))} --finish-build ${process.pid}\n    run:\n      config: debug\n      environmentVariables:\n        IDEPreferLogStreaming: "YES"\n        RUST_BACKTRACE: full\n        RUST_LOG: info\n`;
 }
 
 export async function startFrontend(paths) {
@@ -497,7 +508,7 @@ export async function openIosXcode(
       capture: true,
     });
     const config = {
-      identifier: `${base.identifier}.dev.w${paths.id}`,
+      identifier: developmentIdentifier(paths, base.identifier),
       productName:
         branch === "main"
           ? base.productName

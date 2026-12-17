@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { SituateSelect, SituateButton, SituateCheckbox } from "../../ui";
 import { computed, useId, watch } from "vue";
+import DuoControls from "./DuoControls.vue";
+import duoCopy from "../../localization/en.duo.json";
+import type { DuoAction } from "./duo";
 import {
   profiles,
   profileFor,
@@ -13,12 +16,14 @@ import {
 
 const profileId = useId();
 const state = defineModel<PlatformState>("state", { required: true });
-const props = defineProps<{ editing: boolean }>();
+const props = defineProps<{ editing: boolean; contentSize?: ViewSize }>();
 const emit = defineEmits<{
+  duo: [action: DuoAction];
   resize: [size: ViewSize];
   platform: [mobile: boolean];
 }>();
 const profile = computed(() => profileFor(state.value.profile));
+const target = computed(() => targetSize(state.value));
 const keyboardAvailable = computed(() => profile.value.mobile && props.editing);
 
 watch(
@@ -39,6 +44,13 @@ function choose(event: Event): void {
   emit("platform", profileFor(next.profile).mobile);
   emit("resize", targetSize(next));
 }
+function togglePlaceholders(event: Event): void {
+  if (state.value.profile === "duo")
+    state.value = {
+      ...state.value,
+      showPlaceholders: (event.target as HTMLInputElement).checked,
+    };
+}
 function keyboard(event: Event): void {
   state.value = {
     ...state.value,
@@ -56,18 +68,43 @@ function keyboard(event: Event): void {
         {{ item.label }}
       </option>
     </SituateSelect>
-    <p>{{ profile.width }} × {{ profile.height }} CSS px</p>
+    <DuoControls
+      v-if="state.profile === 'duo'"
+      :pose="state.pose"
+      :placement="state.placement"
+      @change="emit('duo', $event)"
+    />
+    <p>
+      <template v-if="state.profile === 'duo'">{{ duoCopy.target }} </template>
+      {{ target.width }} × {{ target.height }} CSS px
+      <template v-if="state.profile === 'duo' && contentSize">
+        <br />{{ duoCopy.content }} {{ contentSize.width }} ×
+        {{ contentSize.height }} CSS px
+      </template>
+    </p>
     <SituateButton
       variant="secondary"
       size="small"
       type="button"
-      @click="emit('resize', targetSize(state))"
+      @click="emit('resize', target)"
     >
       Use profile size
     </SituateButton>
     <label
+      v-if="state.profile === 'duo'"
+      class="option"
+      :for="`${profileId}-placeholders`"
+    >
+      <SituateCheckbox
+        :id="`${profileId}-placeholders`"
+        :checked="state.showPlaceholders"
+        @change="togglePlaceholders"
+      />
+      {{ duoCopy.placeholders }}
+    </label>
+    <label
       v-if="keyboardAvailable"
-      class="keyboard"
+      class="option"
       :for="`${profileId}-keyboard`"
     >
       <SituateCheckbox
@@ -116,7 +153,7 @@ p {
   font-size: 13px;
   line-height: 1.5;
 }
-.keyboard {
+.option {
   display: flex;
   align-items: center;
   gap: 10px;

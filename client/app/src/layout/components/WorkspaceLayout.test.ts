@@ -638,6 +638,73 @@ describe("workspace layout rendering", () => {
     );
     expect(wrapper.findAll('[role="separator"]')).toHaveLength(2);
   });
+  it("reserves the status corner only for a matching unobstructed folding display", async () => {
+    const wrapper = render(fixture(false), true);
+    const surface = document.documentElement;
+    const window = wrapper.element as HTMLElement;
+    try {
+      measure(window, 951, 553);
+      surface.dataset.displayBar = "951:16:807:20";
+      await flushPromises();
+      expect(wrapper.classes()).not.toContain("inset-tabs");
+      surface.dataset.displayDivision = "flat";
+      await flushPromises();
+      expect(window.style.getPropertyValue("--bar-right")).toBe("144px");
+      surface.dataset.displayBar = "951:144:935:20";
+      surface.dataset.displayDivision = "x:455.5:495.5";
+      await flushPromises();
+      expect(window.style.getPropertyValue("--bar-left")).toBe("144px");
+      expect(window.style.getPropertyValue("--book-edge")).toBe("311.5px");
+      for (const bar of [
+        "",
+        "951:16:807:NaN",
+        "951:0:951:0",
+        "951:200:900:20",
+        "951:16:690:20",
+        "951:16:620:20",
+      ]) {
+        surface.dataset.displayBar = bar;
+        await flushPromises();
+        expect(wrapper.classes()).not.toContain("inset-tabs");
+      }
+      surface.dataset.displayBar = "951:16:807:20";
+      measure(window, 469, 553);
+      await flushPromises();
+      expect(wrapper.classes()).not.toContain("inset-tabs");
+    } finally {
+      delete surface.dataset.displayBar;
+      delete surface.dataset.displayDivision;
+    }
+  });
+  it("fits nested panes on a folding display without changing the saved layout", async () => {
+    const state = fixture();
+    const wrapper = render(state, true);
+    const surface = document.documentElement;
+    try {
+      measure(wrapper.element, 867, 635);
+      await flushPromises();
+      expect(wrapper.find(".pane-pager").exists()).toBe(true);
+      surface.dataset.displayDivision = "flat";
+      await flushPromises();
+      expect(wrapper.findAll(".pane-toolbar")).toHaveLength(3);
+      surface.dataset.displayDivision = "x:455.5:495.5";
+      await flushPromises();
+      expect(wrapper.findAll(".layout-divider")).toHaveLength(1);
+      expect(wrapper.get('[data-pane="A"]').attributes("style")).toContain(
+        "width: 437.5px",
+      );
+      measure(wrapper.element, 867, 375);
+      await flushPromises();
+      expect(wrapper.find(".pane-pager").exists()).toBe(true);
+      surface.dataset.displayDivision = "flat";
+      measure(wrapper.element, 867, 635);
+      await flushPromises();
+      expect(wrapper.findAll(".layout-divider")).toHaveLength(2);
+      expect(wrapper.emitted("intent")).toBeUndefined();
+    } finally {
+      delete surface.dataset.displayDivision;
+    }
+  });
   it("mounts panes for the first time only when shown in a narrow tab", async () => {
     const wrapper = render(fixture(), true);
     expect(

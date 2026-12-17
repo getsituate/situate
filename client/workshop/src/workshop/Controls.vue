@@ -58,7 +58,9 @@ import { isDiagnosticsScenario } from "../settings/diagnostics";
 import UpdateControls from "../updates/UpdateControls.vue";
 import NavigationControls from "../navigation/NavigationControls.vue";
 import EnvironmentControls from "./platform/EnvironmentControls.vue";
-import { createPlatformState, profiles } from "./platform/model";
+import { createPlatformState, profiles, targetSize } from "./platform/model";
+import { duoFromQuery } from "./platform/duo";
+import { copy as tripCopy } from "../duo-trip/model";
 
 const query = new URLSearchParams(location.search);
 const selected = query.get("scenario");
@@ -74,6 +76,10 @@ const requestedProfile = profiles.find(
 );
 if (requestedProfile) {
   state.value.environment = createPlatformState(requestedProfile.id);
+  if (state.value.environment.profile === "duo") {
+    Object.assign(state.value.environment, duoFromQuery(query));
+    state.value.environment.showPlaceholders = query.get("rail") !== "off";
+  }
   state.value.environment.keyboardOpen =
     requestedProfile.mobile && query.get("keyboard") === "open";
   if (!query.has("platform"))
@@ -99,8 +105,11 @@ const actual = shallowRef<Viewport | null>(null);
 const connected = computed(
   () => lastSeen.value > 0 && now.value - lastSeen.value < 3500,
 );
-const width = ref(requestedProfile?.width ?? 1280);
-const height = ref(requestedProfile?.height ?? 800);
+const initialSize = requestedProfile
+  ? targetSize(state.value.environment)
+  : undefined;
+const width = ref(initialSize?.width ?? 1280);
+const height = ref(initialSize?.height ?? 800);
 const presets = [
   { name: "Desktop", width: 1280, height: 800 },
   { name: "Tablet", width: 768, height: 1024 },
@@ -139,7 +148,16 @@ function shareLocation(): void {
     "platform",
     state.value.snapshot.mobile ? "mobile" : "desktop",
   );
-  url.searchParams.set("profile", state.value.environment.profile);
+  const env = state.value.environment;
+  url.searchParams.set("profile", env.profile);
+  if (env.profile === "duo") url.searchParams.set("pose", env.pose);
+  else url.searchParams.delete("pose");
+  if (env.profile === "duo" && env.placement !== "full")
+    url.searchParams.set("split", env.placement);
+  else url.searchParams.delete("split");
+  if (env.profile === "duo" && !env.showPlaceholders)
+    url.searchParams.set("rail", "off");
+  else url.searchParams.delete("rail");
   url.searchParams.set(
     "keyboard",
     state.value.environment.keyboardOpen ? "open" : "closed",
@@ -181,7 +199,24 @@ function dispatch(command: Command): void {
   revision++;
   shareLocation();
   void publish();
+  if (command.type === "duo" && next.environment.profile === "duo")
+    applyPreset(targetSize(next.environment));
 }
+watch(
+  [
+    () => state.value.epoch,
+    () => state.value.trip?.work,
+    () => state.value.trip?.completed,
+  ],
+  (_current, _previous, cleanup) => {
+    if (state.value.trip?.work !== "running") return;
+    const timer = setTimeout(
+      () => dispatch({ type: "trip", action: { type: "advance" } }),
+      3200,
+    );
+    cleanup(() => clearTimeout(timer));
+  },
+);
 watch(
   [
     () => state.value.setupConversation.pending?.run,
@@ -393,6 +428,7 @@ onBeforeUnmount(() => {
         :selected="state.scenario"
         @select="dispatch({ type: 'scenario', scenario: $event })"
       />
+      <p v-if="state.trip" class="help">{{ tripCopy.guide[state.trip.id] }}</p>
       <p class="current-screen">
         Current screen: <strong>{{ context.label }}</strong>
       </p>
@@ -472,6 +508,7 @@ onBeforeUnmount(() => {
             variant="secondary"
             size="small"
             type="button"
+            v-if="state.environment.profile !== 'duo'"
             @click="rotate"
             >Rotate</SituateButton
           >
@@ -508,7 +545,9 @@ onBeforeUnmount(() => {
         class="environment-section"
         :state="state.environment"
         :editing="context.editing"
+        :content-size="actual?.content"
         @update:state="dispatch({ type: 'environment', state: $event })"
+        @duo="dispatch({ type: 'duo', action: $event })"
         @resize="applyPreset"
         @platform="dispatch({ type: 'platform', mobile: $event })"
       />

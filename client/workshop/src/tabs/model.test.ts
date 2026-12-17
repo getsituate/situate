@@ -64,6 +64,7 @@ describe("topic tabs", () => {
     ["tabs-single-topic", 1, 3],
     ["tabs-multiple-topics", 3, 1],
     ["tabs-overview", 3, 3],
+    ["tabs-tasks-chat", 3, 2],
   ] as const)(
     "opens %s with independent tab and pane counts",
     (scenario, tabs, panes) => {
@@ -73,6 +74,29 @@ describe("topic tabs", () => {
       expect(activeTab(createSimulation(scenario).tabs)!.id).toBe(state.active);
     },
   );
+  it("folding never edits the selected tab, pane layout or history", () => {
+    const state = createSimulation("tabs-tasks-chat", true);
+    const tab = activeTab(state.tabs)!;
+    expect(leaves(tab.layout).map((id) => currentView(tab.panes[id]!))).toEqual(
+      ["tasks", "chat"],
+    );
+    expect(currentView(tab.panes[tab.active]!)).toBe("chat");
+    const duo = reduceSimulation(state, {
+      type: "environment",
+      state: {
+        profile: "duo",
+        pose: "closed",
+        placement: "full",
+        keyboardOpen: false,
+        showPlaceholders: true,
+      },
+    });
+    const open = reduceSimulation(duo, { type: "duo", action: "book" });
+    expect(open.tabs).toEqual(state.tabs);
+    expect(
+      reduceSimulation(open, { type: "duo", action: "closed" }).tabs,
+    ).toEqual(state.tabs);
+  });
   it("uses the first pane's title until a name is supplied, without changing identity", () => {
     let state = createTabsState("tabs-empty");
     const original = activeTab(state)!;

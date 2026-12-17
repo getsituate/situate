@@ -27,13 +27,29 @@ The following are layout assumptions, not device specifications:
 | iOS     | 390 × 844 | 59            | 34               | 260                           |
 | Android | 412 × 852 | 32            | 24               | 272                           |
 
-All dimensions are CSS pixels. The workshop applies these insets to the actual preview content size, bounds them to the available height and keeps the app mounted during changes. Keyboard controls are available when the current scene contains editable content. Rotation swaps the requested window dimensions; it does not supply device-specific landscape geometry.
+All dimensions are CSS pixels. The workshop applies these insets to the actual preview content size, bounds them to the available height and keeps the app mounted during changes. Keyboard controls are available when the current scene contains editable content. For the standard iOS and Android profiles, rotation swaps the requested window dimensions without supplying landscape-specific insets.
 
 ### iOS
 
 [Apple HIG: Layout](https://developer.apple.com/design/human-interface-guidelines/layout) calls for adaptation to safe areas, cutouts, text size and device configuration. [UIKeyboardLayoutGuide](https://developer.apple.com/documentation/uikit/uikeyboardlayoutguide) describes native keyboard geometry, not a guarantee of equivalent WebView events.
 
 Verify actual inset delivery, focused-field visibility, scroll reachability, interactive keyboard dismissal, external keyboards, Dynamic Type and VoiceOver. Storage display labels must remain separate from security-scoped handles and actual filesystem paths.
+
+#### iPhone Duo
+
+The workshop uses one CSS pixel per logical point. The Xcode 27.2 simulator device profile reports 1398 × 2034 and 2007 × 2853 pixels at 3×. The table uses [simulator measurements](https://safearea.info/iphone-duo.md) and [full-window WebView measurements](https://iphoneduobestpractices.com/web/safe-areas), not hardware guarantees. All examples reserve 34 at the bottom and reuse the iOS profile's synthetic 260 for keyboard occlusion.
+
+| Pose                        | Target    | Additional clearance              |
+| --------------------------- | --------- | --------------------------------- |
+| Closed                      | 466 × 678 | 84 right                          |
+| Closed after rotation, Tent | 678 × 466 | 84 left (one landscape direction) |
+| Open, Book                  | 951 × 669 | 84 right                          |
+| Portrait, Seated            | 669 × 951 | 82 top                            |
+| Split View in Open or Book  | 469 × 669 | 84 at the outside edge            |
+
+The left split reserves space for an app bar following [Apple's vertical control placement](https://developer.apple.com/design/human-interface-guidelines/designing-for-iphone-duo). This is a layout assumption: the measured left window has no system side inset. The 40-point fold in Book and Seated stays centered on the display. In Book, a 13-point divider leaves 13.5 points of the fold at each window's inside edge. Workshop views can read the exposed part of this region in content coordinates from `--app-fold-left`, `--app-fold-top`, `--app-fold-width` and `--app-fold-height`. A flat display has no reserved center strip.
+
+Verify native bar placement, reserved regions, keyboard delivery and lifecycle transitions on iOS. Use hardware for reach and readability across the bend.
 
 ### Android
 

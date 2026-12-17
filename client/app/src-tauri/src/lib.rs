@@ -23,6 +23,8 @@ mod device_locale;
 mod diagnostic_incidents;
 mod diagnostics;
 mod dictation;
+#[cfg(target_os = "ios")]
+mod display_division;
 mod document_original;
 mod document_thumbnails;
 mod experimental;
@@ -223,6 +225,8 @@ pub fn run() {
         return;
     }
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(display_division::init());
     #[cfg(any(target_os = "macos", windows))]
     let builder = builder.manage(window_placement::LastFocused::default());
     let builder = builder

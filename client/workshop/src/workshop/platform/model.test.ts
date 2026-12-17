@@ -9,12 +9,13 @@ import {
 } from "./model";
 
 describe("platform profiles", () => {
-  it("keeps the five named environments", () => {
+  it("lists the named environments", () => {
     expect(profiles.map(({ id, label }) => [id, label])).toEqual([
       ["mac", "macOS"],
       ["windows", "Windows 11"],
       ["kde", "Linux · KDE Plasma 6 / Breeze"],
       ["ios", "iOS"],
+      ["duo", "iPhone Duo"],
       ["android", "Android"],
     ]);
   });
@@ -32,6 +33,8 @@ describe("platform profiles", () => {
       expect(targetSize(state)).toEqual({ width, height });
       expect(contentEnvelope(state)).toEqual({
         width,
+        left: 0,
+        right: 0,
         height: height - top - bottom,
         top,
         bottom,
@@ -39,6 +42,8 @@ describe("platform profiles", () => {
       });
       expect(contentEnvelope({ ...state, keyboardOpen: true })).toEqual({
         width,
+        left: 0,
+        right: 0,
         height: height - top - bottom - keyboard,
         top,
         bottom,
@@ -71,7 +76,15 @@ describe("platform profiles", () => {
         { profile: "ios", keyboardOpen: true },
         { width: 320, height: 568 },
       ),
-    ).toEqual({ width: 320, height: 215, top: 59, bottom: 34, keyboard: 260 });
+    ).toEqual({
+      width: 320,
+      left: 0,
+      right: 0,
+      height: 215,
+      top: 59,
+      bottom: 34,
+      keyboard: 260,
+    });
   });
 
   it.each([0, 1, 40, 90, 100, 320, 568, 844])(
