@@ -1,0 +1,48 @@
+= Connect your address book
+:description: Look up a contact through CardDAV, distinguish people with similar names and check the address before using it.
+
+You need to send the seating plan to Alex at the venue. There are two people called Alex in your contacts, and you don’t remember which address belongs to the venue.
+
+[[ask-for-contact-lookup]]
+== Ask for a contact lookup
+
+Open *Plugins* → *Create a plugin* in a workspace with a xref:connect-an-ai-provider.adoc[connected AI provider]. Contact details used in chat may go to that provider. Use contacts you have permission to share. To try the example, add two fictional contacts to the same online address book in your contacts app:
+
+* Alex Reed, Riverside Hall. Label `alex@riverside.example` as work and `alex@home.example` as personal.
+* Alex Park, Garden Club. Label `alex@garden.example` as work.
+
+[.guide-input]
+.Example request
+....
+Build me a plugin to look up people in my address book
+by name or organization. If there’s more than one match,
+let me choose. Don’t change my contacts.
+....
+
+Tell Situate which service stores the contacts. If your phone shows contacts from several accounts, check which account contains the person you want to find. A contact stored only on your phone won’t appear in an online address book.
+
+[[choose-an-address-book]]
+== Sign in and choose an address book
+
+Situate should check whether your provider offers CardDAV, a way to access an online address book. It should find the settings and direct you to the connection it built.
+
+If you can’t find it, xref:understand-connections-and-sources.adoc#choose-access[look for the connection under Plugins]. Enter credentials in the sign-in form, never in chat. If you use Fastmail, see xref:connect-fastmail.adoc[how to create an app password].
+
+Choose the address book that contains your test contact. If your organization keeps its staff directory separate, ask Situate what access that directory requires before deciding whether to connect it.
+
+[[check-the-match]]
+== Check the match
+
+In a regular chat, try a lookup that doesn’t ask Situate to send anything.
+
+[.guide-input]
+.Example message
+....
+Which Alex in my contacts works at Riverside Hall?
+Show me their work email address, not their personal
+email address.
+....
+
+For the sample contacts, the address should be `alex@riverside.example`. Open the matching entry in your contacts app. Check the organization and the label beside the address. If there’s no work address, Situate should say so rather than guess one from the person’s name.
+
+If the name works but the organization doesn’t, choose *Adapt plugin* in *Plugins* and ask Situate to check how the address book supports searches. Try again with just “Riverside Hall”. If you later xref:send-email-from-situate.adoc#reply-to-a-message[send a message], check the full recipient address before asking Situate to send it.

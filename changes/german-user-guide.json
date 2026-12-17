@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "german-user-guide",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "german-user-guide",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "User guide in German",
+          "paragraphs": [
+            "All 33 articles are available in German in the app. New examples show how to build a project dashboard, connect a calendar or address book, and prepare for a meeting."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "german-user-guide",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Handbuch auf Deutsch",
+          "paragraphs": [
+            "Alle 33 Artikel sind in der App auf Deutsch verfügbar. Neue Beispiele zeigen dir, wie du ein Projekt-Dashboard erstellst, einen Kalender oder ein Adressbuch verbindest und dich auf eine Besprechung vorbereitest."
+          ]
+        }
+      ]
+    }
+  }
+}

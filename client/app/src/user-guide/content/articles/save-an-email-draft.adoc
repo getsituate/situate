@@ -1,0 +1,69 @@
+= Save a reply as a draft in your mailbox
+:description: Have Situate save a reply over IMAP so you can edit it in your usual email app. Choose which replies to save and keep the rest in chat.
+
+You’ve worked out a reply in chat, but you want to read it once more on your phone before sending it. Ask Situate to put that reply in your mailbox’s Drafts folder. If you’d rather review and xref:send-email-from-situate.adoc[send the reply from chat], you can skip saving a draft.
+
+[[check-your-email-plugin]]
+== Start with a reply in chat
+
+Start with an xref:connect-an-email-account-with-imap.adoc[email plugin that can read messages and draft replies in chat]. If the reply is already in your chat, xref:#adapt-the-plugin[check whether your plugin can save it].
+
+For a first test, choose a message you can share with your AI provider, such as the xref:connect-an-email-account-with-imap.adoc#try-it-in-chat[test email with two delivery times]. In a regular chat, identify it by subject.
+
+[.guide-input]
+.Example message
+....
+Find “Thursday delivery Q-184” and draft a reply
+accepting the afternoon slot. Show me the text here.
+....
+
+Read the proposed reply. If it needs a change, ask for it in the same chat. For example, “Please add that they can ring the side doorbell.”
+
+.Example: the revised reply in chat, before saving
+image::assets/email-revised-draft.webp["The reply to Thursday delivery Q-184 keeps the afternoon time slot and adds the instruction to ring the side doorbell.",width=684,height=376]
+
+[[adapt-the-plugin]]
+== Ask Situate to add the option to save drafts
+
+If you’re not sure whether your plugin can save drafts, ask in the same chat: “Can my email plugin save this in my mailbox? Don’t save it yet.” If it can, skip to xref:save-an-email-draft.adoc#save-one-reply[saving the reply].
+
+Otherwise, open *Plugins*. Under *Your plugins*, choose *Adapt plugin* on your email plugin’s card.
+
+[.guide-input]
+.Example change request
+....
+Let me save a reply in my email app’s Drafts folder
+when I ask. Keep showing me replies in chat first.
+I want to send them myself from my email app.
+....
+
+Situate should use the account that received the message and find its Drafts folder. If it can’t tell which folder your email app uses, it should show you the options and ask which one to use. If saving requires additional access, Situate should explain why and where to grant it.
+
+[[save-one-reply]]
+== Save the reply and open it in your email app
+
+Return to the chat with the reply. Read the latest version before you ask Situate to save it. Afterward, make any further edits in your email app.
+
+[.guide-input]
+.Example message
+....
+Save the latest version as a draft reply. Don’t send it.
+....
+
+In your email app, open Drafts in the account that received the original message. If the app groups replies into conversations, look in the original conversation too.
+
+Check the recipient and try editing the reply. In the delivery example, look for the afternoon time slot and any changes you requested, such as the note about the doorbell.
+
+[[missing-draft]]
+== If you can’t find the draft
+
+Search your mailbox for the subject before asking Situate to save the reply again. Even if Situate couldn’t confirm the save, a second attempt could create a duplicate. In the chat with the reply, ask:
+
+[.guide-input]
+.Example message
+....
+I can’t see the draft in my email app. Can you check
+where it went without saving another copy?
+....
+
+If you find the draft in the wrong folder, choose *Adapt plugin* and tell Situate where you expected it to appear. Ask it to correct the folder for future replies and leave existing drafts alone. Try the change with a different test message.

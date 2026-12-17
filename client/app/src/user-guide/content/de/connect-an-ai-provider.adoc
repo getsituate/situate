@@ -1,0 +1,102 @@
+= Einen KI-Anbieter verbinden
+:description: Finde den passenden Zugang zu einem KI-Modell, auch wenn du noch keinen Anbieter hast. Teste die Verbindung und behebe Probleme mit der Anmeldung oder dem Modell.
+
+Ein KI-Anbieter betreibt das Modell, das deine Nachrichten beantwortet. Um Situate fertig einzurichten, brauchst du Zugang zu einem Modell. Nutze ein vorhandenes Konto oder einen Schlüssel oder lies nach, xref:#no-provider-yet[wie du ohne beides anfängst].
+
+[[choose-your-access]]
+== Ich habe schon ein Konto, einen Schlüssel oder einen Server
+
+[[chatgpt-account]]
+=== ChatGPT-Konto
+
+Wähle *OpenAI* und dann *Mit ChatGPT anmelden*. Wenn dein Konto das unterstützt, kannst du dich ohne API-Schlüssel im Browser anmelden. Modelle und Nutzungslimits hängen von deinem Konto ab. Siehe xref:connect-openai.adoc[OpenAI mit Situate verbinden].
+
+[[claude-subscription]]
+=== Claude-Abo
+
+Ein Claude-Abo enthält keinen API-Zugang. Für die direkte Verbindung zu Anthropic brauchst du einen API-Schlüssel aus der Anthropic Console. Anthropic rechnet die API-Nutzung separat ab. Siehe xref:connect-anthropic.adoc[Anthropic mit Situate verbinden].
+
+[[have-an-api-key]]
+=== API-Schlüssel
+
+Mit einem API-Schlüssel kann Situate über dein Konto Anfragen stellen. Wähle den Dienst, von dem der Schlüssel stammt: xref:connect-openai.adoc[OpenAI], xref:connect-anthropic.adoc[Anthropic] oder xref:connect-openrouter.adoc[OpenRouter]. Nutzt du etwa einen OpenRouter-Schlüssel für ein Claude-Modell, wähle *OpenRouter*.
+
+Gib den Schlüssel nur im Verbindungsformular ein. Füge ihn niemals in den Chat ein.
+
+[[local-model]]
+=== Lokales Modell oder gehosteter Server
+
+Wähle *OpenAI-kompatibler Server*, wenn du ein Modell auf deinem Computer über einen Server betreibst, der die Chat Completions API von OpenAI unterstützt. Du brauchst die Serveradresse und gegebenenfalls einen Schlüssel. Dieselbe Option funktioniert auch für kompatible gehostete Server. So kannst du xref:connect-openai-compatible-server.adoc[deinen Server verbinden].
+
+[[no-provider-yet]]
+== Ich habe noch keinen KI-Anbieter
+
+Wenn du dich lieber im Browser anmeldest, als einen Schlüssel zu verwalten, erstelle bei OpenAI ein ChatGPT-Konto. Versuche dann, dich in Situate xref:connect-openai.adoc#sign-in-with-chatgpt[mit ChatGPT anzumelden]. Prüfe, welche Modelle dir zur Verfügung stehen, bevor du dich für ein kostenpflichtiges Abo entscheidest.
+
+Möchtest du nach Verbrauch bezahlen, prüfe zuerst Preise und Abrechnungsbedingungen des Anbieters. Einen API-Schlüssel kannst du in deinem OpenAI-Entwicklerkonto oder in der Anthropic Console erstellen. Für Modelle mehrerer Anbieter über ein Konto kommt xref:connect-openrouter.adoc[OpenRouter] infrage.
+
+[[add-a-connection]]
+== Wo stelle ich die Verbindung her?
+
+Wenn du xref:create-a-workspace.adoc#connect-ai[einen Arbeitsbereich einrichtest], wähle unter *Anbieter auswählen* deinen Anbieter.
+
+image::assets/workspace-choose-provider.webp["Zur Auswahl stehen Anthropic, OpenAI, OpenRouter und ein OpenAI-kompatibler Server.",width=650,height=504]
+
+Öffne in einem bestehenden Arbeitsbereich *Einstellungen* → *KI & Modelle*. Wähle unter *Verbindungen* erst *Verbindung hinzufügen* und dann deinen Anbieter.
+
+Folge den Schritten zur Anmeldung oder Einrichtung beim gewählten Anbieter. Verbindungen werden nicht zwischen Geräten synchronisiert. Öffnest du den Arbeitsbereich auf einem anderen Gerät, richte die Verbindung auch dort ein.
+
+[[recommended-models]]
+== Modell auswählen
+
+TIP: Wähle nach Möglichkeit *Empfohlen*. Situate aktualisiert die Empfehlungen mit neuen Versionen und bevorzugt Modelle, die etwa Dateien im Arbeitsbereich gut lesen und aktualisieren können.
+
+Möchtest du ein bestimmtes Modell auch dann behalten, wenn sich die Empfehlung ändert, wähle es namentlich aus. Dein Konto braucht weiterhin Zugriff darauf. Bei einem OpenAI-kompatiblen Server xref:connect-openai-compatible-server.adoc#choose-a-server-model[wählst du ein Modell deines Servers].
+
+[[check-your-model]]
+== Prüfen, ob dein Modell antwortet
+
+Erst eine Antwort zeigt, ob die gespeicherte Verbindung funktioniert. Preise und Nutzungslimits deines Anbieters gelten auch für Testnachrichten.
+
+[[check-during-setup]]
+=== Beim Einrichten des Arbeitsbereichs
+
+Entscheide dich auf der Seite *Wähle ein Modell* für ein Modell und wähle *Prüfen und weiter*. Situate bittet um eine kurze Antwort, ohne Inhalte aus dem Arbeitsbereich zu senden. Bei Erfolg geht es mit xref:create-a-workspace.adoc#finish-setup[So funktioniert Situate] weiter.
+
+[[check-in-an-existing-workspace]]
+=== In einem bestehenden Arbeitsbereich
+
+Für diesen Test nutzt du einen normalen Chat. Auch bei einer kurzen Nachricht kann der Anbieter Kontext aus dem Arbeitsbereich erhalten, etwa deine Angaben unter *Über dich* oder deine Arbeitsregeln. Möchtest du das vermeiden, nutze einen Arbeitsbereich mit Beispieldaten.
+
+. Wähle unter *Einstellungen* → *KI & Modelle* deine Verbindung als *Standardverbindung für Chats*.
+. Öffne *Erweiterte Einstellungen* und wähle dein *Chat-Modell*.
+. Starte einen neuen Chat und schicke eine kurze Nachricht wie „Antworte mit Bereit.“ Eine Antwort bestätigt, dass das Modell über diese Verbindung antworten kann.
+
+[[connection-troubleshooting]]
+== Wenn die Verbindung oder das Modell nicht funktioniert
+
+[[sign-in-did-not-finish]]
+=== Die Anmeldung ist noch offen
+
+Wenn du OpenAI über ChatGPT verbindest, erfährst du hier, xref:connect-openai.adoc#sign-in-with-chatgpt[wie du die Anmeldung abschließt oder einen neuen Anmeldelink erhältst].
+
+[[reconnect]]
+=== Die Verbindung erfordert deine Aufmerksamkeit
+
+Suche unter *Einstellungen* → *KI & Modelle* → *Verbindungen* die Verbindung. Wähle *Verwalten* und dann *Erneut verbinden*. Prüfe bei einem API-Schlüssel, ob er noch aktiv ist und vom gewählten Anbieter stammt.
+
+[[model-unavailable]]
+=== Mein Wunschmodell ist nicht verfügbar
+
+Wähle bei der Einrichtung ein anderes Modell. Ist keines verfügbar, wähle *Verbindung ändern*.
+
+Prüfe in einem bestehenden Arbeitsbereich die *Standardverbindung für Chats*. Öffne *Erweiterte Einstellungen* und wähle *Modelle aktualisieren*. Wähle ein Modell aus der aktualisierten Liste. Fragt Situate stattdessen nach einer Modell-ID, xref:connect-openai-compatible-server.adoc#choose-a-server-model[verwende die ID deines Servers].
+
+[[model-does-not-reply]]
+=== Das Modell steht in der Liste, antwortet aber nicht
+
+Lies vor einem neuen Versuch die Fehlermeldung. Geht es um die Abrechnung oder ein Nutzungslimit, prüfe das verbundene Konto. Hat das Konto laut Anbieter keinen Zugriff auf das Modell, wähle ein anderes.
+
+Ist die Modellprüfung bei der Einrichtung fehlgeschlagen, schließe die Fehlermeldung und wähle *Erneut versuchen*.
+
+Betrifft das Problem nur einen Chat, aktiviere unter *Einstellungen* → *KI & Modelle* die Option *Modellauswahl im Chat anzeigen* und wähle in diesem Chat ein anderes Modell. Hast du Situate schon einen Auftrag gegeben, xref:when-the-ai-provider-cannot-reply.adoc[prüfe vor einer Wiederholung, was bereits passiert ist].

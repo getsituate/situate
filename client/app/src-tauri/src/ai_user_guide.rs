@@ -162,23 +162,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn search_ranks_matches_and_finds_translated_body_text() {
+    fn search_ranks_matches_and_finds_translated_guides() {
         let results = execute(SEARCH, json!({"query": "IMAP email"})).unwrap();
         assert_eq!(
             results["results"][0]["id"],
             "connect-an-email-account-with-imap"
         );
         assert!(results["results"][0].get("content").is_none());
-        let results = execute(
-            SEARCH,
-            json!({"query": "Abrechnungsproblem", "language": "de"}),
-        )
-        .unwrap();
-        assert_eq!(
-            results["results"][0]["id"],
-            "when-the-ai-provider-cannot-reply"
-        );
-        assert_eq!(results["results"][0]["language"], "de");
+        for (query, expected) in [
+            ("Abrechnungsproblem", "when-the-ai-provider-cannot-reply"),
+            ("Arbeitsbereich erstellen", "create-a-workspace"),
+            ("E-Mail versenden", "send-email-from-situate"),
+            ("Kalender verbinden", "connect-your-calendar"),
+        ] {
+            let results = execute(SEARCH, json!({"query": query, "language": "de"})).unwrap();
+            assert_eq!(results["results"][0]["id"], expected, "{query}");
+            assert_eq!(results["results"][0]["language"], "de");
+        }
     }
 
     #[test]
@@ -194,20 +194,21 @@ mod tests {
     }
 
     #[test]
-    fn reads_complete_article_and_returns_link_even_with_language_fallback() {
-        let result = execute(READ, json!({"id":"build-a-plugin", "language":"de"})).unwrap();
+    fn reads_complete_article_in_default_and_requested_language_with_the_same_link() {
+        let result = execute(READ, json!({"id":"build-a-plugin"})).unwrap();
         assert_eq!(result["article"]["language"], "en");
         assert_eq!(result["article"]["url"], "situate://guide/build-a-plugin");
         assert_eq!(
             result["article"]["content"],
             include_str!("../../src/user-guide/content/articles/build-a-plugin.adoc")
         );
-        let result = execute(
-            READ,
-            json!({"id":"when-the-ai-provider-cannot-reply", "language":"de"}),
-        )
-        .unwrap();
-        assert_eq!(result["article"]["language"], "de");
+        let translated = execute(READ, json!({"id":"build-a-plugin", "language":"de"})).unwrap();
+        assert_eq!(translated["article"]["language"], "de");
+        assert_eq!(translated["article"]["url"], result["article"]["url"]);
+        assert_eq!(
+            translated["article"]["content"],
+            include_str!("../../src/user-guide/content/de/build-a-plugin.adoc")
+        );
     }
 
     #[test]

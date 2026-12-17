@@ -1,0 +1,36 @@
+= Adapt a plugin you already use
+:description: Change which tasks appear in a plugin without reorganizing your notes. Test the change with an example that used to give the wrong result.
+
+Your party planner tells you to check the hall’s capacity. You’ve already asked the venue and can’t do anything until they reply. You want that task out of your way, but you don’t want to lose track of it.
+
+[[pick-the-plugin]]
+== Choose what should change
+
+Start with a plugin you use in this workspace, such as xref:build-your-first-plugin.adoc[Party tasks]. If you only need a different list today, ask in a regular chat. To change what the view shows every time you open it, adapt the plugin.
+
+Look at one task you’re waiting on and one you can act on now. If the note doesn’t say that you’re waiting, add that detail first. For example, append “Waiting for the venue’s reply” to the capacity task and leave it open.
+
+[[request-the-change]]
+== Describe the difference
+
+In *Plugins* → *Your plugins*, find the card for the view. Choose *Adapt plugin*. If the view uses a connection, choose the view’s card rather than the connection it uses.
+
+[.guide-input]
+.Example change request
+....
+In Party tasks, put anything I’m waiting for in a
+separate section below the tasks I can do now.
+I’m waiting for the venue’s reply about capacity.
+Keep both sections limited to open tasks.
+....
+
+Situate should check how you record waiting in your notes. If it can’t tell, agree on a convention you’ll actually use, such as starting a line with “Waiting for”. Ask it to change the view without rewriting old notes.
+
+[[test-both-cases]]
+== Check both sections
+
+Open the updated view from the sidebar or choose *New tab* → *All views*. The capacity question should appear only under waiting. Choosing a caterer should still appear among the things you can do. A completed booking shouldn’t appear in either section.
+
+If the plugin puts “Choose a caterer for the waiting area” under waiting, return to the development chat and give it that example. Ask it to recognize your “Waiting for” phrase rather than every occurrence of “waiting”.
+
+When the venue replies, update the original task. Reopen the view and check that the task leaves the waiting section. If a change makes the plugin unusable, you can xref:build-a-plugin.adoc#check-the-first-version[disable it] while you work on a correction.

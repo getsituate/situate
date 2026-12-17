@@ -1,0 +1,47 @@
+= Build a personal dashboard
+:description: Bring appointments and open tasks together in a view you can check against your calendar and project notes.
+
+You have half an hour before a call. Is there time to contact the caterer, or do you still need to prepare for the call? A dashboard can put your next appointment beside the work you want to fit around it.
+
+[[choose-what-matters]]
+== Start with one calendar and one project
+
+Choose a project with an open task and a calendar with an appointment you recognize. If you’re starting with just notes, ask for the task list first. You can add the calendar later with *Adapt plugin*.
+
+In a workspace with a xref:connect-an-ai-provider.adoc[connected AI provider], open *Plugins* → *Create a plugin*. Use data you’re comfortable sharing with the provider.
+
+[.guide-input]
+.Example request
+....
+Build me a dashboard called Today. Show my remaining
+appointments today and open tasks for the summer party.
+Keep appointments separate from tasks. Don’t change
+anything in my calendar or notes.
+....
+
+Situate should find the relevant notes and check whether it can use an existing calendar connection. If you haven’t connected a calendar, name your provider and let Situate guide you through xref:connect-your-calendar.adoc[signing in]. If you have more than one calendar, choose which one to show.
+
+[[check-the-dashboard]]
+== Check what the dashboard includes
+
+Open *Today* from the sidebar or choose *New tab* → *All views*. Compare the next appointment’s start time with your calendar and an open task with its project note. Check that an appointment that ended this morning and a completed task are both absent.
+
+.Example: today’s appointments and tasks for the summer party
+image::assets/party-dashboard.webp["The dashboard shows an 11 a.m. call and a 3 p.m. pickup above the two open party tasks.",width=590,height=438]
+
+If the dashboard is empty on a busy day, ask Situate to check the calendar, time zone and project it used. A calendar it couldn’t read shouldn’t look like a free day.
+
+[[improve-the-dashboard]]
+== Make a gap in your day easier to spot
+
+In *Plugins*, choose *Adapt plugin* on the dashboard’s card.
+
+[.guide-input]
+.Example change request
+....
+Show how much time I have before the next appointment.
+If I’m in a meeting, show when it ends instead. Tell me
+if you can’t read the calendar. Keep the task list.
+....
+
+Reopen the view. Compare the time it shows with the clock and the calendar. If you need to allow for travel, xref:plan-your-day.adoc[ask Situate to make a plan] rather than treating every gap as available time.

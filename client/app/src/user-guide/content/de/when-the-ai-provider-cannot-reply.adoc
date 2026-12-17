@@ -1,27 +1,43 @@
 = Nach einem Fehler beim KI-Anbieter weiterarbeiten
-:description: Prüfe, was Situate schon erledigt hat, und entscheide dann, ob du es erneut versuchst, abwartest oder das Modell wechselst.
+:description: Meldet dein KI-Anbieter ein Abrechnungsproblem oder einen anderen Fehler? Prüfe, was Situate schon erledigt hat, bevor du die Anfrage wiederholst.
 
-Wenn Situate meldet, dass der Modelldienst deine Anfrage nicht abschließen konnte, hat Situate keine nutzbare Antwort von deinem KI-Anbieter erhalten. Aus der Meldung geht nicht hervor, ob der Anbieter gerade eine Störung hat oder nur diese Anfrage betroffen ist.
+„Keine nutzbare Antwort vom KI-Anbieter“ bedeutet, dass Situate die Antwort nicht abschließen konnte. Einen Teil deines Auftrags hat Situate möglicherweise schon erledigt.
+
+Fordert dich die Meldung zur erneuten Anmeldung auf oder weist sie auf ein Abrechnungsproblem oder ein Nutzungslimit hin? Folge zuerst den Hinweisen in der Meldung. Siehe auch xref:connect-an-ai-provider.adoc#connection-troubleshooting[Probleme mit dem KI-Zugang beheben].
 
 [[check-what-changed]]
 == Vor einem neuen Versuch prüfen, was sich geändert hat
 
-Wenn Situate etwas ändern sollte, prüfe das Ergebnis dort, wo die Änderung sichtbar wäre. Wenn Situate zum Beispiel eine Aufgabe anlegen sollte, suche sie in deiner Aufgabenliste. Die Aufgabe kann schon gespeichert sein, auch wenn der KI-Anbieter danach keine Antwort mehr geliefert hat.
+* Wenn du nur eine Frage gestellt hast, kannst du sie erneut stellen.
+* Sollte Situate etwas speichern, schau im Arbeitsbereich nach. Prüfe zum Beispiel deine Aufgabenliste, bevor du Situate bittest, dieselbe Aufgabe noch einmal anzulegen.
+* Wenn ein Plugin etwas bei einem anderen Dienst geändert haben könnte, prüfe das Ergebnis dort. Sollte Situate eine E-Mail verschicken, xref:send-email-from-situate.adoc#check-send-status[prüfe vor einem neuen Versuch, ob sie versendet wurde]. Auch wenn im Ordner „Gesendet“ keine Kopie liegt, kann die E-Mail angekommen sein.
 
-Wenn ein Teil schon erledigt ist, bitte Situate nur um das, was noch fehlt. Wenn du nur eine Frage gestellt und keine Antwort bekommen hast, kannst du sie direkt noch einmal senden.
+Sobald der Chat wieder funktioniert, sag Situate, was du gefunden hast, und bitte nur um den fehlenden Schritt. Zum Beispiel:
+
+[.guide-input]
+.Beispielnachricht
+....
+Die Aufgabe „Liefertermin buchen“ steht schon auf
+meiner Liste. Ergänze bei dieser Aufgabe bitte noch
+die Frist bis Freitag.
+....
 
 [[if-the-error-returns]]
 == Wenn der Fehler erneut auftritt
 
 . Schau auf der Statusseite deines KI-Anbieters nach, falls es eine gibt. Meldet der Anbieter eine Störung für den Dienst, den du nutzt, warte, bis sie behoben ist.
-. Ist keine Störung bekannt, stelle eine kurze Frage, bei der Situate nichts ändern soll. Wenn das Modell antwortet, funktioniert zumindest diese Anfrage. Bitte im ursprünglichen Gespräch zunächst nur um den nächsten Schritt.
-. Schlägt auch die kurze Frage fehl, probiere ein anderes Modell aus, falls eines verfügbar ist. Aktiviere unter *Einstellungen → KI & Modelle* die Option *Modellauswahl im Chat anzeigen* und wähle im Gespräch ein anderes Modell. Wenn du zu einem anderen Anbieter wechselst, erhält dieser die Informationen, die er für die Antwort braucht.
-
-Wenn die Meldung zur erneuten Anmeldung auffordert oder auf ein Abrechnungsproblem oder ein Nutzungslimit hinweist, kümmere dich zuerst darum. Hilfe findest du unter xref:connect-an-ai-provider.adoc#connection-troubleshooting[Probleme mit dem KI-Zugang beheben (Englisch)].
+. Ist keine Störung bekannt, stelle in einem neuen Chat eine kurze Frage. Bekommst du eine Antwort, kehre zum ursprünglichen Gespräch zurück und bitte nur um den nächsten Schritt.
+. Schlägt auch die kurze Frage fehl, probiere ein anderes verfügbares Modell aus. Aktiviere unter *Einstellungen* → *KI & Modelle* die Option *Modellauswahl im Chat anzeigen* und wähle im Gespräch ein anderes Modell. Wenn du den Anbieter wechselst, erhält der neue Anbieter die Informationen, die er für die Antwort braucht.
 
 [[if-you-need-help]]
 == Wenn du Hilfe brauchst
 
-Notiere die Fehlermeldung, den Zeitpunkt, deine Situate-Version, deinen KI-Anbieter und das Modell. Gib auch an, ob eine kurze Frage ebenfalls fehlgeschlagen ist. Den Gesprächsinhalt musst du dafür nicht teilen.
+Notiere die Fehlermeldung, den Zeitpunkt, deine Situate-Version, den Anbieter und das Modell. Gib auch an, ob eine kurze Frage ebenfalls fehlgeschlagen ist. Du musst den Inhalt deines Chats nicht weitergeben, um das Problem zu melden.
 
-Wenn für die Fehlersuche mehr Details nötig sind, aktiviere auf dem Mac unter *Einstellungen → KI & Modelle → Fehlerbehebung* die Option *Fehlgeschlagene Modellantworten aufzeichnen*. Wiederhole dann den Schritt, bei dem der Fehler aufgetreten ist, und schalte die Aufzeichnung anschließend wieder aus. Situate speichert das Protokoll auf deinem Mac und verschickt es nicht automatisch. Prüfe vor dem Teilen, ob es private Informationen oder Zugangsdaten enthält.
+Auf dem Mac kannst du fehlgeschlagene Modellantworten aufzeichnen, wenn du mehr Details brauchst. Das Protokoll bleibt auf deinem Mac und kann private Informationen oder Zugangsdaten enthalten. Situate verschickt es nicht automatisch.
+
+. Öffne *Einstellungen* → *KI & Modelle* → *Fehlerbehebung*.
+. Aktiviere *Fehlgeschlagene Modellantworten aufzeichnen* und wähle *Aufzeichnung einschalten*.
+. Versuche, den Fehler mit einer Anfrage zu reproduzieren, die nichts ändert. Schalte die Aufzeichnung danach wieder aus.
+
+Prüfe das Protokoll, bevor du Auszüge daraus weitergibst.

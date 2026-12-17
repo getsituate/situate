@@ -1,0 +1,49 @@
+= Dein Adressbuch verbinden
+:description: Finde Kontakte über CardDAV, unterscheide Personen mit ähnlichen Namen und prüfe die Adresse, bevor du sie verwendest.
+
+Du möchtest Alex von der Saalverwaltung den Sitzplan schicken. In deinen Kontakten heißen zwei Personen Alex, und du weißt nicht mehr, welche Adresse zur Saalverwaltung gehört.
+
+[[ask-for-contact-lookup]]
+== Eine Kontaktsuche anfordern
+
+Öffne in einem Arbeitsbereich mit xref:connect-an-ai-provider.adoc[verbundenem KI-Anbieter] *Plugins* → *Plugin erstellen*. Kontaktdaten aus dem Chat können an diesen Anbieter gehen. Verwende nur Kontakte, die du teilen darfst. Für das Beispiel kannst du in deiner Kontakte-App zwei fiktive Kontakte im selben Online-Adressbuch anlegen:
+
+* Alex Reed, Riverside Hall. Kennzeichne `alex@riverside.example` als geschäftlich und `alex@home.example` als privat.
+* Alex Park, Gartenverein. Kennzeichne `alex@garden.example` als geschäftlich.
+
+[.guide-input]
+.Beispielanfrage
+....
+Erstelle mir ein Plugin, mit dem ich in meinem
+Adressbuch nach Namen oder Organisation suchen kann.
+Lass mich bei mehreren Treffern auswählen. Ändere
+nichts an meinen Kontakten.
+....
+
+Sag Situate, bei welchem Dienst deine Kontakte gespeichert sind. Zeigt dein Handy Kontakte aus mehreren Konten an, prüfe, in welchem Konto die gesuchte Person steht. Ein Kontakt, der nur auf deinem Handy gespeichert ist, erscheint nicht im Online-Adressbuch.
+
+[[choose-an-address-book]]
+== Anmelden und Adressbuch auswählen
+
+Situate sollte prüfen, ob dein Anbieter CardDAV für den Zugriff auf ein Online-Adressbuch unterstützt. Es sollte die Einstellungen ermitteln und dir zeigen, wo du die erstellte Verbindung findest.
+
+Findest du sie nicht, xref:understand-connections-and-sources.adoc#choose-access[suche die Verbindung unter „Plugins“]. Gib deine Zugangsdaten im Anmeldeformular ein, nie im Chat. Für Fastmail erfährst du hier, xref:connect-fastmail.adoc[wie du ein App-Passwort erstellst].
+
+Wähle das Adressbuch mit deinem Testkontakt aus. Führt deine Organisation ein separates Personalverzeichnis, frag Situate, welche Zugriffsrechte dafür nötig sind, bevor du dich entscheidest, es zu verbinden.
+
+[[check-the-match]]
+== Treffer prüfen
+
+Probiere in einem normalen Chat eine Suche aus, ohne Situate um den Versand einer Nachricht zu bitten.
+
+[.guide-input]
+.Beispielnachricht
+....
+Wer von meinen Kontakten namens Alex arbeitet bei
+der Riverside Hall? Zeig mir die geschäftliche
+E-Mail-Adresse, nicht die private.
+....
+
+Im Beispiel ist die richtige Adresse `alex@riverside.example`. Öffne den passenden Eintrag in deiner Kontakte-App. Prüfe die Organisation und die Bezeichnung neben der Adresse. Fehlt eine geschäftliche Adresse, sollte Situate dir das sagen, statt sie aus dem Namen abzuleiten.
+
+Funktioniert die Suche nach Namen, aber nicht nach Organisation, wähle unter *Plugins* die Option *Plugin anpassen*. Lass Situate prüfen, welche Suchmöglichkeiten das Adressbuch unterstützt. Probiere es noch einmal nur mit „Riverside Hall“. Möchtest du später xref:send-email-from-situate.adoc#reply-to-a-message[eine Nachricht senden], prüfe die vollständige Empfängeradresse, bevor du Situate um den Versand bittest.

@@ -1,0 +1,48 @@
+= Deine Arbeitsweise ändern
+:description: Bitte Situate, als Regel festzuhalten, wie es deine Notizen und Aufgaben in diesem Arbeitsbereich ordnen soll.
+
+Bittest du Situate immer wieder, neue Ideen in dieselbe Projektnotiz zu schreiben? Speichere das als Arbeitsregel. „Ergänze meine Balkonnotiz um diese Idee“ gilt einmal. „Halte neue Ideen zu bestehenden Projekten in der jeweiligen Projektnotiz fest“ gilt auch für künftige Chats in diesem Arbeitsbereich.
+
+[[guided-start]]
+== Deine Arbeitsweise besprechen
+
+Wenn du schon weißt, was du ändern möchtest, xref:#save-a-rule[bitte Situate, eine Regel zu speichern]. Möchtest du Hilfe bei der Entscheidung, starte einen neuen Chat und probiere das geführte Gespräch aus.
+
+. Wähle unter „Erste Schritte in Situate“ den Vorschlag *Situate deine Arbeitsweise beibringen*.
+. Wähle *Zeig es mir*. Situate öffnet den *Arbeitsbereichskontext*. Dort siehst du deine bisherigen Regeln, falls du schon welche hast.
+. Wähle *Chatentwurf öffnen*. Die Nachricht bittet Situate, herauszufinden, was für dich funktioniert, eine Arbeitsweise vorzuschlagen und sie nach deiner Zustimmung zu speichern. Hast du schon Regeln, geht es im Entwurf stattdessen darum, sie zu überprüfen.
++
+image::assets/working-method-draft.webp["Der noch nicht gesendete Entwurf bittet Situate, erst deine Arbeitsweise zu besprechen und dann einen Vorschlag zu machen.",width=675,height=200]
+. Passe den Entwurf bei Bedarf an und wähle *Nachricht senden*. Solange du ihn nicht sendest, ändert sich an deiner Arbeitsweise nichts.
+
+Fehlt der Vorschlag, beschreibe dein Problem direkt im Chat. Zum Beispiel: „Ich verliere meine Ideen aus den Augen, weil sie in verschiedenen Notizen landen. Wie könnten wir sie zusammenhalten?“ Lass dir vor der Entscheidung erklären, wie der Vorschlag mit deinen Notizen funktionieren würde.
+
+[[save-a-rule]]
+== Situate bitten, eine Regel zu speichern
+
+Du kannst direkt in dem Gespräch darum bitten, in dem ihr die Regel besprochen habt. Möchtest du zuerst deine Regeln sehen, öffne *Einstellungen* → *Arbeitsbereichskontext*. Wähle unter *Arbeitsweise* die Option *Im Chat schreiben*, um neu anzufangen, oder *Im Chat bearbeiten*, um einen Chat mit Verweis auf deine Regeln zu öffnen.
+
+Gib eine Nachricht wie diese ein und wähle *Nachricht senden*:
+
+[.guide-input]
+.Beispielnachricht
+....
+Ändere meine Arbeitsweise: Halte neue Ideen zu
+bestehenden Projekten in der jeweiligen Projektnotiz
+fest. Lass meine bisherigen Notizen dort, wo sie sind.
+....
+
+Das Speichern einer Regel ordnet vorhandene Notizen nicht neu. Möchtest du sie verschieben, bitte gesondert darum.
+
+[[check-the-saved-rule]]
+== Gespeicherte Regel prüfen
+
+Ein Vorschlag im Chat heißt noch nicht, dass die Regel gespeichert ist. Öffne erneut *Einstellungen* → *Arbeitsbereichskontext*. Prüfe unter *Arbeitsweise*, ob die neue Regel deinen Wunsch trifft und alle Regeln, die du behalten möchtest, noch da sind.
+
+image::assets/workspace-context.webp["Der Arbeitsbereichskontext zeigt eine Beschreibung unter „Über dich“ und die Regel für Projektnotizen unter „Arbeitsweise“.",width=730,height=383]
+
+Fehlt die Regel oder stimmt sie nicht, erkläre im selben Chat den Unterschied. Zum Beispiel: „Ich meinte nur neue Ideen zu bestehenden Projekten. Bitte korrigiere die Regel und lass meine anderen Regeln unverändert.“ Prüfe den gespeicherten Wortlaut erneut.
+
+Möchtest du selbst schreiben, wähle *Anlegen*, wenn es noch keine Arbeitsweise gibt, sonst *Quelltext bearbeiten*. Situate speichert beim Schreiben. Mit *Lesen* siehst du das formatierte Ergebnis.
+
+Probiere die Regel in einem neuen Chat aus. Hast du eine Projektnotiz für den Balkon, sag: „Speichere diese Idee für das Balkonprojekt: Minze in einem eigenen Topf ziehen.“ Öffne die Notiz und schau nach, wo die Idee gelandet ist.

@@ -206,7 +206,10 @@ const rules = {
   "client-architecture": (file) =>
     app.test(file) || frontend(file) || file === "tools/test.mjs",
   "client-user-guide": (file) =>
-    guideBuildInput(file) || file === guideVite || file === guideLinks,
+    guideBuildInput(file) ||
+    file === guideVite ||
+    file === guideLinks ||
+    file === "client/packages/localization/locales.json",
   "client-browser-chromium": productBrowser,
   "client-browser-webkit": productBrowser,
   "client-browser-webkit-smoke": productBrowser,

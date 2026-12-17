@@ -1,0 +1,50 @@
+= Organize your inbox without losing track of replies
+:description: Ask Situate to suggest messages to file, move one test email and verify the result in your email app before moving more.
+
+Your inbox has a month’s worth of parcel notices. Some say “Delivered”. Others need you to choose a delivery time. You’d like to file the receipts without burying a question.
+
+[[preview-the-sort]]
+== Try the rule without moving anything
+
+In a regular chat, use mail you can share with your AI provider. If you haven’t xref:connect-an-email-account-with-imap.adoc[connected your email], include the sorting rule when you ask Situate to build your first email plugin.
+
+[.guide-input]
+.Example message
+....
+Which parcel notices from the last week could I file?
+Keep anything that needs a reply or has a problem.
+Show me your choices and reasons without moving mail.
+....
+
+Compare a few choices with the original messages. Include a difficult case, such as a notice saying “Delivered” that also asks you to report damage. Tell Situate how to handle it before you make the rule permanent.
+
+[[add-mail-filing]]
+== Add filing to your email plugin
+
+If the plugin only reads mail, open *Plugins* → *Your plugins* and choose *Adapt plugin* on its card.
+
+[.guide-input]
+.Example change request
+....
+Let me move selected delivery receipts to my Deliveries
+folder when I ask. Keep showing me the proposed list
+first. Leave anything uncertain in my inbox.
+....
+
+Situate should check which folders and actions your mail provider supports. If you use labels, ask it to explain whether the change would also remove the message from your inbox. If you don’t have a Deliveries folder, choose an existing folder or decide where to create one.
+
+[[move-one-message]]
+== Move one message and check both folders
+
+Send yourself a test email called “Test parcel delivered”. Wait for it to arrive. A move can take effect in every app that uses that account as soon as you ask.
+
+[.guide-input]
+.Example message
+....
+Move only today’s message from me called
+“Test parcel delivered” from my inbox to Deliveries.
+....
+
+In your email app, check the destination and the inbox. Confirm the test message moved and the messages waiting for a reply stayed put. If the result is unclear, search the whole account by subject and ask Situate to investigate without repeating the move.
+
+For the next batch, ask for a fresh list and identify exactly which messages to move. If only some move, check which ones remain before asking again.

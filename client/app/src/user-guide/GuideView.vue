@@ -25,6 +25,7 @@ import {
   loadGuide,
   type GuideCatalog,
   type GuideTarget,
+  type GuideTopic,
 } from "./guide";
 
 const props = defineProps<{
@@ -66,8 +67,18 @@ const missing = computed(
       (!!sectionId &&
         !article.value.sections.some(({ id }) => id === sectionId))),
 );
+function localizedTopic<T extends GuideTopic>(topic: T) {
+  const german = preferences.value.language === "de" && topic.translations?.de;
+  return { ...topic, title: german || topic.title, lang: german ? "de" : "en" };
+}
+const chapters = computed(() =>
+  catalog.value?.chapters.map((item) => ({
+    ...localizedTopic(item),
+    groups: item.groups.map(localizedTopic),
+  })),
+);
 const chapter = computed(() =>
-  catalog.value?.chapters.find(({ groups }) =>
+  chapters.value?.find(({ groups }) =>
     groups.some(({ articles }) => articles.includes(articleId)),
   ),
 );
@@ -196,13 +207,13 @@ function closeTopics(event?: KeyboardEvent) {
           <SituateIcon name="notes" />{{ t("userGuide.allGuides") }}
         </SituateButton>
         <SituateDisclosure
-          v-for="(item, chapterIndex) in catalog.chapters"
+          v-for="(item, chapterIndex) in chapters"
           :key="item.id"
           class="guide-chapter"
           :open="article ? item === chapter : chapterIndex === 0"
         >
           <template #label
-            ><span lang="en" data-localization-content="identity">{{
+            ><span :lang="item.lang" data-localization-content="identity">{{
               item.title
             }}</span></template
           >
@@ -217,9 +228,11 @@ function closeTopics(event?: KeyboardEvent) {
             "
           >
             <template #label
-              ><span lang="en" data-localization-content="identity">{{
-                subgroup.title
-              }}</span></template
+              ><span
+                :lang="subgroup.lang"
+                data-localization-content="identity"
+                >{{ subgroup.title }}</span
+              ></template
             >
             <ul>
               <li v-for="id in subgroup.articles" :key="id">
@@ -248,13 +261,14 @@ function closeTopics(event?: KeyboardEvent) {
         "
       >
         <article class="guide-page">
-          <p
-            v-if="chapter && group"
-            class="guide-path"
-            lang="en"
-            data-localization-content="identity"
-          >
-            {{ chapter.title }} / {{ group.title }}
+          <p v-if="chapter && group" class="guide-path">
+            <span :lang="chapter.lang" data-localization-content="identity">{{
+              chapter.title
+            }}</span>
+            /
+            <span :lang="group.lang" data-localization-content="identity">{{
+              group.title
+            }}</span>
           </p>
           <h1
             ref="heading"

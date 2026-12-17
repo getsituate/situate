@@ -1,0 +1,81 @@
+= Gmail über IMAP verbinden
+:description: Verbinde Gmail über ein Google-App-Passwort mit Situate und lies Nachrichten im Chat, ohne sie als gelesen zu markieren.
+
+Erinnern dich ungelesene Nachrichten daran, dass du noch antworten musst? Bitte Situate, sie in Gmail ungelesen zu lassen, während du im Chat an einer Antwort arbeitest.
+
+Du verbindest Gmail über IMAP mit einem Google-App-Passwort. Dafür brauchst du die Bestätigung in zwei Schritten und ein Konto, das App-Passwörter erlaubt. Das App-Passwort gibt dem Plugin Zugriff auf dein Postfach. Du kannst es widerrufen, ohne dein normales Google-Passwort zu ändern.
+
+Hat Situate die Verbindung schon erstellt, kannst du direkt xref:#sign-in[das App-Passwort verwenden]. Lässt Google dich keines erstellen, xref:#no-app-password[prüfe deine Möglichkeiten].
+
+[[build-the-plugin]]
+== Situate bitten, Gmail zu verbinden
+
+Öffne in einem Arbeitsbereich mit xref:connect-an-ai-provider.adoc[eingerichtetem KI-Anbieter] die Ansicht *Plugins* und wähle *Plugin erstellen*. Beschreibe im neuen Chat, wie du Gmail nutzen möchtest.
+
+[.guide-input]
+.Beispielanfrage
+....
+Erstelle mir ein Plugin, mit dem ich hier im Chat
+Gmail-Nachrichten lesen und Antworten entwerfen kann.
+Markiere nichts als gelesen und sende nichts.
+....
+
+[[check-imap-access]]
+== Wie Situate auf Gmail zugreift
+
+Über IMAP kann das Plugin Nachrichten lesen, ohne sie als gelesen zu markieren. Bei privaten Gmail-Konten ist https://support.google.com/mail/answer/7126229?hl=en[IMAP bereits aktiviert]. Den xref:send-email-from-situate.adoc[Versand aus dem Chat] kannst du später ergänzen.
+
+Situate sollte die IMAP-Einstellungen von Gmail nachschlagen und die Verbindung für dich einrichten. Danach sollte es dir zeigen, wo du in deinem Google-Konto ein App-Passwort erstellst und wo du es in Situate eingibst.
+
+[[sign-in]]
+== Mit einem Google-App-Passwort verbinden
+
+Gib das App-Passwort nur einem Plugin, dem du vertraust. Gib es nie im Chat ein und verwende im Plugin niemals dein normales Google-Passwort.
+
+. Öffne die Verbindungseinstellungen so, wie Situate es dir zeigt. Zum Beispiel findest du unter *Plugins* → *Verbindungen* auf der Karte der E-Mail-Verbindung die Option *Einstellungen*. Fehlt ein Feld für das App-Passwort, lass Situate eines ergänzen, bevor du fortfährst.
+. Öffne das Google-Konto des gewünschten Postfachs. Folge der https://support.google.com/accounts/answer/185833?hl=en[Anleitung von Google zum Erstellen eines App-Passworts]. Aktiviere bei Bedarf zuerst die Bestätigung in zwei Schritten. Gib dem App-Passwort einen eindeutigen Namen wie „Situate E-Mail“.
+. Google zeigt das App-Passwort nur einmal an. Gib es in den Verbindungseinstellungen ein, bevor du das Google-Fenster schließt.
+
+.Beispiel: Google-App-Passwort eingeben
+image::assets/gmail-app-password.webp["Über der Schaltfläche zum Verbinden des Kontos stehen getrennte Felder für die E-Mail-Adresse und das Google-App-Passwort.",width=520,height=397]
+
+[[no-app-password]]
+== Wenn du kein App-Passwort erstellen kannst
+
+Ist die Bestätigung in zwei Schritten aktiv, aber du kannst kein App-Passwort erstellen, erlaubt dein Konto das möglicherweise nicht. Für Konten mit erweitertem Sicherheitsprogramm bietet Google keine App-Passwörter an. Auch Arbeits- oder Schulkonten können sie einschränken. Behalte die Schutzmaßnahmen deines Kontos bei. Frag in dem Chat, in dem das Plugin entstanden ist:
+
+[.guide-input]
+.Beispielnachricht
+....
+Mein Google-Konto erlaubt keine App-Passwörter.
+Wie könnte ich dieses Konto sonst mit Situate
+verbinden?
+....
+
+Situate sollte die aktuellen Vorgaben von Google prüfen und erklären, welche Möglichkeiten in Situate infrage kommen, was sie jeweils erfordern und ob du dafür eine Freigabe der Administration brauchst. Entscheidest du dich für einen Versuch, bitte Situate, das Plugin anzupassen.
+
+[[check-gmail-access]]
+== Suche im Chat ausprobieren
+
+Wähle eine ungelesene E-Mail, die du mit deinem KI-Anbieter teilen kannst. Schicke dir etwa selbst eine Nachricht mit dem Betreff „Lieferung am Donnerstag Q-184“ und zwei Lieferzeiten zur Wahl: 9 bis 11 Uhr oder 15 bis 17 Uhr. Markiere sie in Gmail bei Bedarf als ungelesen.
+
+Öffne einen normalen Chat im selben Arbeitsbereich und nenne den Betreff deiner Nachricht.
+
+[.guide-input]
+.Beispielnachricht
+....
+Welche Zeiten wurden in „Lieferung am Donnerstag
+Q-184“ angeboten?
+....
+
+Schau in deinem Gmail-Posteingang nach, ohne die Nachricht zu öffnen. Ist sie schon als gelesen markiert, lass Situate das Plugin korrigieren und teste es mit einer anderen ungelesenen Nachricht. Öffne die E-Mail erst nach der Statusprüfung und vergleiche beide Zeitfenster mit Situates Antwort.
+
+Jetzt kannst du xref:connect-an-email-account-with-imap.adoc#try-it-in-chat[im Chat eine Antwort entwerfen] oder xref:save-an-email-draft.adoc[das Speichern in Gmail als Option ergänzen].
+
+[[sign-in-failed]]
+== Wenn Gmail das App-Passwort ablehnt
+
+Beschreibe im Chat zur Plugin-Entwicklung, was schiefging. Teile den Fehlertext ohne persönliche Angaben oder Codes. Bitte Situate, die eingerichtete Verbindung mit Googles aktuellen Anmeldevorgaben abzugleichen und dir den nächsten Schritt zu erklären.
+
+* Hast du nach dem Verbinden dein Google-Passwort geändert, hat Google deine App-Passwörter widerrufen. Erstelle ein neues und ersetze das alte in den Verbindungseinstellungen.
+* Nutzt du Gmail beruflich oder in der Schule, kann deine Organisation festlegen, welche Apps sich verbinden dürfen. Verlangt Google eine Freigabe, frag Situate, was du bei der Administration beantragen musst.

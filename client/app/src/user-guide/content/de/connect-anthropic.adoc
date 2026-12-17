@@ -1,0 +1,27 @@
+= Anthropic mit Situate verbinden
+:description: Mit einem API-Schlüssel aus der Anthropic Console kannst du Claude-Modelle in Situate nutzen.
+
+Für eine direkte Verbindung zu Anthropic erstellst du in der Entwicklerkonsole von Anthropic (Claude Console) einen API-Schlüssel. Prüfe dort vor dem Verbindungstest die Abrechnung für die API.
+
+[[claude-subscription]]
+== Kann ich mein Claude-Abo nutzen?
+
+Nein. In Situate kannst du dich nicht mit deinem Claude-Abo anmelden. Anthropic rechnet API-Anfragen getrennt vom Abo ab.
+
+Die https://www.anthropic.com/legal/consumer-terms[Nutzungsbedingungen von Anthropic für Verbraucher] schreiben für automatisierte Zugriffe einen API-Schlüssel von Anthropic vor, sofern Anthropic nicht ausdrücklich ein anderes Verfahren erlaubt. Wenn du dein Claude-Abo ohne diese Erlaubnis über eine App nutzt, verstößt du möglicherweise gegen die Bedingungen. Anthropic kann deinen Zugang zu Claude vorübergehend oder dauerhaft sperren. Das gilt auch für dein bezahltes Abo.
+
+[[add-anthropic]]
+== Anthropic-Verbindung hinzufügen
+
+Wenn du gerade einen Arbeitsbereich einrichtest, wähle unter *Anbieter auswählen* die Option *Anthropic*.
+
+Ist dein Arbeitsbereich schon geöffnet, gehe zu *Einstellungen* → *KI & Modelle*. Wähle *Verbindung hinzufügen* und dann *Anthropic*.
+
+. Wähle *API-Schlüssel*.
+. Füge deinen Anthropic-Schlüssel unter *API-Schlüssel oder Token* ein. Füge ihn niemals in den Chat ein.
+. Wähle *KI-Zugang speichern*.
+
+[[choose-an-anthropic-model]]
+== Claude-Modell auswählen
+
+Wähle nach Möglichkeit *Empfohlen* und xref:connect-an-ai-provider.adoc#check-your-model[prüfe, ob das Modell antwortet]. Meldet Anthropic ein Abrechnungsproblem, prüfe das API-Konto, aus dem dein Schlüssel stammt, auch wenn dein Claude-Abo aktiv ist. Bei anderen Fehlern helfen die xref:connect-an-ai-provider.adoc#connection-troubleshooting[Hinweise zu Verbindungs- und Modellproblemen].

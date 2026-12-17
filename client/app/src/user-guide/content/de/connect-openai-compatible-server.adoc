@@ -1,0 +1,29 @@
+= Einen OpenAI-kompatiblen Server mit Situate verbinden
+:description: Verbinde einen lokalen oder gehosteten OpenAI-kompatiblen Server über seinen Endpunkt und bei Bedarf einen API-Schlüssel mit Situate.
+
+Wähle diese Option, wenn du ein Modell auf deinem Computer betreibst oder Zugriff auf einen gehosteten Server hast, der die Chat Completions API von OpenAI unterstützt. Vom Server hängt ab, welche Modelle du nutzen kannst und ob sie mit Werkzeugen wie der Dateisuche arbeiten können.
+
+[[use-a-compatible-server]]
+== Serververbindung hinzufügen
+
+Wenn du gerade einen Arbeitsbereich einrichtest, wähle unter *Anbieter auswählen* die Option *OpenAI-kompatibler Server*.
+
+Ist dein Arbeitsbereich schon geöffnet, gehe zu *Einstellungen* → *KI & Modelle*. Wähle *Verbindung hinzufügen* und dann *OpenAI-kompatibler Server*.
+
+Verwende die Basisadresse deines Servers. Gibt er für Chatanfragen beispielsweise `\http://localhost:11434/v1/chat/completions` an, gib `\http://localhost:11434/v1` ein. Situate ergänzt bei Chatanfragen `/chat/completions`. Mit `localhost` ist das Gerät gemeint, auf dem Situate läuft.
+
+Verwende für einen gehosteten Server HTTPS. Bei HTTP sind Anfragen unverschlüsselt. Andere im Netzwerk können möglicherweise deine Notizen, Nachrichten oder deinen Schlüssel mitlesen.
+
+. Gib die Basisadresse ohne Zugangsdaten unter *OpenAI-kompatibler Endpunkt* ein.
+. Prüfe bei HTTP das Ziel und bestätige es nur, wenn du das Risiko akzeptierst.
+. Falls der Server einen Schlüssel verlangt, gib ihn unter *API-Schlüssel oder Token (optional)* ein. Füge ihn niemals in den Chat ein.
+. Wähle *KI-Zugang speichern*.
+
+image::assets/ai-compatible-server.webp["Verbindungsformular mit Feldern für die Serveradresse und einen optionalen API-Schlüssel",width=650,height=481]
+
+[[choose-a-server-model]]
+== Modell deines Servers auswählen
+
+Wähle ein Modell aus der Liste deines Servers. Für eigene Server gibt Situate keine Empfehlung ab. Falls der Server keine Liste anbietet und Situate *Modell-ID* anzeigt, gib die genaue ID vom Server ein und wähle *Modell-ID verwenden*.
+
+xref:connect-an-ai-provider.adoc#check-your-model[Prüfe, ob das Modell antwortet]. Kann Situate den Server nicht erreichen, prüfe, ob er läuft und die Adresse von diesem Gerät aus erreichbar ist. Antwortet der Server, lehnt aber das Modell ab, vergleiche die Modell-ID mit der Angabe des Servers.

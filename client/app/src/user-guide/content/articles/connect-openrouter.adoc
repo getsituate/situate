@@ -1,7 +1,9 @@
 = Connect OpenRouter to Situate
 :description: Connect your OpenRouter account to Situate with an API key and choose a model available through that connection.
 
-Get an API key from your OpenRouter account. OpenRouter bills for requests made with that key.
+OpenRouter lets you try models from different providers through one account. For example, you can choose a Claude model available through OpenRouter without setting up a separate Anthropic connection.
+
+Create a key on the API keys page in your OpenRouter account. Check the price of the model you choose before testing it. Some models are free with usage limits. See https://openrouter.ai/docs/faq[OpenRouter’s pricing and usage FAQ].
 
 [[add-openrouter]]
 == Add your OpenRouter connection
@@ -11,12 +13,12 @@ During workspace setup, select *OpenRouter* on the Choose a provider screen.
 If your workspace is already open, go to *Settings*, then *AI & models*. Select *Add connection*, then *OpenRouter*.
 
 . Choose *API key*.
-. Enter your OpenRouter key in *API key or token*. Never paste it into chat.
+. Enter the OpenRouter key in *API key or token*, even if you plan to use a model from another provider. Never paste the key into chat.
 . Select *Save AI access*.
 
 [[choose-an-openrouter-model]]
 == Choose an OpenRouter model
 
-Choose *Recommended* if it’s available, then xref:connect-an-ai-provider.adoc#check-your-model[check that the model replies]. Situate’s list can differ from the full OpenRouter catalog: it shows compatible models reported for your connection.
+Choose *Recommended* if it’s available, then xref:connect-an-ai-provider.adoc#check-your-model[check that the model replies].
 
-If you can’t find a model or the model doesn’t reply, see xref:connect-an-ai-provider.adoc#connection-troubleshooting[connection and model troubleshooting].
+If a model appears on the OpenRouter website but not in Situate, it may not be available to your account or support tools such as searching your notes. See xref:connect-an-ai-provider.adoc#connection-troubleshooting[how to refresh the list or try a different model].

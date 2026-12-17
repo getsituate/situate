@@ -1,0 +1,54 @@
+= Den Posteingang aufräumen und offene Antworten im Blick behalten
+:description: Lass Situate E-Mails zum Ablegen vorschlagen. Verschiebe zuerst eine Testmail und prüfe das Ergebnis in deiner E-Mail-App, bevor du weitere verschiebst.
+
+In deinem Posteingang haben sich die Paketbenachrichtigungen eines ganzen Monats angesammelt. In manchen steht „Zugestellt“, bei anderen sollst du noch eine Lieferzeit auswählen. Du möchtest die Zustellbestätigungen ablegen, ohne eine Rückfrage zu übersehen.
+
+[[preview-the-sort]]
+== Die Regel testen, ohne etwas zu verschieben
+
+Nutze in einem normalen Chat E-Mails, die du mit deinem KI-Anbieter teilen kannst. Hast du noch kein xref:connect-an-email-account-with-imap.adoc[E-Mail-Konto verbunden], beschreibe die Sortierregel gleich mit, wenn du Situate um dein erstes E-Mail-Plugin bittest.
+
+[.guide-input]
+.Beispielnachricht
+....
+Welche Paketbenachrichtigungen der letzten Woche
+könnte ich ablegen? Lass alles im Posteingang, was
+eine Antwort braucht oder auf ein Problem hinweist.
+Zeig mir deine Auswahl mit Begründung, ohne E-Mails
+zu verschieben.
+....
+
+Vergleiche einige Vorschläge mit den Originalnachrichten. Nimm auch einen schwierigen Fall dazu, etwa eine Nachricht, in der „Zugestellt“ steht, die dich aber auch auffordert, Schäden zu melden. Sag Situate, wie es damit umgehen soll, bevor du die Regel dauerhaft übernimmst.
+
+[[add-mail-filing]]
+== Dein E-Mail-Plugin um die Ablage erweitern
+
+Kann das Plugin E-Mails bisher nur lesen, öffne *Plugins* → *Deine Plugins* und wähle auf seiner Karte *Plugin anpassen*.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Ich möchte auf Wunsch ausgewählte Zustellbestätigungen
+in meinen Ordner „Lieferungen“ verschieben. Zeig mir
+weiterhin zuerst die Vorschlagsliste. Lass im Zweifel
+die Nachricht im Posteingang.
+....
+
+Situate sollte prüfen, welche Ordner und Aktionen dein E-Mail-Anbieter unterstützt. Nutzt du Labels, lass dir erklären, ob die Änderung die Nachricht auch aus dem Posteingang entfernen würde. Hast du keinen Ordner „Lieferungen“, wähle einen vorhandenen Ordner oder entscheide, wo du einen neuen anlegen möchtest.
+
+[[move-one-message]]
+== Eine Nachricht verschieben und beide Ordner prüfen
+
+Schicke dir eine Testmail mit dem Betreff „Testpaket zugestellt“. Warte, bis sie ankommt. Sobald du Situate bittest, eine Nachricht zu verschieben, kann die Änderung in allen Apps wirksam werden, die dieses Konto nutzen.
+
+[.guide-input]
+.Beispielnachricht
+....
+Verschiebe nur die heutige Nachricht von mir mit dem
+Betreff „Testpaket zugestellt“ aus dem Posteingang
+in den Ordner „Lieferungen“.
+....
+
+Prüfe in deiner E-Mail-App den Zielordner und den Posteingang. Ist die Testmail im Zielordner angekommen? Sind Nachrichten, die noch eine Antwort brauchen, im Posteingang geblieben? Ist das Ergebnis unklar, suche im gesamten Konto nach dem Betreff und bitte Situate, den Vorgang zu prüfen, ohne ihn zu wiederholen.
+
+Lass dir vor dem nächsten Durchgang eine aktuelle Liste zeigen und nenne genau die Nachrichten, die verschoben werden sollen. Wurde nur ein Teil verschoben, prüfe vor einer erneuten Anfrage, welche Nachrichten noch im Posteingang liegen.

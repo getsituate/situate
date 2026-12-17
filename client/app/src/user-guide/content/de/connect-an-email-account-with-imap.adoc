@@ -1,0 +1,89 @@
+= Dein E-Mail-Konto verbinden
+:description: Lass Situate ein Plugin erstellen, mit dem du im Chat E-Mails lesen, Fragen dazu stellen und eine Antwort schreiben kannst, ohne sie zu senden.
+
+Ein Lieferant schlägt dir per E-Mail zwei Lieferzeiten für Donnerstag vor. Du bist erst nach 14 Uhr zu Hause. Passt einer der Termine?
+
+Bitte Situate, die Nachricht zu finden und eine passende Antwort zu entwerfen. Mit einem E-Mail-Plugin geht das direkt im Chat, ohne dass du Nachrichten hin und her kopieren musst.
+
+[[build-the-connection]]
+== Situate um ein E-Mail-Plugin bitten
+
+Öffne in einem Arbeitsbereich mit xref:connect-an-ai-provider.adoc[eingerichtetem KI-Anbieter] in der Seitenleiste *Plugins* und wähle *Plugin erstellen*. Beschreibe im neuen Chat, wie du mit deinen E-Mails arbeiten möchtest.
+
+[.guide-input]
+.Beispielanfrage
+....
+Ich möchte hier im Chat meine E-Mails lesen und
+Antworten entwerfen. Kannst du mir dafür ein Plugin
+erstellen? Lass mein Postfach unverändert und
+sende nichts.
+....
+
+[[choose-a-connection]]
+== Deinen E-Mail-Anbieter nennen
+
+Fragt Situate nach deinem E-Mail-Dienst, nenne den Anbieter, bei dem dein Postfach liegt. Liest du zum Beispiel Gmail in Apple Mail, sag: „Ich nutze Gmail.“
+
+Situate sollte die Einstellungen deines Anbieters nachschlagen und die Verbindung für dich einrichten. Die meisten Anbieter veröffentlichen die Angaben, die Situate zum Lesen von E-Mails über IMAP braucht. Bei einem privaten Mailserver muss dir eventuell deine Organisation die Serveradresse nennen.
+
+Blockiert dein Anbieter diesen Zugriff, lass Situate prüfen, welche anderen Möglichkeiten dein Konto unterstützt und was jeweils nötig wäre. Entscheide erst, ob du eine davon ausprobieren möchtest, bevor du Situate das Plugin ändern lässt.
+
+[[verify-inbox-access]]
+== Beim Postfach anmelden
+
+Situate sollte dir zeigen, wo du dich für die neue Verbindung anmeldest. Gib Passwörter, Anmeldecodes und Tokens nie im Chat ein.
+
+Situate könnte dich etwa zu *Plugins* → *Verbindungen* führen und dich bitten, bei der E-Mail-Verbindung *Einstellungen* zu öffnen. Auch wenn dort *Aktiviert* steht, musst du dich möglicherweise noch anmelden.
+
+.Beispiel: „Email replies“ nutzt die Verbindung „Email account“
+image::assets/email-plugin-connection.webp["Auf der Karte „Email account“ steht „Email replies“ unter „Verwendet von“. Neben „Plugin anpassen“ findest du „Einstellungen“.",width=480,height=776]
+
+Findest du die Anmeldung nicht, frag im selben Chat: „Wo melde ich mich bei dem E-Mail-Plugin an, das du erstellt hast?“ Für Gmail erfährst du hier, xref:connect-gmail.adoc#sign-in[wie du ein Google-App-Passwort verwendest].
+
+[[try-it-in-chat]]
+== Eine E-Mail lesen und eine Antwort entwerfen
+
+Dein KI-Anbieter kann Text aus der E-Mail erhalten. Wähle eine Nachricht, die du teilen kannst, oder schicke dir selbst diese Testmail mit dem Betreff „Lieferung am Donnerstag Q-184“.
+
+[.guide-input]
+.Testmail
+....
+Wir können am Donnerstag zwischen 9 und 11 Uhr oder
+zwischen 15 und 17 Uhr liefern. Welche Zeit passt
+Ihnen besser?
+....
+
+Öffne nach der Anmeldung einen normalen Chat im selben Arbeitsbereich. Sag Situate, was nur du weißt: wann du zu Hause bist.
+
+[.guide-input]
+.Beispielnachricht
+....
+Welche Zeiten hat der Lieferant für die Lieferung
+von Q-184 am Donnerstag angeboten? Ich bin nach
+14 Uhr zu Hause. Wenn ein Termin passt, entwirf
+eine Zusage.
+....
+
+.Beispiel: Lieferung am Nachmittag
+image::assets/email-delivery-reply.webp["Der Chat zeigt beide Zeitfenster und schlägt eine Zusage für Donnerstag von 15 bis 17 Uhr vor.",width=684,height=453]
+
+Prüfe vor dem Öffnen in deiner E-Mail-App, ob die Nachricht noch am selben Ort liegt und weiterhin als gelesen bzw. ungelesen markiert ist. Vergleiche dann die Antwort mit der E-Mail. Du solltest beide Zeitfenster sehen und eine Antwort wie „Donnerstag zwischen 15 und 17 Uhr passt mir. Vielen Dank!“
+
+Findet Situate die Nachricht nicht oder bittet dich, sie einzufügen, kehre zum Chat zurück, in dem das Plugin entstanden ist. Lass Situate prüfen, welches Postfach es durchsucht hat und ob die Verbindung funktioniert. Ist eine erneute Anmeldung nötig, sollte Situate dir zeigen, wo.
+
+[[ask-for-a-change]]
+== Die ursprüngliche Frage über jeder Antwort anzeigen
+
+Öffnest du oft deine E-Mail-App, um die genaue Frage nachzulesen? Lass Situate sie im Chat zitieren. Öffne *Plugins* und wähle auf der Karte des E-Mail-Plugins *Plugin anpassen*.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Zeig mir künftig über jedem Entwurf die Stelle aus
+der E-Mail, auf die ich antworte. Lass das Zitat
+aus der Antwort selbst heraus.
+....
+
+Sobald das aktualisierte Plugin aktiviert ist, stelle dieselbe Frage in einem neuen Chat. Prüfe, ob das Zitat beide Lieferzeiten nennt und die Antwort nur den Nachmittagstermin bestätigt.
+
+Um die Antwort in deiner E-Mail-App fertigzustellen, xref:save-an-email-draft.adoc[speichere sie im Ordner „Entwürfe“]. Möchtest du sie lieber aus demselben Chat senden, xref:send-email-from-situate.adoc[ergänze dein E-Mail-Plugin um den Versand].

@@ -1,0 +1,48 @@
+= Turn an email into a task
+:description: Pick out a commitment in an email, save it with a deadline and check for an existing task before adding another.
+
+The venue needs a headcount by Friday. The email also mentions a menu update that the caterer will send. Only one of those promises is yours to keep.
+
+[[find-your-commitment]]
+== Separate your work from what you’re waiting for
+
+In a regular chat, use an xref:connect-an-email-account-with-imap.adoc[email plugin] to find a message you can share with your AI provider. To try it without a mailbox, use this example instead:
+
+[.guide-input]
+.Example request
+....
+The venue sent me this email on Monday, 7 June 2027.
+Subject: Summer party headcount
+“Please confirm the headcount by this Friday.
+The caterer will send the revised menu on Tuesday.”
+
+What do I need to do and by when? Check my project
+notes for an existing task. Show me what you’d add
+or change.
+....
+
+Compare the proposed task with the message. Check the actual date meant by “Friday”, especially if the email is a few days old. In this example, the headcount is due on 11 June 2027. Sending the menu belongs to the caterer. You may want a reminder to follow up, but that’s a separate decision.
+
+[[save-the-task]]
+== Save one task with the details you’ll need
+
+If the task already exists, ask Situate to update it in place. Otherwise, name the note where you want the task to appear.
+
+[.guide-input]
+.Example message
+....
+Add “Confirm the headcount with the venue” to my
+Summer party note. Create the note if it’s missing.
+Use the Friday deadline we checked and include the
+email subject so I can find the message again.
+Don’t send a reply.
+....
+
+Open the note in *Files*. Look for one open task, the correct date and the reference to the email. Saving the task doesn’t notify the venue.
+
+[[handle-a-change]]
+== When a follow-up changes the deadline
+
+In the same chat, identify the later message and ask Situate to update the deadline on the existing task. Check the note again. If you’re unsure whether a save worked, look for the task before repeating the request.
+
+If you always keep commitments in the project note, xref:change-your-working-method.adoc#save-a-rule[save that preference as a working rule]. When you know the headcount, you can xref:save-an-email-draft.adoc[prepare a reply for your email app].

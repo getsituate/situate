@@ -1,0 +1,56 @@
+= Im Chat recherchieren und Ergebnisse speichern
+:description: Bitte Situate, anhand einer Notiz im Internet zu recherchieren und die Ergebnisse in derselben Notiz zu speichern.
+
+Welche beiden Kräuter gedeihen zusammen in einem Pflanzkasten? Beschreibe Situate deinen Balkon und lass es das herausfinden. So hast du die Antwort, Pflegetipps und eine Quelle zum Nachlesen in einer Notiz.
+
+Starte in einem Arbeitsbereich, den du schon xref:create-a-workspace.adoc[eingerichtet] hast. Dein KI-Anbieter verarbeitet den Chat. Dazu können auch deine Angaben unter *Über dich* und deine Arbeitsregeln gehören. Bei der Websuche gehen Suchanfragen an externe Dienste.
+
+[[save-an-idea]]
+== Festhalten, was du schon weißt
+
+. Nutze den leeren Chat nach der Einrichtung oder wähle neben „Gespräche“ die Option *Neuer Chat*.
+. Sag Situate, was es sich merken soll. Hast du schon eine Notiz namens `Balkon planen.md`, bitte darum, die Angaben dort zu ergänzen und deinen Text beizubehalten.
++
+[.guide-input]
+.Beispielnachricht
+....
+Mein Balkon bekommt fast den ganzen Nachmittag direkte
+Sonne. Ich habe einen tiefen Pflanzkasten und möchte
+zwei Küchenkräuter anbauen. Speichere das in einer
+Notiz namens Balkon planen.
+....
++
+TIP: Unter Windows und auf Macs ab macOS 14 kannst du deine Anfrage auch diktieren. Wähle das Mikrofon (*Text diktieren*) und anschließend *Aufnahme beenden und transkribieren*. Prüfe den Entwurf vor dem Senden. Ist das Mikrofon nicht bereit, kannst du die Anfrage tippen. Unter *Einstellungen* → *Diktieren* siehst du, ob die Spracherkennung bereit ist.
+. Wähle *Nachricht senden*. Fragt Situate nach dem Speicherort, nenne den gewünschten Ordner.
+. Öffne unter *Dateien* die Notiz `Balkon planen.md`. Sind Nachmittagssonne und Pflanzkasten erwähnt? Findest du die Notiz nicht, frag im selben Chat: „Wo hast du meinen Balkonplan gespeichert? Wenn er nur hier im Chat steht, speichere ihn bitte als Notiz.“
+
+[[research-planters]]
+== Mit einer Anfrage recherchieren und speichern
+
+Beschreibe im selben Chat, was du entscheiden möchtest. Die gerade gespeicherten Angaben brauchst du nicht zu wiederholen.
+
+[.guide-input]
+.Beispielnachricht
+....
+Welche zwei Kräuter würden auf meinem Balkon gut
+zusammen wachsen? Ergänze meine Notiz um einen kurzen
+Pflanz- und Gießplan mit einem Link zum Nachlesen.
+....
+
+[[add-to-the-same-note]]
+Situate sollte bei der Suche die Bedingungen aus deiner Notiz berücksichtigen. Enthält die Antwort eine Websuche, klappe den Arbeitsverlauf auf und öffne den Sucheintrag. Dort siehst du, wonach Situate gesucht hat.
+
+image::assets/balcony-research-history.webp["Der aufgeklappte Verlauf zeigt, dass Situate die Balkonnotiz gelesen, im Internet gesucht und eine Seite abgerufen hat.",width=676,height=309]
+
+[[check-the-note]]
+== Fertigen Plan öffnen
+
+Öffne unter *Dateien* erneut `Balkon planen.md`. Prüfe, ob die ursprünglichen Angaben noch da sind und Plan und Quellenlink in der Notiz stehen, nicht nur im Chat.
+
+Der https://www.rhs.org.uk/advice/grow-your-own/containers/june-edible-container-idea[Ratgeber der Royal Horticultural Society zur Kübelbepflanzung] nennt etwa Thymian und Oregano als Kräuter mit ähnlichen Ansprüchen. Er empfiehlt Abflusslöcher und 15–20 cm Pflanzabstand. Vergleiche den Plan mit der Quelle, besonders wenn du danach einkaufst.
+
+image::assets/balcony-note-result.webp["Die gespeicherte Balkonnotiz enthält die ursprünglichen Angaben, einen Pflegeplan für Thymian und Oregano und einen Link zum RHS-Ratgeber.",width=555,height=380]
+
+Fehlt etwas, bitte Situate im selben Chat, die Notiz zu ergänzen. Du kannst sie auch xref:write-your-first-note.adoc#write-your-ideas[unter „Dateien“ selbst bearbeiten].
+
+Wenn der Einkauf ansteht, xref:use-a-note-in-chat.adoc[mach aus deinem Plan eine Einkaufsliste]. Sagst du Situate oft, wo es Rechercheergebnisse speichern soll? Dann xref:change-your-working-method.adoc[halte das in deiner Arbeitsweise fest], damit du es nicht wiederholen musst.

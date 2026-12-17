@@ -1,0 +1,48 @@
+= Ein persönliches Dashboard erstellen
+:description: Zeig Termine und offene Aufgaben in einer gemeinsamen Ansicht und gleiche sie mit deinem Kalender und deinen Projektnotizen ab.
+
+Bis zu einem Telefonat hast du noch eine halbe Stunde. Reicht das, um den Cateringdienst zu kontaktieren, oder musst du dich noch auf das Gespräch vorbereiten? Auf einem Dashboard siehst du neben deinem nächsten Termin die Aufgaben, für die du noch Zeit finden möchtest.
+
+[[choose-what-matters]]
+== Mit einem Kalender und einem Projekt anfangen
+
+Wähle ein Projekt mit einer offenen Aufgabe und einen Kalender mit einem Termin, den du wiedererkennst. Hast du zunächst nur Notizen, bitte erst einmal um die Aufgabenliste. Den Kalender kannst du später mit *Plugin anpassen* ergänzen.
+
+Öffne in einem Arbeitsbereich mit xref:connect-an-ai-provider.adoc[verbundenem KI-Anbieter] die Ansicht *Plugins* und wähle *Plugin erstellen*. Verwende Daten, die du mit dem Anbieter teilen möchtest.
+
+[.guide-input]
+.Beispielanfrage
+....
+Erstelle mir ein Dashboard namens „Heute“. Zeig
+meine restlichen Termine für heute und die offenen
+Aufgaben fürs Sommerfest getrennt voneinander an.
+Ändere nichts in meinem Kalender oder meinen Notizen.
+....
+
+Situate sollte die passenden Notizen suchen und prüfen, ob es eine vorhandene Kalenderverbindung nutzen kann. Hast du noch keinen Kalender verbunden, nenne deinen Anbieter und lass dich von Situate durch die xref:connect-your-calendar.adoc[Anmeldung] führen. Wähle bei mehreren Kalendern den aus, den du sehen möchtest.
+
+[[check-the-dashboard]]
+== Inhalt des Dashboards prüfen
+
+Öffne *Heute* in der Seitenleiste oder über *Neuer Tab* → *Alle Ansichten*. Vergleiche die Anfangszeit des nächsten Termins mit deinem Kalender und eine offene Aufgabe mit der zugehörigen Projektnotiz. Ein Termin, der heute Morgen schon zu Ende ging, und eine erledigte Aufgabe sollten beide fehlen.
+
+.Beispiel für „Heute“: Termine („Upcoming appointments“) und offene Aufgaben („Open tasks“)
+image::assets/party-dashboard.webp["Über den beiden offenen Aufgaben fürs Sommerfest zeigt das Dashboard ein Telefonat um 11 Uhr und einen Abholtermin um 15 Uhr.",width=590,height=438]
+
+Bleibt das Dashboard an einem vollen Tag leer, lass Situate prüfen, welchen Kalender, welche Zeitzone und welches Projekt es verwendet hat. Ein Kalender, den Situate nicht lesen konnte, sollte nicht wie ein freier Tag aussehen.
+
+[[improve-the-dashboard]]
+== Freie Zeit leichter erkennen
+
+Wähle unter *Plugins* auf der Karte des Dashboards *Plugin anpassen*.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Zeig mir, wie viel Zeit bis zum nächsten Termin
+bleibt. Bin ich gerade in einer Besprechung, zeig
+stattdessen, wann sie endet. Sag mir, wenn du den
+Kalender nicht lesen kannst. Behalte die Aufgabenliste.
+....
+
+Öffne die Ansicht erneut. Vergleiche die Zeitangabe mit deiner Uhr und dem Kalender. Musst du Fahrtzeiten berücksichtigen, xref:plan-your-day.adoc[lass Situate einen Plan erstellen], statt jede Lücke als freie Zeit zu betrachten.

@@ -1,0 +1,52 @@
+= Einen Ordner im Cloudspeicher verbinden
+:description: Lass Situate Dokumente in einem WebDAV-Ordner finden, öffne die Vorschau und prüfe, ob Situate den Inhalt lesen kann.
+
+Die Saalverwaltung hat dir ein überarbeitetes Angebot geschickt. Du hast beide Fassungen in der Cloud gespeichert und möchtest wissen, in welcher die Aufbauzeit enthalten ist. Lass Situate den Ordner durchsuchen, in dem du die Angebote ablegst.
+
+[[ask-for-a-source]]
+== Eine Dokumentquelle anfordern
+
+Öffne in einem Arbeitsbereich mit xref:connect-an-ai-provider.adoc[verbundenem KI-Anbieter] *Plugins* → *Plugin erstellen*. Wähle einen Ordner mit Inhalten, die du mit dem Anbieter teilen kannst. Für einen ersten Test lege zwei Textdateien in einen Testordner:
+
+* `Riverside-1.txt`: „Angebot Q-184 vom 3. Juni. Saalmiete von 18 bis 22 Uhr. Aufbauzeit kostet extra.“
+* `Riverside-2.txt`: „Angebot Q-184 vom 5. Juni. Saalmiete von 18 bis 22 Uhr. Aufbau ab 17 Uhr inklusive.“
+
+[.guide-input]
+.Beispielanfrage
+....
+Ich bewahre Angebote für die Saalmiete in einem
+Ordner in der Cloud auf. Erstelle mir eine
+Dokumentquelle, damit ich die Angebote unter
+„Dokumente“ finden und in der Vorschau ansehen kann.
+Ich möchte sie im Chat vergleichen. Lass die
+Originale unverändert.
+....
+
+Nenne deinen Speicheranbieter und den Ordner. Situate sollte prüfen, ob es dort Dateien über WebDAV lesen kann, die Einstellungen des Anbieters nachschlagen und dich durch die Anmeldung führen. Bei einem eigenen Server braucht Situate eventuell eine Adresse, die nur du kennst. Hier erfährst du, xref:connect-nextcloud.adoc[wo du sie in Nextcloud findest].
+
+[[limit-file-access]]
+== Prüfen, welche Dateien du freigibst
+
+Die Wahl des Suchordners verhindert nicht automatisch, dass das Plugin auf andere Ordner zugreifen oder Dateien ändern kann. Möchtest du nur diesen Ordner zum Lesen freigeben, kläre vor der Anmeldung mit deinem Anbieter, ob das möglich ist. Verbinde das Konto nicht, wenn du mehr Rechte einräumen müsstest, als du möchtest.
+
+Gib Zugangsdaten nur in den Einstellungen ein, die Situate dir zeigt, niemals im Chat. Findest du sie nicht, xref:understand-connections-and-sources.adoc#choose-access[suche die Quelle unter „Plugins“].
+
+Ist WebDAV nicht verfügbar, lass Situate die Möglichkeiten vergleichen, die dein Konto bietet. Bräuchte etwa eine andere Verbindung Zugriff auf das gesamte Laufwerk? Entscheide, was du freigeben möchtest, bevor du Situate eine Alternative einrichten lässt.
+
+[[find-the-revision]]
+== Die richtige Fassung finden
+
+. Öffne *Dokumente* in der Seitenleiste oder unter *Alle Ansichten*.
+. Gib unter *Dokumente suchen* einen markanten Teil des Dateinamens ein, etwa `Riverside`.
+. Wähle beide Treffer nacheinander aus. Prüfe die Quelle und vergleiche Datum und Angebotsnummer mit den Originalen.
+
+Fehlt die Vorschau, lies nach, xref:understand-connections-and-sources.adoc#check-a-document-source[was eine Dokumentquelle öffnen kann]. Änderungen an einer vorübergehenden Kopie wirken sich nicht auf das Original aus.
+
+[[ask-about-a-file]]
+== Nach dem Inhalt fragen
+
+Frag in einem normalen Chat: „In welchem der beiden Riverside-Angebote ist die Aufbauzeit enthalten? Zeig mir aus beiden Dateien die entsprechende Stelle mit dem Dateinamen.“
+
+Lies beide Stellen nach. Im Beispiel ist der Aufbau ab 17 Uhr nur im Angebot vom 5. Juni enthalten.
+
+Ein Treffer beim Dateinamen bedeutet nicht, dass die Quelle Text liefern kann. Kann Situate nur die Dateien auflisten, wähle unter *Plugins* auf der Karte der Quelle *Plugin anpassen*. Frag, ob sich dieser Dateityp lesen lässt und welche zusätzlichen Zugriffsrechte dafür nötig wären. Stelle nach einer Änderung dieselbe Frage noch einmal.

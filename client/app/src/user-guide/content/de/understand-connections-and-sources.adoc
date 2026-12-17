@@ -1,0 +1,38 @@
+= Verbindungen und Dokumentquellen
+:description: Wie Plugins auf Konten und Sammlungen zugreifen und was du mit diesem Zugriff in Situate tun kannst.
+
+Über eine Verbindung kann ein Plugin einen Dienst wie dein E-Mail-Konto nutzen. Eine Dokumentquelle gibt ihm Zugriff auf eine Dateisammlung. So kann ein Morgenüberblick über deine E-Mail-Verbindung die Frage eines Lieferanten finden und über eine Dokumentquelle den Liefertermin im Angebot nachschlagen.
+
+[[tell-the-three-apart]]
+== Verbindungen und Quellen finden
+
+Öffne *Plugins* in der Seitenleiste oder unter *Alle Ansichten*. Dienste findest du unter *Verbindungen*, Dokumentsammlungen unter *Quellen*. Die Werkzeuge, die sie nutzen, stehen gesondert unter *Deine Plugins*.
+
+.E-Mail-Verbindung und Dokumentquelle unter „Plugins“
+image::assets/plugin-connections-and-sources.png["Unter „Verbindungen“ steht „Email account“ mit „Morning Briefing“ unter „Verwendet von“. Unter „Quellen“ steht „Delivery quotes“.",width=470,height=625]
+
+[[choose-access]]
+== Kontozugriff prüfen und abhängige Plugins finden
+
+Findest du die Anmeldung nicht? Öffne *Plugins*. Suche unter *Verbindungen* nach deinem Konto oder unter *Quellen* nach deiner Dokumentsammlung. Sehen mehrere Karten ähnlich aus, schau unter *Verwendet von* nach dem Namen deines Plugins. Öffne *Einstellungen*, falls vorhanden. Fehlt das Anmeldeformular, frag im Chat, in dem das Plugin entstanden ist: „Welche Karte soll ich öffnen und wo melde ich mich an?“
+
+* *Aktiviert* bedeutet, dass die Verbindung oder Quelle in diesem Arbeitsbereich eingeschaltet ist. Du musst dich eventuell noch anmelden. Prüfe mit einer Suche, deren Ergebnis du kennst, ob sie das richtige Konto erreicht. Suche etwa eine bekannte E-Mail anhand des Betreffs.
+* *Einstellungen* öffnet, sofern vorhanden, die Optionen der Verbindung oder Quelle. Dort musst du dich möglicherweise anmelden oder eine Sammlung auswählen. Die Schritte hängen vom Dienst und vom Aufbau der Verbindung ab. Gib Passwörter und Tokens nie im Chat ein.
+* *Verwendet von* zeigt die Plugins, die von der Verbindung oder Quelle abhängen. Prüfe die Liste vor dem Deaktivieren. Schaltest du etwa die abgebildete E-Mail-Verbindung aus, wird auch „Morning Briefing“ deaktiviert. Situate zeigt die betroffenen Plugins vor deiner Bestätigung an. Wenn du die Verbindung wieder einschaltest, aktiviere diese Plugins einzeln.
+
+Die übrigen Bedienelemente erklärt xref:build-a-plugin.adoc#check-the-first-version[Plugin verwalten]. Ein praktisches Beispiel zeigt, xref:connect-an-email-account-with-imap.adoc#verify-inbox-access[wie du eine E-Mail-Verbindung prüfst und dich anmeldest].
+
+[[check-a-document-source]]
+== Unter „Dokumente“ Dateien finden und öffnen
+
+Öffne *Dokumente* in der Seitenleiste oder unter *Alle Ansichten*. Hier findest du Dateien aus Quellen, die diese Ansicht unterstützen. Die Originale bleiben an ihrem Speicherort.
+
+* *Quelle erstellen* öffnet einen Chat zur Plugin-Entwicklung, wenn es noch keine Dokumentquelle gibt. Beschreibe die Sammlung, die du anbinden möchtest.
+* *Dokumente suchen* durchsucht Quellen mit Suchfunktion. Manche Quellen durchsuchen etwa nur Dateinamen und nicht den Text im Dokument. Am Treffer siehst du, aus welcher Quelle er stammt.
+* Wähle einen Treffer für eine Vorschau. Dafür muss die Quelle die Datei bereitstellen und Situate den Dateityp anzeigen können.
+* *Öffnen* öffnet, sofern verfügbar, eine vorübergehende Kopie in deiner Standard-App. Bearbeite das Original an seinem Speicherort. Änderungen an der Kopie werden nicht an die Quelle übertragen.
+
+.Suchtreffer und PDF-Vorschau unter „Dokumente“
+image::assets/document-quote-preview.png["Die Suche nach Q-184 liefert einen Treffer aus „Delivery quotes“. Daneben ist die PDF-Vorschau geöffnet.",width=980,height=549]
+
+Eine Vorschau sagt nichts darüber aus, ob ein Plugin den Text im Chat lesen kann. Falls ja, kann der verwendete Text an deinen KI-Anbieter gehen. So kannst du xref:build-a-morning-email-briefing.adoc#use-supporting-documents[einen Liefertermin mit dem ursprünglichen Angebot abgleichen].

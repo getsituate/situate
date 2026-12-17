@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import languages from "../packages/localization/locales.json" with { type: "json" };
 import { compileGuideDirectory, compileUserGuide } from "./user-guide.mjs";
 
 const article =
@@ -36,6 +37,38 @@ test("the default corpus contains the real workspace setup guide", async () => {
   assert.equal(article?.title, "Set up your first workspace");
   assert.match(article.html, /id="connect-ai"/);
   assert.ok(featured.includes("create-a-workspace"));
+});
+
+test("the bundled guide has articles and topic labels in every app language", async () => {
+  const { articles, chapters } = await compileUserGuide();
+  assert.equal(languages.source, "en");
+  assert.ok(languages.locales.includes("en"), "English is required");
+  assert.ok(languages.locales.includes("de"), "German is required");
+  for (const lang of languages.locales) {
+    if (lang === languages.source) continue;
+    for (const article of articles) {
+      const translation = article.translations?.[lang];
+      const file = `${lang}/${article.id}.adoc`;
+      assert.equal(
+        translation?.lang,
+        lang,
+        `Missing guide translation: ${file}`,
+      );
+      assert.ok(translation.title.trim(), `Missing title: ${file}`);
+      assert.ok(translation.summary.trim(), `Missing description: ${file}`);
+      assert.ok(
+        translation.html !== article.html,
+        `Untranslated guide body: ${file}`,
+      );
+    }
+    for (const chapter of chapters) {
+      for (const topic of [chapter, ...chapter.groups])
+        assert.ok(
+          topic.translations?.[lang]?.trim(),
+          `Missing guide label in catalog.json: ${topic.id} (${lang})`,
+        );
+    }
+  }
 });
 
 test("builds both languages and only the referenced local media deterministically", async (t) => {

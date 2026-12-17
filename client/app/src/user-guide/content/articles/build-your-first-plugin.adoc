@@ -1,0 +1,65 @@
+= Build your first plugin
+:description: Ask Situate to build a view of one project’s open tasks, check it against your notes and change how it groups the work.
+
+You’re organizing a summer party. The venue, food and invitations each have their own note. Opening three notes to find out what still needs doing was fine the first time. Now you want a list you can open whenever you have a few minutes to help.
+
+[[choose-a-project]]
+== Choose a project you know well
+
+Use a workspace with a xref:connect-an-ai-provider.adoc[working AI connection]. Choose notes you’re comfortable sharing with your AI provider. A project with both open and completed tasks makes it easier to spot mistakes.
+
+If you don’t have a project yet, try this in a regular chat:
+
+[.guide-input]
+.Example message
+....
+Start a Summer party project note. Add tasks to check
+the hall’s capacity and choose a caterer. I’ve already
+booked the hall, so record that task as done.
+....
+
+Open the note in *Files*. Make sure it has two open tasks and one completed task.
+
+[[request-a-view]]
+== Ask for a view you can open again
+
+Open *Plugins* in the sidebar or under *All views*. Choose *Create a plugin*. In the chat that opens, describe what you want to see.
+
+[.guide-input]
+.Example request
+....
+Build me a view called Party tasks. Show the open tasks
+for the summer party with the note each one came from.
+Leave the notes as they are.
+....
+
+Situate should work out how your notes identify the project and where you keep its tasks. If it finds two similar projects, tell it which one you mean. You don’t need to choose a file format or write code.
+
+[[open-the-view]]
+== Compare the view with your notes
+
+When Situate says the plugin is ready, look for *Party tasks* in the sidebar. If it isn’t there, choose *New tab* → *All views* and open it from the list. If the chat only shows a proposal, ask Situate to build it and show you where to open it. You can also check whether the plugin is xref:build-a-plugin.adoc#check-the-first-version[enabled in Plugins].
+
+.Example: Party tasks in the list of views
+image::assets/party-all-views.webp["All views lists Party tasks below Plugins, with a pin beside each view.",width=466,height=432]
+
+With the sample note, you should see the capacity check and the caterer, but not the booking. If a task is missing, tell Situate which note contains it. If you see a task from another project, give one example of that too.
+
+[[change-the-view]]
+== Make a change and check it
+
+Once you have tasks in several notes, you may want to work through one note at a time. In *Plugins*, choose *Adapt plugin* on the Party tasks card.
+
+[.guide-input]
+.Example change request
+....
+Group the tasks by note. Keep completed tasks out of
+the list and show how many open tasks each note has.
+....
+
+Reopen the view. The sample note should have a count of two. Check that grouping didn’t add or drop any tasks.
+
+.Example: open tasks grouped by note
+image::assets/party-open-tasks.webp["Summer party.md shows a count of two open tasks: check the hall’s capacity and choose a caterer.",width=590,height=233]
+
+For a change that affects which tasks appear, see xref:adapt-a-plugin.adoc[how to test a change to an existing plugin].

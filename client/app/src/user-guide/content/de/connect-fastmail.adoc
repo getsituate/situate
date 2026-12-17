@@ -1,0 +1,59 @@
+= Fastmail verbinden
+:description: Erstelle ein Fastmail-App-Passwort für ein E-Mail-, Kalender- oder Kontakt-Plugin und prüfe, ob es auf das richtige Konto zugreift.
+
+Du liest deine Fastmail-Nachrichten auf dem Handy, möchtest aber auch Situate fragen, welche davon eine Antwort brauchen. Du kannst Fastmail verbinden, ohne einem Plugin dein normales Kontopasswort zu geben.
+
+Prüfe zuerst deinen Tarif. Laut den https://www.fastmail.help/hc/en-us/articles/1500000278342-Server-names-and-ports[Server- und Kontovoraussetzungen von Fastmail] bieten Basic-Tarife keinen Zugriff über IMAP, SMTP, CalDAV oder CardDAV. Betrifft dich das, frag Situate, welche Teile deiner Aufgabe du ohne dauerhafte Verbindung erledigen könntest, bevor du dich für einen Tarifwechsel entscheidest.
+
+[[choose-fastmail-service]]
+== Situate sagen, was du nutzen möchtest
+
+Hat Situate schon eine Verbindung erstellt und dich zur Anmeldung aufgefordert, xref:#create-fastmail-password[erstelle ein App-Passwort].
+
+Öffne andernfalls bei xref:connect-an-ai-provider.adoc[funktionierender KI-Verbindung] *Plugins* → *Plugin erstellen* und probiere Folgendes aus:
+
+[.guide-input]
+.Beispielanfrage
+....
+Erstelle mir ein Plugin, das in Fastmail Nachrichten
+findet, auf die ich antworten muss. Lass mein
+Postfach unverändert.
+....
+
+Für Termine oder Kontakte bitte stattdessen um eine xref:connect-your-calendar.adoc[Kalendersuche] oder eine xref:connect-your-address-book.adoc[Kontaktsuche]. Situate sollte die Fastmail-Einstellungen für den jeweiligen Dienst nachschlagen und dir zeigen, wo du deine vollständige Fastmail-E-Mail-Adresse und dein App-Passwort eingibst.
+
+[[create-fastmail-password]]
+== Ein Passwort für diese Verbindung erstellen
+
+Suche zuerst in Situate unter *Plugins* → *Verbindungen* nach der Fastmail-Verbindung. Ist unklar, wo du das Passwort eingibst, xref:understand-connections-and-sources.adoc#choose-access[suche das Anmeldeformular], bevor du das Passwort erstellst.
+
+. Melde dich im Browser bei Fastmail an. Öffne *Settings* → *Privacy & Security*.
+. Wähle unter *Connected apps & API tokens* zuerst *Manage app passwords and access* und dann *New app password*. Bittet Fastmail dich, deine Identität zu bestätigen, erledige das auf der Fastmail-Website.
+. Wähle einen Namen, den du später wiedererkennst, etwa „Situate E-Mail auf dem Laptop“.
+. Prüfe die Zugriffsrechte, bevor du das Passwort erzeugst. Die Voreinstellung *Mail, Contacts & Calendars* umfasst alle drei Dienste. Wähle die Option mit den wenigsten Rechten, die für deinen Zweck ausreicht. Der E-Mail-Zugriff kann auch den Versand erlauben, selbst wenn du nur um eine Suche gebeten hast.
+. Wähle *Generate password*. Gib das neue Passwort in den Verbindungseinstellungen ein, die Situate dir gezeigt hat. Füge es niemals in den Chat ein.
+
+Findest du diese Optionen nicht oder möchtest du den Zugriff widerrufen, hilft die https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords[Fastmail-Anleitung zu App-Passwörtern].
+
+[[check-fastmail]]
+== Verbindung prüfen, bevor du Fastmail schließt
+
+Frag in einem normalen Chat nach einer Nachricht, einem Termin oder einem Kontakt, den du mit deinem KI-Anbieter teilen darfst. Für E-Mails eignet sich das xref:connect-an-email-account-with-imap.adoc#try-it-in-chat[Beispiel mit den Lieferzeiten]. Vergleiche das Ergebnis mit Fastmail und wähle dort anschließend *Done*.
+
+Schlägt die Anmeldung fehl, lass Situate prüfen, welchen Dienst das Plugin zu nutzen versucht hat. Vergleiche das mit den gewählten Zugriffsrechten. Verwende nicht dein normales Passwort anstelle des App-Passworts und erteile keine unnötigen Zugriffsrechte, nur um den Fehler zu umgehen.
+
+[[find-replies]]
+== Nachrichten finden, die noch eine Antwort brauchen
+
+Hast du dein Postfach verbunden, wähle einen E-Mail-Verlauf, den du mit deinem KI-Anbieter teilen darfst. Setze in dieser Nachfrage das Thema und den Zeitraum deiner E-Mails ein:
+
+[.guide-input]
+.Beispielnachricht
+....
+Sieh dir in Fastmail die E-Mails dieser Woche zum
+Angebot für die Saalmiete an. Welche Fragen muss ich
+noch beantworten? Zeig mir die Nachrichten und
+ändere nichts.
+....
+
+Vergleiche die Fragen mit den Originalnachrichten und deinen gesendeten E-Mails. Kann das Plugin deine Antworten nicht lesen, kann es zwar Fragen finden, aber nicht erkennen, welche du schon beantwortet hast.

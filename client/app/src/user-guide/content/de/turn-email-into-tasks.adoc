@@ -1,0 +1,48 @@
+= Aus einer E-Mail eine Aufgabe machen
+:description: Finde heraus, was du zugesagt hast, und speichere es mit einer Frist. Prüfe vorher, ob es dafür schon eine Aufgabe gibt.
+
+Die Saalverwaltung braucht bis Freitag die Gästezahl. In der E-Mail steht auch, dass der Cateringdienst ein überarbeitetes Menü schicken wird. Nur eine dieser Zusagen musst du selbst einhalten.
+
+[[find-your-commitment]]
+== Eigene Aufgaben von ausstehenden Antworten trennen
+
+Lass ein xref:connect-an-email-account-with-imap.adoc[E-Mail-Plugin] in einem normalen Chat nach einer Nachricht suchen, die du mit deinem KI-Anbieter teilen kannst. Ohne Postfach kannst du stattdessen dieses Beispiel ausprobieren:
+
+[.guide-input]
+.Beispielanfrage
+....
+Die Saalverwaltung schrieb mir am Montag, 7. Juni 2027:
+Betreff: Gästezahl fürs Sommerfest
+„Bitte bestätigen Sie die Gästezahl bis diesen Freitag.
+Der Cateringdienst schickt am Dienstag das neue Menü.“
+
+Was muss ich bis wann erledigen? Prüfe, ob es in
+meinen Projektnotizen schon eine Aufgabe dafür gibt.
+Zeig mir, was du ergänzen oder ändern würdest.
+....
+
+Vergleiche die vorgeschlagene Aufgabe mit der Nachricht. Prüfe, welches Datum mit „Freitag“ gemeint ist, besonders wenn die E-Mail schon einige Tage alt ist. Im Beispiel ist die Gästezahl bis zum 11. Juni 2027 fällig. Das Menü zu schicken ist Sache des Cateringdienstes. Ob du dich ans Nachfassen erinnern lassen möchtest, entscheidest du gesondert.
+
+[[save-the-task]]
+== Eine Aufgabe mit allen nötigen Angaben speichern
+
+Gibt es die Aufgabe schon, bitte Situate, sie direkt zu aktualisieren. Nenne andernfalls die Notiz, in der die Aufgabe stehen soll.
+
+[.guide-input]
+.Beispielnachricht
+....
+Ergänze in meiner Notiz „Sommerfest“ die Aufgabe
+„Der Saalverwaltung die Gästezahl bestätigen“ mit der
+geprüften Frist am Freitag. Falls die Notiz fehlt,
+lege sie an. Nimm den Betreff der E-Mail dazu, damit
+ich sie wiederfinde. Sende keine Antwort.
+....
+
+Öffne die Notiz unter *Dateien*. Prüfe, ob es genau eine offene Aufgabe dazu gibt, das Datum stimmt und die Aufgabe auf die E-Mail verweist. Durch das Speichern der Aufgabe erhält die Saalverwaltung keine Nachricht.
+
+[[handle-a-change]]
+== Wenn sich die Frist in einer späteren Nachricht ändert
+
+Sag Situate im selben Chat, welche spätere Nachricht du meinst, und lass die Frist der bestehenden Aufgabe aktualisieren. Prüfe die Notiz erneut. Bist du unsicher, ob das Speichern geklappt hat, suche nach der Aufgabe, bevor du deine Bitte wiederholst.
+
+Hältst du Zusagen immer in der Projektnotiz fest, xref:change-your-working-method.adoc#save-a-rule[speichere das als Arbeitsregel]. Sobald du die Gästezahl kennst, kannst du xref:save-an-email-draft.adoc[eine Antwort für deine E-Mail-App vorbereiten].

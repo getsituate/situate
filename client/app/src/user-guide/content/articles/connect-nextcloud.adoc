@@ -1,0 +1,46 @@
+= Find files in Nextcloud
+:description: Connect a Nextcloud folder to Documents using the WebDAV address for your account and a separate app password.
+
+You keep venue quotes in Nextcloud. You want to find the latest one from Situate without moving the files or setting up another synchronized folder.
+
+[[ask-for-nextcloud]]
+== Ask Situate to connect the folder
+
+In a workspace with a xref:connect-an-ai-provider.adoc[working AI connection], open *Plugins* → *Create a plugin*. Choose a folder with documents you’re comfortable sharing with your AI provider.
+
+[.guide-input]
+.Example request
+....
+Connect my Venue quotes folder in Nextcloud so I
+can search it in Documents. I only want to read
+the files, not change them.
+....
+
+Situate should work out how to read the folder over WebDAV. Unlike a public mail service, Nextcloud can run on a server chosen by you or your organization. Situate may need the address from your account.
+
+[[find-nextcloud-address]]
+== Find your account’s WebDAV address
+
+In Nextcloud on the web, open *Files*, then *Files settings*. Under *WebDAV*, copy the URL shown for your account. Use that address in the connection form Situate shows you, not the browser address of an open file or a public sharing link.
+
+Check that the server belongs to your provider or organization and uses HTTPS before entering credentials. If the address is unfamiliar, ask your administrator to confirm it. See https://docs.nextcloud.com/server/latest/user_manual/en/files/access_webdav.html[Nextcloud’s WebDAV instructions].
+
+[[create-nextcloud-password]]
+== Sign in on this device
+
+Choosing a folder tells the plugin where to search. It doesn’t restrict the app password to that folder or make it read-only. If you need either restriction, ask your Nextcloud administrator whether they can enforce it for this connection. Don’t sign in until you know the permissions meet your needs.
+
+Before you generate a password, xref:understand-connections-and-sources.adoc#choose-access[find the sign-in form in Situate]. Look under *Plugins* → *Sources* for your Nextcloud folder.
+
+In your Nextcloud personal settings, open *Security*. At the bottom of the connected devices list, create a separate app password. Give it a name that identifies the connection and device.
+
+Nextcloud only shows the password when you create it. Enter it with your Nextcloud username in the connection settings, never in chat. You can later revoke that password in https://docs.nextcloud.com/server/latest/user_manual/en/session_management.html[Nextcloud’s device settings].
+
+[[check-nextcloud-folder]]
+== Check the folder
+
+Open *Documents* in Situate and search for a word the filenames have in common. Check the source and compare the dates inside the quotes with the originals in Nextcloud. The most recently uploaded file might be an older quote.
+
+Try a filename from a neighboring folder too. If the plugin returns files outside your chosen folder, ask Situate to correct the search scope. An empty result doesn’t prove the connection can only access the chosen folder.
+
+If Nextcloud works in your browser but the plugin can’t connect, ask Situate to check the WebDAV address and explain the error. A browser sign-in alone doesn’t sign in the plugin. If the folder works but you can’t ask about the contents, see xref:connect-cloud-storage.adoc#ask-about-a-file[how to check whether the source can supply text].

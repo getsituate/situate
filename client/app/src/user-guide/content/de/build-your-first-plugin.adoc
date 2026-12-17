@@ -1,0 +1,68 @@
+= Dein erstes Plugin erstellen
+:description: Lass Situate die offenen Aufgaben eines Projekts in einer Ansicht zusammenstellen. Vergleiche sie mit deinen Notizen und ändere die Gruppierung.
+
+Du organisierst ein Sommerfest. Für den Veranstaltungsort, das Essen und die Einladungen hast du je eine Notiz. Beim ersten Mal war es noch in Ordnung, alle drei zu öffnen, um zu sehen, was noch zu tun ist. Jetzt möchtest du eine Liste, die du aufrufen kannst, sobald du ein paar Minuten Zeit zum Mithelfen hast.
+
+[[choose-a-project]]
+== Ein Projekt auswählen, das du gut kennst
+
+Nutze einen Arbeitsbereich mit xref:connect-an-ai-provider.adoc[funktionierender KI-Verbindung]. Wähle Notizen, die du mit deinem KI-Anbieter teilen möchtest. Bei einem Projekt mit offenen und erledigten Aufgaben fallen Fehler leichter auf.
+
+Hast du noch kein Projekt, probiere in einem normalen Chat Folgendes aus:
+
+[.guide-input]
+.Beispielnachricht
+....
+Lege eine Projektnotiz „Sommerfest“ an. Nimm als
+Aufgaben auf, die Kapazität des Saals zu prüfen und
+einen Cateringdienst auszuwählen. Den Saal habe ich
+schon gebucht. Halte diese Aufgabe als erledigt fest.
+....
+
+Öffne die Notiz unter *Dateien*. Prüfe, ob sie zwei offene und eine erledigte Aufgabe enthält.
+
+[[request-a-view]]
+== Eine Ansicht zum Wiederverwenden anfordern
+
+Öffne *Plugins* in der Seitenleiste oder unter *Alle Ansichten*. Wähle *Plugin erstellen*. Beschreibe im neuen Chat, was du sehen möchtest.
+
+[.guide-input]
+.Beispielanfrage
+....
+Erstelle mir eine Ansicht namens „Festaufgaben“.
+Zeig die offenen Aufgaben für das Sommerfest und
+zu jeder Aufgabe die Notiz, aus der sie stammt.
+Lass die Notizen unverändert.
+....
+
+Situate sollte herausfinden, woran sich in deinen Notizen die Zugehörigkeit zum Projekt erkennen lässt und wo du die Aufgaben festhältst. Findet es zwei ähnliche Projekte, sag ihm, welches du meinst. Du musst weder ein Dateiformat auswählen noch Code schreiben.
+
+[[open-the-view]]
+== Ansicht mit deinen Notizen vergleichen
+
+Sobald Situate meldet, dass das Plugin fertig ist, suche in der Seitenleiste nach *Festaufgaben*. Fehlt der Eintrag, wähle *Neuer Tab* → *Alle Ansichten* und öffne die Ansicht aus der Liste. Steht im Chat nur ein Vorschlag, bitte Situate, ihn umzusetzen und dir zu zeigen, wo du die Ansicht öffnest. Du kannst auch prüfen, ob das Plugin xref:build-a-plugin.adoc#check-the-first-version[unter „Plugins“ aktiviert ist].
+
+.Beispiel: „Festaufgaben“ (im Bild „Party tasks“) in der Liste der Ansichten
+image::assets/party-all-views.webp["Unter „Alle Ansichten“ steht „Party tasks“ direkt unter „Plugins“. Neben jeder Ansicht ist eine Stecknadel zu sehen.",width=466,height=432]
+
+Bei der Beispielnotiz sollten die Prüfung der Saalkapazität und die Wahl des Cateringdienstes erscheinen, die Buchung dagegen nicht. Fehlt eine Aufgabe, sag Situate, in welcher Notiz sie steht. Taucht eine Aufgabe aus einem anderen Projekt auf, nenne auch dafür ein Beispiel.
+
+[[change-the-view]]
+== Eine Änderung ausprobieren und prüfen
+
+Wenn deine Aufgaben auf mehrere Notizen verteilt sind, möchtest du vielleicht eine Notiz nach der anderen abarbeiten. Wähle unter *Plugins* auf der Karte „Festaufgaben“ die Option *Plugin anpassen*.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Gruppiere die Aufgaben nach Notiz. Lass erledigte
+Aufgaben weiterhin weg und zeig für jede Notiz an,
+wie viele Aufgaben noch offen sind.
+....
+
+Öffne die Ansicht erneut. Bei der Beispielnotiz sollte die Zahl zwei stehen. Prüfe, ob durch die Gruppierung Aufgaben hinzugekommen oder verschwunden sind.
+
+.Beispiel: offene Aufgaben nach Notiz gruppiert
+image::assets/party-open-tasks.webp["Neben „Summer party.md“ steht „2 open tasks“. Darunter stehen die Aufgaben, die Saalkapazität zu prüfen und einen Cateringdienst auszuwählen.",width=590,height=233]
+
+Möchtest du ändern, welche Aufgaben erscheinen, lies nach, xref:adapt-a-plugin.adoc[wie du eine Änderung an einem bestehenden Plugin testest].

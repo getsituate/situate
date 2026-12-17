@@ -1,0 +1,50 @@
+= Connect a folder in cloud storage
+:description: Ask Situate to find documents in a WebDAV folder, preview a file and check whether it can read the contents.
+
+The venue sent a revised quote. You saved both versions in cloud storage and want to check which one includes setup time. Ask Situate to search the folder where you keep the quotes.
+
+[[ask-for-a-source]]
+== Ask for a document source
+
+Open *Plugins* → *Create a plugin* in a workspace with a xref:connect-an-ai-provider.adoc[connected AI provider]. Choose a folder with material you can share with that provider. For a trial, put two text files in a test folder:
+
+* `Riverside-1.txt`: “Quote Q-184, 3 June. Hall rental: 6 to 10 p.m. Setup time costs extra.”
+* `Riverside-2.txt`: “Quote Q-184, 5 June. Hall rental: 6 to 10 p.m. Includes setup from 5 p.m.”
+
+[.guide-input]
+.Example request
+....
+I keep venue quotes in a folder in cloud storage.
+Build me a document source so I can find and preview
+the quotes in Documents and compare them in chat.
+Leave the originals alone.
+....
+
+Name your storage provider and the folder. Situate should check whether it can use WebDAV to read files there, find the provider’s settings and guide you through signing in. For your own server it may need an address only you know. See xref:connect-nextcloud.adoc[where to find it in Nextcloud].
+
+[[limit-file-access]]
+== Check which files you’re sharing
+
+Choosing a search folder doesn’t automatically prevent access to other folders or changes to your files. If you need read-only access to just this folder, check with your provider before signing in. Don’t connect the account if the permissions are broader than you want.
+
+Enter credentials only in the settings Situate points you to, never in chat. If you can’t find them, xref:understand-connections-and-sources.adoc#choose-access[look for the source under Plugins].
+
+If WebDAV isn’t available, ask Situate to compare the options your account supports. For example, would another connection need access to the whole drive? Decide what you’re willing to share before asking it to build an alternative.
+
+[[find-the-revision]]
+== Find the right version
+
+. Open *Documents* in the sidebar or under *All views*.
+. In *Search documents*, enter a distinctive part of a filename, such as `Riverside`.
+. Open each result in turn. Check the source name, date and quote number against the originals.
+
+If there’s no preview, see xref:understand-connections-and-sources.adoc#check-a-document-source[what a document source can open]. Editing a temporary copy won’t update the original.
+
+[[ask-about-a-file]]
+== Ask about the contents
+
+In a regular chat, ask “Which of the two Riverside quotes includes setup time? Show me the wording from each file and its name.”
+
+Check both passages. In the example, only the 5 June quote includes setup from 5 p.m.
+
+A filename match doesn’t mean the source can supply text. If Situate can only list the files, choose *Adapt plugin* on the source card in *Plugins*. Ask whether it can read this file type and what additional access that would take. Try the same question again after any changes.

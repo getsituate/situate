@@ -1,14 +1,14 @@
 = Set up your first workspace
 :description: Create a workspace, check your AI connection, and start your first chat.
 
-A workspace is a folder where Situate keeps your notes and tasks. You can use the same workspace to keep track of a bike tune-up you need to book, your plans for the balcony, and the books you want to read. Start with one empty workspace, called _My workspace_ in this guide.
+A workspace is a folder where Situate keeps your notes and tasks. Start with one workspace for the things you want to keep together. For example, your balcony measurements, planting plan and shopping list can all go in the same workspace.
 
 [[install-situate]]
 == Before you start
 
 Open Situate. If you haven’t installed it yet, check the Download section at `getsituate.com` for availability and system requirements.
 
-You’ll need access to an AI model to finish setup. Your provider may charge for the model check.
+You’ll need access to an AI model to finish setup. You can sign in with an eligible ChatGPT account, use an API key from a supported provider or connect a compatible server. If you’re starting without an account or key, see xref:connect-an-ai-provider.adoc#no-provider-yet[how to choose a provider]. Your provider may charge for the model check.
 
 The steps are the same on macOS and Windows. The screenshots show macOS. In the iOS TestFlight beta, create your workspace in *Documents — Situate*. If you started setup in an earlier beta, reopen that workspace and finish the guided conversation.
 
@@ -32,10 +32,10 @@ To change the workspace name, folder or accent color, select *Back* on the provi
 . On *Choose a provider*, select your service or server and follow the prompts to connect. If you use an API key, enter it only in the connection form.
 +
 image::assets/workspace-choose-provider.webp["Provider picker showing Anthropic, OpenAI, OpenRouter, and an OpenAI-compatible server",width=650,height=504]
-. Choose *Recommended* if it’s available. Otherwise, select a model from your provider.
+. Choose *Recommended* if it’s available. Situate favors models that work well with your workspace files. Otherwise, select a model your provider offers.
 . Select *Check and continue*. Situate sends a short test request through your connection without sending workspace content. When the model replies, *How Situate works* opens.
 
-See xref:connect-an-ai-provider.adoc[Connect an AI provider] if you’re unsure how to sign in or the model check fails. You can close Situate and reopen the same workspace to resume setup. If you resume on another device, check the model using a connection on that device.
+See xref:connect-an-ai-provider.adoc[Connect an AI provider] if sign-in or the model check fails. You can close Situate and reopen this workspace to resume setup. If you continue on a different device, connect and check the model there.
 
 [[finish-setup]]
 == Open your workspace
@@ -49,14 +49,16 @@ image::assets/workspace-about-you.webp["Optional workspace description about hom
 You can change your description later in *Settings* → *Workspace context*. Use *About you* for background and *Working method* for instructions you want Situate to follow in future chats.
 
 [[first-steps]]
-== Choose where to start in chat
+== Start your first chat
 
-You can type your own message without importing notes or choosing a working method. If you’d like help getting started, *First steps in Situate* offers two choices:
+You can type a request right away. For example, if you’re planning a balcony garden, see how to xref:capture-an-idea-in-chat.adoc[research and save findings in chat]. You don’t need to import notes or choose a working method first.
+
+If you prefer a starting point, choose a suggestion under *First steps in Situate*:
 
 image::assets/workspace-first-steps.webp["Teach Situate how you work and Import existing notes above the empty message box",width=675,height=366]
 
-* *Teach Situate how you work* helps you decide on xref:change-your-working-method.adoc[working rules]. Select *Show me* to see where they’re kept, then *Open chat draft* to start with a suggested message.
-* *Import existing notes* opens a draft asking how to bring notes over. It doesn’t import any files. Tell Situate where you keep your notes and which ones you want to try first. You can still choose the working-method suggestion in a new chat.
+* *Teach Situate how you work* helps you choose xref:change-your-working-method.adoc[working rules]. Select *Show me*, then *Open chat draft*.
+* *Import existing notes* opens a draft asking how to bring notes over. It doesn’t import any files. Tell Situate where you keep your notes and which ones you’d like to start with.
 
 image::assets/workspace-notes-draft.webp["Unsent draft asking where to start with existing notes",width=675,height=120]
 
@@ -65,11 +67,9 @@ Neither choice sends a message. Review the draft, make any changes, and select *
 [[other-suggestions]]
 == Try or hide other suggestions
 
-Open *More suggestions* to see other options. For example, choose *Create a task*, then *Try it* to enter your own request. Once you have a saved task, *Build your own task view* offers a draft for a plugin that shows open tasks for a project.
+Open *More suggestions* to try a task of your own. Choose *Create a task*, then *Try it*. Once you have a saved task, you can also try *Build your own task view*.
 
-To dismiss one suggestion, select the close button beside it. To hide the whole list, choose *Don’t show again*. You can turn *Show first steps* back on in *Settings* → *Appearance* to see the remaining suggestions in a new chat. Suggestions you’ve already dismissed stay hidden.
-
-For an example that starts with your own message, see how to xref:capture-an-idea-in-chat.adoc[research and save findings in chat].
+To dismiss a suggestion, select its close button. *Don’t show again* hides the list. To see the remaining suggestions in a new chat, turn on *Show first steps* in *Settings* → *Appearance*. This won’t bring back suggestions you dismissed individually.
 
 [[older-workspaces]]
 == Reopen a workspace from an earlier version

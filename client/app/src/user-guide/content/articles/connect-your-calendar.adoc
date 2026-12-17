@@ -1,0 +1,49 @@
+= Connect your calendar
+:description: Ask Situate to find appointments through CalDAV and check the times against your calendar before using them to plan your day.
+
+A caterer offers a call on Friday at 11. You remember a morning appointment, but does it overlap? Ask Situate to check the calendar you already use without adding anything to it.
+
+[[ask-for-calendar-access]]
+== Ask for a calendar plugin
+
+In a workspace with a xref:connect-an-ai-provider.adoc[connected AI provider], open *Plugins* → *Create a plugin*. Calendar details used in chat may go to that provider. Start with a calendar you’re comfortable sharing.
+
+[.guide-input]
+.Example request
+....
+Build me a plugin so I can check my calendar in chat.
+I want to know whether a proposed time clashes with
+another appointment. Don’t change my calendar.
+....
+
+Name the service that stores the appointments, even if you view them in a different app. For example, you might use Fastmail through the Calendar app on your Mac.
+
+[[sign-in-to-calendar]]
+== Choose the calendar to check
+
+Situate should check whether your provider supports CalDAV, a way to look up events in an online calendar. It should find the connection details, set up access and show you where to sign in.
+
+If you can’t find the calendar sign-in, xref:understand-connections-and-sources.adoc#choose-access[check the connection under Plugins]. Keep passwords and codes out of chat. For Fastmail, see xref:connect-fastmail.adoc[choosing access for an app password].
+
+If you use a private server, you may need to supply its address. If CalDAV isn’t available, ask Situate to check which other options your provider allows and what each would share. Choose an option before asking it to adapt the plugin.
+
+If Situate finds several calendars, start with one you recognize. Tell it which calendar to use, especially if you have two called “Personal”.
+
+[[check-an-appointment]]
+== Check an appointment you know about
+
+Open a regular chat in the same workspace. Pick a date with an appointment and ask for a time that overlaps it.
+
+[.guide-input]
+.Example message
+....
+Could I take a call this Friday from 11 to 11:30 a.m.?
+Which calendar and time zone did you check?
+....
+
+If you have an appointment from 10:45 to 11:15, the first 15 minutes overlap. Compare the date, start and end times with your calendar app. An empty result only covers the calendars Situate could read. If a meeting is missing, ask it to check the selected calendar, time zone and any changes to that occurrence of a recurring event.
+
+[[include-travel]]
+== Leave time to get home
+
+If you want a buffer every time, choose *Adapt plugin* on the calendar plugin’s card in *Plugins*. Ask it to flag calls within 30 minutes of an appointment away from home, without changing your calendar. Try a call at 11:30 after an appointment that ends at 11:15. Check that the plugin explains the travel constraint separately from an actual overlap.
