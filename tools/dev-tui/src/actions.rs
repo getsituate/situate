@@ -20,7 +20,7 @@ pub enum Task {
     ScreenshotReview,
     SyncService,
     FreshSyncService,
-    ChartDb,
+    DbGate,
 }
 
 #[derive(Clone, Debug)]
@@ -37,7 +37,7 @@ pub struct CommandSpec {
         tokio::sync::watch::Receiver<bool>,
     )>,
     pub open_browser: bool,
-    pub chartdb_target: Option<PathBuf>,
+    pub dbgate_target: Option<PathBuf>,
     pub events: bool,
     pub interactive: bool,
     pub sync_service: Option<crate::sync_service::Launch>,
@@ -55,7 +55,7 @@ impl CommandSpec {
             desktop: None,
             desktop_sync: None,
             open_browser: false,
-            chartdb_target: None,
+            dbgate_target: None,
             events: false,
             interactive: false,
             sync_service: None,
@@ -86,7 +86,7 @@ impl Task {
             Self::ScreenshotReview => text::SCREENSHOT_REVIEW,
             Self::SyncService => text::SYNC_SERVICE,
             Self::FreshSyncService => text::FRESH_SYNC_SERVICE,
-            Self::ChartDb => "ChartDB",
+            Self::DbGate => "DbGate",
         }
     }
     pub fn is_sync_service(self) -> bool {
@@ -122,8 +122,8 @@ impl Task {
                 &root.join("client"),
             ),
             Self::Design => CommandSpec::new("npm", &["run", "design"], &root.join("client")),
-            Self::ChartDb => {
-                let mut spec = CommandSpec::new("python3", &["tools/chartdb/preview.py"], root);
+            Self::DbGate => {
+                let mut spec = CommandSpec::new("python3", &["tools/dbgate/launch.py"], root);
                 spec.open_browser = true;
                 spec
             }
