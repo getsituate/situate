@@ -26,13 +26,11 @@ printf '%s\n' 'Preparing the Rust toolchain for the iOS Simulator.'
 rustup toolchain install "$ios_toolchain" --profile minimal --target aarch64-apple-ios-sim
 printf '%s\n' 'Installing client dependencies.'
 node tools/npm-ci.mjs client
-if [[ ${1:-} != --duo ]]; then
-  ipad_id=$(simulator_id 'iPad (A16)')
-  printf '%s\n' 'Building the iOS Simulator shell kit.'
-  kit=$(node tools/run-coordinated.mjs --resource build -- bash client/scripts/build-ios-shell-preview.sh "$ipad_id")
-  printf '%s\n' 'Running the iPad shell worker journey.'
-  node client/scripts/test-native-ios.mjs --simulator-id "$ipad_id" --shell-kit "$kit" --shell-worker --timeout 3600
-fi
+ipad_id=$(simulator_id 'iPad (A16)')
+printf '%s\n' 'Building the iOS Simulator shell kit.'
+kit=$(node tools/run-coordinated.mjs --resource build -- bash client/scripts/build-ios-shell-preview.sh "$ipad_id")
+printf '%s\n' 'Running the iPad shell worker journey.'
+node client/scripts/test-native-ios.mjs --simulator-id "$ipad_id" --shell-kit "$kit" --shell-worker --timeout 3600
 
 printf '%s\n' 'Running the iPhone Duo fold cycle.'
 PATH="$VOLTA_HOME/bin:$ios_tools:$PATH" node client/scripts/test-native-ios.mjs --simulator-id "$duo_id" --duo --timeout 3600

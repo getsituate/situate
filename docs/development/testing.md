@@ -439,7 +439,7 @@ The [Diagnostics workflow](../../.github/workflows/diagnostics.yml) offers the p
 
 ## Native iOS application journey
 
-For changes to shared app or iOS build inputs, [PR verification](../../.github/workflows/verify.yml) requires both simulator journeys. The shared `xcode-27` runner uses Xcode 27.2 and iOS 27.2 to test the shell worker on an iPad (A16) and the [fold cycle on an iPhone Duo](#iphone-duo-workspace). [Release creation](../../.github/workflows/release-macos.yml) requires a fresh Duo run on the release commit, in a separate job without signing credentials. Both workflows test debug builds, not the signed TestFlight build.
+For changes to shared app or iOS build inputs, [PR verification](../../.github/workflows/verify.yml) requires both simulator journeys. The shared `xcode-27` runner uses Xcode 27.2 and iOS 27.2 to test the shell worker on an iPad (A16) and the [fold cycle on an iPhone Duo](#iphone-duo-workspace). [Release creation](../../.github/workflows/release-macos.yml) checks that the `iOS Simulator smoke` step passed for each affected PR’s final commit. It does not rerun these tests on the signing Mac. The journeys exercise debug builds, not the signed TestFlight build.
 
 The journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain.
 
@@ -475,7 +475,7 @@ For the automated fold cycle, CI downloads [duoctl 0.2.1](https://github.com/ska
 node client/scripts/test-native-ios.mjs --simulator-id <simulator-uuid> --duo
 ```
 
-The runner closes the phone before installation. On the final launch, the app splits a tab, selects a chat draft and checks the same panes as the simulator opens flat, folds partway, closes and opens again. The `duo-verified` checkpoint confirms that the panes cleared the fold and the draft and selection survived. The simulator stays open.
+The runner closes the phone before installation. On the final launch, the app splits a tab, selects a chat draft and checks the same panes as the simulator opens flat, folds partway, closes and opens again. After reopening, it opens a new tab and checks that the tab, pane and workspace menus appear and their first available items are reachable. The `duo-verified` checkpoint follows these checks. The simulator stays open.
 
 ### iOS shell preview
 

@@ -134,7 +134,7 @@ jobs:
 
       # Leave the simulator off while the desktop lanes build and run.
       - id: ios-simulator
-        name: iOS Simulator smoke (iPad and iPhone Duo)
+        name: iOS Simulator smoke
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && needs.plan.outputs.ios_simulator == 'true' }}
         timeout-minutes: 135
         env:

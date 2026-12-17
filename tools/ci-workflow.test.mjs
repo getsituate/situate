@@ -75,7 +75,7 @@ test("Verify requires the iOS simulator smoke when iOS build inputs change", () 
     shared,
     /ios-simulator-result: \$\{\{ steps\.ios-simulator\.outcome \}\}/,
   );
-  assert.match(ios, /name: iOS Simulator smoke/);
+  assert.match(ios, /name: iOS Simulator smoke\n/);
   assert.match(ios, /run: bash tools\/verify-ios-simulator\.sh/);
   assert.doesNotMatch(
     ios,
@@ -130,8 +130,8 @@ node() {
     simulatorId: "duo",
     runtime: "iOS 27.2.iPhone19.4",
   };
-  function run(simulators, args = [], status = 0) {
-    return spawnSync("bash", [script, ...args], {
+  function run(simulators, status = 0) {
+    return spawnSync("bash", [script], {
       cwd: dir,
       encoding: "utf8",
       env: {
@@ -151,29 +151,15 @@ node() {
     /--simulator-id ipad --shell-kit kit --shell-worker/,
   );
   assert.match(calls()[1], /--simulator-id duo --duo/);
-  assert.equal(run([duo], ["--duo"], 7).status, 7);
-  assert.equal(run([ipad, duo], [], 7).status, 7);
+  assert.equal(run([ipad, duo], 7).status, 7);
   for (const inventory of [[ipad], [duo, duo], [{ ...duo, state: "Booted" }]]) {
-    const rejected = run(inventory, ["--duo"]);
+    const rejected = run(inventory);
     assert.notEqual(rejected.status, 0);
     assert.match(
       rejected.stderr,
       /Expected one available, shut-down iPhone Duo/,
     );
   }
-});
-
-test("release creation requires an isolated Duo run on the release commit", () => {
-  const workflow = read("release-macos");
-  const duo = job(workflow, "ios-duo");
-  assert.match(duo, /needs: plan\n/);
-  assert.match(duo, /needs\.plan\.outputs\.app_impact == 'true'/);
-  assert.match(duo, /runs-on: xcode-27\n/);
-  assert.match(duo, /ref: \$\{\{ github\.sha \}\}/);
-  assert.match(duo, /run: bash tools\/verify-ios-simulator\.sh --duo\n/);
-  assert.doesNotMatch(duo, /secrets\.|environment:|: write|continue-on-error/);
-  const [header] = job(workflow, "create").split("    steps:\n");
-  assert.match(header, /needs:[\s\S]*ios-duo,/);
 });
 
 test("every desktop release also builds and uploads the iOS beta on the existing ARM64 runner", () => {
@@ -306,10 +292,7 @@ test("workflows use the shared CLI and pinned actions", () => {
         continue;
       if (
         name === "release-macos" &&
-        [
-          "bash tools/build-ios-release.sh",
-          "bash tools/verify-ios-simulator.sh --duo",
-        ].includes(match[1])
+        match[1] === "bash tools/build-ios-release.sh"
       )
         continue;
       assert.match(
@@ -376,11 +359,6 @@ test("workflows use the shared CLI and pinned actions", () => {
         body.includes("Build unsigned ARM64 installer preview")
       ) {
         assert.match(body, /run: python tools\/pipeline-bootstrap\.py/);
-      } else if (
-        name === "release-macos" &&
-        body.includes("run: bash tools/verify-ios-simulator.sh --duo")
-      ) {
-        assert.match(body, /run: python3 tools\/pipeline-bootstrap\.py/);
       } else if (body.includes("run: node ")) {
         const python = body.includes("runs-on: windows-2025")
           ? "python"
@@ -830,7 +808,7 @@ test("creator can follow a successful aggregate when unselected lanes were skipp
   const creator = job(read("release-macos"), "create");
   assert.match(
     creator,
-    /if: \$\{\{ !cancelled\(\) && needs\.plan\.outputs\.enabled == 'true' && needs\.required\.result == 'success' && needs\.ios-duo\.result == 'success' && needs\.hosting-ready\.result == 'success' && needs\.plan\.outputs\.app_impact == 'true' \}\}/,
+    /if: \$\{\{ !cancelled\(\) && needs\.plan\.outputs\.enabled == 'true' && needs\.required\.result == 'success' && needs\.hosting-ready\.result == 'success' && needs\.plan\.outputs\.app_impact == 'true' \}\}/,
   );
 });
 
