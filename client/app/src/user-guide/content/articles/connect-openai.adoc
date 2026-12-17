@@ -21,7 +21,7 @@ image::assets/ai-openai-access.webp["Connect OpenAI screen showing the choice be
 . Select *Open sign-in in browser*.
 . Keep the workspace open while you sign in. Check that you’re using the ChatGPT account you want to connect, then return to Situate.
 
-If the link expires, select *Try sign-in again* in Situate and use the new link. Once you’re signed in, xref:#choose-an-openai-model[choose a model]. You can skip the API key steps.
+If the link expires, start sign-in again in Situate and use the new link. Once you’re signed in, xref:#choose-an-openai-model[choose a model]. You can skip the API key steps.
 
 [[use-an-api-key]]
 == Use an OpenAI API key

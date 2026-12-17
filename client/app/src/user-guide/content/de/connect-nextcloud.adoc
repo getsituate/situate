@@ -1,0 +1,46 @@
+= Dateien in Nextcloud finden
+:description: Verbinde einen Nextcloud-Ordner über die WebDAV-Adresse deines Kontos und ein eigenes App-Passwort mit der Ansicht „Dokumente“.
+
+Du bewahrst Angebote für die Saalmiete in Nextcloud auf. Das neueste möchtest du in Situate finden, ohne Dateien zu verschieben oder einen weiteren synchronisierten Ordner einzurichten.
+
+[[ask-for-nextcloud]]
+== Situate bitten, den Ordner zu verbinden
+
+Öffne in einem Arbeitsbereich mit xref:connect-an-ai-provider.adoc[funktionierender KI-Verbindung] *Plugins* → *Plugin erstellen*. Wähle einen Ordner mit Dokumenten, die du mit deinem KI-Anbieter teilen möchtest.
+
+[.guide-input]
+.Beispielanfrage
+....
+Verbinde meinen Nextcloud-Ordner „Angebote Saalmiete“,
+damit ich ihn unter „Dokumente“ durchsuchen kann.
+Ich möchte die Dateien nur lesen, nicht ändern.
+....
+
+Situate sollte herausfinden, wie es den Ordner über WebDAV lesen kann. Anders als bei einem öffentlichen E-Mail-Dienst liegt die Wahl des Servers bei Nextcloud bei dir oder deiner Organisation. Situate braucht daher möglicherweise die Adresse aus deinem Konto.
+
+[[find-nextcloud-address]]
+== WebDAV-Adresse deines Kontos finden
+
+Öffne in Nextcloud im Browser *Dateien* und dann *Dateien-Einstellungen*. Kopiere unter *WebDAV* die URL, die für dein Konto angezeigt wird. Verwende im Verbindungsformular von Situate diese Adresse, nicht die Browseradresse einer geöffneten Datei oder einen öffentlichen Freigabelink.
+
+Prüfe vor der Eingabe deiner Zugangsdaten, ob der Server zu deinem Anbieter oder deiner Organisation gehört und HTTPS verwendet. Ist dir die Adresse unbekannt, lass sie dir von deiner IT bestätigen. Siehe dazu die https://docs.nextcloud.com/server/latest/user_manual/en/files/access_webdav.html[WebDAV-Anleitung von Nextcloud].
+
+[[create-nextcloud-password]]
+== Auf diesem Gerät anmelden
+
+Mit der Ordnerwahl legst du fest, wo das Plugin suchen soll. Sie beschränkt das App-Passwort weder auf diesen Ordner noch auf Lesezugriff. Brauchst du eine dieser Einschränkungen, frag deinen Anbieter oder deine IT, ob du den Zugriff so begrenzen kannst. Melde dich erst an, wenn die Berechtigungen für dich passen.
+
+Suche vor dem Erstellen des Passworts unter *Plugins* → *Quellen* nach deinem Nextcloud-Ordner. Hier erfährst du, xref:understand-connections-and-sources.adoc#choose-access[wie du die Anmeldung in Situate findest].
+
+Öffne in deinen persönlichen Nextcloud-Einstellungen *Sicherheit*. Erstelle unter der Liste der verbundenen Geräte ein eigenes App-Passwort. Gib ihm einen Namen, an dem du Verbindung und Gerät erkennst.
+
+Nextcloud zeigt das Passwort nur beim Erstellen an. Gib es zusammen mit deinem Nextcloud-Benutzernamen in den Verbindungseinstellungen ein, niemals im Chat. Später kannst du das Passwort in den https://docs.nextcloud.com/server/latest/user_manual/en/session_management.html[Geräteeinstellungen von Nextcloud] widerrufen.
+
+[[check-nextcloud-folder]]
+== Ordner prüfen
+
+Öffne in Situate *Dokumente* und suche nach einem Wort, das in den Dateinamen vorkommt. Prüfe die Quelle und vergleiche das Datum in jedem Angebot mit dem Original in Nextcloud. Die zuletzt hochgeladene Datei kann ein älteres Angebot enthalten.
+
+Suche auch nach einem Dateinamen aus einem benachbarten Ordner. Liefert das Plugin Dateien außerhalb des gewählten Ordners, lass Situate die Suche auf diesen Ordner beschränken. Findest du dort nichts, heißt das nicht, dass die Zugriffsrechte auf diesen Ordner beschränkt sind.
+
+Funktioniert Nextcloud im Browser, aber das Plugin stellt keine Verbindung her, lass Situate die WebDAV-Adresse prüfen und den Fehler erklären. Die Anmeldung im Browser meldet das Plugin nicht mit an. Ist der Ordner erreichbar, aber Fragen zum Inhalt bleiben unbeantwortet, lies nach, xref:connect-cloud-storage.adoc#ask-about-a-file[wie du prüfst, ob die Quelle Text liefern kann].

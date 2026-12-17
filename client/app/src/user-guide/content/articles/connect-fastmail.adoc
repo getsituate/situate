@@ -1,0 +1,57 @@
+= Connect Fastmail
+:description: Create a Fastmail app password for a mail, calendar or contact plugin and check that it can reach the right account.
+
+You read your Fastmail messages on your phone, but you’d also like to ask Situate which ones need a reply. You can connect Fastmail without giving a plugin your usual account password.
+
+Check your plan first. Fastmail’s https://www.fastmail.help/hc/en-us/articles/1500000278342-Server-names-and-ports[server and account requirements] exclude Basic plans from IMAP, SMTP, CalDAV and CardDAV access. If that applies to you, ask Situate which parts of your task you could do without an ongoing connection before deciding whether to switch plans.
+
+[[choose-fastmail-service]]
+== Tell Situate what you want to use
+
+If Situate has already built a connection and asked you to sign in, xref:#create-fastmail-password[create an app password].
+
+Otherwise, with a xref:connect-an-ai-provider.adoc[working AI connection], open *Plugins* → *Create a plugin* and try:
+
+[.guide-input]
+.Example request
+....
+Build me a plugin that finds messages in Fastmail
+that need a reply. Leave my mailbox unchanged.
+....
+
+For appointments or contacts, ask for a xref:connect-your-calendar.adoc[calendar lookup] or xref:connect-your-address-book.adoc[contact lookup] instead. Situate should look up the Fastmail settings for that service and show you where to enter your full Fastmail email address and app password.
+
+[[create-fastmail-password]]
+== Create a password for this connection
+
+First, find the Fastmail connection under *Plugins* → *Connections* in Situate. If you don’t see where to enter the password, xref:understand-connections-and-sources.adoc#choose-access[locate the sign-in form] before you generate one.
+
+. Sign in to Fastmail on the web. Open *Settings* → *Privacy & Security*.
+. Under *Connected apps & API tokens*, choose *Manage app passwords and access*, then *New app password*. If Fastmail asks you to verify your identity, do that on Fastmail’s site.
+. Choose a name you’ll recognize later, such as “Situate mail on laptop”.
+. Check the access before generating the password. The default *Mail, Contacts & Calendars* covers all three. Choose the narrowest option that supports what you want to do. Mail access can include sending even when you only asked for a lookup.
+. Select *Generate password*. Enter the new password in the connection settings Situate showed you. Never paste it into chat.
+
+See https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords[Fastmail’s app password instructions] if you can’t find these options or need to revoke access.
+
+[[check-fastmail]]
+== Check the connection before closing Fastmail
+
+In a regular chat, ask about one message, event or contact you can share with your AI provider. For mail, try the xref:connect-an-email-account-with-imap.adoc#try-it-in-chat[delivery time example]. Compare the result with Fastmail, then select *Done* in Fastmail.
+
+If sign-in fails, ask Situate to check which service the plugin tried to use. Compare that with the access you chose. Don’t replace the app password with your regular password or grant unrelated access to get past an error.
+
+[[find-replies]]
+== Find messages that need a reply
+
+For mail, start with a conversation you can share with your AI provider. Substitute its topic and dates in this follow-up:
+
+[.guide-input]
+.Example message
+....
+Look at this week’s Fastmail conversation about
+the venue quote. Which questions do I still need
+to answer? Show me the messages. Don’t change anything.
+....
+
+Check the questions against the original messages and your sent mail. If the plugin can’t see your replies, it can flag questions but can’t tell which ones you’ve already answered.

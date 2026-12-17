@@ -269,7 +269,7 @@ test("working-method examples in the guide remain selectable", async ({
 });
 
 test(
-  "German controls identify English-only content on a narrow screen",
+  "German readers can open a translated guide on a narrow screen",
   { tag: ["@webkit-smoke", "@visual-mobile"] },
   async ({ page, visual }) => {
     await page.setViewportSize({ width: 375, height: 850 });
@@ -303,17 +303,17 @@ test(
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(toggle).toBeFocused();
     await toggle.click();
-    await visual.capture("guide.topics");
-    await guide
-      .getByRole("navigation", { name: "Themen" })
-      .getByRole("button", { name: guideTitle })
-      .click();
+    const translatedTitle = "Deinen ersten Arbeitsbereich erstellen";
+    const topics = guide.getByRole("navigation", { name: "Themen" });
     await expect(
-      guide.getByRole("heading", { name: guideTitle }),
-    ).toHaveAttribute("lang", "en");
-    await expect(
-      guide.getByText("Diese Anleitung ist nur auf Englisch verfügbar."),
+      topics.getByText("Arbeitsbereiche", { exact: true }),
     ).toBeVisible();
+    await visual.capture("guide.topics");
+    await topics.getByRole("button", { name: translatedTitle }).click();
+    await expect(
+      guide.getByRole("heading", { name: translatedTitle }),
+    ).toHaveAttribute("lang", "de");
+    await expect(guide.locator(".guide-language")).toHaveCount(0);
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await visual.capture("guide.article");
   },

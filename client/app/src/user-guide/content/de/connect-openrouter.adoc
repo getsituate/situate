@@ -1,0 +1,24 @@
+= OpenRouter mit Situate verbinden
+:description: Verbinde dein OpenRouter-Konto über einen API-Schlüssel mit Situate und wähle ein verfügbares Modell.
+
+Mit OpenRouter kannst du über ein Konto Modelle verschiedener Anbieter ausprobieren. So kannst du etwa ein Claude-Modell von OpenRouter nutzen, ohne eine eigene Verbindung zu Anthropic einzurichten.
+
+Erstelle in deinem OpenRouter-Konto auf der Seite für API-Schlüssel einen Schlüssel. Prüfe vor dem Test, was die Nutzung des gewählten Modells kostet. Manche Modelle sind bis zu einer bestimmten Nutzungsgrenze kostenlos. Siehe dazu die https://openrouter.ai/docs/faq[häufigen Fragen zu Preisen und Nutzung bei OpenRouter].
+
+[[add-openrouter]]
+== OpenRouter-Verbindung hinzufügen
+
+Wenn du gerade einen Arbeitsbereich einrichtest, wähle unter *Anbieter auswählen* die Option *OpenRouter*.
+
+Ist dein Arbeitsbereich schon geöffnet, gehe zu *Einstellungen* → *KI & Modelle*. Wähle *Verbindung hinzufügen* und dann *OpenRouter*.
+
+. Wähle *API-Schlüssel*.
+. Gib unter *API-Schlüssel oder Token* den OpenRouter-Schlüssel ein, auch wenn du ein Modell eines anderen Anbieters nutzen möchtest. Füge den Schlüssel niemals in den Chat ein.
+. Wähle *KI-Zugang speichern*.
+
+[[choose-an-openrouter-model]]
+== Modell bei OpenRouter auswählen
+
+Wähle nach Möglichkeit *Empfohlen* und xref:connect-an-ai-provider.adoc#check-your-model[prüfe, ob das Modell antwortet].
+
+Fehlt in Situate ein Modell, das du auf der OpenRouter-Website siehst? Vielleicht hast du mit deinem Konto keinen Zugriff darauf oder das Modell unterstützt keine Werkzeuge wie die Suche in deinen Notizen. So kannst du xref:connect-an-ai-provider.adoc#connection-troubleshooting[die Liste aktualisieren oder ein anderes Modell ausprobieren].

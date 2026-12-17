@@ -1,0 +1,42 @@
+= Prepare for a meeting
+:description: Use a calendar invitation, project notes and recent email to make a short agenda with decisions to check and questions to ask.
+
+You’re about to call Riverside Hall. Your project note says 60 guests, the invitation mentions 50 and someone emailed a revised quote. You need to know which number the venue priced and what’s still open.
+
+[[start-with-what-you-have]]
+== Start with the meeting and the decision
+
+Use a workspace with a xref:connect-an-ai-provider.adoc[working AI connection]. Choose material you can share with your provider. You can start with one project note. If you have the invitation or quote elsewhere, say where you keep it.
+
+[.guide-input]
+.Example message
+....
+Help me prepare for Friday’s call with Riverside Hall.
+What headcount did they quote for, and what do we still
+need to decide? Use my Summer party note, the invitation
+and the latest email from the venue. Show me your sources.
+....
+
+Situate should check which sources it can reach and tell you what it couldn’t check. If there are two Friday calls, identify the right one by time or organizer. If the invitation or email is out of reach, you can give just the relevant detail or ask Situate to help you connect your xref:connect-your-calendar.adoc[calendar] or xref:connect-an-email-account-with-imap.adoc[mailbox].
+
+[[resolve-differences]]
+== Check conflicting numbers
+
+Open the sources behind the answer. A headcount in an invitation might be an estimate. A quote for 50 tells you what the venue priced, not how many people are coming. If the price is in an attachment, xref:work-with-email-attachments.adoc#read-attachments[check the revision and the quoted line].
+
+You don’t have to settle every difference before the call. Turn what you can’t confirm into a question.
+
+[.guide-input]
+.Example follow-up
+....
+We now expect 60 guests. Put the price for 60 and
+the deadline for the final count at the top of my
+agenda. Leave space under each question for the answer.
+....
+
+[[keep-the-agenda]]
+== Put the agenda where you’ll use it
+
+Ask Situate to append the agenda to your Summer party note without changing the existing plan. Open it in *Files*. Check that 60 is your estimate, that the price for 60 is still a question and that the original plan is intact.
+
+After the call, add your answers under the questions. You can xref:use-a-note-in-chat.adoc[start a new chat from the note] to draft a follow-up that reflects what you agreed.

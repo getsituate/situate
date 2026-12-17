@@ -1,0 +1,68 @@
+= Einen Wochenrückblick erstellen
+:description: Vergleiche Projektnotizen mit offenen Aufgaben, erkenne, wo es hakt, und plane für freitags einen Rückblick ein, bei dem du die Entscheidungen triffst.
+
+Es ist Freitag. Du hast den Saal gebucht und um einen neuen Preis gebeten. Aber hat schon jemand die Gästezahl bestätigt? Zum Wochenschluss möchtest du wissen, was sich geändert hat und welche Antworten noch ausstehen.
+
+[[try-one-review]]
+== Zuerst ein Projekt ausprobieren
+
+Nimm eine Projektnotiz mit einigen datierten Einträgen und offenen Aufgaben. Wähle in einem Arbeitsbereich mit xref:connect-an-ai-provider.adoc[verbundenem KI-Anbieter] eine Notiz, die du mit ihm teilen möchtest.
+
+Für einen Test lass Situate eine Notiz „Sommerfest Test“ mit einem Eintrag für heute anlegen: „Saal gebucht. Neuen Preis bei der Saalverwaltung angefragt, Antwort steht aus. Noch zu tun: Gästezahl bestätigen.“ Ergänze eine erledigte Aufgabe ohne Datum, etwa „Motto auswählen“. Verwende in der Anfrage unten den Namen deiner Testnotiz.
+
+Öffne *Plugins* → *Plugin erstellen*.
+
+[.guide-input]
+.Beispielanfrage
+....
+Erstelle mir einen Wochenrückblick für mein Projekt
+„Sommerfest“. Zeig mir, was sich diese Woche geändert
+hat, welche Aufgaben noch offen sind und auf wessen
+Antwort ich warte. Verweise auf die verwendeten
+Notizen. Lass Notizen und Aufgaben unverändert.
+....
+
+Wenn das Plugin fertig ist, öffne einen normalen Chat und bitte um den Rückblick auf die bisherige Woche. Prüfe den Zeitraum. Soll Situate auch in deinem Posteingang nach Antworten suchen, nenne die wichtigen Absender und lass dir bei Bedarf helfen, xref:connect-an-email-account-with-imap.adoc[dein E-Mail-Konto zu verbinden].
+
+[[check-the-evidence]]
+== Prüfen, was als Fortschritt zählt
+
+Wähle einen Punkt, den du sicher erledigt hast, und einen, bei dem du noch wartest. Vergleiche beide mit dem datierten Eintrag oder der Nachricht. „Um einen neuen Preis gebeten“ heißt nicht, dass die Saalverwaltung zugestimmt hat. Eine erledigte Aufgabe ohne Datum hast du vielleicht schon letzten Monat abgeschlossen.
+
+Wähle unter *Plugins* auf der Karte des Wochenrückblicks *Plugin anpassen* und beschreibe eine Korrektur, die jede Woche gelten soll.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Zähle eine Aufgabe nur dann als diese Woche erledigt,
+wenn du zeigen kannst, wann sie abgeschlossen wurde.
+Sammle Unklares unter „Noch zu prüfen“. Nenne
+überfällige Antworten zuerst.
+....
+
+Lass den Rückblick für denselben Zeitraum erneut erstellen. Prüfe, wo die Aufgabe ohne Datum erscheint und ob die Preisangabe noch als ausstehend gilt.
+
+[[schedule-the-review]]
+== Den Rückblick für Freitag einplanen
+
+Hilft dir der Rückblick, wähle erneut *Plugin anpassen*.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Schreib den Rückblick jeden Freitag um 16 Uhr in
+einen neuen Chat. Beginne beim letzten erfolgreichen
+geplanten Rückblick. Fällt ein Freitag aus, hole den
+Rückblick nach, sobald ich den Arbeitsbereich wieder
+öffne. Verschiebe keine Fristen.
+....
+
+Frag im selben Chat: „Was passiert, wenn der Arbeitsbereich am Freitag geschlossen ist? Wie weit reicht der erste Rückblick zurück? Ändert ein manueller Test den Zeitraum des nächsten Rückblicks?“ Überspringt das Plugin verpasste Läufe, lass es anpassen, bevor du dich darauf verlässt.
+
+Klappe unter *Aktivität* den Zeitplan auf und prüfe Wochentag, Uhrzeit und Zeitzone. Wähle unter *Geräte* ein Gerät, auf dem du den Arbeitsbereich geöffnet haben wirst. Wähle bei Änderungen *Speichern*.
+
+Wähle auf diesem Gerät *Jetzt ausführen*. Öffne *Verlauf* und wähle, falls verfügbar, *Unterhaltung öffnen*. Prüfe den Zeitraum und die Punkte, über die du entscheiden musst. So testest du den Rückblick selbst. Ob das Plugin einen verpassten Freitag nachholt, siehst du daran noch nicht.
+
+Verpasst du einen Freitag, öffne den Arbeitsbereich auf dem gewählten Gerät und schau zuerst im *Verlauf* nach, bevor du selbst einen Lauf startest. Öffne den nachgeholten Rückblick. Schließt sein Zeitraum lückenlos an den letzten erfolgreichen geplanten Rückblick an, auch wenn du zwischendurch einen Test gestartet hast? Fehlt das Ergebnis, lies nach, xref:manage-scheduled-work.adoc#check-the-result[wie du einen geplanten Lauf prüfst].
+
+Entscheide, was du in die nächste Woche mitnimmst. Bitte Situate zum Beispiel, für Montag eine Aufgabe zum Nachfassen anzulegen, und prüfe anschließend, ob sie in der Projektnotiz steht.

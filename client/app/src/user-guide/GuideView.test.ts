@@ -16,6 +16,7 @@ const catalog: GuideCatalog = {
     {
       id: "get-started",
       title: "Getting started",
+      translations: { de: "Erste Schritte" },
       groups: [
         { id: "workspaces", title: "Workspaces", articles: ["workspace"] },
       ],
@@ -146,6 +147,14 @@ test("uses a translation when available and labels English fallback content", as
   });
   await flushPromises();
 
+  expect(translated.get(".guide-path").text()).toBe(
+    "Erste Schritte / Workspaces",
+  );
+  expect(
+    translated
+      .findAll(".guide-path span")
+      .map((part) => part.attributes("lang")),
+  ).toEqual(["de", "en"]);
   expect(translated.get("h1").text()).toBe("Arbeitsbereich erstellen");
   expect(translated.get("h1").attributes("lang")).toBe("de");
   expect(translated.find(".guide-language").exists()).toBe(false);

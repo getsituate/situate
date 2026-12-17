@@ -14,14 +14,17 @@ export type GuideArticle = GuideText & {
   id: string;
   translations?: { de?: GuideText };
 };
+export type GuideTopic = {
+  id: string;
+  title: string;
+  translations?: { de?: string };
+};
 export type GuideCatalog = {
   articles: GuideArticle[];
   featured: string[];
-  chapters: {
-    id: string;
-    title: string;
-    groups: { id: string; title: string; articles: string[] }[];
-  }[];
+  chapters: (GuideTopic & {
+    groups: (GuideTopic & { articles: string[] })[];
+  })[];
 };
 
 export const guideViewId = "user-guide";

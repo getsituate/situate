@@ -1,0 +1,43 @@
+= Plugins in Situate
+:description: Was Plugins deinem Arbeitsbereich hinzufügen und wie du sie unter „Plugins“ verwaltest.
+
+Ein Plugin erweitert deinen Arbeitsbereich um eine Funktion, die du immer wieder nutzen kannst. Ein E-Mail-Plugin kann zum Beispiel auf Nachfrage im Chat die Nachricht eines Lieferanten finden. Ein Morgenüberblick kann montags bis freitags anstehende Fristen prüfen, ohne dass du jedes Mal fragen musst.
+
+[[decide-what-to-build]]
+== Plugins finden und nutzen
+
+Öffne *Plugins* in der Seitenleiste oder unter *Alle Ansichten*. Suche unter *Deine Plugins* nach dem gewünschten Werkzeug. Jede Karte zeigt, was das Plugin macht und ob es aktiviert ist.
+
+* Um ein Werkzeug im Chat zu nutzen, beschreibe das gewünschte Ergebnis, etwa „Bis wann braucht der Lieferant meine Antwort?“ Soll Situate ein bestimmtes Plugin verwenden, nenne es beim Namen.
+* Eine Ansicht, die ein Plugin hinzugefügt hat, findest du unter *Alle Ansichten*.
+* Wann ein Plugin laufen soll, siehst du unter xref:manage-scheduled-work.adoc[*Aktivität*].
+
+Welches Konto ein Plugin verwendet und woher seine Dokumente stammen, siehst du unter xref:understand-connections-and-sources.adoc[*Verbindungen* und *Quellen*].
+
+[[start-development]]
+== Chat zur Plugin-Entwicklung öffnen
+
+Hast du xref:connect-an-ai-provider.adoc[einen KI-Anbieter eingerichtet], kannst du Situate bitten, ein Plugin zu erstellen oder ein vorhandenes zu ändern.
+
+* Wähle unter *Plugins* die Option *Plugin erstellen*, um einen neuen Entwicklungschat zu starten. Für Änderungen an einem Plugin wähle auf seiner Karte *Plugin anpassen*.
+* Hast du im Chat schon beschrieben, was du brauchst, öffne *Chat-Aktionen* und wähle *Zur Plugin-Entwicklung wechseln*, um dort weiterzumachen.
+Allein durch das Öffnen des Chats entsteht noch kein Plugin. Sende dazu eine Anfrage. Auch in einem normalen Chat kannst du um ein Plugin bitten. Sag ausdrücklich, dass du das Werkzeug wiederverwenden möchtest. Sonst erledigt Situate die Aufgabe womöglich nur einmal.
+
+.Das Menü „Chat-Aktionen“
+image::assets/plugin-development-menu.png["Im geöffneten Menü unter den drei Punkten steht „Zur Plugin-Entwicklung wechseln“.",width=340,height=142]
+
+Zum Ausprobieren mit deinen eigenen Notizen kannst du xref:build-your-first-plugin.adoc[eine Ansicht für die offenen Aufgaben eines Projekts erstellen]. Möchtest du ein externes Konto nutzen, xref:connect-an-email-account-with-imap.adoc#build-the-connection[erstelle ein Plugin zum Lesen von E-Mails und Entwerfen von Antworten].
+
+[[check-the-first-version]]
+== Plugin verwalten
+
+.Bedienelemente eines aktivierten Plugins
+image::assets/plugin-card-controls.png["Die Karte „Morning Briefing“ unter „Deine Plugins“ zeigt „Aktiviert“, „Plugin anpassen“, „Dateien ansehen“, „Deaktivieren“ und ein Dreipunktmenü.",width=470,height=345]
+
+* *Plugin anpassen* öffnet einen Chat zur Entwicklung dieses Plugins. So kannst du etwa xref:build-a-morning-email-briefing.adoc#schedule-the-briefing[einen Zeitplan für einen bestehenden Morgenüberblick ergänzen].
+* *Einstellungen* öffnet die eigenen Einstellungen des Plugins, sofern es welche anbietet. Die Optionen hängen vom Plugin ab.
+* *Dateien ansehen* öffnet die Dateien des Plugins in Situate. Um eine Änderung anzufordern, musst du sie nicht selbst bearbeiten.
+* *Deaktivieren* fragt nach einer Bestätigung. Das Plugin wird abgeschaltet, Code, Einstellungen und Daten bleiben erhalten. Standardmäßig schließt es laufende Aktionen vorher ab. Mit *Aktivieren* schaltest du es wieder ein.
+* *Deinstallieren…* im Dreipunktmenü der Karte fragt, ob du das Plugin samt Einstellungen aus diesem Arbeitsbereich entfernen möchtest. Notizen, Aufgaben, Dokumente und Chats bleiben erhalten. Möchtest du das Plugin später wieder nutzen, wähle stattdessen *Deaktivieren*.
+
+Prüfe vor dem Deaktivieren einer Verbindung oder Quelle die xref:understand-connections-and-sources.adoc#choose-access[Liste unter *Verwendet von*]. Andere Plugins können davon abhängen.

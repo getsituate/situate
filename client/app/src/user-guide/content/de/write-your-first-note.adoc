@@ -1,0 +1,38 @@
+= Unter „Dateien“ eine Notiz verfassen und bearbeiten
+:description: Erstelle eine Notiz in deinem Arbeitsbereich, halte zwei Ideen fest und finde die Notiz über ihren Namen wieder.
+
+Unter *Dateien* kannst du selbst schreiben. Notiere zum Beispiel, was du auf dem Balkon ausmessen willst, bevor du Töpfe kaufst. Möchtest du lieber dein Vorhaben beschreiben und Situate die Notiz schreiben lassen, xref:capture-an-idea-in-chat.adoc[bitte im Chat darum].
+
+[[create-a-note]]
+== Notiz erstellen
+
+Hast du schon eine Projektnotiz, öffne sie unter *Dateien*. Wähle im Lesemodus *Quelltext bearbeiten* und xref:#write-your-ideas[ergänze deine Ideen] unter dem bisherigen Text.
+
+So erstellst du eine neue Notiz:
+
+. Öffne in der Navigation des Arbeitsbereichs *Dateien*. Fehlt die Dateiliste, wähle *Dateiübersicht ausklappen*.
+. Wähle über der Dateiliste das Pluszeichen (*Neue Datei oder neuer Ordner*) und dann *Neue Datei…*.
++
+image::assets/note-create-menu.webp["Das Pluszeichen über der Dateiliste öffnet ein Menü mit „Neue Datei…“ als erstem Eintrag.",width=358,height=301]
+. Gib einen Dateinamen ein, etwa `Balkon planen`, und wähle *Datei erstellen*. Situate öffnet die neue Notiz zum Bearbeiten. Die Endung `.md` steht für eine Markdown-Datei. Das ist eine reine Textdatei, die Formatierungen wie Listen darstellen kann.
+
+[[write-your-ideas]]
+== Zwei Ideen aufschreiben
+
+Schreib diese Zeilen in eine neue Notiz oder unter den bisherigen Text. Ein Bindestrich mit anschließendem Leerzeichen am Zeilenanfang macht aus jeder Zeile einen Listenpunkt.
+
+[source,markdown]
+.Beispielnotiz in Markdown
+----
+- Platz am Geländer ausmessen.
+- Nach passenden Töpfen suchen.
+----
+
+Situate speichert beim Schreiben. Sobald *Gespeichert* erscheint, wähle *Lesen*, um die beiden Zeilen als Liste zu sehen. Für weitere Änderungen wähle *Quelltext bearbeiten*.
+
+[[find-your-note]]
+== Notiz wiederfinden
+
+Gib in der Dateiübersicht unter *Datei suchen…* einen Teil des Namens ein. Gib zum Beispiel `Balkon` ein und öffne in den Ergebnissen `Balkon planen.md`. Prüfe, ob beide Ideen noch da sind.
+
+Bevor du Töpfe kaufst, xref:use-a-note-in-chat.adoc[starte einen Chat mit der Notiz] und frag Situate, was du ausmessen solltest.

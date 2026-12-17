@@ -1,0 +1,42 @@
+= Aktivität und Zeitpläne
+:description: Finde geplante Aufgaben unter „Aktivität“, wähle Geräte aus, starte oder pausiere Zeitpläne und prüfe den Verlauf.
+
+Unter *Aktivität* siehst du, wann ein Plugin das nächste Mal läuft oder was aus einem ausgebliebenen Morgenüberblick geworden ist. Öffne die Ansicht in der Seitenleiste oder unter *Alle Ansichten* im Arbeitsbereich des Plugins.
+
+[[find-a-schedule]]
+== Wann und wo ein Zeitplan läuft
+
+Wähle den Namen eines Zeitplans, um ihn aufzuklappen. Der nächste Lauf erscheint in der Ortszeit deines Geräts. Bei wöchentlichen Zeitplänen siehst du außerdem die festgelegten Wochentage, die Uhrzeit und die Zeitzone. Auf Reisen können die Zeitangaben voneinander abweichen.
+
+Ein Zeitplan läuft auf einem ausgewählten Gerät, während dort der Arbeitsbereich geöffnet ist. Was nach einem verpassten Lauf geschieht, hängt von der Einrichtung des Plugins ab. Es kann verpasste Läufe zum Beispiel überspringen oder den letzten nachholen, wenn du den Arbeitsbereich wieder öffnest.
+
+* Unter *Geräte* legst du fest, wo der Zeitplan läuft. Möchtest du morgens nur einen Überblick, wähle ein Gerät. Erlaubt der Zeitplan mehrere Geräte, läuft er auf jedem ausgewählten Gerät separat. Übernimm Änderungen mit *Speichern*.
+* Unter *Kein Gerät ausgewählt* stehen Zeitpläne ohne zugewiesenes Gerät. Klappe die Gruppe auf, um zu *Geräte* zu gelangen.
+* *Noch keine Zeitpläne* bedeutet, dass für diesen Arbeitsbereich kein Zeitplan aufgeführt ist. Bitte Situate, das Plugin anzupassen, wenn du eine Uhrzeit oder Aufgabe hinzufügen oder ändern möchtest. So kannst du xref:build-a-morning-email-briefing.adoc#schedule-the-briefing[einen Morgenüberblick für Montag bis Freitag einrichten und testen].
+
+.Aufgeklappter Zeitplan unter „Aktivität“
+image::assets/morning-briefing-in-activity.png["Der Zeitplan „Morning Briefing“ zeigt die Wochentage, „Jetzt ausführen“, „Zeitplan pausieren“, „Geräte“ und „Verlauf“.",width=770,height=345]
+
+[[try-a-run]]
+== Zeitplan starten oder pausieren
+
+* *Jetzt ausführen* startet einen wiederkehrenden Zeitplan sofort, auch wenn er pausiert ist. Das geht nur auf einem dafür ausgewählten Gerät. Der nächste Termin bleibt unverändert, auf anderen Geräten startet kein Lauf. Speichert das Plugin etwa E-Mail-Entwürfe, könnten bei einer Wiederholung Duplikate entstehen.
+* *Zeitplan pausieren* verhindert weitere automatische Starts. Ein laufender Vorgang wird weder angehalten noch rückgängig gemacht.
+* *Zeitplan fortsetzen* lässt ab jetzt wieder automatische Läufe zu.
+
+[[check-the-result]]
+== Verlauf lesen
+
+Unter *Verlauf* stehen frühere Läufe des aufgeklappten Zeitplans. Ist ein Chat mit einem Lauf verknüpft, wähle *Unterhaltung öffnen*. Fehlt ein Eintrag, suche nach *Ältere Läufe laden*.
+
+.Abgeschlossener Lauf mit verknüpftem Gespräch
+image::assets/activity-run-history.png["Der aufgeklappte Verlauf zeigt „Abgeschlossen“, Uhrzeit, Gerät und „Unterhaltung öffnen“.",width=425,height=135]
+
+* *Abgeschlossen*: Die Aktion ist beendet. Prüfe das Ergebnis, bevor du dich darauf verlässt. Vergleiche etwa den Morgenüberblick mit den E-Mails im Posteingang.
+* *Übersprungen*: Der Lauf hat nicht begonnen. Prüfe, ob der Arbeitsbereich zum geplanten Zeitpunkt auf dem ausgewählten Gerät geöffnet war.
+* *Fehlgeschlagen*: Die Aktion hat einen Fehler gemeldet. Öffne für Einzelheiten das Gespräch, falls vorhanden.
+* *Ausgang unklar*: Situate konnte nicht bestätigen, wie der Lauf endete.
+
+Bevor du einen fehlgeschlagenen Lauf oder einen mit unklarem Ausgang wiederholst, prüfe beim verwendeten Dienst, was sich geändert hat. Schau zum Beispiel im Ordner „Entwürfe“ deines Postfachs nach, ob das Plugin die Antwort schon gespeichert hat.
+
+TIP: Gibt es ein Gespräch, öffne es und bitte Situate, die Ursache zu prüfen, ohne den Zeitplan erneut auszuführen. Starte andernfalls einen neuen Chat und nenne Namen, Uhrzeit und Status des Zeitplans aus *Aktivität*.

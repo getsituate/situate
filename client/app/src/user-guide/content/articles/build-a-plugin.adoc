@@ -26,7 +26,7 @@ Opening a development chat doesn’t start a build. Send a request to begin. You
 .The Chat actions menu
 image::assets/plugin-development-menu.png["The Chat actions menu is open beneath the three-dot button and shows Switch to plugin development.",width=340,height=142]
 
-For a walkthrough from the first request to a tested result, xref:connect-an-email-account-with-imap.adoc#build-the-connection[build a plugin to read email and draft a reply].
+To try it with your own notes, xref:build-your-first-plugin.adoc[build a view of one project’s open tasks]. To work with an outside account, xref:connect-an-email-account-with-imap.adoc#build-the-connection[build a plugin to read email and draft a reply].
 
 [[check-the-first-version]]
 == Manage a plugin

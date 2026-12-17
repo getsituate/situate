@@ -14,7 +14,9 @@ image::assets/plugin-connections-and-sources.png["Email account appears under Co
 [[choose-access]]
 == Check account access and see what uses it
 
-* *Enabled* means the connection or source is turned on in this workspace. To check whether it can reach the right account, try a lookup you can verify, such as finding a familiar email by subject.
+If you can’t find where to sign in, open *Plugins*. Look under *Connections* for an account or *Sources* for a document collection. If several cards look alike, check *Used by* for the name of your plugin. Open *Settings* if available. If you still can’t find the sign-in form, ask in the chat where you built the plugin: “Which card should I open, and where do I sign in?”
+
+* *Enabled* means the connection or source is on in this workspace. You may still need to sign in. To check whether it can reach the right account, try a lookup you can verify, such as finding a familiar email by subject.
 * *Settings*, when available, opens the options that the connection or source provides. It may ask you to sign in or choose a collection. The steps depend on the service and how the connection was built. Keep passwords and tokens out of chat.
 * *Used by* lists the plugins that depend on the connection or source. Check this list before disabling one. For example, disabling the email connection shown above also disables Morning Briefing. Situate lists the affected plugins before you confirm. When you turn the connection back on, enable those plugins separately.
 

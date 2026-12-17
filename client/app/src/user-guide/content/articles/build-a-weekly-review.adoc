@@ -1,0 +1,65 @@
+= Build a weekly review
+:description: Compare project notes and open tasks, catch stalled work and schedule a Friday review that leaves decisions to you.
+
+It’s Friday. You’ve booked the hall and asked for a revised price, but has anyone confirmed the headcount? You want to end the week knowing what changed and what still needs an answer.
+
+[[try-one-review]]
+== Try one project first
+
+Use a project note with a few dated updates and open tasks. In a workspace with a xref:connect-an-ai-provider.adoc[connected AI provider], choose a note you’re comfortable sharing.
+
+For a trial, ask Situate to create a note called “Summer party test” with this entry dated today: “Hall booked. Asked the venue for a revised price, still waiting. To do: confirm the headcount.” Include one completed task without a date, such as “Choose a theme”. Use the name of your test note in the request below.
+
+Open *Plugins* → *Create a plugin*.
+
+[.guide-input]
+.Example request
+....
+Build me a weekly review for my Summer party project.
+Show what changed this week, which tasks are still
+open and whose replies I’m waiting for. Point me to
+the notes you used. Leave the notes and tasks alone.
+....
+
+When it’s ready, open a regular chat and ask for the review for the week so far. Check the dates it covers. If you want it to check replies in your inbox too, tell it which senders matter and ask it to xref:connect-an-email-account-with-imap.adoc[help you connect your email] if needed.
+
+[[check-the-evidence]]
+== Check what counts as progress
+
+Pick an item you know you finished and one you’re still waiting on. Compare each with the dated update or message. “Asked for a new price” doesn’t mean the venue agreed to it. An undated completed task may have been finished last month.
+
+In *Plugins*, choose *Adapt plugin* on the review’s card and describe a correction you want it to apply every week.
+
+[.guide-input]
+.Example change request
+....
+Only count a task as finished this week if you can
+show when it was completed. Put anything uncertain
+under “Needs checking”. Show overdue replies first.
+....
+
+Run the review again for the same dates. Check where the undated task appears and whether the price is still listed as outstanding.
+
+[[schedule-the-review]]
+== Have it ready on Friday
+
+If the review is useful, choose *Adapt plugin* again.
+
+[.guide-input]
+.Example change request
+....
+Put the review in a new chat every Friday at 4 p.m.
+Cover the time since the last successful scheduled
+review. If I miss a Friday, catch up the next time
+I open the workspace. Don’t move any deadlines.
+....
+
+Ask in the same chat: “What happens if the workspace is closed on Friday? How far back will the first review look? Will a manual test change the period the next review covers?” If the plugin skips missed runs, ask Situate to adapt it before you rely on it.
+
+In *Activity*, expand the schedule and check the day, time and time zone. Under *Devices*, choose one device where you’ll have the workspace open and select *Save* if you changed the selection.
+
+On that device, choose *Run now*. Open *Run history* and choose *Open conversation* if available. Check the dates and the items that need your decision. This tests the review itself. It doesn’t show whether a missed Friday will be caught up.
+
+The next time you miss a Friday, reopen the workspace on that device and check *Run history* before starting another run. Open the resulting review and compare its start date with the end of the last successful scheduled review. Look for any gap, especially around your manual test. If the result is missing, see xref:manage-scheduled-work.adoc#check-the-result[how to check a scheduled run].
+
+Choose what to carry forward. For example, ask Situate to add one follow-up task for Monday, then check the project note for it.

@@ -1,0 +1,73 @@
+= Einen E-Mail-Anhang finden und nutzen
+:description: Finde den richtigen Anhang, prüfe, was Situate lesen kann, und speichere die benötigten Angaben in einer Projektnotiz.
+
+Der Lieferant hat zwei Angebote mit demselben Dateinamen geschickt. Die Lieferkosten haben sich geändert. Aber welchen Betrag hast du im Budget berücksichtigt? Lass Situate die Anhänge vergleichen, bevor du deine Notiz aktualisierst.
+
+[[find-the-files]]
+== Zuerst beide Nachrichten finden
+
+Nutze in einem normalen Chat ein xref:connect-an-email-account-with-imap.adoc[E-Mail-Plugin]. Wähle Nachrichten und Anhänge, die du mit deinem KI-Anbieter teilen kannst.
+
+Schicke dir für einen ersten Test aus deiner E-Mail-App zwei Nachrichten mit je einer Textdatei namens `quote.txt`. Verwende dafür diese Betreffzeilen und Dateiinhalte:
+
+* Betreff: „Angebot Q-184“. Dateiinhalt: „Q-184, 3. Juni. Lieferkosten: 20 €.“
+* Betreff: „Überarbeitetes Angebot Q-184“. Dateiinhalt: „Q-184, 5. Juni. Lieferkosten: 35 €.“
+
+Lass Situate für den Vergleich eine neue Notiz „Sommerfest Test“ mit der Zeile „Gesamtbudget: 500 €, davon 20 € für die Lieferung“ anlegen. Arbeitest du mit eigenen Unterlagen, setze unten den Namen deiner Notiz und die Angebotsnummer ein.
+
+[.guide-input]
+.Beispielnachricht
+....
+Suche die beiden E-Mails zum Angebot Q-184. Zeig mir
+für jede Nachricht den Absender, das Datum und die
+Namen der Anhänge. Speichere noch nichts.
+....
+
+Prüfe in deiner E-Mail-App Absender und Datum beider Nachrichten, bevor du Situate bittest, eine Datei zu öffnen. Kennst du einen Anhang nicht, frag zuerst beim Absender nach. Ein vertrauter Dateiname reicht nicht aus.
+
+[[read-attachments]]
+== Prüfen, ob das Plugin die Dateien lesen kann
+
+Kann dein Plugin die Anhänge nur auflisten, wähle unter *Plugins* auf seiner Karte *Plugin anpassen*. Bitte Situate, das Plugin so zu erweitern, dass es Dateien dieses Typs auf Wunsch liest. Bevor du dich entscheidest, sollte Situate erklären, welche zusätzlichen Zugriffsrechte oder Dienste dafür nötig wären.
+
+Frag im ursprünglichen Chat:
+
+[.guide-input]
+.Beispielnachricht
+....
+Welches Angebot hat das spätere Änderungsdatum?
+Zeig mir für jeden Anhang die Lieferkosten und die
+Zeile, in der sie stehen.
+....
+
+Vergleiche die zitierten Zeilen mit den Dateien in deiner E-Mail-App. Eine weitergeleitete E-Mail kann eine ältere Fassung enthalten. Entscheidend ist das Datum im Angebot, nicht die Reihenfolge im Posteingang.
+
+Bei einem eingescannten PDF findet das Plugin möglicherweise die Datei, aber nicht die Wörter auf der Seite. Frag Situate, ob es den Scan lesen kann und wo das Bild verarbeitet würde. Geht das nicht, kannst du den Anhang selbst öffnen und Situate den geprüften Betrag nennen.
+
+[[compare-the-budget]]
+== Nachsehen, welche Lieferkosten du eingeplant hast
+
+[.guide-input]
+.Beispielnachricht
+....
+Vergleiche die Lieferkosten aus beiden Angeboten
+mit meiner Notiz „Sommerfest Test“. Welchen Betrag
+habe ich eingeplant?
+Zeig mir die Budgetzeile, ohne sie zu ändern.
+....
+
+Prüfe die Zeile unter *Dateien*. Im Beispiel hast du 20 € eingeplant. Die Lieferung kostet laut Angebot vom 5. Juni 15 € mehr. Steht in deiner Notiz nur eine Gesamtsumme, lässt sich daraus allein kein Betrag für die Lieferung ablesen.
+
+[[keep-the-fee]]
+== Angaben für später speichern
+
+[.guide-input]
+.Beispielnachricht
+....
+Ergänze in „Sommerfest Test“ unter dem Budget die
+neuen Lieferkosten mit Angebotsnummer, Änderungsdatum
+und Betreff der E-Mail, damit ich das Original
+wiederfinde. Lass die Budgetzeile unverändert.
+....
+
+Öffne die Notiz unter *Dateien*. Vergleiche Betrag und Währung mit dem überarbeiteten Angebot und prüfe, ob die Gesamtsumme unverändert ist. So speicherst du die Angaben in der Notiz, keine Kopie des Anhangs.

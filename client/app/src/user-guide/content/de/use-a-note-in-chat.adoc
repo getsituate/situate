@@ -1,0 +1,63 @@
+= Eine Notiz im Chat verwenden
+:description: Starte einen neuen Chat mit einer Datei, lass aus deinen Notizen eine Einkaufsliste erstellen und speichere sie in der Notiz.
+
+Am Samstag geht’s ins Gartencenter. Welche Kräuter auf deinem Balkon gedeihen, weißt du schon. Aber was musst du noch kaufen?
+
+Starte einen Chat direkt aus deiner Projektnotiz. Situate kann deine bisherigen Angaben nutzen. Du brauchst nur zu ergänzen, was sich inzwischen geändert hat.
+
+[[start-a-chat-from-the-note]]
+== Chat aus der Notiz starten
+
+Wähle eine Notiz, die du mit deinem KI-Anbieter teilen möchtest. Im xref:capture-an-idea-in-chat.adoc[Beispiel zur Balkonrecherche] steht darin, dass du einen tiefen Pflanzkasten auf einem sonnigen Balkon hast. Der Vorschlag: Thymian und Oregano zusammen pflanzen.
+
+. Öffne unter *Dateien* deine Notiz, etwa `Balkon planen.md`.
+. Wähle in der Leiste über der Notiz die Sprechblase (*Neuer Chat mit dieser Datei*).
++
+image::assets/note-chat-control.webp["Die Sprechblase zum Starten eines Chats steht neben „Quelltext bearbeiten“ über der Notiz.",width=752,height=144]
+. Prüfe, ob der Name der Notiz über dem Eingabefeld steht. Wenn du die Nachricht sendest, kann Situate die Notiz lesen.
+
+Siehst du statt des Eingabefelds *KI-Einstellungen öffnen*, xref:connect-an-ai-provider.adoc[verbinde auf diesem Gerät einen KI-Anbieter].
+
+[[ask-for-next-steps]]
+== Fragen, was du noch kaufen musst
+
+[.guide-input]
+.Beispielnachricht
+....
+Ich fahre am Samstag ins Gartencenter. Was muss ich
+laut meinem Balkonplan noch kaufen? Zeig mir die
+Liste erst mal nur hier.
+....
+
+Vergleiche die Liste mit deiner Notiz. Für den Kräuterplan sollten Thymian und Oregano darauf stehen. Einen Pflanzkasten hast du schon. Der Hinweis, die Abflusslöcher zu prüfen, hilft dir also mehr als ein zweiter Kasten auf der Einkaufsliste.
+
+TIP: Wenn du mit der xref:write-your-first-note.adoc[kurzen Notiz zum Geländer] angefangen hast, frag: „Was sollte ich ausmessen, bevor ich Töpfe kaufe?“ Gib Situate anschließend die Maße, damit es die Auswahl eingrenzen kann.
+
+[[revise-the-list]]
+== Eine fehlende Angabe ergänzen
+
+Angenommen, du schaust im Schuppen nach und findest einen Sack Blumenerde. Sag Situate im selben Chat, was du gefunden hast.
+
+[.guide-input]
+.Beispiel für eine Rückfrage
+....
+Blumenerde habe ich genug. Was fehlt noch? Liste
+gesondert auf, was ich vor der Abfahrt prüfen sollte.
+....
+
+Die Kräuter sollten noch auf der Einkaufsliste stehen, die Erde nicht mehr. Die Abflusslöcher zu prüfen gehört auf die Liste für die Zeit vor der Abfahrt.
+
+[[save-the-list]]
+== Liste beim Projekt speichern
+
+Wenn die Liste stimmt, bitte Situate, sie in der ursprünglichen Notiz zu speichern.
+
+[.guide-input]
+.Beispielnachricht
+....
+Hänge die überarbeitete Einkaufsliste und die Punkte,
+die ich prüfen sollte, an meine Balkonnotiz an.
+Behalte den ursprünglichen Plan bei.
+....
+
+Öffne die Notiz unter *Dateien*. Prüfe, ob dein Plan noch da ist und die neue Liste darunter steht. Siehst du die Liste nur im Chat, bitte Situate dort, erst den Speicherort zu prüfen, bevor es die Liste noch einmal ergänzt.

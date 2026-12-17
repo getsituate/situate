@@ -1,0 +1,51 @@
+= Deinen Kalender verbinden
+:description: Lass Situate Termine über CalDAV finden und vergleiche die Uhrzeiten mit deinem Kalender, bevor du damit deinen Tag planst.
+
+Ein Cateringdienst schlägt ein Telefonat am Freitag um 11 Uhr vor. Du hast vormittags schon einen Termin. Überschneiden sich die beiden? Lass Situate in deinem gewohnten Kalender nachsehen, ohne etwas einzutragen.
+
+[[ask-for-calendar-access]]
+== Ein Kalender-Plugin anfordern
+
+Öffne in einem Arbeitsbereich mit xref:connect-an-ai-provider.adoc[verbundenem KI-Anbieter] *Plugins* → *Plugin erstellen*. Kalenderdaten aus dem Chat können an diesen Anbieter gehen. Beginne mit einem Kalender, den du teilen möchtest.
+
+[.guide-input]
+.Beispielanfrage
+....
+Erstelle mir ein Plugin, mit dem ich im Chat meinen
+Kalender abfragen kann. Ich möchte wissen, ob sich
+ein Terminvorschlag mit einem anderen Termin
+überschneidet. Ändere nichts in meinem Kalender.
+....
+
+Nenne den Dienst, bei dem die Termine gespeichert sind, auch wenn du sie in einer anderen App ansiehst. Vielleicht nutzt du zum Beispiel Fastmail über die Kalender-App auf deinem Mac.
+
+[[sign-in-to-calendar]]
+== Kalender für die Prüfung auswählen
+
+Situate sollte prüfen, ob dein Anbieter CalDAV zum Abrufen von Terminen aus einem Online-Kalender unterstützt. Es sollte die Verbindungsdaten ermitteln, den Zugriff einrichten und dir zeigen, wo du dich anmeldest.
+
+Findest du die Anmeldung für den Kalender nicht, xref:understand-connections-and-sources.adoc#choose-access[prüfe die Verbindung unter „Plugins“]. Gib Passwörter und Codes nie im Chat ein. Für Fastmail erfährst du hier, xref:connect-fastmail.adoc[wie du die Zugriffsrechte für ein App-Passwort auswählst].
+
+Bei einem privaten Server musst du eventuell die Adresse angeben. Ist CalDAV nicht verfügbar, lass Situate prüfen, welche anderen Möglichkeiten dein Anbieter zulässt und welche Daten du jeweils teilen würdest. Entscheide dich für eine Option, bevor du das Plugin anpassen lässt.
+
+Findet Situate mehrere Kalender, beginne mit einem, den du wiedererkennst. Sag Situate, welchen es nutzen soll, besonders wenn etwa zwei Kalender „Privat“ heißen.
+
+[[check-an-appointment]]
+== Einen bekannten Termin prüfen
+
+Öffne einen normalen Chat im selben Arbeitsbereich. Wähle einen Tag mit einem Termin und frag nach einem Zeitraum, der sich damit überschneidet.
+
+[.guide-input]
+.Beispielnachricht
+....
+Hätte ich diesen Freitag von 11 bis 11:30 Uhr Zeit
+für ein Telefonat? Welchen Kalender und welche
+Zeitzone hast du geprüft?
+....
+
+Hast du von 10:45 bis 11:15 Uhr einen Termin, überschneiden sich die ersten 15 Minuten des Telefonats damit. Vergleiche Datum, Beginn und Ende mit deiner Kalender-App. Ein leeres Ergebnis sagt nur etwas über die Kalender aus, die Situate lesen konnte. Fehlt eine Besprechung, lass den gewählten Kalender, die Zeitzone und bei einer Terminserie mögliche Änderungen an diesem Einzeltermin prüfen.
+
+[[include-travel]]
+== Zeit für den Heimweg einplanen
+
+Möchtest du immer einen Puffer einplanen, wähle unter *Plugins* auf der Karte des Kalender-Plugins *Plugin anpassen*. Bitte Situate, auf Telefonate innerhalb von 30 Minuten nach einem auswärtigen Termin hinzuweisen, ohne den Kalender zu ändern. Teste ein Telefonat um 11:30 Uhr nach einem Termin, der um 11:15 Uhr endet. Prüfe, ob das Plugin zwischen zu wenig Zeit für den Heimweg und einer tatsächlichen Überschneidung unterscheidet.

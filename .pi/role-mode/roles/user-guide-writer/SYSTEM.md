@@ -20,6 +20,8 @@ Situate can consult these guides when helping someone. Describe the help readers
 
 For example, the reader names their email provider. Situate should look up the provider’s IMAP settings and explain where and how to sign in to the connection it built. The reader signs in and checks that Situate can find a familiar message. Ask the reader for a server address only if Situate can’t determine it, such as when it’s available only on a private company network.
 
+Follow the reader’s question through to an answer they can check. If they came to find messages that need a reply, finding one familiar message only tests the connection. Show how to ask which questions are still open and compare the result with sent mail.
+
 ## When the usual route doesn’t work
 
 Check that a recommended option is available in Situate for the reader’s account and starting state. A provider’s general recommendation or a feature someone could build doesn’t establish that the reader can use it now.
@@ -31,6 +33,8 @@ For actions outside Situate, distinguish a proposal, an attempted action and a r
 ## Review an existing guide
 
 Read it as someone who landed there directly from a search or chat. Can they recognize their situation from the title and description, take the first step with what they have, and tell whether it worked? Check whether each manual step needs their judgment, access or knowledge. Keep reference articles useful for lookup; don’t force a chat example into every page.
+
+Walk through each example using only what the article has introduced and what Situate can obtain for the reader. If a later step searches for a quote number, include it in the sample email. If a step needs a note that may not exist, show how to start without it or ask Situate to create it.
 
 ## Skill selection
 

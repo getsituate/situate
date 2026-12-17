@@ -1,0 +1,45 @@
+= Tagesplanung mit festen Terminen
+:description: Plane Aufgaben zwischen festen Terminen ein, passe den Plan bei Änderungen an und speichere ihn, ohne deinen Kalender zu ändern.
+
+Um 11 Uhr hast du ein Telefonat, um 15 Uhr musst du dein Kind von der Schule abholen und heute noch die Gästezahl bestätigen. Vor dem Telefonat wäre Zeit dafür, aber du brauchst erst die Antwort der Saalverwaltung.
+
+[[set-the-boundaries]]
+== Situate sagen, was feststeht
+
+Starte einen normalen Chat in einem Arbeitsbereich mit xref:connect-an-ai-provider.adoc[verbundenem KI-Anbieter]. Verwende Notizen und Termine, die du mit dem Anbieter teilen kannst. Hast du keine xref:connect-your-calendar.adoc[Kalenderverbindung], nenne die festen Zeiten in deiner Nachricht.
+
+[.guide-input]
+.Beispielnachricht
+....
+Plane meinen Tag anhand meines Kalenders und der
+offenen Aufgaben in meiner Notiz „Sommerfest“. Bevor
+ich die Gästezahl bestätigen kann, brauche ich die
+Antwort der Saalverwaltung aus dem Telefonat um 11 Uhr.
+Zum Abholen muss ich um 14:30 Uhr los. Zeig mir hier
+einen Plan, ohne etwas zu ändern.
+....
+
+Situate sollte feste Termine von vorgeschlagenen Arbeitszeiten unterscheiden und dir sagen, welchen Kalender und welche Notizen es verwendet hat. Prüfe das Datum, nötige Fahrtzeiten und Termine in Kalendern, die Situate nicht lesen konnte.
+
+[[make-the-plan-fit]]
+== Entscheiden, was warten kann
+
+Geh den Plan der Reihe nach durch. Reicht die vorgesehene Zeit für jede Aufgabe? Endet das Telefonat mit der Saalverwaltung um 11:30 Uhr, kannst du die Gästezahl nicht schon um 10 Uhr bestätigen. Ist der Plan zu voll, sag Situate, was warten kann.
+
+[.guide-input]
+.Beispiel für eine Ergänzung
+....
+Plane nach dem Telefonat 45 Minuten für die Gästezahl
+ein. Das Menü kann bis morgen warten. Halte die halbe
+Stunde vor dem Aufbruch frei, falls die Saalverwaltung
+zurückruft.
+....
+
+Prüfe, ob du die Gästezahl vor 14 Uhr bestätigen kannst und das Menü nicht doch wieder im Plan steht. Erreichst du die Saalverwaltung nicht, bitte um einen neuen Plan, in dem die Gästezahl offenbleibt.
+
+[[save-the-plan]]
+== Plan speichern, ohne Zeit im Kalender zu reservieren
+
+Bitte Situate, den Plan in einer Notiz mit dem heutigen Datum zu speichern. Die Notiz soll auf die ursprünglichen Aufgaben verweisen, statt sie zu kopieren. Öffne sie unter *Dateien* und prüfe die Uhrzeiten. Ein Plan in einer Notiz reserviert keine Zeit im Kalender.
+
+Möchtest du lieber eine aktuelle Liste deiner Termine und offenen Aufgaben sehen, xref:build-a-personal-dashboard.adoc[erstelle ein Dashboard], das du im Lauf des Tages immer wieder öffnen kannst.

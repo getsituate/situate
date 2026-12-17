@@ -3,20 +3,24 @@
     {
       "id": "getting-started",
       "title": "Getting started",
+      "translations": { "de": "Erste Schritte" },
       "groups": [
         {
           "id": "workspaces",
           "title": "Workspaces",
+          "translations": { "de": "Arbeitsbereiche" },
           "articles": ["create-a-workspace"]
         },
         {
           "id": "work-in-chat",
           "title": "Work in chat",
+          "translations": { "de": "Im Chat arbeiten" },
           "articles": ["capture-an-idea-in-chat", "change-your-working-method"]
         },
         {
           "id": "ai-and-models",
           "title": "AI & models",
+          "translations": { "de": "KI & Modelle" },
           "articles": [
             "connect-an-ai-provider",
             "connect-openai",
@@ -31,10 +35,12 @@
     {
       "id": "working-with-files",
       "title": "Working with files",
+      "translations": { "de": "Mit Dateien arbeiten" },
       "groups": [
         {
           "id": "notes",
           "title": "Notes",
+          "translations": { "de": "Notizen" },
           "articles": ["write-your-first-note", "use-a-note-in-chat"]
         }
       ]
@@ -42,10 +48,12 @@
     {
       "id": "plugins",
       "title": "Plugins",
+      "translations": { "de": "Plugins" },
       "groups": [
         {
           "id": "foundations",
           "title": "Foundations",
+          "translations": { "de": "Grundlagen" },
           "articles": [
             "build-a-plugin",
             "understand-connections-and-sources",
@@ -53,14 +61,50 @@
           ]
         },
         {
+          "id": "personal-plugins",
+          "title": "Build your own tools",
+          "translations": { "de": "Eigene Werkzeuge erstellen" },
+          "articles": [
+            "build-your-first-plugin",
+            "adapt-a-plugin",
+            "build-a-personal-dashboard"
+          ]
+        },
+        {
+          "id": "accounts",
+          "title": "Calendars, contacts and cloud storage",
+          "translations": { "de": "Kalender, Kontakte und Cloudspeicher" },
+          "articles": [
+            "connect-your-calendar",
+            "connect-your-address-book",
+            "connect-cloud-storage",
+            "connect-fastmail",
+            "connect-nextcloud"
+          ]
+        },
+        {
           "id": "examples",
-          "title": "Examples",
+          "title": "Email",
+          "translations": { "de": "E-Mail" },
           "articles": [
             "connect-an-email-account-with-imap",
             "connect-gmail",
             "save-an-email-draft",
             "send-email-from-situate",
+            "organize-your-inbox",
+            "work-with-email-attachments",
+            "turn-email-into-tasks",
             "build-a-morning-email-briefing"
+          ]
+        },
+        {
+          "id": "planning",
+          "title": "Planning and reviews",
+          "translations": { "de": "Planung und Rückblicke" },
+          "articles": [
+            "prepare-for-a-meeting",
+            "plan-your-day",
+            "build-a-weekly-review"
           ]
         }
       ]

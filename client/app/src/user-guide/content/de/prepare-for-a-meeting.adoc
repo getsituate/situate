@@ -1,0 +1,44 @@
+= Eine Besprechung vorbereiten
+:description: Stelle aus einer Kalendereinladung, Projektnotizen und aktuellen E-Mails eine kurze Tagesordnung zusammen. Halte fest, welche Entscheidungen du prüfen und welche Fragen du stellen möchtest.
+
+Gleich telefonierst du mit der Riverside Hall. In deiner Projektnotiz stehen 60 Gäste, in der Einladung 50. Per E-Mail kam ein überarbeitetes Angebot. Du musst wissen, mit welcher Gästezahl die Saalverwaltung gerechnet hat und was noch offen ist.
+
+[[start-with-what-you-have]]
+== Gespräch und anstehende Entscheidung nennen
+
+Nutze einen Arbeitsbereich mit xref:connect-an-ai-provider.adoc[funktionierender KI-Verbindung]. Wähle Unterlagen, die du mit deinem Anbieter teilen kannst. Eine Projektnotiz reicht für den Anfang. Liegen Einladung oder Angebot woanders, sag Situate, wo du sie aufbewahrst.
+
+[.guide-input]
+.Beispielnachricht
+....
+Hilf mir, das Telefonat mit der Riverside Hall am
+Freitag vorzubereiten. Für wie viele Gäste gilt das
+Angebot und was müssen wir noch entscheiden? Nutze
+meine Notiz „Sommerfest“, die Einladung und die letzte
+E-Mail der Saalverwaltung. Zeig mir deine Quellen.
+....
+
+Situate sollte prüfen, welche Quellen es erreichen kann, und dir sagen, was es nicht prüfen konnte. Stehen am Freitag zwei Telefonate an, nenne die Uhrzeit oder die Person, die eingeladen hat. Fehlt der Zugriff auf Einladung oder E-Mail, kannst du nur die relevante Angabe nennen oder dir von Situate helfen lassen, deinen xref:connect-your-calendar.adoc[Kalender] oder dein xref:connect-an-email-account-with-imap.adoc[Postfach] zu verbinden.
+
+[[resolve-differences]]
+== Widersprüchliche Zahlen prüfen
+
+Öffne die Quellen zur Antwort. Die Gästezahl in einer Einladung kann eine Schätzung sein. Ein Angebot für 50 Personen zeigt, für wie viele Gäste die Saalverwaltung den Preis berechnet hat, nicht wie viele tatsächlich kommen. Steht der Preis in einem Anhang, xref:work-with-email-attachments.adoc#read-attachments[prüfe die Fassung und die zitierte Zeile].
+
+Du musst nicht jeden Widerspruch vor dem Telefonat klären. Formuliere als Frage, was du nicht bestätigen kannst.
+
+[.guide-input]
+.Beispiel für eine Ergänzung
+....
+Wir rechnen jetzt mit 60 Gästen. Setze die Fragen
+nach dem Preis für 60 Personen und der Frist für die
+endgültige Gästezahl an den Anfang der Tagesordnung.
+Lass unter jeder Frage Platz für die Antwort.
+....
+
+[[keep-the-agenda]]
+== Tagesordnung dort ablegen, wo du sie brauchst
+
+Bitte Situate, die Tagesordnung an deine Notiz „Sommerfest“ anzuhängen, ohne den bisherigen Plan zu ändern. Öffne die Notiz unter *Dateien*. Prüfe, ob 60 Gäste als deine Schätzung erkennbar sind, der Preis für 60 Personen noch als Frage dasteht und der ursprüngliche Plan unverändert ist.
+
+Trage nach dem Telefonat die Antworten unter den Fragen ein. Du kannst xref:use-a-note-in-chat.adoc[aus der Notiz einen neuen Chat starten] und eine Nachricht entwerfen lassen, die eure Vereinbarungen festhält.

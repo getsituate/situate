@@ -1,0 +1,37 @@
+= Ein bestehendes Plugin anpassen
+:description: Ändere, welche Aufgaben ein Plugin anzeigt, ohne deine Notizen neu zu ordnen. Teste die Änderung an einem Beispiel, bei dem das Ergebnis bisher nicht stimmte.
+
+Dein Festplaner erinnert dich daran, die Kapazität des Saals zu prüfen. Du hast schon bei der Saalverwaltung nachgefragt und kannst erst weitermachen, wenn sie antwortet. Bis dahin soll dir die Aufgabe nicht im Weg sein, aber auch nicht in Vergessenheit geraten.
+
+[[pick-the-plugin]]
+== Festlegen, was sich ändern soll
+
+Nimm ein Plugin, das du in diesem Arbeitsbereich nutzt, etwa xref:build-your-first-plugin.adoc[Festaufgaben]. Brauchst du nur heute eine andere Liste, bitte in einem normalen Chat darum. Soll die Ansicht bei jedem Öffnen anders aussehen, passe das Plugin an.
+
+Sieh dir zwei Aufgaben an: eine, bei der du auf etwas wartest, und eine, die du jetzt erledigen kannst. Fehlt in der Notiz der Hinweis, dass du wartest, ergänze ihn zuerst. Schreib zum Beispiel hinter die Aufgabe zur Saalkapazität „Warte auf Antwort der Saalverwaltung“ und lass sie offen.
+
+[[request-the-change]]
+== Den Unterschied beschreiben
+
+Suche unter *Plugins* → *Deine Plugins* die Karte der Ansicht. Wähle *Plugin anpassen*. Nutzt die Ansicht eine Verbindung, wähle die Karte der Ansicht, nicht die der Verbindung.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Zeig in „Festaufgaben“ alles, worauf ich warte, in
+einem eigenen Abschnitt unter den Aufgaben, die ich
+jetzt erledigen kann. Zur Saalkapazität warte ich
+auf die Antwort der Saalverwaltung. Zeig in beiden
+Abschnitten nur offene Aufgaben.
+....
+
+Situate sollte prüfen, wie du in deinen Notizen festhältst, dass du wartest. Ist das nicht eindeutig, vereinbart eine Schreibweise, die du im Alltag nutzen wirst. Du könntest etwa eine Zeile mit „Warte auf“ beginnen. Bitte Situate, die Ansicht zu ändern, ohne alte Notizen umzuschreiben.
+
+[[test-both-cases]]
+== Beide Abschnitte prüfen
+
+Öffne die aktualisierte Ansicht in der Seitenleiste oder über *Neuer Tab* → *Alle Ansichten*. Die Frage zur Saalkapazität sollte nur bei den Aufgaben stehen, bei denen du wartest. Die Auswahl des Cateringdienstes sollte weiterhin zu den Aufgaben gehören, die du jetzt erledigen kannst. Die erledigte Buchung sollte nirgends auftauchen.
+
+Ordnet das Plugin „Cateringdienst für den Wartebereich auswählen“ unter den wartenden Aufgaben ein, nenne im Chat zur Plugin-Entwicklung dieses Beispiel. Bitte Situate, gezielt nach „Warte auf“ zu suchen statt nach jedem Vorkommen von „Warte“.
+
+Sobald die Saalverwaltung antwortet, aktualisiere die ursprüngliche Aufgabe. Öffne die Ansicht erneut und prüfe, ob die Aufgabe aus dem Abschnitt für wartende Aufgaben verschwunden ist. Wird das Plugin durch eine Änderung unbrauchbar, kannst du es xref:build-a-plugin.adoc#check-the-first-version[deaktivieren], während du an der Korrektur arbeitest.

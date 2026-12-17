@@ -1,0 +1,71 @@
+= Find and use an email attachment
+:description: Locate the right attachment, check what Situate can read and save the details you need in a project note.
+
+The supplier sent two quotes with the same filename. The delivery fee changed, but which price did you put in the budget? Ask Situate to compare the attachments before updating your note.
+
+[[find-the-files]]
+== Find both messages first
+
+Use an xref:connect-an-email-account-with-imap.adoc[email plugin] in a regular chat. Choose messages and attachments you can share with your AI provider.
+
+To try the example, send yourself two emails from your email app. Attach a text file named `quote.txt` to each. Use these subjects and file contents:
+
+* Subject: “Quote Q-184”. File: “Q-184, 3 June. Delivery: €20.”
+* Subject: “Revised quote Q-184”. File: “Q-184, 5 June. Delivery: €35.”
+
+For the comparison, ask Situate to create a new note called “Summer party test” with the line “Budget: €500 total, including €20 for delivery.” If you use your own material, substitute your note name and quote number below.
+
+[.guide-input]
+.Example message
+....
+Find the two emails about quote Q-184. Show the sender,
+message date and attachment names for each. Don’t save
+anything yet.
+....
+
+Check the sender and dates in your email app before asking Situate to open a file. If you don’t recognize an attachment, verify it with the sender first. A familiar filename isn’t enough.
+
+[[read-attachments]]
+== Check whether the plugin can read the files
+
+If your plugin can only list the attachments, choose *Adapt plugin* on its card in *Plugins*. Ask it to read the type of file you received when you request it. Situate should explain any extra access or service it would need before you decide.
+
+In the original chat, ask:
+
+[.guide-input]
+.Example message
+....
+Which quote has the later revision date? Show me the
+delivery fee from each attachment and the line it’s on.
+....
+
+Compare the quoted lines with the files in your email app. A forwarded email might contain an older revision. Use the date inside the quote, not the order the messages arrived.
+
+If a PDF is a scan, the plugin may find the file but not the words on the page. Ask Situate whether it can read the scan and where the image would be processed. If it can’t, you can still open the attachment yourself and give Situate the verified amount.
+
+[[compare-the-budget]]
+== Check which fee you budgeted for
+
+[.guide-input]
+.Example message
+....
+Compare both delivery fees with my Summer party test
+note. Which fee did I allow for? Show me the budget
+line without changing it.
+....
+
+Check the line in *Files*. In the example, you budgeted €20. The 5 June quote is €15 higher. If the note only gives a total, you can’t tell which fee it includes from that alone.
+
+[[keep-the-fee]]
+== Save the detail you’ll need later
+
+[.guide-input]
+.Example message
+....
+In my Summer party test note, add the new delivery
+fee below the budget. Include the quote number,
+revision date and email subject so I can find the
+original. Keep the budget line as it is.
+....
+
+Open the note in *Files*. Compare the amount and currency with the revised quote and check that the total hasn’t changed. This saves the details in the note, not a copy of the attachment.

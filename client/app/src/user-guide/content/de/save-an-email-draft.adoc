@@ -1,0 +1,73 @@
+= Eine Antwort als Entwurf im Postfach speichern
+:description: Lass Situate eine Antwort über IMAP speichern, um sie in deiner gewohnten E-Mail-App zu bearbeiten. Du entscheidest, welche Antworten gespeichert werden und welche im Chat bleiben.
+
+Du hast im Chat eine Antwort formuliert, möchtest sie aber vor dem Senden noch einmal auf dem Handy lesen. Bitte Situate, die Antwort im Ordner „Entwürfe“ deines Postfachs abzulegen. Möchtest du sie lieber im Chat prüfen und xref:send-email-from-situate.adoc[direkt von dort senden], brauchst du keinen Entwurf zu speichern.
+
+[[check-your-email-plugin]]
+== Mit einer Antwort im Chat beginnen
+
+Dafür brauchst du ein xref:connect-an-email-account-with-imap.adoc[E-Mail-Plugin, das Nachrichten lesen und Antworten im Chat entwerfen kann]. Steht die Antwort schon im Chat, xref:#adapt-the-plugin[prüfe, ob dein Plugin sie speichern kann].
+
+Wähle für den ersten Test eine Nachricht, die du mit deinem KI-Anbieter teilen kannst, etwa die xref:connect-an-email-account-with-imap.adoc#try-it-in-chat[Testmail mit zwei Lieferzeiten]. Nenne in einem normalen Chat den Betreff.
+
+[.guide-input]
+.Beispielnachricht
+....
+Suche „Lieferung am Donnerstag Q-184“ und entwirf
+eine Antwort, die den Nachmittagstermin bestätigt.
+Zeig mir den Text hier.
+....
+
+Lies den Vorschlag. Möchtest du etwas ändern, bitte im selben Chat darum. Zum Beispiel: „Ergänze bitte, dass sie an der Seitentür klingeln können.“
+
+.Beispiel: überarbeitete Antwort im Chat vor dem Speichern
+image::assets/email-revised-draft.webp["Die Antwort auf „Lieferung am Donnerstag Q-184“ behält den Nachmittagstermin bei und ergänzt den Hinweis zur Klingel an der Seitentür.",width=684,height=376]
+
+[[adapt-the-plugin]]
+== Das Speichern von Entwürfen ergänzen lassen
+
+Weißt du nicht, ob dein Plugin Entwürfe speichern kann, frag im selben Chat: „Kann mein E-Mail-Plugin das in meinem Postfach speichern? Speichere es noch nicht.“ Wenn ja, kannst du direkt xref:save-an-email-draft.adoc#save-one-reply[die Antwort speichern].
+
+Öffne andernfalls *Plugins*. Wähle unter *Deine Plugins* auf der Karte des E-Mail-Plugins *Plugin anpassen*.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Ich möchte Antworten auf Wunsch im Ordner „Entwürfe“
+meiner E-Mail-App speichern können. Zeig sie mir
+weiterhin zuerst im Chat. Senden möchte ich sie
+selbst aus meiner E-Mail-App.
+....
+
+Situate sollte das Konto verwenden, das die Nachricht empfangen hat, und dort den Entwurfsordner suchen. Ist unklar, welchen Ordner deine E-Mail-App nutzt, sollte Situate dir die Möglichkeiten zeigen und nachfragen. Braucht es zum Speichern weitere Zugriffsrechte, sollte es erklären, warum und wo du sie erteilen kannst.
+
+[[save-one-reply]]
+== Antwort speichern und in der E-Mail-App öffnen
+
+Kehre zum Chat mit der Antwort zurück. Lies die letzte Fassung, bevor du Situate bittest, sie zu speichern. Nimm spätere Änderungen in deiner E-Mail-App vor.
+
+[.guide-input]
+.Beispielnachricht
+....
+Speichere die letzte Fassung als Antwortentwurf.
+Sende sie nicht.
+....
+
+Öffne in deiner E-Mail-App „Entwürfe“ in dem Konto, das die ursprüngliche Nachricht empfangen hat. Gruppiert die App Antworten zu Unterhaltungen, sieh auch in der ursprünglichen Unterhaltung nach.
+
+Prüfe die Empfängeradresse und probiere aus, ob du die Antwort bearbeiten kannst. Achte beim Lieferbeispiel auf den Nachmittagstermin und deine Änderungen, etwa den Hinweis zur Klingel.
+
+[[missing-draft]]
+== Wenn du den Entwurf nicht findest
+
+Suche im Postfach nach dem Betreff, bevor du Situate erneut um das Speichern bittest. Auch wenn Situate das Speichern nicht bestätigen konnte, kann ein zweiter Versuch ein Duplikat erzeugen. Frag im Chat mit der Antwort:
+
+[.guide-input]
+.Beispielnachricht
+....
+Ich sehe den Entwurf in meiner E-Mail-App nicht.
+Kannst du prüfen, wo er gelandet ist, ohne eine
+weitere Kopie zu speichern?
+....
+
+Liegt der Entwurf im falschen Ordner, wähle *Plugin anpassen* und sag Situate, wo du ihn erwartet hast. Bitte darum, für künftige Antworten den richtigen Ordner zu verwenden und bestehende Entwürfe unverändert zu lassen. Teste die Änderung mit einer anderen Testmail.

@@ -1,0 +1,77 @@
+= Deinen ersten Arbeitsbereich erstellen
+:description: Erstelle einen Arbeitsbereich, prüfe deine KI-Verbindung und starte deinen ersten Chat.
+
+Ein Arbeitsbereich ist ein Ordner, in dem Situate deine Notizen und Aufgaben speichert. Lege für Dinge, die zusammengehören, zunächst einen gemeinsamen Arbeitsbereich an. Dort ist zum Beispiel Platz für die Maße deines Balkons, den Pflanzplan und die Einkaufsliste.
+
+[[install-situate]]
+== Bevor du anfängst
+
+Öffne Situate. Falls du die App noch nicht installiert hast, findest du auf `getsituate.com` unter „Download“ Informationen zur Verfügbarkeit und zu den Systemanforderungen.
+
+Um die Einrichtung abzuschließen, brauchst du Zugang zu einem KI-Modell. Du kannst dich mit einem geeigneten ChatGPT-Konto anmelden, einen API-Schlüssel eines unterstützten Anbieters nutzen oder einen kompatiblen Server verbinden. Hast du noch kein Konto und keinen Schlüssel, lies nach, xref:connect-an-ai-provider.adoc#no-provider-yet[wie du einen Anbieter auswählst]. Dein Anbieter kann die Modellprüfung in Rechnung stellen.
+
+Unter macOS und Windows sind die Schritte gleich. Die Bilder zeigen macOS. In der TestFlight-Beta für iOS erstellst du deinen Arbeitsbereich unter *Dokumente — Situate*. Hast du die Einrichtung in einer früheren Beta begonnen, öffne diesen Arbeitsbereich erneut und schließe das geführte Gespräch ab.
+
+[[choose-a-folder]]
+== Arbeitsbereich erstellen
+
+. Wähle *Arbeitsbereich erstellen*. Am Computer kommst du mit *Intro überspringen* direkt zum Formular.
+. Behalte unter *Name des Arbeitsbereichs* den Vorschlag _Mein Arbeitsbereich_ bei oder gib einen anderen Namen ein. Der neue Ordner erhält denselben Namen.
+. Prüfe den Pfad unter *Arbeitsbereichsordner*. Am Computer kannst du mit *Auswählen…* einen anderen Speicherort festlegen.
+. Wähle *Arbeitsbereich erstellen*.
+
+image::assets/workspace-create.webp["Das Formular zeigt „Mein Arbeitsbereich“ und neben dem Arbeitsbereichsordner die Schaltfläche „Auswählen…“.",width=650,height=670]
+
+Meldet Situate, dass der Ordner schon existiert, wähle einen anderen Namen oder Speicherort. Wolltest du einen vorhandenen Situate-Arbeitsbereich in diesem Ordner wieder öffnen, wähle *Vorhandenen Arbeitsbereich öffnen…*.
+
+Um Namen, Ordner oder Akzentfarbe zu ändern, wähle in der Anbieter- oder Modellauswahl *Zurück*. Mit *Weiter* übernimmst du die Änderungen für denselben Arbeitsbereich. Wenn du den Ordner verschiebst, bleib auf demselben Laufwerk.
+
+[[connect-ai]]
+== KI-Anbieter verbinden und Modell prüfen
+
+. Wähle unter *Anbieter auswählen* deinen Dienst oder Server und folge den Anweisungen. Gib einen API-Schlüssel nur im Verbindungsformular ein.
++
+image::assets/workspace-choose-provider.webp["Zur Auswahl stehen Anthropic, OpenAI, OpenRouter und ein OpenAI-kompatibler Server.",width=650,height=504]
+. Wähle nach Möglichkeit *Empfohlen*. Situate bevorzugt Modelle, die gut mit den Dateien in deinem Arbeitsbereich umgehen können. Wähle sonst ein Modell deines Anbieters.
+. Wähle *Prüfen und weiter*. Situate sendet über deine Verbindung eine kurze Testanfrage ohne Inhalte aus dem Arbeitsbereich. Sobald das Modell antwortet, öffnet sich *So funktioniert Situate*.
+
+Falls die Anmeldung oder die Modellprüfung fehlschlägt, siehe xref:connect-an-ai-provider.adoc[Einen KI-Anbieter verbinden]. Du kannst Situate schließen und diesen Arbeitsbereich später wieder öffnen, um fortzufahren. Wechselst du das Gerät, richte dort die Verbindung ein und prüfe das Modell.
+
+[[finish-setup]]
+== Arbeitsbereich öffnen
+
+. Unter *So funktioniert Situate* zeigen Beispiele, wie Situate mit Notizen, Aufgaben und Plugins einen Pizzaabend plant. Wähle *Ergebnis*, um zu sehen, was die jeweilige Anfrage bewirken würde. Mit *Weiter* kommst du zur nächsten Seite, mit *Überspringen* direkt zu *Über dich*.
+. Unter *Über dich* kannst du beschreiben, wofür du den Arbeitsbereich nutzt, etwa „Hier plane ich Projekte zu Hause und erledige Alltagsaufgaben.“ Dein KI-Anbieter kann diese Angaben in künftigen Chats erhalten. Du kannst das Feld auch leer lassen.
++
+image::assets/workspace-about-you.webp["Die freiwillige Beschreibung nennt Projekte zu Hause und Alltagsaufgaben.",width=650,height=500]
+. Wähle *Einrichtung abschließen*, um deinen ersten Chat zu starten.
+
+Deine Beschreibung kannst du später unter *Einstellungen* → *Arbeitsbereichskontext* ändern. Nutze *Über dich* für Hintergrundinformationen und *Arbeitsweise* für Anweisungen, die Situate in künftigen Chats beachten soll.
+
+[[first-steps]]
+== Deinen ersten Chat starten
+
+Du kannst sofort eine Nachricht eingeben. Wenn du etwa deinen Balkon bepflanzen willst, kannst du xref:capture-an-idea-in-chat.adoc[im Chat recherchieren und Ergebnisse speichern]. Du musst vorher weder Notizen importieren noch eine Arbeitsweise festlegen.
+
+Wenn du eine Anregung möchtest, wähle unter *Erste Schritte in Situate* einen Vorschlag:
+
+image::assets/workspace-first-steps.webp["Über dem leeren Eingabefeld stehen „Situate deine Arbeitsweise beibringen“ und „Vorhandene Notizen importieren“.",width=675,height=366]
+
+* *Situate deine Arbeitsweise beibringen* hilft dir, xref:change-your-working-method.adoc[Arbeitsregeln festzulegen]. Wähle *Zeig es mir* und dann *Chatentwurf öffnen*.
+* *Vorhandene Notizen importieren* öffnet einen Entwurf mit der Frage, wie du deine Notizen übernehmen kannst. Dabei werden noch keine Dateien importiert. Sag Situate, wo deine Notizen liegen und mit welchen du anfangen möchtest.
+
+image::assets/workspace-notes-draft.webp["Der noch nicht gesendete Entwurf fragt nach einem ersten Schritt für die Übernahme vorhandener Notizen.",width=675,height=120]
+
+Keiner der Vorschläge sendet eine Nachricht. Lies den Entwurf, passe ihn bei Bedarf an und wähle *Nachricht senden*, wenn du bereit bist.
+
+[[other-suggestions]]
+== Weitere Vorschläge ausprobieren oder ausblenden
+
+Öffne *Weitere Vorschläge*, um eine eigene Aufgabe auszuprobieren. Wähle *Lege eine Aufgabe an* und dann *Ausprobieren*. Sobald du eine Aufgabe gespeichert hast, kannst du auch *Bau dir eine eigene Aufgabenansicht* ausprobieren.
+
+Um einen einzelnen Vorschlag auszublenden, schließe ihn direkt in der Liste. *Nicht mehr anzeigen* blendet die Liste aus. Um die übrigen Vorschläge in einem neuen Chat wiederzusehen, aktiviere unter *Einstellungen* → *Erscheinungsbild* die Option *Erste Schritte anzeigen*. Einzeln geschlossene Vorschläge bleiben ausgeblendet.
+
+[[older-workspaces]]
+== Arbeitsbereich aus einer früheren Version wieder öffnen
+
+Hattest du die Einrichtung abgeschlossen oder den Arbeitsbereich schon betreten, öffne ihn wie gewohnt. Hattest du die Einrichtung abgebrochen, ohne den Arbeitsbereich zu betreten, bietet Situate unter macOS und Windows an, einen neuen Arbeitsbereich zu erstellen. Der alte Ordner und sein Eintrag bleiben erhalten. Inhalte werden nicht übernommen. Kann Situate den Zustand des alten Arbeitsbereichs nicht lesen, nutze stattdessen die angebotenen Wiederherstellungsoptionen.

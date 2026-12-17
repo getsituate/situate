@@ -1,0 +1,43 @@
+= Plan your day around appointments
+:description: Fit tasks around fixed commitments, adjust the plan when something changes and save it without changing your calendar.
+
+You have a call at 11, a school pickup at 3 and a headcount due today. You could do the headcount before the call, but you need the venue’s answer first.
+
+[[set-the-boundaries]]
+== Tell Situate what can’t move
+
+Start a regular chat in a workspace with a xref:connect-an-ai-provider.adoc[connected AI provider]. Use notes and appointments you can share with that provider. If you don’t have a xref:connect-your-calendar.adoc[calendar connection], include the fixed times in your message.
+
+[.guide-input]
+.Example message
+....
+Plan today around my calendar and the open tasks in
+my Summer party note. I need the venue’s answer on
+the 11 a.m. call before I can confirm the headcount.
+I have to leave at 2:30 for pickup. Show me a plan
+here without changing anything.
+....
+
+Situate should distinguish fixed appointments from suggested work periods and tell you which calendar and notes it used. Check the date, any travel time and appointments in calendars it couldn’t read.
+
+[[make-the-plan-fit]]
+== Decide what to drop
+
+Read the plan in order. Could you actually finish each task in the time allowed? If the venue call ends at 11:30, a headcount task at 10 won’t work. If the plan is too full, tell Situate what can wait.
+
+[.guide-input]
+.Example follow-up
+....
+Allow 45 minutes for the headcount after the call.
+The menu can wait until tomorrow. Keep half an hour
+free before I leave in case the venue calls back.
+....
+
+Check that the headcount fits before 2 p.m. and that the menu didn’t slip back in. If the venue doesn’t answer, ask for a revised plan that leaves the headcount open.
+
+[[save-the-plan]]
+== Save the plan without booking the time
+
+Ask Situate to save the plan in a note dated today, referring to the original tasks rather than creating copies. Open it in *Files* and check the times. A plan in a note doesn’t reserve time in your calendar.
+
+If you’d rather see a changing list of appointments and open tasks, xref:build-a-personal-dashboard.adoc[build a dashboard] you can reopen during the day.

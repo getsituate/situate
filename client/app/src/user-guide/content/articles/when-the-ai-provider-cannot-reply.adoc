@@ -1,5 +1,5 @@
 = Continue after an AI provider error
-:description: Find out what happened before you retry a request, reconnect your account or switch models.
+:description: Check what Situate already did before retrying a request, and find help with billing issues and usage limits.
 
 “No usable response from the AI provider” means Situate couldn’t finish the reply. It may already have done some of the work you asked for.
 

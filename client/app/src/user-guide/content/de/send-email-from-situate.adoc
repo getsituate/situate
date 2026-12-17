@@ -1,0 +1,88 @@
+= E-Mails aus Situate versenden
+:description: Lass Situate SMTP für dein E-Mail-Plugin einrichten. Prüfe eine Nachricht im Chat und sende sie zuerst an dich selbst, bevor du jemand anderem antwortest.
+
+Du hast im Chat eine Antwort an einen Lieferanten formuliert. Jetzt möchtest du Adresse und Wortlaut ein letztes Mal prüfen und die Antwort aus demselben Gespräch senden.
+
+Du brauchst ein xref:connect-an-email-account-with-imap.adoc[E-Mail-Plugin, das deine Nachrichten lesen und Antworten im Chat entwerfen kann]. Sendest du lieber aus deiner E-Mail-App, kannst du stattdessen xref:save-an-email-draft.adoc[einen Entwurf im Postfach speichern].
+
+[[add-sending]]
+== Das E-Mail-Plugin erweitern lassen
+
+Kann dein Plugin schon E-Mails senden, xref:#review-test-email[beginne mit einer Testmail]. Öffne andernfalls *Plugins*. Wähle unter *Deine Plugins* auf der Karte des E-Mail-Plugins *Plugin anpassen*.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Ich möchte E-Mails aus dem Chat senden. Zeig mir
+vorher die Nachricht und an wen sie geht. Sende
+sie erst, wenn ich dich darum bitte.
+....
+
+Situate sollte die Einstellungen deines Anbieters für den Postausgang nachschlagen und den Versand über SMTP für dasselbe Konto einrichten. Musst du dich erneut anmelden oder Zugriff gewähren, sollte Situate dir erklären, warum und wo. Gib Passwörter und Anmeldecodes nie im Chat ein.
+
+[[review-test-email]]
+== Eine Testmail an dich selbst prüfen
+
+Öffne nach dem Aktivieren des aktualisierten Plugins einen normalen Chat im selben Arbeitsbereich. Verwende eine Nachricht, die du mit deinem KI-Anbieter teilen kannst. Nutze beim ersten Test deine eigene Adresse als Absender und Empfänger.
+
+[.guide-input]
+.Beispielnachricht
+....
+Ich möchte mir selbst eine Testmail schicken.
+Nimm „Liefertest“ als Betreff und schreib, dass mir
+Donnerstag von 15 bis 17 Uhr passt. Zeig mir den
+Entwurf, ohne ihn zu senden.
+....
+
+.Beispiel: Empfänger der Testmail prüfen
+image::assets/email-review-before-sending.webp["Im Entwurf „Liefertest“ steht unter „Von“ und „An“ dieselbe Adresse. Cc und Bcc sind leer.",width=684,height=484]
+
+Prüfe die vollständigen Adressen. Nur deine Adresse sollte als Absender und Empfänger erscheinen. Cc und Bcc sollten leer sein. Siehst du nur Namen, lass dir die Adressen anzeigen.
+
+Probiere im selben Chat eine Änderung aus: „Ergänze, dass sie an der Seitentür klingeln können.“ Prüfe, ob die Uhrzeit noch stimmt und der neue Satz in der Nachricht steht.
+
+[[send-test-email]]
+== Nachricht senden und Posteingang prüfen
+
+Situate kann die E-Mail auf deine Bitte hin sofort senden, ohne gesondert nachzufragen. Wenn du die überarbeitete Nachricht und die Adressen geprüft hast, schreib im selben Chat:
+
+[.guide-input]
+.Beispielnachricht
+....
+Schick mir jetzt die überarbeitete Testmail.
+....
+
+Öffne deine E-Mail-App und suche im Posteingang nach „Liefertest“. Prüfe, ob die Nachricht vom richtigen Konto stammt und den Hinweis zur Klingel enthält.
+
+Meldet Situate, dass der Server die Nachricht angenommen hat, bestätigt das allein noch keine Zustellung. Ist sie nicht angekommen, xref:send-email-from-situate.adoc#check-send-status[prüfe vor einem neuen Versuch, was passiert ist].
+
+[[reply-to-a-message]]
+== Im Chat auf eine E-Mail antworten
+
+Wenn du jemand anderem antworten möchtest, nenne ein Merkmal der ursprünglichen Nachricht, etwa den Betreff oder eine Bestellnummer.
+
+[.guide-input]
+.Beispielnachricht
+....
+Suche die E-Mail des Lieferanten zur Lieferung von
+Q-184 am Donnerstag. Entwirf eine Zusage für den
+Nachmittagstermin. Zeig mir, wer die Antwort bekäme.
+....
+
+Prüfe die ursprüngliche Nachricht und die vollständigen Adressen, auch die der Personen in Kopie. Möchtest du nur dem Absender antworten, sag das und prüfe die geänderte Liste. Bitte Situate erst um den Versand, wenn Adressen und Wortlaut stimmen.
+
+[[check-send-status]]
+== Wenn unklar ist, ob die E-Mail versendet wurde
+
+Wiederhole den Sendeauftrag nicht. Die Verbindung kann abbrechen, nachdem der Server die Nachricht angenommen hat, aber bevor Situate die Bestätigung erhält. Bei erneutem Versand könnte die Nachricht doppelt ankommen. Bitte Situate im Chat, aus dem du die E-Mail gesendet hast, um eine Prüfung.
+
+[.guide-input]
+.Beispielnachricht im selben Chat
+....
+Kannst du prüfen, ob meine E-Mail rausgegangen ist,
+ohne sie noch einmal zu senden?
+....
+
+Prüfe in deiner E-Mail-App den Ordner „Gesendet“, bei der Testmail auch Posteingang und Spamordner. Eine fehlende Kopie unter „Gesendet“ beweist nicht, dass die Nachricht nicht versendet wurde. Bleibt der Ausgang unklar, frag vor einem erneuten Versand auf anderem Weg beim Empfänger nach.
+
+Hat der Server die Nachricht ausdrücklich abgelehnt, lass Situate den Grund erklären und die Einstellungen des Plugins prüfen. Musst du bei deinem Anbieter etwas unternehmen, sollte Situate dich durch die Schritte führen.

@@ -1,0 +1,40 @@
+= OpenAI mit Situate verbinden
+:description: Melde dich mit ChatGPT an oder verwende einen API-Schlüssel von OpenAI. Wähle ein Modell und teste die Verbindung.
+
+Wenn du ChatGPT schon nutzt, probiere *Mit ChatGPT anmelden*. Unterstützt dein Konto diese Anmeldung, brauchst du keinen API-Schlüssel. Welche Modelle du wie oft nutzen kannst, hängt von deinem Konto ab.
+
+Wähle *API-Schlüssel*, wenn du lieber dein OpenAI-Entwicklerkonto nutzen möchtest. OpenAI rechnet API-Anfragen separat ab, auch wenn du für ChatGPT bezahlst.
+
+[[open-openai-connection]]
+== Verbindungsformular für OpenAI öffnen
+
+Wenn du gerade einen Arbeitsbereich einrichtest, wähle unter *Anbieter auswählen* die Option *OpenAI*.
+
+Ist dein Arbeitsbereich schon geöffnet, gehe zu *Einstellungen* → *KI & Modelle*. Wähle *Verbindung hinzufügen* und dann *OpenAI*.
+
+image::assets/ai-openai-access.webp["Für OpenAI stehen API-Schlüssel und Anmeldung mit ChatGPT zur Wahl.",width=650,height=570]
+
+[[sign-in-with-chatgpt]]
+== Mit ChatGPT anmelden
+
+. Wähle *Mit ChatGPT anmelden*.
+. Wähle *Anmeldung im Browser öffnen*.
+. Lass den Arbeitsbereich während der Anmeldung geöffnet. Prüfe, ob du das gewünschte ChatGPT-Konto verwendest, und kehre dann zu Situate zurück.
+
+Wenn der Link abläuft, starte die Anmeldung in Situate erneut und verwende den neuen Link. Nach der Anmeldung kannst du xref:#choose-an-openai-model[ein Modell auswählen]. Überspringe die Schritte zum API-Schlüssel.
+
+[[use-an-api-key]]
+== API-Schlüssel von OpenAI verwenden
+
+Wenn du noch keinen Schlüssel hast, folge der https://help.openai.com/en/articles/4936850-where-do-i-find-my-openai-api-key[Anleitung von OpenAI zum Erstellen eines API-Schlüssels]. OpenAI zeigt den vollständigen Schlüssel nur beim Erstellen an.
+
+. Wähle in Situate *API-Schlüssel*.
+. Gib deinen Schlüssel unter *API-Schlüssel oder Token* ein. Füge ihn niemals in den Chat ein.
+. Wähle *KI-Zugang speichern*.
+
+[[choose-an-openai-model]]
+== OpenAI-Modell auswählen
+
+Wähle nach Möglichkeit *Empfohlen*. Je nachdem, ob du dich mit ChatGPT anmeldest oder die API nutzt, kann die Liste unterschiedlich ausfallen. Fehlt ein erwartetes Modell, prüfe, welches Konto und welche Anmeldemethode du verwendet hast.
+
+xref:connect-an-ai-provider.adoc#check-your-model[Prüfe, ob dein Modell antwortet], bevor du es mit deinen eigenen Notizen verwendest. Bleibt die Antwort aus, helfen die xref:connect-an-ai-provider.adoc#connection-troubleshooting[Hinweise zu Verbindungs- und Modellproblemen].

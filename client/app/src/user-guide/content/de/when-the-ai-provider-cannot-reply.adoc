@@ -1,16 +1,16 @@
 = Nach einem Fehler beim KI-Anbieter weiterarbeiten
-:description: Prüfe, was Situate schon erledigt hat, bevor du die Anfrage wiederholst, dich neu anmeldest oder das Modell wechselst.
+:description: Meldet dein KI-Anbieter ein Abrechnungsproblem oder einen anderen Fehler? Prüfe, was Situate schon erledigt hat, bevor du die Anfrage wiederholst.
 
 „Keine nutzbare Antwort vom KI-Anbieter“ bedeutet, dass Situate die Antwort nicht abschließen konnte. Einen Teil deines Auftrags hat Situate möglicherweise schon erledigt.
 
-Fordert dich die Meldung zur erneuten Anmeldung auf oder weist sie auf ein Abrechnungsproblem oder ein Nutzungslimit hin? Folge zuerst den Hinweisen in der Meldung. Siehe auch xref:connect-an-ai-provider.adoc#connection-troubleshooting[Probleme mit dem KI-Zugang beheben (Englisch)].
+Fordert dich die Meldung zur erneuten Anmeldung auf oder weist sie auf ein Abrechnungsproblem oder ein Nutzungslimit hin? Folge zuerst den Hinweisen in der Meldung. Siehe auch xref:connect-an-ai-provider.adoc#connection-troubleshooting[Probleme mit dem KI-Zugang beheben].
 
 [[check-what-changed]]
 == Vor einem neuen Versuch prüfen, was sich geändert hat
 
 * Wenn du nur eine Frage gestellt hast, kannst du sie erneut stellen.
 * Sollte Situate etwas speichern, schau im Arbeitsbereich nach. Prüfe zum Beispiel deine Aufgabenliste, bevor du Situate bittest, dieselbe Aufgabe noch einmal anzulegen.
-* Wenn ein Plugin etwas bei einem anderen Dienst geändert haben könnte, prüfe das Ergebnis dort. Sollte Situate eine E-Mail verschicken, xref:send-email-from-situate.adoc#check-send-status[prüfe vor einem neuen Versuch, ob sie versendet wurde (Englisch)]. Auch wenn im Ordner „Gesendet“ keine Kopie liegt, kann die E-Mail angekommen sein.
+* Wenn ein Plugin etwas bei einem anderen Dienst geändert haben könnte, prüfe das Ergebnis dort. Sollte Situate eine E-Mail verschicken, xref:send-email-from-situate.adoc#check-send-status[prüfe vor einem neuen Versuch, ob sie versendet wurde]. Auch wenn im Ordner „Gesendet“ keine Kopie liegt, kann die E-Mail angekommen sein.
 
 Sobald der Chat wieder funktioniert, sag Situate, was du gefunden hast, und bitte nur um den fehlenden Schritt. Zum Beispiel:
 

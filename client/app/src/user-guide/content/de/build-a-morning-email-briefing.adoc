@@ -1,0 +1,111 @@
+= Einen Morgenüberblick für deinen Posteingang erstellen
+:description: Lass Situate wichtige E-Mails hervorheben, teste den Überblick im Chat und plane ihn für Montag bis Freitag ein.
+
+Drei Nachrichten warten in deinem Posteingang. Ein Lieferant bittet um eine Terminbestätigung, eine Buchungsfrist läuft bald ab und ein Paket ist angekommen. Was hat Vorrang?
+
+Lass Situate herausfinden, worauf du antworten musst, welche Fristen anstehen und was warten kann. Probiere den Überblick zuerst im Chat aus und plane ihn dann für jeden Morgen von Montag bis Freitag ein.
+
+[[before-you-start]]
+== E-Mails für den Überblick auswählen
+
+Du brauchst einen Arbeitsbereich mit xref:connect-an-ai-provider.adoc[eingerichtetem KI-Anbieter]. Der Anbieter kann Text aus den berücksichtigten Nachrichten erhalten. Wähle ein Konto oder einen Ordner mit E-Mails, die du teilen möchtest. Soll der Überblick nur einen Ordner umfassen, nenne ihn in deiner Anfrage.
+
+[[build-the-read-only-briefing]]
+== Einen ersten Überblick anfordern
+
+Öffne *Plugins* und wähle *Plugin erstellen*. Beschreibe im neuen Chat, was du morgens wissen möchtest.
+
+[.guide-input]
+.Beispielanfrage
+....
+Ich verbringe morgens zu viel Zeit damit, E-Mails
+zu sortieren. Erstelle mir ein Plugin, das mir sagt,
+worauf ich antworten muss, was ich erledigen muss
+und was warten kann. Lass meinen Posteingang und
+meine Aufgaben unverändert.
+....
+
+Situate sollte prüfen, ob es in diesem Arbeitsbereich eine E-Mail-Verbindung nutzen kann. Hast du mehrere Konten, sag ihm, welches es nutzen soll. Ist noch keines verbunden, sollte Situate dir beim Erstellen des Plugins helfen, xref:connect-an-email-account-with-imap.adoc#choose-a-connection[dein Postfach zu verbinden und dich anzumelden].
+
+Wenn das Plugin fertig ist, öffne einen normalen Chat im selben Arbeitsbereich. Wähle einen Zeitraum, den du mit deinem Posteingang abgleichen kannst.
+
+[.guide-input]
+.Beispielnachricht
+....
+Gib mir einen Morgenüberblick. Was ist bei den
+E-Mails wichtig, die ich seit gestern Morgen
+bekommen habe?
+....
+
+.Beispiel: drei Nachrichten mit Vorschlägen für die nächsten Schritte
+image::assets/morning-briefing-in-chat.png["Im Überblick fehlt der Liefertermin für Angebot Q-184. Situate schlägt vor, bis Freitag einen Liefertermin zu buchen. Für die Paketbenachrichtigung ist nichts zu tun.",width=700,height=470]
+
+In diesem Beispiel musst du dich bis Freitag um die Buchung kümmern. In der E-Mail des Lieferanten steht nicht, welchen Termin ihr vereinbart habt. Das musst du vor der Antwort nachschlagen. Die Paketbenachrichtigung kann warten.
+
+Vergleiche den Überblick mit den berücksichtigten Nachrichten. Fehlt eine Frist? Kommt eine Routineangelegenheit vor einer dringenden Antwort? Prüfe, ob gelesene und ungelesene Nachrichten ihren Status behalten haben und Situate keine Aufgaben angelegt hat.
+
+[[adjust-the-briefing]]
+== Festlegen, was im Überblick wichtig ist
+
+Sind dir Fristen wichtiger als die Reihenfolge des Posteingangs, bitte Situate, sie in jedem Überblick zuerst zu nennen. Öffne *Plugins* und wähle auf der Karte des Morgenüberblicks *Plugin anpassen*.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Nenne zuerst alle Fristen mit dem jeweiligen Datum.
+Wenn ich antworten muss, aber eine Angabe in der
+E-Mail fehlt, sag mir, welche. Stelle Paketmeldungen
+ans Ende.
+....
+
+Fordere für denselben Zeitraum einen neuen Überblick an. Vergleiche die Reihenfolge mit der ersten Fassung. Im Lieferbeispiel sollte die Freitagsfrist zuerst kommen und der fehlende Termin weiterhin als unbekannt gekennzeichnet sein.
+
+[[schedule-the-briefing]]
+== Zeitplan für Montag bis Freitag ergänzen
+
+Wenn du mit dem Überblick zufrieden bist, wähle erneut *Plugin anpassen*. Entscheide, wann du ihn lesen möchtest und was passieren soll, wenn ein Morgen ausfällt.
+
+[.guide-input]
+.Beispiel für einen Änderungswunsch
+....
+Gib mir montags bis freitags um 8 Uhr in meiner
+Zeitzone einen Überblick in einem neuen Chat.
+Hole verpasste Läufe nicht nach, aber berücksichtige
+alle E-Mails seit dem letzten erfolgreichen geplanten
+Überblick. Zeig mir den Zeitraum. Lass Posteingang
+und Aufgaben unverändert.
+....
+
+Ein Rückblick auf 24 Stunden würde montags fast das ganze Wochenende auslassen. War Freitag der letzte erfolgreiche Lauf, sollte der Überblick am Montag mit diesem Zeitplan dort anknüpfen, wo er am Freitag aufgehört hat. Frag Situate, wie weit der erste Überblick zurückreicht, falls es das nicht erwähnt hat.
+
+[[check-the-schedule]]
+== Gerät auswählen und Zeitplan testen
+
+Wähle ein Gerät, auf dem du den Arbeitsbereich um 8 Uhr voraussichtlich geöffnet hast. Die E-Mail- und KI-Verbindungen müssen dort funktionieren, ohne dass du dich bei jedem Lauf anmelden musst.
+
+. Öffne *Aktivität* in der Seitenleiste oder unter *Alle Ansichten*. Suche deinen Morgenüberblick. Steht er unter *Kein Gerät ausgewählt*, klappe zuerst diese Gruppe auf.
+. Klappe den Überblick auf und prüfe Wochentage, Uhrzeit und Zeitzone. Öffne *Geräte*, wähle das Gerät und bei Änderungen *Speichern*. Möchtest du morgens nur einen Überblick, xref:manage-scheduled-work.adoc#find-a-schedule[wähle nur ein Gerät].
+. Wähle auf diesem Gerät *Jetzt ausführen*, um die geplante Version zu testen. Der nächste Termin verschiebt sich dadurch nicht.
+. Klappe *Verlauf* auf. Ist der Lauf beendet und ein Chat verknüpft, wähle *Unterhaltung öffnen*. Prüfe, ob der Überblick dort steht. Endete der Lauf ohne Gespräch, bitte Situate, das geplante Ergebnis in einen neuen Chat zu schreiben.
+
+Vergleiche nach dem ersten Wochenende den Montagsüberblick mit deinen Wochenendmails. Fehlt etwas, sag Situate, welche Nachricht du erwartet hast, und lass den Zeitraum prüfen. Bei verpassten oder fehlgeschlagenen Läufen hilft die xref:manage-scheduled-work.adoc#check-the-result[Erklärung der Statusangaben].
+
+[[use-supporting-documents]]
+== Einen fehlenden Liefertermin nachschlagen
+
+Hältst du Liefertermine in Projektnotizen oder Dokumenten fest, lass Situate dort nachsehen. Nenne zum Beispiel im Chat mit dem Überblick die Angebotsnummer des Lieferanten.
+
+[.guide-input]
+.Beispielnachricht
+....
+Findest du den vereinbarten Liefertermin für Q-184
+in meinen Notizen oder im ursprünglichen Angebot?
+Zeig mir die Fundstelle.
+....
+
+Öffne die Notiz oder das Angebot und vergleiche Datum und Angebotsnummer. Findet Situate den Dateinamen, kann aber das Angebot nicht lesen, frag nach dem nötigen Zugriff. Eine xref:understand-connections-and-sources.adoc#check-a-document-source[Dokumentquelle] kann eine Vorschau ermöglichen, ohne den Text im Chat bereitzustellen.
+
+[[prepare-mail-drafts]]
+== Bei Bedarf eine Antwort entwerfen
+
+Hast du den Termin geprüft, bitte Situate im selben Chat um einen Antwortentwurf. Möchtest du ihn in deiner E-Mail-App fertigstellen, kannst du xref:save-an-email-draft.adoc[einen Entwurf im Postfach speichern]. Halte diesen Schritt von der Morgenroutine getrennt. So entscheidest du, welche Nachrichten eine Antwort bekommen.
