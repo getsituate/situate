@@ -6,9 +6,9 @@ use ring::{
 };
 use situate_core::{
     content::sync_apply::{
-        ApplyError, prepare_fast_forward, prepare_resolved_addition, stage_file_resolution,
+        ApplyError, prepare_fast_forward, prepare_resolved_addition,
+        prepare_workspace_fast_forward, prepare_workspace_merge,
     },
-    sync_git_snapshot::stage_local_history,
     sync_mutation_journal::MutationJournal,
     sync_pack::StagedPack,
     sync_pin::{Pin, PinStore},
@@ -20,13 +20,13 @@ use crate::{
     sync_account::{
         client::Vault,
         download::{DownloadError, open_inventory, read_manifest_unit, release, stage_inventory},
-        portable::{MAX_STAGED_BYTES, PACK_LIMITS},
+        portable::MAX_STAGED_BYTES,
         recipient_keys,
         reconstruct::{DetachedWorkspace, ReconstructionError},
         records::{RecordError, Records},
         recovery::{RecoveryError, RecoveryTarget, key_handoff::KEY_VAULT, load_exchange_member},
         upload::{
-            PrepareError, SealContext, WorkspaceCapture, capture_open_workspace,
+            PrepareError, SealContext, WorkspaceCapture, capture_with_history,
             publication::{
                 NewPublication, PublicationAttempt, PublicationError, coordinate_selected,
             },
@@ -41,6 +41,7 @@ mod file_history;
 pub(in crate::sync_account) mod fingerprint;
 pub(crate) mod runtime;
 mod verified;
+mod workspace;
 pub(crate) use cursor::{ExactHead, Integrated};
 use cursor::{LocalResolution, Offer, ResolutionKind, Store};
 
@@ -92,14 +93,18 @@ impl OpenSession<'_> {
             .is_ok()
     }
 
-    fn capture(&self) -> Result<WorkspaceCapture, PrepareError> {
+    fn capture(
+        &self,
+        history: &mut situate_core::content::GitHistoryBasis,
+    ) -> Result<WorkspaceCapture, PrepareError> {
         // The selected history may be materialized for comparison outside the checkout.
-        capture_open_workspace(
+        capture_with_history(
             self.workspaces,
             self.window,
             self.authorization,
             self.quit_pending,
             &std::env::temp_dir(),
+            Some(history),
         )
     }
 }
@@ -187,15 +192,26 @@ pub(crate) struct Reconciliation {
     pub(crate) local_history: StagedPack,
     pub(in crate::sync_account) local_capture: WorkspaceCapture,
     pub(in crate::sync_account) identical_owner_exports: bool,
+    source_conflict: Option<situate_core::sync_portable_plugins::SourceConflict>,
 }
 
 #[derive(Default)]
 struct Caches {
     log: Option<verified::Cache>,
     files: Option<file_history::Basis>,
+    workspace: Option<workspace::Basis>,
+    history: situate_core::content::GitHistoryBasis,
+}
+
+struct SourceSelection {
+    base: Integrated,
+    local: situate_core::sync_reconciliation::OwnerStates,
+    incoming: Integrated,
+    selected: situate_core::plugins::sources::PackageRevision,
 }
 
 struct Poll<'a> {
+    choice: Option<&'a SourceSelection>,
     cache: &'a mut Caches,
     account_locator: Id,
     remote_only: bool,
@@ -211,7 +227,7 @@ async fn run(
     recipient_app: &str,
     poll: Poll<'_>,
 ) -> Result<Exchange, ExchangeError> {
-    exchange_bound(
+    Box::pin(exchange_bound(
         records,
         binding,
         session,
@@ -219,8 +235,19 @@ async fn run(
         Arc::new(KEY_VAULT),
         load_signing,
         poll,
-    )
+    ))
     .await
+}
+
+fn only_plugins_differ(
+    local: situate_core::sync_reconciliation::OwnerStates,
+    incoming: Integrated,
+) -> bool {
+    local.plugins != incoming.domains.plugins
+        && situate_core::sync_reconciliation::OwnerStates {
+            plugins: local.plugins,
+            ..incoming.domains
+        } == local
 }
 
 fn recheck_binding(binding: &OpenLinkedBinding) -> Result<(), ExchangeError> {
@@ -264,8 +291,33 @@ fn load_signing(
 #[derive(Default)]
 pub(in crate::sync_account) struct TestPoll {
     cache: Caches,
+    choice: Option<SourceSelection>,
     pub account_locator: Id,
     pub remote_only: bool,
+    pub pending: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(test)]
+impl TestPoll {
+    pub(in crate::sync_account) fn choose_source(
+        &mut self,
+        review: &Reconciliation,
+        keep_local: bool,
+    ) {
+        let conflict = review.source_conflict.as_ref().unwrap();
+        assert_eq!(conflict.changed_paths, ["SKILL.md"]);
+        self.choice = Some(SourceSelection {
+            base: review.base.unwrap(),
+            local: review.local_domains,
+            incoming: review.incoming_head,
+            selected: if keep_local {
+                &conflict.local
+            } else {
+                &conflict.incoming
+            }
+            .clone(),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -301,7 +353,7 @@ pub(in crate::sync_account) async fn exchange_with_poll(
     tick: &mut TestPoll,
 ) -> Result<Exchange, ExchangeError> {
     let binding = session.resolve(location.0, location.1)?;
-    exchange_bound(
+    Box::pin(exchange_bound(
         records,
         &binding,
         session,
@@ -309,12 +361,16 @@ pub(in crate::sync_account) async fn exchange_with_poll(
         vault,
         signing,
         Poll {
+            choice: tick.choice.as_ref(),
             cache: &mut tick.cache,
             account_locator: tick.account_locator,
             remote_only: tick.remote_only,
-            pending_work: &|| {},
+            pending_work: &|| {
+                tick.pending
+                    .store(true, std::sync::atomic::Ordering::Relaxed)
+            },
         },
-    )
+    ))
     .await
 }
 
@@ -334,6 +390,14 @@ async fn exchange_bound(
     let cursor = Arc::new(Store::acquire(data, target.pin_scope())?);
     let mut state = cursor.load()?;
     let pending = MutationJournal::open(data, target.binding)?.pending()?;
+    if poll.choice.is_some()
+        && (pending.is_some()
+            || state.receiving.is_some()
+            || state.resolution.is_some()
+            || state.offered.is_some())
+    {
+        return Err(ExchangeError::Apply(ApplyError::Stale));
+    }
     if pending.is_some() {
         (poll.pending_work)();
     }
@@ -348,7 +412,14 @@ async fn exchange_bound(
         .select_session(target.scope.service)
         .await?;
     check_owner(target, identity)?;
+    let owner = verified::Owner {
+        binding: target.pin_scope(),
+        authorization: session.authorization.identity(),
+        account_locator: poll.account_locator,
+        cursor: state,
+    };
     if pending.is_some() {
+        poll.cache.log = None;
         return publish(
             &records,
             data,
@@ -356,6 +427,7 @@ async fn exchange_bound(
             PublicationAttempt::Retry,
             cursor,
             &check,
+            (owner, &mut poll.cache.log),
         )
         .await;
     }
@@ -370,16 +442,10 @@ async fn exchange_bound(
         return Err(ExchangeError::Closed);
     }
     let capture = records
-        .prepare_unlocked(|| session.capture())
+        .prepare_unlocked(|| session.capture(&mut poll.cache.history))
         .await?
         .map_err(apply::capture_error)?;
     let previous_cache = poll.cache.log.take();
-    let owner = verified::Owner {
-        binding: target.pin_scope(),
-        authorization: session.authorization.identity(),
-        account_locator: poll.account_locator,
-        cursor: state,
-    };
     let seed = previous_cache.and_then(|cache| cache.take(&owner));
     let (member, key) = load_exchange_member(&records, vault, data, target, seed)
         .await
@@ -391,73 +457,87 @@ async fn exchange_bound(
         .ok_or(ExchangeError::RemoteHeadMissing)?;
     let head = log.head().ok_or(ExchangeError::RemoteHeadMissing)?;
     let remote = ExactHead::new(pin.epoch.get(), head);
+    // A verified successor is pending even if the manifest or pack transfer fails.
+    let remote_pending = state.integrated.is_some_and(|base| base.head != remote);
+    if remote_pending {
+        (poll.pending_work)();
+    }
     let bytes = read_manifest_unit(&records, log)
         .await
         .map_err(download_error)?;
     let inventory = open_inventory(&context, &key.content_key, &bytes, MAX_STAGED_BYTES)
         .map_err(ExchangeError::Download)?;
-    let mut incoming = Integrated {
-        head: remote,
-        domains: fingerprint::manifest(inventory.manifest())?,
-    };
     let local = fingerprint::capture(&capture.snapshot);
+    let mut git = None;
+    let incoming = if head.git_target().is_some() {
+        if let Some(known) = state
+            .integrated
+            .filter(|i| i.head == remote && i.domains == local)
+        {
+            known
+        } else {
+            let stage = workspace::stage(
+                &records,
+                data,
+                log,
+                pin,
+                &inventory,
+                poll.cache.workspace.take(),
+            )
+            .await?;
+            let incoming = stage.git.integrated(remote);
+            git = Some(stage);
+            incoming
+        }
+    } else {
+        Integrated {
+            head: remote,
+            domains: fingerprint::manifest(inventory.manifest())?,
+        }
+    };
     let source = session
         .authorization
         .sync_capture_root()
         .map_err(apply::capture_error)?;
-    let before_projection = state;
-    if let Some(legacy) = situate_core::plugins::device_activation::legacy_projection(&source)
-        .map_err(io::Error::other)?
-    {
-        state.project_plugins(legacy);
-    }
-    let wire = incoming.domains.plugins;
-    let mut staged = None;
-    // The local capture is already in portable v1 form. Exact equality needs
-    // no extra download, even for an old manifest that used the same bytes.
-    if wire != local.plugins {
-        let projection = match state.plugin_projection.filter(|known| known.wire == wire) {
-            Some(known) => known,
-            None => {
-                let pending =
-                    stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
-                        .await
-                        .map_err(download_error)?;
-                let (pending, projection) = records
-                    .prepare_selected(move || {
-                        let mut pending = pending;
-                        let projection = pending
-                            .plugin_projection()
-                            .map_err(ExchangeError::Reconstruction)?;
-                        Ok::<_, ExchangeError>((pending, projection))
-                    })
-                    .await??;
-                staged = Some(pending);
-                projection
-            }
-        };
-        state.project_plugins(projection);
-        state.plugin_projection = Some(projection);
-        incoming.domains.plugins = projection.portable;
-    }
     if !check() {
         return Err(ExchangeError::Closed);
-    }
-    if state != before_projection {
-        cursor.save(state)?;
     }
     // Capture rejects a partially applied workspace before this exact preimage check.
     if state.discard_unapplied_resolution(local) {
         cursor.save(state)?;
     }
-    if local != incoming.domains || state.integrated.is_some_and(|base| base != incoming) {
+    if !remote_pending
+        && (local != incoming.domains || state.integrated.is_some_and(|base| base != incoming))
+    {
         (poll.pending_work)();
     }
     let checkpoint = || apply::Checkpoint {
         cursor: &cursor,
         old: state,
         pin,
+        history: None,
     };
+    if let Some(choice) = poll.choice {
+        if choice.local != local
+            || choice.incoming != incoming
+            || state.integrated != Some(choice.base)
+            || !choice.base.head.precedes(remote, log)
+            || !only_plugins_differ(local, incoming)
+        {
+            return Err(ExchangeError::Apply(ApplyError::Stale));
+        }
+        let stage = git.ok_or(ExchangeError::Apply(ApplyError::Stale))?;
+        let installed = apply::choose_source(
+            &session,
+            binding,
+            checkpoint(),
+            &capture,
+            choice,
+            &stage.git.records.plugins,
+        )?;
+        poll.cache.workspace = stage.retain();
+        return Ok(Exchange::PluginIntegrated { id: installed });
+    }
     let receive_target_known =
         |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
     if let Some(mut intent) = state.resolution.filter(|intent| {
@@ -467,33 +547,28 @@ async fn exchange_bound(
             // Confirm the installed owner without acknowledging a superseded revision.
             intent.partial_base = Some(intent.partial_base.unwrap_or(intent.predecessor.domains));
         }
-        let result = apply::resume_portable(&session, binding, checkpoint(), &capture, intent)?;
-        if cursor
-            .load()
-            .is_ok_and(|state| state.integrated == Some(incoming))
-        {
-            release(
-                &records,
-                staged.as_ref().and_then(|revision| revision.lease),
-            )
-            .await;
+        let mut receive = checkpoint();
+        if intent.predecessor == incoming {
+            receive.history = git.as_ref().map(|stage| &stage.git.history);
         }
+        let result = apply::resume_portable(&session, binding, receive, &capture, intent)?;
         return Ok(result);
     }
     if state
         .receiving
         .is_some_and(|progress| !receive_target_known(progress.target))
-        || state
-            .resolution
-            .is_some_and(|intent| intent.kind != ResolutionKind::Files)
+        || state.resolution.is_some_and(|intent| {
+            intent.kind != ResolutionKind::Files
+                && !(intent.kind == ResolutionKind::PluginChoice
+                    && state.can_publish_resolution(incoming, local))
+        })
     {
         return Err(ExchangeError::ApplyInterrupted);
     }
     if state.integrated != Some(incoming) && !state.can_publish_resolution(incoming, local) {
         let same_history = local.files == incoming.domains.files;
         if !same_history
-            && staged.is_none()
-            && wire == local.plugins
+            && incoming.domains.plugins == local.plugins
             && state.receiving.is_none()
             && state.resolution.is_none()
             && state.offered.is_none()
@@ -512,50 +587,87 @@ async fn exchange_bound(
             {
                 return Err(ExchangeError::WorkspaceMismatch);
             }
-            let (stage, lease) = file_history::stage(
-                &records,
-                data,
-                log,
-                &inventory,
-                base.head,
-                poll.cache.files.take(),
-            )
-            .await?;
-            match prepare_fast_forward(&capture.snapshot.git, &stage.history) {
-                Ok(plan) => {
-                    let intent =
-                        fingerprint::receive_steps(base.domains, local, incoming, incoming.domains)
-                            .next()
-                            .expect("only the file owner changed");
-                    apply::install_fast_forward(
-                        &session,
-                        binding,
-                        checkpoint(),
-                        &capture,
-                        intent,
-                        plan,
-                    )?;
-                    poll.cache.files = file_history::Basis::retain(
-                        incoming.head,
-                        &inventory.manifest().packs,
-                        stage,
-                    );
-                    release(&records, Some(lease)).await;
-                    return Ok(Exchange::Integrated);
+            if let Some(stage) = &git {
+                match prepare_workspace_fast_forward(&capture.snapshot.git, &stage.git.history) {
+                    Ok(plan) => {
+                        let intent = fingerprint::receive_steps(
+                            base.domains,
+                            local,
+                            incoming,
+                            incoming.domains,
+                        )
+                        .next()
+                        .expect("only the file owner changed");
+                        apply::install_fast_forward(
+                            &session,
+                            binding,
+                            apply::Checkpoint {
+                                history: Some(&stage.git.history),
+                                ..checkpoint()
+                            },
+                            &capture,
+                            intent,
+                            plan,
+                        )?;
+                        poll.cache.workspace = git.and_then(workspace::Stage::retain);
+                        return Ok(Exchange::Integrated);
+                    }
+                    Err(ApplyError::Unsupported | ApplyError::Stale) => {}
+                    Err(error) => return Err(apply::apply_error(error)),
                 }
-                Err(ApplyError::Unsupported | ApplyError::Stale) => {
-                    release(&records, Some(lease)).await
+            } else {
+                let (stage, lease) = file_history::stage(
+                    &records,
+                    data,
+                    log,
+                    &inventory,
+                    base.head,
+                    poll.cache.files.take(),
+                )
+                .await?;
+                match prepare_fast_forward(&capture.snapshot.git, &stage.history) {
+                    Ok(plan) => {
+                        let intent = fingerprint::receive_steps(
+                            base.domains,
+                            local,
+                            incoming,
+                            incoming.domains,
+                        )
+                        .next()
+                        .expect("only the file owner changed");
+                        apply::install_fast_forward(
+                            &session,
+                            binding,
+                            checkpoint(),
+                            &capture,
+                            intent,
+                            plan,
+                        )?;
+                        poll.cache.files = file_history::Basis::retain(
+                            incoming.head,
+                            &inventory.manifest().packs,
+                            stage,
+                        );
+                        release(&records, Some(lease)).await;
+                        return Ok(Exchange::Integrated);
+                    }
+                    Err(ApplyError::Unsupported | ApplyError::Stale) => {
+                        release(&records, Some(lease)).await
+                    }
+                    Err(error) => return Err(apply::apply_error(error)),
                 }
-                Err(error) => return Err(apply::apply_error(error)),
             }
         }
-        let staged = match staged {
-            Some(staged) => staged,
-            None => stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
-                .await
-                .map_err(download_error)?,
+        let staged = if git.is_none() {
+            Some(
+                stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
+                    .await
+                    .map_err(download_error)?,
+            )
+        } else {
+            None
         };
-        let lease = staged.lease;
+        let lease = staged.as_ref().and_then(|s| s.lease);
         let completed = async |result| {
             if cursor
                 .load()
@@ -572,9 +684,17 @@ async fn exchange_bound(
         }) == local;
         let (incoming_workspace, capture) = records
             .prepare_selected(move || {
-                let (incoming_workspace, _) = staged
-                    .reconstruct_for_comparison(&recipient_app, capture.snapshot.records.digests())
-                    .map_err(ExchangeError::Reconstruction)?;
+                let incoming_workspace = match (git, staged) {
+                    (Some(git), None) => git.detach(&recipient_app),
+                    (None, Some(staged)) => staged
+                        .reconstruct_for_comparison(
+                            &recipient_app,
+                            capture.snapshot.records.digests(),
+                        )
+                        .map(|pair| pair.0),
+                    _ => Err(ReconstructionError::Inventory),
+                }
+                .map_err(ExchangeError::Reconstruction)?;
                 Ok::<_, ExchangeError>((incoming_workspace, capture))
             })
             .await??;
@@ -584,6 +704,10 @@ async fn exchange_bound(
         if !check() {
             return Err(ExchangeError::Closed);
         }
+        let checkpoint = || apply::Checkpoint {
+            history: incoming_workspace.history.workspace(),
+            ..checkpoint()
+        };
         if let Some(base) = state.integrated
             && state.resolution.is_none()
             && base.head.same_epoch(incoming.head)
@@ -633,7 +757,11 @@ async fn exchange_bound(
             }
             if let Some(merged) = base.reconcile(local, incoming.domains) {
                 if merged == local {
-                    apply::integrate(&session, binding, checkpoint(), incoming, &capture, None)?;
+                    let mut receive = checkpoint();
+                    if !same_history {
+                        receive.history = None;
+                    }
+                    apply::integrate(&session, binding, receive, incoming, &capture, None)?;
                     return completed(Exchange::Unchanged).await;
                 }
                 for intent in fingerprint::receive_steps(base, local, incoming, merged) {
@@ -738,7 +866,7 @@ async fn exchange_bound(
                             )?;
                             Exchange::Integrated
                         }
-                        ResolutionKind::Files => unreachable!(),
+                        ResolutionKind::Files | ResolutionKind::PluginChoice => unreachable!(),
                     };
                     return completed(result).await;
                 }
@@ -783,16 +911,29 @@ async fn exchange_bound(
                 Err(error) => return Err(apply::apply_error(error)),
             }
         }
+        let offer_source = head.git_target().is_some()
+            && state.receiving.is_none()
+            && state.resolution.is_none()
+            && state.offered.is_none()
+            && state
+                .integrated
+                .is_some_and(|base| base.head.precedes(remote, log))
+            && only_plugins_differ(local, incoming);
         let inputs = records
             .prepare_selected(move || {
-                let pack = capture
+                let source_conflict = if offer_source {
+                    incoming_workspace
+                        .plugins
+                        .source_conflict(&source, &capture.snapshot.records.plugins)
+                        .map_err(PrepareError::Storage)?
+                } else {
+                    None
+                };
+                let local_history = capture
                     .snapshot
                     .git
-                    .export(PACK_LIMITS.pack_bytes)
+                    .stage_for_review()
                     .map_err(PrepareError::Content)?;
-                let local_history =
-                    stage_local_history(pack, capture.staging.path(), PACK_LIMITS.pack_bytes)
-                        .map_err(PrepareError::Content)?;
                 Ok::<_, PrepareError>(Box::new(Reconciliation {
                     base: state.integrated,
                     incoming_head: incoming,
@@ -801,6 +942,7 @@ async fn exchange_bound(
                     local_history,
                     local_capture: capture,
                     identical_owner_exports,
+                    source_conflict,
                 }))
             })
             .await?
@@ -813,30 +955,28 @@ async fn exchange_bound(
             && state.integrated.is_some()
             && state.resolution.is_none()
         {
-            let (inputs, resolved) = records
-                .prepare_selected(move || {
-                    let label = situate_core::messages::text(
-                        inputs.incoming.header.language()?,
-                        "native.content.conflictCopyName",
-                    );
-                    let resolved = stage_file_resolution(
+            let label = situate_core::messages::text(
+                inputs.incoming.header.language()?,
+                "native.content.conflictCopyName",
+            );
+            let capture = &inputs.local_capture.snapshot;
+            let resolved = records
+                .prepare_unlocked(|| {
+                    prepare_workspace_merge(
+                        &capture.git,
                         &inputs.local_history,
                         &inputs.incoming.history,
                         &label,
                         inputs.local_capture.staging.path(),
-                    );
-                    Ok::<_, io::Error>((inputs, resolved))
+                    )
                 })
-                .await??;
+                .await?;
             match resolved {
-                Ok(resolved) => {
-                    let capture = &inputs.local_capture.snapshot;
-                    let plan = prepare_fast_forward(&capture.git, &resolved)
-                        .map_err(apply::apply_error)?;
+                Ok((plan, proof)) => {
                     let resolution = LocalResolution {
                         predecessor: incoming,
                         before: local,
-                        after: fingerprint::with_roots(capture, resolved.roots()),
+                        after: fingerprint::with_roots(capture, plan.roots()),
                         kind: ResolutionKind::Files,
                         partial_base: None,
                     };
@@ -844,11 +984,9 @@ async fn exchange_bound(
                         cursor: &cursor,
                         old: state,
                         pin,
+                        history: None,
                     };
-                    let proof = resolved
-                        .resolved_addition(resolved.roots().active)
-                        .ok_or(ExchangeError::Apply(ApplyError::Stale))?;
-                    let files = preserved_files(proof);
+                    let files = preserved_files(&proof);
                     apply::resolve_locally(
                         &session,
                         binding,
@@ -857,6 +995,15 @@ async fn exchange_bound(
                         plan,
                         resolution,
                     )?;
+                    // Publication must recheck the same signed predecessor.
+                    // Keep its verified packs instead of fetching the entire
+                    // workspace again immediately after applying a merge.
+                    poll.cache.workspace = workspace::Stage::retain_comparison(
+                        inputs.incoming,
+                        pin,
+                        remote,
+                        &inventory.manifest().packs,
+                    );
                     return Ok(Exchange::Resolved(files));
                 }
                 Err(ApplyError::Unsupported | ApplyError::Stale) => {
@@ -867,9 +1014,9 @@ async fn exchange_bound(
         }
         return Ok(Exchange::Reconcile(inputs));
     }
-    if local == incoming.domains {
-        if state.integrated == Some(incoming) {
-            release(&records, staged.and_then(|revision| revision.lease)).await;
+    if local == incoming.domains && !state.can_publish_resolution(incoming, local) {
+        if let Some(stage) = git {
+            poll.cache.workspace = stage.retain();
         }
         if let Some(cache) = verified::Cache::retain(
             verified::Owner {
@@ -896,22 +1043,28 @@ async fn exchange_bound(
         let data = data.to_owned();
         let previous = inventory.manifest().clone();
         let context = (pin.epoch, key.content_key, target.scope);
-        records
-            .prepare_selected(move || {
-                capture.seal_after(
-                    SealContext {
-                        scope: context.2,
-                        epoch: context.0,
-                        content_key: &context.1,
-                        revision,
-                        parent: Some(remote.revision),
-                    },
-                    &data,
-                    &previous,
-                )
+        let prepared = records
+            .prepare_unlocked(|| {
+                let ctx = SealContext {
+                    scope: context.2,
+                    epoch: context.0,
+                    content_key: &context.1,
+                    revision,
+                    parent: Some(remote.revision),
+                };
+                match &git {
+                    Some(stage) => capture.seal_workspace(
+                        ctx,
+                        &data,
+                        MAX_STAGED_BYTES,
+                        Some((&previous, &stage.git.history)),
+                    ),
+                    None => capture.seal_after(ctx, &data, &previous),
+                }
             })
-            .await?
-            .map_err(ExchangeError::Capture)?
+            .await;
+        poll.cache.workspace = git.and_then(workspace::Stage::retain);
+        prepared?.map_err(ExchangeError::Capture)?
     };
     if !check() {
         return Err(ExchangeError::Closed);
@@ -933,7 +1086,16 @@ async fn exchange_bound(
         prepared,
         signing: &signing,
     }));
-    publish(&records, data, target, attempt, cursor, &check).await
+    publish(
+        &records,
+        data,
+        target,
+        attempt,
+        cursor,
+        &check,
+        (owner, &mut poll.cache.log),
+    )
+    .await
 }
 
 pub(in crate::sync_account) fn record_installed_baseline(
@@ -991,6 +1153,7 @@ pub(in crate::sync_account) async fn publish_first(
         move |epoch, entry| cursor.confirm(epoch.get(), entry),
     )
     .await
+    .map(|(entry, _)| entry)
 }
 
 async fn publish(
@@ -1000,7 +1163,9 @@ async fn publish(
     attempt: PublicationAttempt<'_>,
     cursor: Arc<Store>,
     check: &impl Fn() -> bool,
+    (mut owner, cache): (verified::Owner, &mut Option<verified::Cache>),
 ) -> Result<Exchange, ExchangeError> {
+    let confirmation = cursor.clone();
     match coordinate_selected(
         records,
         data,
@@ -1008,11 +1173,15 @@ async fn publish(
         attempt,
         check,
         |_, _| {},
-        move |epoch, entry| cursor.confirm(epoch.get(), entry),
+        move |epoch, entry| confirmation.confirm(epoch.get(), entry),
     )
     .await
     {
-        Ok(_) => Ok(Exchange::Published),
+        Ok((_, member)) => {
+            owner.cursor = cursor.load()?;
+            *cache = verified::Cache::retain(owner, member);
+            Ok(Exchange::Published)
+        }
         Err(PublicationError::Rejected(ReservationRejection::StaleState)) => {
             Ok(Exchange::RemoteAdvanced)
         }
@@ -1081,7 +1250,6 @@ fn download_error(error: DownloadError) -> ExchangeError {
     }
 }
 
-#[cfg(test)]
 pub(in crate::sync_account) fn read_integrated(
     data: &Path,
     scope: situate_core::sync_pin::PinScope,

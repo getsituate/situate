@@ -30,6 +30,11 @@ pub(crate) enum Action {
         selected: Selection,
         key: String,
     },
+    OpenExisting {
+        email: String,
+        selected: Selection,
+        binding: Uuid,
+    },
     Retire {
         email: String,
         selected: Selection,
@@ -40,6 +45,8 @@ pub(crate) enum Action {
         parent: String,
         name: String,
         destination: String,
+        #[serde(rename = "separateFrom")]
+        separate_from: Option<Uuid>,
     },
 }
 
@@ -63,6 +70,11 @@ pub(crate) enum Reply {
     #[cfg(target_os = "macos")]
     Access {
         unlocked: bool,
+    },
+    #[cfg(target_os = "macos")]
+    Existing {
+        binding: Uuid,
+        folder: String,
     },
     #[cfg(target_os = "macos")]
     ApprovalPending,

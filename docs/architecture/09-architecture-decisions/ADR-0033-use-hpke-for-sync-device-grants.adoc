@@ -1,5 +1,5 @@
-[[adr-0029]]
-= ADR-0029: Use HPKE for synchronization device grants
+[[adr-0033]]
+= ADR-0033: Use HPKE for synchronization device grants
 :lang: en
 
 ifndef::architecture-repository-root[]

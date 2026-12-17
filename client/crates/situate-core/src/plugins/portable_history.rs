@@ -4,8 +4,11 @@ use git2::{ObjectType, Odb, Oid, Repository};
 use sha1collisiondetection::Sha1CD;
 use std::{collections::HashSet, io, str};
 
-const MIGRATION_REFS: &str = "refs/situate/migrations/plugin-manifests/";
+pub(super) const MIGRATION_REFS: &str = "refs/situate/migrations/plugin-manifests/";
 
+pub(super) const HEAD: &[u8] = b"ref: refs/heads/main\n";
+pub(super) const CONFIG: &[u8] =
+    b"[core]\n\tbare = true\n\trepositoryformatversion = 0\n\tfsyncObjectFiles = true\n";
 const MAX_INFLATED_OBJECT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,81 +52,8 @@ pub(super) fn validate(
 ) -> io::Result<(Repository, Oid)> {
     let prefix = format!("{history}/");
     let invalid = || invalid("Unsupported plugin history");
-    let read = |name| {
-        files
-            .get(format!("{prefix}{name}").as_str())
-            .copied()
-            .flatten()
-            .ok_or_else(invalid)
-    };
-    if read("HEAD")? != b"ref: refs/heads/main\n" {
-        return Err(invalid());
-    }
-    let head = parse_ref(read("refs/heads/main")?)?;
-    validate_config(read("config")?)?;
-    for (name, hash) in [
-        ("description", "9635f1b7e12c045212819dd934d809ef07efa2f4"),
-        ("info/exclude", "dd24b7ecc7abe42c13b544f8d4c67a703ed525b4"),
-        (
-            "hooks/README.sample",
-            "9f2aa636543e528d2a59ed0468332a63b479479c",
-        ),
-    ] {
-        if let Some(Some(bytes)) = files.get(format!("{prefix}{name}").as_str())
-            && digest(bytes)? != Oid::from_str(hash).map_err(io::Error::other)?
-        {
-            return Err(invalid());
-        }
-    }
-
-    // Validate loose objects without opening repository config or resolving alternates.
-    let odb = Odb::new().map_err(io::Error::other)?;
-    let _memory = odb.add_new_mempack_backend(1).map_err(io::Error::other)?;
-    let mut objects = 0;
-    let mut inflated = vec![0; MAX_INFLATED_OBJECT + 1];
-    let object_prefix = format!("{prefix}objects/");
-    for (&path, bytes) in files {
-        let Some((name, bytes)) = path.strip_prefix(&object_prefix).zip(*bytes) else {
-            continue;
-        };
-        let mut decoder = Decompress::new(true);
-        let limit = inflated.len().min(remaining.saturating_add(1));
-        if decoder
-            .decompress(bytes, &mut inflated[..limit], FlushDecompress::Finish)
-            .map_err(|_| invalid())?
-            != Status::StreamEnd
-            || decoder.total_in() != bytes.len() as u64
-        {
-            return Err(invalid());
-        }
-        let len = decoder.total_out() as usize;
-        if len > MAX_INFLATED_OBJECT || len > *remaining {
-            return Err(invalid());
-        }
-        *remaining -= len;
-        let raw = &inflated[..len];
-        let nul = raw.iter().position(|&b| b == 0).ok_or_else(invalid)?;
-        let data = &raw[nul + 1..];
-        let (kind, size) = str::from_utf8(&raw[..nul])
-            .ok()
-            .and_then(|header| header.split_once(' '))
-            .ok_or_else(invalid)?;
-        let kind = match kind {
-            "commit" => ObjectType::Commit,
-            "tree" => ObjectType::Tree,
-            "blob" if scope != Scope::Text || str::from_utf8(data).is_ok() => ObjectType::Blob,
-            _ => return Err(invalid()),
-        };
-        let id = Oid::from_str(&name.replace('/', "")).map_err(|_| invalid())?;
-        if size != data.len().to_string()
-            || digest(raw)? != id
-            || odb.write(kind, data).map_err(io::Error::other)? != id
-        {
-            return Err(invalid());
-        }
-        objects += 1;
-    }
-    let repo = Repository::from_odb(odb).map_err(io::Error::other)?;
+    let head = validate_controls(files, history)?;
+    let (repo, objects) = loose_objects(files, history, scope, remaining)?;
     let directory = format!("{prefix}{MIGRATION_REFS}");
     let mut migrated = Vec::new();
     for (&path, &bytes) in files {
@@ -176,7 +106,99 @@ pub(super) fn validate(
     Ok((repo, head))
 }
 
-fn parse_ref(bytes: &[u8]) -> io::Result<Oid> {
+pub(super) fn validate_controls(files: &Entries<'_>, history: &str) -> io::Result<Oid> {
+    let prefix = format!("{history}/");
+    let invalid = || invalid("Unsupported plugin history");
+    let read = |name| {
+        files
+            .get(format!("{prefix}{name}").as_str())
+            .copied()
+            .flatten()
+            .ok_or_else(invalid)
+    };
+    if read("HEAD")? != HEAD {
+        return Err(invalid());
+    }
+    let head = parse_ref(read("refs/heads/main")?)?;
+    validate_config(read("config")?)?;
+    for (name, hash) in [
+        ("description", "9635f1b7e12c045212819dd934d809ef07efa2f4"),
+        ("info/exclude", "dd24b7ecc7abe42c13b544f8d4c67a703ed525b4"),
+        (
+            "hooks/README.sample",
+            "9f2aa636543e528d2a59ed0468332a63b479479c",
+        ),
+    ] {
+        if let Some(Some(bytes)) = files.get(format!("{prefix}{name}").as_str())
+            && digest(bytes)? != Oid::from_str(hash).map_err(io::Error::other)?
+        {
+            return Err(invalid());
+        }
+    }
+
+    Ok(head)
+}
+
+pub(super) fn loose_objects(
+    files: &Entries<'_>,
+    history: &str,
+    scope: Scope,
+    remaining: &mut usize,
+) -> io::Result<(Repository, usize)> {
+    let invalid = || invalid("Unsupported plugin history object");
+    let prefix = format!("{history}/");
+    // Validate loose objects without opening repository config or resolving alternates.
+    let odb = Odb::new().map_err(io::Error::other)?;
+    let _memory = odb.add_new_mempack_backend(1).map_err(io::Error::other)?;
+    let mut objects = 0;
+    let mut inflated = vec![0; MAX_INFLATED_OBJECT + 1];
+    let object_prefix = format!("{prefix}objects/");
+    for (&path, bytes) in files {
+        let Some((name, bytes)) = path.strip_prefix(&object_prefix).zip(*bytes) else {
+            continue;
+        };
+        let mut decoder = Decompress::new(true);
+        let limit = inflated.len().min(remaining.saturating_add(1));
+        if decoder
+            .decompress(bytes, &mut inflated[..limit], FlushDecompress::Finish)
+            .map_err(|_| invalid())?
+            != Status::StreamEnd
+            || decoder.total_in() != bytes.len() as u64
+        {
+            return Err(invalid());
+        }
+        let len = decoder.total_out() as usize;
+        if len > MAX_INFLATED_OBJECT || len > *remaining {
+            return Err(invalid());
+        }
+        *remaining -= len;
+        let raw = &inflated[..len];
+        let nul = raw.iter().position(|&b| b == 0).ok_or_else(invalid)?;
+        let data = &raw[nul + 1..];
+        let (kind, size) = str::from_utf8(&raw[..nul])
+            .ok()
+            .and_then(|header| header.split_once(' '))
+            .ok_or_else(invalid)?;
+        let kind = match kind {
+            "commit" => ObjectType::Commit,
+            "tree" => ObjectType::Tree,
+            "blob" if scope != Scope::Text || str::from_utf8(data).is_ok() => ObjectType::Blob,
+            _ => return Err(invalid()),
+        };
+        let id = Oid::from_str(&name.replace('/', "")).map_err(|_| invalid())?;
+        if size != data.len().to_string()
+            || digest(raw)? != id
+            || odb.write(kind, data).map_err(io::Error::other)? != id
+        {
+            return Err(invalid());
+        }
+        objects += 1;
+    }
+    let repo = Repository::from_odb(odb).map_err(io::Error::other)?;
+    Ok((repo, objects))
+}
+
+pub(super) fn parse_ref(bytes: &[u8]) -> io::Result<Oid> {
     let text =
         str::from_utf8(bytes).map_err(|_| invalid("Unsupported plugin history reference"))?;
     let value = text
@@ -268,7 +290,7 @@ fn digest(bytes: &[u8]) -> io::Result<Oid> {
     Oid::from_bytes(&digest).map_err(io::Error::other)
 }
 
-fn validate_config(bytes: &[u8]) -> io::Result<()> {
+pub(super) fn validate_config(bytes: &[u8]) -> io::Result<()> {
     let invalid = || invalid("Unsupported plugin history configuration");
     let mut lines = str::from_utf8(bytes).map_err(|_| invalid())?.lines();
     if lines.next() != Some("[core]") {

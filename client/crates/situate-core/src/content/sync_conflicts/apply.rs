@@ -2,11 +2,13 @@ use super::{
     ComparedEntry, ConflictPlan, ConflictRevisions, EntryComparison, EntryKind, EntryVersion,
     Proposal, ReviewReason, leaf_versions, plan_conflicts, tree_image, verified_blob,
 };
+#[cfg(test)]
+use crate::sync_git_snapshot::ACTIVE_REF;
 use crate::{
     content::{
         ContentError, git_snapshot::portable_name, lineage::write_image, paths, sync_name_key,
     },
-    sync_git_snapshot::{ACTIVE_REF, staging_parent},
+    sync_git_snapshot::staging_parent,
 };
 use git2::{Oid, Repository, RepositoryInitOptions, Tree};
 use std::{
@@ -69,10 +71,6 @@ pub struct StagedConflictTree {
     _directory: tempfile::TempDir,
     tree: Oid,
     revisions: ConflictRevisions,
-    selects_incoming: bool,
-    preserves_local_lineage: bool,
-    rewrote_identities: bool,
-    writes: BTreeSet<String>,
 }
 
 impl StagedConflictTree {
@@ -107,7 +105,6 @@ pub fn prepare_conflict_tree(
         reviewed,
         &confirmed.entries,
         false,
-        BTreeSet::new(),
         private_staging,
     )
 }
@@ -118,8 +115,8 @@ fn verify_review(
     reviewed: &ConflictPlan,
 ) -> Result<(), PreparationError> {
     let revisions = reviewed.revisions;
-    if local.find_reference(ACTIVE_REF)?.target() != Some(revisions.local)
-        || incoming.find_reference(ACTIVE_REF)?.target() != Some(revisions.incoming)
+    if crate::content::git_storage::file_head(local)?.target() != Some(revisions.local)
+        || crate::content::git_storage::file_head(incoming)?.target() != Some(revisions.incoming)
         || plan_conflicts(local, revisions.local, incoming, revisions.incoming)? != *reviewed
     {
         return Err(PreparationError::StaleReview);
@@ -133,24 +130,10 @@ fn prepare_verified_tree(
     reviewed: &ConflictPlan,
     resolutions: &[Resolution],
     regenerate_ids: bool,
-    writes: BTreeSet<String>,
     private_staging: &Path,
 ) -> Result<StagedConflictTree, PreparationError> {
-    let (layout, selects_incoming, preserves_local_lineage) = reviewed_layout(
-        local,
-        incoming,
-        reviewed,
-        resolutions,
-        regenerate_ids,
-        &writes,
-    )?;
-    layout.stage(
-        reviewed.revisions,
-        selects_incoming,
-        preserves_local_lineage,
-        writes,
-        private_staging,
-    )
+    let layout = reviewed_layout(local, incoming, reviewed, resolutions, regenerate_ids)?;
+    layout.stage(reviewed.revisions, private_staging)
 }
 
 fn reviewed_layout<'a>(
@@ -159,8 +142,7 @@ fn reviewed_layout<'a>(
     reviewed: &'a ConflictPlan,
     resolutions: &[Resolution],
     regenerate_ids: bool,
-    writes: &BTreeSet<String>,
-) -> Result<(Layout<'a>, bool, bool), PreparationError> {
+) -> Result<Layout<'a>, PreparationError> {
     let revisions = reviewed.revisions;
     let mut choices = BTreeMap::new();
     for resolution in resolutions {
@@ -251,7 +233,6 @@ fn reviewed_layout<'a>(
                         layout
                             .blobs
                             .insert(blob, BlobSource::Generated(Cow::Owned(bytes)));
-                        layout.rewrote_identities = true;
                         continue;
                     }
                 }
@@ -259,31 +240,7 @@ fn reviewed_layout<'a>(
             layout.add(copy, Some(incoming))?;
         }
     }
-    let selects_incoming = choices
-        .values()
-        .all(|choice| matches!(choice, Choice::Incoming));
-    let preserves_local_lineage =
-        reviewed
-            .entries
-            .iter()
-            .enumerate()
-            .all(|(entry, row)| match &row.proposal {
-                Proposal::Remove => matches!(row.local, ComparedEntry::Absent),
-                Proposal::Reuse(selected) => match &row.local {
-                    ComparedEntry::Present(local) => {
-                        selected == local
-                            || writes.contains(&local.path) && selected.path == local.path
-                    }
-                    ComparedEntry::Absent => true,
-                    ComparedEntry::Unproven => false,
-                },
-                Proposal::MergedText { path, .. } => writes.contains(path),
-                Proposal::Review(_) => match choices[&entry] {
-                    Choice::Local | Choice::KeepBoth { .. } => true,
-                    Choice::Incoming => matches!(row.local, ComparedEntry::Absent),
-                },
-            });
-    Ok((layout, selects_incoming, preserves_local_lineage))
+    Ok(layout)
 }
 
 struct Inputs<'a> {
@@ -387,7 +344,6 @@ struct Layout<'a> {
     folded: BTreeMap<String, String>,
     selected: BTreeSet<String>,
     blobs: BTreeMap<Oid, BlobSource<'a>>,
-    rewrote_identities: bool,
 }
 
 impl<'a> Layout<'a> {
@@ -454,9 +410,6 @@ impl<'a> Layout<'a> {
     fn stage(
         self,
         revisions: ConflictRevisions,
-        selects_incoming: bool,
-        preserves_local_lineage: bool,
-        writes: BTreeSet<String>,
         parent: &Path,
     ) -> Result<StagedConflictTree, PreparationError> {
         let directory = tempfile::tempdir_in(staging_parent(parent)?)?;
@@ -484,10 +437,6 @@ impl<'a> Layout<'a> {
             _directory: directory,
             tree,
             revisions,
-            selects_incoming,
-            preserves_local_lineage,
-            rewrote_identities: self.rewrote_identities,
-            writes,
         })
     }
 }

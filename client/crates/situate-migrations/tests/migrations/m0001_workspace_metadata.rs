@@ -36,7 +36,7 @@ fn bootstrap_and_conversion_preserve_opaque_managed_bytes_and_user_files() {
         serde_json::from_slice(&fs::read(managed.join("migrations.json")).unwrap()).unwrap();
     assert_eq!(
         metadata,
-        serde_json::json!({"minimumAppVersion":"2026.11.27","lastAppliedMigration":3,"minimumReaderEpoch":3})
+        serde_json::json!({"minimumAppVersion":"2026.12.39","lastAppliedMigration":4,"minimumReaderEpoch":4})
     );
     let conversation: serde_json::Value = serde_json::from_slice(
         &fs::read(managed.join("conversations/fixture/metadata.json")).unwrap(),

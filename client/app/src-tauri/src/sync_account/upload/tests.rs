@@ -220,11 +220,12 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
     let git = history(source.path(), data.path());
     let marker = source.path().join(".situate");
     let identity = br#"{"version":1,"id":"1d44dd21-3194-42cc-bb00-a2a8e77456ca"}"#;
-    let compatibility = br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#;
+    let compatibility =
+        br#"{"minimumAppVersion":"2026.12.39","minimumReaderEpoch":4,"lastAppliedMigration":4}"#;
     fs::write(marker.join("workspace.json"), identity).unwrap();
     fs::write(marker.join("migrations.json"), compatibility).unwrap();
     drop(git);
-    let version = "2026.12.4";
+    let version = "2026.12.39";
     drop(situate_migrations::prepare(source.path()).unwrap());
     let workspace = source.path().canonicalize().unwrap();
     let storage = Storage::open(&workspace, "test-workspace").unwrap();
@@ -353,6 +354,7 @@ fn reconstruct_example(
     let received = StagedRevision {
         scope: *log.scope(),
         checkpoint: LogPin { counter, hash },
+        git_targets: log.git_targets().to_vec(),
         pin,
         head: log.head().unwrap().clone(),
         manifest,

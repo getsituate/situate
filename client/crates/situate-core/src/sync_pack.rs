@@ -20,7 +20,19 @@ pub(crate) use materialize::materialize_decoded_packs;
 pub use materialize::{MaterializedPack, materialize_decoded_pack};
 mod graph;
 
-pub(crate) use ordinary_writer::{export_selected_objects, export_verified_ordinary_objects};
+// Independent fixtures share the process's single authenticated decoder slot.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn decode_fixture() -> std::sync::MutexGuard<'static, ()> {
+    static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DECODER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) use ordinary_writer::{
+    copy_local_objects, export_selected_objects, export_verified_ordinary_objects,
+    export_workspace_ranges,
+};
 pub use preflight::{PackObjectKind, PackPreflight, PackPreflightLimits, preflight_ordinary_pack};
 pub use worker::{preflight_authenticated_pack_isolated, run_pack_preflight_worker};
 
@@ -32,6 +44,9 @@ fn write_loose_header(mut output: impl Write, kind: PackObjectKind, bytes: u64) 
     };
     write!(output, "{name} {bytes}\0")
 }
+
+/// Total private pack storage available to one workspace transfer.
+pub const WORKSPACE_STORAGE_BYTES: u64 = 1_000_000_000;
 
 const MAX_PACK_OBJECTS: usize = 1_000_000;
 const PACK_V2: &[u8; 8] = b"PACK\0\0\0\x02";
@@ -195,7 +210,34 @@ pub struct StagedPack {
     _directory: tempfile::TempDir,
 }
 
+// Only packs generated locally from selected, hash-checked objects have
+// this type. Never index a downloaded pack or accept a peer's index here.
+pub(crate) fn index_local_pack(repo: &Repository, mut pack: LocalPack) -> io::Result<()> {
+    let mut indexer = Indexer::new(None, &repo.path().join("objects/pack"), 0o600, false)
+        .map_err(io::Error::other)?;
+    io::copy(&mut pack, &mut indexer)?;
+    indexer.commit().map_err(invalid_pack)?;
+    repo.odb()
+        .and_then(|db| db.refresh())
+        .map_err(io::Error::other)
+}
+
 impl StagedPack {
+    pub(crate) fn for_review(private: &Path) -> io::Result<Self> {
+        let directory = tempfile::tempdir_in(private)?;
+        let repository = Repository::init_opts(
+            directory.path(),
+            RepositoryInitOptions::new()
+                .bare(true)
+                .external_template(false),
+        )
+        .map_err(io::Error::other)?;
+        Ok(Self {
+            repository,
+            _directory: directory,
+        })
+    }
+
     pub fn repository(&self) -> &Repository {
         &self.repository
     }

@@ -8,9 +8,13 @@ use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, io, path::Path};
 
 mod source_ancestry;
+#[cfg(target_os = "macos")]
+mod source_choice;
 pub use source_ancestry::{
     DetachedSourceAncestry, DetachedSourceRevision, detached_source_ancestry,
 };
+#[cfg(target_os = "macos")]
+pub use source_choice::{SourceChoice, SourceConflict};
 
 const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -34,6 +38,100 @@ pub fn capture_portable(root: &Path) -> io::Result<Vec<u8>> {
     capture_records(root, false)
 }
 
+/// Project a canonical, inactive capture into a private workspace repository.
+pub fn write_git_tree(repo: &git2::Repository, portable: &[u8]) -> io::Result<git2::Oid> {
+    project(repo, portable).map(|(tree, _)| tree)
+}
+
+/// Appends immutable package commits to the private workspace ODB without
+/// installing refs. The publisher must retain the sorted, unique source tips
+/// and migration targets as parents, independently of the ordinary file tip.
+pub fn write_workspace_tree(
+    repo: &git2::Repository,
+    portable: &[u8],
+) -> io::Result<(git2::Oid, Vec<git2::Oid>)> {
+    project(repo, portable)
+}
+
+fn project(repo: &git2::Repository, portable: &[u8]) -> io::Result<(git2::Oid, Vec<git2::Oid>)> {
+    let bundle = decode(portable)?;
+    if serde_json::to_vec(&bundle).map_err(io::Error::other)? != portable {
+        return Err(invalid_bundle());
+    }
+    let tree = bundle.records.write_git_tree(repo)?;
+    let (restored, parents) = Records::read_git_tree(repo, tree)?;
+    if restored != bundle.records {
+        return Err(invalid_bundle());
+    }
+    Ok((tree, parents))
+}
+
+/// Recover the validated bytes consumed by the private plugin staging path.
+pub fn read_git_tree(repo: &git2::Repository, tree: git2::Oid) -> io::Result<Vec<u8>> {
+    encode(Records::read_git_tree(repo, tree)?.0)
+}
+
+/// Only accept sources bound to the exact parent list of this publication.
+pub fn read_workspace_tree(
+    repo: &git2::Repository,
+    tree: git2::Oid,
+    parents: &[git2::Oid],
+) -> io::Result<Vec<u8>> {
+    let (records, expected) = Records::read_git_tree(repo, tree)?;
+    if expected != parents {
+        return Err(invalid_bundle());
+    }
+    encode(records)
+}
+
+/// Prepare an explicitly selected source revision as a new change on the
+/// current branch. Resolve the selection against the installed package and
+/// its workspace checkpoints. The installer must recheck the local capture;
+/// activating a restored revision still requires the normal checks.
+pub fn prepare_source_restore(
+    root: &Path,
+    current: &[u8],
+    selection: &crate::plugins::sources::PackageRevision,
+    private_staging: &Path,
+) -> io::Result<Vec<u8>> {
+    if capture_portable(root)? != current {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    let before = decode(current)?.records;
+    let history = if before.contains_revision(&selection.plugin_id, &selection.revision)? {
+        before.clone()
+    } else {
+        crate::plugins::sources::workspace::retained(
+            root,
+            &selection.plugin_id,
+            &selection.revision,
+        )
+        .map_err(io::Error::other)?
+        .0
+    };
+    append_source(before, &history, selection, private_staging)
+}
+
+fn append_source(
+    before: Records,
+    history: &Records,
+    selection: &crate::plugins::sources::PackageRevision,
+    private_staging: &Path,
+) -> io::Result<Vec<u8>> {
+    let records = before.restore_source(selection, history)?;
+    let stage = reconstruct(&encode(records)?, private_staging)?;
+    let root = stage.path();
+    let marker = root.join(".situate");
+    std::fs::create_dir(&marker)?;
+    std::fs::rename(root.join("plugins"), marker.join("plugins"))?;
+    let package = marker.join("plugins").join(&selection.plugin_id);
+    let code = package.join("code");
+    let store = crate::content::ContentStore::open_with_history(&code, &package.join(".situate"))
+        .map_err(io::Error::other)?;
+    drop(store);
+    capture_portable(root)
+}
+
 fn capture_records(root: &Path, include_activation: bool) -> io::Result<Vec<u8>> {
     let records = Records::capture(root, include_activation)?;
     if records != Records::capture(root, include_activation)? {
@@ -50,26 +148,6 @@ pub fn portable_projection(verified_bundle: &[u8]) -> io::Result<Vec<u8>> {
     let bundle = decode(verified_bundle)?;
     bundle.records.validate()?;
     encode(bundle.records.without_activation())
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct PluginProjection {
-    pub wire: [u8; 32],
-    pub portable: [u8; 32],
-}
-
-pub fn projection_digests(bytes: &[u8]) -> io::Result<PluginProjection> {
-    use ring::digest::{SHA256, digest};
-    fn sha256(bytes: &[u8]) -> [u8; 32] {
-        let hash = digest(&SHA256, bytes);
-        hash.as_ref().try_into().expect("SHA256 digest length")
-    }
-    let projected = zeroize::Zeroizing::new(portable_projection(bytes)?);
-    Ok(PluginProjection {
-        wire: sha256(bytes),
-        portable: sha256(&projected),
-    })
 }
 
 fn encode(records: Records) -> io::Result<Vec<u8>> {
@@ -158,7 +236,10 @@ pub struct PluginChange<'a> {
 enum PluginInstall {
     Add,
     #[cfg(target_os = "macos")]
-    UpdateSource(Records),
+    UpdateSource {
+        before: Records,
+        checkpoint: Option<crate::plugins::sources::PackageRevision>,
+    },
     UpdateSchedules {
         previous: Vec<u8>,
         next: Vec<u8>,
@@ -203,9 +284,13 @@ impl StagedPlugins {
         } else {
             match records.existing_inactive_change(&before.records)? {
                 #[cfg(target_os = "macos")]
-                Some(ExistingPluginChange::Source { id }) => {
-                    (id, PluginInstall::UpdateSource(before.records))
-                }
+                Some(ExistingPluginChange::Source { id }) => (
+                    id,
+                    PluginInstall::UpdateSource {
+                        before: before.records,
+                        checkpoint: None,
+                    },
+                ),
                 Some(ExistingPluginChange::Schedules { id, previous, next }) => {
                     (id, PluginInstall::UpdateSchedules { previous, next })
                 }
@@ -245,6 +330,15 @@ impl PluginChange<'_> {
         let _lock = storage
             .lock_named("plugin-state.lock")
             .map_err(io::Error::other)?;
+        #[cfg(target_os = "macos")]
+        if let PluginInstall::UpdateSource {
+            before,
+            checkpoint: Some(local),
+        } = &self.operation
+            && !source_choice::checkpoint_matches(root, before, local)?
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let include_activation = self.includes_activation();
         if self.blocked_by_activation(root)?
             || capture_records(root, include_activation)? != self.original
@@ -254,9 +348,21 @@ impl PluginChange<'_> {
         let marker = open_workspace_marker(root)?;
         let source = Dir::open_ambient_dir(self.stage.path(), ambient_authority())?;
         match self.operation {
-            PluginInstall::Add => install_new_package(&marker, &source, &self.id)?,
+            PluginInstall::Add => {
+                let packages = source.open_dir_nofollow("plugins")?;
+                if !self
+                    .target
+                    .matches_staged_package(&packages.open_dir_nofollow(&self.id)?, &self.id)?
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                crate::plugins::portable::shared::import_staged_package(
+                    root, &marker, &packages, &self.id,
+                )?;
+                install_new_package(&marker, &source, &self.id)?;
+            }
             #[cfg(target_os = "macos")]
-            PluginInstall::UpdateSource(before) => {
+            PluginInstall::UpdateSource { before, .. } => {
                 let plugins = marker.open_dir_nofollow("plugins")?;
                 if !before.package_contains_only_portable_entries(
                     &plugins.open_dir_nofollow(&self.id)?,
@@ -265,6 +371,15 @@ impl PluginChange<'_> {
                     return Err(io::ErrorKind::Unsupported.into());
                 }
                 let packages = source.open_dir_nofollow("plugins")?;
+                if !self
+                    .target
+                    .matches_staged_package(&packages.open_dir_nofollow(&self.id)?, &self.id)?
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                crate::plugins::portable::shared::import_staged_package(
+                    root, &marker, &packages, &self.id,
+                )?;
                 retain_displaced_package(&marker, &packages, &plugins, &self.id)?;
             }
             PluginInstall::UpdateSchedules { previous, next } => {

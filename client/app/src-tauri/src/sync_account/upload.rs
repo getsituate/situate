@@ -48,6 +48,7 @@ pub(crate) enum PrepareError {
     SourceBusy,
     SourceChanged,
     Capacity,
+    ProcessingLimit,
     EmptyPayload,
 }
 
@@ -71,7 +72,7 @@ pub(crate) struct WorkspaceRecords {
 }
 
 pub(crate) struct ConversationExport {
-    file: File,
+    pub(super) file: File,
     pub(crate) digest: Digest,
 }
 
@@ -234,6 +235,41 @@ pub(crate) fn prepare_closed_workspace(
 }
 
 impl WorkspaceRecords {
+    #[cfg(target_os = "macos")]
+    pub(super) fn from_git(
+        history: &situate_core::sync_git_snapshot::workspace::WorkspaceHistory,
+        staging: &Path,
+        earlier: Option<(&GitHistoryRoots, &[[u8; 20]])>,
+    ) -> Result<(Self, GitHistoryRoots), ContentError> {
+        let mut file = tempfile::tempfile_in(staging)?;
+        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+        let out = HashWriter {
+            out: &mut file,
+            hash: &mut hash,
+        };
+        let (roots, records) = match earlier {
+            Some((roots, targets)) => {
+                history.read_published_records(roots, targets, out, MAX_STAGED_BYTES)?
+            }
+            None => (
+                history.files().roots().clone(),
+                history.read_records(out, MAX_STAGED_BYTES)?,
+            ),
+        };
+        Ok((
+            Self {
+                header: records.settings,
+                conversations: ConversationExport {
+                    file,
+                    digest: hash.finish().as_ref().try_into().expect("SHA-256"),
+                },
+                plugins: records.plugins,
+                file_drafts: records.drafts,
+            },
+            roots,
+        ))
+    }
+
     pub(in crate::sync_account) fn digests(&self) -> [Digest; 4] {
         [
             Sha256::digest(&self.header).into(),
@@ -318,6 +354,87 @@ impl WorkspaceCapture {
         )?;
         drop(self.staging);
         Ok(prepared)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::sync_account) fn seal_workspace(
+        mut self,
+        ctx: SealContext<'_>,
+        data: &Path,
+        available: u64,
+        base: Option<(
+            &Manifest,
+            &situate_core::sync_git_snapshot::workspace::WorkspaceHistory,
+        )>,
+    ) -> Result<PreparedRevision, PrepareError> {
+        use situate_core::sync_git_snapshot::workspace;
+        if ctx.parent != base.map(|(manifest, _)| manifest.revision)
+            || base.is_some_and(|(manifest, history)| {
+                manifest.active != history.target().as_bytes() || !manifest.exports.is_empty()
+            })
+        {
+            return Err(PrepareError::SourceChanged);
+        }
+        let limit = available.min(MAX_STAGED_BYTES);
+        let owners = super::setup::exchange::fingerprint::records(
+            &self.snapshot.records,
+            self.snapshot.git.roots(),
+        );
+        let records = &mut self.snapshot.records;
+        let mut capture = |repack| {
+            records.conversations.file.rewind()?;
+            workspace::capture(
+                &self.snapshot.git,
+                workspace::Records {
+                    settings: &records.header,
+                    conversations: &records.conversations.file,
+                    conversation_limit: MAX_STAGED_BYTES,
+                    plugins: &records.plugins,
+                    drafts: &records.file_drafts,
+                },
+                base.map(|(_, history)| history),
+                repack,
+                limit,
+            )
+            .map_err(|error| match error {
+                ContentError::Io(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+                    PrepareError::ProcessingLimit
+                }
+                other => PrepareError::Content(other),
+            })
+        };
+        let mut packs = base.map(|(m, _)| m.packs.clone()).unwrap_or_default();
+        let mut repack = packs.len() >= MAX_GIT_PACKS;
+        let mut git = loop {
+            let mut candidate = capture(repack)?;
+            if repack {
+                packs.clear();
+            }
+            if workspace_payloads_fit(&packs, &mut candidate.packs, limit)? {
+                break candidate;
+            }
+            if repack || packs.is_empty() {
+                return Err(PrepareError::ProcessingLimit);
+            }
+            repack = true;
+        };
+        let mut output = Output {
+            ctx,
+            remaining: limit,
+            dir: staging_dir(data, ".sync-upload-")?,
+            units: Vec::new(),
+        };
+        for pack in &mut git.packs {
+            packs.push(output.seal_payload(pack, PACK_LIMITS.pack_bytes)?);
+        }
+        finish_inventory(
+            output,
+            git.roots,
+            packs,
+            vec![],
+            limit,
+            Some((base.map(|(m, _)| m.active), owners)),
+        )
     }
 
     #[cfg(target_os = "macos")]
@@ -408,6 +525,26 @@ impl RevisionGit {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn workspace_payloads_fit(
+    prior: &[Payload],
+    added: &mut [LocalPack],
+    limit: u64,
+) -> io::Result<bool> {
+    if prior.len() + added.len() > MAX_GIT_PACKS {
+        return Ok(false);
+    }
+    let mut bytes: u64 = prior.iter().map(|p| p.byte_length).sum();
+    let mut units: usize = prior.iter().map(|p| p.chunks.len()).sum();
+    for pack in added {
+        let size = pack.seek(io::SeekFrom::End(0))?;
+        pack.rewind()?;
+        bytes = bytes.saturating_add(size);
+        units += size.div_ceil(CHUNK_BYTES) as usize;
+    }
+    Ok(bytes <= limit && units <= MAX_PAYLOAD_REFS)
+}
+
 impl OpenWorkspaceCapture {
     #[cfg(test)]
     pub(in crate::sync_account) fn observe(
@@ -462,7 +599,13 @@ pub(crate) fn prepare_open_workspace(
         }
         Err(error) => return Err(error.into()),
     }
-    let capture = capture_open_workspace(workspaces, window, authorization, &quit_pending, data)?;
+    let capture = capture_for_setup(
+        || capture_open_workspace(workspaces, window, authorization, &quit_pending, data),
+        std::thread::sleep,
+    )?;
+    #[cfg(target_os = "macos")]
+    let prepared = capture.seal_workspace(ctx, data, available_ciphertext_bytes, None)?;
+    #[cfg(not(target_os = "macos"))]
     let prepared = capture.seal(ctx, data, available_ciphertext_bytes)?;
     workspaces
         .with_authorized_control(window, authorization, quit_pending, || {
@@ -472,12 +615,38 @@ pub(crate) fn prepare_open_workspace(
         .map_err(PrepareError::Session)
 }
 
+// Initial setup has no background poll yet. Retry only the local read, before
+// sealing a revision, without holding the editor's operation lock.
+fn capture_for_setup(
+    mut capture: impl FnMut() -> Result<WorkspaceCapture, PrepareError>,
+    mut wait: impl FnMut(std::time::Duration),
+) -> Result<WorkspaceCapture, PrepareError> {
+    for delay in [50, 150, 550] {
+        match capture() {
+            Err(PrepareError::SourceBusy) => wait(std::time::Duration::from_millis(delay)),
+            result => return result,
+        }
+    }
+    capture()
+}
+
 pub(in crate::sync_account) fn capture_open_workspace(
     workspaces: &crate::workspaces::Workspaces,
     window: &str,
     authorization: &crate::workspaces::AuthorizationSession,
     quit_pending: impl Fn() -> bool,
     data: &Path,
+) -> Result<WorkspaceCapture, PrepareError> {
+    capture_with_history(workspaces, window, authorization, quit_pending, data, None)
+}
+
+pub(in crate::sync_account) fn capture_with_history(
+    workspaces: &crate::workspaces::Workspaces,
+    window: &str,
+    authorization: &crate::workspaces::AuthorizationSession,
+    quit_pending: impl Fn() -> bool,
+    data: &Path,
+    history: Option<&mut situate_core::content::GitHistoryBasis>,
 ) -> Result<WorkspaceCapture, PrepareError> {
     let staging = staging_dir(data, ".sync-capture-")?;
     let stamp = workspaces.sync_capture_stamp(window, authorization, &quit_pending)?;
@@ -489,9 +658,11 @@ pub(in crate::sync_account) fn capture_open_workspace(
         let reader = situate_core::content::GitHistoryReader::open(&source)
             .map_err(PrepareError::Content)?;
         sync_portable_inventory::validate_workspace_inventory(&source)?;
-        let git = reader
-            .select_git_history(staging.path())
-            .map_err(PrepareError::Content)?;
+        let git = match history {
+            Some(basis) => reader.select_git_history_with_basis(staging.path(), basis),
+            None => reader.select_git_history(staging.path()),
+        }
+        .map_err(PrepareError::Content)?;
         let records = WorkspaceRecords::capture(&source, workspace_id, staging.path())?;
         if !stamp.files.pending_paths.is_empty() {
             let drafts = situate_core::content::read_recovery_drafts(&source)
@@ -506,21 +677,30 @@ pub(in crate::sync_account) fn capture_open_workspace(
             }
         }
         sync_portable_inventory::validate_workspace_inventory(&source)?;
-        if !records.matches(&source, workspace_id)?
-            || !reader
-                .git_selection_is_current(&git)
-                .map_err(PrepareError::Content)?
+        if !records.matches(&source, workspace_id)? {
+            return Err(PrepareError::SourceChanged);
+        }
+        if !reader
+            .git_selection_is_current(&git)
+            .map_err(PrepareError::Content)?
         {
             return Err(PrepareError::SourceChanged);
         }
         Ok(OpenWorkspaceCapture { git, records })
     })();
-    if authorization.sync_capture_root()? != source
-        || workspaces.sync_capture_stamp(window, authorization, quit_pending)? != stamp
-    {
+    if authorization.sync_capture_root()? != source {
+        return Err(PrepareError::SourceChanged);
+    }
+    let current = workspaces.sync_capture_stamp(window, authorization, quit_pending)?;
+    if current.files != stamp.files {
         return Err(PrepareError::SourceChanged);
     }
     let snapshot = snapshot?;
+    // A competing operation may finish without changing portable bytes. Drop
+    // this capture and start over under the new generation, before sealing.
+    if current != stamp {
+        return Err(PrepareError::SourceBusy);
+    }
     #[cfg(all(target_os = "macos", feature = "native-smoke"))]
     if confirm_polls {
         crate::native_smoke::sync::complete_capture_polls();
@@ -610,17 +790,38 @@ fn seal_inventory(
     let plugins = output.seal_bundle(PLUGINS, plugins, EXPORT_BYTE_LIMITS[2], previous)?;
     let drafts = output.seal_bundle(FILE_DRAFTS, file_drafts, EXPORT_BYTE_LIMITS[3], previous)?;
     let exports = vec![header, conversations, plugins, drafts];
+    finish_inventory(
+        output,
+        git.roots,
+        packs,
+        exports,
+        available_ciphertext_bytes,
+        None,
+    )
+}
+
+type WorkspaceBinding = (
+    Option<[u8; 20]>,
+    situate_core::sync_reconciliation::OwnerStates,
+);
+
+fn finish_inventory(
+    mut output: Output<'_>,
+    roots: GitHistoryRoots,
+    packs: Vec<Payload>,
+    exports: Vec<Export>,
+    available_ciphertext_bytes: u64,
+    workspace: Option<WorkspaceBinding>,
+) -> Result<PreparedRevision, PrepareError> {
     let manifest = Manifest {
         revision: output.ctx.revision,
         parent: output.ctx.parent,
-        active: git
-            .roots
+        active: roots
             .active
             .as_bytes()
             .try_into()
             .expect("Git SHA-1 object ID"),
-        retained: git
-            .roots
+        retained: roots
             .retained
             .into_iter()
             .map(|(name, oid)| RetainedRoot {
@@ -641,10 +842,17 @@ fn seal_inventory(
         .collect();
     references.sort_unstable_by_key(|reference| reference.id);
     let manifest_ref = output.seal_unit(UnitPosition::Manifest, &plaintext)?;
+    let mut head = Head::new(output.ctx.revision, manifest_ref, references)?;
+    if let Some((base, _)) = workspace {
+        head = head.with_git_range(base, manifest.active)?;
+    }
     Ok(PreparedRevision {
-        head: Head::new(output.ctx.revision, manifest_ref, references)?,
+        head,
         #[cfg(target_os = "macos")]
-        owner_states: super::setup::exchange::fingerprint::manifest(&manifest)?,
+        owner_states: match workspace {
+            Some((_, owners)) => owners,
+            None => super::setup::exchange::fingerprint::manifest(&manifest)?,
+        },
         units: output.units,
         scope: output.ctx.scope,
         epoch: output.ctx.epoch,

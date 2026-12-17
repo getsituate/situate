@@ -20,7 +20,8 @@ Uncontrolled modification or transfer of Git internals can damage a repository r
 
 External changes from other programs are detected and incorporated through local file reconciliation or the applicable transport, subject to conflict resolution.
 How a transport represents and retrieves changes must match its storage format; arbitrary external edits to the official encrypted representation are not assumed to be interoperable.
-<<adr-0015,ADR-0015>> selects client-encrypted incremental Git packs and encrypted revision manifests for the official transport. Clients reconcile the data; the service cannot decrypt it.
+<<adr-0031>> places all portable state in one Git tree. Clients merge divergent Git histories; the service orders publications by their exact predecessor. It sees published commit IDs but cannot decrypt the packs or verify Git ancestry.
+New macOS copies use the workspace commit for transfer. The earlier <<adr-0015,export profile>> keeps separate portable exports. Local writers still own their existing formats.
 <<encrypted-git-synchronization>> describes how clients transfer and reconcile encrypted revisions.
 The <<synchronization-service-contract,service contract>> defines authorization and publication independently of workspace formats. The wire protocol, merge-aware integration and treatment of active internal state are separate design decisions.
 
@@ -43,7 +44,7 @@ The pilot does not back up server copies. A recovery key unlocks a published cop
 === Reconciling synchronized changes
 
 The target design merges non-conflicting Git changes automatically, except when plugin source revisions genuinely diverge under the same declared version.
-That case calls for the user to select one revision even if a textual merge would be clean; the unselected revision remains in history. Source selection is not part of the implemented exchange.
+The user selects one revision even if a textual merge would be clean. The unselected revision remains in history. The macOS Git profile offers this <<review-synchronization-conflicts,source comparison>> for an inactive package when the client can verify the common history and isolate the source changes. The current manifest has no version field, so the comparison identifies revisions by their Git IDs.
 A later return to the retained revision is a new checked change, not a reset of newer plugin data. Source selection is not automatic activation.
 See link:{strategy-requirements-root}/data/requirements/REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes[plugin source divergence].
 
@@ -79,6 +80,8 @@ A new device configures access independently without replacing another device's 
 Provider secrets remain protected by OS secure storage; authentication, model requests and token renewal go directly to the provider, not through a Situate credential broker.
 Separate device sessions must not share rotating refresh tokens or silently displace another device's session.
 
+An installation can be signed in to several Situate accounts. Each official sync connection belongs to exactly one account. Workspaces of the same account share its session on that installation. <<adr-0030>> places remote sign-out at the account level, separate from stopping sync for one local copy.
+
 For the official service, a new device signs in and is provisioned for each workspace through an existing device authorized for it or its user-held recovery key.
 Account login alone does not unlock content, and a recovery key unlocks only its own workspace.
 Situate shows a newly generated key during setup or replacement only. The user must confirm that they saved it before proceeding. The pilot has no built-in PDF export.
@@ -91,5 +94,5 @@ The device-local storage design in <<adr-0002,ADR-0002>> is separate from worksp
 
 This keeps recovery outside operator control but places key-custody responsibility on the user.
 Authorized plaintext AI processing remains a separate flow and must not expose keys or plaintext to the official synchronization service.
-<<adr-0029>> selects cryptographic building blocks for device grants and recovery. See <<authorizing-a-synchronization-device>> for the implemented admission flows and <<synchronization-key-protocol-v1>> for protocol design details, including the separate rotation proposal.
+<<adr-0033>> selects cryptographic building blocks for device grants and recovery. See <<authorizing-a-synchronization-device>> for the implemented admission flows and <<synchronization-key-protocol-v1>> for protocol design details, including the separate rotation proposal.
 See link:{strategy-requirements-root}/data/requirements/REQ-0013-synchronization-service.md[REQ-0013].

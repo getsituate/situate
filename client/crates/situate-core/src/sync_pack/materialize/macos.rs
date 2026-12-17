@@ -9,17 +9,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flate2::{Compression, write::ZlibEncoder};
 use ring::digest::{Context, Digest, SHA256};
 
 use super::{DecodedPack, MaterializedPack};
-use crate::sync_pack::{
-    graph::{Graph, check_deadline},
-    write_loose_header,
-};
+use crate::sync_pack::graph::{Graph, VerifiedGraph, check_deadline};
+
+mod packed;
 
 const STAGE_NAME: &str = "sync-pack-objects-v1";
-const MAX_LOOSE_BYTES: u64 = 272 * 1024 * 1024;
+const MAX_STAGED_BYTES: u64 = 272 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
 const HEAD: &[u8] = b"ref: refs/heads/main\n";
 const CONFIG: &[u8] = b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n";
@@ -29,24 +27,27 @@ pub(super) fn materialize(
     roots: &[[u8; 20]],
     private_staging: &Path,
 ) -> io::Result<MaterializedPack> {
+    let mut result = empty(private_staging, MAX_STAGED_BYTES)?;
+    result.basis.extend(&result.stage, packs, roots)?;
+    Ok(result)
+}
+
+pub(super) fn empty(private_staging: &Path, capacity: u64) -> io::Result<MaterializedPack> {
     let stage = Stage::create(private_staging)?;
     let path = &stage.path;
     fs::create_dir(path.join("objects"))?;
+    fs::create_dir(path.join("objects/pack"))?;
     fs::create_dir(path.join("refs"))?;
     fs::create_dir(path.join("refs/heads"))?;
     new_file(&path.join("HEAD"))?.write_all(HEAD)?;
     new_file(&path.join("config"))?.write_all(CONFIG)?;
-    let mut basis = Basis {
-        graph: Graph::new(
-            packs.iter().map(DecodedPack::object_count).sum(),
-            Instant::now(),
-        ),
+    let basis = Basis {
+        graph: VerifiedGraph::default(),
         files: Vec::new(),
         inflated: 0,
-        disk_remaining: MAX_LOOSE_BYTES,
-        fanout: [false; 256],
+        disk_remaining: capacity,
+        count: 0,
     };
-    basis.extend(&stage, packs, roots)?;
     Ok(MaterializedPack {
         path: stage.path.clone(),
         stage,
@@ -55,22 +56,22 @@ pub(super) fn materialize(
 }
 
 pub(super) struct Basis {
-    graph: Graph,
-    files: Vec<LooseFile>,
+    pub(super) graph: VerifiedGraph,
+    files: Vec<StagedFile>,
     inflated: u64,
     disk_remaining: u64,
-    fanout: [bool; 256],
+    count: u32,
 }
 
-struct LooseFile {
-    id: [u8; 20],
+struct StagedFile {
+    name: String,
     bytes: u64,
     digest: Digest,
 }
 
 impl Basis {
     pub(super) fn object_count(&self) -> u32 {
-        self.files.len() as u32
+        self.count
     }
 
     pub(super) fn inflated_bytes(&self) -> u64 {
@@ -80,11 +81,34 @@ impl Basis {
     pub(super) fn extend(
         &mut self,
         stage: &Stage,
-        mut packs: Vec<DecodedPack>,
+        packs: Vec<DecodedPack>,
         roots: &[[u8; 20]],
     ) -> io::Result<()> {
         let deadline = Instant::now() + DEADLINE;
-        self.graph.restart_deadline(deadline);
+        self.recheck(stage, deadline)?;
+        self.append(stage, packs, Some(roots), deadline)
+    }
+
+    pub(super) fn receive_ranges(
+        &mut self,
+        stage: &Stage,
+        packs: Vec<situate_sync_protocol::AuthenticatedPack>,
+        roots: &[[u8; 20]],
+        limits: crate::sync_pack::PackPreflightLimits,
+    ) -> io::Result<()> {
+        self.check_workspace(stage)?;
+        let parent = stage.path.parent().ok_or_else(not_private)?;
+        crate::sync_pack::decode::decode_ranges(packs, limits, parent, |pack| {
+            self.append(stage, vec![pack], None, Instant::now() + DEADLINE)
+        })?;
+        self.graph.finish_ranges(roots, None)
+    }
+
+    pub(super) fn check_workspace(&self, stage: &Stage) -> io::Result<()> {
+        self.recheck(stage, Instant::now() + DEADLINE)
+    }
+
+    fn recheck(&self, stage: &Stage, deadline: Instant) -> io::Result<()> {
         let path = &stage.path;
         let objects = path.join("objects");
         if !owned_directory(&fs::symlink_metadata(path)?)
@@ -94,17 +118,21 @@ impl Basis {
         {
             return Err(not_private());
         }
-        for (byte, populated) in self.fanout.iter().enumerate() {
-            if *populated && !fs::symlink_metadata(objects.join(format!("{byte:02x}")))?.is_dir() {
-                return Err(not_private());
-            }
+        // A loose object can shadow a verified pack. Alternates and untracked
+        // indexes must not contribute objects to the next range either.
+        let directory = objects.join("pack");
+        if !fs::symlink_metadata(&directory)?.is_dir()
+            || !has_entry_count(&objects, 1)?
+            || !has_entry_count(&directory, self.files.len())?
+        {
+            return Err(not_private());
         }
         let mut buffer = [0; 16 * 1024];
         for prior in &self.files {
             let file = OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(loose_path(&objects, prior.id))?;
+                .open(directory.join(&prior.name))?;
             let metadata = file.metadata()?;
             if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != prior.bytes {
                 return Err(not_private());
@@ -123,62 +151,57 @@ impl Basis {
                 return Err(io::ErrorKind::InvalidData.into());
             }
         }
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        stage: &Stage,
+        mut packs: Vec<DecodedPack>,
+        roots: Option<&[[u8; 20]]>,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        let count = packs.iter().map(DecodedPack::object_count).sum();
+        let mut graph = Graph::new(count, deadline);
         for pack in &mut packs {
             for ordinal in 0..pack.object_count() {
                 let object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
                 let size = object.byte_length();
-                self.graph.add(object.id(), object.kind(), size, || {
+                graph.add(object.id(), object.kind(), size, || {
                     let mut body = Vec::with_capacity(size as usize);
                     object.take(size + 1).read_to_end(&mut body)?;
                     Ok(body)
                 })?;
             }
         }
-        self.graph.verify(roots)?;
-        for mut pack in packs {
-            self.inflated += pack.inflated_bytes();
-            for ordinal in 0..pack.object_count() {
-                check_deadline(deadline)?;
-                let mut object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
-                let id = object.id();
-                let hex = lowercase_hex(id);
-                let prefix = objects.join(&hex[..2]);
-                let existed = &mut self.fanout[usize::from(id[0])];
-                if !*existed {
-                    fs::create_dir(&prefix)?;
-                    *existed = true;
-                }
-                let file = new_file(&prefix.join(&hex[2..]))?;
-                let mut loose = ZlibEncoder::new(
-                    Fingerprinted {
-                        out: DiskBudget {
-                            file,
-                            remaining: &mut self.disk_remaining,
-                        },
-                        hash: Context::new(&SHA256),
-                        bytes: 0,
-                    },
-                    Compression::fast(),
-                );
-                write_loose_header(&mut loose, object.kind(), object.byte_length())?;
-                loop {
-                    check_deadline(deadline)?;
-                    let count = object.read(&mut buffer)?;
-                    if count == 0 {
-                        break;
-                    }
-                    loose.write_all(&buffer[..count])?;
-                }
-                let out = loose.finish()?;
-                self.files.push(LooseFile {
-                    id,
-                    bytes: out.bytes,
-                    digest: out.hash.finish(),
-                });
-            }
+        if let Some(roots) = roots {
+            self.graph.extend(graph, roots)?;
+        } else {
+            self.graph.append_range(graph, None)?;
+        }
+        if count != 0 {
+            let mut allowance = self.disk_remaining.min(MAX_STAGED_BYTES);
+            let before = allowance;
+            self.files.extend(packed::write_range(
+                &stage.path.join("objects/pack"),
+                &mut packs,
+                count as u32,
+                &mut allowance,
+                deadline,
+            )?);
+            self.disk_remaining -= before - allowance;
+            self.count += count as u32;
+            self.inflated += packs.iter().map(DecodedPack::inflated_bytes).sum::<u64>();
         }
         check_deadline(deadline)
     }
+}
+
+fn has_entry_count(path: &Path, expected: usize) -> io::Result<bool> {
+    let count = fs::read_dir(path)?
+        .take(expected + 1)
+        .try_fold(0, |n, entry| entry.map(|_| n + 1))?;
+    Ok(count == expected)
 }
 
 fn record_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
@@ -190,30 +213,6 @@ fn record_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
         .take(expected.len() as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok(bytes == expected)
-}
-
-fn loose_path(objects: &Path, id: [u8; 20]) -> PathBuf {
-    let hex = lowercase_hex(id);
-    objects.join(&hex[..2]).join(&hex[2..])
-}
-
-struct Fingerprinted<W> {
-    out: W,
-    hash: Context,
-    bytes: u64,
-}
-
-impl<W: Write> Write for Fingerprinted<W> {
-    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
-        let count = self.out.write(input)?;
-        self.hash.update(&input[..count]);
-        self.bytes += count as u64;
-        Ok(count)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.out.flush()
-    }
 }
 
 pub(super) struct Stage {
@@ -294,7 +293,7 @@ impl Write for DiskBudget<'_> {
         if bytes.len() as u64 > *self.remaining {
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
-                "Loose Git objects exceed their staging budget",
+                "Git packs and indexes exceed their staging budget",
             ));
         }
         let written = self.file.write(bytes)?;

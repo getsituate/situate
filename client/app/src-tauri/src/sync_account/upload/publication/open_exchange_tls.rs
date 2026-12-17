@@ -18,10 +18,13 @@ use crate::{
                 exchange_with_poll, read_integrated,
             },
         },
-        upload::{capture_open_workspace, prepare_open_workspace},
+        upload::capture_open_workspace,
     },
     workspaces::sync_capture_tests::{Source, VERSION, WINDOW},
 };
+
+#[path = "plugin_choice_tls.rs"]
+mod plugin_choice;
 
 const CONTENT_KEY: [u8; 32] = [0x35; 32];
 
@@ -31,15 +34,15 @@ fn capture(
     parent: Option<&SignedEntry>,
     nonce: u8,
 ) -> (SignedEntry, Units) {
-    capture_with_plugins(s, source, parent, nonce, None)
+    capture_revision(s, source, parent, nonce, false)
 }
 
-fn capture_with_plugins(
+fn capture_revision(
     s: &Scenario,
     source: &Source,
     parent: Option<&SignedEntry>,
     nonce: u8,
-    legacy: Option<Vec<u8>>,
+    workspace: bool,
 ) -> (SignedEntry, Units) {
     let (parent_revision, previous, counter) = match parent {
         None => (None, s.pin.entry_hash, 1),
@@ -61,29 +64,20 @@ fn capture_with_plugins(
         revision: [nonce; 32],
         parent: parent_revision,
     };
-    let mut revision = if let Some(legacy) = legacy {
-        let mut capture = capture_open_workspace(
-            &source.state,
-            WINDOW,
-            &source.authorization,
-            || false,
-            source.data.path(),
-        )
-        .unwrap();
-        capture.snapshot.records.plugins = legacy;
-        capture.seal(context, source.data.path(), 1 << 20).unwrap()
+    let capture = capture_open_workspace(
+        &source.state,
+        WINDOW,
+        &source.authorization,
+        || false,
+        source.data.path(),
+    )
+    .unwrap();
+    let mut revision = if workspace {
+        capture.seal_workspace(context, source.data.path(), 1 << 20, None)
     } else {
-        prepare_open_workspace(
-            &source.state,
-            WINDOW,
-            &source.authorization,
-            || false,
-            context,
-            source.data.path(),
-            1 << 20,
-        )
-        .unwrap()
-    };
+        capture.seal(context, source.data.path(), 1 << 20)
+    }
+    .unwrap();
     let units = revision
         .units
         .iter_mut()
@@ -460,6 +454,8 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
         retained(&mut tls, s.scope, &original, true).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    let pending = poll.pending.clone();
+    assert!(!pending.load(Ordering::Relaxed));
     let local_note = source.root.path().join("Garden.md");
     fs::write(&local_note, "External unobserved write").unwrap();
     poll.remote_only = true;
@@ -557,7 +553,18 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
                 payloads.push(original[0].clone());
             }
             payloads.extend(added);
-            retained(&mut tls, s.scope, &payloads, true).await;
+            payloads.rotate_right(1); // The manifest is requested before its payloads.
+            for (index, (unit, bytes)) in payloads.into_iter().enumerate() {
+                let request = RetainedUnitRequest {
+                    scope: s.scope,
+                    id: unit.id,
+                };
+                assert_eq!(receive_packet(&mut tls).await, request.encode());
+                if index == 0 {
+                    assert!(pending.swap(false, Ordering::Relaxed));
+                }
+                release_packet(&mut tls, Some(&request.encode_unit(&bytes).unwrap())).await;
+            }
         });
         assert!(matches!(result.unwrap(), Exchange::Integrated));
         assert_eq!(
@@ -656,6 +663,23 @@ async fn restore_finishes_the_published_revision_after_a_successor_is_pinned() {
         s.identify(&mut tls)
     );
     let selected = selected.unwrap();
+    let verify_download = |receipt| {
+        crate::sync_account::recovery::verified_download_key(
+            &selected,
+            vault.clone(),
+            data,
+            target,
+            Some(receipt),
+        )
+    };
+    let (verified, ()) = tokio::join!(verify_download(old), async {
+        s.send_log(&mut tls, Some(&later)).await;
+        retained(&mut tls, s.scope, &successor, false).await;
+    });
+    let (saved, latest, _) = verified.unwrap();
+    assert!(saved == old);
+    assert_eq!(latest.head_revision, Some([20; 32]));
+    assert!(pins.load().unwrap() == old);
     let (current, ()) = tokio::join!(
         async {
             let (log, key, pin) = load_verified_member(&selected, vault.clone(), data, target)
@@ -682,6 +706,14 @@ async fn restore_finishes_the_published_revision_after_a_successor_is_pinned() {
         entry_hash: [42; 32],
         ..old
     };
+    let (unproven_download, ()) = tokio::join!(
+        verify_download(mismatched),
+        s.send_log(&mut tls, Some(&later)),
+    );
+    assert!(matches!(
+        unproven_download,
+        Err(crate::sync_account::recovery::RecoveryError::PinMismatch)
+    ));
     let (unproven, ()) = tokio::join!(
         verify_installed_baseline(&selected, mismatched, authorized, &log, &key.content_key),
         s.send_log(&mut tls, Some(&later)),
@@ -932,7 +964,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     assert!(journal.pending().unwrap().is_none());
     let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
-        send_extended_log(&mut tls, &s, committed, None).await;
+        anchored_log(&mut tls, s.scope, committed.hash(&s.scope), vec![]).await;
         retained(&mut tls, s.scope, &manifest, false).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
@@ -1080,7 +1112,7 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
             .create_text("Later.md", "Published during receipt")
             .unwrap();
     });
-    let (first, original) = capture_with_plugins(&s, &source, None, 10, Some(legacy));
+    let (first, original) = capture(&s, &source, None, 10);
     let (middle, middle_units) = capture(&s, &peer, Some(&first), 20);
     let (latest, latest_units) = capture(&s, &later, Some(&middle), 30);
     let _local_activation = DeviceActivation::prepare(&root, source.data.path()).unwrap();
@@ -1295,7 +1327,13 @@ async fn divergent_conversations_are_received_and_published_as_two_separate_hist
             entry_hash: entry.hash(&s.scope),
         };
         release_packet(&mut tls, Some(&submitted.encode_receipt(receipt).unwrap())).await;
-        send_extended_log(&mut tls, &s, &second, Some(entry)).await;
+        anchored_log(
+            &mut tls,
+            s.scope,
+            second.hash(&s.scope),
+            vec![(entry.clone(), None)],
+        )
+        .await;
         let Transition::Publication { head, .. } = &entry.body().transition else {
             panic!("expected publication")
         };

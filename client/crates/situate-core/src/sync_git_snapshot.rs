@@ -9,26 +9,23 @@ use git2::{Oid, Repository};
 use situate_sync_protocol::AuthenticatedPack;
 use std::path::Path;
 
+pub(crate) mod records;
+pub mod workspace;
+
 pub const ACTIVE_REF: &str = "refs/heads/main";
 const MANIFEST_MIGRATION: &str = "refs/situate/migrations/plugin-manifests/";
-pub(crate) const RESOLVED_ADDITIONS: &str = "refs/situate/sync/resolved-additions";
-pub(crate) const ADDITION_MESSAGE: &str = "Situate resolved additions v1\n\n";
+pub(crate) const FILE_REF: &str = "refs/situate/files";
+pub(crate) const WORKSPACE_MESSAGE: &str = "Situate workspace v1\n";
+pub(crate) const WORKSPACE_DIRS: [&str; 4] = ["conversations", "drafts", "plugins", "settings"];
 
 /// Name policy for the manifest codec. The target and its ancestry still need
 /// validation against the contents of the pack.
 pub fn allows_retained_ref(name: &[u8]) -> bool {
-    retained_source(name).is_some() || resolved_projection(name).is_some()
+    retained_source(name).is_some()
 }
 
 pub(crate) fn retained_source(name: &[u8]) -> Option<Oid> {
     ref_oid(name.strip_prefix(MANIFEST_MIGRATION.as_bytes())?)
-}
-
-pub(crate) fn resolved_projection(name: &[u8]) -> Option<Oid> {
-    ref_oid(
-        name.strip_prefix(RESOLVED_ADDITIONS.as_bytes())?
-            .strip_prefix(b"/")?,
-    )
 }
 
 fn ref_oid(hex: &[u8]) -> Option<Oid> {
@@ -146,6 +143,15 @@ impl ValidatedGitHistory {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn checked_stage(&self) -> Result<bool> {
+        let HistoryStage::Authenticated(stage) = &self.stage else {
+            return Ok(false);
+        };
+        stage.check_workspace()?;
+        Ok(true)
+    }
+
     pub fn roots(&self) -> &GitHistoryRoots {
         &self.roots
     }
@@ -164,6 +170,23 @@ impl ValidatedGitHistory {
     }
 }
 
+pub(crate) fn stage_projected_repository(
+    repo: &git2::Repository,
+    roots: GitHistoryRoots,
+    staging: &Path,
+) -> Result<ValidatedGitHistory> {
+    let staged = git_snapshot::stage_projection(repo, &roots, staging)?;
+    let additions = git_snapshot::install_staged_refs(staged.repository(), &roots)?;
+    Ok(ValidatedGitHistory {
+        stage: HistoryStage::Local(staged),
+        roots,
+        additions,
+        #[cfg(target_os = "macos")]
+        pack_bytes: 0,
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn stage_projected_addition(
     capture: CapturedGitHistory,
     private_staging: &Path,

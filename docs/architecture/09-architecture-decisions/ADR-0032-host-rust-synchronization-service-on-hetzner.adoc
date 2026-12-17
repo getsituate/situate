@@ -1,5 +1,5 @@
-[[adr-0028]]
-= ADR-0028: Host Situate Backend in the existing Hetzner environment
+[[adr-0032]]
+= ADR-0032: Host Situate Backend in the existing Hetzner environment
 :lang: en
 
 ifndef::architecture-repository-root[]

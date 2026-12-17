@@ -315,6 +315,32 @@ fn confirmed_deletion_is_not_rebound_even_to_a_byte_identical_replacement() {
 }
 
 #[test]
+fn a_shared_boundary_requires_two_independently_verified_completions() {
+    let (mut local, mut incoming, _) = diverged(&[("a", b"before")]);
+    let operation = Operation::Delete { source: "a".into() };
+    let boundary = local.boundary(operation.clone(), local.tree(&[]));
+    assert_eq!(incoming.boundary(operation, incoming.tree(&[])), boundary);
+    let completed = Fact::Completed {
+        boundary: boundary.to_string(),
+    };
+    let left = local.record(local.tree(&[]), completed.clone());
+    let interrupted = incoming.observe(&[]);
+    assert!(plan_conflicts(&local.repo, left, &incoming.repo, interrupted).is_err());
+    incoming.tip = Some(boundary);
+    let right = incoming.record(incoming.tree(&[]), completed);
+    let commit = incoming.repo.find_commit(right).unwrap();
+    let later =
+        git2::Signature::new("Fixture", "fixture@example.test", &git2::Time::new(2, 0)).unwrap();
+    let right = commit
+        .amend(None, None, Some(&later), None, None, None)
+        .unwrap();
+    assert_ne!(left, right);
+    let plan = plan_conflicts(&local.repo, left, &incoming.repo, right).unwrap();
+    assert_eq!(plan.revisions.base, boundary);
+    assert!(matches!(plan.entries[0].proposal, Proposal::Remove));
+}
+
+#[test]
 fn neither_external_rename_similarity_nor_an_unpaired_boundary_proves_identity() {
     for interrupted in [false, true] {
         let (mut local, mut incoming, _) = diverged(&[("a.txt", b"base\n")]);

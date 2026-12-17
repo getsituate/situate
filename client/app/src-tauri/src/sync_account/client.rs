@@ -1,6 +1,7 @@
 mod device_sign_out;
 mod flow;
 mod saved_accounts;
+mod sessions;
 
 use std::{
     fmt::Write as _,
@@ -29,6 +30,13 @@ use super::{
     records::{RecordError, Records},
 };
 use crate::device_secret::{Error as SecretError, Store};
+
+#[cfg(target_os = "macos")]
+use super::records::labels::hostname;
+#[cfg(not(target_os = "macos"))]
+fn hostname() -> Option<String> {
+    None
+}
 
 type Secret = [u8; 32];
 pub(super) const VAULT: Store = Store::new(
@@ -149,6 +157,8 @@ impl Client {
             Action::VerifyCode { email, .. }
             | Action::ConfirmCreation { email, .. }
             | Action::Session { email }
+            | Action::ListSessions { email }
+            | Action::SignOutSession { email, .. }
             | Action::SignOut { email }
             | Action::SignOutAll { email } => canonical_email(email)?,
         };
@@ -190,7 +200,7 @@ impl Client {
                     .post("/v1/account/verify-code")
                     .json(&serde_json::json!({
                         "email": email, "challengeId": challenge_id, "code": code,
-                        "deviceCredential": encode_secret(&credential),
+                        "deviceCredential": encode_secret(&credential), "hostname": hostname(),
                     }));
                 let response = sign_in_reply(&token, deadline, request)
                     .await
@@ -233,6 +243,7 @@ impl Client {
                     .await?;
                 let request = self.post("/v1/account/confirm-creation").json(&serde_json::json!({
                     "ticket": encode_secret(&ticket), "deviceCredential": encode_secret(&credential),
+                    "hostname": hostname(),
                 }));
                 let result = sign_in_reply(&token, deadline, request)
                     .await
@@ -248,6 +259,20 @@ impl Client {
                     .await
             }
             Action::Session { .. } => unreachable!(),
+            Action::ListSessions { .. } | Action::SignOutSession { .. } => {
+                if !markers.usable()? {
+                    return Err(Reason::SessionExpired.into());
+                }
+                let bearer = vault.read(&session)?.ok_or(Reason::SessionExpired)?;
+                match self.manage_sessions(&bearer, request).await {
+                    Err(Reason::SessionExpired) => Err(Failure {
+                        credential_cleanup_pending: markers.retire(vault, &session)
+                            | self.forget_email(data, &email).is_err(),
+                        ..Reason::SessionExpired.into()
+                    }),
+                    result => result.map_err(Into::into),
+                }
+            }
             Action::SignOut { .. } => {
                 if !markers.usable()? {
                     return Err(Reason::SessionExpired.into());
@@ -634,6 +659,31 @@ pub(super) async fn body(
     request: reqwest::RequestBuilder,
     expected: StatusCode,
 ) -> Result<Vec<u8>, Reason> {
+    let limit = if expected == StatusCode::NO_CONTENT {
+        0
+    } else {
+        MAX_BODY_BYTES
+    };
+    bounded_body(request, expected, limit).await
+}
+
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<u16> {
+    let mut values = headers.get_all(reqwest::header::RETRY_AFTER).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value
+        .parse()
+        .ok()
+        .filter(|seconds| (1..=3600).contains(seconds))
+}
+
+async fn bounded_body(
+    request: reqwest::RequestBuilder,
+    expected: StatusCode,
+    limit: usize,
+) -> Result<Vec<u8>, Reason> {
     let network_error = |error: reqwest::Error| {
         if error.is_timeout() {
             Reason::Timeout
@@ -648,18 +698,15 @@ pub(super) async fn body(
             StatusCode::UNAUTHORIZED => Reason::SessionExpired,
             StatusCode::FORBIDDEN => Reason::Rejected,
             StatusCode::CONFLICT => Reason::Conflict,
-            StatusCode::TOO_MANY_REQUESTS => Reason::Throttled,
+            StatusCode::TOO_MANY_REQUESTS => Reason::Throttled {
+                retry_after_seconds: retry_after(response.headers()),
+            },
             StatusCode::REQUEST_TIMEOUT => Reason::Timeout,
             StatusCode::SERVICE_UNAVAILABLE => Reason::Unavailable,
             status if status.is_server_error() => Reason::RequestFailed,
             _ => Reason::InvalidResponse,
         });
     }
-    let limit = if expected == StatusCode::NO_CONTENT {
-        0
-    } else {
-        MAX_BODY_BYTES
-    };
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)

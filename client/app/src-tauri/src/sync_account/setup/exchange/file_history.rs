@@ -17,7 +17,7 @@ use crate::sync_account::{
     records::Records,
 };
 
-static HISTORY_BASES: Semaphore = Semaphore::const_new(1);
+pub(super) static HISTORY_BASES: Semaphore = Semaphore::const_new(1);
 
 pub(super) struct Basis {
     head: ExactHead,

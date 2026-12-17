@@ -9,6 +9,7 @@ ifndef::architecture-docs-root[]
 :architecture-docs-root: ..
 endif::[]
 
+Status:: accepted; separate export inventory and linear active history superseded by link:{architecture-docs-root}/09-architecture-decisions/ADR-0031-one-git-history-per-workspace.adoc[ADR-0031]
 Date:: 2026-11-12
 
 == Context
@@ -60,7 +61,7 @@ The trade-off is ownership of encrypted manifests, dependency handling and a sec
 * Published data formats remain subject to REQ-0069 and REQ-0070, including supported compatibility, tested migrations and any explicitly approved format-specific exception. Choosing a transport does not waive those policies.
 
 The decision scope is transport representation only, not a finalized cryptographic suite, key hierarchy, enrollment/recovery protocol, conversation reconciliation rule, hosting stack or network encoding.
-It does not establish service API compatibility, pricing, capacity, availability or recovery-time commitments, and does not imply ordinary Git remote-helper compatibility. See <<adr-0028>> for the selected hosting environment and <<adr-0029>> for the separate selection of cryptographic building blocks.
+It does not establish service API compatibility, pricing, capacity, availability or recovery-time commitments, and does not imply ordinary Git remote-helper compatibility. See <<adr-0032>> for the selected hosting environment and <<adr-0033>> for the separate selection of cryptographic building blocks.
 Conversation reconciliation is defined separately in the encrypted synchronization concept.
 
 == Related design and verification

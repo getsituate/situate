@@ -68,7 +68,9 @@ After successful macOS publication, the Slack release notification includes reas
 
 ### Release-assigned workspace requirements
 
-A migration can take its minimum app version from the first completed release that contains it. The migration declares that choice in Rust and lists its numeric ID in `client/crates/situate-migrations/release-minimum-versions.json`. Release preparation seals the candidate's assignment in `release-inputs.json` and embeds it in the app. Later candidates reuse assignments from verified completed releases; drafts and failed candidates do not set the minimum for future releases. Once a migration succeeds, the workspace records its minimum in `.situate/migrations.json`.
+Migration 3 took its minimum app version (`2026.11.27`) from its first completed release. Keep its ID in `client/crates/situate-migrations/release-minimum-versions.json` and carry the published assignment forward in `release-inputs.json`. Drafts and failed candidates do not change it.
+
+Migration 4 declares a fixed minimum of `2026.12.39` in Rust. Do not assign it a version from the release manifest. Check that the release supports [reader epoch 4](../architecture/08-cross-cutting-concepts/workspace-migrations.adoc) and that earlier releases refuse a migrated workspace without writing to it.
 
 ## iOS beta archive
 

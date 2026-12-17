@@ -6,6 +6,7 @@ pub const MIGRATIONS: &[MigrationDescriptor] = &[
     MigrationDescriptor::of::<migrations::m0001_workspace_metadata::Migration>(),
     MigrationDescriptor::of::<migrations::m0002_conversation_history::Migration>(),
     MigrationDescriptor::of::<migrations::m0003_plugin_manifests::Migration>(),
+    MigrationDescriptor::of::<migrations::m0004_workspace_history::Migration>(),
 ];
 
 #[derive(Clone, Copy)]

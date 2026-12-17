@@ -1,6 +1,7 @@
 use crate::{
     MigrationDescriptor, MigrationError, MigrationErrorKind, MigrationWorkspace,
-    PluginHistoryMigration, Result, backup, filesystem as fs, metadata, registry,
+    PluginHistoryMigration, Result, WorkspaceHistoryMigration, backup, filesystem as fs, metadata,
+    registry,
 };
 use cap_std::{ambient_authority, fs::Dir};
 use std::{
@@ -92,7 +93,7 @@ pub fn inspect_provider(root: &Path) -> Result<()> {
 /// Lock contention fails busy; this call never waits for another workspace owner.
 /// Existing metadata-free markers are legacy input, not empty workspaces.
 pub fn prepare(root: &Path) -> Result<WorkspaceLease> {
-    admit(root, registry::MIGRATIONS, false, None)
+    admit(root, registry::MIGRATIONS, false, None, None)
 }
 
 /// Prepare a workspace with a history adapter for pinned plugin revisions.
@@ -101,7 +102,22 @@ pub fn prepare_with_plugin_history(
     root: &Path,
     migrate: PluginHistoryMigration,
 ) -> Result<WorkspaceLease> {
-    admit(root, registry::MIGRATIONS, false, Some(migrate))
+    admit(root, registry::MIGRATIONS, false, Some(migrate), None)
+}
+
+/// Prepare an existing workspace. Both adapters run under the same backup and exclusive lease.
+pub fn prepare_with_history(
+    root: &Path,
+    plugin: PluginHistoryMigration,
+    workspace: WorkspaceHistoryMigration,
+) -> Result<WorkspaceLease> {
+    admit(
+        root,
+        registry::MIGRATIONS,
+        false,
+        Some(plugin),
+        Some(workspace),
+    )
 }
 
 /// Prepare the supplied workspace and marker rather than opening a new pair by name.
@@ -110,6 +126,27 @@ pub fn prepare_opened_with_plugin_history(
     root: &Dir,
     managed: &Dir,
     migrate: PluginHistoryMigration,
+) -> Result<WorkspaceLease> {
+    prepare_opened(path, root, managed, migrate, None)
+}
+
+/// Prepare an already opened workspace with both history adapters.
+pub fn prepare_opened_with_history(
+    path: &Path,
+    root: &Dir,
+    managed: &Dir,
+    plugin: PluginHistoryMigration,
+    workspace: WorkspaceHistoryMigration,
+) -> Result<WorkspaceLease> {
+    prepare_opened(path, root, managed, plugin, Some(workspace))
+}
+
+fn prepare_opened(
+    path: &Path,
+    root: &Dir,
+    managed: &Dir,
+    migrate: PluginHistoryMigration,
+    workspace: Option<WorkspaceHistoryMigration>,
 ) -> Result<WorkspaceLease> {
     let path = std::path::absolute(path)?;
     validate_opened(&path, root, managed)?;
@@ -120,6 +157,7 @@ pub fn prepare_opened_with_plugin_history(
         registry::MIGRATIONS,
         false,
         Some(migrate),
+        workspace,
     )?;
     lease.validate()?;
     Ok(lease)
@@ -130,12 +168,12 @@ pub(crate) fn prepare_with(
     root: &Path,
     migrations: &[MigrationDescriptor],
 ) -> Result<WorkspaceLease> {
-    admit(root, migrations, false, None)
+    admit(root, migrations, false, None, None)
 }
 
 /// Admit a closed, already-current workspace with no pending migration or recovery.
 pub fn lock_current_exclusively(root: &Path) -> Result<WorkspaceLease> {
-    admit(root, registry::MIGRATIONS, true, None)
+    admit(root, registry::MIGRATIONS, true, None, None)
 }
 
 fn admit(
@@ -143,11 +181,20 @@ fn admit(
     migrations: &[MigrationDescriptor],
     exclusive: bool,
     plugin_history: Option<PluginHistoryMigration>,
+    workspace_history: Option<WorkspaceHistoryMigration>,
 ) -> Result<WorkspaceLease> {
     let path = std::path::absolute(root)?;
     let root = Dir::open_ambient_dir(&path, ambient_authority())?;
     let managed = fs::child(&root, ".situate")?;
-    admit_opened(path, &root, &managed, migrations, exclusive, plugin_history)
+    admit_opened(
+        path,
+        &root,
+        &managed,
+        migrations,
+        exclusive,
+        plugin_history,
+        workspace_history,
+    )
 }
 
 fn admit_opened(
@@ -157,6 +204,7 @@ fn admit_opened(
     migrations: &[MigrationDescriptor],
     exclusive: bool,
     plugin_history: Option<PluginHistoryMigration>,
+    workspace_history: Option<WorkspaceHistoryMigration>,
 ) -> Result<WorkspaceLease> {
     registry::validate(migrations)?;
     if !fs::exists(managed, fs::CONTROL)?
@@ -214,8 +262,9 @@ fn admit_opened(
             managed,
             root: &lease.path,
             plugin_history,
+            workspace_history,
         };
-        run(&workspace, &control, migrations)?;
+        run(&workspace, &lease.root, &control, migrations)?;
     }
     #[cfg(windows)]
     lease.lock.unlock()?;
@@ -230,6 +279,7 @@ fn admit_opened(
 }
 fn run(
     workspace: &MigrationWorkspace<'_>,
+    root: &Dir,
     control: &Dir,
     migrations: &[MigrationDescriptor],
 ) -> Result<()> {
@@ -262,21 +312,50 @@ fn run(
         }
         return Ok(());
     }
+    // Do not replace managed files through a needless backup/restore cycle
+    // when the caller cannot convert the installed repository.
+    if workspace.workspace_history.is_none()
+        && pending.iter().any(|m| m.version.0 == 4)
+        && fs::exists(managed, "history.git")?
+    {
+        return Err(MigrationError::new(MigrationErrorKind::MigrationFailed));
+    }
     if !recoverable {
         backup::create(managed, control)?;
     }
     let converted = (|| {
-        for migration in pending {
+        let step = |migration: &MigrationDescriptor| -> Result<()> {
+            validate_opened(workspace.root, root, managed)?;
             fs::checkpoint("step-before")?;
             (migration.apply)(workspace)?;
             fs::checkpoint("step-applied")?;
             (migration.validate)(workspace)?;
-            fs::checkpoint("step-validated")?;
+            fs::checkpoint("step-validated")
+        };
+        let mut persist = |position| -> Result<()> {
+            metadata::advance(&mut value, position, migrations);
+            metadata::save(managed, &value)?;
+            fs::sync(managed)?;
+            fs::checkpoint("metadata-durable")
+        };
+        // A later migration may depend on the checkpoint. Never reorder
+        // numbered conversions when upgrading across multiple epochs.
+        for migration in &pending {
+            if migration.after_metadata {
+                persist(migration.version.0)?;
+            }
+            step(migration)?;
         }
-        metadata::advance(&mut value, migrations.last().unwrap().version.0, migrations);
-        metadata::save(managed, &value)?;
-        fs::sync(managed)?;
-        fs::checkpoint("metadata-durable")
+        if let Some(last) = pending.last()
+            && !last.after_metadata
+        {
+            persist(last.version.0)?;
+        }
+        validate_opened(workspace.root, root, managed)?;
+        if metadata::load(managed)?.as_ref() != Some(&value) {
+            return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
+        }
+        Ok(())
     })();
     if let Err(error) = converted {
         backup::restore(managed, control)
@@ -290,7 +369,10 @@ fn run(
 /// This does not run conversions over an existing workspace or overwrite metadata.
 pub fn initialize_fresh(managed: &Dir) -> Result<()> {
     registry::validate(registry::MIGRATIONS)?;
-    if metadata::load(managed)?.is_some() || fs::exists(managed, fs::CONTROL)? {
+    if metadata::load(managed)?.is_some()
+        || fs::exists(managed, fs::CONTROL)?
+        || fs::exists(managed, "history.git")?
+    {
         return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
     }
     let mut value = metadata::initial();

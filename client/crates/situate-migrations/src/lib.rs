@@ -13,12 +13,13 @@ pub use metadata::{
 };
 pub use migration::{
     ManifestConversion, Migration, MigrationDescriptor, MigrationId, MigrationWorkspace,
-    PluginHistoryMigration,
+    PluginHistoryMigration, WorkspaceHistoryMigration,
 };
 pub use registry::MIGRATIONS;
 pub use runner::{
     WorkspaceLease, initialize_fresh, inspect_provider, lock_current_exclusively, prepare,
-    prepare_opened_with_plugin_history, prepare_with_plugin_history,
+    prepare_opened_with_history, prepare_opened_with_plugin_history, prepare_with_history,
+    prepare_with_plugin_history,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,7 +91,7 @@ impl From<std::io::Error> for MigrationError {
         }
     }
 }
-pub(crate) type Result<T> = std::result::Result<T, MigrationError>;
+pub type Result<T> = std::result::Result<T, MigrationError>;
 
 #[cfg(test)]
 #[path = "../tests/support/runner_cases.rs"]

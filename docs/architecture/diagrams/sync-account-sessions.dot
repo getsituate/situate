@@ -1,0 +1,16 @@
+digraph SyncAccountSessions {
+  graph [rankdir=LR, bgcolor="#fffefa", pad=0.25, nodesep=0.55, ranksep=0.5];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  account [label="One Situate account"];
+  device [label="Device registration"];
+  session [label="Current session\nEnds on sign-out", fillcolor="#eee7f9", color="#6232bc"];
+  copy [label="Online workspace"];
+  history [label="Signed history\nIncludes device admissions"];
+
+  account -> device [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>0 or more</TD></TR></TABLE>>];
+  device -> session [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>0 or 1</TD></TR></TABLE>>];
+  account -> copy [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>0 or more</TD></TR></TABLE>>];
+  copy -> history [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>1 once published</TD></TR></TABLE>>];
+}

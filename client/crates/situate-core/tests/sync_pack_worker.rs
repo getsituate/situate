@@ -380,6 +380,7 @@ mod macos {
         let authenticated = authenticate_with_root(&bytes, stage, root);
         let decoded = decode_authenticated_pack(authenticated, limits, stage).unwrap();
         let materialized = materialize_decoded_pack(decoded, &[root], stage).unwrap();
+        verify_local_indexes(materialized.path(), 1);
         let repository = git2::Repository::open_bare(materialized.path()).unwrap();
         let mut next = Some(active);
         let mut observed = Vec::<Vec<u8>>::new();
@@ -402,6 +403,32 @@ mod macos {
                 .collect::<Vec<_>>()
         );
         assert!(repository.references().unwrap().next().is_none());
+    }
+
+    fn verify_local_indexes(root: &Path, expected: usize) {
+        let objects = root.join("objects");
+        assert_eq!(fs::read_dir(&objects).unwrap().count(), 1);
+        let packs = objects.join("pack");
+        assert_eq!(fs::read_dir(&packs).unwrap().count(), expected * 2);
+        // Rebuild independently to check offsets, CRCs, fanout and both trailers.
+        let rebuilt = tempfile::tempdir().unwrap();
+        let mut count = 0;
+        for entry in fs::read_dir(&packs).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().unwrap() != "pack" {
+                continue;
+            }
+            let mut indexer = git2::Indexer::new(None, rebuilt.path(), 0o600, false).unwrap();
+            indexer.write_all(&fs::read(&path).unwrap()).unwrap();
+            indexer.commit().unwrap();
+            let index = path.with_extension("idx");
+            assert_eq!(
+                fs::read(&index).unwrap(),
+                fs::read(rebuilt.path().join(index.file_name().unwrap())).unwrap()
+            );
+            count += 1;
+        }
+        assert_eq!(count, expected);
     }
 
     fn verify_history_extension(stage: &Path) {
@@ -468,6 +495,7 @@ mod macos {
             .is_err()
         );
         let valid = extend(basis(), limits).unwrap();
+        verify_local_indexes(valid.path(), 2);
         let repo = git2::Repository::open_bare(valid.path()).unwrap();
         let newest = repo.head().unwrap().peel_to_commit().unwrap();
         assert!(
@@ -477,14 +505,28 @@ mod macos {
         let id = newest.tree().unwrap().get_name("note.md").unwrap().id();
         assert_eq!(repo.find_blob(id).unwrap().content(), b"updated note");
         drop(valid);
-        let corrupt = basis();
+        for extension in ["idx", "pack"] {
+            let corrupt = basis();
+            let dir = corrupt.path().join("objects/pack");
+            let file = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.extension().unwrap() == extension)
+                .unwrap();
+            let mut bytes = fs::read(&file).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(file, bytes).unwrap();
+            assert!(extend(corrupt, limits).is_err());
+        }
+        let shadowed = basis();
         let id = base.roots.active.to_string();
-        let object = corrupt.path().join("objects").join(&id[..2]).join(&id[2..]);
-        let mut bytes = fs::read(&object).unwrap();
-        let last = bytes.len() - 1;
-        bytes[last] ^= 1;
-        fs::write(object, bytes).unwrap();
-        assert!(extend(corrupt, limits).is_err());
+        let dir = shadowed.path().join("objects").join(&id[..2]);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(&id[2..]), b"shadow").unwrap();
+        assert!(extend(shadowed, limits).is_err());
+        let extra = basis();
+        fs::write(extra.path().join("objects/pack/extra.idx"), b"extra").unwrap();
+        assert!(extend(extra, limits).is_err());
         assert_eq!(
             fs::read(source.path().join("note.md")).unwrap(),
             b"updated note"

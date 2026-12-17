@@ -1,6 +1,5 @@
 use super::*;
 use crate::durable_storage::{open_storage_dir, open_workspace_marker, sync_directory};
-use crate::sync_portable_plugins::{self, PluginProjection};
 use cap_fs_ext::MetadataExt;
 use ring::digest::{Context, SHA256, digest};
 use std::{
@@ -21,13 +20,6 @@ struct Store {
     root: PathBuf,
     identity: LocalDirectory,
     activation: Dir,
-    legacy_projection: Option<PluginProjection>,
-}
-
-const PROJECTION: &str = "legacy-projection.json";
-
-pub fn legacy_projection(root: &Path) -> Result<Option<PluginProjection>, String> {
-    Ok(bound_store(root)?.and_then(|store| store.legacy_projection))
 }
 
 #[derive(PartialEq, Eq)]
@@ -91,12 +83,10 @@ impl DeviceActivation {
         let activation = ensure_private(&stores, &id)?;
         // Pre-incarnation releases already have a recovery path into package metadata.
         runtime::prepare_legacy_metadata(&root, &legacy)?;
-        let legacy_projection = projection(&root, &activation)?;
         let store = Arc::new(Store {
             root,
             identity,
             activation,
-            legacy_projection,
         });
         sync_directory(&stores).map_err(|_| UNCERTAIN)?;
         sync_directory(&profile_dir).map_err(|_| UNCERTAIN)?;
@@ -169,42 +159,6 @@ fn bound_store(workspace: &Path) -> Result<Option<Arc<Store>>, String> {
         }
     }
     Ok(store)
-}
-
-fn projection(root: &Path, activation: &Dir) -> Result<Option<PluginProjection>, String> {
-    if let Some(retained) = folder::read(activation, PROJECTION)? {
-        return serde_json::from_slice(&retained).map_err(|_| INVALID.into());
-    }
-    let has_legacy = folder::records(root)?
-        .iter()
-        .try_fold(false, |found, (_, marker)| {
-            if found {
-                return Ok(true);
-            }
-            for entry in marker.entries().map_err(|_| INVALID)? {
-                let name = entry.map_err(|_| INVALID)?.file_name();
-                if name
-                    .to_str()
-                    .is_some_and(|name| name == folder::STATE || publication::is_record(name))
-                {
-                    return Ok(true);
-                }
-            }
-            Ok::<bool, &str>(false)
-        })?;
-    if !has_legacy {
-        return Ok(None);
-    }
-    let projection = sync_portable_plugins::capture(root)
-        .and_then(|legacy| sync_portable_plugins::projection_digests(&legacy))
-        .ok();
-    // A non-exportable workspace can still retain its local activation. Only
-    // an exact legacy digest may authorize a receive cursor's projection.
-    let bytes = serde_json::to_vec(&projection).map_err(|_| INVALID)?;
-    if !folder::replace(activation, PROJECTION, &bytes)? {
-        return Err(UNCERTAIN.into());
-    }
-    Ok(projection)
 }
 
 fn ensure_private(parent: &Dir, name: &str) -> Result<Dir, String> {

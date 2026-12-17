@@ -399,21 +399,13 @@ pub(super) async fn load_verified_member(
     data: &Path,
     target: RecoveryTarget,
 ) -> Result<(VerifiedLog, OpenedRecovery, Pin), RecoveryError> {
-    let (member, opened) = load_member(records, key_vault, data, target, None, false).await?;
+    let (member, opened) = load_member(records, key_vault, data, target, None).await?;
     Ok((member.log, opened, member.pin))
 }
 
 pub(super) struct PinnedMemberLog {
     pub log: VerifiedLog,
     pub pin: Pin,
-    measured_bytes: Option<usize>,
-}
-
-#[cfg(target_os = "macos")]
-impl PinnedMemberLog {
-    pub(super) fn cacheable(&self) -> bool {
-        self.measured_bytes.is_some()
-    }
 }
 
 /// The selected owner and pending-journal checks are still required on cache hits.
@@ -425,7 +417,7 @@ pub(super) async fn load_exchange_member(
     target: RecoveryTarget,
     seed: Option<PinnedMemberLog>,
 ) -> Result<(PinnedMemberLog, OpenedRecovery), RecoveryError> {
-    load_member(records, key_vault, data, target, seed, true).await
+    load_member(records, key_vault, data, target, seed).await
 }
 
 async fn load_member(
@@ -434,7 +426,6 @@ async fn load_member(
     data: &Path,
     target: RecoveryTarget,
     seed: Option<PinnedMemberLog>,
-    measure: bool,
 ) -> Result<(PinnedMemberLog, OpenedRecovery), RecoveryError> {
     let storage_path = data.to_owned();
     let (pins, saved) = records
@@ -450,14 +441,11 @@ async fn load_member(
             Ok::<_, RecoveryError>((pins, saved))
         })
         .await??;
-    let start = seed
-        .filter(|seed| seed.matches(target.scope, saved))
-        .map_or(ReplayStart::genesis(None, measure), |seed| ReplayStart {
-            log: Some(seed.log),
-            measured_bytes: seed.measured_bytes,
-            ..ReplayStart::genesis(None, measure)
-        });
-    let (log, measured_bytes) = replay_log(
+    let start = ReplayStart {
+        log: seed.filter(|seed| seed.pin == saved).map(|seed| seed.log),
+        ..ReplayStart::genesis(None)
+    };
+    let log = replay_log(
         records,
         target.scope,
         saved.genesis_key,
@@ -473,11 +461,7 @@ async fn load_member(
         .await??;
     let content_key = load_member_key(records, key_vault, next).await?;
     Ok((
-        PinnedMemberLog {
-            log,
-            pin: next,
-            measured_bytes,
-        },
+        PinnedMemberLog { log, pin: next },
         OpenedRecovery {
             content_key,
             genesis_signing_key: saved.genesis_key,
@@ -485,29 +469,23 @@ async fn load_member(
     ))
 }
 
-impl PinnedMemberLog {
-    fn matches(&self, scope: Scope, saved: Pin) -> bool {
-        self.pin == saved
-            && self.measured_bytes.is_some()
-            && self.log.scope() == &scope
-            && self.log.creator().signing_key == saved.genesis_key
-            && pin_for_log(saved.scope, saved.genesis_key, &self.log, saved.key_ref) == saved
-    }
-}
-
 #[cfg(target_os = "macos")]
 async fn verify_pinned_member_log(
     records: &Records<'_>,
     target: RecoveryTarget,
     saved: &Pin,
+    receipt: Option<Pin>,
 ) -> Result<VerifiedLog, RecoveryError> {
-    let log = verify_log(
+    let log = replay_log(
         records,
         target.scope,
         saved.genesis_key,
         Some(saved),
         None,
-        None,
+        ReplayStart {
+            receipt,
+            ..ReplayStart::genesis(None)
+        },
     )
     .await?;
     require_pinned_member(&log, target, saved)?;
@@ -550,6 +528,18 @@ pub(super) async fn verify_returning_member(
         return Err(RecoveryError::Unconfirmed);
     }
     let records = records.select_owner(target.scope, target.device).await?;
+    let (saved, _, _) = verified_download_key(&records, vault, data, target, None).await?;
+    Ok(saved)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn verified_download_key(
+    records: &Records<'_>,
+    vault: Arc<dyn Vault>,
+    data: &Path,
+    target: RecoveryTarget,
+    receipt: Option<Pin>,
+) -> Result<(Pin, Pin, Zeroizing<[u8; 32]>), RecoveryError> {
     let storage = data.to_owned();
     let pins = records
         .prepare_selected(move || PinStore::open(&storage, target.pin_scope()))
@@ -558,10 +548,14 @@ pub(super) async fn verify_returning_member(
     if saved.counter == 0 || saved.head_revision.is_none() || saved.key_ref.is_none() {
         return Err(RecoveryError::Unconfirmed);
     }
-    let log = verify_pinned_member_log(&records, target, &saved).await?;
-    let key = load_member_key(&records, vault, saved).await?;
-    confirm_content_key(&records, &log, &key).await?;
-    Ok(saved)
+    let log = verify_pinned_member_log(records, target, &saved, receipt).await?;
+    let key = load_member_key(records, vault, saved).await?;
+    confirm_content_key(records, &log, &key).await?;
+    Ok((
+        saved,
+        pin_for_log(saved.scope, saved.genesis_key, &log, saved.key_ref),
+        key,
+    ))
 }
 
 pub(super) fn pin_for_log(
@@ -630,10 +624,30 @@ pub(super) async fn verify_log(
         genesis,
         saved,
         challenge,
-        ReplayStart::genesis(exact_entry, false),
+        ReplayStart::genesis(exact_entry),
     )
     .await
-    .map(|(log, _)| log)
+}
+
+pub(super) async fn verify_publication_log(
+    records: &Records<'_>,
+    scope: Scope,
+    saved: &Pin,
+    prefix: Option<VerifiedLog>,
+    entry: &SignedEntry,
+) -> Result<VerifiedLog, RecoveryError> {
+    replay_log(
+        records,
+        scope,
+        saved.genesis_key,
+        Some(saved),
+        None,
+        ReplayStart {
+            log: prefix,
+            ..ReplayStart::genesis(Some(entry))
+        },
+    )
+    .await
 }
 
 #[cfg(target_os = "macos")]
@@ -654,7 +668,7 @@ pub(super) async fn verify_installed_baseline(
         return Err(RecoveryError::PinMismatch);
     }
     if original == current {
-        return super::reconstruct::read_installed_baseline(records, log, key).await;
+        return super::reconstruct::read_installed_baseline(records, log, log, key).await;
     }
     if original.scope != current.scope
         || original.genesis_key != current.genesis_key
@@ -665,7 +679,7 @@ pub(super) async fn verify_installed_baseline(
         return Err(RecoveryError::PinMismatch);
     }
     let mut baseline = None;
-    let (verified, _) = replay_log(
+    let verified = replay_log(
         records,
         *log.scope(),
         current.genesis_key,
@@ -673,11 +687,12 @@ pub(super) async fn verify_installed_baseline(
         None,
         ReplayStart {
             installed: Some(InstalledReplay {
+                latest: log,
                 current,
                 key,
                 baseline: &mut baseline,
             }),
-            ..ReplayStart::genesis(None, false)
+            ..ReplayStart::genesis(None)
         },
     )
     .await?;
@@ -695,29 +710,28 @@ pub(super) async fn verify_installed_baseline(
 
 #[cfg(target_os = "macos")]
 struct InstalledReplay<'a> {
+    latest: &'a VerifiedLog,
     current: Pin,
     key: &'a [u8; 32],
     baseline: &'a mut Option<super::setup::exchange::Integrated>,
 }
 
-const MAX_CACHED_FOLLOWING_BYTES: usize = 16 * 1024 * 1024;
-
 struct ReplayStart<'a> {
     log: Option<VerifiedLog>,
-    measured_bytes: Option<usize>,
     exact_entry: Option<&'a SignedEntry>,
     #[cfg(target_os = "macos")]
     installed: Option<InstalledReplay<'a>>,
+    receipt: Option<Pin>,
 }
 
 impl<'a> ReplayStart<'a> {
-    fn genesis(exact_entry: Option<&'a SignedEntry>, measure: bool) -> Self {
+    fn genesis(exact_entry: Option<&'a SignedEntry>) -> Self {
         Self {
             log: None,
-            measured_bytes: measure.then_some(0),
             exact_entry,
             #[cfg(target_os = "macos")]
             installed: None,
+            receipt: None,
         }
     }
 }
@@ -729,19 +743,26 @@ async fn replay_log(
     saved: Option<&Pin>,
     challenge: Option<(Id, Digest)>,
     start: ReplayStart<'_>,
-) -> Result<(VerifiedLog, Option<usize>), RecoveryError> {
+) -> Result<VerifiedLog, RecoveryError> {
     check_genesis(saved, genesis)?;
     let ReplayStart {
         mut log,
-        mut measured_bytes,
         exact_entry,
         #[cfg(target_os = "macos")]
         mut installed,
+        mut receipt,
     } = start;
     let mut anchor = log.as_ref().map(|base| base.tip().1);
     let seeded = anchor.is_some();
-    if seeded && (saved.is_none() || challenge.is_some() || exact_entry.is_some()) {
-        return Err(RecoveryError::InvalidPacket);
+    if let Some(prefix) = &log {
+        let pin = saved.ok_or(RecoveryError::InvalidPacket)?;
+        if challenge.is_some()
+            || receipt.is_some()
+            || prefix.scope() != &scope
+            || pin_for_log(pin.scope, prefix.creator().signing_key, prefix, pin.key_ref) != *pin
+        {
+            return Err(RecoveryError::PinMismatch);
+        }
     }
     let mut tip = challenge.map(|(_, tip)| tip);
     #[cfg(target_os = "macos")]
@@ -760,8 +781,8 @@ async fn replay_log(
         let first = tip.is_none();
         let target = *tip.get_or_insert(page.tip);
         if page.entries.is_empty() {
-            return if seeded && first && anchor == Some(target) {
-                Ok((log.ok_or(RecoveryError::InvalidPacket)?, measured_bytes))
+            return if seeded && entry_matched && first && anchor == Some(target) {
+                log.ok_or(RecoveryError::InvalidPacket)
             } else {
                 Err(RecoveryError::Unconfirmed)
             };
@@ -778,23 +799,14 @@ async fn replay_log(
                     )?)
                 }
             }
-            // Genesis, the first publication and the bounded roster have separate limits.
-            if entry.body().counter() > 1
-                && matches!(
-                    entry.body().transition,
-                    Transition::Publication { .. } | Transition::RecoveryReplacement { .. }
-                )
-            {
-                measured_bytes = measured_bytes
-                    .map(|bytes| {
-                        bytes
-                            + entry.encode().len()
-                            + descriptor.map_or(0, |record| record.encode().len())
-                    })
-                    .filter(|&bytes| bytes <= MAX_CACHED_FOLLOWING_BYTES);
-            }
             let projection = log.as_ref().ok_or(RecoveryError::InvalidPacket)?;
             let (counter, hash) = projection.tip();
+            if let Some(original) = receipt.filter(|pin| pin.counter == counter) {
+                if pin_for_log(original.scope, genesis, projection, original.key_ref) != original {
+                    return Err(RecoveryError::PinMismatch);
+                }
+                receipt = None;
+            }
             if let Some(pin) = saved.filter(|pin| pin.counter == counter) {
                 if hash != pin.entry_hash
                     || projection.record().epoch != pin.epoch
@@ -810,6 +822,7 @@ async fn replay_log(
                         super::reconstruct::read_installed_baseline(
                             records,
                             projection,
+                            install.latest,
                             install.key,
                         )
                         .await?,
@@ -818,13 +831,13 @@ async fn replay_log(
             }
             entry_matched |= exact_entry == Some(&entry);
             if hash == target {
-                if !pin_matched {
+                if !pin_matched || receipt.is_some() {
                     return Err(RecoveryError::PinMismatch);
                 }
                 if !entry_matched {
                     return Err(RecoveryError::Unconfirmed);
                 }
-                return Ok((log.ok_or(RecoveryError::InvalidPacket)?, measured_bytes));
+                return log.ok_or(RecoveryError::InvalidPacket);
             }
         }
         let current = log.as_ref().ok_or(RecoveryError::InvalidPacket)?.tip().1;

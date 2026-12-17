@@ -36,6 +36,7 @@ pub mod sync_portable_conversations;
 pub mod sync_portable_inventory;
 pub mod sync_portable_plugins;
 pub mod sync_reconciliation;
+pub mod workspace_history;
 pub mod workspace_identity;
 pub mod workspace_registry;
 pub mod workspaces;

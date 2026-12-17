@@ -415,8 +415,9 @@ pub fn inspect(root: &Path, id: &str) -> Result<DraftInfo> {
     let (dir, info) = existing(root, id)?;
     let history = child(&child(&dir, ".situate")?, "history.git")?;
     content::reject_links(&history)?;
-    let repo = git2::Repository::open_bare(location(root, id)?.join(".situate/history.git"))
-        .map_err(ContentError::from)?;
+    let path = location(root, id)?.join(".situate/history.git");
+    let repo = git2::Repository::open_bare(&path).map_err(ContentError::from)?;
+    super::bind_source_history(&repo, &path)?;
     repo.head()
         .and_then(|head| head.peel_to_commit())
         .and_then(|commit| commit.tree())

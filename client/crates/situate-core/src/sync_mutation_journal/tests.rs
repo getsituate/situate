@@ -698,6 +698,7 @@ fn only_copy_reservation_can_omit_the_copy_id() {
     for invalid in [
         MutationKey { copy: None, ..key },
         MutationKey { action: 32, ..key },
+        MutationKey { action: 33, ..key },
         MutationKey { action: 51, ..key },
         MutationKey {
             device: Uuid::nil(),

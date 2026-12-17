@@ -26,6 +26,38 @@ pub fn capture(workspace: &Path) -> Result<Vec<u8>> {
     if capture_records(&root)? != records {
         return Err(invalid());
     }
+    Ok(encode_bundle(records))
+}
+
+pub fn write_git_tree(repo: &Repository, bundle: &[u8]) -> Result<Oid> {
+    let records = decode_bundle(bundle, BUNDLE_LIMITS)?;
+    Ok(crate::sync_git_snapshot::records::write(
+        repo,
+        records.iter().map(|(name, bytes)| (name.as_str(), *bytes)),
+    )?)
+}
+
+pub fn read_git_tree(repo: &Repository, id: Oid) -> Result<Vec<u8>> {
+    let records = crate::sync_git_snapshot::records::read(
+        repo,
+        id,
+        MAX_RECORDS,
+        MAX_BUNDLE_BYTES - HEADER_BYTES,
+        |name| is_draft_name(name).then_some(MAX_RECORD_BYTES),
+    )?;
+    for (name, bytes) in &records {
+        if checked_name(bytes)? != *name {
+            return Err(invalid());
+        }
+    }
+    let bundle = encode_bundle(records);
+    if bundle.len() > MAX_BUNDLE_BYTES {
+        return Err(invalid());
+    }
+    Ok(bundle)
+}
+
+fn encode_bundle(records: Records<Vec<u8>>) -> Vec<u8> {
     let capacity = HEADER_BYTES
         + records
             .values()
@@ -38,7 +70,7 @@ pub fn capture(workspace: &Path) -> Result<Vec<u8>> {
         bundle.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
         bundle.extend_from_slice(&bytes);
     }
-    Ok(bundle)
+    bundle
 }
 
 /// Detached recovery records. Dropping this handle removes the private tree;

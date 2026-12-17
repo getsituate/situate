@@ -6,7 +6,7 @@ import {
 } from "./release-history.mjs";
 
 export async function localSyncReleaseInputs(directory) {
-  const version = "2026.12.4";
+  const version = "2026.12.39";
   const history = {
     schemaVersion: 1,
     installedVersion: version,

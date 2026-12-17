@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 mod writes;
 
-pub(super) use writes::{MAX_WRITES, proven_writes};
+pub(super) use writes::proven_writes;
 
 const MAX_NAME_ATTEMPTS: usize = 256;
 
@@ -28,17 +28,87 @@ pub fn prepare_automatic_file_resolution(
     private_staging: &Path,
 ) -> Result<StagedConflictTree, PreparationError> {
     verify_review(local, incoming, reviewed)?;
+    let mut automatic = reviewed.clone();
+    separate_replacements(&mut automatic);
+    let reviewed = &automatic;
     let resolutions = automatic_choices(local, incoming, reviewed, copy_label)?;
-    let writes = proven_writes(local, incoming, reviewed)?;
+    proven_writes(local, incoming, reviewed)?;
     prepare_verified_tree(
         local,
         incoming,
         reviewed,
         &resolutions,
         true,
-        writes,
         private_staging,
     )
+}
+
+// A managed deletion reserves the old name during review. A subsequent
+// creation there is independent, even when both blobs are identical.
+pub(in crate::content) fn separate_replacements(plan: &mut ConflictPlan) {
+    let mut originals = std::collections::BTreeMap::new();
+    for index in 0..plan.entries.len() {
+        let (old, rest) = plan.entries.split_at_mut(index);
+        let row = &mut rest[0];
+        if let Some(base) = &row.base {
+            if ordinary_file(base) {
+                originals.insert(base.path.clone(), index);
+            }
+            continue;
+        }
+        let (replacement, local) = match (&row.local, &row.incoming) {
+            (ComparedEntry::Present(file), ComparedEntry::Absent) => (file, true),
+            (ComparedEntry::Absent, ComparedEntry::Present(file)) => (file, false),
+            (ComparedEntry::Present(file), ComparedEntry::Present(_)) => (file, true),
+            _ => continue,
+        };
+        let Some(&original_index) = originals.get(&replacement.path) else {
+            continue;
+        };
+        let original = &mut old[original_index];
+        if matches!(
+            (&original.local, &original.incoming),
+            (ComparedEntry::Absent, ComparedEntry::Absent)
+        ) {
+            original.proposal = Proposal::Remove;
+            if matches!(row.proposal, Proposal::Review(ReviewReason::PathCollision)) {
+                row.proposal = Proposal::Reuse(replacement.clone());
+            }
+            continue;
+        }
+        if !matches!(row.proposal, Proposal::Review(ReviewReason::PathCollision)) {
+            continue;
+        }
+        let (deleted, surviving) = if local {
+            (&original.local, &original.incoming)
+        } else {
+            (&original.incoming, &original.local)
+        };
+        if !matches!(deleted, ComparedEntry::Absent) {
+            continue;
+        }
+        match original.proposal {
+            Proposal::Remove | Proposal::Review(ReviewReason::PathCollision)
+                if surviving.version() == original.base.as_ref() =>
+            {
+                original.proposal = Proposal::Remove;
+                row.proposal = Proposal::Reuse(replacement.clone());
+            }
+            Proposal::Review(ReviewReason::Structural) => {
+                let (source, target) = if local {
+                    (&mut original.incoming, &mut row.incoming)
+                } else {
+                    (&mut original.local, &mut row.local)
+                };
+                if source.version().is_some_and(ordinary_file) {
+                    std::mem::swap(source, target);
+                    original.proposal = Proposal::Remove;
+                    row.proposal = Proposal::Review(ReviewReason::UnprovenIdentity);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn project_copy(

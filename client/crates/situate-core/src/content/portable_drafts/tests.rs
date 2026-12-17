@@ -30,6 +30,30 @@ fn framed(records: &[&[u8]]) -> Vec<u8> {
 }
 
 #[test]
+fn git_drafts_preserve_original_json_and_bind_each_name_to_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Repository::init_bare(dir.path()).unwrap();
+    let bytes = framed(&[EDIT, CREATE]);
+    let id = write_git_tree(&repo, &bytes).unwrap();
+    let tree = repo.find_tree(id).unwrap();
+    assert_eq!(tree.len(), 2);
+    let edit = tree.get_name(EDIT_NAME).unwrap().id();
+    assert_eq!(repo.find_blob(edit).unwrap().content(), EDIT);
+    assert_eq!(read_git_tree(&repo, id).unwrap(), bytes);
+    let mut builder = repo.treebuilder(None).unwrap();
+    assert_eq!(
+        read_git_tree(&repo, builder.write().unwrap()).unwrap(),
+        framed(&[])
+    );
+    builder.insert(CREATE_NAME, edit, 0o100644).unwrap();
+    assert!(read_git_tree(&repo, builder.write().unwrap()).is_err());
+    builder.remove(CREATE_NAME).unwrap();
+    builder.insert(EDIT_NAME, edit, 0o120000).unwrap();
+    assert!(read_git_tree(&repo, builder.write().unwrap()).is_err());
+    assert!(write_git_tree(&repo, &framed(&[EDIT, EDIT])).is_err());
+}
+
+#[test]
 fn an_imported_draft_remains_detached_even_if_its_path_is_occupied() {
     let target = fixture();
     let root = target.path().canonicalize().unwrap();
@@ -247,12 +271,7 @@ fn interrupted_writer_draft_stays_detached_from_an_identical_replacement() {
     fs::rename(&reused, source.path().join("original.md")).unwrap();
     fs::write(&reused, "old text").unwrap();
     let before = store.repo.head().unwrap().target();
-    assert!(matches!(
-        history_records::Envelope::read(&store.repo.head().unwrap().peel_to_commit().unwrap())
-            .unwrap()
-            .fact,
-        history_records::Fact::Boundary { .. }
-    ));
+    assert!(store.history_dir.try_exists(text_writes::INTENT).unwrap());
     drop(store);
     let draft = draft_dir(source.path()).join("70268606407904de2a2426c453a259264d96cb54.json");
     let bytes = fs::read(&draft).unwrap();

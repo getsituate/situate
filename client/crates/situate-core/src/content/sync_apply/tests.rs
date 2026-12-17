@@ -200,6 +200,7 @@ fn prepare_copy<'a>(
         local,
         Repository::open_bare(stage.repository().path()).unwrap(),
         roots,
+        None,
     )
 }
 
@@ -1063,6 +1064,8 @@ fn a_late_occupant_during_a_verified_write_is_not_replaced() {
     assert_eq!(fs::read(root.join(path)).unwrap(), b"external work");
     assert_eq!(fs::read(retained_version(root)).unwrap(), b"same bytes");
 }
+
+mod merges;
 
 #[test]
 fn matching_tree_does_not_authorize_delete_and_reuse() {

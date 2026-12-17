@@ -1,4 +1,4 @@
-use super::decode;
+use super::{Records, decode};
 use git2::{ObjectType, Oid, Repository};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -28,6 +28,13 @@ pub fn detached_source_ancestry(
     local: &[u8],
     incoming: &[u8],
 ) -> io::Result<Vec<DetachedSourceAncestry>> {
+    forks(&decode(local)?.records, &decode(incoming)?.records)
+}
+
+pub(super) fn forks(
+    local: &Records,
+    incoming: &Records,
+) -> io::Result<Vec<DetachedSourceAncestry>> {
     let local = histories(local)?;
     let incoming = histories(incoming)?;
     Ok(local
@@ -45,16 +52,14 @@ struct History {
     parents: Vec<Oid>,
 }
 
-fn histories(bytes: &[u8]) -> io::Result<BTreeMap<String, History>> {
+fn histories(records: &Records) -> io::Result<BTreeMap<String, History>> {
     let mut histories = BTreeMap::new();
-    decode(bytes)?
-        .records
-        .validate_with_source_history(|id, incarnation, repo, commit| {
-            if let Some(history) = source_history(repo, commit, incarnation)? {
-                histories.insert(id.to_owned(), history);
-            }
-            Ok(())
-        })?;
+    records.validate_with_source_history(|id, incarnation, repo, commit| {
+        if let Some(history) = source_history(repo, commit, incarnation)? {
+            histories.insert(id.to_owned(), history);
+        }
+        Ok(())
+    })?;
     Ok(histories)
 }
 

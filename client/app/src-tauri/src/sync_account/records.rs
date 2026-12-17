@@ -102,7 +102,6 @@ struct Admission {
     permit: OwnedSemaphorePermit,
 }
 
-#[cfg(target_os = "macos")]
 impl Admission {
     fn bearer_binding(&self) -> Digest {
         use sha2::{Digest as _, Sha256};
@@ -740,6 +739,63 @@ impl<'a> Records<'a> {
         Ok((admission, owner))
     }
 
+    async fn send_admitted(
+        &self,
+        mut admission: Admission,
+        mut record: Vec<u8>,
+        mutation: bool,
+    ) -> Result<(Admission, reqwest::Response), RecordError> {
+        // Only a published member poll can ask for another verification step.
+        // Never repeat a mutation or a time-sensitive recovery challenge.
+        let poll = if mutation {
+            None
+        } else {
+            RecoveryLogRequest::decode(&record)
+                .ok()
+                .filter(|request| request.challenge().is_none())
+        };
+        let mut remaining = 128;
+        loop {
+            #[cfg(target_os = "macos")]
+            if self.dispatch_allowed.is_some_and(|check| !check()) {
+                return Err(RecordError::AdmissionClosed);
+            }
+            let response = self
+                .http
+                .request(Method::POST, PATH)
+                .bearer_auth(&admission.bearer)
+                .header(header::CONTENT_TYPE, MEDIA_TYPE)
+                .header(header::ACCEPT, MEDIA_TYPE)
+                .header(header::ACCEPT_ENCODING, "identity")
+                .body(record)
+                .send()
+                .await
+                .map_err(|error| request_failure(mutation, &error))?;
+            if response.status() != StatusCode::ACCEPTED {
+                return Ok((admission, response));
+            }
+            let request = poll.ok_or_else(|| unconfirmed(mutation))?;
+            if response.content_length() != Some(0)
+                || response.headers().contains_key(header::CONTENT_TYPE)
+                || response.headers().contains_key(header::CONTENT_ENCODING)
+            {
+                return Err(RecordError::ReadFailed);
+            }
+            remaining -= 1;
+            if remaining == 0 {
+                return Err(RecordError::Busy);
+            }
+            let bearer = admission.bearer_binding();
+            drop(admission);
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            admission = self.admit(request.scope().service).await?;
+            if admission.bearer_binding() != bearer {
+                return Err(RecordError::SessionExpired);
+            }
+            record = request.encode();
+        }
+    }
+
     async fn post_admitted(
         &self,
         admission: Admission,
@@ -747,22 +803,8 @@ impl<'a> Records<'a> {
         mutation: bool,
         max_response_bytes: usize,
     ) -> Result<(Admission, Vec<u8>), RecordError> {
-        #[cfg(target_os = "macos")]
-        if self.dispatch_allowed.is_some_and(|check| !check()) {
-            return Err(RecordError::AdmissionClosed);
-        }
         let failed = unconfirmed(mutation);
-        let mut response = self
-            .http
-            .request(Method::POST, PATH)
-            .bearer_auth(&admission.bearer)
-            .header(header::CONTENT_TYPE, MEDIA_TYPE)
-            .header(header::ACCEPT, MEDIA_TYPE)
-            .header(header::ACCEPT_ENCODING, "identity")
-            .body(record)
-            .send()
-            .await
-            .map_err(|error| request_failure(mutation, &error))?;
+        let (admission, mut response) = self.send_admitted(admission, record, mutation).await?;
         match response.status() {
             StatusCode::OK => (),
             StatusCode::UNAUTHORIZED => {

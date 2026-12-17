@@ -428,6 +428,7 @@ async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retryin
     for (response, error) in [
         (b"HTTP/1.1 507 Insufficient Storage\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Rejected(StatusCode::INSUFFICIENT_STORAGE)),
         (Vec::new(), RecordError::Indeterminate),
+        (b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Indeterminate),
         (b"HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Indeterminate),
         (b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Indeterminate),
         (b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /v1/account/email-code\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Indeterminate),
@@ -721,12 +722,25 @@ async fn unauthorized_retires_only_the_current_session_while_forbidden_leaves_it
     sign_in(&mut fixture, "a", &client, data.path(), &vault).await;
     let original_continuity = vault.read(&continuity).unwrap().unwrap();
     let original_bearer = vault.read(&bearer).unwrap().unwrap();
+    let sibling = client.records(data.path(), vault.clone(), ADDRESS).unwrap();
+    let second_key = format!("{}:bearer", client.account_scope(OTHER_ADDRESS));
+    vault.write(&second_key, &[0x17; 32]).unwrap();
     let records = client
         .records(data.path(), Arc::new(NoDeleteVault(vault.clone())), ADDRESS)
         .unwrap();
 
     let prefix = format!("8401835820{NAMESPACE}f6f61834");
     let request = format!("{prefix}80");
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            &request,
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            records.identify()
+        )
+        .await,
+        Err(RecordError::Rejected(StatusCode::NOT_FOUND))
+    );
     assert_eq!(
         exchange_record(
             &mut fixture,
@@ -752,6 +766,21 @@ async fn unauthorized_retires_only_the_current_session_while_forbidden_leaves_it
         b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         records.identify()).await, Err(RecordError::Rejected(StatusCode::UNAUTHORIZED)));
     assert_eq!(records.identify().await, Err(RecordError::SessionExpired));
+    assert_eq!(sibling.identify().await, Err(RecordError::SessionExpired));
+    assert_eq!(
+        client
+            .execute(
+                data.path(),
+                &*vault,
+                Action::Session {
+                    email: OTHER_ADDRESS.into(),
+                },
+            )
+            .await,
+        Ok(Reply::Session {
+            has_saved_session: true
+        })
+    );
     let reopened = fixture_client(&launch, "a", NAMESPACE);
     let saved = reopened
         .records(data.path(), vault.clone(), ADDRESS)

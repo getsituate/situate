@@ -524,6 +524,26 @@ async fn following_publication_preserves_intent_until_exact_terminal_reply() {
             .await;
         }
         send_receipt(&mut tls, &submit, EntryReceipt::Committed { entry_hash }).await;
+        let request = RecoveryLogRequest::new(s.scope, Some(s.pin.entry_hash), 128, None).unwrap();
+        let page = RecoveryLogPage {
+            tip: s.pin.entry_hash,
+            entries: vec![],
+        };
+        reply(
+            &mut tls,
+            &request.encode(),
+            &record_reply(&page.encode(request).unwrap()),
+        )
+        .await;
+    });
+    assert!(matches!(result, Err(PublicationError::Unconfirmed)));
+    assert!(pins.load().unwrap() == s.pin);
+    assert_eq!(journal.pending().unwrap().unwrap().body(), submit.encode());
+
+    let lookup = PublicationRequest::read_receipt(s.scope, submit.operation());
+    let (result, ()) = tokio::join!(run(PublicationAttempt::Lookup), async {
+        s.identify(&mut tls).await;
+        send_receipt(&mut tls, &lookup, EntryReceipt::Committed { entry_hash }).await;
         s.send_log(&mut tls, Some(entry)).await;
     });
     assert_eq!(&result.unwrap(), entry);

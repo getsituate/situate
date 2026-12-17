@@ -87,7 +87,7 @@ impl Failure {
                 retryable: true,
                 ..Self::new("sync_capture", "changed")
             },
-            ExchangeError::Capture(PrepareError::Capacity) => {
+            ExchangeError::Capture(PrepareError::Capacity | PrepareError::ProcessingLimit) => {
                 Self::new("sync_capture", "snapshot_limit")
             }
             ExchangeError::Capture(_) => Self::new("sync_capture", "preparation"),

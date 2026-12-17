@@ -13,10 +13,6 @@ use uuid::Uuid;
 
 use super::records::{RecordError, Records};
 
-#[cfg(any(test, target_os = "macos"))]
-mod catalog;
-#[cfg(any(test, target_os = "macos"))]
-pub(in crate::sync_account) use catalog::eligible_devices;
 #[cfg(target_os = "macos")]
 mod chooser_deletion;
 #[cfg(target_os = "macos")]
@@ -32,7 +28,6 @@ pub(crate) struct ManagementSelection {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum JournalKind {
     Workspace,
-    ChooserFence,
     ChooserDeletion,
 }
 
@@ -53,26 +48,9 @@ impl ManagementSelection {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn for_chooser_fence(self) -> Self {
-        Self {
-            journal: JournalKind::ChooserFence,
-            ..self
-        }
-    }
-
-    fn accepts(self, action: CopyManagementAction) -> bool {
-        match self.journal {
-            JournalKind::Workspace => true,
-            JournalKind::ChooserFence => action == CopyManagementAction::Fence,
-            JournalKind::ChooserDeletion => action == CopyManagementAction::Delete,
-        }
-    }
-
     fn binding(self) -> Uuid {
         let domain: &[u8] = match self.journal {
             JournalKind::Workspace => b"situate/native/copy-management/v1\0",
-            JournalKind::ChooserFence => b"situate/native/chooser-fence/v1\0",
             JournalKind::ChooserDeletion => {
                 return chooser_deletion_binding(
                     self.scope.service,
@@ -148,29 +126,11 @@ pub(crate) struct ConfirmedManagement {
 }
 
 impl ConfirmedManagement {
-    pub(crate) fn fence(
-        selection: ManagementSelection,
-        device: UuidV4,
-    ) -> Result<Self, ManagementError> {
-        if !selection.accepts(CopyManagementAction::Fence) {
-            return Err(ManagementError::InvalidIntent);
-        }
-        let operation = random_operation()?;
-        Ok(Self {
-            actor: selection.actor,
-            request: CopyManagementRequest::Fence {
-                scope: selection.scope,
-                operation,
-                target: device,
-            },
-        })
-    }
-
     pub(crate) fn delete(
         selection: ManagementSelection,
         verified: VerifiedDeletion,
     ) -> Result<Self, ManagementError> {
-        if verified.selection != selection || !selection.accepts(CopyManagementAction::Delete) {
+        if verified.selection != selection {
             return Err(ManagementError::InvalidIntent);
         }
         let operation = random_operation()?;
@@ -197,14 +157,7 @@ pub(crate) enum ManagementAttempt {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ManagementIntent {
-    Fence { device: UuidV4 },
-    Delete,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ManagementOperation {
-    pub(crate) intent: ManagementIntent,
     pub(crate) operation: Id,
 }
 
@@ -397,7 +350,6 @@ fn decode_pending(
         .map_err(|_| ManagementError::InvalidIntent)?;
     let (action, operation) = mutation(request)?;
     if request.scope() != selection.scope
-        || !selection.accepts(action)
         || original.key() != selection.key(action, operation.operation)
         || request.encode() != original.body()
     {
@@ -409,22 +361,13 @@ fn decode_pending(
 fn mutation(
     request: CopyManagementRequest,
 ) -> Result<(CopyManagementAction, ManagementOperation), ManagementError> {
-    let (action, operation, intent) = match request {
-        CopyManagementRequest::Fence {
-            operation, target, ..
-        } => (
-            CopyManagementAction::Fence,
-            operation,
-            ManagementIntent::Fence { device: target },
-        ),
-        CopyManagementRequest::Delete { operation, .. } => (
-            CopyManagementAction::Delete,
-            operation,
-            ManagementIntent::Delete,
-        ),
-        _ => return Err(ManagementError::InvalidIntent),
+    let CopyManagementRequest::Delete { operation, .. } = request else {
+        return Err(ManagementError::InvalidIntent);
     };
-    Ok((action, ManagementOperation { intent, operation }))
+    Ok((
+        CopyManagementAction::Delete,
+        ManagementOperation { operation },
+    ))
 }
 
 async fn require_idle(

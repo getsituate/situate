@@ -2,7 +2,7 @@ use super::{
     Dir, FollowSymlinks, Oid, OpenOptions, Result, Retirement, child_dir, invalid, io,
     read_file_bounded, sync_dir,
 };
-use crate::content::{ContentError, history_records::MAX_COMMITS, paths};
+use crate::content::{ContentError, paths, sync_conflicts::Window};
 use cap_fs_ext::OpenOptionsFollowExt;
 use std::io::Write;
 
@@ -54,34 +54,19 @@ fn directory(history: &Dir) -> Result<Option<Dir>> {
     }
 }
 
-pub(super) fn has_capacity(history: &Dir, additional: usize) -> Result<bool> {
-    let Some(retained) = directory(history)? else {
-        return Ok(additional <= MAX_COMMITS);
-    };
-    for (index, item) in retained.entries()?.enumerate() {
-        item?;
-        if index + additional >= MAX_COMMITS {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 pub(in crate::content) fn verify_unchanged(history: &Dir, repo: &git2::Repository) -> Result<()> {
     let Some(retained) = directory(history)? else {
         return Ok(());
     };
-    for (index, item) in retained.entries()?.enumerate() {
+    let mut window = Window::<64>::default();
+    for item in retained.entries()? {
+        window.step();
         let item = item?;
         let name = item.file_name().into_string().map_err(|_| invalid())?;
         let Some(id) = uuid::Uuid::parse_str(&name).ok() else {
             return Err(invalid());
         };
-        if index >= MAX_COMMITS
-            || id.get_version_num() != 4
-            || id.to_string() != name
-            || !item.file_type()?.is_dir()
-        {
+        if id.get_version_num() != 4 || id.to_string() != name || !item.file_type()?.is_dir() {
             return Err(invalid());
         }
         let entry = child_dir(&retained, &name)?;

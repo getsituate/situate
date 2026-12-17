@@ -46,6 +46,43 @@ pub(super) fn decode_many(
     limits: PackPreflightLimits,
     private_staging: &Path,
 ) -> io::Result<Vec<DecodedPack>> {
+    let slot = acquire(private_staging)?;
+    let deadline = Instant::now() + DECODE_TIME;
+    let mut remaining = clamp_network_limits(limits);
+    let mut decoded = Vec::with_capacity(packs.len());
+    for pack in packs {
+        let byte_length = pack.byte_length();
+        let item = decode(pack, remaining, private_staging, deadline, slot.clone())?;
+        remaining.pack_bytes -= byte_length;
+        remaining.objects -= item.object_count() as u32;
+        remaining.inflated_bytes -= item.inflated_bytes();
+        decoded.push(item);
+    }
+    Ok(decoded)
+}
+
+pub(crate) fn decode_ranges(
+    packs: Vec<AuthenticatedPack>,
+    limits: PackPreflightLimits,
+    private_staging: &Path,
+    mut accept: impl FnMut(DecodedPack) -> io::Result<()>,
+) -> io::Result<()> {
+    let slot = acquire(private_staging)?;
+    let limits = clamp_network_limits(limits);
+    for pack in packs {
+        let deadline = Instant::now() + DECODE_TIME;
+        accept(decode(
+            pack,
+            limits,
+            private_staging,
+            deadline,
+            slot.clone(),
+        )?)?;
+    }
+    Ok(())
+}
+
+fn acquire(private_staging: &Path) -> io::Result<Arc<Slot>> {
     let metadata = fs::symlink_metadata(private_staging)?;
     if !metadata.is_dir()
         || metadata.mode() & 0o077 != 0
@@ -56,26 +93,19 @@ pub(super) fn decode_many(
             "Pack output requires private staging",
         ));
     }
-    let slot = Arc::new(Slot::acquire()?);
-    let deadline = Instant::now() + DECODE_TIME;
-    let mut remaining = clamp_network_limits(limits);
-    let mut decoded = Vec::with_capacity(packs.len());
-    for pack in packs {
-        let byte_length = pack.byte_length();
-        let (pack, limits) = bind_ordinary_pack(pack, byte_length, remaining)?;
-        let item = decode_to_file(
-            pack,
-            limits,
-            staging_file(private_staging)?,
-            deadline,
-            slot.clone(),
-        )?;
-        remaining.pack_bytes -= byte_length;
-        remaining.objects -= item.object_count() as u32;
-        remaining.inflated_bytes -= item.inflated_bytes();
-        decoded.push(item);
-    }
-    Ok(decoded)
+    Slot::acquire().map(Arc::new)
+}
+
+fn decode(
+    pack: AuthenticatedPack,
+    limits: PackPreflightLimits,
+    private_staging: &Path,
+    deadline: Instant,
+    slot: Arc<Slot>,
+) -> io::Result<DecodedPack> {
+    let byte_length = pack.byte_length();
+    let (pack, limits) = bind_ordinary_pack(pack, byte_length, limits)?;
+    decode_to_file(pack, limits, staging_file(private_staging)?, deadline, slot)
 }
 
 fn decode_to_file(
@@ -165,13 +195,19 @@ impl<R: Read> Read for DeadlineReader<R> {
 #[cfg(test)]
 #[test]
 fn expired_decode_discards_staging_and_releases_slot() {
+    let _decoder = crate::sync_pack::decode_fixture();
+    let slot = Slot::acquire().unwrap();
+    assert_eq!(
+        Slot::acquire().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     let private = tempfile::tempdir().unwrap();
     let error = decode_to_file(
         b"PACK".as_slice(),
         crate::sync_pack::NETWORK_PREFLIGHT_CAPS,
         staging_file(private.path()).unwrap(),
         Instant::now(),
-        Arc::new(Slot::acquire().unwrap()),
+        Arc::new(slot),
     )
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);

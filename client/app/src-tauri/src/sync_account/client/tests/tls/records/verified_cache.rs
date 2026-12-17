@@ -125,9 +125,7 @@ impl Fixture {
 
     async fn seed(&mut self) -> PinnedMemberLog {
         let encoded = page_reply(self.target.scope, None, &self.first);
-        let verified = self.poll(None, vec![(None, encoded)]).await.unwrap();
-        assert!(verified.cacheable());
-        verified
+        self.poll(None, vec![(None, encoded)]).await.unwrap()
     }
 }
 
@@ -153,6 +151,45 @@ fn sign(scope: Scope, body: situate_sync_protocol::EntryBody) -> SignedEntry {
         &Ed25519KeyPair::from_seed_unchecked(&unhex(vector("rfc8032_seed"))).unwrap(),
     )
     .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn verifying_server_repeats_only_the_same_read_and_requires_a_complete_reply() {
+    let mut fixture = Fixture::start().await;
+    let seed = fixture.seed().await;
+    let old = fixture.pins.load().unwrap();
+    let anchor = Some(old.entry_hash);
+    let next = fixture.replacement.0.hash(&fixture.target.scope);
+    let page = RecoveryLogPage {
+        tip: next,
+        entries: vec![fixture.replacement.clone()],
+    };
+    let pending =
+        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+    let verified = fixture
+        .poll(
+            Some(seed),
+            vec![
+                (anchor, pending.clone()),
+                (anchor, pending),
+                (anchor, page_reply(fixture.target.scope, anchor, &page)),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(verified.log.tip().1, next);
+    let previous = fixture.pins.load().unwrap();
+    let malformed =
+        b"HTTP/1.1 202 Accepted\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".to_vec();
+    assert!(matches!(
+        fixture
+            .poll(Some(verified), vec![(Some(next), malformed)])
+            .await,
+        Err(RecoveryError::Transport(RecordError::ReadFailed))
+    ));
+    assert!(fixture.pins.load().unwrap() == previous);
+    fixture.tls.stop().await;
 }
 
 #[tokio::test]

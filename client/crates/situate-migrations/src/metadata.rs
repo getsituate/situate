@@ -15,6 +15,7 @@ pub fn validate_portable_bootstrap(bytes: &[u8], recipient: Option<&str>) -> Res
     let release_floor = match metadata.position {
         2 => "0.1.6",
         3 => "2026.11.27",
+        4 => "2026.12.39",
         _ => return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata)),
     };
     let expected_fields = 2 + usize::from(metadata.reader_epoch.is_some());
@@ -96,6 +97,8 @@ pub(crate) fn require_reader(value: &Value, migrations: &[MigrationDescriptor]) 
         if epoch != expected.epoch || metadata.legacy_floor != expected.legacy_floor {
             return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
         }
+    } else if expected.epoch >= 4 {
+        return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
     } else if metadata.legacy_floor != expected.legacy_floor
         // Before sealed releases, development builds recorded the package version for migration 3.
         && !(expected.epoch == 3 && metadata.position == 3 && metadata.legacy_floor == "0.1.6")

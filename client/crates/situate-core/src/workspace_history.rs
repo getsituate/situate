@@ -1,0 +1,309 @@
+//! The main branch names the last complete portable workspace.
+//! A checkpoint is not an authenticated publication or evidence that the disk is clean.
+
+use crate::{
+    ai_storage::Storage,
+    content::{ContentError, Result, git_snapshot::invalid, git_storage, portable_drafts},
+    conversation_history::portable::stream,
+    sync_git_snapshot::{ACTIVE_REF, FILE_REF, WORKSPACE_DIRS, WORKSPACE_MESSAGE},
+    sync_portable_inventory as settings, sync_portable_plugins as plugins,
+};
+use cap_std::{ambient_authority, fs::Dir};
+use git2::{ObjectType, Oid, Repository, RepositoryInitOptions, Signature, Tree};
+use std::{
+    io::{self, Seek},
+    path::{Path, PathBuf},
+};
+
+const LOCAL: &str = ACTIVE_REF;
+const DIR: i32 = 0o040000;
+
+/// Returns the installed checkpoint, if any. Before reusing it for publication,
+/// compare its last parent and tree against the verified selection and owner records.
+pub fn local_tip(repo: &Repository) -> Result<Option<Oid>> {
+    let dir = Dir::open_ambient_dir(repo.path(), ambient_authority())?;
+    let id = repo.refname_to_id(LOCAL)?;
+    let bytes = crate::content::read_file_bounded(&dir, LOCAL, 41)?.0;
+    let files = git_storage::file_head(repo)?;
+    let commit = repo.find_commit(id)?;
+    if files.target() == Some(id) {
+        if commit.message_bytes() == WORKSPACE_MESSAGE.as_bytes() {
+            return Err(invalid());
+        }
+        return Ok(None);
+    }
+    if bytes != format!("{id}\n").as_bytes()
+        || commit.message_bytes() != WORKSPACE_MESSAGE.as_bytes()
+        || commit.parent_count() == 0
+    {
+        return Err(invalid());
+    }
+    let files = commit.parent(commit.parent_count() - 1)?.tree()?;
+    let root = commit.tree()?;
+    let marker = repo.find_tree(root.get_name(".situate").ok_or_else(invalid)?.id())?;
+    for name in WORKSPACE_DIRS {
+        let entry = marker
+            .get_name(name)
+            .filter(|e| e.filemode_raw() == DIR)
+            .ok_or_else(invalid)?;
+        repo.find_tree(entry.id())?;
+    }
+    let original = files
+        .get_name(".situate")
+        .map(|entry| repo.find_tree(entry.id()))
+        .transpose()?;
+    if root.len() != files.len() + usize::from(original.is_none())
+        || marker.len() != WORKSPACE_DIRS.len() + original.as_ref().map_or(0, Tree::len)
+        || !same_entries(&files, &root, Some(".situate"))
+        || original
+            .as_ref()
+            .is_some_and(|tree| !same_entries(tree, &marker, None))
+    {
+        return Err(invalid());
+    }
+    Ok(Some(id))
+}
+
+/// Pin the file tip before replacing the initial file-only main. A failure
+/// before the compare-and-swap must leave the original main usable.
+pub(crate) fn advance(
+    repo: &Repository,
+    history: &Dir,
+    files: Oid,
+    previous: Option<Oid>,
+    next: Oid,
+) -> Result<()> {
+    if git_storage::file_head(repo)?.target() != Some(files) {
+        return Err(ContentError::Busy);
+    }
+    if previous.is_none() && git_storage::file_head(repo)?.name()? == LOCAL {
+        repo.reference(FILE_REF, files, false, WORKSPACE_MESSAGE)?;
+        git_storage::sync_controls(history)?;
+    }
+    repo.reference_matching(
+        LOCAL,
+        next,
+        true,
+        previous.unwrap_or(files),
+        WORKSPACE_MESSAGE,
+    )?;
+    git_storage::sync_controls(history)
+}
+
+fn same_entries(before: &Tree<'_>, after: &Tree<'_>, skip: Option<&str>) -> bool {
+    before.iter().all(|entry| {
+        skip.is_some_and(|name| name.as_bytes() == entry.name_bytes())
+            || after
+                .get_name_bytes(entry.name_bytes())
+                .is_some_and(|e| e.filemode_raw() == entry.filemode_raw() && e.id() == entry.id())
+    })
+}
+
+pub fn workspace_tree(repo: &Repository, files: &Tree<'_>, owners: [Oid; 4]) -> Result<Oid> {
+    let marker = files
+        .get_name(".situate")
+        .map(|entry| repo.find_tree(entry.id()))
+        .transpose()?;
+    let mut metadata = repo.treebuilder(marker.as_ref())?;
+    for (name, id) in WORKSPACE_DIRS.into_iter().zip(owners) {
+        metadata.insert(name, id, DIR)?;
+    }
+    let mut root = repo.treebuilder(Some(files))?;
+    root.insert(
+        ".situate",
+        git_storage::write_tree(repo, &mut metadata)?,
+        DIR,
+    )?;
+    git_storage::write_tree(repo, &mut root)
+}
+
+pub struct WorkspaceSnapshot {
+    pub(crate) root: PathBuf,
+    marker: same_file::Handle,
+    owners: [Oid; 4],
+    sources: Vec<Oid>,
+    repo: Repository,
+    _stage: tempfile::TempDir,
+}
+
+impl WorkspaceSnapshot {
+    /// Capture outside the editor lease. The caller must fence owner changes from
+    /// before capture until recording and discard the result on a generation change.
+    pub fn capture(root: &Path, scope: &str, private_staging: &Path) -> Result<Self> {
+        let marker = same_file::Handle::from_path(root.join(".situate"))?;
+        let parent = private_staging.canonicalize()?;
+        for ancestor in parent.ancestors() {
+            match ancestor.join(".situate").symlink_metadata() {
+                Ok(_) => return Err(ContentError::InvalidPath),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".workspace-checkpoint-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let stage = builder.tempdir_in(parent)?;
+        let mut options = RepositoryInitOptions::new();
+        options.bare(true).external_template(false);
+        let repo = Repository::init_opts(stage.path(), &options)?;
+        let storage = Storage::open(root, scope).map_err(io::Error::other)?;
+        let mut stream = tempfile::tempfile_in(stage.path())?;
+        const MAX_STAGED_BYTES: u64 = 1_000_000_000;
+        stream::checkpoint(&storage, &mut stream, MAX_STAGED_BYTES)?;
+        let size = stream.stream_position()?;
+        stream.rewind()?;
+        let (packages, sources) =
+            plugins::write_workspace_tree(&repo, &plugins::capture_portable(root)?)?;
+        let owners = [
+            stream::git_tree::write_checkpoint(&repo, stream, size)?,
+            portable_drafts::write_git_tree(&repo, &portable_drafts::capture(root)?)?,
+            packages,
+            settings::write_git_tree(&repo, &settings::checkpoint_header(root)?)?,
+        ];
+        Ok(Self {
+            root: root.into(),
+            marker,
+            owners,
+            sources,
+            repo,
+            _stage: stage,
+        })
+    }
+
+    // Existing loose objects can suppress a write even when unreadable. Check
+    // the installed bytes against the independent capture before retiring backup.
+    fn verify_installed_objects(&self, repo: &Repository) -> Result<()> {
+        let source = self.repo.odb()?;
+        let installed = repo.odb()?;
+        let mut valid = true;
+        source.foreach(|id| {
+            valid = source.read(*id).is_ok_and(|expected| {
+                installed.read(*id).is_ok_and(|actual| {
+                    actual.kind() == expected.kind() && actual.data() == expected.data()
+                })
+            });
+            valid
+        })?;
+        if !valid {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn install(&self, repo: &Repository, history: &Dir, head: Oid) -> Result<Oid> {
+        if self.marker != same_file::Handle::from_path(self.root.join(".situate"))? {
+            return Err(invalid());
+        }
+        // A draft write can win the race between the last generation sample and
+        // acquisition of the editor lock. Do not pair it with an older draft tree.
+        if portable_drafts::capture(&self.root)?
+            != portable_drafts::read_git_tree(&self.repo, self.owners[1])?
+        {
+            return Err(ContentError::Busy);
+        }
+        let files = repo.find_commit(head)?;
+        let previous = local_tip(repo)?
+            .map(|id| repo.find_commit(id))
+            .transpose()?;
+        if let Some(old) = &previous
+            && old.parent_id(old.parent_count() - 1)? == head
+            && old
+                .parent_ids()
+                .rev()
+                .skip(1)
+                .take(self.sources.len())
+                .eq(self.sources.iter().copied().rev())
+        {
+            let root = old.tree()?;
+            let marker = repo.find_tree(root.get_name(".situate").ok_or_else(invalid)?.id())?;
+            if WORKSPACE_DIRS
+                .into_iter()
+                .zip(self.owners)
+                .all(|(name, id)| marker.get_name(name).is_some_and(|e| e.id() == id))
+            {
+                git_storage::sync_controls(history)?;
+                return Ok(old.id());
+            }
+        }
+        let source = self.repo.odb()?;
+        let target = repo.odb()?;
+        let mut missing = Vec::new();
+        source.foreach(|id| {
+            if !target.exists(*id) {
+                missing.push(*id);
+            }
+            true
+        })?;
+        for id in missing {
+            let object = source.read(id)?;
+            if git_storage::write_object(repo, object.kind(), object.data())? != id {
+                return Err(invalid());
+            }
+        }
+        let tree = workspace_tree(repo, &files.tree()?, self.owners)?;
+        let resolved = self
+            .sources
+            .iter()
+            .map(|id| repo.find_commit(*id))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut parents: Vec<_> = previous.iter().chain(&resolved).collect();
+        parents.push(&files);
+        let author = Signature::now("Situate", "workspace@situate.invalid")?;
+        let bytes = repo.commit_create_buffer(
+            &author,
+            &author,
+            WORKSPACE_MESSAGE,
+            &repo.find_tree(tree)?,
+            &parents,
+        )?;
+        let id = git_storage::write_object(repo, ObjectType::Commit, &bytes)?;
+        git_storage::sync_loose_objects(history)?;
+        advance(repo, history, head, previous.map(|old| old.id()), id)?;
+        Ok(id)
+    }
+}
+
+/// Runs only under the migration runner's exclusive lease and backup.
+/// The portable header already names the new epoch; returning an error
+/// restores both that header and the original repositories.
+pub fn migrate(root: &Path) -> situate_migrations::Result<()> {
+    migrate_checked(root).map_err(|error| io::Error::other(error.to_string()).into())
+}
+
+fn migrate_checked(root: &Path) -> Result<()> {
+    let root = root.canonicalize()?;
+    crate::workspace_identity::admit(&root).ok_or_else(invalid)?;
+    let scope = crate::workspaces::location_at(&root)
+        .map_err(io::Error::other)?
+        .id;
+    let store = crate::content::ContentStore::open(&root)?;
+    let private = tempfile::tempdir()?;
+    let prior = store.select_git_history(&root, private.path())?;
+    crate::plugins::migrate_workspace_history(&root)?;
+    let snapshot = WorkspaceSnapshot::capture(&root, &scope, private.path())?;
+    let id = store.record_workspace(&snapshot)?;
+    let repo = Repository::open_bare(root.join(".situate/history.git"))?;
+    let commit = repo.find_commit(id)?;
+    if local_tip(&repo)? != Some(id)
+        || commit.parent_id(commit.parent_count() - 1)? != prior.roots().active
+        || !store.git_selection_is_current(&prior)?
+    {
+        return Err(invalid());
+    }
+    let verify = WorkspaceSnapshot::capture(&root, &scope, private.path())?;
+    verify.verify_installed_objects(&repo)?;
+    if verify.owners != snapshot.owners
+        || verify.sources != snapshot.sources
+        || store.record_workspace(&verify)? != id
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

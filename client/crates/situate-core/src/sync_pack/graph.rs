@@ -1,23 +1,21 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeSet, HashMap},
     io,
     time::Instant,
 };
 
 use crate::{
     content::{sync_name_key, validate_sync_name},
-    sync_git_snapshot::ADDITION_MESSAGE,
-    sync_pack::{PackObjectKind as Kind, invalid_pack},
+    sync_git_snapshot::{WORKSPACE_DIRS, WORKSPACE_MESSAGE},
+    sync_pack::{NETWORK_PREFLIGHT_CAPS, PackObjectKind as Kind, invalid_pack},
 };
 
 #[cfg(test)]
 mod tests;
 
 type Id = [u8; 20];
-const MAX_COMMITS: usize = 10_000;
-const MAX_EDGES: usize = 100_000;
+const MAX_ROOTS: usize = 10_000;
 const MAX_EXPANDED_ENTRIES: usize = 100_000;
-const MAX_METADATA: u64 = 16 * 1024 * 1024;
 const MAX_COMMIT_BYTES: u64 = 128 * 1024;
 const MAX_TREE_BYTES: u64 = 1024 * 1024;
 const MAX_PATH_DEPTH: usize = 64;
@@ -25,14 +23,23 @@ const MAX_PATH_BYTES: usize = 4096;
 
 struct Node {
     kind: Kind,
-    edges: Vec<Edge>,
-    marker_shape: bool,
+    edges: Box<[Edge]>,
+    shape: Shape,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Ordinary,
+    FileMarker,
+    WorkspaceMarker,
+    WorkspaceCommit,
+}
+
+#[derive(Clone, Copy)]
 struct Edge {
     id: Id,
     kind: Kind,
-    name_bytes: usize,
+    name_bytes: u8,
     marker: bool,
 }
 
@@ -41,7 +48,7 @@ struct TreeExtent {
     depth: usize,
     path_bytes: usize,
     entries: usize,
-    has_marker: bool,
+    marker: Option<Shape>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,22 +60,20 @@ enum Visit {
 
 /// The same object-graph rules apply before encryption and after bounded decoding.
 pub(super) struct Graph {
-    ids: BTreeMap<Id, usize>,
+    ids: HashMap<Id, usize>,
     nodes: Vec<Node>,
-    remaining_metadata: u64,
-    remaining_edges: usize,
-    remaining_commits: usize,
+    remaining_bytes: u64,
+    last_tree: Option<(usize, Vec<u8>)>,
     deadline: Instant,
 }
 
 impl Graph {
     pub(super) fn new(count: usize, deadline: Instant) -> Self {
         Self {
-            ids: BTreeMap::new(),
+            ids: HashMap::with_capacity(count),
             nodes: Vec::with_capacity(count),
-            remaining_metadata: MAX_METADATA,
-            remaining_edges: MAX_EDGES,
-            remaining_commits: MAX_COMMITS,
+            remaining_bytes: NETWORK_PREFLIGHT_CAPS.inflated_bytes,
+            last_tree: None,
             deadline,
         }
     }
@@ -81,14 +86,23 @@ impl Graph {
         read: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<()> {
         check_deadline(self.deadline)?;
+        if self.nodes.len() >= NETWORK_PREFLIGHT_CAPS.objects as usize
+            || bytes > NETWORK_PREFLIGHT_CAPS.object_bytes
+        {
+            return Err(metadata_limit());
+        }
+        self.remaining_bytes = self
+            .remaining_bytes
+            .checked_sub(bytes)
+            .ok_or_else(metadata_limit)?;
         if id == [0; 20] || self.ids.insert(id, self.nodes.len()).is_some() {
             return Err(invalid_pack("Invalid or duplicate Git object ID"));
         }
         let node = if kind == Kind::Blob {
             Node {
                 kind,
-                edges: Vec::new(),
-                marker_shape: false,
+                edges: Box::default(),
+                shape: Shape::Ordinary,
             }
         } else {
             let limit = if kind == Kind::Commit {
@@ -96,39 +110,160 @@ impl Graph {
             } else {
                 MAX_TREE_BYTES
             };
-            if bytes > limit || bytes > self.remaining_metadata {
+            if bytes > limit {
                 return Err(metadata_limit());
             }
-            self.remaining_metadata -= bytes;
             let body = read()?;
             let body = body.as_ref();
             if body.len() as u64 != bytes {
                 return Err(malformed());
             }
             if kind == Kind::Commit {
-                self.remaining_commits = self
-                    .remaining_commits
-                    .checked_sub(1)
-                    .ok_or_else(metadata_limit)?;
-                commit(body, &mut self.remaining_edges)?
+                commit(body)?
+            } else if let Some(node) = self
+                .last_tree
+                .as_ref()
+                .and_then(|(index, previous)| same_layout(&self.nodes[*index], previous, body))
+            {
+                node
             } else {
-                tree(body, &mut self.remaining_edges)?
+                let mut remaining = MAX_EXPANDED_ENTRIES;
+                let parsed = tree(body, &mut remaining)?;
+                self.last_tree = Some((self.nodes.len(), body.to_vec()));
+                parsed
             }
         };
         self.nodes.push(node);
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn restart_deadline(&mut self, deadline: Instant) {
-        self.deadline = deadline;
+    pub(super) fn verify(&self, roots: &[Id], prefix: &VerifiedGraph) -> io::Result<()> {
+        self.check(roots, prefix).map(drop)
     }
 
-    pub(super) fn verify(&self, roots: &[Id]) -> io::Result<()> {
-        if roots.is_empty() || roots.len() > MAX_COMMITS {
+    fn check(&self, roots: &[Id], prefix: &VerifiedGraph) -> io::Result<Vec<Visit>> {
+        if roots.is_empty() || roots.len() > MAX_ROOTS {
             return Err(invalid_pack("Invalid Git commit root count"));
         }
-        closure(&self.nodes, &self.ids, roots, self.deadline)
+        if self.nodes.len() + prefix.objects.len() > NETWORK_PREFLIGHT_CAPS.objects as usize
+            || self.remaining_bytes < prefix.inflated
+        {
+            return Err(metadata_limit());
+        }
+        if self.ids.keys().any(|id| prefix.objects.contains_key(id)) {
+            return Err(invalid_pack("Duplicate Git object ID"));
+        }
+        closure(&self.nodes, &self.ids, roots, self.deadline, prefix)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct VerifiedObject {
+    kind: Kind,
+    shape: Shape,
+    extent: TreeExtent,
+}
+
+impl Node {
+    fn verified(&self, extent: TreeExtent) -> VerifiedObject {
+        VerifiedObject {
+            kind: self.kind,
+            shape: self.shape,
+            extent,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct VerifiedGraph {
+    objects: HashMap<Id, VerifiedObject>,
+    roots: BTreeSet<Id>,
+    inflated: u64,
+}
+
+impl VerifiedGraph {
+    // Inside a segmented transfer the frontier can include trees and blobs.
+    // Nothing may be installed until the signed commit roots cover it exactly.
+    pub(super) fn append_range(
+        &mut self,
+        graph: Graph,
+        base: Option<&VerifiedGraph>,
+    ) -> io::Result<()> {
+        let known = |id: &Id| {
+            self.objects
+                .get(id)
+                .or_else(|| base?.objects.get(id))
+                .copied()
+        };
+        if graph.ids.keys().any(|id| known(id).is_some()) {
+            return Err(invalid_pack("Duplicate Git object ID"));
+        }
+        let mut frontier = graph.ids.keys().copied().collect::<BTreeSet<_>>();
+        let mut consumed = BTreeSet::new();
+        for edge in graph.nodes.iter().flat_map(|node| node.edges.iter()) {
+            if !frontier.remove(&edge.id) && self.roots.contains(&edge.id) {
+                consumed.insert(edge.id);
+            }
+        }
+        let state = walk(
+            &graph.nodes,
+            &graph.ids,
+            frontier
+                .iter()
+                .map(|id| (*id, graph.nodes[graph.ids[id]].kind)),
+            graph.deadline,
+            known,
+        )?;
+        for id in consumed {
+            self.roots.remove(&id);
+        }
+        self.roots.extend(frontier);
+        self.remember(graph, &state);
+        Ok(())
+    }
+
+    pub(super) fn from_base(base: Option<&Self>) -> Self {
+        Self {
+            roots: base.map(|prior| prior.roots.clone()).unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn finish_ranges(&self, roots: &[Id], base: Option<&Self>) -> io::Result<()> {
+        if roots.is_empty() || roots.len() > MAX_ROOTS {
+            return Err(invalid_pack("Invalid Git commit root count"));
+        }
+        let selected = roots.iter().copied().collect::<BTreeSet<_>>();
+        if !self.roots.is_subset(&selected)
+            || roots.iter().any(|id| {
+                self.objects
+                    .get(id)
+                    .or_else(|| base?.objects.get(id))
+                    .is_none_or(|o| o.kind != Kind::Commit)
+            })
+        {
+            return Err(invalid_pack("Git ranges do not match the selected history"));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(super) fn extend(&mut self, graph: Graph, roots: &[Id]) -> io::Result<()> {
+        let state = graph.check(roots, self)?;
+        self.remember(graph, &state);
+        self.roots = roots.iter().copied().collect();
+        Ok(())
+    }
+
+    fn remember(&mut self, graph: Graph, state: &[Visit]) {
+        self.objects.reserve(graph.ids.len());
+        for (id, index) in graph.ids {
+            let Visit::Finished(extent) = state[index] else {
+                unreachable!("exact closure visited every new object");
+            };
+            self.objects.insert(id, graph.nodes[index].verified(extent));
+        }
+        self.inflated += NETWORK_PREFLIGHT_CAPS.inflated_bytes - graph.remaining_bytes;
     }
 }
 
@@ -142,85 +277,135 @@ pub(super) fn check_deadline(deadline: Instant) -> io::Result<()> {
     Ok(())
 }
 
+enum Dependency {
+    New(usize),
+    Prior(VerifiedObject),
+}
+
 fn closure(
     nodes: &[Node],
-    ids: &BTreeMap<Id, usize>,
+    ids: &HashMap<Id, usize>,
     roots: &[Id],
     deadline: Instant,
-) -> io::Result<()> {
-    let required = |id: &Id, kind| {
-        ids.get(id)
-            .copied()
-            .filter(|&index| nodes[index].kind == kind)
-            .ok_or_else(|| invalid_pack("Missing or incorrectly typed Git dependency"))
+    prefix: &VerifiedGraph,
+) -> io::Result<Vec<Visit>> {
+    // All old objects remain reachable if the new closure reaches each old
+    // root. An immutable old object cannot point into the new range.
+    let mut missing = prefix.roots.clone();
+    walk(
+        nodes,
+        ids,
+        roots.iter().map(|id| (*id, Kind::Commit)),
+        deadline,
+        |id| {
+            missing.remove(id);
+            prefix.objects.get(id).copied()
+        },
+    )
+    .and_then(|state| {
+        if missing.is_empty() {
+            Ok(state)
+        } else {
+            Err(invalid_pack("Git pack drops a previous root"))
+        }
+    })
+}
+
+fn walk(
+    nodes: &[Node],
+    ids: &HashMap<Id, usize>,
+    roots: impl Iterator<Item = (Id, Kind)>,
+    deadline: Instant,
+    mut prior: impl FnMut(&Id) -> Option<VerifiedObject>,
+) -> io::Result<Vec<Visit>> {
+    let mut required = |id: &Id, kind| {
+        if let Some(&index) = ids.get(id).filter(|&&index| nodes[index].kind == kind) {
+            return Ok(Dependency::New(index));
+        }
+        if let Some(object) = prior(id).filter(|o| o.kind == kind) {
+            return Ok(Dependency::Prior(object));
+        }
+        Err(invalid_pack("Missing or incorrectly typed Git dependency"))
     };
     let mut state = vec![Visit::New; nodes.len()];
     let mut work = Vec::new();
     let mut reached = 0;
-    let mut commit_trees = BTreeSet::new();
-    let mut remaining_entries = MAX_EXPANDED_ENTRIES;
-    for root in roots {
-        work.push((required(root, Kind::Commit)?, false));
-        while let Some((index, leaving)) = work.pop() {
+    for (root, kind) in roots {
+        let Dependency::New(root) = required(&root, kind)? else {
+            continue;
+        };
+        if matches!(state[root], Visit::Finished(_)) {
+            continue;
+        }
+        state[root] = Visit::Descending;
+        work.push((root, 0, TreeExtent::default()));
+        while let Some((index, next, extent)) = work.last_mut() {
             check_deadline(deadline)?;
-            let node = &nodes[index];
-            if leaving {
-                let mut extent = TreeExtent::default();
-                if node.kind == Kind::Tree {
-                    for entry in &node.edges {
-                        let child = required(&entry.id, entry.kind)?;
-                        let Visit::Finished(child_extent) = state[child] else {
-                            return Err(malformed());
-                        };
-                        if child_extent.has_marker || (entry.marker && !nodes[child].marker_shape) {
-                            return Err(invalid_pack("Invalid Git workspace marker tree"));
-                        }
-                        extent.entries += 1 + child_extent.entries;
-                        if extent.entries > MAX_EXPANDED_ENTRIES {
-                            return Err(metadata_limit());
-                        }
-                        extent.has_marker |= entry.marker;
-                        extent.depth = extent.depth.max(1 + child_extent.depth);
-                        extent.path_bytes = extent.path_bytes.max(
-                            entry.name_bytes
-                                + child_extent.path_bytes
-                                + usize::from(child_extent.path_bytes != 0),
-                        );
-                    }
-                    if extent.depth > MAX_PATH_DEPTH || extent.path_bytes > MAX_PATH_BYTES {
-                        return Err(metadata_limit());
-                    }
-                } else if node.kind == Kind::Commit {
-                    let root_tree = node.edges.first().ok_or_else(malformed)?;
-                    let tree = required(&root_tree.id, Kind::Tree)?;
-                    if commit_trees.insert(tree) {
-                        let Visit::Finished(tree) = state[tree] else {
-                            return Err(malformed());
-                        };
-                        remaining_entries = remaining_entries
-                            .checked_sub(tree.entries)
-                            .ok_or_else(metadata_limit)?;
-                    }
-                }
-                state[index] = Visit::Finished(extent);
+            let node = &nodes[*index];
+            let Some(edge) = node.edges.get(*next) else {
+                state[*index] = Visit::Finished(*extent);
                 reached += 1;
+                work.pop();
                 continue;
-            }
-            match state[index] {
-                Visit::Finished(_) => (),
-                Visit::Descending => return Err(invalid_pack("Cyclic Git object dependencies")),
-                Visit::New => {
-                    state[index] = Visit::Descending;
-                    work.push((index, true));
-                    for edge in &node.edges {
-                        let child = required(&edge.id, edge.kind)?;
-                        if edge.kind == Kind::Commit && nodes[child].edges.len() == 3 {
-                            return Err(invalid_pack("Resolution witness used as a Git parent"));
-                        }
-                        work.push((child, false));
+            };
+            let child = match required(&edge.id, edge.kind)? {
+                Dependency::Prior(child) => child,
+                Dependency::New(child) => match state[child] {
+                    Visit::Descending => {
+                        return Err(invalid_pack("Cyclic Git object dependencies"));
                     }
+                    Visit::New => {
+                        state[child] = Visit::Descending;
+                        work.push((child, 0, TreeExtent::default()));
+                        continue;
+                    }
+                    Visit::Finished(extent) => nodes[child].verified(extent),
+                },
+            };
+            if edge.kind == Kind::Commit {
+                // The final workspace parent and both sides of a file merge
+                // must be file commits, never another workspace.
+                let extra = node.shape == Shape::WorkspaceCommit && *next + 1 < node.edges.len();
+                if !extra && child.shape != Shape::Ordinary {
+                    return Err(invalid_pack("Invalid Git parent"));
                 }
             }
+            let child_extent = child.extent;
+            if node.kind == Kind::Commit
+                && edge.kind == Kind::Tree
+                && (node.shape == Shape::WorkspaceCommit)
+                    != (child_extent.marker == Some(Shape::WorkspaceMarker))
+            {
+                return Err(invalid_pack("Git commit and workspace tree disagree"));
+            }
+            if node.kind == Kind::Tree {
+                if child_extent.marker.is_some() {
+                    return Err(invalid_pack("Nested Git workspace marker"));
+                }
+                if edge.marker {
+                    let shape = child.shape;
+                    if !matches!(shape, Shape::FileMarker | Shape::WorkspaceMarker) {
+                        return Err(invalid_pack("Invalid Git workspace marker tree"));
+                    }
+                    extent.marker = Some(shape);
+                }
+                // A shared subtree expands once per directory entry, not once per commit.
+                extent.entries = extent
+                    .entries
+                    .checked_add(1 + child_extent.entries)
+                    .filter(|&count| count <= MAX_EXPANDED_ENTRIES)
+                    .ok_or_else(metadata_limit)?;
+                extent.depth = extent.depth.max(1 + child_extent.depth);
+                extent.path_bytes = extent.path_bytes.max(
+                    usize::from(edge.name_bytes)
+                        + child_extent.path_bytes
+                        + usize::from(child_extent.path_bytes != 0),
+                );
+                if extent.depth > MAX_PATH_DEPTH || extent.path_bytes > MAX_PATH_BYTES {
+                    return Err(metadata_limit());
+                }
+            }
+            *next += 1;
         }
     }
     if reached != nodes.len() {
@@ -228,10 +413,10 @@ fn closure(
             "Git pack contains objects outside the selected history",
         ));
     }
-    Ok(())
+    Ok(state)
 }
 
-fn commit(body: &[u8], budget: &mut usize) -> io::Result<Node> {
+fn commit(body: &[u8]) -> io::Result<Node> {
     let body = std::str::from_utf8(body).map_err(invalid_pack)?;
     let (header, message) = body.split_once("\n\n").ok_or_else(malformed)?;
     if message.contains('\0') {
@@ -242,32 +427,28 @@ fn commit(body: &[u8], budget: &mut usize) -> io::Result<Node> {
         .next()
         .and_then(|line| line.strip_prefix("tree "))
         .ok_or_else(malformed)?;
-    let mut edges = Vec::new();
-    add_edge(
-        &mut edges,
-        budget,
-        Edge {
-            id: parse_hex(tree)?,
-            kind: Kind::Tree,
-            name_bytes: 0,
-            marker: false,
-        },
-    )?;
+    let mut edges = vec![Edge {
+        id: parse_hex(tree)?,
+        kind: Kind::Tree,
+        name_bytes: 0,
+        marker: false,
+    }];
+    let workspace = message == WORKSPACE_MESSAGE;
     let mut author = lines.next().ok_or_else(malformed)?;
     while let Some(parent) = author.strip_prefix("parent ") {
-        if edges.len() == 3 || (edges.len() == 2 && !message.starts_with(ADDITION_MESSAGE)) {
+        if !workspace
+            && (edges.len() >= 3
+                || (edges.len() == 2
+                    && !message.starts_with("native.history.externalChanges\n\nSituate-History: ")))
+        {
             return Err(malformed());
         }
-        add_edge(
-            &mut edges,
-            budget,
-            Edge {
-                id: parse_hex(parent)?,
-                kind: Kind::Commit,
-                name_bytes: 0,
-                marker: false,
-            },
-        )?;
+        edges.push(Edge {
+            id: parse_hex(parent)?,
+            kind: Kind::Commit,
+            name_bytes: 0,
+            marker: false,
+        });
         author = lines.next().ok_or_else(malformed)?;
     }
     signature(author.strip_prefix("author ").ok_or_else(malformed)?)?;
@@ -277,13 +458,33 @@ fn commit(body: &[u8], budget: &mut usize) -> io::Result<Node> {
             .and_then(|line| line.strip_prefix("committer "))
             .ok_or_else(malformed)?,
     )?;
-    if lines.next().is_some() {
+    if let Some(header) = lines.next() {
+        let path = header
+            .strip_prefix("situate-write ")
+            .ok_or_else(malformed)?;
+        let decoded: String = serde_json::from_str(path).map_err(invalid_pack)?;
+        if workspace
+            || edges.len() != 2
+            || lines.next().is_some()
+            || decoded.is_empty()
+            || decoded.len() > MAX_PATH_BYTES
+            || decoded.split('/').count() > MAX_PATH_DEPTH
+            || serde_json::to_string(&decoded).map_err(invalid_pack)? != path
+        {
+            return Err(malformed());
+        }
+    }
+    if workspace && edges.len() == 1 {
         return Err(malformed());
     }
     Ok(Node {
         kind: Kind::Commit,
-        edges,
-        marker_shape: false,
+        edges: edges.into_boxed_slice(),
+        shape: if workspace {
+            Shape::WorkspaceCommit
+        } else {
+            Shape::Ordinary
+        },
     })
 }
 
@@ -315,12 +516,38 @@ fn signature(text: &str) -> io::Result<()> {
     Ok(())
 }
 
+// Reuse name, mode and ordering checks only when every byte outside the object
+// IDs matches an already parsed tree. Closure validation still follows every ID.
+fn same_layout(template: &Node, previous: &[u8], body: &[u8]) -> Option<Node> {
+    if previous.len() != body.len() {
+        return None;
+    }
+    let mut offset = 0;
+    let mut edges = Vec::with_capacity(template.edges.len());
+    for edge in &template.edges {
+        let header = previous.get(offset..)?.iter().position(|&b| b == 0)? + 1;
+        let end = offset + header;
+        if previous.get(offset..end)? != body.get(offset..end)? {
+            return None;
+        }
+        let id = body.get(end..)?.first_chunk::<20>()?;
+        edges.push(Edge { id: *id, ..*edge });
+        offset = end + id.len();
+    }
+    (offset == body.len()).then(|| Node {
+        kind: Kind::Tree,
+        edges: edges.into_boxed_slice(),
+        shape: template.shape,
+    })
+}
+
 fn tree(mut body: &[u8], budget: &mut usize) -> io::Result<Node> {
     let mut edges = Vec::new();
     let mut names = BTreeSet::new();
     let mut previous = None;
     // The content writer can retain an empty marker tree before the first working method.
-    let mut marker_shape = body.is_empty();
+    let mut file_marker = body.is_empty();
+    let mut workspace_marker = true;
     while !body.is_empty() {
         let (mode, rest) = split_field(body, b' ')?;
         let (name, rest) = split_field(rest, 0)?;
@@ -345,22 +572,34 @@ fn tree(mut body: &[u8], budget: &mut usize) -> io::Result<Node> {
             return Err(invalid_pack("Git tree entries are out of order"));
         }
         previous = Some((name, kind == Kind::Tree));
-        marker_shape = edges.is_empty() && name == b"working-method.md" && mode == b"100644";
+        let method = name == b"working-method.md" && mode == b"100644";
+        file_marker = edges.is_empty() && method;
+        workspace_marker &= if let Some(expected) = WORKSPACE_DIRS.get(edges.len()) {
+            text == *expected && kind == Kind::Tree
+        } else {
+            edges.len() == WORKSPACE_DIRS.len() && method
+        };
         add_edge(
             &mut edges,
             budget,
             Edge {
                 id: *id,
                 kind,
-                name_bytes: name.len(),
+                name_bytes: u8::try_from(name.len()).map_err(invalid_pack)?,
                 marker,
             },
         )?;
     }
     Ok(Node {
         kind: Kind::Tree,
-        edges,
-        marker_shape,
+        shape: if file_marker {
+            Shape::FileMarker
+        } else if workspace_marker && edges.len() >= WORKSPACE_DIRS.len() {
+            Shape::WorkspaceMarker
+        } else {
+            Shape::Ordinary
+        },
+        edges: edges.into_boxed_slice(),
     })
 }
 

@@ -1,8 +1,96 @@
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+// A detached index never reads the repository's index, attributes or ignore files.
+// Only the no-follow scanner supplies paths, modes and already hashed bytes.
+pub(super) struct Scan {
+    index: git2::Index,
+    pub directories: BTreeSet<String>,
+    pub blobs: HashMap<String, CachedBlob>,
+}
+
+impl Scan {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            index: git2::Index::new()?,
+            directories: BTreeSet::new(),
+            blobs: HashMap::new(),
+        })
+    }
+
+    pub fn stage(&mut self, path: &str, id: Oid, mode: i32) -> Result<()> {
+        self.index.add(&git2::IndexEntry {
+            path: path.as_bytes().to_vec(),
+            id,
+            mode: mode as u32,
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            flags: 0,
+            flags_extended: 0,
+        })?;
+        Ok(())
+    }
+
+    pub fn status_tree(
+        &self,
+        repo: &Repository,
+        parent: &git2::Tree<'_>,
+        previous: &ObservationCache,
+    ) -> Result<Oid> {
+        if previous.scanned_tree == Some(parent.id()) && previous.directories == self.directories {
+            let status = repo.diff_tree_to_index(Some(parent), Some(&self.index), None)?;
+            if status.deltas().len() == 0 {
+                return Ok(parent.id());
+            }
+        }
+        self.write_tree(repo)
+    }
+
+    // Git's index omits empty directories. Preserve those legacy entries and use
+    // the same non-freshening object writer as single-file edits on Windows.
+    pub fn write_tree(&self, repo: &Repository) -> Result<Oid> {
+        let mut trees = BTreeMap::new();
+        trees.insert(String::new(), repo.treebuilder(None)?);
+        for path in &self.directories {
+            trees.insert(path.clone(), repo.treebuilder(None)?);
+        }
+        let insert = |trees: &mut BTreeMap<String, git2::TreeBuilder<'_>>,
+                      path: &str,
+                      id,
+                      mode|
+         -> Result<()> {
+            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+            trees
+                .get_mut(parent)
+                .ok_or(ContentError::InvalidPath)?
+                .insert(name, id, mode)?;
+            Ok(())
+        };
+        for entry in self.index.iter() {
+            let path = std::str::from_utf8(&entry.path).map_err(|_| ContentError::InvalidPath)?;
+            insert(&mut trees, path, entry.id, entry.mode as i32)?;
+        }
+        while let Some((path, mut tree)) = trees.pop_last() {
+            let id = git_storage::write_tree(repo, &mut tree)?;
+            if path.is_empty() {
+                return Ok(id);
+            }
+            insert(&mut trees, &path, id, 0o040000)?;
+        }
+        Err(ContentError::InvalidPath)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ObservationCache {
     pub durable_head: std::cell::Cell<Option<Oid>>,
+    pub scanned_tree: Option<Oid>,
+    pub directories: BTreeSet<String>,
     pub blobs: HashMap<String, CachedBlob>,
 }
 
@@ -38,7 +126,9 @@ pub(super) struct CachedBlob {
 
 impl ContentStore {
     pub(super) fn sync_observed_history(&self) -> Result<()> {
-        let head = self.repo.head()?.peel_to_commit()?.id();
+        let head = crate::content::git_storage::file_head(&self.repo)?
+            .peel_to_commit()?
+            .id();
         if self.observations.durable_head.get() == Some(head) {
             // Windows sharing restrictions can change even when the revision has not.
             if situate_host::fs::RECHECK_HISTORY_CONTROLS {
@@ -91,7 +181,9 @@ impl ContentStore {
         if self.observation_changes_identity(path, version)? {
             // Moved identities must not remain at their old locations in the recorded tree.
             self.record_external_changes()?;
-            let tree = self.repo.head()?.peel_to_commit()?.tree()?;
+            let tree = crate::content::git_storage::file_head(&self.repo)?
+                .peel_to_commit()?
+                .tree()?;
             if tree.get_path(Path::new(path)).ok().is_none_or(|entry| {
                 !matches!(entry.filemode(), 0o100644 | 0o100755)
                     || entry.id().to_string() != version.revision
@@ -111,7 +203,7 @@ impl ContentStore {
         } else {
             0o100644
         };
-        let parent = self.repo.head()?.peel_to_commit()?;
+        let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
         let blob =
             git_storage::write_object(&self.repo, git2::ObjectType::Blob, version.text.as_bytes())?;
         let tree_id = observed_tree(
@@ -137,7 +229,9 @@ impl ContentStore {
     }
 
     fn observation_changes_identity(&self, path: &str, version: &TextVersion) -> Result<bool> {
-        let tree = self.repo.head()?.peel_to_commit()?.tree()?;
+        let tree = crate::content::git_storage::file_head(&self.repo)?
+            .peel_to_commit()?
+            .tree()?;
         let entry = match tree.get_path(Path::new(path)) {
             Ok(entry) if matches!(entry.filemode(), 0o100644 | 0o100755) => entry,
             Ok(_) => return Ok(true),
@@ -166,7 +260,7 @@ impl ContentStore {
     fn prepare_observation(&mut self) -> Result<()> {
         self.admit_lineage()?;
         let interrupted = {
-            let head = self.repo.head()?.peel_to_commit()?;
+            let head = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
             lineage::completed_operation(&self.repo, &head)?;
             matches!(
                 history_records::Envelope::read(&head)?.fact,

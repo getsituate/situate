@@ -5,19 +5,39 @@ endif::[]
 [[encrypted-git-synchronization]]
 === Encrypted Git synchronization
 
-<<adr-0015,ADR-0015>> selects client-encrypted Git packs and encrypted revision manifests for the official transport. An update can reference ciphertext already published in the same workspace and key epoch. Its manifest still lists everything needed to restore the current workspace and retained history without contacting another device.
+<<adr-0031>> defines the target: one portable Git commit per published workspace state. Git parents can branch, but each accepted publication advances a single service head. The device keeps its local worktree, last verified publication and last durable integration distinct. A lost reply or an interrupted installation can leave all three different.
+
+==== Published workspace tree
+
+For a new macOS copy the client builds a workspace commit in private staging. It starts with the reviewed file tree, preserves the working method and adds four directories under `.situate`: `settings`, `conversations`, `plugins` and `drafts`. Empty stores have explicit representations. The client does not recursively stage the local `.situate` directory.
+
+After the first publication, the first parent must be the exact preceding signed target. The last parent is always the selected file revision. The receiver checks the chain against the signed targets, compares ordinary files, modes and the working method with the file parents, and verifies that the file history still contains each earlier checkpoint's file revision. The owning stores validate the portable records before installation.
+
+The local repository records completed workspace states even when synchronization is off. After the first checkpoint, `refs/heads/main` names the last complete workspace. The file writer advances `refs/situate/files` as edits finish, so a save need not wait for the other stores. The next checkpoint incorporates that revision as its last parent. A local checkpoint is not a publication receipt.
+
+The migration preserves opaque fields in the local conversation journal. For records converted by migration 2, the checkpoint keeps the position of an unknown legacy entry in the parent chain without copying its payload. It also excludes unknown input and run fields and the contents of custom events. The sender and receiver check each distinct owner tree in the history, not just the latest state. A local marker in an earlier checkpoint blocks publication even after the chat is deleted. Opening a workspace offline does not authorize sending its unclassified data.
+
+File merges have two Git parents. The receiver checks the result against both branches, including the evidence for moves, deletions and conflict copies. The signed publication sequence remains linear.
+
+The workspace binds plugin source revisions to a particular installation of a package. Package selectors identify their own revisions in the shared object database. Transferring a revision preserves its Git ID, not the compression or file layout of an earlier repository.
+
+==== Transfer and protection boundaries
+
+Both the Git profile and the earlier <<adr-0015,export profile>> use client-encrypted Git packs and encrypted revision manifests. An update can reference ciphertext already published in the same workspace and key epoch. Its manifest still lists everything needed to restore the current workspace and retained history without contacting another device.
 
 The <<synchronization-service-building-blocks,building blocks>> show ownership. The <<synchronizing-an-open-workspace,runtime scenarios>> show when capture, publication and adoption become authoritative.
 
-==== Transfer model and protection boundaries
-
 image::{architecture-diagrams-root}/sync-incremental-revision.svg["After a note edit, the next revision references the same existing ciphertext and adds a pack containing only new Git objects.",width=680]
 
-An encrypted manifest binds the required repository roots and supported state exports into one _synchronization revision_. This is a transfer-consistent selection, not one global Git commit or proof that all component states are semantically consistent. Reused units keep their original encryption context. The client verifies each reference and its origin against the signed predecessor chain; the service checks availability and retains new ciphertext with the publication receipt. The upload journal needs only the new units and the exact signed request.
+An encrypted manifest binds the repository roots and packs to a _synchronization revision_. The Git profile requires its active root to match the signed workspace commit. The earlier profile binds a file tip and four separate exports instead. Neither format alone proves that the captured records are semantically consistent. Reused units keep their original encryption context. The client verifies each reference and its origin against the signed predecessor chain; the service checks availability and retains new ciphertext with the publication receipt. The upload journal needs only the new units and the exact signed request.
 
-A Git update adds an ordinary pack without external delta bases when the predecessor's object closure is a subset of the new closure. The receiver checks the union against the active and retained roots under a shared resource budget. If reuse cannot represent the exact closure or would exceed the pack budget, the publisher can write a new complete pack. The official service does not negotiate plaintext Git object IDs.
+A Git update adds an ordinary pack without external delta bases when the predecessor's object closure is a subset of the new closure. Both clients check that the active and retained roots reach exactly the objects in the combined packs. To check a new range, they can reuse the object types and tree sizes from a verified base if every previous root remains reachable. The publisher can replace a long pack sequence with a new set of complete ranges. The service sees the published base and target commit IDs, but not the identities of individual trees, blobs or intermediate commits.
 
-Unchanged owner exports keep their existing units. A changed conversation export can reuse identical segments even when bytes earlier in the stream were inserted. New segments are compressed before encryption when compression saves bytes. The receiver limits expansion to the declared segment size and checks the full portable export digest before opening it. On macOS a bounded, device-local ciphertext cache can avoid downloading reused units again. A cache miss or damaged entry does not prevent a restore from the service.
+A device can receive new history without any change to the current files. For example, a user can select the already published plugin source while retaining a different local revision. The other device imports the new ancestry before acknowledging the publication, so it can still read either revision offline.
+
+The sender can read selected file objects through a temporary Git alternate. It never uses the contents of the entire object database as the export list. On macOS the receiver decodes the incoming bytes in private staging and checks the object graph before writing its own pack and index. Before extending that repository, it checks both files against locally recorded SHA-256 digests and rejects unexpected files that could change how Git resolves an object.
+
+The Git profile stores chat histories as JSONL pages split at record boundaries. An append can reuse completed pages and existing attachments. In the earlier profile, unchanged owner exports keep their existing units. A changed conversation export can reuse identical segments even when bytes earlier in the stream were inserted. New segments are compressed before encryption when compression saves bytes. The receiver limits expansion to the declared segment size and checks the full portable export digest before opening it. On macOS a bounded, device-local ciphertext cache can avoid downloading reused units again. A cache miss or damaged entry does not prevent a restore from the service.
 
 Replacing a pack set can make old payload bytes eligible for collection. The new pack set must still reconstruct the exact current workspace and its retained history. Signed manifests stay available for ancestry and installation verification. See the <<synchronization-service-contract,service retention contract>> for downloads that still depend on superseded ciphertext.
 
@@ -79,7 +99,11 @@ The split requires verifiable histories and unchanged unrelated conversation rec
 
 ==== Limits and qualification
 
-The implemented file-merge paths retain both input histories while keeping the active chain linear. They do not establish preservation for every combination of divergent move, deletion and path reuse. A verified installation also does not qualify every supported workspace-format combination.
+The Git profile bounds each pack to 100,000 objects, 64 MiB of pack data and 256 MiB of uncompressed objects. The sender normally starts a new range at 32,768 objects and splits large ranges further. Dependencies must occur in the same or an earlier range. The receiver tracks objects not yet referenced by later ranges. Before installation, it checks that the signed roots reach every object, verifies the publication chain and checks the file and plugin parents. A partial set of ranges is never a usable workspace.
+
+The macOS client can stage up to 1,000,000,000 bytes. A manifest can reference up to 128 packs and 256 encrypted payload units. The sender repacks when appending would exceed those limits. If even the complete replacement does not fit, the device keeps the local changes. This limit is independent of account storage. The earlier export profile still applies the smaller pack budgets to the whole revision.
+
+A successful restore does not by itself establish file identity after divergent moves, deletion or path reuse. Those cases require separate checks against the retained file history.
 
 Before external availability, qualify mixed-version writes and interrupted installs with released-format fixtures. Measure pack size, memory, temporary storage and transfer costs on the target platforms. Obtain independent review of the enrollment, recovery and publication protocol, including the limits of checkpoint freshness and visible metadata. The <<synchronization-service-deployment,deployment view>> records the platform and hosting boundary.
 

@@ -93,9 +93,41 @@ pub(crate) enum Action {
     SignOut {
         email: String,
     },
+    ListSessions {
+        email: String,
+    },
+    SignOutSession {
+        email: String,
+        #[serde(deserialize_with = "session_id")]
+        caller_session_id: Uuid,
+        #[serde(deserialize_with = "session_id")]
+        session_id: Uuid,
+    },
     SignOutAll {
         email: String,
     },
+}
+
+fn session_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Uuid, D::Error> {
+    let text = String::deserialize(input)?;
+    Uuid::parse_str(&text)
+        .ok()
+        .filter(|id| {
+            id.get_version_num() == 4
+                && id.get_variant() == uuid::Variant::RFC4122
+                && id.hyphenated().to_string() == text
+        })
+        .ok_or_else(|| serde::de::Error::custom("invalid session ID"))
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AccountSession {
+    #[serde(deserialize_with = "session_id")]
+    session_id: Uuid,
+    #[serde(deserialize_with = "Option::deserialize")]
+    hostname: Option<String>,
+    current: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -121,6 +153,11 @@ pub(crate) enum Reply {
     },
     Cancelled,
     SignedOut,
+    Sessions {
+        sessions: Vec<AccountSession>,
+    },
+    SessionEnded,
+    SessionChanged,
     SignedOutAll {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         credential_cleanup_pending: bool,
@@ -128,7 +165,11 @@ pub(crate) enum Reply {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(
+    tag = "reason",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 enum Reason {
     Unavailable,
     #[cfg(desktop)]
@@ -142,7 +183,10 @@ enum Reason {
     #[cfg(target_os = "macos")]
     DeletionUnconfirmed,
     Conflict,
-    Throttled,
+    Throttled {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_after_seconds: Option<u16>,
+    },
     Timeout,
     RequestFailed,
     InvalidResponse,
@@ -153,6 +197,7 @@ enum Reason {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Failure {
     message: &'static str,
+    #[serde(flatten)]
     reason: Reason,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     credential_cleanup_pending: bool,
@@ -334,6 +379,18 @@ pub(crate) async fn sync_account(
             })
             .await
             .map_err(|_| Failure::from(Reason::RequestFailed))?;
+        }
+        if matches!(
+            request,
+            Action::ListSessions { .. } | Action::SignOutSession { .. }
+        ) {
+            let data = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|_| Reason::Storage)?;
+            if !crate::sync_pilot::preference(&data, None).map_err(|_| Reason::Storage)? {
+                return Err(Reason::Unavailable.into());
+            }
         }
         let request = match client.prepare(request).await {
             client::Prepared::Complete(reply) => return Ok(reply),

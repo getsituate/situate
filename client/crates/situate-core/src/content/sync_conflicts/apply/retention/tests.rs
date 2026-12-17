@@ -1,13 +1,13 @@
 use super::*;
 use crate::{
     content::{
-        history_records::{Envelope, Fact},
+        history_records::Fact,
         sync_conflicts::{
             apply::{Choice, ConfirmedResolutions, Resolution, prepare_conflict_tree},
             tests::{Fixture, diverged, plan, repo_bytes},
         },
     },
-    sync_git_snapshot::{ACTIVE_REF, allows_retained_ref},
+    sync_git_snapshot::ACTIVE_REF,
 };
 
 fn reviewed_stage(local: &Fixture, incoming: &Fixture, parent: &Path) -> StagedConflictTree {
@@ -82,12 +82,10 @@ fn retains_exact_review_tree_and_original_history_without_an_active_ref() {
         }
     );
     let repo = Repository::open_bare(retained.stage.repository.path()).unwrap();
-    let merge = retained.merge().unwrap();
-    assert_eq!(merge.parent_ids().collect::<Vec<_>>(), [left, right]);
+
     assert_eq!(repo.find_commit(left).unwrap().parent_id(0).unwrap(), base);
     assert_eq!(repo.find_commit(right).unwrap().parent_id(0).unwrap(), base);
-    assert_eq!(merge.tree_id(), result_tree);
-    let tree = merge.tree().unwrap();
+    let tree = repo.find_tree(result_tree).unwrap();
     for (path, bytes) in [
         ("note", b"incoming".as_slice()),
         ("local-only", b"clean local addition"),
@@ -95,16 +93,9 @@ fn retains_exact_review_tree_and_original_history_without_an_active_ref() {
         let id = tree.get_path(Path::new(path)).unwrap().id();
         assert_eq!(repo.find_blob(id).unwrap().content(), bytes);
     }
-    assert!(Envelope::read(&merge).is_err());
-    let merge_name = format!("refs/situate/sync/merges/{}", merge.id());
-    assert_eq!(
-        repo.find_reference(&merge_name).unwrap().target(),
-        Some(merge.id())
-    );
-    assert!(!allows_retained_ref(merge_name.as_bytes()));
     assert!(repo.find_reference(ACTIVE_REF).is_err());
     assert!(repo.head().is_err());
-    assert_eq!(repo.references().unwrap().count(), 3);
+    assert_eq!(repo.references().unwrap().count(), 2);
     for ((name, id), bytes) in [
         (left_migration, b"{\"left\":true}".as_slice()),
         (right_migration, b"{\"right\":true}"),
@@ -145,13 +136,8 @@ fn retains_exact_review_tree_and_original_history_without_an_active_ref() {
             .unwrap()
             .is_none()
     );
-    assert!(
-        retained
-            .historical_blob(merge.id(), "note")
-            .unwrap()
-            .is_none()
-    );
-    drop((tree, merge, repo));
+    drop(tree);
+    drop(repo);
     drop(retained);
     assert_eq!(parent.path().read_dir().unwrap().count(), 0);
 }
@@ -223,6 +209,97 @@ fn rejects_a_changed_input_tip_an_unvalidated_root_or_missing_history() {
         );
         assert_eq!(repo_bytes(local.path()), before[0]);
         assert_eq!(repo_bytes(incoming.repo.path()), before[1]);
+        assert_eq!(parent.path().read_dir().unwrap().count(), 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod publication;
+
+use crate::content::{
+    history_records::Operation,
+    sync_conflicts::{Proposal, apply::prepare_automatic_file_resolution, tests::moved},
+};
+
+#[test]
+fn one_merge_records_twenty_independent_writes() {
+    let names: Vec<_> = (0..20).map(|i| format!("file-{i:02}")).collect();
+    let mut files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), b"old".as_slice()))
+        .collect();
+    let (mut local, mut incoming, _) = diverged(&files);
+    let mut left = files.clone();
+    left.push(("independent", b"local"));
+    local.observe(&left);
+    for index in 0..files.len() {
+        files[index].1 = b"new";
+        incoming.complete(
+            Operation::Write {
+                path: names[index].clone(),
+            },
+            &files,
+        );
+    }
+    let review = plan(&local, &incoming);
+    let staging = tempfile::tempdir().unwrap();
+    let staged = prepare_automatic_file_resolution(
+        &local.repo,
+        &incoming.repo,
+        &review,
+        "Copy",
+        staging.path(),
+    )
+    .unwrap();
+    let retained = retain_reviewed_merge(staged, &local.repo, &incoming.repo).unwrap();
+    let resolved = retained.into_validated("Copy").unwrap();
+    let proof = resolved.resolved_addition(resolved.roots().active).unwrap();
+    assert_eq!(proof.writes, names);
+    let repo = Repository::open_bare(resolved.path()).unwrap();
+    let tree = repo.find_commit(proof.projection).unwrap().tree().unwrap();
+    for path in &names {
+        assert_eq!(
+            repo.find_blob(tree.get_name(path).unwrap().id())
+                .unwrap()
+                .content(),
+            b"new"
+        );
+    }
+    assert!(tree.get_name("independent").is_some());
+}
+
+#[test]
+fn clean_merge_rejects_unproven_transitions_and_paths_that_moved_away_and_back() {
+    let base = b"first\ncommon\ncommon\nlast\n";
+    for observed in [true, false] {
+        let (mut local, mut incoming, _) = diverged(&[("note.md", base)]);
+        let write = || Operation::Write {
+            path: "note.md".into(),
+        };
+        local.complete(write(), &[("note.md", b"left\ncommon\ncommon\nlast\n")]);
+        if observed {
+            incoming.observe(&[("note.md", b"first\ncommon\ncommon\nundocumented\n")]);
+        } else {
+            incoming.complete(moved("note.md", "elsewhere.md"), &[("elsewhere.md", base)]);
+            incoming.complete(moved("elsewhere.md", "note.md"), &[("note.md", base)]);
+        }
+        incoming.complete(write(), &[("note.md", b"first\ncommon\ncommon\nright\n")]);
+        let review = plan(&local, &incoming);
+        assert!(matches!(
+            review.entries[0].proposal,
+            Proposal::MergedText { .. }
+        ));
+        let parent = tempfile::tempdir().unwrap();
+        assert!(
+            prepare_automatic_file_resolution(
+                &local.repo,
+                &incoming.repo,
+                &review,
+                "Conflict copy",
+                parent.path()
+            )
+            .is_err()
+        );
         assert_eq!(parent.path().read_dir().unwrap().count(), 0);
     }
 }

@@ -34,6 +34,126 @@ fn reader(staged: &StagedPack, files: &[(&str, &str)]) -> (tempfile::TempDir, Co
     (root, reader)
 }
 
+#[cfg(target_os = "macos")]
+mod authenticated;
+#[cfg(unix)]
+mod reuse;
+
+#[test]
+fn long_wide_history_round_trips_and_exports_only_new_objects() {
+    use std::io::Read;
+
+    let (workspace, store) = fixture(&[]);
+    let repo = &store.repo;
+    let staging = tempfile::tempdir().unwrap();
+    let author = Signature::now("Synthetic", "fixture@invalid.test").unwrap();
+    let mut parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let empty = parent.tree().unwrap();
+    let message = Envelope {
+        version: 1,
+        parent_tree: Some(empty.id().to_string()),
+        result_tree: empty.id().to_string(),
+        fact: Fact::Observation,
+    }
+    .message(&"x".repeat(1800))
+    .unwrap();
+    for _ in 0..9000 {
+        let id = repo
+            .commit(None, &author, &author, &message, &empty, &[&parent])
+            .unwrap();
+        parent = repo.find_commit(id).unwrap();
+    }
+    let mut builder = repo.treebuilder(None).unwrap();
+    let stable = repo.blob(b"stable").unwrap();
+    for i in 0..1001 {
+        let name = format!("file-{i}.md");
+        builder.insert(&name, stable, 0o100644).unwrap();
+        fs::write(workspace.path().join(name), b"stable").unwrap();
+    }
+    let mut base = GitHistoryRoots {
+        active: parent.id(),
+        retained: vec![],
+    };
+    for i in 0..1000 {
+        let text = if i == 999 { 0 } else { i }.to_string();
+        let blob = repo.blob(text.as_bytes()).unwrap();
+        builder.insert("changing.md", blob, 0o100644).unwrap();
+        let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+        let message = Envelope {
+            version: 1,
+            parent_tree: Some(parent.tree_id().to_string()),
+            result_tree: tree.id().to_string(),
+            fact: Fact::Change,
+        }
+        .message("edit")
+        .unwrap();
+        let id = repo
+            .commit(None, &author, &author, &message, &tree, &[&parent])
+            .unwrap();
+        parent = repo.find_commit(id).unwrap();
+        if i == 997 {
+            base.active = id;
+        }
+    }
+    repo.reference(ACTIVE_REF, parent.id(), true, "").unwrap();
+    fs::write(workspace.path().join("changing.md"), b"0").unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let reader = GitHistoryReader::open(workspace.path()).unwrap();
+    let selection = reader
+        .select_git_history_with_basis(staging.path(), &mut basis)
+        .unwrap();
+    #[cfg(unix)]
+    {
+        basis::VISITS.set(0);
+        let unchanged = reader
+            .select_git_history_with_basis(staging.path(), &mut basis)
+            .unwrap();
+        assert_eq!(basis::VISITS.get(), 0);
+        assert!(Arc::ptr_eq(&selection.range, &unchanged.range));
+    }
+    let GitPackExtension::AddedObjects(mut pack) = selection.export_after(&base, LIMIT).unwrap()
+    else {
+        panic!("expected a Git range");
+    };
+    let mut header = [0; 12];
+    pack.read_exact(&mut header).unwrap();
+    // Two commits, one new tree and one new blob; the last edit restores the first tree.
+    assert_eq!(&header[8..], &4u32.to_be_bytes());
+    assert!(matches!(
+        selection.export_after(selection.roots(), LIMIT).unwrap(),
+        GitPackExtension::SameObjects
+    ));
+    let capture = selection.export(NETWORK_PREFLIGHT_CAPS.pack_bytes).unwrap();
+    #[cfg(target_os = "macos")]
+    let staged = authenticated::receive(capture, staging.path());
+    #[cfg(not(target_os = "macos"))]
+    let staged =
+        stage_local_history(capture, staging.path(), NETWORK_PREFLIGHT_CAPS.pack_bytes).unwrap();
+    #[cfg(target_os = "macos")]
+    let restored = Repository::open_bare(staged.path()).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    let restored = staged.repository();
+    assert_eq!(restored.head().unwrap().target(), Some(parent.id()));
+    let mut walk = restored.revwalk().unwrap();
+    walk.push_head().unwrap();
+    assert_eq!(
+        walk.collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+            .len(),
+        10_001
+    );
+    let prior = restored.find_commit(base.active).unwrap().tree().unwrap();
+    assert_eq!(prior.len(), 1002);
+    let file = prior.get_name("changing.md").unwrap().id();
+    assert_eq!(restored.find_blob(file).unwrap().content(), b"997");
+
+    base.active = stable;
+    assert!(matches!(
+        selection.export_after(&base, LIMIT).unwrap(),
+        GitPackExtension::NeedsFullPack
+    ));
+}
+
 #[test]
 fn independent_reader_selects_and_revalidates_while_writer_is_held() {
     let (workspace, store) = fixture(&[("note.md", "original")]);
@@ -78,7 +198,10 @@ fn roots_check_includes_retained_refs_even_when_head_is_unchanged() {
     let (workspace, store) = fixture(&[("plugin.json", "old")]);
     let staging = tempfile::tempdir().unwrap();
     let reader = GitHistoryReader::open(workspace.path()).unwrap();
-    let selection = reader.select_git_history(staging.path()).unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let selection = reader
+        .select_git_history_with_basis(staging.path(), &mut basis)
+        .unwrap();
     let original = selection.roots().active;
 
     store
@@ -92,6 +215,28 @@ fn roots_check_includes_retained_refs_even_when_head_is_unchanged() {
     assert_eq!(store.repo.head().unwrap().target(), Some(original));
     assert!(!reader.git_selection_is_current(&selection).unwrap());
     assert!(!store.git_selection_roots_match(&selection).unwrap());
+    basis::VISITS.set(0);
+    let current = reader
+        .select_git_history_with_basis(staging.path(), &mut basis)
+        .unwrap();
+    assert!(basis::VISITS.get() > 0);
+    assert_eq!(current.roots().retained.len(), 1);
+    if current.storage.is_some() {
+        basis::VISITS.set(0);
+        let same = reader
+            .select_git_history_with_basis(staging.path(), &mut basis)
+            .unwrap();
+        assert_eq!(same.roots(), current.roots());
+        assert_eq!(basis::VISITS.get(), 0);
+    }
+    assert!(matches!(
+        current.export_after(selection.roots(), LIMIT).unwrap(),
+        GitPackExtension::AddedObjects(_)
+    ));
+    assert!(matches!(
+        selection.export_after(current.roots(), LIMIT).unwrap(),
+        GitPackExtension::NeedsFullPack
+    ));
 }
 
 #[test]
@@ -537,6 +682,38 @@ fn malformed_or_unknown_loose_refs_and_symbolic_aliases_block_capture() {
     assert!(
         store
             .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+}
+
+#[test]
+fn restoring_a_tree_does_not_hide_a_missing_blob_at_an_unchanged_path() {
+    let (source, store) = fixture(&[("note.md", "original")]);
+    let repo = &store.repo;
+    let original = repo.head().unwrap().peel_to_commit().unwrap();
+    let mut bytes = b"100644 note.md\0".to_vec();
+    bytes.extend([1; 20]);
+    let id = repo.odb().unwrap().write(ObjectType::Tree, &bytes).unwrap();
+    let broken = git_storage::commit(
+        repo,
+        &store.history_dir,
+        &repo.find_tree(id).unwrap(),
+        &[&original],
+        "edit",
+    )
+    .unwrap();
+    git_storage::commit(
+        repo,
+        &store.history_dir,
+        &original.tree().unwrap(),
+        &[&repo.find_commit(broken).unwrap()],
+        "restore",
+    )
+    .unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    assert!(
+        store
+            .select_git_history(source.path(), staging.path())
             .is_err()
     );
 }

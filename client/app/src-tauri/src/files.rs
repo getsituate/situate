@@ -1483,10 +1483,6 @@ pub(crate) fn process_reply(
 }
 
 #[cfg(desktop)]
-#[cfg_attr(
-    all(not(test), not(target_os = "macos")),
-    expect(dead_code, reason = "Open-workspace setup is currently macOS-only.")
-)]
 pub(crate) fn with_capture_store<T>(
     session: &Session,
     root: &Path,
@@ -1521,7 +1517,7 @@ pub(crate) fn with_capture_store<T>(
     Ok(capture(&store))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(desktop)]
 pub(crate) fn with_close_capture<T>(
     session: &Session,
     root: &Path,

@@ -2,6 +2,11 @@ use super::history_records::{Envelope, Fact, Operation};
 use super::operations::PatchIdentity;
 use super::*;
 
+mod intent;
+#[cfg(test)]
+mod tests;
+pub(super) use intent::{INTENT, recover_write};
+
 #[cfg(test)]
 thread_local! {
     pub(super) static INTERRUPT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
@@ -52,8 +57,21 @@ impl ContentStore {
         path: &str,
         expected: Option<&TextVersion>,
         text: &str,
-    ) -> Result<Oid> {
-        let parent = self.repo.head()?.peel_to_commit()?;
+    ) -> Result<intent::Intent> {
+        if self.history_dir.try_exists(INTENT)? {
+            recover_write(&self.repo, &self.history_dir)?;
+            return Err(ContentError::InvalidBase);
+        }
+        let head = git_storage::file_head(&self.repo)?;
+        if self
+            .history_dir
+            .try_exists(format!("{}.lock", head.name()?))?
+        {
+            return Err(ContentError::History(
+                "native.content.history.unavailable".into(),
+            ));
+        }
+        let parent = head.peel_to_commit()?;
         let before = parent.tree()?;
         match (before.get_path(Path::new(path)), expected) {
             (Ok(entry), Some(expected))
@@ -73,18 +91,7 @@ impl ContentStore {
             &[],
             &mut 100_000,
         )?;
-        let boundary = git_storage::commit_fact(
-            &self.repo,
-            &self.history_dir,
-            &before,
-            &[&parent],
-            "native.history.operationBoundary",
-            Fact::Boundary {
-                operation,
-                expected_tree: tree.to_string(),
-                patches: Vec::new(),
-            },
-        )?;
+        let intent = intent::Intent::persist(self, parent.id(), tree, path)?;
         #[cfg(test)]
         {
             interrupt(1)?;
@@ -94,7 +101,7 @@ impl ContentStore {
                 dir.rename(stage, &dir, name)?;
             }
         }
-        Ok(boundary)
+        Ok(intent)
     }
 
     pub(super) fn finish_text_write(
@@ -102,7 +109,7 @@ impl ContentStore {
         path: &str,
         version: TextVersion,
         message: &str,
-        boundary: Oid,
+        intent: intent::Intent,
         identity: &PatchIdentity,
         published_dir: &Dir,
     ) -> Result<SaveOutcome> {
@@ -127,22 +134,8 @@ impl ContentStore {
                     dir.rename(stage, &dir, name)?;
                 }
             }
-            let parent = self.repo.head()?.peel_to_commit()?;
-            if parent.id() != boundary {
-                return Err(ContentError::InvalidBase);
-            }
-            let Fact::Boundary {
-                operation: Operation::Write { path: selected },
-                expected_tree,
-                ..
-            } = Envelope::read(&parent)?.fact
-            else {
-                return Err(ContentError::InvalidBase);
-            };
-            if selected != path {
-                return Err(ContentError::InvalidBase);
-            }
-            let tree = self.repo.find_tree(Oid::from_str(&expected_tree)?)?;
+            let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+            let tree = self.repo.find_tree(intent.tree(parent.id(), path)?)?;
             let (dir, name) = self.parent(path)?;
             let actual = snapshot_blob(&self.repo, &dir, &name)?;
             let (bytes, published_identity) = read_file(&dir, &name)?;
@@ -155,16 +148,7 @@ impl ContentStore {
                     "native.content.operation.changed".into(),
                 ));
             }
-            let revision = git_storage::commit_fact(
-                &self.repo,
-                &self.history_dir,
-                &tree,
-                &[&parent],
-                message,
-                Fact::Completed {
-                    boundary: boundary.to_string(),
-                },
-            )?;
+            let revision = intent.publish(self, &parent, &tree, message)?;
             drop((parent, tree));
             self.record_external_changes()?;
             #[cfg(test)]
@@ -192,7 +176,7 @@ impl ContentStore {
             if bytes != version.text.as_bytes() || &current != identity {
                 return Err(ContentError::InvalidBase);
             }
-            let parent = self.repo.head()?.peel_to_commit()?;
+            let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
             if matches!(Envelope::read(&parent)?.fact, Fact::Boundary { .. })
                 || parent.tree()?.get_path(Path::new(path))?.id().to_string() != version.revision
             {

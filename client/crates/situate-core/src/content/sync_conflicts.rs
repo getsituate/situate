@@ -1,15 +1,30 @@
 use super::{
     FileContent, Result, classify_file,
     history_records::{Fact, Operation, invalid},
-    lineage::{Continuity, HistoryCommit, trace_step, tree_image, validated_history_from},
+    lineage::tree_image,
 };
 use git2::{Blob, ObjectType, Oid, Repository};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub mod apply;
+mod branches;
 pub mod review;
 
-const MAX_TRACE_STEPS: usize = 1_000_000;
+// Limits the work between scheduling points. State lives in the caller, so
+// crossing a window never changes the result or discards partial validation.
+#[derive(Default)]
+pub(super) struct Window<const SIZE: usize>(usize);
+
+impl<const SIZE: usize> Window<SIZE> {
+    pub(super) fn step(&mut self) {
+        if self.0 == SIZE {
+            std::thread::yield_now();
+            self.0 = 0;
+        }
+        self.0 += 1;
+    }
+}
+
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_MERGE_INPUT_BYTES: usize = 16 * MAX_TEXT_BYTES;
 
@@ -34,7 +49,7 @@ pub enum EntryKind {
 
 /// State of this identity, not of its former pathname. An unrelated occupant
 /// is represented in a separate comparison.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ComparedEntry {
     Present(EntryVersion),
     Absent,
@@ -53,7 +68,7 @@ impl ComparedEntry {
 /// `Reuse` may combine a destination path and mode with a blob from another
 /// variant. Read those bytes by object ID from the retained input, not by opening
 /// the proposed destination.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Proposal {
     Remove,
     Reuse(EntryVersion),
@@ -65,7 +80,7 @@ pub enum Proposal {
     Review(ReviewReason),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewReason {
     Text,
     Binary,
@@ -75,7 +90,7 @@ pub enum ReviewReason {
     ContentLimit,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryComparison {
     pub base: Option<EntryVersion>,
     pub local: ComparedEntry,
@@ -83,7 +98,7 @@ pub struct EntryComparison {
     pub proposal: Proposal,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConflictPlan {
     pub revisions: ConflictRevisions,
     pub entries: Vec<EntryComparison>,
@@ -112,56 +127,36 @@ pub fn plan_conflicts(
     if !local.is_bare() || !incoming.is_bare() {
         return Err(invalid());
     }
-    let mut budget = 100_000;
-    let left_history = validated_history_from(local, local.find_commit(local_tip)?, &mut budget)?;
-    let right_history =
-        validated_history_from(incoming, incoming.find_commit(incoming_tip)?, &mut budget)?;
-    let right_positions: HashMap<_, _> = right_history
-        .iter()
-        .enumerate()
-        .map(|(i, item)| (item.commit.id(), i))
-        .collect();
-    let (left_base, right_base) = left_history
-        .iter()
-        .enumerate()
-        .find_map(|(i, item)| right_positions.get(&item.commit.id()).map(|&j| (i, j)))
-        .ok_or_else(invalid)?;
-    if left_base == 0
-        || right_base == 0
-        || [
-            &left_history[0],
-            &right_history[0],
-            &left_history[left_base],
-        ]
-        .iter()
-        .any(|item| matches!(item.fact, Fact::Boundary { .. }))
-    {
-        return Err(invalid());
-    }
-    let base = &left_history[left_base].commit;
-    let mut left = leaf_versions(local, left_history[0].commit.tree_id())?;
-    let mut right = leaf_versions(incoming, right_history[0].commit.tree_id())?;
-    let mut entries = Vec::new();
+    let base = branches::common_base(local, local_tip, incoming, incoming_tip)?;
+    let originals = leaf_versions(local, local.find_commit(base)?.tree_id())?;
+    let mut left = leaf_versions(local, local.find_commit(local_tip)?.tree_id())?;
+    let mut right = leaf_versions(incoming, incoming.find_commit(incoming_tip)?.tree_id())?;
     let mut reservations = Vec::new();
-    let mut trace_budget = MAX_TRACE_STEPS;
+    let ours = branches::trace(
+        local,
+        local_tip,
+        base,
+        &originals,
+        &right,
+        &mut reservations,
+    )?;
+    let theirs = branches::trace(
+        incoming,
+        incoming_tip,
+        base,
+        &originals,
+        &left,
+        &mut reservations,
+    )?;
+    let mut entries = Vec::new();
     let mut merge_budget = MAX_MERGE_INPUT_BYTES;
-    for base_entry in leaf_versions(local, base.tree_id())?.into_values() {
-        let local_entry = trace_side(
-            &base_entry,
-            &left_history[..left_base],
-            &mut left,
-            &mut trace_budget,
-            &mut reservations,
-            entries.len(),
-        )?;
-        let incoming_entry = trace_side(
-            &base_entry,
-            &right_history[..right_base],
-            &mut right,
-            &mut trace_budget,
-            &mut reservations,
-            entries.len(),
-        )?;
+    for ((base_entry, local_entry), incoming_entry) in originals
+        .into_values()
+        .zip(ours.tracked)
+        .zip(theirs.tracked)
+    {
+        let local_entry = branches::take_version(local_entry, &mut left)?;
+        let incoming_entry = branches::take_version(incoming_entry, &mut right)?;
         let proposal = compare(
             &base_entry,
             &local_entry,
@@ -177,8 +172,6 @@ pub fn plan_conflicts(
             proposal,
         });
     }
-    let left_displaced = displaced_roots(&left_history[..left_base]);
-    let right_displaced = displaced_roots(&right_history[..right_base]);
     for path in left
         .keys()
         .chain(right.keys())
@@ -187,16 +180,16 @@ pub fn plan_conflicts(
     {
         let local = left.remove(&path);
         let incoming = right.remove(&path);
-        let below_displaced = |roots: &HashSet<&str>| {
+        let below_displaced = |roots: &HashSet<String>| {
             path.match_indices('/')
                 .any(|(i, _)| roots.contains(&path[..i]))
         };
         let proposal = match (&local, &incoming) {
             (Some(_), Some(_)) => Proposal::Review(ReviewReason::UnprovenIdentity),
-            (Some(_), None) if below_displaced(&right_displaced) => {
+            (Some(_), None) if below_displaced(&theirs.displaced) => {
                 Proposal::Review(ReviewReason::Structural)
             }
-            (None, Some(_)) if below_displaced(&left_displaced) => {
+            (None, Some(_)) if below_displaced(&ours.displaced) => {
                 Proposal::Review(ReviewReason::Structural)
             }
             (Some(entry), None) | (None, Some(entry)) => Proposal::Reuse(entry.clone()),
@@ -217,24 +210,12 @@ pub fn plan_conflicts(
     });
     Ok(ConflictPlan {
         revisions: ConflictRevisions {
-            base: base.id(),
+            base,
             local: local_tip,
             incoming: incoming_tip,
         },
         entries,
     })
-}
-
-fn displaced_roots<'a>(history: &'a [HistoryCommit<'_>]) -> HashSet<&'a str> {
-    history
-        .iter()
-        .filter_map(|item| match &item.operation {
-            Some(Operation::Move { source, .. } | Operation::Delete { source }) => {
-                Some(source.as_str())
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 fn leaf_versions(repo: &Repository, tree: Oid) -> Result<BTreeMap<String, EntryVersion>> {
@@ -267,48 +248,6 @@ fn leaf_versions(repo: &Repository, tree: Oid) -> Result<BTreeMap<String, EntryV
             ))
         })
         .collect())
-}
-
-fn trace_side(
-    base: &EntryVersion,
-    history: &[HistoryCommit<'_>],
-    tip: &mut BTreeMap<String, EntryVersion>,
-    budget: &mut usize,
-    reservations: &mut Vec<(String, usize)>,
-    row: usize,
-) -> Result<ComparedEntry> {
-    let mut path = base.path.clone();
-    for (index, item) in history.iter().enumerate().rev() {
-        *budget = budget.checked_sub(1).ok_or_else(invalid)?;
-        let next = index.checked_sub(1).map(|i| &history[i].fact);
-        match trace_step(
-            &mut path,
-            base.kind == EntryKind::Directory,
-            &item.commit,
-            &item.fact,
-            next,
-            item.operation.as_ref(),
-        )? {
-            Continuity::Present => {}
-            Continuity::Deleted => {
-                reservations.push((path, row));
-                return Ok(ComparedEntry::Absent);
-            }
-            Continuity::Missing | Continuity::Uncertain => {
-                reservations.push((path, row));
-                return Ok(ComparedEntry::Unproven);
-            }
-        }
-    }
-    Ok(match tip.remove(&path) {
-        Some(entry) => ComparedEntry::Present(entry),
-        // A formerly empty directory may now be represented by its children.
-        None if base.kind == EntryKind::Directory => ComparedEntry::Present(EntryVersion {
-            path,
-            kind: EntryKind::Directory,
-        }),
-        None => return Err(invalid()),
-    })
 }
 
 fn compare(

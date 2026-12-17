@@ -10,9 +10,11 @@ use super::{
     paths::{sync_name_key, technical},
     read_file_bounded, sync_dir, sync_tree, temporary_file_with_permissions,
 };
+#[cfg(test)]
+use crate::sync_git_snapshot::ACTIVE_REF;
 use crate::{
     durable_storage::{SyncBatch, rename_noreplace},
-    sync_git_snapshot::{ACTIVE_REF, GitHistoryRoots, ValidatedGitHistory},
+    sync_git_snapshot::{GitHistoryRoots, ValidatedGitHistory},
 };
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, DirBuilder, OpenOptions};
@@ -25,7 +27,7 @@ use std::{
 
 // Outside the ref and object namespaces: this intent is local, even during capture.
 const INTENT: &str = "sync-apply-v1";
-const MAX_INCOMING_COMMITS: usize = 64;
+const INCOMING_WINDOW: usize = 64;
 const MAX_PINNED_TREE_ENTRIES: usize = 128;
 const MAX_DESTINATION_PARENTS: usize = 32;
 
@@ -34,6 +36,8 @@ type ApplyResult<T> = std::result::Result<T, ApplyError>;
 mod adoption;
 mod retained;
 use adoption::MoveToCopy;
+#[cfg(target_os = "macos")]
+pub use adoption::prepare_workspace_merge;
 pub use adoption::{prepare_resolved_addition, stage_file_resolution};
 pub(super) use retained::verify_unchanged as verify_retained_files;
 
@@ -74,6 +78,7 @@ pub struct FileIntegration<'stage> {
     local: &'stage GitHistorySelection,
     incoming: GitHistoryRoots,
     repo: Repository,
+    _scratch: Option<tempfile::TempDir>,
     objects: Vec<Oid>,
     additions: BTreeMap<String, Addition>,
     moves: Vec<MoveToCopy>,
@@ -86,7 +91,7 @@ enum Addition {
     Directory(Oid),
 }
 
-/// Accepts additions and proven writes on a linear suffix. A matching final
+/// Accepts a verified merge followed by additions and proven writes. A matching final
 /// tree does not prove continuity across a deletion or an unrecorded edit.
 pub fn prepare_fast_forward<'stage>(
     local: &'stage GitHistorySelection,
@@ -96,25 +101,58 @@ pub fn prepare_fast_forward<'stage>(
         local,
         Repository::open_bare(incoming.path())?,
         incoming.roots(),
+        Some(incoming),
     )
+}
+
+/// Reuse the verified file history only when the installed tip is on
+/// its active chain. The normal preimage and worktree checks still apply.
+#[cfg(target_os = "macos")]
+pub fn prepare_workspace_fast_forward<'stage>(
+    local: &'stage GitHistorySelection,
+    history: &'stage crate::sync_git_snapshot::workspace::WorkspaceHistory,
+) -> ApplyResult<FileIntegration<'stage>> {
+    let incoming = history.files();
+    let Some(suffix) = history.file_suffix(local.roots())? else {
+        return prepare_fast_forward(local, incoming);
+    };
+    let repo = Repository::open_bare(incoming.path())?;
+    let dir = Dir::open_ambient_dir(repo.path(), cap_std::ambient_authority())?;
+    let roots = read_roots(&repo, &dir)?;
+    if &roots != incoming.roots() {
+        return Err(ApplyError::Stale);
+    }
+    plan_extension(local, repo, roots, suffix.to_vec(), Some(incoming))
 }
 
 fn prepare<'stage>(
     local: &'stage GitHistorySelection,
     repo: Repository,
     incoming: &GitHistoryRoots,
+    history: Option<&ValidatedGitHistory>,
 ) -> ApplyResult<FileIntegration<'stage>> {
     let (roots, objects) = retention_input(&repo, incoming.active)?;
     if &roots != incoming {
         return Err(ApplyError::Stale);
     }
+    plan_extension(local, repo, roots, objects.into_keys().collect(), history)
+}
+
+fn plan_extension<'stage>(
+    local: &'stage GitHistorySelection,
+    repo: Repository,
+    roots: GitHistoryRoots,
+    objects: Vec<Oid>,
+    history: Option<&ValidatedGitHistory>,
+) -> ApplyResult<FileIntegration<'stage>> {
     require_retained(local, &roots)?;
-    let changes = prove_changes(&repo, local.roots().active, roots.active, true)?;
+    let changes = prove_changes(&repo, local.roots().active, roots.active, true, history)?;
     Ok(FileIntegration {
         local,
         incoming: roots,
         repo,
-        objects: objects.into_keys().collect(),
+        _scratch: None,
+        objects,
         additions: changes.additions,
         moves: changes.moves,
         retirements: changes.previous,
@@ -139,7 +177,7 @@ fn prove_additions(
     base: Oid,
     tip: Oid,
 ) -> ApplyResult<BTreeMap<String, Addition>> {
-    Ok(prove_changes(repo, base, tip, false)?.additions)
+    Ok(prove_changes(repo, base, tip, false, None)?.additions)
 }
 
 #[derive(Default)]
@@ -173,12 +211,27 @@ impl RetainedFile {
     }
 }
 
-fn prove_changes(repo: &Repository, base: Oid, tip: Oid, writes: bool) -> ApplyResult<Changes> {
+fn prove_changes(
+    repo: &Repository,
+    base: Oid,
+    tip: Oid,
+    writes: bool,
+    history: Option<&ValidatedGitHistory>,
+) -> ApplyResult<Changes> {
     let mut changes = Changes::default();
-    let mut budget = 100_000;
+    let mut window = super::sync_conflicts::Window::<INCOMING_WINDOW>::default();
     let mut commit = repo.find_commit(tip)?;
     validate_active_tree_size(repo, &commit.tree()?, &mut { MAX_EXPANDED_BYTES })?;
-    for _ in 0..MAX_INCOMING_COMMITS {
+    loop {
+        window.step();
+        let mut budget = 100_000;
+        // Any edits after this merge have already passed the ordinary
+        // suffix checks. Install against the exact first-parent preimage.
+        if let Some(proof) = history.and_then(|stage| stage.resolved_addition(commit.id()))
+            && proof.local_predecessor == base
+        {
+            return adoption::merge_delta(repo, proof, tip, false);
+        }
         if commit.parent_count() != 1 {
             return Err(ApplyError::Unsupported);
         }
@@ -197,7 +250,7 @@ fn prove_changes(repo: &Repository, base: Oid, tip: Oid, writes: bool) -> ApplyR
         let before = parent.tree()?;
         let after = commit.tree()?;
         if before.id() != after.id() {
-            let write = if writes && matches!(fact, Fact::Completed { .. }) {
+            let write = if writes && matches!(fact, Fact::Completed { .. } | Fact::Change) {
                 completed_with_budget(repo, &commit, &mut budget)?
             } else {
                 None
@@ -228,6 +281,9 @@ fn prove_changes(repo: &Repository, base: Oid, tip: Oid, writes: bool) -> ApplyR
                     changes
                         .additions
                         .insert(path.clone(), Addition::File(next.id()));
+                    if changes.additions.len() > MAX_PINNED_TREE_ENTRIES {
+                        return Err(ApplyError::Unsupported);
+                    }
                     changes.previous.insert(path, entry.id());
                 }
             } else {
@@ -254,7 +310,6 @@ fn prove_changes(repo: &Repository, base: Oid, tip: Oid, writes: bool) -> ApplyR
         }
         commit = parent;
     }
-    Err(ApplyError::Unsupported)
 }
 
 fn validate_additions(
@@ -374,6 +429,10 @@ fn collect_additions(
 }
 
 impl FileIntegration<'_> {
+    pub fn roots(&self) -> &GitHistoryRoots {
+        &self.incoming
+    }
+
     pub fn apply(self, store: &mut ContentStore) -> ApplyResult<()> {
         if is_interrupted(&store.history_dir)? {
             return Err(ApplyError::Interrupted);
@@ -384,14 +443,6 @@ impl FileIntegration<'_> {
                 &self.repo,
                 &self.repo.find_commit(self.incoming.active)?.tree()?,
             )?;
-        }
-        if !self.retirements.is_empty()
-            && !retained::has_capacity(&store.history_dir, self.retirements.len())?
-        {
-            return Err(ContentError::History(
-                "native.content.history.syncRetainedFileLimit".into(),
-            )
-            .into());
         }
         self.import_objects(store)?;
         self.recheck(store)?;
@@ -587,7 +638,7 @@ impl FileIntegration<'_> {
             }
         }
         store.repo.reference_matching(
-            ACTIVE_REF,
+            git_storage::file_head(&store.repo)?.name()?,
             self.incoming.active,
             true,
             self.local.roots().active,

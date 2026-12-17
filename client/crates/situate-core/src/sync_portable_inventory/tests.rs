@@ -39,6 +39,47 @@ fn assert_files(root: &Path, compatibility: &str) {
 }
 
 #[test]
+fn git_settings_preserve_released_records_and_reject_device_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init_bare(dir.path()).unwrap();
+    for compatibility in [V2, V3, V3_EPOCH] {
+        let root = fixture(compatibility);
+        let marker = root.path().join(MARKER);
+        fs::write(marker.join("layout.json"), "private layout").unwrap();
+        let bytes = capture_header(root.path()).unwrap();
+        let id = write_git_tree(&repo, &bytes).unwrap();
+        let tree = repo.find_tree(id).unwrap();
+        assert_eq!(tree.len(), 2);
+        for (name, text) in [
+            ("workspace.json", IDENTITY),
+            ("migrations.json", compatibility),
+        ] {
+            let entry = tree.get_name(name).unwrap();
+            assert_eq!(
+                repo.find_blob(entry.id()).unwrap().content(),
+                text.as_bytes()
+            );
+        }
+        let restored = read_git_tree(&repo, id).unwrap();
+        assert_eq!(restored, bytes);
+        stage_header(&restored, dir.path(), NEWER).unwrap();
+        let mut builder = repo.treebuilder(Some(&tree)).unwrap();
+        let blob = repo.blob(b"private layout").unwrap();
+        builder.insert("layout.json", blob, 0o100644).unwrap();
+        assert!(read_git_tree(&repo, builder.write().unwrap()).is_err());
+        builder.remove("layout.json").unwrap();
+        builder
+            .insert(
+                "workspace.json",
+                tree.get_name("workspace.json").unwrap().id(),
+                0o100755,
+            )
+            .unwrap();
+        assert!(read_git_tree(&repo, builder.write().unwrap()).is_err());
+    }
+}
+
+#[test]
 fn header_of_a_versioned_workspace_stages_without_publishing_a_marker() {
     let source = fixture(V3);
     let store = content::ContentStore::open(source.path()).unwrap();
@@ -409,8 +450,8 @@ fn reopened_copy_upgrades_and_older_recipient_refuses_new_marker() {
     lease.validate().unwrap();
     let upgraded = fs::read_to_string(stage.path().join(".situate/migrations.json")).unwrap();
     let compatibility: Value = serde_json::from_str(&upgraded).unwrap();
-    assert_eq!(compatibility["lastAppliedMigration"], 3);
-    assert_eq!(compatibility["minimumReaderEpoch"], 3);
+    assert_eq!(compatibility["lastAppliedMigration"], 4);
+    assert_eq!(compatibility["minimumReaderEpoch"], 4);
     assert_files(stage.path(), &upgraded);
     let store = content::ContentStore::open(stage.path()).unwrap();
     assert_eq!(store.read_text("Garden.md").unwrap().text, NOTE);

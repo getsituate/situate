@@ -129,6 +129,7 @@ struct State {
     paused: bool,
     interrupted: bool,
     offer: Option<Arc<Offer>>,
+    choice: Option<(super::SourceSelection, tokio::sync::oneshot::Sender<bool>)>,
     preserved_files: Vec<PreservedFiles>,
 }
 
@@ -154,6 +155,7 @@ impl State {
             paused,
             interrupted: false,
             offer: None,
+            choice: None,
             preserved_files: vec![],
         }
     }
@@ -185,6 +187,7 @@ impl State {
         self.generation = NEXT_CHECK
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .ok()?;
+        self.choice = None;
         self.follow_up = false;
         self.paused = pause;
         self.requested = (!pause).then_some(self.generation);
@@ -687,14 +690,14 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             } else {
                 outcome.interval
             };
-            let checked_local = outcome.checked_local;
+            let next_local_check = outcome.local_checkpoint(local_checked);
             let (snapshot, offer_changed, retired_offer, unused_offer, keep_cache) = {
                 let Ok(mut state) = task.state.lock() else {
                     break;
                 };
                 let (changed, retired) = state.update_offer(&check, &mut outcome);
                 let unused = outcome.offer.take();
-                let keep_cache = outcome.phase == Phase::Quiet
+                let keep_cache = matches!(outcome.phase, Phase::Quiet | Phase::Pending)
                     && state.generation == check.generation
                     && !state.paused
                     && !state.interrupted;
@@ -709,10 +712,8 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             cache = candidate;
             if !keep_cache {
                 cache.log = None;
-                local_checked = None;
-            } else if checked_local {
-                local_checked = Some(Instant::now());
             }
+            local_checked = if keep_cache { next_local_check } else { None };
             if let Some(status) = snapshot {
                 emit(&app, &task, status);
             }
@@ -783,7 +784,7 @@ async fn check_cycle<R: Runtime>(
     remote_only: bool,
 ) -> Outcome {
     let started = Instant::now();
-    let first = cycle(app, task, cache, lease.clone(), remote_only).await;
+    let first = cycle(app, task, cache, check, lease.clone(), remote_only).await;
     let Some(failure) = first.failure else {
         return first;
     };
@@ -799,7 +800,7 @@ async fn check_cycle<R: Runtime>(
         return first;
     }
     let started = Instant::now();
-    let second = cycle(app, task, cache, lease, false).await;
+    let second = cycle(app, task, cache, check, lease, false).await;
     diagnostics::record(app, second.failure, started.elapsed(), 2, false);
     second
 }
@@ -836,6 +837,31 @@ impl Outcome {
             } else {
                 RETRY_INTERVAL
             },
+        }
+    }
+
+    fn local_checkpoint(&self, previous: Option<Instant>) -> Option<Instant> {
+        // Only a quiet exchange can authorize a remote-only poll. A successful
+        // write may have left another local change waiting for publication.
+        if self.phase != Phase::Quiet {
+            None
+        } else if self.checked_local {
+            Some(Instant::now())
+        } else {
+            previous
+        }
+    }
+
+    fn progress(check: Check) -> Self {
+        // A merge, publication and final local check can take separate passes.
+        // Yield between successful pairs without applying the failure backoff.
+        Self {
+            interval: if check.follow_up {
+                REMOTE_INTERVAL
+            } else {
+                Duration::ZERO
+            },
+            ..Self::new(Phase::Pending)
         }
     }
 
@@ -881,10 +907,18 @@ async fn cycle<R: Runtime>(
     app: &AppHandle<R>,
     task: &Task,
     cache: &mut Caches,
+    check: Check,
     lease: Arc<File>,
     remote_only: bool,
 ) -> Outcome {
     let data = task.binding.data();
+    let choice = task.state.lock().ok().and_then(|mut state| {
+        if state.accepts(check) {
+            state.choice.take()
+        } else {
+            None
+        }
+    });
     if let Err(failure) = check_admission(app, task) {
         *cache = Caches::default();
         return Outcome::failed(Phase::Unavailable, failure);
@@ -911,6 +945,8 @@ async fn cycle<R: Runtime>(
             let quit = || {
                 task.cancel.is_cancelled()
                     || task.paused()
+                    || (choice.is_some()
+                        && !task.state.lock().is_ok_and(|state| state.accepts(check)))
                     || crate::lifecycle::quit_pending(app)
                     || crate::recovery::admission_held(app, Some(&task.scope))
             };
@@ -925,6 +961,7 @@ async fn cycle<R: Runtime>(
                 },
                 situate_core::application_version(),
                 Poll {
+                    choice: choice.as_ref().map(|(selection, _)| selection),
                     cache,
                     account_locator,
                     remote_only,
@@ -955,6 +992,10 @@ async fn cycle<R: Runtime>(
         }
         Err((phase, failure)) => Err(Outcome::failed(phase, failure)),
     };
+    if let Some((_, reply)) = choice {
+        let _ = reply.send(matches!(&result, Ok(Exchange::PluginIntegrated { .. })));
+    }
+    let published = matches!(&result, Ok(Exchange::Published));
     let mut outcome = match result {
         Ok(Exchange::Unchanged) => Outcome {
             checked_local: true,
@@ -968,8 +1009,7 @@ async fn cycle<R: Runtime>(
         Ok(Exchange::PendingMutation) => Outcome::new(Phase::Pending),
         Ok(Exchange::Resolved(preserved_files)) => Outcome {
             preserved_files,
-            interval: Duration::ZERO,
-            ..Outcome::new(Phase::Pending)
+            ..Outcome::progress(check)
         },
         Ok(Exchange::ConversationIntegrated) => {
             if admits(app, task, false) {
@@ -981,10 +1021,7 @@ async fn cycle<R: Runtime>(
                     &task.scope,
                 );
             }
-            Outcome {
-                interval: Duration::ZERO,
-                ..Outcome::new(Phase::Pending)
-            }
+            Outcome::progress(check)
         }
         Ok(Exchange::SettingsIntegrated) => {
             if admits(app, task, false) {
@@ -994,10 +1031,7 @@ async fn cycle<R: Runtime>(
                     &task.scope,
                 );
             }
-            Outcome {
-                interval: Duration::ZERO,
-                ..Outcome::new(Phase::Pending)
-            }
+            Outcome::progress(check)
         }
         Ok(Exchange::PluginIntegrated { id }) => {
             if admits(app, task, false) {
@@ -1012,12 +1046,10 @@ async fn cycle<R: Runtime>(
                     &task.scope,
                 );
             }
-            Outcome {
-                interval: Duration::ZERO,
-                ..Outcome::new(Phase::Pending)
-            }
+            Outcome::progress(check)
         }
-        Ok(Exchange::Published | Exchange::Integrated | Exchange::RemoteAdvanced) => Outcome {
+        Ok(Exchange::Integrated | Exchange::Published) => Outcome::progress(check),
+        Ok(Exchange::RemoteAdvanced) => Outcome {
             interval: Duration::ZERO,
             ..Outcome::new(Phase::Pending)
         },
@@ -1039,7 +1071,7 @@ async fn cycle<R: Runtime>(
         );
     }
     outcome.observe_durable_state(pending, cursor.map(|state| state.integrated_at));
-    if outcome.phase != Phase::Quiet {
+    if outcome.phase != Phase::Quiet && !(published && outcome.phase == Phase::Pending) {
         cache.log = None;
     }
     outcome
@@ -1154,7 +1186,9 @@ fn classify(error: &ExchangeError) -> Phase {
         }
         ExchangeError::Capture(PrepareError::SourceBusy | PrepareError::SourceChanged)
         | ExchangeError::Download(DownloadError::RevisionChanged) => Phase::Checking,
-        ExchangeError::Capture(PrepareError::Capacity) => Phase::SnapshotTooLarge,
+        ExchangeError::Capture(PrepareError::Capacity | PrepareError::ProcessingLimit) => {
+            Phase::SnapshotTooLarge
+        }
         ExchangeError::Storage(error)
         | ExchangeError::Apply(ApplyError::Content(ContentError::Io(error)))
         | ExchangeError::Publication(PublicationError::Storage(error))
@@ -1344,6 +1378,10 @@ mod tests {
                 Phase::SnapshotTooLarge,
             ),
             (
+                ExchangeError::Capture(PrepareError::ProcessingLimit),
+                Phase::SnapshotTooLarge,
+            ),
+            (
                 ExchangeError::Publication(PublicationError::Unconfirmed),
                 Phase::Unavailable,
             ),
@@ -1450,6 +1488,46 @@ mod tests {
         assert_eq!(quiet.check_id, Some(ticket));
         assert_eq!(quiet.last_integrated_at, Some(111));
         assert!(state.begin().unwrap().ticket.is_none());
+    }
+
+    #[test]
+    fn publication_after_a_merge_requires_another_local_check() {
+        let last = Some(Instant::now());
+        let probe = Outcome::new(Phase::Quiet);
+        assert_eq!(probe.local_checkpoint(last), last);
+        let mut state = State::new(Uuid::new_v4(), false);
+        let merge = state.begin().unwrap();
+        let resolved = Outcome::progress(merge);
+        assert_eq!(resolved.local_checkpoint(last), None);
+        state.finish(merge, resolved);
+        let publish = state.begin().unwrap();
+        assert!(publish.follow_up);
+        let published = Outcome::progress(publish);
+        assert_eq!(published.interval, REMOTE_INTERVAL);
+        assert_eq!(published.local_checkpoint(last), None);
+    }
+
+    #[test]
+    fn receiving_multiple_owners_keeps_the_ticket_without_failure_backoff() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        let ticket = state.request(false, false).unwrap().check_id;
+        let first = state.begin().unwrap();
+        let progress = Outcome::progress(first);
+        assert!(progress.interval.is_zero());
+        let status = state.finish(first, progress).unwrap();
+        assert!(status.phase == Phase::Checking && status.known_pending);
+
+        let second = state.begin().unwrap();
+        let progress = Outcome::progress(second);
+        assert_eq!(progress.interval, REMOTE_INTERVAL);
+        let status = state.finish(second, progress).unwrap();
+        assert!(status.phase == Phase::Pending && status.known_pending);
+        assert_eq!(status.check_id, ticket);
+        let next = state.begin().unwrap();
+        assert!(!next.follow_up);
+        assert_eq!(next.ticket, ticket);
+        assert_eq!(Outcome::new(Phase::Pending).interval, RETRY_INTERVAL);
+        assert_eq!(Outcome::new(Phase::Unavailable).interval, RETRY_INTERVAL);
     }
 
     #[test]

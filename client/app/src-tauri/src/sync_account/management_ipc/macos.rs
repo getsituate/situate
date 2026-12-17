@@ -17,9 +17,8 @@ use crate::{
         Service,
         management::{
             ConfirmedManagement, DeletionChallenge, ManagementAttempt, ManagementError,
-            ManagementIntent, ManagementOperation, ManagementResult, ManagementSelection,
-            ManagementState, VerifiedDeletion, eligible_devices, manage_copy,
-            request_deletion_code, verify_deletion_code,
+            ManagementOperation, ManagementResult, ManagementSelection, ManagementState,
+            VerifiedDeletion, manage_copy, request_deletion_code, verify_deletion_code,
         },
         records::{RecordError, Records},
         setup::binding::OpenLinkedBinding,
@@ -76,13 +75,11 @@ struct Draft {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    Fence,
     Code,
     Delete,
 }
 
 enum Stage {
-    Fence(UuidV4),
     Code(DeletionChallenge),
     Delete(VerifiedDeletion),
 }
@@ -90,7 +87,6 @@ enum Stage {
 impl Stage {
     fn phase(&self) -> Phase {
         match self {
-            Self::Fence(_) => Phase::Fence,
             Self::Code(_) => Phase::Code,
             Self::Delete(_) => Phase::Delete,
         }
@@ -150,6 +146,7 @@ pub(super) async fn dispatch<R: tauri::Runtime>(
         .map_err(|_| Failure::Inactive)?
         .map_err(|error| match error.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::InvalidData => Failure::NotBound,
+            io::ErrorKind::WouldBlock => Failure::Busy,
             _ => Failure::Storage,
         })?;
     let _lease = binding.dispatch_lease().map_err(|_| Failure::Inactive)?;
@@ -220,42 +217,13 @@ pub(in crate::sync_account) async fn drive(
         ref key,
         ..
     } = target;
-    let (selection, deletion) = match key {
-        DraftKey::Workspace(_) => (selection, selection),
-        DraftKey::Chooser(_) => (
-            selection.for_chooser_fence(),
-            selection.for_chooser_deletion(),
-        ),
+    let selection = match key {
+        DraftKey::Workspace(_) => selection,
+        DraftKey::Chooser(_) => selection.for_chooser_deletion(),
     };
     let check = || recheck().is_ok();
     let records = |email: &str| checked_records(service, data, email, &check);
     let request = match request {
-        Request::List { email } => {
-            let devices: Vec<_> = eligible_devices(records(&email)?, selection)
-                .await?
-                .into_iter()
-                .map(to_uuid)
-                .collect();
-            let owner = situate_sync_protocol::SessionIdentity {
-                account: selection.scope.account,
-                device: selection.actor,
-            };
-            let copy_id = to_uuid(selection.scope.copy);
-            let mut names = Default::default();
-            if let Ok(selected) = records(&email)?
-                .select_owner(selection.scope, selection.actor)
-                .await
-            {
-                names = selected.names_for(owner, &[copy_id], &devices).await;
-            }
-            recheck()?;
-            return Ok(Reply::Devices {
-                copy_id,
-                current_device_id: to_uuid(selection.actor),
-                devices,
-                names,
-            });
-        }
         Request::Lookup { email } => {
             let state =
                 manage_copy(records(&email)?, data, selection, ManagementAttempt::Lookup).await?;
@@ -319,32 +287,10 @@ pub(in crate::sync_account) async fn drive(
             .filter(|draft| draft.id == id && draft.stage.phase() == phase)
             .ok_or(Failure::InvalidIntent)
     };
-    let confirming_fence = matches!(&request, Request::ConfirmFence { .. });
     match request {
-        Request::PrepareFence { email, device_id } => {
-            require_slot()?;
-            let device =
-                UuidV4::from_bytes(*device_id.as_bytes()).map_err(|_| Failure::InvalidIntent)?;
-            if !eligible_devices(records(&email)?, selection)
-                .await?
-                .contains(&device)
-            {
-                return Err(Failure::Rejected);
-            }
-            recheck()?;
-            let confirmation_id = Uuid::new_v4();
-            drafts.insert(
-                key.clone(),
-                target.draft(confirmation_id, now, Stage::Fence(device)),
-            );
-            Ok(Reply::FencePrepared {
-                confirmation_id,
-                device_id,
-            })
-        }
         Request::StartDeletion { email } => {
             require_slot()?;
-            let challenge = request_deletion_code(records(&email)?, data, deletion).await?;
+            let challenge = request_deletion_code(records(&email)?, data, selection).await?;
             recheck()?;
             let challenge_id = Uuid::new_v4();
             let expires_at = challenge.deadline().expires.get();
@@ -382,29 +328,17 @@ pub(in crate::sync_account) async fn drive(
             drafts.insert(key.clone(), draft);
             Ok(Reply::DeletionVerified { confirmation_id })
         }
-        Request::ConfirmFence {
-            email,
-            confirmation_id,
-        }
-        | Request::ConfirmDeletion {
+        Request::ConfirmDeletion {
             email,
             confirmation_id,
         } => {
-            let phase = if confirming_fence {
-                Phase::Fence
-            } else {
-                Phase::Delete
-            };
-            require_draft(confirmation_id, phase)?;
+            require_draft(confirmation_id, Phase::Delete)?;
             let records = records(&email)?;
             let stage = drafts.remove(key).ok_or(Failure::InvalidIntent)?.stage;
-            let (selection, confirmation) = match stage {
-                Stage::Fence(device) => (selection, ConfirmedManagement::fence(selection, device)?),
-                Stage::Delete(verified) => {
-                    (deletion, ConfirmedManagement::delete(deletion, verified)?)
-                }
-                Stage::Code(_) => return Err(Failure::InvalidIntent),
+            let Stage::Delete(verified) = stage else {
+                return Err(Failure::InvalidIntent);
             };
+            let confirmation = ConfirmedManagement::delete(selection, verified)?;
             let state = manage_copy(
                 records,
                 data,
@@ -447,15 +381,9 @@ pub(in crate::sync_account) fn to_uuid(id: UuidV4) -> Uuid {
 
 impl From<ManagementOperation> for Operation {
     fn from(operation: ManagementOperation) -> Self {
-        let intent = match operation.intent {
-            ManagementIntent::Fence { device } => Intent::Fence {
-                device_id: to_uuid(device),
-            },
-            ManagementIntent::Delete => Intent::Delete,
-        };
         Self {
             id: operation.operation,
-            intent,
+            intent: Intent::Delete,
         }
     }
 }

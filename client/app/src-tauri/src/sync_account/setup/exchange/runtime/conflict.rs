@@ -19,6 +19,7 @@ const STALE: &str = "native.workspace.session.inactive";
 enum Kind {
     Text,
     Binary,
+    Plugin,
 }
 
 #[derive(Clone, Serialize)]
@@ -45,6 +46,10 @@ pub(crate) struct OfferReply {
     rename_all_fields = "camelCase"
 )]
 enum Side {
+    Plugin {
+        revision: String,
+        version: Option<String>,
+    },
     Text {
         path: String,
         text: String,
@@ -92,6 +97,15 @@ pub(crate) struct Comparison {
     item_id: String,
     local: Side,
     incoming: Side,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<SourceSummary>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceSummary {
+    changed_paths: Vec<String>,
+    changed_count: usize,
 }
 
 #[derive(PartialEq, Eq)]
@@ -103,7 +117,7 @@ struct InputsKey {
 
 struct Inputs {
     workspace: Box<Reconciliation>,
-    reviews: Reviews,
+    reviews: Option<Reviews>,
 }
 
 pub(super) struct Offer {
@@ -129,37 +143,50 @@ impl Offer {
         {
             return Some(Arc::clone(previous));
         }
-        let reviews = Reviews::plan(
-            &workspace.local_history,
-            workspace.local_capture.snapshot.git.roots().active,
-            &workspace.incoming.history,
-        )
-        .ok()?;
-        if reviews.items().is_empty() {
-            return None;
-        }
-        let items = reviews
-            .items()
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let (context, name) = item
-                    .path()
-                    .rsplit_once('/')
-                    .map_or((None, item.path()), |(parent, name)| {
-                        (Some(parent.to_owned()), name)
-                    });
-                Summary {
-                    id: index.to_string(),
-                    kind: match item.kind() {
-                        review::Kind::Text => Kind::Text,
-                        review::Kind::Binary => Kind::Binary,
-                    },
-                    name: name.to_owned(),
-                    context,
-                }
-            })
-            .collect();
+        let (reviews, items) = if let Some(source) = &workspace.source_conflict {
+            (
+                None,
+                vec![Summary {
+                    id: "0".into(),
+                    kind: Kind::Plugin,
+                    name: source.local.plugin_id.clone(),
+                    context: None,
+                }],
+            )
+        } else {
+            let reviews = Reviews::plan(
+                &workspace.local_history,
+                workspace.local_capture.snapshot.git.roots().active,
+                &workspace.incoming.history,
+            )
+            .ok()?;
+            if reviews.items().is_empty() {
+                return None;
+            }
+            let items = reviews
+                .items()
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let (context, name) = item
+                        .path()
+                        .rsplit_once('/')
+                        .map_or((None, item.path()), |(parent, name)| {
+                            (Some(parent.to_owned()), name)
+                        });
+                    Summary {
+                        id: index.to_string(),
+                        kind: match item.kind() {
+                            review::Kind::Text => Kind::Text,
+                            review::Kind::Binary => Kind::Binary,
+                        },
+                        name: name.to_owned(),
+                        context,
+                    }
+                })
+                .collect();
+            (Some(reviews), items)
+        };
         Some(Arc::new(Self {
             reply: OfferReply {
                 binding_id: task.binding.id(),
@@ -174,8 +201,29 @@ impl Offer {
     fn read(&self, token: Uuid, item_id: &str) -> Result<Comparison, &'static str> {
         let index = item_index(&self.reply, token, item_id).ok_or(STALE)?;
         let inputs = self.inputs.try_lock().map_err(|_| "native.unavailable")?;
+        if let Some(source) = &inputs.workspace.source_conflict {
+            return Ok(Comparison {
+                binding_id: self.reply.binding_id,
+                token,
+                item_id: item_id.to_owned(),
+                local: Side::Plugin {
+                    revision: source.local.revision.clone(),
+                    version: source.local_version.clone(),
+                },
+                incoming: Side::Plugin {
+                    revision: source.incoming.revision.clone(),
+                    version: source.incoming_version.clone(),
+                },
+                source: Some(SourceSummary {
+                    changed_paths: source.changed_paths.clone(),
+                    changed_count: source.changed_count,
+                }),
+            });
+        }
         let (local, incoming) = inputs
             .reviews
+            .as_ref()
+            .ok_or(STALE)?
             .read(
                 &inputs.workspace.local_history,
                 &inputs.workspace.incoming.history,
@@ -188,6 +236,7 @@ impl Offer {
             item_id: item_id.to_owned(),
             local: local.into(),
             incoming: incoming.into(),
+            source: None,
         })
     }
 }
@@ -257,6 +306,72 @@ pub(crate) async fn workspace_sync_conflict_compare(
     })
     .await
     .map_err(|_| "native.unavailable")?
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SourceSide {
+    Local,
+    Incoming,
+}
+
+#[tauri::command]
+pub(crate) async fn workspace_sync_choose_source(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: String,
+    token: Uuid,
+    item_id: String,
+    side: SourceSide,
+) -> Result<(), String> {
+    let window = window.label().to_owned();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let task = current_task(&app, &scope).ok_or(STALE)?;
+        let offer = current(&app, &window, &scope).ok_or(STALE)?;
+        item_index(&offer.reply, token, &item_id).ok_or(STALE)?;
+        let selected = {
+            let inputs = offer.inputs.try_lock().map_err(|_| STALE)?;
+            let source = inputs.workspace.source_conflict.as_ref().ok_or(STALE)?;
+            match side {
+                SourceSide::Local => source.local.clone(),
+                SourceSide::Incoming => source.incoming.clone(),
+            }
+        };
+        let choice = super::super::SourceSelection {
+            base: offer.key.base.ok_or(STALE)?,
+            local: offer.key.local,
+            incoming: offer.key.incoming,
+            selected,
+        };
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let status =
+            crate::workspaces::with_authorized_control(&app, &window, &task.authorization, || {
+                task.authorization.check_sync_capture_open()?;
+                let mut state = task.state.lock().map_err(|_| STALE)?;
+                if state.status.phase != Phase::ReconciliationRequired
+                    || state.interrupted
+                    || state.paused
+                    || !state
+                        .offer
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, &offer))
+                {
+                    return Err(STALE.into());
+                }
+                let status = state.request(false, false).ok_or(STALE)?;
+                state.choice = Some((choice, send));
+                Ok(status)
+            })?;
+        super::emit(&app, &task, status);
+        task.wake.notify_one();
+        Ok::<_, String>((receive, task.cancel.clone()))
+    })
+    .await
+    .map_err(|_| STALE)??;
+    tokio::select! {
+        reply = result.0 => reply.ok().filter(|ok| *ok).map(|_| ()).ok_or_else(|| STALE.into()),
+        _ = result.1.cancelled() => Err(STALE.into()),
+    }
 }
 
 #[cfg(test)]

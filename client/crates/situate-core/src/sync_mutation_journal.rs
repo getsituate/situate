@@ -41,7 +41,7 @@ pub struct MutationKey {
 
 impl MutationKey {
     fn valid(self) -> bool {
-        matches!(self.action, 0..=5 | 32..=39)
+        matches!(self.action, 0..=5 | 32 | 34..=39)
             && (self.action == RESERVE) == self.copy.is_none()
             && self.copy.is_none_or(v4)
             && v4(self.account)
@@ -418,7 +418,7 @@ impl MutationJournal {
     pub fn resolve(&self, original: &PendingMutation, resolution: Resolution) -> io::Result<()> {
         if original.binding != self.binding
             || (matches!(resolution, Resolution::ConfirmedManagementReceipt)
-                && !matches!(original.key.action, 33 | 35))
+                && original.key.action != 35)
             || (matches!(resolution, Resolution::ClosedPairingAttempt) && original.key.action != 34)
         {
             return Err(io::ErrorKind::InvalidInput.into());

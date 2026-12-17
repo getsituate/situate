@@ -12,7 +12,7 @@ use crate::sync_account::upload::{
 };
 
 pub(crate) const WINDOW: &str = "workspace-1";
-pub(crate) const VERSION: &str = "2026.12.4";
+pub(crate) const VERSION: &str = "2026.12.39";
 
 pub(crate) struct Source {
     pub(crate) root: tempfile::TempDir,
@@ -107,6 +107,18 @@ impl Source {
             state,
             authorization,
         }
+    }
+
+    pub(crate) fn complete_operation(&self) {
+        self.state
+            .with_operation(
+                WINDOW,
+                self.authorization.workspace_id(),
+                false,
+                || false,
+                |_| Ok(()),
+            )
+            .unwrap();
     }
 
     pub(crate) fn poll_workspace(&self, inspect: impl FnOnce(&Path) -> Result<(), String>) {
@@ -264,6 +276,13 @@ fn prepares_under_the_shared_lease_and_preserves_unobserved_edits() {
         .join(".situate/history.git/refs/heads/main");
     let original_tip = fs::read(&tip).unwrap();
     let prepared = source.prepare(WINDOW, &source.authorization).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        assert!(prepared.head.git_target().is_some());
+        assert_eq!(prepared.head.git_base(), None);
+        assert_eq!(prepared.head.payload().len(), 1);
+    }
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(prepared.head.payload().len(), 5);
     assert_eq!(fs::read_to_string(&note).unwrap(), "Keep this note");
     drop(prepared);

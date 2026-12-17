@@ -3,6 +3,9 @@ use crate::conversation_runtime::ContentReference;
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
+#[path = "git_tests.rs"]
+mod git_tests;
+
 const ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
 const IMAGE: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x01L\x00;";
 const METADATA: &str = include_str!("fixtures/metadata.json");
@@ -387,6 +390,7 @@ fn forks_divergent_turns_without_retargeting_local_conversations() {
     plan().install(&r).unwrap();
     assert_eq!(fs::read(&file).unwrap(), original_history);
     let (combined, combined_digest) = snapshot(&r);
+    let combined = git_tests::roundtrip(&combined);
     assert_eq!(expected, combined_digest);
     confirm_conversation_addition(&r, expected, STREAM_LIMIT).unwrap();
     stage(&combined)
@@ -504,6 +508,7 @@ fn receives_tool_history_with_links_and_visible_results_but_no_provider_or_tool_
             .windows(secret.len())
             .any(|bytes| bytes == secret.as_bytes())
     );
+    let wire = git_tests::roundtrip(&wire);
     let staged = reconstruct_stream(wire.as_slice(), parent.path(), STREAM_LIMIT).unwrap();
     let target = tempfile::tempdir().unwrap();
     fs::create_dir(target.path().join(".situate")).unwrap();
@@ -559,6 +564,7 @@ fn receives_tool_history_with_links_and_visible_results_but_no_provider_or_tool_
         forged.extend_from_slice(value);
     }
     forged.push(b'E');
+    git_tests::reject_stream(&forged);
     assert!(reconstruct_stream(forged.as_slice(), parent.path(), 64 << 10).is_err());
     assert_eq!(parent.path().read_dir().unwrap().count(), 2);
 }
@@ -675,6 +681,7 @@ fn streams_and_restores_long_conversation_history_without_truncating_it() {
     let limit = 8 * 1024 * 1024;
     capture_stream(&storage, &mut stream, limit).unwrap();
     let parent = tempfile::tempdir().unwrap();
+    let stream = git_tests::roundtrip(&stream);
     let restored = reconstruct_stream(stream.as_slice(), parent.path(), limit).unwrap();
     for record in ["metadata.json", "history.jsonl"] {
         let path = PathBuf::from("conversations/garden-log").join(record);
@@ -702,6 +709,7 @@ fn streams_and_restores_long_conversation_history_without_truncating_it() {
             .unwrap();
         let mut continued = Vec::new();
         capture_stream(&storage, &mut continued, limit).unwrap();
+        git_tests::check_history_append(&stream, &continued);
         let next = reconstruct_stream(continued.as_slice(), parent.path(), limit).unwrap();
         let receiver = open_records(&restored, "receiver").unwrap();
         next.plan_live_change(&restored, digest(&stream), digest(&continued), limit)
@@ -736,7 +744,7 @@ fn historical_v2_stream_keeps_branch_links_local_to_their_own_ancestry() {
         wire
     };
     let parent = tempfile::tempdir().unwrap();
-    let valid = wire(history);
+    let valid = git_tests::roundtrip(&wire(history));
     let restored = reconstruct_stream(valid.as_slice(), parent.path(), STREAM_LIMIT).unwrap();
     assert_eq!(
         snapshot(&open_records(&restored, "fixture").unwrap()).0,
@@ -744,6 +752,7 @@ fn historical_v2_stream_keeps_branch_links_local_to_their_own_ancestry() {
     );
     drop(restored);
     let foreign = wire(&history.replace("\"inputEntryId\":\"right\"", "\"inputEntryId\":\"left\""));
+    git_tests::reject_stream(&foreign);
     assert!(reconstruct_stream(foreign.as_slice(), parent.path(), STREAM_LIMIT).is_err());
     assert_eq!(parent.path().read_dir().unwrap().count(), 0);
 }
@@ -815,6 +824,7 @@ fn stream_refuses_duplicate_chats_and_wrong_attachment_ownership() {
     wrong_owner[boundary + 5] = b'f';
     let parent = tempfile::tempdir().unwrap();
     for input in [duplicated, wrong_owner] {
+        git_tests::reject_stream(&input);
         assert!(reconstruct_stream(input.as_slice(), parent.path(), 8192).is_err());
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
     }
@@ -1017,8 +1027,9 @@ fn reopens_migration_two_sample_without_rewriting_originals() {
     fs::create_dir_all(&chat).unwrap();
     fs::write(chat.join("metadata.json"), OLD_METADATA).unwrap();
     fs::write(chat.join("history.jsonl"), OLD_HISTORY).unwrap();
-    let bytes =
-        capture(&Storage::open(&source.path().canonicalize().unwrap(), "sender").unwrap()).unwrap();
+    let storage = Storage::open(&source.path().canonicalize().unwrap(), "sender").unwrap();
+    let bytes = capture(&storage).unwrap();
+    git_tests::roundtrip(&snapshot(&storage).0);
     assert!(!source.path().join(".situate/conversations.lock").exists());
     let parent = tempfile::tempdir().unwrap();
     let stage = reconstruct(&bytes, parent.path()).unwrap();

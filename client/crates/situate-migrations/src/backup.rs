@@ -4,14 +4,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
 };
 
 pub(crate) const TEMPORARY: &str = "backup.tar.tmp";
 pub(crate) const RECOVERABLE: &str = "backup.tar";
 pub(crate) const RETIRED: &str = "retired.tar";
-const MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
+const LEGACY_MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,7 +21,105 @@ struct Entry {
     bytes: u64,
     digest: String,
 }
-type Manifest = BTreeMap<String, Entry>;
+// The payload is a sorted depth-first walk. Generate the same JSON object
+// in that order so verification needs only the previous path and a digest.
+struct Manifest<W> {
+    output: W,
+    bytes: u64,
+    previous: String,
+    was_directory: bool,
+}
+
+impl<W: Write> Manifest<W> {
+    fn new(mut output: W) -> Result<Self> {
+        output.write_all(b"{")?;
+        Ok(Self {
+            output,
+            bytes: 1,
+            previous: String::new(),
+            was_directory: false,
+        })
+    }
+
+    fn record(&mut self, name: &str, entry: &Entry) -> Result<()> {
+        // Strict component order excludes duplicates. A non-root parent
+        // must be the preceding directory or contain the preceding entry.
+        let parent = Path::new(name).parent().ok_or_else(invalid)?;
+        let previous = Path::new(&self.previous);
+        if !path_order(&self.previous, name).is_lt()
+            || !previous.starts_with(parent)
+            || (!self.previous.is_empty() && previous == parent && !self.was_directory)
+        {
+            return Err(invalid());
+        }
+        name.clone_into(&mut self.previous);
+        self.was_directory = entry.directory;
+        let mut field = serde_json::to_vec(name).map_err(|_| invalid())?;
+        field.push(b':');
+        serde_json::to_writer(&mut field, entry).map_err(|_| invalid())?;
+        if field.len() as u64 + 2 > LEGACY_MANIFEST_LIMIT {
+            return Err(invalid());
+        }
+        if self.bytes > 1 {
+            self.output.write_all(b",")?;
+            self.bytes += 1;
+        }
+        self.output.write_all(&field)?;
+        self.bytes += field.len() as u64;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(W, u64)> {
+        self.output.write_all(b"}")?;
+        Ok((self.output, self.bytes + 1))
+    }
+}
+
+fn verify_manifest<R: Read>(
+    mut entry: tar::Entry<'_, R>,
+    manifest: Manifest<Sha256>,
+    source: Option<Sha256>,
+) -> Result<()> {
+    let (hash, size) = manifest.finish()?;
+    if !entry.header().entry_type().is_file() || entry.size() != size {
+        return Err(invalid());
+    }
+    let expected = hash.finalize();
+    if source.is_some_and(|source| source.finalize() != expected) {
+        return Err(invalid());
+    }
+    if size > LEGACY_MANIFEST_LIMIT {
+        let mut actual = Sha256::new();
+        if std::io::copy(&mut entry, &mut actual)? != size || actual.finalize() != expected {
+            return Err(invalid());
+        }
+        return Ok(());
+    }
+
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes)?;
+    if Sha256::digest(&bytes) == expected {
+        return Ok(());
+    }
+    // Older writers sorted full path strings: e.g. a.txt precedes a/b.
+    // Only their bounded manifests can need this alternate ordering.
+    let old: BTreeMap<String, Entry> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let mut fields: Vec<_> = old.into_iter().collect();
+    fields.sort_unstable_by(|a, b| path_order(&a.0, &b.0));
+    let mut canonical = Manifest::new(Sha256::new())?;
+    for (name, entry) in fields {
+        canonical.record(&name, &entry)?;
+    }
+    if canonical.finish()?.0.finalize() != expected {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn path_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.split(std::path::MAIN_SEPARATOR)
+        .cmp(b.split(std::path::MAIN_SEPARATOR))
+}
 
 pub(crate) struct VerifiedBackup {
     file: File,
@@ -90,7 +188,7 @@ fn pack(
     dir: &Dir,
     prefix: &Path,
     archive: &mut tar::Builder<&mut File>,
-    manifest: &mut Manifest,
+    manifest: &mut Manifest<Sha256>,
 ) -> Result<()> {
     for name in fs::names(dir)? {
         if prefix.as_os_str().is_empty() && name == fs::CONTROL {
@@ -121,15 +219,15 @@ fn pack(
             (reader.bytes, format!("{:x}", reader.hash.finalize()))
         };
         fs::checkpoint("copy-write")?;
-        manifest.insert(
-            path.to_str().ok_or_else(invalid)?.to_owned(),
-            Entry {
+        manifest.record(
+            path.to_str().ok_or_else(invalid)?,
+            &Entry {
                 directory,
                 mode,
                 bytes,
                 digest,
             },
-        );
+        )?;
         if directory {
             pack(&fs::child(dir, &name)?, &path, archive, manifest)?;
         }
@@ -153,80 +251,101 @@ fn payload_path(path: &Path) -> Result<PathBuf> {
     }
     Ok(components.iter().collect())
 }
-fn inspect(file: &mut File) -> Result<Option<serde_json::Value>> {
-    let mut archive = tar::Archive::new(file);
-    let mut actual = Manifest::new();
-    let mut expected = None;
-    let mut compatibility = None;
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.into_owned();
-        if expected.is_some() {
-            return Err(invalid());
-        }
-        if path == Path::new("manifest.json") {
-            if !entry.header().entry_type().is_file() || entry.size() > MANIFEST_LIMIT {
-                return Err(invalid());
-            }
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)?;
-            expected = Some(serde_json::from_slice::<Manifest>(&bytes).map_err(|_| invalid())?);
-            continue;
-        }
-        let path = payload_path(&path)?;
-        let name = path.to_str().ok_or_else(invalid)?;
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            && !actual
-                .get(parent.to_str().ok_or_else(invalid)?)
-                .is_some_and(|entry: &Entry| entry.directory)
-        {
-            return Err(invalid());
-        }
-        let directory = entry.header().entry_type().is_dir();
-        if (!directory && !entry.header().entry_type().is_file())
-            || (directory && entry.size() != 0)
-        {
-            return Err(invalid());
-        }
-        let mode = entry.header().mode()?;
-        if mode & !0o777 != 0 {
-            return Err(invalid());
-        }
-        let size = entry.size();
-        let mut reader = Hashed::new(entry);
-        if name == metadata::FILE {
-            if directory || size > metadata::LIMIT {
-                return Err(invalid());
-            }
-            let mut bytes = Vec::new();
-            reader.read_to_end(&mut bytes)?;
-            compatibility = Some(metadata::decode(&bytes)?);
-        } else {
-            std::io::copy(&mut reader, &mut std::io::sink())?;
-        }
-        if reader.bytes != size {
-            return Err(invalid());
-        }
-        let value = Entry {
-            directory,
-            mode,
-            bytes: reader.bytes,
-            digest: if directory {
-                String::new()
+// tar's decoded iterator buffers extension bodies before exposing their
+// sizes. Our writers only use GNU long names, never links or PAX records.
+fn archive_entries<R: Read>(
+    archive: &mut tar::Archive<R>,
+) -> Result<impl Iterator<Item = Result<(PathBuf, tar::Entry<'_, R>)>>> {
+    let mut entries = archive.entries()?.raw(true);
+    Ok(std::iter::from_fn(move || {
+        let first = entries.next()?;
+        Some((|| {
+            let mut entry = first?;
+            let path = if entry.header().entry_type().is_gnu_longname() {
+                if entry.header().as_gnu().is_none() || entry.size() > LEGACY_MANIFEST_LIMIT {
+                    return Err(invalid());
+                }
+                let mut name = String::new();
+                entry.read_to_string(&mut name)?;
+                let path = name.strip_suffix('\0').ok_or_else(invalid)?;
+                if path.contains('\0') {
+                    return Err(invalid());
+                }
+                entry = entries.next().ok_or_else(invalid)??;
+                PathBuf::from(path)
             } else {
-                format!("{:x}", reader.hash.finalize())
-            },
-        };
-        if actual.insert(name.to_owned(), value).is_some() {
-            return Err(invalid());
+                entry.path()?.into_owned()
+            };
+            let kind = entry.header().entry_type();
+            if !kind.is_file() && !kind.is_dir() {
+                return Err(invalid());
+            }
+            Ok((path, entry))
+        })())
+    }))
+}
+
+fn inspect(file: &mut File, source: Option<Sha256>) -> Result<Option<serde_json::Value>> {
+    let mut manifest = Manifest::new(Sha256::new())?;
+    let mut archive = tar::Archive::new(BufReader::new(file));
+    let mut entries = archive_entries(&mut archive)?;
+    let mut compatibility = None;
+    for entry in entries.by_ref() {
+        let (path, entry) = entry?;
+        if path == Path::new("manifest.json") {
+            verify_manifest(entry, manifest, source)?;
+            if entries.next().is_some() {
+                return Err(invalid());
+            }
+            return Ok(compatibility);
         }
+        payload_entry(&path, entry, &mut manifest, &mut compatibility)?;
     }
-    if expected.as_ref() != Some(&actual) {
+    Err(invalid())
+}
+
+fn payload_entry<R: Read, W: Write>(
+    path: &Path,
+    entry: tar::Entry<'_, R>,
+    manifest: &mut Manifest<W>,
+    compatibility: &mut Option<serde_json::Value>,
+) -> Result<()> {
+    let path = payload_path(path)?;
+    let name = path.to_str().ok_or_else(invalid)?;
+    let directory = entry.header().entry_type().is_dir();
+    if directory && entry.size() != 0 {
         return Err(invalid());
     }
-    Ok(compatibility)
+    let mode = entry.header().mode()?;
+    if mode & !0o777 != 0 {
+        return Err(invalid());
+    }
+    let size = entry.size();
+    let mut reader = Hashed::new(entry);
+    if name == metadata::FILE {
+        if directory || size > metadata::LIMIT {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        *compatibility = Some(metadata::decode(&bytes)?);
+    } else {
+        std::io::copy(&mut reader, &mut std::io::sink())?;
+    }
+    if reader.bytes != size {
+        return Err(invalid());
+    }
+    let value = Entry {
+        directory,
+        mode,
+        bytes: reader.bytes,
+        digest: if directory {
+            String::new()
+        } else {
+            format!("{:x}", reader.hash.finalize())
+        },
+    };
+    manifest.record(name, &value)
 }
 
 pub(crate) fn pending(control: &Dir) -> Result<bool> {
@@ -247,26 +366,37 @@ pub(crate) fn create(managed: &Dir, control: &Dir) -> Result<()> {
     )?;
     fs::sync(control)?;
     let mut archive = tar::Builder::new(&mut file);
-    let mut manifest = Manifest::new();
+    let mut manifest = Manifest::new(Sha256::new())?;
     pack(managed, Path::new(""), &mut archive, &mut manifest)?;
     fs::checkpoint("backup-copied")?;
-    let bytes =
-        serde_json::to_vec(&manifest).map_err(|_| MigrationError::new(MigrationErrorKind::Io))?;
-    if bytes.len() as u64 > MANIFEST_LIMIT {
-        return Err(MigrationError::new(MigrationErrorKind::Io));
+    let (source, size) = manifest.finish()?;
+    // Replay the immutable payload prefix, not the live workspace. This keeps
+    // the manifest out of memory without leaving a second recovery file.
+    let length = archive.get_mut().stream_position()?;
+    let input = fs::open_read(control, TEMPORARY)?.take(length);
+    let mut payload = tar::Archive::new(BufReader::new(input));
+    let mut description = header(false, 0o600, size);
+    let output = archive.append_writer(&mut description, "manifest.json")?;
+    let mut writer = Manifest::new(BufWriter::new(output))?;
+    for entry in archive_entries(&mut payload)? {
+        let (path, entry) = entry?;
+        payload_entry(&path, entry, &mut writer, &mut None)?;
+        fs::checkpoint("manifest-record")?;
     }
-    archive.append_data(
-        &mut header(false, 0o600, bytes.len() as u64),
-        "manifest.json",
-        bytes.as_slice(),
-    )?;
+    let (mut output, written) = writer.finish()?;
+    if written != size {
+        return Err(invalid());
+    }
+    output.flush()?;
+    output.into_inner().map_err(|e| e.into_error())?.finish()?;
+    drop(payload);
     archive.finish()?;
     drop(archive);
     file.flush()?;
     fs::checkpoint("file-sync")?;
     file.sync_all()?;
     file.seek(SeekFrom::Start(0))?;
-    inspect(&mut file).map_err(|error| error.with_kind(MigrationErrorKind::Io))?;
+    inspect(&mut file, Some(source)).map_err(|error| error.with_kind(MigrationErrorKind::Io))?;
     drop(file);
     fs::checkpoint("backup-complete")?;
     fs::checkpoint("publish-rename")?;
@@ -278,7 +408,7 @@ pub(crate) fn create(managed: &Dir, control: &Dir) -> Result<()> {
 }
 pub(crate) fn verify(control: &Dir) -> Result<VerifiedBackup> {
     let mut file = fs::open_read(control, RECOVERABLE)?;
-    let metadata = inspect(&mut file)?;
+    let metadata = inspect(&mut file, None)?;
     file.seek(SeekFrom::Start(0))?;
     Ok(VerifiedBackup { file, metadata })
 }
@@ -294,9 +424,9 @@ pub(crate) fn restore(managed: &Dir, control: &Dir) -> Result<()> {
     }
     fs::checkpoint("restore-empty")?;
     let mut directories = Vec::new();
-    for entry in tar::Archive::new(backup.file).entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.into_owned();
+    let mut archive = tar::Archive::new(BufReader::new(backup.file));
+    for entry in archive_entries(&mut archive)? {
+        let (path, mut entry) = entry?;
         if path == Path::new("manifest.json") {
             continue;
         }
@@ -362,3 +492,7 @@ pub(crate) fn retire(control: &Dir) -> Result<()> {
     fs::checkpoint("retirement-durable")?;
     cleanup(control)
 }
+
+#[cfg(test)]
+#[path = "../tests/support/backup_cases.rs"]
+mod tests;

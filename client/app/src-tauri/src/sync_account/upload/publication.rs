@@ -20,7 +20,7 @@ use situate_sync_protocol::{
 use super::{MAX_STAGED_BYTES, PreparedRevision};
 use crate::sync_account::{
     records::{RecordError, Records},
-    recovery::{RecoveryError, verify_log},
+    recovery::{PinnedMemberLog, RecoveryError, verify_publication_log},
 };
 
 #[cfg(target_os = "macos")]
@@ -109,6 +109,7 @@ pub(crate) async fn coordinate_with_progress(
         |_, _| Ok(()),
     )
     .await
+    .map(|(entry, _)| entry)
 }
 
 pub(in crate::sync_account) async fn coordinate_selected(
@@ -119,7 +120,7 @@ pub(in crate::sync_account) async fn coordinate_selected(
     still_authorized: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
     before_resolution: impl FnOnce(NonZeroU64, &SignedEntry) -> io::Result<()> + Send + 'static,
-) -> Result<SignedEntry, PublicationError> {
+) -> Result<(SignedEntry, PinnedMemberLog), PublicationError> {
     let (scope, device) = scope_for(target)?;
     let data = data.to_owned();
     let (journal, pins, saved, pending) = records
@@ -133,7 +134,7 @@ pub(in crate::sync_account) async fn coordinate_selected(
         .await??;
     let beginning = matches!(attempt, PublicationAttempt::Begin(_));
     let retry = matches!(attempt, PublicationAttempt::Retry);
-    let (journal, pending) = match attempt {
+    let (journal, pending, prefix) = match attempt {
         PublicationAttempt::Begin(proposal) => {
             if pending.is_some() {
                 return Err(PublicationError::Pending);
@@ -141,15 +142,15 @@ pub(in crate::sync_account) async fn coordinate_selected(
             if !still_authorized() {
                 return Err(PublicationError::AdmissionClosed);
             }
-            let (pending, prepared) = build_intent(*proposal, saved, scope, device)?;
+            let (pending, prepared, prefix) = build_intent(*proposal, saved, scope, device)?;
             records
                 .prepare_selected(move || {
                     journal.prepare_publication(&pending, |file| write_units(file, prepared))?;
-                    Ok::<_, io::Error>((journal, pending))
+                    Ok::<_, io::Error>((journal, pending, Some(prefix)))
                 })
                 .await??
         }
-        _ => (journal, pending.ok_or(PublicationError::NoPending)?),
+        _ => (journal, pending.ok_or(PublicationError::NoPending)?, None),
     };
     let request = PublicationRequest::decode(pending.body())?;
     let entry = request.entry().ok_or(PublicationError::InvalidIntent)?;
@@ -225,7 +226,8 @@ pub(in crate::sync_account) async fn coordinate_selected(
     };
     match receipt {
         EntryReceipt::Committed { entry_hash } if entry_hash == entry.hash(&scope) => {
-            let next = verify_commit(records, scope, saved, entry).await?;
+            let member = verify_commit(records, scope, saved, prefix, entry).await?;
+            let next = member.pin;
             let confirmed = entry.clone();
             records
                 .prepare_selected(move || {
@@ -234,7 +236,7 @@ pub(in crate::sync_account) async fn coordinate_selected(
                     journal.resolve_publication(&pending, Resolution::VerifiedAndPinnedCommit)
                 })
                 .await??;
-            Ok(entry.clone())
+            Ok((entry.clone(), member))
         }
         EntryReceipt::Rejected(
             reason @ (ReservationRejection::StaleState
@@ -258,11 +260,11 @@ fn build_intent(
     saved: Pin,
     scope: Scope,
     device: UuidV4,
-) -> Result<(PendingMutation, PreparedRevision), PublicationError> {
+) -> Result<(PendingMutation, PreparedRevision, VerifiedLog), PublicationError> {
     if proposal.predecessor.head().is_none() && proposal.predecessor.restart().is_some() {
         return Err(PublicationError::InvalidIntent);
     }
-    let (entry, prepared) = sign_publication(proposal, saved, scope, device)?;
+    let (entry, prepared, prefix) = sign_publication(proposal, saved, scope, device)?;
     let operation = entry.body().operation;
     let packet = PublicationRequest::publish(scope, entry)?.encode();
     let pending = PendingMutation::new(
@@ -270,7 +272,7 @@ fn build_intent(
         mutation_key(saved.scope, operation),
         packet,
     )?;
-    Ok((pending, prepared))
+    Ok((pending, prepared, prefix))
 }
 
 fn sign_publication(
@@ -278,10 +280,10 @@ fn sign_publication(
     saved: Pin,
     scope: Scope,
     device: UuidV4,
-) -> Result<(SignedEntry, PreparedRevision), PublicationError> {
+) -> Result<(SignedEntry, PreparedRevision, VerifiedLog), PublicationError> {
     let NewPublication {
         operation,
-        mut predecessor,
+        predecessor,
         prepared,
         signing,
     } = proposal;
@@ -326,8 +328,8 @@ fn sign_publication(
         },
     }
     .sign(&scope, signing)?;
-    predecessor.replay_publication(&entry)?;
-    Ok((entry, prepared))
+    predecessor.check_publication_entry(&entry)?;
+    Ok((entry, prepared, predecessor))
 }
 
 fn scope_for(target: PinScope) -> Result<(Scope, UuidV4), PublicationError> {
@@ -513,26 +515,20 @@ async fn verify_commit(
     records: &Records<'_>,
     scope: Scope,
     saved: Pin,
+    prefix: Option<VerifiedLog>,
     exact: &SignedEntry,
-) -> Result<Pin, PublicationError> {
-    let log = verify_log(
-        records,
-        scope,
-        saved.genesis_key,
-        Some(&saved),
-        None,
-        Some(exact),
-    )
-    .await
-    .map_err(|error| match error {
-        RecoveryError::Protocol(error) => PublicationError::Protocol(error),
-        RecoveryError::Transport(error) => PublicationError::Transport(error),
-        RecoveryError::PinMismatch => PublicationError::PinMismatch,
-        _ => PublicationError::Unconfirmed,
-    })?;
+) -> Result<PinnedMemberLog, PublicationError> {
+    let log = verify_publication_log(records, scope, &saved, prefix, exact)
+        .await
+        .map_err(|error| match error {
+            RecoveryError::Protocol(error) => PublicationError::Protocol(error),
+            RecoveryError::Transport(error) => PublicationError::Transport(error),
+            RecoveryError::PinMismatch => PublicationError::PinMismatch,
+            _ => PublicationError::Unconfirmed,
+        })?;
     let next = checkpoint(saved, &log);
     if next.epoch != saved.epoch {
         return Err(PublicationError::PinMismatch);
     }
-    Ok(next)
+    Ok(PinnedMemberLog { log, pin: next })
 }

@@ -14,6 +14,10 @@ pub mod drafts;
 pub mod folder;
 pub(crate) mod portable;
 mod portable_history;
+#[cfg(target_os = "macos")]
+pub(crate) use portable::shared::import_workspace_sources;
+pub use portable::shared::migrate_workspace_history;
+pub(crate) use portable::shared::{bind_source_history, sync_source_objects};
 pub mod publication;
 pub mod runtime;
 pub mod scheduling;

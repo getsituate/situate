@@ -231,13 +231,7 @@ fn interrupted_save_create_and_restore_keep_drafts_and_uncertain_provenance_with
                         SaveOutcome::SavedHistoryFailed { .. }
                     ));
                 }
-                assert!(matches!(
-                    fact(&store),
-                    Fact::Boundary {
-                        operation: Operation::Write { .. },
-                        ..
-                    }
-                ));
+                assert!(store.history_dir.try_exists(text_writes::INTENT).unwrap());
                 let published = fs::read(temp.path().join(path)).ok();
                 let expected = if phase == 1 {
                     if matches!(action, Action::Save) {
@@ -281,7 +275,7 @@ fn interrupted_save_create_and_restore_keep_drafts_and_uncertain_provenance_with
 }
 
 #[test]
-fn successful_write_pairs_preserve_anchored_paths_and_separate_external_edits() {
+fn successful_writes_preserve_anchored_paths_and_separate_external_edits() {
     let temp = workspace();
     fs::write(temp.path().join("unrelated.txt"), "original").unwrap();
     let mut store = ContentStore::open(temp.path()).unwrap();
@@ -294,17 +288,15 @@ fn successful_write_pairs_preserve_anchored_paths_and_separate_external_edits() 
     else {
         panic!()
     };
-    assert!(matches!(
-        Envelope::read(
-            &store
-                .repo
-                .find_commit(Oid::from_str(&history_revision).unwrap())
-                .unwrap()
-        )
-        .unwrap()
-        .fact,
-        Fact::Completed { .. }
-    ));
+    let commit = store
+        .repo
+        .find_commit(Oid::from_str(&history_revision).unwrap())
+        .unwrap();
+    assert_eq!(commit.parent_count(), 1);
+    assert!(
+        matches!(history_records::direct_write(&commit).unwrap(), Some(Operation::Write { path }) if path == "a.txt")
+    );
+    drop(commit);
     assert_eq!(
         store.resolve_reference_path(&reference).unwrap(),
         Some("a.txt".into())
@@ -343,13 +335,19 @@ fn completed_write_sync_failure_and_lost_acknowledgement_do_not_replay_or_add_a_
             if lost_ack {
                 text_writes::INTERRUPT.set(4);
             } else {
-                git_storage::FAIL_REF_SYNC.set(Some(1));
+                git_storage::FAIL_REF_SYNC.set(Some(0));
             }
             assert!(matches!(
                 perform(&mut store, action, &base).unwrap(),
                 SaveOutcome::SavedHistoryFailed { .. }
             ));
-            assert!(matches!(fact(&store), Fact::Completed { .. }));
+            assert!(
+                history_records::direct_write(
+                    &store.repo.head().unwrap().peel_to_commit().unwrap()
+                )
+                .unwrap()
+                .is_some()
+            );
             let completed = head(&store);
             let before_identity = read_file(
                 &store.parent(path).unwrap().0,
@@ -375,12 +373,12 @@ fn completed_write_sync_failure_and_lost_acknowledgement_do_not_replay_or_add_a_
 }
 
 #[test]
-fn boundary_sync_failure_prevents_publication_for_every_text_write() {
+fn intent_sync_failure_prevents_publication_for_every_text_write() {
     for action in [Action::Save, Action::Create, Action::Restore] {
         let (temp, mut store, base, path) = prepare(action);
-        git_storage::FAIL_REF_SYNC.set(Some(0));
+        text_writes::INTERRUPT.set(10);
         assert!(perform(&mut store, action, &base).is_err());
-        assert!(matches!(fact(&store), Fact::Boundary { .. }));
+        assert!(store.history_dir.try_exists(text_writes::INTENT).unwrap());
         assert_eq!(
             fs::read(temp.path().join(path)).ok(),
             if matches!(action, Action::Save) {
@@ -414,7 +412,7 @@ fn equal_byte_replacement_before_or_after_publication_permanently_gates_old_refe
         } else {
             assert_eq!(outcome, SaveOutcome::ChangedSinceReview);
         }
-        assert!(matches!(fact(&store), Fact::Boundary { .. }));
+        assert!(store.history_dir.try_exists(text_writes::INTENT).unwrap());
         store.record_external_changes().unwrap();
         assert!(matches!(fact(&store), Fact::Interrupted));
         assert_eq!(
@@ -549,7 +547,11 @@ fn completed_write_cleanup_failure_retains_draft_without_losing_completion() {
         perform(&mut store, Action::Save, &base).unwrap(),
         SaveOutcome::SavedDraftCleanupFailed { .. }
     ));
-    assert!(matches!(fact(&store), Fact::Completed { .. }));
+    assert!(
+        history_records::direct_write(&store.repo.head().unwrap().peel_to_commit().unwrap())
+            .unwrap()
+            .is_some()
+    );
     let completed = head(&store);
     drop(store);
     let store = ContentStore::open(temp.path()).unwrap();

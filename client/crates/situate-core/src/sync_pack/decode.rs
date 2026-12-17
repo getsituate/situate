@@ -11,6 +11,8 @@ use super::{PackObjectKind, PackPreflightLimits};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::decode_ranges;
 
 /// Private, unnamed staging for an ordinary Git pack. Pack framing, inflation
 /// and object IDs are checked, but object bodies and dependency closure are not.

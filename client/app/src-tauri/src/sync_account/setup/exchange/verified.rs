@@ -5,8 +5,9 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use super::cursor::Cursor;
 use crate::sync_account::recovery::PinnedMemberLog;
 
-// A reducer indexes historical references as well as the current head.
-static RETAINED_REDUCERS: Semaphore = Semaphore::const_new(1);
+// Share the budget across open workspaces. A cache miss requires verified
+// replay, but never changes whether the history is admissible.
+static RETAINED_KIB: Semaphore = Semaphore::const_new(256 * 1024);
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Owner {
@@ -24,13 +25,11 @@ pub(super) struct Cache {
 
 impl Cache {
     pub(super) fn retain(owner: Owner, member: PinnedMemberLog) -> Option<Self> {
-        if !member.cacheable() {
-            return None;
-        }
+        let kib = u32::try_from(member.log.cache_weight().div_ceil(1024)).ok()?;
         Some(Self {
             owner,
             member,
-            _slot: RETAINED_REDUCERS.try_acquire().ok()?,
+            _slot: RETAINED_KIB.try_acquire_many(kib).ok()?,
         })
     }
 

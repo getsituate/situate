@@ -345,6 +345,13 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     ));
     assert!(!restored.exists());
 
+    assert!(
+        published_installation(receiver.path(), pin.scope)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!restored.exists());
+
     // Create a competing directory after the install was durably prepared.
     fs::create_dir(restored).unwrap();
     assert!(matches!(
@@ -385,6 +392,42 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         ..later
     };
     pins.compare_and_replace(&later, &advanced).unwrap();
+    let published = published_installation(receiver.path(), pin.scope)
+        .unwrap()
+        .unwrap();
+    assert_eq!(published.path(), restored);
+    let next = Pin {
+        scope: PinScope {
+            binding: uuid::Uuid::new_v4(),
+            ..pin.scope
+        },
+        key_ref: KeyRef::new(uuid::Uuid::new_v4()),
+        ..advanced
+    };
+    let choose = || {
+        published
+            .with_authenticated_admission(&advanced, |admission| {
+                admission.select_download(pin.scope, next.scope)
+            })
+            .unwrap()
+    };
+    assert!(choose().is_err());
+    assert!(current_download(receiver.path(), pin.scope).unwrap().scope == pin.scope);
+    PinStore::open(receiver.path(), next.scope)
+        .unwrap()
+        .initialize_new(&next)
+        .unwrap();
+    choose().unwrap();
+    assert!(choose().is_err());
+    let active = current_download(receiver.path(), pin.scope).unwrap();
+    assert!(active.scope == next.scope);
+    assert_eq!(active.previous, Some(pin.scope.binding));
+    assert!(pins.load().unwrap() == advanced);
+    assert!(
+        published_installation(receiver.path(), next.scope)
+            .unwrap()
+            .is_none()
+    );
     let receipt = recover_installation(receiver.path(), &advanced, &target).unwrap();
     assert_eq!(receipt.path(), restored);
     assert!(*receipt.pin() == later);
@@ -754,6 +797,7 @@ fn history(capture: CapturedGitHistory, stage: &Path) -> ValidatedGitHistory {
         })
         .unwrap();
     let pack = inventory.open_assembled_pack(0, pack).unwrap();
+    let _decoder = crate::sync_pack::decode_fixture();
     stage_authenticated_history(
         pack,
         &roots,

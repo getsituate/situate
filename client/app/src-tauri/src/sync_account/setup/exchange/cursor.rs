@@ -11,9 +11,7 @@ use cap_std::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use situate_core::{
-    sync_pin::PinScope, sync_portable_plugins::PluginProjection, sync_reconciliation::OwnerStates,
-};
+use situate_core::{sync_pin::PinScope, sync_reconciliation::OwnerStates};
 use situate_host_macos::fs::{
     SyncBatch, is_private_record, nonblocking_file_options, private_dir_builder,
 };
@@ -36,8 +34,6 @@ pub(in crate::sync_account::setup) struct Cursor {
     pub(super) resolution: Option<LocalResolution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) receiving: Option<Receiving>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) plugin_projection: Option<PluginProjection>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -48,51 +44,29 @@ pub(super) struct Receiving {
 }
 
 impl Cursor {
-    /// Upgrades only values for which the exact legacy export is known. A
-    /// projected digest describes the portable owner, never the signed bytes.
-    pub(super) fn project_plugins(&mut self, projection: PluginProjection) {
-        let project = |state: &mut OwnerStates| {
-            if state.plugins == projection.wire {
-                state.plugins = projection.portable;
-            }
-        };
-        if let Some(integrated) = &mut self.integrated {
-            project(&mut integrated.domains);
-        }
-        if let Some(receiving) = &mut self.receiving {
-            project(&mut receiving.target.domains);
-            project(&mut receiving.base);
-        }
-        if let Some(resolution) = &mut self.resolution {
-            project(&mut resolution.predecessor.domains);
-            project(&mut resolution.before);
-            project(&mut resolution.after);
-            if let Some(base) = &mut resolution.partial_base {
-                project(base);
-            }
-        }
-    }
-
-    fn matches_installed(&self, mut installed: Integrated) -> bool {
-        if self.integrated == Some(installed) {
-            return true;
-        }
-        if let Some(projection) = self.plugin_projection
-            && installed.domains.plugins == projection.wire
-        {
-            installed.domains.plugins = projection.portable;
-            return self.integrated == Some(installed);
-        }
-        false
+    fn matches_installed(&self, installed: Integrated) -> bool {
+        self.integrated == Some(installed)
     }
 
     pub(super) fn can_publish_resolution(&self, remote: Integrated, local: OwnerStates) -> bool {
         self.resolution.is_some_and(|resolution| {
-            resolution.kind == ResolutionKind::Files
-                && resolution.predecessor == remote
+            resolution.predecessor == remote
                 && resolution.after == local
                 && resolution.before != local
-                && remote.domains != local
+                && match resolution.kind {
+                    ResolutionKind::Files => remote.domains != local,
+                    // Selecting the incoming bytes still needs a publication
+                    // joining the unselected local branch to the remote tip.
+                    ResolutionKind::PluginChoice => {
+                        super::only_plugins_differ(resolution.before, remote)
+                            && resolution.before.plugins != local.plugins
+                            && OwnerStates {
+                                plugins: local.plugins,
+                                ..resolution.before
+                            } == local
+                    }
+                    _ => false,
+                }
         })
     }
 
@@ -165,6 +139,11 @@ impl ExactHead {
 
     pub(in crate::sync_account) fn new(epoch: u64, head: &Head) -> Self {
         let mut hash = Sha256::new().chain_update(b"situate-exact-head-v1");
+        if let Some(target) = head.git_target() {
+            hash.update(b"git-range");
+            hash.update(head.git_base().unwrap_or_default());
+            hash.update(target);
+        }
         for unit in std::iter::once(head.manifest()).chain(head.payload()) {
             hash.update(unit.id);
             hash.update((unit.byte_length() as u64).to_be_bytes());
@@ -203,7 +182,7 @@ impl LocalResolution {
     pub(super) fn received_postimage_matches(self, local: OwnerStates) -> bool {
         let after = self.after;
         match self.kind {
-            ResolutionKind::Files => false,
+            ResolutionKind::Files | ResolutionKind::PluginChoice => false,
             ResolutionKind::FileFastForward => local.files == after.files,
             ResolutionKind::Settings => local.header == after.header,
             ResolutionKind::ConversationAddition => local.conversations == after.conversations,
@@ -221,6 +200,7 @@ pub(super) enum ResolutionKind {
     ConversationAddition,
     Settings,
     PluginAddition,
+    PluginChoice,
     DraftRecovery,
     FileFastForward,
 }
@@ -435,9 +415,8 @@ mod tests {
     }
 
     #[test]
-    fn an_install_receipt_still_matches_the_same_head_after_plugin_projection() {
+    fn an_install_receipt_requires_the_exact_head_and_all_owner_digests() {
         let wire = [4; 32];
-        let portable = [5; 32];
         let installed = Integrated {
             head: ExactHead {
                 epoch: 1,
@@ -449,14 +428,11 @@ mod tests {
                 ..Default::default()
             },
         };
-        let mut state = Cursor {
+        let state = Cursor {
             integrated: Some(installed),
             integrated_at: Some(44),
             ..Default::default()
         };
-        let projection = PluginProjection { wire, portable };
-        state.project_plugins(projection);
-        state.plugin_projection = Some(projection);
         assert!(state.matches_installed(installed));
         assert_eq!(state.integrated_at, Some(44));
         assert!(!state.matches_installed(Integrated {
@@ -480,58 +456,6 @@ mod tests {
             },
             ..installed
         }));
-    }
-
-    #[test]
-    fn legacy_plugin_projection_can_complete_an_already_installed_file_step() {
-        let wire = [4; 32];
-        let portable = [5; 32];
-        let integrated = Integrated {
-            head: ExactHead {
-                epoch: 1,
-                revision: [2; 32],
-                inventory: [3; 32],
-            },
-            domains: OwnerStates {
-                files: [6; 32],
-                plugins: wire,
-                ..Default::default()
-            },
-        };
-        let latest = Integrated {
-            head: ExactHead {
-                revision: [7; 32],
-                inventory: [8; 32],
-                ..integrated.head
-            },
-            domains: OwnerStates {
-                files: [9; 32],
-                plugins: portable,
-                ..integrated.domains
-            },
-        };
-        let mut state = Cursor {
-            integrated: Some(integrated),
-            integrated_at: Some(44),
-            receiving: Some(Receiving {
-                target: latest,
-                base: OwnerStates {
-                    files: latest.domains.files,
-                    ..integrated.domains
-                },
-            }),
-            ..Default::default()
-        };
-        state.project_plugins(PluginProjection { wire, portable });
-        let progress = state.receiving.unwrap();
-        assert_eq!(progress.target, latest);
-        assert_eq!(
-            progress.base.reconcile(latest.domains, latest.domains),
-            Some(latest.domains)
-        );
-        assert_eq!(progress.base, latest.domains);
-        assert_eq!(state.integrated.unwrap().head, integrated.head);
-        assert_eq!(state.integrated_at, Some(44));
     }
 
     #[test]
@@ -716,6 +640,52 @@ mod tests {
             }
             .received_postimage_matches(retained)
         );
+    }
+
+    #[test]
+    fn choosing_the_incoming_source_still_publishes_the_local_history() {
+        let local = OwnerStates {
+            plugins: [1; 32],
+            ..Default::default()
+        };
+        let remote = Integrated {
+            domains: OwnerStates {
+                plugins: [2; 32],
+                ..local
+            },
+            head: ExactHead {
+                epoch: 1,
+                revision: [3; 32],
+                inventory: [4; 32],
+            },
+        };
+        let resolution = LocalResolution {
+            predecessor: remote,
+            before: local,
+            after: remote.domains,
+            kind: ResolutionKind::PluginChoice,
+            partial_base: None,
+        };
+        let cursor = Cursor {
+            resolution: Some(resolution),
+            ..Default::default()
+        };
+        let mut reopened: Cursor =
+            serde_json::from_slice(&serde_json::to_vec(&cursor).unwrap()).unwrap();
+        assert!(reopened.can_publish_resolution(remote, remote.domains));
+        assert!(!reopened.can_publish_resolution(remote, local));
+        let mut advanced = remote;
+        advanced.head.revision = [6; 32];
+        assert!(!reopened.can_publish_resolution(advanced, remote.domains));
+        assert!(!reopened.can_publish_resolution(
+            remote,
+            OwnerStates {
+                files: [5; 32],
+                ..remote.domains
+            }
+        ));
+        assert!(reopened.discard_unapplied_resolution(local));
+        assert!(reopened.resolution.is_none());
     }
 
     #[test]

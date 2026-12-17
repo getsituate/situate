@@ -512,6 +512,7 @@ fn validate_line(
     graph: &mut graph::Graph,
     attachments: &mut Attachments,
     work_history: bool,
+    local: bool,
 ) -> io::Result<()> {
     keys(&value, &["version", "id", "parentId", "type", "data"])?;
     if value.get("parentId").is_none() {
@@ -522,6 +523,10 @@ fn validate_line(
         return Err(invalid());
     }
     let mut links = graph.links();
+    if local && work_history::local_marker(&entry)? {
+        let proof = links.finish();
+        return graph.insert(entry, proof);
+    }
     if !work_history || !work_history::validate_entry(&mut entry, &mut links, attachments)? {
         validate_entry(&mut entry, &mut links, attachments)?;
     }
@@ -569,7 +574,13 @@ impl Conversation {
             if index == MAX_V1_ENTRIES {
                 return Err(invalid());
             }
-            validate_line(parse(line, &mut values)?, &mut graph, attachments, false)?;
+            validate_line(
+                parse(line, &mut values)?,
+                &mut graph,
+                attachments,
+                false,
+                false,
+            )?;
         }
         verify_graph(&graph, &metadata)
     }

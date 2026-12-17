@@ -54,6 +54,7 @@ pub(super) struct Checkpoint<'a> {
     pub(super) cursor: &'a Store,
     pub(super) old: Cursor,
     pub(super) pin: Pin,
+    pub(super) history: Option<&'a situate_core::sync_git_snapshot::workspace::WorkspaceHistory>,
 }
 
 /// The selected account and binding cursor remain leased, but no Records request runs here.
@@ -69,11 +70,22 @@ pub(super) fn integrate(
         if let Some(plan) = plan {
             plan.apply(store).map_err(apply_error)?;
         }
+        checkpoint.retain(store)?;
         checkpoint.integrate(incoming)
     })
 }
 
 impl Checkpoint<'_> {
+    fn retain(&self, store: &ContentStore) -> Result<(), ExchangeError> {
+        if let Some(history) = self.history {
+            store
+                .retain_workspace_history(history)
+                .map_err(PrepareError::Content)
+                .map_err(capture_error)?;
+        }
+        Ok(())
+    }
+
     fn integrate(&self, incoming: Integrated) -> Result<(), ExchangeError> {
         let mut next = self.old;
         next.integrate(incoming);
@@ -91,7 +103,7 @@ pub(super) fn install_portable(
     resolution: LocalResolution,
     install: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<(), ExchangeError> {
-    with_current(session, binding, &checkpoint, capture, |root, id, _| {
+    with_current(session, binding, &checkpoint, capture, |root, id, store| {
         checkpoint.cursor.save(Cursor {
             offered: None,
             resolution: Some(resolution),
@@ -104,7 +116,62 @@ pub(super) fn install_portable(
         {
             crate::native_smoke::sync::before_receive_commit();
         }
-        checkpoint.finish_receive(resolution)
+        checkpoint.finish_receive(store, resolution)
+    })
+}
+
+pub(super) fn choose_source(
+    session: &OpenSession<'_>,
+    binding: &OpenLinkedBinding,
+    checkpoint: Checkpoint<'_>,
+    capture: &WorkspaceCapture,
+    choice: &super::SourceSelection,
+    incoming: &[u8],
+) -> Result<String, ExchangeError> {
+    use sha2::{Digest, Sha256};
+    use situate_core::{sync_portable_plugins, workspace_history::WorkspaceSnapshot};
+    let private = capture.staging.path();
+    let original = &capture.snapshot.records.plugins;
+    let source = session
+        .authorization
+        .sync_capture_root()
+        .map_err(capture_error)?;
+    let stage = sync_portable_plugins::reconstruct(incoming, private)?;
+    let selected = stage.prepare_source_choice(&source, original, &choice.selected, private)?;
+    let mut after = choice.local;
+    after.plugins = Sha256::digest(&selected).into();
+    let intent = LocalResolution {
+        predecessor: choice.incoming,
+        before: choice.local,
+        after,
+        kind: ResolutionKind::PluginChoice,
+        partial_base: None,
+    };
+    let snapshot =
+        WorkspaceSnapshot::capture(&source, session.authorization.workspace_id(), private)
+            .map_err(PrepareError::Content)
+            .map_err(capture_error)?;
+    with_current(session, binding, &checkpoint, capture, |root, _, store| {
+        store
+            .record_workspace(&snapshot)
+            .map_err(PrepareError::Content)
+            .map_err(capture_error)?;
+        let plan = stage
+            .plan_source_choice(root, original, &selected, private)?
+            .ok_or(ExchangeError::Apply(ApplyError::Stale))?;
+        let id = plan.id().to_owned();
+        if id != choice.selected.plugin_id || after.plugins == choice.local.plugins {
+            return Err(ExchangeError::Apply(ApplyError::Stale));
+        }
+        checkpoint.cursor.save(Cursor {
+            resolution: Some(intent),
+            ..checkpoint.old
+        })?;
+        plan.install(root)?;
+        if sync_portable_plugins::capture_portable(root)? != selected {
+            return Err(ExchangeError::ApplyInterrupted);
+        }
+        Ok(id)
     })
 }
 
@@ -123,12 +190,21 @@ pub(super) fn install_fast_forward(
             ..checkpoint.old
         })?;
         plan.apply(store).map_err(apply_error)?;
-        checkpoint.finish_receive(resolution)
+        checkpoint.finish_receive(store, resolution)
     })
 }
 
 impl Checkpoint<'_> {
-    fn finish_receive(&self, resolution: LocalResolution) -> Result<(), ExchangeError> {
+    fn finish_receive(
+        &self,
+        store: &ContentStore,
+        resolution: LocalResolution,
+    ) -> Result<(), ExchangeError> {
+        if resolution.partial_base.is_none()
+            && resolution.after.files == resolution.predecessor.domains.files
+        {
+            self.retain(store)?;
+        }
         let mut next = self.old;
         next.finish_receive(resolution);
         Ok(self.cursor.save(next)?)
@@ -142,7 +218,7 @@ pub(super) fn resume_portable(
     capture: &WorkspaceCapture,
     resolution: LocalResolution,
 ) -> Result<super::Exchange, ExchangeError> {
-    with_current(session, binding, &checkpoint, capture, |root, id, _| {
+    with_current(session, binding, &checkpoint, capture, |root, id, store| {
         let result = match resolution.kind {
             ResolutionKind::ConversationAddition => {
                 let storage = Storage::open(root, id).map_err(std::io::Error::other)?;
@@ -168,9 +244,11 @@ pub(super) fn resume_portable(
                 super::Exchange::Integrated
             }
             ResolutionKind::FileFastForward => super::Exchange::Integrated,
-            ResolutionKind::Files => return Err(ExchangeError::Apply(ApplyError::Stale)),
+            ResolutionKind::Files | ResolutionKind::PluginChoice => {
+                return Err(ExchangeError::Apply(ApplyError::Stale));
+            }
         };
-        checkpoint.finish_receive(resolution)?;
+        checkpoint.finish_receive(store, resolution)?;
         Ok(result)
     })
 }
@@ -206,7 +284,9 @@ fn with_current<T>(
     capture: &WorkspaceCapture,
     action: impl FnOnce(&Path, &str, &mut ContentStore) -> Result<T, ExchangeError>,
 ) -> Result<T, ExchangeError> {
-    let Checkpoint { cursor, old, pin } = *checkpoint;
+    let Checkpoint {
+        cursor, old, pin, ..
+    } = *checkpoint;
     let stamp = session
         .workspaces
         .sync_capture_stamp(session.window, session.authorization, session.quit_pending)

@@ -46,6 +46,8 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
     let mut log = genesis();
     let mut retained = BTreeMap::new();
     let mut previous = None;
+    let mut basis = None;
+    let private = staging_dir(data, ".verified-history-").unwrap();
     let signing = Ed25519KeyPair::from_seed_unchecked(&[b'G'; 32]).unwrap();
     let mut first_bytes = 0;
     for edit in 0..=100_u8 {
@@ -63,11 +65,19 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         let mut ctx = context(*log.scope());
         ctx.revision = [edit; 32];
         ctx.parent = log.head().map(Head::revision);
-        let mut proposal = if let Some(previous) = &previous {
-            capture.seal_after(ctx, data, previous).unwrap()
-        } else {
-            capture.seal(ctx, data, MAX_STAGED_BYTES).unwrap()
-        };
+        let mut proposal = capture
+            .seal_workspace(
+                ctx,
+                data,
+                MAX_STAGED_BYTES,
+                previous.as_ref().zip(basis.as_ref()),
+            )
+            .unwrap();
+        assert_eq!(
+            proposal.head.git_base(),
+            log.head().and_then(Head::git_target)
+        );
+        assert!(proposal.head.git_target().is_some());
         let uploaded: usize = proposal
             .units
             .iter()
@@ -109,17 +119,45 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         )
         .unwrap();
         let head = log.manifest_head().unwrap();
-        previous = Some(
-            open_inventory(
-                &head,
-                &KEY,
-                &retained[&log.head().unwrap().manifest().id],
+        let inventory = open_inventory(
+            &head,
+            &KEY,
+            &retained[&log.head().unwrap().manifest().id],
+            MAX_STAGED_BYTES,
+        )
+        .unwrap();
+        let manifest = inventory.manifest();
+        assert!(manifest.exports.is_empty());
+        assert_eq!(manifest.packs.len(), usize::from(edit) + 1);
+        assert_eq!(Some(manifest.active), log.head().unwrap().git_target());
+        let index = usize::from(edit);
+        let payload = inventory
+            .assemble(
+                Descriptor::Pack(index),
+                private.path(),
                 MAX_STAGED_BYTES,
+                |unit| Ok(io::Cursor::new(&retained[&unit.id])),
             )
-            .unwrap()
-            .manifest()
-            .clone(),
+            .unwrap();
+        let pack = inventory.open_assembled_pack(index, payload).unwrap();
+        let roots = crate::sync_account::reconstruct::git::roots(manifest).unwrap();
+        use situate_core::sync_git_snapshot::workspace;
+        basis = Some(
+            match basis {
+                Some(prior) => {
+                    workspace::extend(prior, vec![pack], &roots, log.git_targets(), PACK_LIMITS)
+                }
+                None => workspace::stage(
+                    vec![pack],
+                    &roots,
+                    log.git_targets(),
+                    PACK_LIMITS,
+                    private.path(),
+                ),
+            }
+            .unwrap(),
         );
+        previous = Some(manifest.clone());
     }
     let total: usize = retained.values().map(Vec::len).sum();
     assert!(
@@ -131,6 +169,8 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         total - first_bytes
     );
     drop(storage);
+    drop(basis);
+    drop(private);
     drop(source);
 
     let receiver = tempfile::tempdir().unwrap();
@@ -191,6 +231,7 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
     let proposal = StagedRevision {
         scope: *log.scope(),
         checkpoint: LogPin { counter, hash },
+        git_targets: log.git_targets().to_vec(),
         pin,
         head: head.clone(),
         manifest: inventory.manifest().clone(),

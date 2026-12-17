@@ -37,6 +37,15 @@ pub enum Request {
         path: String,
         destination: String,
     },
+    #[cfg(target_os = "macos")]
+    RestoreSource {
+        #[serde(rename = "pluginId")]
+        plugin_id: String,
+        incarnation: String,
+        revision: String,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: String,
+    },
     Capture {
         #[serde(rename = "pluginId")]
         plugin_id: String,
@@ -133,6 +142,55 @@ pub(crate) fn dispatch(root: &Path, request: Request) -> Result<Value, String> {
             path,
             destination,
         } => structural_change(root, &plugin_id, &path, Some(&destination)),
+        #[cfg(target_os = "macos")]
+        Request::RestoreSource {
+            plugin_id,
+            incarnation,
+            revision,
+            expected_revision,
+        } => {
+            use situate_core::sync_portable_plugins as portable;
+            let conflict = "native.plugins.stateConflict";
+            let original = portable::capture_portable(root).map_err(|_| conflict)?;
+            let before = sources::head(root, &plugin_id)?;
+            if before.incarnation.as_ref() != Some(&incarnation)
+                || before.revision != expected_revision
+                || revision == expected_revision
+            {
+                return Err(conflict.into());
+            }
+            let selection = sources::PackageRevision {
+                revision,
+                ..before.clone()
+            };
+            let private = tempfile::tempdir().map_err(|_| "native.plugins.unavailable")?;
+            let next =
+                portable::prepare_source_restore(root, &original, &selection, private.path())
+                    .map_err(|_| conflict)?;
+            let stage = portable::reconstruct(&next, private.path()).map_err(|_| conflict)?;
+            let plan = stage
+                .plan_portable_change(root, &original)
+                .map_err(|_| conflict)?
+                .filter(|plan| plan.id() == plugin_id)
+                .ok_or(conflict)?;
+            let unknown = "native.plugins.developmentOutcomeUnknown";
+            plan.install(root).map_err(|_| unknown)?;
+            let after = sources::head(root, &plugin_id).map_err(|_| unknown)?;
+            let comparison =
+                sources::changes_between(root, &plugin_id, &before.revision, &after.revision)
+                    .ok()
+                    .map(|changes| {
+                        crate::change_history::recorded_changes(
+                            changes,
+                            &before.revision,
+                            &after.revision,
+                            Some(&plugin_id),
+                        )
+                    });
+            Ok(
+                json!({"pluginId":plugin_id,"revision":after.revision,"comparisonUnavailable":comparison.is_none(),"changes":comparison.unwrap_or_else(||json!([]))}),
+            )
+        }
         Request::Capture { plugin_id } => {
             let before = sources::head(root, &plugin_id).ok();
             let after = sources::snapshot(root, &plugin_id)?;
@@ -149,7 +207,7 @@ pub(crate) fn dispatch(root: &Path, request: Request) -> Result<Value, String> {
                     })
             });
             Ok(
-                json!({"pluginId":plugin_id,"revision":after.revision,"comparisonUnavailable":comparison.is_none(),"changes":comparison.unwrap_or_else(|| json!([]))}),
+                json!({"pluginId":plugin_id,"revision":after.revision,"incarnation":after.incarnation,"comparisonUnavailable":comparison.is_none(),"changes":comparison.unwrap_or_else(|| json!([]))}),
             )
         }
         Request::Write {
@@ -423,6 +481,41 @@ mod tests {
         assert_eq!(reply["comparisonUnavailable"], true);
         assert_eq!(reply["changes"].as_array().unwrap().len(), 1);
         assert_eq!(reply["changes"][0]["attribution"], "uncertain");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restore_source_requires_the_current_installation_and_appends_without_activation() {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let path = root.path();
+        std::fs::create_dir(path.join(".situate")).unwrap();
+        let id = "sample";
+        sources::create(path, id).unwrap();
+        sources::write(path, id, "plugin.json", r#"{"description":"Sample","id":"sample","schemaVersion":3,"name":"Sample","skills":["SKILL.md"]}"#, None).unwrap();
+        sources::write(path, id, "SKILL.md", "First", None).unwrap();
+        let first = sources::snapshot(path, id).unwrap();
+        let text = sources::read(path, id, "SKILL.md").unwrap();
+        sources::write(path, id, "SKILL.md", "Second", Some(&text.revision)).unwrap();
+        let current = dispatch(
+            path,
+            Request::Capture {
+                plugin_id: id.into(),
+            },
+        )
+        .unwrap();
+        let request = || {
+            serde_json::from_value(json!({
+                "operation":"restoreSource", "pluginId":id, "incarnation":current["incarnation"],
+                "revision":first.revision, "expectedRevision":current["revision"]
+            }))
+            .unwrap()
+        };
+        let restored = dispatch(path, request()).unwrap();
+        assert_ne!(restored["revision"], first.revision);
+        assert_ne!(restored["revision"], current["revision"]);
+        assert_eq!(sources::read(path, id, "SKILL.md").unwrap().text, "First");
+        assert!(dispatch(path, request()).is_err());
+        assert!(situate_core::plugins::runtime::check_enabled(path, id).is_err());
     }
 
     #[test]

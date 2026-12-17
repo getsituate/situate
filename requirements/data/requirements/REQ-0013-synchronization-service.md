@@ -16,6 +16,8 @@ With connectivity and synchronization configured, synchronization runs automatic
 
 When the user closes the last window of a workspace with synchronization configured and unsynchronized changes, Situate must first try to synchronize without prompting. If synchronization succeeds within a short grace period, closure proceeds without a synchronization prompt. If changes are still pending, Situate must explain this and offer to keep waiting, close now, or cancel closing. Waiting keeps the workspace open until synchronization succeeds; offline operation, unresolved conflicts and failures must not be presented as completion. Closing now preserves local changes for the next reopening and stops synchronization on closure. Closing a workspace never leaves synchronization running, even if other workspaces remain open; reopening resumes it if configured. Local-only workspaces do not require synchronization before closing. [Workspace lifecycle](REQ-0037-keep-workspaces-independent.md) separately offers cancellation of closure or abort-and-close for active actions. Cancelling closure leaves normal synchronization in place. If closure proceeds, synchronization choices remain applicable to all retained local changes; choosing to abort active actions does not choose how to handle pending synchronization. Workspace lifecycle also governs automation and external-change detection. On mobile, switching the active workspace leaves the previous workspace open and does not itself stop its configured synchronization, subject to operating-system limits. Automatic reopening of last-open workspaces at startup follows the same synchronization rules as manual reopening.
 
+A published workspace state includes all portable files, settings, conversations, drafts and plugin content in one Git history. The service may see published commit IDs to identify the requested range. It must not see commit messages, private intermediate history, paths or file contents in plaintext. Device-local settings and runtime state stay outside the portable tree.
+
 Ordinary workspace content remains locally available as plaintext files for reuse without Situate. This does not apply to separately protected credentials.
 
 The official Situate synchronization service must use end-to-end encryption. Neither the synchronization service nor Situate as its operator may decrypt synchronized user content. Plaintext processing of content authorized for an AI request through the [managed AI router](REQ-0016-managed-ai-access.md) is a separate data flow and must not give the synchronization service access to plaintext or decryption keys.
@@ -76,6 +78,8 @@ Private synchronization recovery clarification; not publicly available. The reco
 
 Private multi-device AI configuration clarification; date not recorded, not publicly available. AI configuration, credentials and future model selections remain device-local for every synchronization mode; conversation content remains synchronized without per-message provider/model attribution. Managed AI entitlement is separate from device-local access selection.
 
+Private synchronization architecture decision, 2026-12-16; not publicly available. See ADR-0031 in the architecture decision index.
+
 ## Acceptance criteria
 
 - Two workspaces can use different synchronization choices, including no synchronization, without changing each other's settings.
@@ -115,6 +119,9 @@ Private multi-device AI configuration clarification; date not recorded, not publ
 - A synchronization restart can use a selected local workspace when old key access is unavailable. The user sees the risk of losing remote-only changes, verifies a fresh email code bound to that restart, and confirms replacement separately. Until the new copy's first publication succeeds, the old copy remains active. Local data on other devices is retained and their old sync state cannot silently overwrite the new one.
 - When a pilot restart would otherwise exceed the account limit, only the new copy can temporarily use extra space, up to the size of the old copy and no more than 1 GB. Cancellation, expiry, failure and competing restarts do not replace the old copy or create an enduring quota increase.
 - A password reset or support interaction does not bypass end-to-end encryption or expose recovery secrets to the operator.
+- Publication advances an exact predecessor. Concurrent offline work can preserve both Git parents without creating two current online heads.
+- An unchanged check or small edit does not require replaying the complete history. Accumulated counts of commits, publications or historical paths do not end synchronization. Large transfers can resume in bounded steps.
+- An intensive five-year workspace remains editable during background synchronization. Measure interaction latency separately from initial replication and recovery.
 - Authorized plaintext processing through the AI router does not expose content or decryption keys to the synchronization service.
 
 ## Open questions
@@ -130,4 +137,4 @@ Private multi-device AI configuration clarification; date not recorded, not publ
 - How does workspace recovery interact with content-key rotation, concurrent replacement attempts and historical backups?
 - How does Situate confirm that users have secured a newly generated recovery key?
 - How is a consistent synchronization representation produced for active conversation metadata and history?
-- Which synchronization metadata is necessary, and what protection and retention rules apply to it?
+- What protection and retention rules apply to publication metadata and old encrypted packs after repacking?

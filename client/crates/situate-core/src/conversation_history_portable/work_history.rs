@@ -68,6 +68,90 @@ pub(super) fn project(value: &mut Value) -> io::Result<bool> {
     Ok(changed)
 }
 
+// Migration 2 preserved unrecognized runtime fields in the local journal.
+// Checkpoint only their declared counterparts, never the opaque payload.
+// Network capture still refuses to replace the journal with this projection.
+pub(super) fn checkpoint(value: &mut Value) -> io::Result<bool> {
+    let mut changed = project(value)?;
+    if !value["id"].as_str().is_some_and(migrated) {
+        return Ok(changed);
+    }
+    // Retain the position in the parent chain, not arbitrary fields from
+    // earlier runtimes. Pending inputs have their own portable schema.
+    if value["type"] == "legacy" {
+        let data = &value["data"];
+        if !(data["scope"] == "runtime" && data["field"] == "pending")
+            && *data != json!({"scope":"record","field":"version","value":2})
+        {
+            keys(data, &["scope", "field", "index", "value"])?;
+            if !matches!(data["scope"].as_str(), Some("record" | "runtime"))
+                || !data["field"].is_string()
+                || data.get("value").is_none()
+                || data.get("index").is_some_and(|v| !v.is_u64())
+            {
+                return Err(invalid());
+            }
+            value["data"] = json!({"scope":"local"});
+            return Ok(true);
+        }
+    }
+    let (record, fields): (&mut Value, &[&str]) = match value["type"].as_str() {
+        Some("run") => (
+            &mut value["data"],
+            &["id", "state", "startedAt", "endedAt", "usage", "references"],
+        ),
+        Some("message") if value["data"].get("input").is_some() => (
+            &mut value["data"]["input"],
+            &[
+                "id",
+                "kind",
+                "state",
+                "attachments",
+                "references",
+                "timestamp",
+            ],
+        ),
+        Some("event") => {
+            if value["data"]["type"] == "custom" && value["data"]["data"].is_object() {
+                value["data"]["data"] = json!({});
+                changed = true;
+            }
+            (
+                &mut value["data"],
+                &["id", "runId", "sequence", "type", "data"],
+            )
+        }
+        _ => return Ok(changed),
+    };
+    let object = record.as_object_mut().ok_or_else(invalid)?;
+    let size = object.len();
+    object.retain(|key, _| fields.contains(&key.as_str()));
+    Ok(changed || size != object.len())
+}
+
+pub(super) fn local_marker(entry: &HistoryEntry) -> io::Result<bool> {
+    if !migrated(&entry.id) {
+        return Ok(false);
+    }
+    match entry.kind.as_str() {
+        "legacy" => Ok(entry.data == json!({"scope":"local"})),
+        "event" if entry.data["type"] == "custom" => {
+            keys(&entry.data, &["id", "runId", "sequence", "type", "data"])?;
+            let event: Event = serde_json::from_value(entry.data.clone()).map_err(|_| invalid())?;
+            Ok(entry_identity(&event.id)
+                && entry_identity(&event.run_id)
+                && event.sequence > 0
+                && event.data.as_object().is_some_and(|data| data.is_empty()))
+        }
+        _ => Ok(false),
+    }
+}
+
+fn migrated(id: &str) -> bool {
+    id.strip_prefix("migration-")
+        .is_some_and(|n| n.parse::<u64>().is_ok_and(|v| v > 0 && n == v.to_string()))
+}
+
 fn remove(value: &mut Value, fields: &[&str]) -> io::Result<bool> {
     if fields.is_empty() {
         return Ok(false);

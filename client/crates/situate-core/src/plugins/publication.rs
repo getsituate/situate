@@ -256,18 +256,14 @@ fn closure(
         );
         prospective.insert(plugin.id.clone(), revision);
     }
-    for (id, revision) in &selected_map {
-        let source = sources::at_revision(
-            root,
-            &PackageRevision {
-                incarnation: None,
-                plugin_id: id.clone(),
-                revision: revision.clone(),
-            },
-        )?;
+    for package in selected {
+        let source = sources::at_revision(root, package)?;
         source.manifest.require_compatible_app()?;
-        dependencies.insert(id.clone(), source.manifest.dependencies.unwrap_or_default());
-        prospective.insert(id.clone(), revision.clone());
+        dependencies.insert(
+            package.plugin_id.clone(),
+            source.manifest.dependencies.unwrap_or_default(),
+        );
+        prospective.insert(package.plugin_id.clone(), package.revision.clone());
     }
     if prospective.len() > MAX_PACKAGES {
         return Err(PluginError::TooLarge.to_string());

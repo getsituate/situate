@@ -1,7 +1,28 @@
 use super::*;
 use crate::{
-    content::git_snapshot::restore_history,
-    sync_git_snapshot::{CapturedGitHistory, allows_retained_ref, stage_authenticated_history},
+    content::{
+        ContentStore, history_records::Envelope,
+        sync_conflicts::apply::prepare_automatic_file_resolution,
+    },
+    conversation_runtime::ContentReference,
+    sync_git_snapshot::{GitHistoryRoots, ValidatedGitHistory},
+};
+use std::fs;
+
+fn anchor(path: &str, id: Oid) -> ContentReference {
+    ContentReference::Live {
+        workspace_id: "test".into(),
+        path: path.into(),
+        anchor_revision: id.to_string(),
+    }
+}
+
+use crate::{
+    content::git_snapshot::{export_projected_history, restore_history},
+    sync_git_snapshot::{
+        CapturedGitHistory, allows_retained_ref, stage_authenticated_history,
+        stage_projected_addition,
+    },
     sync_pack::PackPreflightLimits,
 };
 use cap_std::{ambient_authority, fs::Dir};
@@ -113,6 +134,7 @@ fn publish(capture: CapturedGitHistory, stage: &Path) -> ValidatedGitHistory {
             Ok(unit.bytes.as_slice())
         })
         .unwrap();
+    let _decoder = crate::sync_pack::decode_fixture();
     stage_authenticated_history(
         inventory.open_assembled_pack(0, pack).unwrap(),
         &received,
@@ -152,10 +174,7 @@ fn resolve(local: &Repository, incoming: &Repository, parent: &Path) -> Validate
     let tree = prepare_automatic_file_resolution(local, incoming, &review, "Conflict copy", parent)
         .unwrap();
     let retained = retain_reviewed_merge(tree, local, incoming).unwrap();
-    prove_additive_resolution(retained)
-        .unwrap()
-        .into_validated_addition("Conflict copy")
-        .unwrap()
+    retained.into_validated("Conflict copy").unwrap()
 }
 
 fn reopen(history: ValidatedGitHistory) -> (tempfile::TempDir, ContentStore) {
@@ -174,7 +193,7 @@ fn reopen(history: ValidatedGitHistory) -> (tempfile::TempDir, ContentStore) {
 }
 
 #[test]
-fn authenticated_manifest_and_release_style_write_preserve_both_source_histories() {
+fn authenticated_manifest_and_subsequent_write_preserve_both_source_histories() {
     let (mut local, mut incoming, _) = diverged(&[("notes.md", b"base")]);
     let task = "83901d28-121a-4f08-a0c5-406aad7c7c17";
     let other = "4c966a4e-3d23-4d5e-b96b-7b9a90911948";
@@ -202,17 +221,7 @@ fn authenticated_manifest_and_release_style_write_preserve_both_source_histories
     let copy = &evidence.copies[0];
     let repo = Repository::open_bare(staged.path()).unwrap();
     let blobs = evidence.copy_blobs(&repo, copy).unwrap();
-    let side = repo.find_commit(roots.retained[0].1).unwrap();
-    let legacy = side
-        .message()
-        .unwrap()
-        .replace(",\"identity_projection\":\"task-ids-v1\"", "");
-    let unsupported = Witness::read(&legacy, roots.active).unwrap();
-    assert!(
-        unsupported
-            .verify(&repo, local_tip, origin, side.tree_id(), roots.active)
-            .is_err()
-    );
+    assert!(roots.retained.is_empty());
     assert_ne!(blobs.source_blob, blobs.copy_blob);
     assert_eq!(blobs.identities.len(), 2);
     let first = &blobs.identities[task];
@@ -291,11 +300,11 @@ fn authenticated_manifest_and_release_style_write_preserve_both_source_histories
         tip = tip.parent(0).unwrap();
     }
     assert!(repo.find_commit(origin).is_ok());
-    assert_eq!(repo.references().unwrap().count(), 2);
+    assert_eq!(repo.references().unwrap().count(), 1);
 }
 
 #[test]
-fn authenticated_projection_replays_only_same_lineage_writes_from_two_branch_saves() {
+fn authenticated_merge_replays_only_same_lineage_writes_from_two_branch_saves() {
     let (fixture, _, base) = diverged(&[
         (".situate/working-method.md", b"# Working method\n"),
         ("notes/plan.md", b"first\ncommon\ncommon\nlast\n"),
@@ -349,52 +358,18 @@ fn authenticated_projection_replays_only_same_lineage_writes_from_two_branch_sav
         )
         .unwrap();
         let retained = retain_reviewed_merge(staged, &left, &right).unwrap();
-        prove_automatic_resolution(retained)
-            .unwrap()
-            .into_validated_addition("Conflict copy")
-            .unwrap()
+        retained.into_validated("Conflict copy").unwrap()
     };
     let projected = resolve();
     let roots = projected.roots().clone();
     assert_eq!(roots, *resolve().roots());
     let repo = Repository::open_bare(projected.path()).unwrap();
-    let projection = repo.find_commit(roots.active).unwrap();
+    let merge = repo.find_commit(roots.active).unwrap();
     assert_eq!(
-        completed_with_budget(&repo, &projection, &mut 100_000).unwrap(),
-        Some(Operation::Write {
-            path: "theirs.md".into()
-        })
-    );
-    let merged = projection.parent(0).unwrap().parent(0).unwrap();
-    assert_eq!(
-        completed_with_budget(&repo, &merged, &mut 100_000).unwrap(),
-        Some(Operation::Write {
-            path: "notes/plan.md".into()
-        })
-    );
-    assert_eq!(merged.parent(0).unwrap().parent_id(0).unwrap(), local_tip);
-    let side = repo.find_commit(roots.retained[0].1).unwrap();
-    assert_eq!(
-        side.parent_ids().collect::<Vec<_>>(),
+        merge.parent_ids().collect::<Vec<_>>(),
         [local_tip, incoming_tip]
     );
-    let message = side.message().unwrap();
-    let legacy = message.replace(
-        ",\"writes\":[\"notes/plan.md\",\"ours.md\",\"theirs.md\"]",
-        "",
-    );
-    assert_ne!(legacy, message);
-    assert!(
-        Witness::read(&legacy, roots.active)
-            .unwrap()
-            .verify(&repo, local_tip, incoming_tip, side.tree_id(), roots.active)
-            .is_err()
-    );
-    let unsorted = message.replace(
-        "[\"notes/plan.md\",\"ours.md\",\"theirs.md\"]",
-        "[\"ours.md\",\"notes/plan.md\",\"theirs.md\"]",
-    );
-    assert!(Witness::read(&unsorted, roots.active).is_err());
+    assert!(roots.retained.is_empty());
 
     let capture = export_projected_history(&repo, roots.clone(), staging.path(), LIMIT).unwrap();
     let received = publish(capture, staging.path());
@@ -430,11 +405,11 @@ fn authenticated_projection_replays_only_same_lineage_writes_from_two_branch_sav
 }
 
 #[test]
-fn a_later_resolution_retains_a_witness_from_its_incoming_lineage() {
+fn a_nested_merge_preserves_anchors_from_its_second_parent() {
     let (mut local, mut incoming, _) = diverged(&[("notes.md", b"base")]);
     let (mut third, mut unused, _) = diverged(&[("notes.md", b"base")]);
     local.observe(&[("notes.md", b"local")]);
-    incoming.observe(&[("notes.md", b"incoming")]);
+    let incoming_tip = incoming.observe(&[("notes.md", b"incoming")]);
     third.observe(&[("notes.md", b"third")]);
     unused.observe(&[("notes.md", b"unused")]);
     plan(&local, &incoming);
@@ -444,8 +419,7 @@ fn a_later_resolution_retains_a_witness_from_its_incoming_lineage() {
     let first_projection = first.roots().active;
     let repo = Repository::open_bare(first.path()).unwrap();
     let second = resolve(&third.repo, &repo, staging.path());
-    assert_eq!(second.roots().retained.len(), 2);
-    assert!(second.roots().retained.contains(&first.roots().retained[0]));
+    assert!(second.roots().retained.is_empty());
     assert_eq!(
         second.resolved_addition(first_projection),
         first.resolved_addition(first_projection)
@@ -457,92 +431,10 @@ fn a_later_resolution_retains_a_witness_from_its_incoming_lineage() {
             .incoming_source,
         first_projection
     );
-}
-
-#[test]
-fn rejects_malformed_retention_even_when_objects_are_locally_readable() {
-    let (mut local, mut incoming, _) = diverged(&[("notes.md", b"base")]);
-    let local_tip = local.observe(&[("notes.md", b"local")]);
-    let incoming_tip = incoming.observe(&[("notes.md", b"incoming")]);
-    plan(&local, &incoming);
-    let staging = tempfile::tempdir().unwrap();
-    let staged = resolve(&local.repo, &incoming.repo, staging.path());
-    let repo = Repository::open_bare(staged.path()).unwrap();
-    let roots = staged.roots();
-    let witness = repo.find_commit(roots.retained[0].1).unwrap();
-    let primary = repo.find_commit(local_tip).unwrap();
-    let source = repo.find_commit(incoming_tip).unwrap();
-    let projected = repo.find_commit(roots.active).unwrap();
-    let message = witness.message().unwrap();
-    let tree = witness.tree().unwrap();
-    let signature = witness.author();
-    let commit = |message: &str, tree: &Tree<'_>, parents: &[&Commit<'_>]| {
-        repo.commit(None, &signature, &signature, message, tree, parents)
-            .unwrap()
-    };
-    let reject_target = |label, oid| {
-        let mut roots = roots.clone();
-        roots.retained[0].1 = oid;
-        assert!(
-            export_projected_history(&repo, roots, staging.path(), LIMIT).is_err(),
-            "{label}"
-        );
-    };
-    reject_target("one parent", commit(message, &tree, &[&primary]));
-    reject_target(
-        "three parents",
-        commit(message, &tree, &[&primary, &source, &projected]),
-    );
-    reject_target(
-        "wrong predecessor",
-        commit(message, &tree, &[&source, &primary]),
-    );
-    reject_target(
-        "different tree",
-        commit(message, &source.tree().unwrap(), &[&primary, &source]),
-    );
-    reject_target(
-        "wrong copy mapping",
-        commit(
-            &message.replace("Conflict copy).md", "Spoof copy).md"),
-            &tree,
-            &[&primary, &source],
-        ),
-    );
-    reject_target(
-        "spoofed source",
-        commit(message, &tree, &[&primary, &source.parent(0).unwrap()]),
-    );
-    let after_projection = record(
-        &repo,
-        &signature,
-        &projected,
-        &tree,
-        "native.history.externalChanges",
-        Fact::Observation,
-    )
-    .unwrap();
-    reject_target(
-        "cyclic resolution scope",
-        commit(
-            message,
-            &tree,
-            &[&primary, &repo.find_commit(after_projection).unwrap()],
-        ),
-    );
-    let mut alias = roots.clone();
-    alias.retained[0].0 =
-        format!("refs/situate/sync/resolved-additions/{after_projection}").into_bytes();
-    alias.active = after_projection;
-    assert!(export_projected_history(&repo, alias, staging.path(), LIMIT).is_err());
-    let mut unreachable = roots.clone();
-    unreachable.active = primary.id();
-    assert!(export_projected_history(&repo, unreachable, staging.path(), LIMIT).is_err());
-    let mut nonlinear = roots.clone();
-    nonlinear.active = witness.id();
-    assert!(export_projected_history(&repo, nonlinear, staging.path(), LIMIT).is_err());
-    let mut old = roots.clone();
-    old.retained[0].0 = format!("refs/situate/sync/merges/{}", witness.id()).into_bytes();
-    assert!(!allows_retained_ref(&old.retained[0].0));
-    assert!(export_projected_history(&repo, old, staging.path(), LIMIT).is_err());
+    let (_workspace, reader) = reopen(second);
+    let path = reader
+        .resolve_reference_path(&anchor("notes.md", incoming_tip))
+        .unwrap()
+        .unwrap();
+    assert_eq!(reader.read_text(&path).unwrap().text, "incoming");
 }

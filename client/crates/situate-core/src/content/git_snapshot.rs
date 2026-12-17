@@ -1,12 +1,12 @@
 use super::{
-    history_records::{Envelope, Fact, MAX_COMMITS, MAX_RECORD_BYTES, Operation},
+    history_records::{Envelope, Fact, MAX_RECORD_BYTES, Operation},
     *,
 };
 use crate::{
     ignored_files::is_ignored,
     sync_git_snapshot::{
-        ACTIVE_REF, CapturedGitHistory, GitHistoryRoots, RESOLVED_ADDITIONS, allows_retained_ref,
-        resolved_projection, retained_source,
+        ACTIVE_REF, CapturedGitHistory, FILE_REF, GitHistoryRoots, allows_retained_ref,
+        retained_source,
     },
     sync_pack::{
         LocalPack, NETWORK_PREFLIGHT_CAPS, export_selected_objects, export_staging,
@@ -21,7 +21,11 @@ use std::{
 };
 
 mod additions;
+mod basis;
+#[cfg(target_os = "macos")]
+mod workspace_install;
 pub(crate) use additions::ResolvedAdditions;
+pub use basis::GitHistoryBasis;
 
 const MAX_TREE_ENTRIES: usize = 1_000_000;
 pub(super) const MAX_EXPANDED_BYTES: usize = 256 << 20;
@@ -45,13 +49,6 @@ impl ContentStore {
     pub(crate) fn resolved_additions_for_references(&self) -> Result<ResolvedAdditions> {
         super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
         let roots = read_roots(&self.repo, &self.history_dir)?;
-        if !roots
-            .retained
-            .iter()
-            .any(|(name, _)| resolved_projection(name).is_some())
-        {
-            return Ok(ResolvedAdditions::new());
-        }
         let (_, additions) = validate_closure(&self.repo, &roots, None)?;
         if roots != read_roots(&self.repo, &self.history_dir)? {
             return Err(invalid());
@@ -73,8 +70,12 @@ impl ContentStore {
         max_pack_bytes: u64,
     ) -> Result<CapturedGitHistory> {
         let source = self.history_source();
-        let selection =
-            source.select_history(workspace_root, private_staging, Arc::new(self.binding()?))?;
+        let selection = source.select_history(
+            workspace_root,
+            private_staging,
+            Arc::new(self.binding()?),
+            None,
+        )?;
         let pack = selection.export_bound_history(max_pack_bytes)?;
         if !source.matches_capture(&selection)? {
             return Err(invalid());
@@ -92,9 +93,12 @@ impl ContentStore {
     ) -> Result<GitHistorySelection> {
         let binding = self.binding()?;
         binding.check(workspace)?;
-        let selection =
-            self.history_source()
-                .select_history(workspace, private_staging, Arc::new(binding))?;
+        let selection = self.history_source().select_history(
+            workspace,
+            private_staging,
+            Arc::new(binding),
+            None,
+        )?;
         selection.binding.check(workspace)?;
         Ok(selection)
     }
@@ -205,8 +209,33 @@ impl GitHistoryReader {
 
     pub fn select_git_history(&self, private_staging: &Path) -> Result<GitHistorySelection> {
         self.with_source(|source| {
-            source.select_history(&self.workspace, private_staging, Arc::clone(&self.binding))
+            source.select_history(
+                &self.workspace,
+                private_staging,
+                Arc::clone(&self.binding),
+                None,
+            )
         })
+    }
+
+    /// Retain one basis per live workspace across captures. A changed binding or
+    /// non-linear history forces fresh validation. Recheck the selection before use.
+    pub fn select_git_history_with_basis(
+        &self,
+        private_staging: &Path,
+        basis: &mut GitHistoryBasis,
+    ) -> Result<GitHistorySelection> {
+        let mut pending = std::mem::take(basis);
+        let selection = self.with_source(|source| {
+            source.select_history(
+                &self.workspace,
+                private_staging,
+                Arc::clone(&self.binding),
+                Some(&mut pending),
+            )
+        })?;
+        *basis = pending;
+        Ok(selection)
     }
 
     pub fn git_selection_is_current(&self, selection: &GitHistorySelection) -> Result<bool> {
@@ -253,6 +282,7 @@ impl HistorySource<'_> {
         workspace: &Path,
         private_staging: &Path,
         binding: Arc<CaptureBinding>,
+        basis: Option<&mut GitHistoryBasis>,
     ) -> Result<GitHistorySelection> {
         super::sync_apply::require_no_interrupted_apply(self.history)?;
         let repo = binding.open_repo(self.repo.path())?;
@@ -263,22 +293,23 @@ impl HistorySource<'_> {
             }
         }
         let roots = read_roots(self.repo, self.history)?;
-        let mut deleted = DeletedPreimages::new();
-        let mut objects: Vec<_> = validate_closure(self.repo, &roots, Some(&mut deleted))?
-            .0
-            .into_keys()
-            .collect();
-        objects.sort_unstable();
+        let verified = basis::select(self, workspace, &binding, &roots, basis)?;
         let selection = GitHistorySelection {
             workspace: workspace.to_path_buf(),
             binding,
+            checkpoint: crate::workspace_history::local_tip(&repo)?,
             repo,
             roots,
-            deleted,
-            objects,
+            deleted: verified.deleted,
+            range: verified.range,
+            storage: verified.storage,
             staging,
         };
         self.validate_active_size(&selection.roots)?;
+        #[cfg(test)]
+        if let Some(save) = basis::BEFORE_RECHECK.take() {
+            save();
+        }
         if !self.matches_capture(&selection)? {
             return Err(invalid());
         }
@@ -300,6 +331,11 @@ impl HistorySource<'_> {
         selection.binding.check_repo(self.repo)?;
         let matches = self.matches_history(&selection.roots, &selection.deleted)?;
         selection.binding.check_repo(self.repo)?;
+        if let Some(storage) = &selection.storage {
+            return Ok(matches
+                && storage.matches(self.history, &selection.range)?
+                && self.roots_match(selection)?);
+        }
         Ok(matches)
     }
 
@@ -407,9 +443,11 @@ pub struct GitHistorySelection {
     pub(super) workspace: PathBuf,
     binding: Arc<CaptureBinding>,
     repo: Repository,
+    checkpoint: Option<Oid>,
     roots: GitHistoryRoots,
-    deleted: DeletedPreimages,
-    objects: Vec<Oid>,
+    deleted: Arc<DeletedPreimages>,
+    range: Arc<ObjectRange>,
+    storage: Option<Arc<basis::Storage>>,
     staging: PathBuf,
 }
 
@@ -422,6 +460,92 @@ pub enum GitPackExtension {
 impl GitHistorySelection {
     pub fn roots(&self) -> &GitHistoryRoots {
         &self.roots
+    }
+
+    pub(crate) fn check_binding(&self) -> Result<()> {
+        self.binding.check(&self.workspace)?;
+        self.binding.check_repo(&self.repo)
+    }
+
+    pub(crate) fn checkpoint_source(&self) -> Result<(&Repository, Option<Oid>)> {
+        self.check_binding()?;
+        Ok((&self.repo, self.checkpoint))
+    }
+
+    pub(super) fn verified_source(&self) -> Result<Option<&Repository>> {
+        self.check_binding()?;
+        let Some(storage) = &self.storage else {
+            return Ok(None);
+        };
+        let history = Dir::open_ambient_dir(self.repo.path(), ambient_authority())?;
+        if !storage.matches(&history, &self.range)?
+            || read_roots(&self.repo, &history)? != self.roots
+        {
+            return Err(ContentError::Busy);
+        }
+        Ok(Some(&self.repo))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn exclude_local(&self, objects: &mut HashMap<Oid, ObjectType>) {
+        for id in &self.range.ids {
+            objects.remove(id);
+        }
+    }
+
+    pub(crate) fn contains_file_tip(&self, id: Oid) -> bool {
+        self.range.ends.contains_key(&id) || self.range.side_tips.contains(&id)
+    }
+
+    pub(crate) fn stage_workspace_files(
+        &self,
+        stage: &Repository,
+        previous: Option<&GitHistoryRoots>,
+    ) -> Result<&[Oid]> {
+        self.check_binding()?;
+        let offset = previous
+            .filter(|roots| roots.retained == self.roots.retained)
+            .and_then(|roots| self.range.ends.get(&roots.active))
+            .copied()
+            .unwrap_or(0);
+        let selected = &self.range.ids[offset..];
+        let target = stage.odb()?;
+        if let Some(path) = self.repo.path().join("objects").to_str() {
+            target.add_disk_alternate(path)?;
+        } else {
+            // The alternate API only accepts UTF-8 paths.
+            let source = self.repo.odb()?;
+            for &id in selected {
+                if !target.exists(id) {
+                    let object = source.read(id)?;
+                    if target.write(object.kind(), object.data())? != id {
+                        return Err(invalid());
+                    }
+                }
+            }
+        }
+        self.check_binding()?;
+        Ok(selected)
+    }
+
+    /// Keeps the reviewed refs private. Only this handle can read the original
+    /// objects through the in-memory alternate; it cannot be used for installation.
+    pub fn stage_for_review(&self) -> Result<crate::sync_pack::StagedPack> {
+        let stage = crate::sync_pack::StagedPack::for_review(&self.staging)?;
+        let repo = stage.repository();
+        self.stage_workspace_files(repo, None)?;
+        let additions = if self.verified_source()?.is_some() {
+            ResolvedAdditions::new()
+        } else {
+            validate_closure(repo, &self.roots, None)?.1
+        };
+        write_staged_refs(repo, &self.roots, additions)?;
+        self.check_binding()?;
+        Ok(stage)
+    }
+
+    pub(crate) fn staging(&self) -> &Path {
+        &self.staging
     }
 
     /// Packs the selected objects without re-reading working files or selecting new refs.
@@ -441,38 +565,40 @@ impl GitHistorySelection {
     ) -> Result<GitPackExtension> {
         self.binding.check(&self.workspace)?;
         self.binding.check_repo(&self.repo)?;
-        let Ok((base, _)) = validate_closure(&self.repo, predecessor, None) else {
-            return Ok(GitPackExtension::NeedsFullPack);
+        let mut added = if predecessor == &self.roots {
+            Vec::new()
+        } else if predecessor.retained.is_empty() && self.roots.retained.is_empty() {
+            let Some(&offset) = self.range.ends.get(&predecessor.active) else {
+                return Ok(GitPackExtension::NeedsFullPack);
+            };
+            self.range.ids[offset..].to_vec()
+        } else {
+            let Ok((mut base, _)) = validate_closure(&self.repo, predecessor, None) else {
+                return Ok(GitPackExtension::NeedsFullPack);
+            };
+            let added = self
+                .range
+                .ids
+                .iter()
+                .copied()
+                .filter(|id| base.remove(id).is_none())
+                .collect();
+            if !base.is_empty() {
+                return Ok(GitPackExtension::NeedsFullPack);
+            }
+            added
         };
-        if base
-            .keys()
-            .any(|id| self.objects.binary_search(id).is_err())
-        {
-            return Ok(GitPackExtension::NeedsFullPack);
-        }
-        let added: Vec<_> = self
-            .objects
-            .iter()
-            .copied()
-            .filter(|id| !base.contains_key(id))
-            .collect();
         let extension = if added.is_empty() {
             GitPackExtension::SameObjects
         } else {
-            let database = self.repo.odb()?;
             let limits = NETWORK_PREFLIGHT_CAPS;
-            let byte_limit = || io::Error::from(io::ErrorKind::FileTooLarge);
-            if self.objects.len() > limits.objects as usize {
-                return Err(byte_limit().into());
+            if self.range.ids.len() > limits.objects as usize
+                || self.range.largest > limits.object_bytes
+                || self.range.bytes > limits.inflated_bytes
+            {
+                return Err(io::Error::from(io::ErrorKind::FileTooLarge).into());
             }
-            let mut remaining = limits.inflated_bytes;
-            for id in &self.objects {
-                let size = database.read_header(*id)?.0 as u64;
-                if size > limits.object_bytes {
-                    return Err(byte_limit().into());
-                }
-                remaining = remaining.checked_sub(size).ok_or_else(byte_limit)?;
-            }
+            added.sort_unstable();
             GitPackExtension::AddedObjects(export_selected_objects(
                 &self.repo,
                 &added,
@@ -492,9 +618,11 @@ impl GitHistorySelection {
             .commit_ids()
             .map(|id| id.as_bytes().try_into().map_err(|_| invalid()))
             .collect::<Result<Vec<[u8; 20]>>>()?;
+        let mut objects = self.range.ids.clone();
+        objects.sort_unstable();
         let pack = export_verified_ordinary_objects(
             &self.repo,
-            &self.objects,
+            &objects,
             &ids,
             &self.staging,
             max_pack_bytes,
@@ -514,18 +642,11 @@ fn dir_identity(dir: &Dir) -> Result<same_file::Handle> {
 }
 
 pub(crate) fn validate_ref_names(roots: &GitHistoryRoots) -> Result<()> {
-    if roots.retained.len() > MAX_COMMITS
-        || roots
-            .retained
-            .iter()
-            .any(|(name, _)| !allows_retained_ref(name))
+    if roots
+        .retained
+        .iter()
+        .any(|(name, _)| !allows_retained_ref(name))
         || roots.retained.windows(2).any(|pair| pair[0].0 >= pair[1].0)
-        || roots
-            .retained
-            .iter()
-            .filter(|(name, _)| resolved_projection(name).is_some())
-            .count()
-            > additions::MAX_RESOLUTIONS
     {
         return Err(invalid());
     }
@@ -545,7 +666,7 @@ pub(super) fn retention_input(
     Ok((roots, objects))
 }
 
-pub(super) fn read_roots(repo: &Repository, dir: &Dir) -> Result<GitHistoryRoots> {
+pub(crate) fn read_roots(repo: &Repository, dir: &Dir) -> Result<GitHistoryRoots> {
     if !repo.is_bare() || repo.is_shallow() || repo.is_worktree() {
         return Err(invalid());
     }
@@ -557,6 +678,7 @@ pub(super) fn read_roots(repo: &Repository, dir: &Dir) -> Result<GitHistoryRoots
         "objects/info/http-alternates",
         "packed-refs",
         "HEAD.lock",
+        "text-write-v1",
     ] {
         require_absent(dir, path, "native.content.reference.invalid")?;
     }
@@ -569,7 +691,16 @@ pub(super) fn read_roots(repo: &Repository, dir: &Dir) -> Result<GitHistoryRoots
     // refs and lock files; enumerate the writer's layout without that fallback.
     let mut refs = BTreeMap::new();
     read_loose_refs(repo, &child_dir(dir, "refs")?, "refs", &mut refs)?;
-    let active = refs.remove(ACTIVE_REF.as_bytes()).ok_or_else(invalid)?;
+    let main = refs.remove(ACTIVE_REF.as_bytes()).ok_or_else(invalid)?;
+    let active = match refs.remove(FILE_REF.as_bytes()) {
+        Some(files) => {
+            if files != main && crate::workspace_history::local_tip(repo)? != Some(main) {
+                return Err(invalid());
+            }
+            files
+        }
+        None => main,
+    };
     let roots = GitHistoryRoots {
         active,
         retained: refs.into_iter().collect(),
@@ -600,15 +731,14 @@ fn read_loose_refs(
                     | "refs/situate"
                     | "refs/situate/migrations"
                     | "refs/situate/migrations/plugin-manifests"
-                    | "refs/situate/sync"
-                    | RESOLVED_ADDITIONS
             )
         {
             read_loose_refs(repo, &child_dir(dir, &name)?, &path, refs)?;
-        } else if kind.is_file() && (path == ACTIVE_REF || allows_retained_ref(path.as_bytes())) {
+        } else if kind.is_file()
+            && (path == ACTIVE_REF || path == FILE_REF || allows_retained_ref(path.as_bytes()))
+        {
             let id = repo.find_reference(&path)?.target().ok_or_else(invalid)?;
             if read_file_bounded(dir, &name, 41)?.0 != format!("{id}\n").as_bytes()
-                || refs.len() > MAX_COMMITS
                 || refs.insert(path.into_bytes(), id).is_some()
             {
                 return Err(invalid());
@@ -626,16 +756,21 @@ pub(crate) fn replace_staged_refs(
     previous: &GitHistoryRoots,
     roots: &GitHistoryRoots,
 ) -> Result<ResolvedAdditions> {
+    clear_staged_refs(repo, previous)?;
+    install_staged_refs(repo, roots)
+}
+
+fn clear_staged_refs(repo: &Repository, previous: &GitHistoryRoots) -> Result<()> {
     let dir = Dir::open_ambient_dir(repo.path(), ambient_authority())?;
     if &read_roots(repo, &dir)? != previous {
         return Err(invalid());
     }
-    repo.find_reference(ACTIVE_REF)?.delete()?;
+    git_storage::file_head(repo)?.delete()?;
     for (name, _) in &previous.retained {
         let name = std::str::from_utf8(name).map_err(|_| invalid())?;
         repo.find_reference(name)?.delete()?;
     }
-    install_staged_refs(repo, roots)
+    Ok(())
 }
 
 pub(crate) fn install_staged_refs(
@@ -651,7 +786,90 @@ pub(crate) fn install_staged_refs(
     if extra || !objects.is_empty() {
         return Err(invalid());
     }
-    repo.reference(ACTIVE_REF, roots.active, false, "")?;
+    write_staged_refs(repo, roots, additions)
+}
+
+#[derive(Default)]
+pub(crate) struct WorkspaceProjection {
+    state: Option<Box<ValidationState>>,
+    range: ObjectRange,
+}
+
+#[cfg(target_os = "macos")]
+impl WorkspaceProjection {
+    pub(crate) fn suffix(&self, tip: Oid) -> Option<&[Oid]> {
+        self.range
+            .ends
+            .get(&tip)
+            .map(|&offset| &self.range.ids[offset..])
+    }
+}
+
+// The authenticated pack graph already covers the whole workspace. Only its
+// ordinary file parent may become the content writer's active reference.
+pub(crate) fn project_workspace_refs(
+    repo: &Repository,
+    previous: Option<(&GitHistoryRoots, &ResolvedAdditions)>,
+    roots: &GitHistoryRoots,
+    file_tips: &HashSet<Oid>,
+    projection: &mut WorkspaceProjection,
+) -> Result<ResolvedAdditions> {
+    // The materializer rechecked the private objects before extending this
+    // repository. A different branch still needs its own complete walk.
+    let mut state = projection.state.take();
+    let mut additions = None;
+    if let Some(state) = state.as_mut()
+        && let Some((base, proofs)) = previous
+        && base.retained == roots.retained
+    {
+        let tip = base.active;
+        additions = validate_indexed(
+            repo,
+            &GitHistoryRoots {
+                active: roots.active,
+                retained: vec![],
+            },
+            None,
+            &mut projection.range,
+            state,
+            Some((tip, repo.find_commit(tip)?.tree_id())),
+        )?
+        .map(|_| proofs.clone());
+    }
+    if additions.is_none() {
+        let mut fresh = Box::<ValidationState>::default();
+        projection.range = ObjectRange::default();
+        additions = validate_indexed(repo, roots, None, &mut projection.range, &mut fresh, None)?;
+        state = Some(fresh);
+    }
+    let additions = additions.ok_or_else(invalid)?;
+    let checked = state.ok_or_else(invalid)?;
+    // A prior publication or offline checkpoint must not silently lose
+    // file ancestry, even if its objects are still in the incoming packs.
+    if file_tips
+        .iter()
+        .any(|id| checked.objects.get(id) != Some(&ObjectType::Commit))
+    {
+        return Err(invalid());
+    }
+    projection.state = Some(checked);
+    if let Some((previous, _)) = previous {
+        clear_staged_refs(repo, previous)?;
+    }
+    write_staged_refs(repo, roots, additions)
+}
+
+fn write_staged_refs(
+    repo: &Repository,
+    roots: &GitHistoryRoots,
+    additions: ResolvedAdditions,
+) -> Result<ResolvedAdditions> {
+    let file_ref = if repo.find_reference(ACTIVE_REF).is_ok() {
+        FILE_REF
+    } else {
+        ACTIVE_REF
+    };
+    repo.reference(file_ref, roots.active, false, "")?;
     for (name, oid) in &roots.retained {
         repo.reference(
             std::str::from_utf8(name).map_err(|_| invalid())?,
@@ -668,6 +886,33 @@ pub(crate) fn install_staged_refs(
     Ok(additions)
 }
 
+pub(crate) fn stage_projection(
+    repo: &Repository,
+    roots: &GitHistoryRoots,
+    staging: &Path,
+) -> Result<crate::sync_pack::StagedPack> {
+    let (closure, _) = validate_closure(repo, roots, None)?;
+    let objects = closure.into_keys().collect::<Vec<_>>();
+    let selected = roots
+        .commit_ids()
+        .map(|id| id.as_bytes().try_into().expect("SHA-1"))
+        .collect::<Vec<_>>();
+    let packs = crate::sync_pack::export_workspace_ranges(
+        repo,
+        &objects,
+        &selected,
+        staging,
+        crate::sync_pack::WORKSPACE_STORAGE_BYTES,
+        None,
+    )?;
+    let stage = crate::sync_pack::StagedPack::for_review(staging)?;
+    for pack in packs {
+        crate::sync_pack::index_local_pack(stage.repository(), pack)?;
+    }
+    Ok(stage)
+}
+
+#[cfg(all(test, target_os = "macos"))]
 pub(super) fn export_projected_history(
     repo: &Repository,
     roots: GitHistoryRoots,
@@ -685,126 +930,256 @@ pub(super) fn export_projected_history(
     Ok(CapturedGitHistory { roots, pack })
 }
 
-fn validate_closure(
+#[derive(Clone, Default)]
+struct ObjectRange {
+    ids: Vec<Oid>,
+    ends: HashMap<Oid, usize>,
+    side_tips: HashSet<Oid>,
+    bytes: u64,
+    largest: u64,
+}
+
+impl ObjectRange {
+    fn push(&mut self, id: Oid, size: usize) {
+        self.ids.push(id);
+        self.bytes = self.bytes.saturating_add(size as u64);
+        self.largest = self.largest.max(size as u64);
+    }
+}
+
+pub(super) fn validate_closure(
+    repo: &Repository,
+    roots: &GitHistoryRoots,
+    deleted: Option<&mut DeletedPreimages>,
+) -> Result<(HashMap<Oid, ObjectType>, ResolvedAdditions)> {
+    let mut state = ValidationState::default();
+    let additions = validate_indexed(
+        repo,
+        roots,
+        deleted,
+        &mut ObjectRange::default(),
+        &mut state,
+        None,
+    )?
+    .ok_or_else(invalid)?;
+    Ok((state.objects, additions))
+}
+
+#[derive(Default)]
+struct ValidationState {
+    objects: HashMap<Oid, ObjectType>,
+    trees: HashSet<Oid>,
+    budget: TreeBudget,
+}
+
+#[derive(Default)]
+struct ValidationWindow {
+    count: usize,
+    bytes: u64,
+}
+
+impl ValidationWindow {
+    fn charge(&mut self, len: usize) -> Result<()> {
+        let limits = NETWORK_PREFLIGHT_CAPS;
+        if len as u64 > limits.object_bytes {
+            return Err(invalid());
+        }
+        if self.count >= limits.objects as usize || self.bytes + len as u64 > limits.inflated_bytes
+        {
+            std::thread::yield_now();
+            *self = Self::default();
+        }
+        self.count += 1;
+        self.bytes += len as u64;
+        Ok(())
+    }
+}
+
+// None means the new chain did not reach the exact verified tip.
+fn validate_indexed(
     repo: &Repository,
     roots: &GitHistoryRoots,
     mut deleted: Option<&mut DeletedPreimages>,
-) -> Result<(HashMap<Oid, ObjectType>, ResolvedAdditions)> {
+    range: &mut ObjectRange,
+    state: &mut ValidationState,
+    prefix: Option<(Oid, Oid)>,
+) -> Result<Option<ResolvedAdditions>> {
     validate_ref_names(roots)?;
     let database = repo.odb()?;
-    let mut facts = HashMap::new();
-    let mut objects = HashMap::new();
-    let mut trees = HashSet::new();
-    let mut entries = MAX_TREE_ENTRIES;
-    let mut metadata = 16 * 1024 * 1024usize;
-    let mut operation_budget = 100_000;
-    let mut sides = Vec::new();
-    let mut linear_roots = vec![roots.active];
-    for (name, target) in &roots.retained {
-        if retained_source(name).is_some() {
-            linear_roots.push(*target);
-        } else {
-            let (len, kind) = database.read_header(*target)?;
-            if kind != ObjectType::Commit
-                || len > MAX_RECORD_BYTES * 2
-                || objects.insert(*target, kind).is_some()
-            {
-                return Err(invalid());
-            }
-            metadata = metadata.checked_sub(len).ok_or_else(invalid)?;
-            let side = additions::Side::read(repo, name, *target)?;
-            linear_roots.extend([side.local, side.incoming]);
-            sides.push(side);
-        }
+    let mut window = ValidationWindow::default();
+    let mut additions = ResolvedAdditions::new();
+    let mut boundaries = HashSet::new();
+    let mut visiting = HashSet::new();
+    // Complete both parents before verifying a merge. Only first-parent cuts
+    // are exact export prefixes; a side branch may share any earlier subtree.
+    enum Visit {
+        Enter {
+            id: Oid,
+            needs_boundary: bool,
+            primary: bool,
+        },
+        Finish {
+            id: Oid,
+            tree: Oid,
+            previous: Option<Oid>,
+            len: usize,
+            primary: bool,
+            operation: bool,
+            merge: bool,
+        },
     }
-    for root in linear_roots {
-        let mut id = root;
-        while !facts.contains_key(&id) {
-            if facts.len() + sides.len() >= MAX_COMMITS || objects.contains_key(&id) {
-                return Err(invalid());
-            }
-            let (len, kind) = database.read_header(id)?;
-            if kind != ObjectType::Commit || len > MAX_RECORD_BYTES * 2 {
-                return Err(invalid());
-            }
-            let commit = repo.find_commit(id)?;
-            let record = Envelope::read(&commit)?;
-            metadata = metadata
-                .checked_sub(commit.message_bytes().len())
-                .ok_or_else(invalid)?;
-            let parent = (commit.parent_count() == 1)
-                .then(|| commit.parent_id(0))
-                .transpose()?;
-            if trees.insert(commit.tree_id()) {
-                validate_tree(
-                    repo,
-                    &database,
-                    commit.tree_id(),
-                    "",
-                    0,
-                    &mut objects,
-                    &mut entries,
-                )?;
-            }
-            if let Fact::Boundary {
-                operation, patches, ..
-            } = &record.fact
-            {
-                // An interrupted plan's expected tree never became history.
-                // For a completed plan, that tree must be the child's actual tree.
-                validate_operation_paths(operation, patches)?;
-            }
-            if matches!(record.fact, Fact::Completed { .. }) {
-                let operation =
-                    lineage::completed_with_budget(repo, &commit, &mut operation_budget)?;
-                if root == roots.active
-                    && let Some(deleted) = deleted.as_deref_mut()
-                    && let Some(Operation::Delete { source }) = operation
-                {
-                    let boundary = commit.parent(0)?;
-                    let original = boundary.parent(0)?;
-                    if boundary.tree_id() == original.tree_id() {
-                        let entry = original.tree()?.get_path(Path::new(&source))?;
-                        deleted.insert((entry.id(), entry.filemode_raw()));
+    let mut stack = Vec::new();
+    for root in roots.commit_ids() {
+        stack.push(Visit::Enter {
+            id: root,
+            needs_boundary: false,
+            primary: root == roots.active,
+        });
+        while let Some(step) = stack.pop() {
+            match step {
+                Visit::Enter {
+                    id,
+                    needs_boundary,
+                    primary,
+                } => {
+                    if let Some(kind) = state.objects.get(&id) {
+                        if prefix.is_some_and(|(tip, _)| tip != id) {
+                            return Ok(None);
+                        }
+                        if *kind != ObjectType::Commit || needs_boundary != boundaries.contains(&id)
+                        {
+                            return Err(invalid());
+                        }
+                        continue;
+                    }
+                    if !visiting.insert(id) {
+                        return Err(invalid());
+                    }
+                    #[cfg(test)]
+                    basis::VISITS.set(basis::VISITS.get() + 1);
+                    let (len, kind) = database.read_header(id)?;
+                    if kind != ObjectType::Commit || len > MAX_RECORD_BYTES * 2 {
+                        return Err(invalid());
+                    }
+                    window.charge(len)?;
+                    let commit = repo.find_commit(id)?;
+                    let record = Envelope::read(&commit)?;
+                    if let Fact::Boundary {
+                        operation, patches, ..
+                    } = &record.fact
+                    {
+                        validate_operation_paths(operation, patches)?;
+                        boundaries.insert(id);
+                    }
+                    if needs_boundary != boundaries.contains(&id)
+                        || (commit.parent_count() == 0 && record.fact != Fact::Change)
+                    {
+                        return Err(invalid());
+                    }
+                    let merge = matches!(record.fact, Fact::Merge { .. });
+                    if prefix.is_some() && (merge || commit.parent_count() == 0) {
+                        return Ok(None);
+                    }
+                    let completed = matches!(record.fact, Fact::Completed { .. });
+                    let previous = record
+                        .parent_tree
+                        .as_deref()
+                        .map(Oid::from_str)
+                        .transpose()?;
+                    stack.push(Visit::Finish {
+                        id,
+                        tree: commit.tree_id(),
+                        previous,
+                        len,
+                        primary,
+                        operation: completed || history_records::direct_write(&commit)?.is_some(),
+                        merge,
+                    });
+                    if merge {
+                        stack.push(Visit::Enter {
+                            id: commit.parent_id(1)?,
+                            needs_boundary: false,
+                            primary: false,
+                        });
+                    }
+                    if commit.parent_count() != 0 {
+                        stack.push(Visit::Enter {
+                            id: commit.parent_id(0)?,
+                            needs_boundary: completed || matches!(record.fact, Fact::Interrupted),
+                            primary,
+                        });
+                    }
+                }
+                Visit::Finish {
+                    id,
+                    tree,
+                    previous,
+                    len,
+                    primary,
+                    operation,
+                    merge,
+                } => {
+                    visiting.remove(&id);
+                    if state.trees.insert(tree) {
+                        state.budget.scanned_bytes = 0;
+                        state.budget.scanned_entries = 0;
+                        TreeCheck {
+                            repo,
+                            database: &database,
+                            objects: &mut state.objects,
+                            range,
+                            budget: &mut state.budget,
+                        }
+                        .validate(tree, previous, "", 0)?;
+                    }
+                    state.objects.insert(id, ObjectType::Commit);
+                    range.push(id, len);
+                    if !boundaries.contains(&id) {
+                        if primary {
+                            range.ends.insert(id, range.ids.len());
+                        } else {
+                            range.side_tips.insert(id);
+                        }
+                    }
+                    if operation {
+                        let commit = repo.find_commit(id)?;
+                        let operation = lineage::completed_operation(repo, &commit)?;
+                        if primary
+                            && let Some(deleted) = deleted.as_deref_mut()
+                            && let Some(Operation::Delete { source }) = operation
+                        {
+                            let original = commit.parent(0)?.parent(0)?;
+                            let entry = original.tree()?.get_path(Path::new(&source))?;
+                            deleted.insert((entry.id(), entry.filemode_raw()));
+                        }
+                    }
+                    if merge {
+                        let commit = repo.find_commit(id)?;
+                        let proof = additions::verify(repo, &commit)?;
+                        if primary
+                            && let Some(deleted) = deleted.as_deref_mut()
+                            && let Fact::Merge { operations, .. } = Envelope::read(&commit)?.fact
+                        {
+                            let tree = commit.parent(0)?.tree()?;
+                            for op in operations {
+                                if let Operation::Delete { source } = op {
+                                    let entry = tree.get_path(Path::new(&source))?;
+                                    deleted.insert((entry.id(), entry.filemode_raw()));
+                                }
+                            }
+                        }
+                        additions.insert(id, proof);
                     }
                 }
             }
-            facts.insert(id, (record.fact, parent));
-            objects.insert(id, ObjectType::Commit);
-            let Some(parent) = parent else {
-                break;
-            };
-            id = parent;
-        }
-        if matches!(facts[&root].0, Fact::Boundary { .. }) {
-            return Err(invalid());
-        }
-    }
-    for (fact, parent) in facts.values() {
-        let parent_fact = parent.map(|id| &facts[&id].0);
-        match (fact, parent_fact) {
-            (Fact::Change, None) => {}
-            (Fact::Completed { .. } | Fact::Interrupted, Some(Fact::Boundary { .. })) => {}
-            (Fact::Change | Fact::Observation | Fact::Boundary { .. }, Some(previous))
-                if !matches!(previous, Fact::Boundary { .. }) => {}
-            _ => return Err(invalid()),
         }
     }
     for (name, target) in &roots.retained {
-        let Some(source) = retained_source(name) else {
-            continue;
-        };
-        if facts[target] != (Fact::Change, Some(source)) {
-            return Err(invalid());
-        }
-        validate_migration_tree(repo, source, *target, &mut operation_budget)?;
+        let source = retained_source(name).ok_or_else(invalid)?;
+        validate_manifest_migration(repo, source, *target)?;
     }
-    let additions = if sides.is_empty() {
-        ResolvedAdditions::new()
-    } else {
-        additions::verify(repo, roots.active, &facts, sides)?
-    };
-    Ok((objects, additions))
+    range.ends.insert(roots.active, range.ids.len());
+    Ok(Some(additions))
 }
 
 pub(crate) fn validate_manifest_migration(
@@ -887,67 +1262,128 @@ pub(super) fn portable_name(name: &str) -> Result<()> {
     validate_sync_name(name).map_err(|_| invalid())
 }
 
-fn validate_tree(
-    repo: &Repository,
-    database: &Odb<'_>,
-    id: Oid,
-    prefix: &str,
-    depth: usize,
-    objects: &mut HashMap<Oid, ObjectType>,
-    entries: &mut usize,
-) -> Result<()> {
-    let (size, kind) = database.read_header(id)?;
-    if depth > 64 || size > tree_facts::MAX_TREE_BYTES || kind != ObjectType::Tree {
-        return Err(invalid());
-    }
-    objects.insert(id, ObjectType::Tree);
-    let tree = repo.find_tree(id)?;
-    *entries = entries.checked_sub(tree.len()).ok_or_else(invalid)?;
-    let mut names = HashSet::new();
-    let mut previous = None;
-    for entry in tree.iter() {
-        let name = entry.name()?;
-        let mode = entry.filemode_raw();
-        let path = format!("{prefix}{name}");
-        if path != ".situate" || mode != 0o040000 {
-            portable_name(name)?;
+#[derive(Default)]
+struct TreeBudget {
+    extents: HashMap<Oid, usize>,
+    scanned_bytes: u64,
+    scanned_entries: usize,
+}
+
+struct TreeCheck<'a, 'repo> {
+    repo: &'repo Repository,
+    database: &'a Odb<'repo>,
+    objects: &'a mut HashMap<Oid, ObjectType>,
+    range: &'a mut ObjectRange,
+    budget: &'a mut TreeBudget,
+}
+
+impl TreeCheck<'_, '_> {
+    fn validate(
+        &mut self,
+        id: Oid,
+        previous: Option<Oid>,
+        prefix: &str,
+        depth: usize,
+    ) -> Result<()> {
+        let (size, kind) = self.database.read_header(id)?;
+        if depth > 64 || size > tree_facts::MAX_TREE_BYTES || kind != ObjectType::Tree {
+            return Err(invalid());
         }
-        paths::validate_tree_path(&path, mode == 0o040000)?;
-        let mut key = name.as_bytes().to_vec();
-        key.push(if mode == 0o040000 { b'/' } else { 0 });
-        if path.len() > 4096
-            || depth == 64
-            || !names.insert(sync_name_key(name))
-            || previous.as_ref().is_some_and(|prior| prior >= &key)
+        if self.objects.insert(id, kind).is_none() {
+            self.range.push(id, size);
+        }
+        let tree = self.repo.find_tree(id)?;
+        // A shared subtree may expand many times within a single revision.
+        self.budget.scanned_bytes += size as u64;
+        self.budget.scanned_entries += tree.len();
+        if self.budget.scanned_entries > MAX_TREE_ENTRIES
+            && self.budget.scanned_bytes > NETWORK_PREFLIGHT_CAPS.inflated_bytes
         {
             return Err(invalid());
         }
-        previous = Some(key);
-        match mode {
-            0o040000 => validate_tree(
-                repo,
-                database,
-                entry.id(),
-                &format!("{path}/"),
-                depth + 1,
-                objects,
-                entries,
-            )?,
-            0o100644 | 0o100755 => {
-                let kind = match objects.entry(entry.id()) {
-                    std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        *slot.insert(database.read_header(entry.id())?.1)
-                    }
-                };
-                if kind != ObjectType::Blob {
+        let old = previous.map(|oid| self.repo.find_tree(oid)).transpose()?;
+        let same_layout = old.as_ref().is_some_and(|prior| {
+            prior.len() == tree.len()
+                && tree.iter().zip(prior.iter()).all(|(a, b)| {
+                    a.name_bytes() == b.name_bytes() && a.filemode_raw() == b.filemode_raw()
+                })
+        });
+        let mut names = HashSet::new();
+        let mut previous_key = None;
+        let mut expanded = tree.len();
+        if expanded > MAX_TREE_ENTRIES {
+            return Err(invalid());
+        }
+        for (index, entry) in tree.iter().enumerate() {
+            let mode = entry.filemode_raw();
+            let prior = old.as_ref().and_then(|prior| {
+                if same_layout {
+                    prior.get(index)
+                } else {
+                    prior.get_name_bytes(entry.name_bytes())
+                }
+            });
+            let unchanged = prior
+                .as_ref()
+                .is_some_and(|prior| prior.id() == entry.id() && prior.filemode_raw() == mode);
+            if unchanged && mode == 0o040000 {
+                expanded = expanded
+                    .checked_add(*self.budget.extents.get(&entry.id()).ok_or_else(invalid)?)
+                    .filter(|&count| count <= MAX_TREE_ENTRIES)
+                    .ok_or_else(invalid)?;
+            }
+            if same_layout && unchanged {
+                continue;
+            }
+            let name = entry.name()?;
+            let path = format!("{prefix}{name}");
+            if !same_layout {
+                if path != ".situate" || mode != 0o040000 {
+                    portable_name(name)?;
+                }
+                paths::validate_tree_path(&path, mode == 0o040000)?;
+                let mut key = name.as_bytes().to_vec();
+                key.push(if mode == 0o040000 { b'/' } else { 0 });
+                if path.len() > 4096
+                    || depth == 64
+                    || !names.insert(sync_name_key(name))
+                    || previous_key.as_ref().is_some_and(|prior| prior >= &key)
+                {
                     return Err(invalid());
                 }
+                previous_key = Some(key);
+                if unchanged {
+                    continue;
+                }
             }
-            _ => return Err(invalid()),
+            match mode {
+                0o040000 => {
+                    let prior = prior.filter(|e| e.filemode_raw() == mode).map(|e| e.id());
+                    self.validate(entry.id(), prior, &format!("{path}/"), depth + 1)?;
+                    expanded = expanded
+                        .checked_add(self.budget.extents[&entry.id()])
+                        .filter(|&count| count <= MAX_TREE_ENTRIES)
+                        .ok_or_else(invalid)?;
+                }
+                0o100644 | 0o100755 => {
+                    let kind = match self.objects.entry(entry.id()) {
+                        std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            let (size, kind) = self.database.read_header(entry.id())?;
+                            self.range.push(entry.id(), size);
+                            *slot.insert(kind)
+                        }
+                    };
+                    if kind != ObjectType::Blob {
+                        return Err(invalid());
+                    }
+                }
+                _ => return Err(invalid()),
+            }
         }
+        self.budget.extents.insert(id, expanded);
+        Ok(())
     }
-    Ok(())
 }
 
 fn charge_checkout_blob(size: usize, kind: ObjectType, remaining: &mut usize) -> Result<()> {

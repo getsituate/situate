@@ -10,10 +10,13 @@ use git2::{ObjectFormat, ObjectType, Odb, Oid, Repository};
 use sha1collisiondetection::Sha1CD;
 
 use super::{
-    LocalPack, NETWORK_PREFLIGHT_CAPS, PACK_V2, PackObjectKind, PackPreflightLimits, graph::Graph,
-    invalid_pack, pack_object_limit, pack_size_limit, staging_file, write_loose_header,
+    LocalPack, MaterializedPack, NETWORK_PREFLIGHT_CAPS, PACK_V2, PackObjectKind,
+    PackPreflightLimits, graph::Graph, graph::VerifiedGraph, invalid_pack, pack_object_limit,
+    pack_size_limit, staging_file, write_loose_header,
 };
 
+mod ranges;
+pub(crate) use ranges::export_workspace_ranges;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +32,24 @@ pub(crate) fn export_verified_ordinary_objects(
     private_staging: &Path,
     max_pack_bytes: u64,
 ) -> io::Result<LocalPack> {
+    export_verified_range(
+        source,
+        objects,
+        roots,
+        private_staging,
+        max_pack_bytes,
+        None,
+    )
+}
+
+pub(crate) fn export_verified_range(
+    source: &Repository,
+    objects: &[Oid],
+    roots: &[[u8; 20]],
+    private_staging: &Path,
+    max_pack_bytes: u64,
+    prefix: Option<&MaterializedPack>,
+) -> io::Result<LocalPack> {
     if source.is_shallow() || source.object_format() != ObjectFormat::Sha1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -43,6 +64,17 @@ pub(crate) fn export_verified_ordinary_objects(
     if objects.len() > limits.objects as usize {
         return Err(pack_object_limit());
     }
+    let graph = read_graph(&database, objects)?;
+    let empty = VerifiedGraph::default();
+    let prefix = prefix
+        .map(MaterializedPack::verified_graph)
+        .transpose()?
+        .unwrap_or(&empty);
+    graph.verify(roots, prefix)?;
+    write_pack(&database, objects, private_staging, limits)
+}
+
+fn read_graph(database: &Odb<'_>, objects: &[Oid]) -> io::Result<Graph> {
     let mut graph = Graph::new(objects.len(), Instant::now() + Duration::from_secs(30));
     for &id in objects {
         let (size, object_type) = database.read_header(id).map_err(io::Error::other)?;
@@ -55,8 +87,7 @@ pub(crate) fn export_verified_ordinary_objects(
             Ok(object.data().to_vec())
         })?;
     }
-    graph.verify(roots)?;
-    write_pack(&database, objects, private_staging, limits)
+    Ok(graph)
 }
 
 pub(crate) fn export_selected_objects(
@@ -69,7 +100,45 @@ pub(crate) fn export_selected_objects(
         pack_bytes: max_pack_bytes.min(NETWORK_PREFLIGHT_CAPS.pack_bytes),
         ..NETWORK_PREFLIGHT_CAPS
     };
-    write_pack(&source.odb().map_err(io::Error::other)?, objects, private_staging, limits)
+    write_pack(
+        &source.odb().map_err(io::Error::other)?,
+        objects,
+        private_staging,
+        limits,
+    )
+}
+
+/// Build an independent, private review repository. Each input can lack
+/// objects selected from the other branch. Validate the union at projection.
+pub(crate) fn copy_local_objects(
+    database: &Odb<'_>,
+    target: &Repository,
+    mut selected: Vec<Oid>,
+    space: &mut u64,
+) -> io::Result<()> {
+    selected.sort_unstable();
+    for batch in selected.chunks(ranges::RANGE_OBJECTS) {
+        let mut pending = vec![batch];
+        while let Some(ids) = pending.pop() {
+            let limits = PackPreflightLimits {
+                pack_bytes: NETWORK_PREFLIGHT_CAPS.pack_bytes.min(*space),
+                inflated_bytes: 64 << 20,
+                ..NETWORK_PREFLIGHT_CAPS
+            };
+            match write_pack(database, ids, target.path(), limits) {
+                Ok(pack) => {
+                    *space -= pack.0.metadata()?.len();
+                    super::index_local_pack(target, pack)?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::FileTooLarge && ids.len() > 1 => {
+                    let (left, right) = ids.split_at(ids.len() / 2);
+                    pending.extend([right, left]);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn write_pack(
@@ -158,12 +227,22 @@ fn write_entry(
     if actual.as_slice() != id.as_bytes() {
         return Err(invalid_pack("Git object does not match its ID"));
     }
+    write_entry_header(output, kind, body.len() as u64)?;
+    let mut compressed = ZlibEncoder::new(output, Compression::fast());
+    compressed.write_all(body)?;
+    compressed.try_finish()
+}
+
+pub(super) fn write_entry_header(
+    output: &mut impl Write,
+    kind: PackObjectKind,
+    mut size: u64,
+) -> io::Result<()> {
     let entry_type = match kind {
         PackObjectKind::Commit => 1,
         PackObjectKind::Tree => 2,
         PackObjectKind::Blob => 3,
     };
-    let mut size = body.len();
     let mut byte = (entry_type << 4) | (size & 15) as u8;
     size >>= 4;
     while size != 0 {
@@ -171,10 +250,7 @@ fn write_entry(
         byte = (size & 127) as u8;
         size >>= 7;
     }
-    output.write_all(&[byte])?;
-    let mut compressed = ZlibEncoder::new(output, Compression::fast());
-    compressed.write_all(body)?;
-    compressed.try_finish()
+    output.write_all(&[byte])
 }
 
 struct PackOutput {

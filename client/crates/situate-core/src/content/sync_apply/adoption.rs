@@ -7,14 +7,11 @@ use crate::{
     content::sync_conflicts::{
         apply::{
             PreparationError, prepare_automatic_file_resolution,
-            retention::{
-                linear::{LinearProofError, prove_automatic_resolution},
-                retain_reviewed_merge,
-            },
+            retention::{retain_reviewed_merge, transitions},
         },
         plan_conflicts,
     },
-    sync_git_snapshot::{ACTIVE_REF, ResolvedAddition, resolved_projection},
+    sync_git_snapshot::{ACTIVE_REF, ResolvedAddition},
     sync_pack::StagedPack,
 };
 use git2::Oid;
@@ -26,7 +23,7 @@ pub(super) struct MoveToCopy {
     pub(super) blob: Oid,
 }
 
-/// Stages an automatic resolution with an exact active projection and both
+/// Stages an automatic resolution as a native merge and both
 /// input histories, and checks that the other device can adopt it.
 pub fn stage_file_resolution(
     local: &StagedPack,
@@ -36,77 +33,91 @@ pub fn stage_file_resolution(
 ) -> ApplyResult<ValidatedGitHistory> {
     let left = local.repository();
     let right = Repository::open_bare(incoming.path())?;
-    let plan = plan_conflicts(
-        left,
-        left.refname_to_id(ACTIVE_REF)?,
-        &right,
-        incoming.roots().active,
-    )
-    .map_err(|_| ApplyError::Unsupported)?;
-    let stage =
-        prepare_automatic_file_resolution(left, &right, &plan, label, parent).map_err(|error| {
-            match error {
-                PreparationError::History(error) => ApplyError::Content(error),
-                _ => ApplyError::Unsupported,
-            }
-        })?;
+    let stage = reviewed_tree(left, &right, incoming, label, parent)?;
     let retained = retain_reviewed_merge(stage, left, &right)?;
-    let stage = prove_automatic_resolution(retained)
-        .and_then(|proof| proof.into_validated_addition(label))
-        .map_err(|error| match error {
-            LinearProofError::History(error) => ApplyError::Content(error),
-            _ => ApplyError::Unsupported,
-        })?;
+    let stage = retained.into_validated(label)?;
     let proof = stage
         .resolved_addition(stage.roots().active)
         .ok_or(ApplyError::Unsupported)?;
     let repo = Repository::open_bare(stage.path())?;
-    prove_adoption(&repo, proof, stage.roots().active)?;
+    merge_delta(&repo, proof, stage.roots().active, true)?;
+    merge_delta(&repo, proof, stage.roots().active, false)?;
     Ok(stage)
 }
 
-/// Installs a published resolution only on the exact workspace history that
-/// supplied its incoming version. The witness names each version to preserve.
-pub fn prepare_resolved_addition<'stage>(
-    local: &'stage GitHistorySelection,
-    incoming: &'stage ValidatedGitHistory,
-) -> ApplyResult<(FileIntegration<'stage>, &'stage ResolvedAddition)> {
-    let expected = incoming.roots();
-    let repo = Repository::open_bare(incoming.path())?;
-    let mut matched = None;
-    for (name, _) in &expected.retained {
-        let Some(proof) =
-            resolved_projection(name).and_then(|projection| incoming.resolved_addition(projection))
-        else {
-            continue;
-        };
-        if proof.incoming_source != local.roots().active {
-            continue;
-        }
-        if expected.active != proof.projection
-            && !repo.graph_descendant_of(expected.active, proof.projection)?
-        {
-            continue;
-        }
-        if matched.replace(proof).is_some() {
-            return Err(ApplyError::Unsupported);
-        }
+fn reviewed_tree(
+    left: &Repository,
+    right: &Repository,
+    incoming: &ValidatedGitHistory,
+    label: &str,
+    parent: &Path,
+) -> ApplyResult<crate::content::sync_conflicts::apply::StagedConflictTree> {
+    let plan = plan_conflicts(
+        left,
+        left.refname_to_id(ACTIVE_REF)?,
+        right,
+        incoming.roots().active,
+    )
+    .map_err(|_| ApplyError::Unsupported)?;
+    prepare_automatic_file_resolution(left, right, &plan, label, parent).map_err(
+        |error| match error {
+            PreparationError::History(error) => ApplyError::Content(error),
+            _ => ApplyError::Unsupported,
+        },
+    )
+}
+
+/// The integration borrows both checked histories for its entire lifetime.
+/// Only the new objects in the verified merge need to enter the workspace.
+#[cfg(target_os = "macos")]
+pub fn prepare_workspace_merge<'a>(
+    local: &'a GitHistorySelection,
+    review: &'a StagedPack,
+    incoming: &'a ValidatedGitHistory,
+    label: &str,
+    parent: &Path,
+) -> ApplyResult<(FileIntegration<'a>, ResolvedAddition)> {
+    use crate::content::{git_snapshot, sync_conflicts::apply::retention::borrow_for_application};
+    let checked = incoming.checked_stage()?;
+    let right = Repository::open_bare(incoming.path())?;
+    let left = review.repository();
+    if left.refname_to_id(ACTIVE_REF)? != local.roots().active {
+        return Err(ApplyError::Stale);
     }
-    let proof = matched.ok_or(ApplyError::Unsupported)?;
-    if proof.projection != expected.active {
-        prove_additions(&repo, proof.projection, expected.active)?;
-    }
-    let (roots, objects) = retention_input(&repo, expected.active)?;
-    if &roots != expected {
+    let stage = reviewed_tree(left, &right, incoming, label, parent)?;
+    let retained = if checked
+        && let Some(source) = local.verified_source()?
+        && source.path().to_str().is_some()
+        && right.path().to_str().is_some()
+    {
+        let dir = cap_std::fs::Dir::open_ambient_dir(right.path(), cap_std::ambient_authority())?;
+        if &git_snapshot::read_roots(&right, &dir)? != incoming.roots() {
+            return Err(ApplyError::Stale);
+        }
+        borrow_for_application(stage, source, &right, [local.roots(), incoming.roots()])?
+    } else {
+        retain_reviewed_merge(stage, left, &right)?
+    };
+    let (repo, directory, roots) = retained.into_parts(label)?;
+    let (mut objects, mut proofs) = git_snapshot::validate_closure(&repo, &roots, None)?;
+    let proof = proofs
+        .remove(&roots.active)
+        .ok_or(ApplyError::Unsupported)?;
+    if proof.local_predecessor != local.roots().active
+        || proof.incoming_source != incoming.roots().active
+    {
         return Err(ApplyError::Stale);
     }
     require_retained(local, &roots)?;
-    let changes = prove_adoption(&repo, proof, expected.active)?;
+    merge_delta(&repo, &proof, roots.active, true)?;
+    let changes = merge_delta(&repo, &proof, roots.active, false)?;
+    local.exclude_local(&mut objects);
     Ok((
         FileIntegration {
             local,
             incoming: roots,
             repo,
+            _scratch: Some(directory),
             objects: objects.into_keys().collect(),
             additions: changes.additions,
             moves: changes.moves,
@@ -116,17 +127,68 @@ pub fn prepare_resolved_addition<'stage>(
     ))
 }
 
-fn prove_adoption(
+/// Installs a published resolution only on the exact workspace history that
+/// supplied its incoming version. The second parent identifies that version.
+pub fn prepare_resolved_addition<'stage>(
+    local: &'stage GitHistorySelection,
+    incoming: &'stage ValidatedGitHistory,
+) -> ApplyResult<(FileIntegration<'stage>, &'stage ResolvedAddition)> {
+    let expected = incoming.roots();
+    let repo = Repository::open_bare(incoming.path())?;
+    let mut cursor = repo.find_commit(expected.active)?;
+    let proof = loop {
+        if let Some(proof) = incoming.resolved_addition(cursor.id())
+            && proof.incoming_source == local.roots().active
+        {
+            break proof;
+        }
+        if cursor.parent_count() != 1 {
+            return Err(ApplyError::Unsupported);
+        }
+        cursor = cursor.parent(0)?;
+    };
+    drop(cursor);
+    if proof.projection != expected.active {
+        prove_additions(&repo, proof.projection, expected.active)?;
+    }
+    let (roots, objects) = retention_input(&repo, expected.active)?;
+    if &roots != expected {
+        return Err(ApplyError::Stale);
+    }
+    require_retained(local, &roots)?;
+    let changes = merge_delta(&repo, proof, expected.active, true)?;
+    Ok((
+        FileIntegration {
+            local,
+            incoming: roots,
+            repo,
+            _scratch: None,
+            objects: objects.into_keys().collect(),
+            additions: changes.additions,
+            moves: changes.moves,
+            retirements: changes.previous,
+        },
+        proof,
+    ))
+}
+
+pub(super) fn merge_delta(
     repo: &Repository,
     proof: &ResolvedAddition,
     target: Oid,
+    peer: bool,
 ) -> ApplyResult<Changes> {
-    let mut before = tree_image(repo, repo.find_commit(proof.incoming_source)?.tree_id())?;
+    let from = if peer {
+        proof.incoming_source
+    } else {
+        proof.local_predecessor
+    };
+    let mut before = tree_image(repo, repo.find_commit(from)?.tree_id())?;
     let tree = repo.find_commit(target)?.tree()?;
     validate_active_tree_size(repo, &tree, &mut { super::MAX_EXPANDED_BYTES })?;
     let after = tree_image(repo, tree.id())?;
     let mut changes = Changes::default();
-    for variant in &proof.copies {
+    for variant in proof.copies.iter().filter(|_| peer) {
         let source = &variant.incoming_source_path;
         let copy = &variant.copy_path;
         if super::super::is_markdown(source)
@@ -159,29 +221,22 @@ fn prove_adoption(
             changes.previous.insert(source.clone(), blob);
         }
     }
-    let projection = repo.find_commit(proof.projection)?.tree()?;
-    for path in &proof.writes {
-        let Some(Some((old, 0o100644))) = before.get(path).copied() else {
+    // Only the independently verified merge authorizes these transitions.
+    // A same-byte replacement still retires the old inode and gates drafts.
+    let plan = transitions::plan(repo, proof.local_predecessor, proof.incoming_source)?;
+    let removed = transitions::displaced(&plan, peer);
+    for (path, entry) in std::mem::take(&mut before) {
+        if after.get(&path) == Some(&entry) && !removed.contains(path.as_str()) {
+            before.insert(path, entry);
+            continue;
+        }
+        let Some((old, 0o100644)) = entry else {
             return Err(ApplyError::Unsupported);
         };
-        let projected = projection.get_path(Path::new(path))?;
-        if projected.filemode_raw() != 0o100644
-            || path.split('/').any(technical)
-            || after.get(path) != Some(&Some((projected.id(), 0o100644)))
-        {
+        if path.split('/').any(technical) || after.get(&path).is_some_and(Option::is_none) {
             return Err(ApplyError::Unsupported);
         }
-        if old != projected.id() {
-            before.remove(path);
-            changes.previous.insert(path.clone(), old);
-        }
-    }
-    if (proof.copies.is_empty() && proof.writes.is_empty())
-        || before
-            .iter()
-            .any(|(path, entry)| after.get(path) != Some(entry))
-    {
-        return Err(ApplyError::Unsupported);
+        changes.previous.insert(path, old);
     }
     for (path, entry) in after.iter().filter(|(path, _)| !before.contains_key(*path)) {
         if path

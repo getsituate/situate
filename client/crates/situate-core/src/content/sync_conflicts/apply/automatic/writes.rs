@@ -2,12 +2,11 @@ use super::super::{ConflictPlan, EntryKind, Proposal, paths};
 use crate::content::{
     Result,
     git_snapshot::invalid,
-    history_records::{Envelope, Fact, MAX_COMMITS, Operation},
+    history_records::{Envelope, Fact, Operation},
+    sync_conflicts::Window,
 };
-use git2::{ObjectType, Oid, Repository, Tree};
-use std::{collections::BTreeSet, path::Path};
-
-pub(crate) const MAX_WRITES: usize = 16;
+use git2::{ObjectType, Oid, Repository};
+use std::collections::BTreeSet;
 
 pub(crate) fn proven_writes(
     local: &Repository,
@@ -58,7 +57,7 @@ pub(crate) fn proven_writes(
         };
         if projected != left_blob || projected != right_blob {
             paths::validate_portable_path(&base.path)?;
-            if !writes.insert(base.path.clone()) || writes.len() > MAX_WRITES {
+            if !writes.insert(base.path.clone()) {
                 return Err(invalid());
             }
         }
@@ -74,56 +73,52 @@ pub(crate) fn proven_writes(
 fn verify_suffix(repo: &Repository, base: Oid, tip: Oid, writes: &BTreeSet<String>) -> Result<()> {
     // The conflict planner has already validated each operation against its trees.
     let mut current = repo.find_commit(tip)?;
-    let mut tree = current.tree()?;
     let mut next = None;
-    for _ in 0..MAX_COMMITS {
-        if current.id() == base {
-            return Ok(());
-        }
+    let mut window = Window::<64>::default();
+    while current.id() != base {
+        window.step();
         let fact = Envelope::read(&current)?.fact;
         let parent = current.parent(0)?;
-        let previous = parent.tree()?;
-        let writer = if matches!(fact, Fact::Completed { .. }) {
-            match Envelope::read(&parent)?.fact {
-                Fact::Boundary {
-                    operation: Operation::Write { path },
-                    patches,
-                    ..
-                } if patches.is_empty() => Some(path),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        for path in writes {
-            if let Fact::Boundary {
+        match &fact {
+            Fact::Boundary {
                 operation, patches, ..
-            } = &fact
-                && (operation.affects(path) || patches.contains(path))
-                && !(patches.is_empty()
-                    && matches!(operation, Operation::Write { path: selected } if selected == path)
-                    && matches!(&next, Some(Fact::Completed { boundary }) if boundary == &current.id().to_string()))
-            {
-                return Err(invalid());
+            } => {
+                let paired_write = patches.is_empty()
+                    && matches!(operation, Operation::Write { path } if writes.contains(path))
+                    && matches!(&next, Some(Fact::Completed { boundary }) if boundary == &current.id().to_string());
+                if !paired_write
+                    && (patches.iter().any(|path| writes.contains(path))
+                        || writes.iter().any(|path| operation.affects(path)))
+                {
+                    return Err(invalid());
+                }
             }
-            if tree.id() != previous.id()
-                && normal_blob(&tree, path)? != normal_blob(&previous, path)?
-                && writer.as_ref() != Some(path)
-            {
-                return Err(invalid());
+            Fact::Merge { operations, .. } => {
+                if operations
+                    .iter()
+                    .any(|op| writes.iter().any(|path| op.affects(path)))
+                {
+                    return Err(invalid());
+                }
+            }
+            Fact::Completed { .. } => {} // Its exact operation is checked at the parent.
+            Fact::Change if crate::content::history_records::direct_write(&current)?.is_some() => {}
+            _ => {
+                // Starting at a regular base file, the first unproven change
+                // (including removal or a mode change) breaks continuity.
+                let changed = crate::content::tree_facts::changed_old_entries(
+                    repo,
+                    parent.tree_id(),
+                    current.tree_id(),
+                    &mut 100_000,
+                )?;
+                if changed.iter().any(|entry| writes.contains(&entry.path)) {
+                    return Err(invalid());
+                }
             }
         }
         next = Some(fact);
         current = parent;
-        tree = previous;
     }
-    Err(invalid())
-}
-
-fn normal_blob(tree: &Tree<'_>, path: &str) -> Result<Oid> {
-    let entry = tree.get_path(Path::new(path))?;
-    if entry.filemode_raw() != 0o100644 {
-        return Err(invalid());
-    }
-    Ok(entry.id())
+    Ok(())
 }

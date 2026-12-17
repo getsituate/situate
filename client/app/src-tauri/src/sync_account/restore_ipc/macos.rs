@@ -40,6 +40,9 @@ use crate::{
     workspaces::{open_sync_restore, sync_restore_parent},
 };
 
+mod installation;
+use installation::Download;
+
 const UNAVAILABLE: &str = "syncRestore.unavailable";
 const FAILED: &str = "syncRestore.failed";
 const INTERRUPTED: &str = "syncRestore.interrupted";
@@ -115,8 +118,21 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
         }
         Action::Access { email, selected } => {
             let target = target(service, selected)?;
-            let records = state.records(&data, &email).map_err(|_| FAILED)?;
-            check_access(records, &data, target, Arc::new(KEY_VAULT), move || {
+            let records = state
+                .records(&data, &email)
+                .map_err(|_| FAILED)?
+                .select_owner(target.scope, target.device)
+                .await
+                .map_err(record_failure)?;
+            let download = Download::load(&records, &data, target).await?;
+            let target = download.target;
+            if let Some(reply) = download
+                .existing(&records, &data, app.clone(), None)
+                .await?
+            {
+                return Ok(reply);
+            }
+            selected_access(records, &data, target, Arc::new(KEY_VAULT), move || {
                 recipient_keys::RecipientKeys::load(
                     &recipient_keys::VAULT,
                     target.scope,
@@ -198,6 +214,24 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .map_err(recovery_failure)?;
             Ok(Reply::Access { unlocked: true })
         }
+        Action::OpenExisting {
+            email,
+            selected,
+            binding,
+        } => {
+            let first = target(service, selected)?;
+            let records = state
+                .records(&data, &email)
+                .map_err(|_| FAILED)?
+                .select_owner(first.scope, first.device)
+                .await
+                .map_err(record_failure)?;
+            Download::load(&records, &data, first)
+                .await?
+                .existing(&records, &data, app.clone(), Some(binding))
+                .await?
+                .ok_or_else(|| "syncRestore.destinationChanged".into())
+        }
         Action::Retire { email, selected } => {
             let target = target(service, selected)?;
             let records = state
@@ -206,6 +240,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .select_owner(target.scope, target.device)
                 .await
                 .map_err(record_failure)?;
+            let target = Download::load(&records, &data, target).await?.target;
             records
                 .prepare_selected(move || {
                     retire_unpublished_installation(&data, target.pin_scope())
@@ -221,6 +256,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
             parent,
             name,
             destination,
+            separate_from,
         } => {
             let target = target(service, selected)?;
             let parent = sync_restore_parent(&app, &parent)?;
@@ -231,6 +267,10 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .select_owner(target.scope, target.device)
                 .await
                 .map_err(record_failure)?;
+            let request = Download::load(&records, &data, target).await?;
+            let target = request
+                .destination(&records, &data, app.clone(), separate_from, &parent, &name)
+                .await?;
             let (log, key, authorized) =
                 load_verified_member(&records, Arc::new(KEY_VAULT), &data, target)
                     .await
@@ -333,13 +373,13 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .map_err(|_| FAILED)?
                 .select_owner(target.scope, target.device)
                 .await
-                .map_err(record_failure)?;
+                .map_err(restore_read_failure)?;
             let (log, key, _) = load_verified_member(&records, Arc::new(KEY_VAULT), &data, target)
                 .await
-                .map_err(recovery_failure)?;
+                .map_err(restore_verification_failure)?;
             confirm_content_key(&records, &log, &key.content_key)
                 .await
-                .map_err(recovery_failure)?;
+                .map_err(restore_verification_failure)?;
             let opening_app = app.clone();
             records
                 .prepare_selected(move || {
@@ -389,6 +429,7 @@ fn project_active_copies(
     (copies, approving_devices)
 }
 
+#[cfg(test)]
 pub(in crate::sync_account) async fn check_access(
     records: Records<'_>,
     data: &Path,
@@ -400,6 +441,16 @@ pub(in crate::sync_account) async fn check_access(
         .select_owner(target.scope, target.device)
         .await
         .map_err(record_failure)?;
+    selected_access(records, data, target, vault, load_pairing_keys).await
+}
+
+async fn selected_access(
+    records: Records<'_>,
+    data: &Path,
+    target: RecoveryTarget,
+    vault: Arc<dyn Vault>,
+    load_pairing_keys: impl FnOnce() -> io::Result<recipient_keys::RecipientKeys> + Send + 'static,
+) -> Result<Reply, String> {
     let storage = data.to_owned();
     let progress = records
         .prepare_selected(move || local_progress(&storage, target))
@@ -612,6 +663,7 @@ fn record_failure(error: RecordError) -> &'static str {
         RecordError::SessionExpired | RecordError::Rejected(reqwest::StatusCode::UNAUTHORIZED) => {
             SIGN_IN_AGAIN
         }
+        RecordError::Rejected(reqwest::StatusCode::FORBIDDEN) => "syncRestore.accessDenied",
         RecordError::InvalidInput => "syncRestore.accountChanged",
         RecordError::Busy => "syncManagement.busy",
         _ => FAILED,
@@ -626,12 +678,25 @@ fn recovery_failure(error: RecoveryError) -> &'static str {
     }
 }
 
+fn restore_read_failure(error: RecordError) -> &'static str {
+    match error {
+        RecordError::ReadFailed | RecordError::ReadTimeout | RecordError::ReadConnectionFailed => {
+            INTERRUPTED
+        }
+        other => record_failure(other),
+    }
+}
+
+fn restore_verification_failure(error: RecoveryError) -> &'static str {
+    match error {
+        RecoveryError::Transport(error) => restore_read_failure(error),
+        other => recovery_failure(other),
+    }
+}
+
 fn installed_baseline_failure(error: RecoveryError) -> &'static str {
     match error {
-        RecoveryError::Transport(
-            RecordError::ReadFailed | RecordError::ReadTimeout | RecordError::ReadConnectionFailed,
-        ) => INTERRUPTED,
-        RecoveryError::Transport(error) => record_failure(error),
+        RecoveryError::Transport(error) => restore_read_failure(error),
         _ => "syncRestore.installedRevisionChanged",
     }
 }
@@ -703,6 +768,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_lost_connection_during_the_final_access_check_can_resume_the_download() {
+        let failure = |error| restore_verification_failure(RecoveryError::Transport(error));
+        for error in [
+            RecordError::ReadFailed,
+            RecordError::ReadTimeout,
+            RecordError::ReadConnectionFailed,
+        ] {
+            assert_eq!(failure(error), INTERRUPTED);
+        }
+        assert_eq!(failure(RecordError::SessionExpired), SIGN_IN_AGAIN);
+        assert_eq!(
+            failure(RecordError::Rejected(reqwest::StatusCode::FORBIDDEN)),
+            "syncRestore.accessDenied"
+        );
+        assert_eq!(
+            restore_verification_failure(RecoveryError::PinMismatch),
+            FAILED
+        );
+    }
+
+    #[test]
     fn an_interrupted_installation_check_does_not_report_a_revision_mismatch() {
         assert_eq!(
             installed_baseline_failure(RecoveryError::Transport(RecordError::ReadTimeout)),
@@ -724,7 +810,12 @@ mod tests {
         );
         assert_eq!(
             record_failure(RecordError::Rejected(StatusCode::FORBIDDEN)),
-            FAILED
+            "syncRestore.accessDenied"
+        );
+        let denied = RecoveryError::Transport(RecordError::Rejected(StatusCode::FORBIDDEN));
+        assert_eq!(
+            download_failure(DownloadError::Recovery(denied)),
+            "syncRestore.accessDenied"
         );
     }
 
@@ -747,7 +838,8 @@ mod tests {
     #[test]
     fn catalog_lists_only_other_eligible_devices_on_the_exact_active_copy() {
         let id = || protocol_id(Uuid::new_v4()).unwrap();
-        let (active, retired, other, current, peer, fenced) = (id(), id(), id(), id(), id(), id());
+        let (active, retired, other, current, peer, signed_out) =
+            (id(), id(), id(), id(), id(), id());
         let rows = vec![
             CopyCatalogRow {
                 copy: active,
@@ -756,7 +848,7 @@ mod tests {
                     devices: vec![
                         (current, CopyDeviceStatus::Eligible),
                         (peer, CopyDeviceStatus::Eligible),
-                        (fenced, CopyDeviceStatus::FencedOrRetired),
+                        (signed_out, CopyDeviceStatus::SignedOut),
                     ],
                 },
             },

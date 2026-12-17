@@ -1,180 +1,160 @@
 use super::super::{
     BlobSource, Choice,
-    automatic::{MAX_WRITES, automatic_choices, project_copy, proven_writes},
+    automatic::{automatic_choices, project_copy, proven_writes},
     named_copy, reviewed_layout, verified_blob,
 };
 use crate::{
     content::{
         Result,
         git_snapshot::{invalid, portable_name},
+        history_records::{Envelope, Fact, Operation},
         lineage::tree_image,
         paths,
-        sync_conflicts::{Proposal, plan_conflicts},
+        sync_conflicts::{ConflictPlan, Proposal},
     },
-    sync_git_snapshot::{ADDITION_MESSAGE, ResolvedAddition, ResolvedCopy},
+    sync_git_snapshot::{ResolvedAddition, ResolvedCopy},
 };
-use git2::{Oid, Repository};
-use serde::{Deserialize, Serialize};
+use git2::{Commit, ObjectType, Oid, Repository};
 use std::{collections::HashMap, path::Path};
 
-const MAX_WITNESS_BYTES: usize = 64 * 1024;
 const MAX_COPIES: usize = 256;
 
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Witness {
-    projection: String,
-    label: String,
-    pub(crate) copies: Vec<ResolvedCopy>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    identity_projection: Option<IdentityProjection>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) writes: Vec<String>,
+pub(in crate::content) fn commit_body(
+    record: &Envelope,
+    local: Oid,
+    incoming: Oid,
+) -> Result<String> {
+    let identity = "Situate <content@situate.invalid> 0 +0000";
+    let tree = &record.result_tree;
+    let message = record.message("native.history.externalChanges")?;
+    Ok(format!(
+        "tree {tree}\nparent {local}\nparent {incoming}\nauthor {identity}\ncommitter {identity}\n\n{message}"
+    ))
 }
 
-#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
-enum IdentityProjection {
-    #[serde(rename = "task-ids-v1")]
-    TaskIdsV1,
+// Both parent closures must have been validated before replay. Do not
+// recursively verify older merges while tracing a divergent suffix.
+pub(in crate::content) fn verify(
+    repo: &Repository,
+    commit: &Commit<'_>,
+) -> Result<ResolvedAddition> {
+    let record = Envelope::read(commit)?;
+    let Fact::Merge { label, operations } = &record.fact else {
+        return Err(invalid());
+    };
+    let local = commit.parent_id(0)?;
+    let incoming = commit.parent_id(1)?;
+    let tree = commit.tree_id();
+    let expected = commit_body(&record, local, incoming)?;
+    if Oid::hash_object(ObjectType::Commit, expected.as_bytes())? != commit.id()
+        || repo.odb()?.read(commit.id())?.data() != expected.as_bytes()
+    {
+        return Err(invalid());
+    }
+    let plan = super::transitions::plan(repo, local, incoming)?;
+    if repo.merge_base(local, incoming)? != plan.revisions.base {
+        return Err(invalid());
+    }
+    let (copies, writes) = replay(repo, &plan, tree, label, operations)?;
+    Ok(ResolvedAddition {
+        projection: commit.id(),
+        local_predecessor: local,
+        incoming_source: incoming,
+        copies,
+        writes,
+    })
 }
 
-impl Witness {
-    pub(crate) fn read(message: &str, projection: Oid) -> Result<Self> {
-        let encoded = message
-            .strip_prefix(ADDITION_MESSAGE)
-            .filter(|s| s.len() <= MAX_WITNESS_BYTES)
-            .ok_or_else(invalid)?;
-        let witness: Self = serde_json::from_str(encoded).map_err(|_| invalid())?;
-        if witness.projection != projection.to_string()
-            || witness.copies.len() > MAX_COPIES
-            || witness.writes.len() > MAX_WRITES
-            || witness.writes.windows(2).any(|pair| pair[0] >= pair[1])
-            || witness
-                .writes
-                .iter()
-                .any(|path| paths::validate_portable_path(path).is_err())
-            || witness.message()? != message
+// Resolve against the exact two parents. Copy names, rewritten task IDs and
+// proven writes are derived, never trusted as claims from the sender.
+pub(in crate::content) fn replay(
+    repo: &Repository,
+    plan: &ConflictPlan,
+    tree: Oid,
+    label: &str,
+    operations: &[Operation],
+) -> Result<(Vec<ResolvedCopy>, Vec<String>)> {
+    portable_name(label)?;
+    if paths::validate_portable_path(label)?.len() != 1
+        || super::transitions::structural(plan)? != operations
+    {
+        return Err(invalid());
+    }
+    let choices = automatic_choices(repo, repo, plan, label).map_err(|_| invalid())?;
+    let mut writes = proven_writes(repo, repo, plan)?;
+    super::transitions::moved_writes(plan, &mut writes)?;
+    let layout = reviewed_layout(repo, repo, plan, &choices, true).map_err(|_| invalid())?;
+    let after = tree_image(repo, tree)?;
+    if after != layout.image {
+        return Err(invalid());
+    }
+    let mut before = tree_image(repo, repo.find_commit(plan.revisions.local)?.tree_id())?;
+    // Plans name leaves only. Apply their moves and deletions before
+    // checking writes; additions may reuse a vacated name.
+    for operation in operations {
+        match operation {
+            Operation::Delete { source } => {
+                before.remove(source).ok_or_else(invalid)?;
+            }
+            Operation::Move {
+                source,
+                destination,
+            } => {
+                let entry = before.remove(source).ok_or_else(invalid)?;
+                if before.insert(destination.clone(), entry).is_some() {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    for (path, entry) in before {
+        if after.get(&path) != Some(&entry)
+            && !(writes.contains(&path)
+                && matches!(
+                    (entry, after.get(&path)),
+                    (Some((_, 0o100644)), Some(Some((_, 0o100644))))
+                ))
         {
             return Err(invalid());
         }
-        Ok(witness)
     }
-
-    fn message(&self) -> Result<String> {
-        let json = serde_json::to_string(self).map_err(|_| invalid())?;
-        if json.len() > MAX_WITNESS_BYTES {
-            return Err(invalid());
-        }
-        Ok(format!("{ADDITION_MESSAGE}{json}"))
-    }
-
-    pub(crate) fn commit_body(&self, tree: Oid, local: Oid, incoming: Oid) -> Result<String> {
-        let identity = "Situate <content@situate.invalid> 0 +0000";
-        Ok(format!(
-            "tree {tree}\nparent {local}\nparent {incoming}\nauthor {identity}\ncommitter {identity}\n\n{}",
-            self.message()?
-        ))
-    }
-
-    pub(crate) fn verify(
-        &self,
-        repo: &Repository,
-        local: Oid,
-        incoming: Oid,
-        tree: Oid,
-        projection: Oid,
-    ) -> Result<()> {
-        if repo.find_commit(projection)?.tree_id() != tree
-            || *self
-                != Self::replay(
-                    repo,
-                    local,
-                    incoming,
-                    projection,
-                    &self.label,
-                    self.identity_projection.is_some(),
-                    !self.writes.is_empty(),
-                )?
+    for (blob, source) in layout.blobs {
+        if let BlobSource::Generated(bytes) = source
+            && verified_blob(repo, blob)?.content() != bytes.as_ref()
         {
             return Err(invalid());
         }
-        Ok(())
     }
-
-    pub(super) fn replay(
-        repo: &Repository,
-        local: Oid,
-        incoming: Oid,
-        projection: Oid,
-        label: &str,
-        regenerate_ids: bool,
-        include_writes: bool,
-    ) -> Result<Self> {
-        // These planning and naming rules determine the v1 witness.
-        portable_name(label)?;
-        if paths::validate_portable_path(label)?.len() != 1 {
-            return Err(invalid());
-        }
-        let plan = plan_conflicts(repo, local, repo, incoming)?;
-        let choices = automatic_choices(repo, repo, &plan, label).map_err(|_| invalid())?;
-        let writes = if include_writes {
-            proven_writes(repo, repo, &plan)?
-        } else {
-            Default::default()
+    let mut copies = Vec::new();
+    for resolution in choices {
+        let Choice::KeepBoth { incoming_name } = resolution.choice else {
+            continue;
         };
-        let (layout, _, preserves_local) =
-            reviewed_layout(repo, repo, &plan, &choices, regenerate_ids, &writes)
-                .map_err(|_| invalid())?;
-        if !preserves_local
-            || tree_image(repo, repo.find_commit(projection)?.tree_id())? != layout.image
-        {
+        let row = &plan.entries[resolution.entry];
+        let Proposal::Review(reason) = &row.proposal else {
+            return Err(invalid());
+        };
+        let (primary, copy) =
+            named_copy(resolution.entry, row, reason, &incoming_name).map_err(|_| invalid())?;
+        let source = row.incoming.version().ok_or_else(invalid)?;
+        if copies.len() == MAX_COPIES {
             return Err(invalid());
         }
-        for (blob, source) in layout.blobs {
-            if let BlobSource::Generated(bytes) = source
-                && verified_blob(repo, blob)?.content() != bytes.as_ref()
-            {
-                return Err(invalid());
-            }
-        }
-        let mut copies = Vec::new();
-        for resolution in choices {
-            let Choice::KeepBoth { incoming_name } = resolution.choice else {
-                continue;
-            };
-            let row = &plan.entries[resolution.entry];
-            let Proposal::Review(reason) = &row.proposal else {
-                return Err(invalid());
-            };
-            let (primary, copy) =
-                named_copy(resolution.entry, row, reason, &incoming_name).map_err(|_| invalid())?;
-            let source = row.incoming.version().ok_or_else(invalid)?;
-            if copies.len() == MAX_COPIES {
-                return Err(invalid());
-            }
-            copies.push(ResolvedCopy {
-                incoming_source_path: source.path.clone(),
-                primary_path: primary.path.clone(),
-                copy_path: copy.path,
-            });
-        }
-        copies.sort_unstable_by(|a, b| a.incoming_source_path.cmp(&b.incoming_source_path));
-        if copies
-            .windows(2)
-            .any(|pair| pair[0].incoming_source_path == pair[1].incoming_source_path)
-        {
-            return Err(invalid());
-        }
-        Ok(Self {
-            projection: projection.to_string(),
-            label: label.to_owned(),
-            copies,
-            identity_projection: layout
-                .rewrote_identities
-                .then_some(IdentityProjection::TaskIdsV1),
-            writes: writes.into_iter().collect(),
-        })
+        copies.push(ResolvedCopy {
+            incoming_source_path: source.path.clone(),
+            primary_path: primary.path.clone(),
+            copy_path: copy.path,
+        });
     }
+    copies.sort_unstable_by(|a, b| a.incoming_source_path.cmp(&b.incoming_source_path));
+    if copies
+        .windows(2)
+        .any(|pair| pair[0].incoming_source_path == pair[1].incoming_source_path)
+    {
+        return Err(invalid());
+    }
+    Ok((copies, writes.into_iter().collect()))
 }
 
 #[derive(Debug)]

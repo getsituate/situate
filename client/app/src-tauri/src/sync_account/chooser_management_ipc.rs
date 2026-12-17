@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn chooser_requires_explicit_opaque_selection_and_no_path_or_key() {
         let owner = json!({"account": Uuid::new_v4(), "device": Uuid::new_v4()});
-        let request = json!({"action":"list", "email":"fixture@example.test"});
+        let request = json!({"action":"lookup", "email":"fixture@example.test"});
         let copy = Uuid::new_v4();
         for invalid in [
             json!({"action":"manage", "owner":owner, "request":request}),

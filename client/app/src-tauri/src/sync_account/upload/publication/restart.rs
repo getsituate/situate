@@ -96,7 +96,7 @@ impl RestartStage {
         let submission = self.genesis_submission(&pending)?;
         let predecessor = self.genesis_log(&submission)?;
         let (scope, device) = scope_for(self.staged)?;
-        let (entry, prepared) = sign_publication(
+        let (entry, prepared, _) = sign_publication(
             NewPublication {
                 operation,
                 predecessor,

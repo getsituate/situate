@@ -41,6 +41,9 @@ use super::{
     setup::exchange::{ExactHead, Integrated, fingerprint},
 };
 
+#[cfg(target_os = "macos")]
+pub(super) mod git;
+
 #[derive(Debug)]
 pub(crate) enum ReconstructionError {
     Inventory,
@@ -68,7 +71,7 @@ pub(crate) struct DetachedWorkspace {
     #[cfg(test)]
     pub(crate) checkpoint: LogPin,
     pub(crate) header: StagedWorkspaceHeader,
-    pub(crate) history: ValidatedGitHistory,
+    pub(super) history: DetachedHistory,
     pub(crate) conversations: StagedConversations,
     pub(crate) plugins: StagedPlugins,
     pub(crate) drafts: StagedDraftRecovery,
@@ -82,6 +85,36 @@ pub(crate) struct DetachedWorkspace {
     _stage: tempfile::TempDir,
     #[cfg(target_os = "macos")]
     _comparison_parent: Option<tempfile::TempDir>,
+}
+
+pub(super) enum DetachedHistory {
+    Files(Box<ValidatedGitHistory>),
+    #[cfg(target_os = "macos")]
+    Workspace(Box<git::GitWorkspace>),
+}
+
+#[cfg(target_os = "macos")]
+impl DetachedHistory {
+    pub(super) fn workspace(
+        &self,
+    ) -> Option<&situate_core::sync_git_snapshot::workspace::WorkspaceHistory> {
+        match self {
+            Self::Files(_) => None,
+            Self::Workspace(git) => Some(&git.history),
+        }
+    }
+}
+
+impl std::ops::Deref for DetachedHistory {
+    type Target = ValidatedGitHistory;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Files(history) => history,
+            #[cfg(target_os = "macos")]
+            Self::Workspace(git) => git.history.files(),
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -110,6 +143,7 @@ impl AssembledRevision {
 pub(super) async fn read_installed_baseline(
     records: &Records<'_>,
     log: &situate_sync_protocol::VerifiedLog,
+    current: &situate_sync_protocol::VerifiedLog,
     key: &[u8; 32],
 ) -> Result<Integrated, RecoveryError> {
     let context = log.manifest_head().ok_or(RecoveryError::Unconfirmed)?;
@@ -125,16 +159,31 @@ pub(super) async fn read_installed_baseline(
         .map_err(|_| RecoveryError::Unconfirmed)?;
     Ok(Integrated {
         head: ExactHead::new(log.record().epoch.get(), head),
-        domains: fingerprint::manifest(inventory.manifest())?,
+        domains: if head.git_target().is_some() {
+            git::installed_domains(records, log, current, key, inventory.manifest()).await?
+        } else {
+            fingerprint::manifest(inventory.manifest())?
+        },
     })
 }
 
 #[cfg(target_os = "macos")]
 impl DetachedWorkspace {
+    pub(super) fn into_comparison(self) -> Option<(git::GitWorkspace, tempfile::TempDir)> {
+        let DetachedHistory::Workspace(git) = self.history else {
+            return None;
+        };
+        Some((*git, self._comparison_parent?))
+    }
+
     pub(crate) fn assemble(self) -> Result<AssembledRevision, ReconstructionError> {
+        let history = match self.history {
+            DetachedHistory::Files(files) => *files,
+            DetachedHistory::Workspace(git) => git.history.into_files(),
+        };
         let workspace = self.reservation.assemble(
             self.header,
-            self.history,
+            history,
             self.conversations,
             self.plugins,
             self.drafts,
@@ -160,28 +209,6 @@ impl StagedRevision {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn plugin_projection(
-        &mut self,
-    ) -> Result<sync_portable_plugins::PluginProjection, ReconstructionError> {
-        let export = self
-            .manifest
-            .exports
-            .get(2)
-            .ok_or(ReconstructionError::Inventory)?;
-        let reader = self
-            .exports
-            .get_mut(2)
-            .ok_or(ReconstructionError::Inventory)?;
-        let bytes = read_owner(&mut *reader, export.payload.byte_length)?;
-        reader.rewind()?;
-        let projection = sync_portable_plugins::projection_digests(&bytes)?;
-        if projection.wire != export.payload.digest {
-            return Err(ReconstructionError::Inventory);
-        }
-        Ok(projection)
-    }
-
-    #[cfg(target_os = "macos")]
     pub(super) fn reconstruct_for_comparison(
         self,
         recipient_app: &str,
@@ -203,11 +230,7 @@ impl StagedRevision {
         recipient_app: &str,
         expected: Option<[Digest; 4]>,
     ) -> Result<(DetachedWorkspace, bool), ReconstructionError> {
-        if !lists_every_domain(&self.manifest)
-            || !fits_domain_limits(&self.manifest)
-            || self.packs.len() != self.manifest.packs.len()
-            || self.exports.len() != 4
-        {
+        if !fits_domain_limits(&self.manifest) || self.packs.len() != self.manifest.packs.len() {
             return Err(ReconstructionError::Inventory);
         }
         #[cfg(target_os = "macos")]
@@ -219,6 +242,13 @@ impl StagedRevision {
             || self.pin.scope.account.as_bytes() != self.scope.account.as_bytes()
             || self.pin.scope.copy.as_bytes() != self.scope.copy.as_bytes()
         {
+            return Err(ReconstructionError::Inventory);
+        }
+        #[cfg(target_os = "macos")]
+        if self.head.git_target().is_some() {
+            return git::restore(self, app_data, recipient_app, expected);
+        }
+        if !lists_every_domain(&self.manifest) || self.exports.len() != 4 {
             return Err(ReconstructionError::Inventory);
         }
         #[cfg(target_os = "macos")]
@@ -267,7 +297,7 @@ impl StagedRevision {
                 #[cfg(test)]
                 checkpoint: self.checkpoint,
                 header,
-                history,
+                history: DetachedHistory::Files(Box::new(history)),
                 conversations,
                 plugins,
                 drafts,

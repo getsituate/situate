@@ -7,14 +7,59 @@ use super::{
     validate_portable_id, verify_graph, work_history, write_metadata,
 };
 
+#[path = "git_tree.rs"]
+pub(crate) mod git_tree;
+
 const MAGIC: &[u8] = b"SITUCNV2";
 const MAX_CONVERSATIONS: usize = 16_384;
 const MAX_ATTACHMENTS: usize = 16_384;
 
 pub(crate) fn capture(storage: &Storage, out: impl Write, byte_limit: u64) -> io::Result<()> {
+    capture_with(storage, out, byte_limit, Projection::Portable)
+}
+
+#[derive(Clone, Copy)]
+enum Projection {
+    Portable,
+    Checkpoint,
+    VerifyPortable,
+    VerifyCheckpoint,
+}
+
+impl Projection {
+    fn apply(self, value: &mut super::Value) -> io::Result<bool> {
+        match self {
+            Self::Portable => work_history::project(value),
+            Self::Checkpoint => work_history::checkpoint(value),
+            Self::VerifyPortable | Self::VerifyCheckpoint => Ok(false),
+        }
+    }
+
+    fn local(self) -> bool {
+        matches!(self, Self::Checkpoint | Self::VerifyCheckpoint)
+    }
+}
+
+pub(crate) fn checkpoint(storage: &Storage, out: impl Write, byte_limit: u64) -> io::Result<()> {
+    capture_with(storage, out, byte_limit, Projection::Checkpoint)
+}
+
+fn capture_with(
+    storage: &Storage,
+    out: impl Write,
+    byte_limit: u64,
+    project: Projection,
+) -> io::Result<()> {
     let root = portable_root(storage)?;
     let ids = view_ids(root.as_ref())?;
-    write_view(storage, root.as_ref(), ids.as_deref(), out, byte_limit)
+    write_view(
+        storage,
+        root.as_ref(),
+        ids.as_deref(),
+        out,
+        byte_limit,
+        project,
+    )
 }
 
 pub(super) fn view_ids(root: Option<&super::Dir>) -> io::Result<Option<Vec<String>>> {
@@ -29,7 +74,14 @@ pub(super) fn view_digest(
     byte_limit: u64,
 ) -> io::Result<[u8; 32]> {
     let mut meter = Meter::new(io::sink());
-    write_view(storage, root, ids, &mut meter, byte_limit)?;
+    write_view(
+        storage,
+        root,
+        ids,
+        &mut meter,
+        byte_limit,
+        Projection::Portable,
+    )?;
     Ok(meter.finish().1)
 }
 
@@ -45,6 +97,7 @@ fn write_view(
     ids: Option<&[String]>,
     out: impl Write,
     byte_limit: u64,
+    project: Projection,
 ) -> io::Result<()> {
     let mut out = BoundedWriter {
         out,
@@ -68,14 +121,11 @@ fn write_view(
                     identities.wire(id).to_owned()
                 })?;
             }
-            chat.write(id, &mut attachments, &mut out)?;
+            chat.write(id, &mut attachments, &mut out, project)?;
         }
         for (id, expected) in attachments {
             let attachment = read_attachment(storage, id, &expected, &mut read_budget)?;
-            out.write_all(b"A")?;
-            write_field(&mut out, attachment.id.as_bytes())?;
-            write_field(&mut out, attachment.metadata.as_bytes())?;
-            write_field(&mut out, &attachment.bytes)?;
+            write_attachment(&mut out, &attachment)?;
         }
     }
     out.write_all(b"E")
@@ -86,6 +136,81 @@ pub(crate) fn restore(source: impl Read, storage: &Storage, byte_limit: u64) -> 
     if storage.dir.entries()?.next().is_some() {
         return Err(invalid());
     }
+    decode_stream(
+        source,
+        byte_limit,
+        &mut Stage(storage),
+        Projection::VerifyPortable,
+    )
+}
+
+trait Destination {
+    fn initialize(&mut self, initialized: bool) -> io::Result<()>;
+    fn chat(
+        &mut self,
+        id: &str,
+        metadata: &str,
+        archive: Option<bool>,
+        history: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<()>;
+    fn attachment(
+        &mut self,
+        record: &Attachment,
+        reference: &super::AttachmentRef,
+    ) -> io::Result<()>;
+}
+
+struct Stage<'a>(&'a Storage);
+
+impl Destination for Stage<'_> {
+    fn initialize(&mut self, initialized: bool) -> io::Result<()> {
+        if initialized {
+            self.0
+                .conversations_directory(true)
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn chat(
+        &mut self,
+        id: &str,
+        metadata: &str,
+        archive: Option<bool>,
+        history: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let dir = self
+            .0
+            .conversation_dir(id, true)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        let file = file(&dir, "history.jsonl", true, true)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        let mut output = BufWriter::new(file);
+        history(&mut output)?;
+        output.flush()?;
+        output.get_ref().sync_all()?;
+        write_metadata(&dir, metadata, archive).map_err(io::Error::other)
+    }
+
+    fn attachment(
+        &mut self,
+        record: &Attachment,
+        reference: &super::AttachmentRef,
+    ) -> io::Result<()> {
+        self.0
+            .write_attachment_record(reference, record.metadata.as_bytes(), &record.bytes)
+            .map_err(io::Error::other)
+    }
+}
+
+fn decode_stream(
+    source: impl Read,
+    byte_limit: u64,
+    destination: &mut impl Destination,
+    verify: Projection,
+) -> io::Result<()> {
     let mut input = source.take(byte_limit.saturating_add(1));
     let mut magic = [0; MAGIC.len()];
     input.read_exact(&mut magic)?;
@@ -97,11 +222,7 @@ pub(crate) fn restore(source: impl Read, storage: &Storage, byte_limit: u64) -> 
         1 => true,
         _ => return Err(invalid()),
     };
-    if initialized {
-        storage
-            .conversations_directory(true)
-            .map_err(io::Error::other)?;
-    }
+    destination.initialize(initialized)?;
     let mut attachments = Attachments::new();
     let mut tag = byte(&mut input)?;
     let mut previous = String::new();
@@ -130,25 +251,17 @@ pub(crate) fn restore(source: impl Read, storage: &Storage, byte_limit: u64) -> 
         if length >= input.limit() {
             return Err(invalid());
         }
-        let dir = storage
-            .conversation_dir(&id, true)
-            .map_err(io::Error::other)?
-            .ok_or_else(invalid)?;
-        let history = file(&dir, "history.jsonl", true, true)
-            .map_err(io::Error::other)?
-            .ok_or_else(invalid)?;
-        let mut output = BufWriter::new(history);
-        validate_history(
-            &id,
-            &metadata,
-            Lines::new(&mut input, length),
-            &mut attachments,
-            false,
-            &mut output,
-        )?;
-        output.flush()?;
-        output.get_ref().sync_all()?;
-        write_metadata(&dir, &metadata, archive).map_err(io::Error::other)?;
+        destination.chat(&id, &metadata, archive, |output| {
+            validate_history(
+                &id,
+                &metadata,
+                Lines::new(&mut input, length),
+                &mut attachments,
+                verify,
+                output,
+            )?;
+            Ok(())
+        })?;
         previous = id;
         tag = byte(&mut input)?;
     }
@@ -168,13 +281,7 @@ pub(crate) fn restore(source: impl Read, storage: &Storage, byte_limit: u64) -> 
         if !expected.matches(&reference) {
             return Err(invalid());
         }
-        storage
-            .write_attachment_record(
-                &reference,
-                attachment.metadata.as_bytes(),
-                &attachment.bytes,
-            )
-            .map_err(io::Error::other)?;
+        destination.attachment(&attachment, &reference)?;
         previous = attachment.id;
         tag = byte(&mut input)?;
     }
@@ -239,7 +346,7 @@ impl Chat {
             &self.metadata,
             Lines::new(&mut self.history, self.length),
             attachments,
-            false,
+            Projection::VerifyPortable,
             io::sink(),
         )?;
         Ok(())
@@ -250,6 +357,7 @@ impl Chat {
         id: &str,
         attachments: &mut Attachments,
         out: &mut impl Write,
+        project: Projection,
     ) -> io::Result<()> {
         let mut measured = Meter::new(io::sink());
         let projected = validate_history(
@@ -257,18 +365,11 @@ impl Chat {
             &self.metadata,
             Lines::new(&mut self.history, self.length),
             attachments,
-            true,
+            project,
             &mut measured,
         )?;
         let (length, expected) = measured.finish();
-        out.write_all(&[b'C', archive_byte(self.archive)])?;
-        write_field(out, id.as_bytes())?;
-        write_field(out, self.metadata.as_bytes())?;
-        out.write_all(
-            &u32::try_from(length)
-                .map_err(|_| too_large())?
-                .to_be_bytes(),
-        )?;
+        write_chat_header(out, id, &self.metadata, self.archive, length)?;
         let mut output = BoundedWriter {
             out: Meter::new(out),
             remaining: length,
@@ -280,7 +381,7 @@ impl Chat {
             let mut projected = Vec::new();
             while let Some(line) = lines.next()? {
                 let mut value = parse_line(line)?;
-                let changed = work_history::project(&mut value)?;
+                let changed = project.apply(&mut value)?;
                 output.write_all(projected_bytes(line, changed, &value, &mut projected)?)?;
             }
         } else {
@@ -382,7 +483,7 @@ fn validate_history(
     metadata: &str,
     mut lines: Lines<impl Read>,
     attachments: &mut Attachments,
-    project: bool,
+    project: Projection,
     mut out: impl Write,
 ) -> io::Result<bool> {
     let mut budget = MAX_JSON_VALUES;
@@ -392,10 +493,11 @@ fn validate_history(
     let mut buffer = Vec::new();
     while let Some(line) = lines.next()? {
         let mut value = parse_line(line)?;
-        let projected = project && work_history::project(&mut value)?;
-        out.write_all(projected_bytes(line, projected, &value, &mut buffer)?)?;
+        let projected = project.apply(&mut value)?;
+        let bytes = projected_bytes(line, projected, &value, &mut buffer)?;
+        validate_line(value, &mut graph, attachments, true, project.local())?;
+        out.write_all(bytes)?;
         changed |= projected;
-        validate_line(value, &mut graph, attachments, true)?;
     }
     verify_graph(&graph, &metadata)?;
     if attachments.len() > MAX_ATTACHMENTS {
@@ -442,6 +544,30 @@ impl<W: Write> Write for Meter<W> {
     fn flush(&mut self) -> io::Result<()> {
         self.out.flush()
     }
+}
+
+fn write_attachment(out: &mut impl Write, attachment: &Attachment) -> io::Result<()> {
+    out.write_all(b"A")?;
+    write_field(out, attachment.id.as_bytes())?;
+    write_field(out, attachment.metadata.as_bytes())?;
+    write_field(out, &attachment.bytes)
+}
+
+fn write_chat_header(
+    out: &mut impl Write,
+    id: &str,
+    metadata: &str,
+    archive: Option<bool>,
+    length: u64,
+) -> io::Result<()> {
+    out.write_all(&[b'C', archive_byte(archive)])?;
+    write_field(out, id.as_bytes())?;
+    write_field(out, metadata.as_bytes())?;
+    out.write_all(
+        &u32::try_from(length)
+            .map_err(|_| too_large())?
+            .to_be_bytes(),
+    )
 }
 
 fn archive_byte(archive: Option<bool>) -> u8 {

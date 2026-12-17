@@ -71,6 +71,8 @@ pub(crate) struct StagedRevision {
     pub(super) pin: Pin,
     #[cfg(target_os = "macos")]
     pub(super) head: situate_sync_protocol::Head,
+    #[cfg(target_os = "macos")]
+    pub(super) git_targets: Vec<[u8; 20]>,
     pub(super) manifest: Manifest,
     pub(super) packs: Vec<AuthenticatedPack>,
     pub(super) exports: Vec<PayloadReader>,
@@ -194,7 +196,11 @@ pub(in crate::sync_account) fn open_inventory<'a>(
     let inventory = AuthenticatedInventory::open(context, key, bytes, &policy)
         .map_err(DownloadError::Manifest)?;
     let manifest = inventory.manifest();
-    if !lists_every_domain(manifest) {
+    if context.git_target().is_some() {
+        if manifest.packs.len() > super::portable::MAX_GIT_PACKS {
+            return Err(DownloadError::IncompleteInventory);
+        }
+    } else if !lists_every_domain(manifest) {
         return Err(DownloadError::IncompleteInventory);
     }
     if !fits_domain_limits(manifest) {
@@ -341,6 +347,8 @@ pub(in crate::sync_account) async fn stage_inventory(
             .head()
             .ok_or(DownloadError::IncompleteInventory)?
             .clone(),
+        #[cfg(target_os = "macos")]
+        git_targets: log.git_targets().to_vec(),
         manifest: manifest.clone(),
         packs,
         exports,

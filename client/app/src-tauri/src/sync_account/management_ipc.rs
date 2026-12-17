@@ -10,17 +10,6 @@ use uuid::Uuid;
     deny_unknown_fields
 )]
 pub(crate) enum Request {
-    List {
-        email: String,
-    },
-    PrepareFence {
-        email: String,
-        device_id: Uuid,
-    },
-    ConfirmFence {
-        email: String,
-        confirmation_id: Uuid,
-    },
     StartDeletion {
         email: String,
     },
@@ -57,19 +46,6 @@ pub(crate) enum Request {
 )]
 pub(crate) enum Reply {
     #[cfg(target_os = "macos")]
-    Devices {
-        copy_id: Uuid,
-        current_device_id: Uuid,
-        devices: Vec<Uuid>,
-        #[serde(flatten)]
-        names: super::records::labels::DisplayNames,
-    },
-    #[cfg(target_os = "macos")]
-    FencePrepared {
-        confirmation_id: Uuid,
-        device_id: Uuid,
-    },
-    #[cfg(target_os = "macos")]
     DeletionCode { challenge_id: Uuid, expires_at: u64 },
     #[cfg(target_os = "macos")]
     DeletionVerified { confirmation_id: Uuid },
@@ -104,7 +80,6 @@ pub(crate) struct Operation {
     rename_all_fields = "camelCase"
 )]
 enum Intent {
-    Fence { device_id: Uuid },
     Delete,
 }
 
@@ -188,36 +163,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn devices_reply_keeps_hostnames_separate_from_device_ids() {
-        let copy = Uuid::new_v4();
-        let current = Uuid::new_v4();
-        let other = Uuid::new_v4();
-        let reply = Reply::Devices {
-            copy_id: copy,
-            current_device_id: current,
-            devices: vec![other],
-            names: super::super::records::labels::DisplayNames {
-                device_names: [(other, "garden-mac.local".into())].into(),
-                ..Default::default()
-            },
-        };
-        assert_eq!(
-            serde_json::to_value(reply).unwrap(),
-            json!({
-                "kind": "devices", "copyId": copy, "currentDeviceId": current, "devices": [other],
-                "workspaceNames": {}, "deviceNames": { (other.to_string()): "garden-mac.local" },
-            })
-        );
-    }
-
     #[test]
     fn requests_cannot_supply_a_copy_or_skip_preparation() {
         let email = "tester@example.test";
         for input in [
-            json!({"action":"list", "email":email, "copyId":Uuid::new_v4()}),
-            json!({"action":"confirmFence", "email":email, "deviceId":Uuid::new_v4()}),
+            json!({"action":"lookup", "email":email, "copyId":Uuid::new_v4()}),
+            json!({"action":"confirmFence", "email":email, "confirmationId":Uuid::new_v4()}),
             json!({"action":"confirmDeletion", "email":email, "code":"123456"}),
             json!({"action":"retryOriginal", "email":email}),
         ] {

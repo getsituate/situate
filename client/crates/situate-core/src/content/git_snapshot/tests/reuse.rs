@@ -1,0 +1,244 @@
+use super::*;
+use crate::content::git_snapshot::basis::{BEFORE_RECHECK, VISITS};
+
+fn select(
+    workspace: &Path,
+    stage: &Path,
+    basis: &mut GitHistoryBasis,
+) -> Result<GitHistorySelection> {
+    VISITS.set(0);
+    GitHistoryReader::open(workspace)?.select_git_history_with_basis(stage, basis)
+}
+
+fn extension(selection: &GitHistorySelection, previous: &GitHistoryRoots) -> Vec<u8> {
+    let GitPackExtension::AddedObjects(mut pack) = selection.export_after(previous, LIMIT).unwrap()
+    else {
+        panic!("expected a Git range");
+    };
+    let mut bytes = Vec::new();
+    pack.read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn staging_reads_selected_history_without_copying_it_or_persisting_an_alternate() {
+    let (workspace, store) = fixture(&[("note.md", "original")]);
+    let stage = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let repo = Repository::init_bare(scratch.path()).unwrap();
+    let selection = store
+        .select_git_history(workspace.path(), stage.path())
+        .unwrap();
+    let tip = selection.roots().active;
+    selection.stage_workspace_files(&repo, None).unwrap();
+    assert!(repo.find_commit(tip).is_ok());
+    drop(repo);
+    let reopened = Repository::open_bare(scratch.path()).unwrap();
+    assert!(!reopened.odb().unwrap().exists(tip));
+    assert!(!scratch.path().join("objects/info/alternates").exists());
+    let review = selection.stage_for_review().unwrap();
+    let review = review.repository();
+    assert_eq!(review.head().unwrap().target(), Some(tip));
+    assert!(
+        review
+            .find_commit(tip)
+            .unwrap()
+            .tree()
+            .unwrap()
+            .get_name("note.md")
+            .is_some()
+    );
+    assert!(!review.path().join("objects/info/alternates").exists());
+}
+
+#[test]
+fn returning_reader_visits_only_the_suffix_and_keeps_each_selection_independent() {
+    let (workspace, mut store) = fixture(&[("note.md", "original")]);
+    let stage = tempfile::tempdir().unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let capture =
+        |basis: &mut GitHistoryBasis| select(workspace.path(), stage.path(), basis).unwrap();
+    for i in 0..8 {
+        fs::write(workspace.path().join("note.md"), i.to_string()).unwrap();
+        store.record_external_changes().unwrap();
+    }
+    let first = capture(&mut basis);
+    assert_eq!(VISITS.get(), 9);
+    for _ in 0..3 {
+        let unchanged = capture(&mut basis);
+        assert_eq!(VISITS.get(), 0);
+        assert!(Arc::ptr_eq(&first.range, &unchanged.range));
+    }
+    fs::write(workspace.path().join("note.md"), "original").unwrap();
+    store.record_external_changes().unwrap();
+    let edit = capture(&mut basis);
+    assert_eq!(VISITS.get(), 1);
+    let added = extension(&edit, first.roots());
+    assert_eq!(&added[8..12], &1u32.to_be_bytes());
+    store.create_text("next.md", "new").unwrap();
+    let current = capture(&mut basis);
+    assert_eq!(VISITS.get(), 1);
+    let full = GitHistoryReader::open(workspace.path())
+        .unwrap()
+        .select_git_history(stage.path())
+        .unwrap();
+    assert_eq!(
+        extension(&current, edit.roots()),
+        extension(&full, edit.roots())
+    );
+    assert_eq!(
+        extension(&current, first.roots()),
+        extension(&full, first.roots())
+    );
+    let staged = stage_local_history(current.export(LIMIT).unwrap(), stage.path(), LIMIT).unwrap();
+    assert_eq!(
+        staged.repository().head().unwrap().target(),
+        Some(current.roots().active)
+    );
+    assert_eq!(extension(&edit, first.roots()), added);
+}
+
+#[test]
+fn importing_new_objects_does_not_invalidate_the_reviewed_preimage() {
+    let (workspace, store) = fixture(&[("note.md", "local")]);
+    let staging = tempfile::tempdir().unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let initial = select(workspace.path(), staging.path(), &mut basis).unwrap();
+    store.repo.blob(b"incoming").unwrap();
+    assert!(store.git_selection_is_current(&initial).unwrap());
+    std::fs::write(workspace.path().join("note.md"), "edited").unwrap();
+    assert!(!matches!(
+        store.git_selection_is_current(&initial),
+        Ok(true)
+    ));
+}
+
+#[test]
+fn unobserved_edit_and_save_between_selection_and_recheck_cannot_escape() {
+    let (workspace, mut store) = fixture(&[("note.md", "before")]);
+    let stage = tempfile::tempdir().unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let capture = |basis: &mut GitHistoryBasis| select(workspace.path(), stage.path(), basis);
+    let initial = capture(&mut basis).unwrap();
+    let path = workspace.path().join("note.md");
+    fs::write(&path, "outside").unwrap();
+    assert!(capture(&mut basis).is_err());
+    assert_eq!(VISITS.get(), 0);
+    fs::write(&path, "before").unwrap();
+    capture(&mut basis).unwrap();
+    BEFORE_RECHECK.set(Some(Box::new(move || {
+        fs::write(path, "during").unwrap();
+        store.record_external_changes().unwrap();
+    })));
+    assert!(capture(&mut basis).is_err());
+    assert_eq!(VISITS.get(), 0);
+    let saved = capture(&mut basis).unwrap();
+    assert_ne!(saved.roots(), initial.roots());
+    assert_eq!(VISITS.get(), 2);
+}
+
+#[test]
+fn replacement_of_a_historical_blob_with_restored_mtime_is_rejected() {
+    let (workspace, mut store) = fixture(&[("note.md", "first")]);
+    let stage = tempfile::tempdir().unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let old = store
+        .repo
+        .head()
+        .unwrap()
+        .peel_to_tree()
+        .unwrap()
+        .get_name("note.md")
+        .unwrap()
+        .id();
+    fs::write(workspace.path().join("note.md"), "other").unwrap();
+    store.record_external_changes().unwrap();
+    let replacement = store
+        .repo
+        .head()
+        .unwrap()
+        .peel_to_tree()
+        .unwrap()
+        .get_name("note.md")
+        .unwrap()
+        .id();
+    let initial = select(workspace.path(), stage.path(), &mut basis).unwrap();
+    let loose = |id: Oid| {
+        let hex = id.to_string();
+        store
+            .repo
+            .path()
+            .join("objects")
+            .join(&hex[..2])
+            .join(&hex[2..])
+    };
+    let target = loose(old);
+    let time = fs::metadata(&target).unwrap().modified().unwrap();
+    fs::remove_file(&target).unwrap();
+    let mut file = fs::File::create(&target).unwrap();
+    file.write_all(&fs::read(loose(replacement)).unwrap())
+        .unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    let reader = GitHistoryReader::open(workspace.path()).unwrap();
+    assert!(!reader.git_selection_is_current(&initial).unwrap());
+    assert!(select(workspace.path(), stage.path(), &mut basis).is_err());
+    assert!(initial.export(LIMIT).is_err());
+}
+
+#[test]
+fn suffix_cannot_report_an_interrupted_operation_without_a_boundary() {
+    let (workspace, store) = fixture(&[]);
+    let stage = tempfile::tempdir().unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let previous = select(workspace.path(), stage.path(), &mut basis).unwrap();
+    let parent = store.repo.find_commit(previous.roots().active).unwrap();
+    git_storage::commit_fact(
+        &store.repo,
+        &store.history_dir,
+        &parent.tree().unwrap(),
+        &[&parent],
+        "interrupted",
+        Fact::Interrupted,
+    )
+    .unwrap();
+    assert!(select(workspace.path(), stage.path(), &mut basis).is_err());
+    assert_eq!(VISITS.get(), 1);
+}
+
+#[test]
+fn rollback_and_object_directory_replacement_require_fresh_validation() {
+    let (workspace, mut store) = fixture(&[("note.md", "first")]);
+    let stage = tempfile::tempdir().unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let capture =
+        |basis: &mut GitHistoryBasis| select(workspace.path(), stage.path(), basis).unwrap();
+    let first = capture(&mut basis);
+    fs::write(workspace.path().join("note.md"), "second").unwrap();
+    store.record_external_changes().unwrap();
+    let later = capture(&mut basis);
+    assert_eq!(VISITS.get(), 1);
+    store
+        .repo
+        .reference(ACTIVE_REF, first.roots().active, true, "rollback")
+        .unwrap();
+    fs::write(workspace.path().join("note.md"), "first").unwrap();
+    let rollback = capture(&mut basis);
+    assert_eq!(VISITS.get(), 1);
+    assert!(matches!(
+        rollback.export_after(later.roots(), LIMIT).unwrap(),
+        GitPackExtension::NeedsFullPack
+    ));
+    let objects = store.repo.path().join("objects");
+    let previous = store.repo.path().join("previous-objects");
+    fs::rename(&objects, &previous).unwrap();
+    fs::create_dir(&objects).unwrap();
+    for entry in previous.read_dir().unwrap() {
+        let entry = entry.unwrap();
+        fs::rename(entry.path(), objects.join(entry.file_name())).unwrap();
+    }
+    capture(&mut basis);
+    assert_eq!(VISITS.get(), 1);
+    capture(&mut basis);
+    assert_eq!(VISITS.get(), 0);
+}

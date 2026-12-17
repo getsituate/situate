@@ -3,6 +3,13 @@ use crate::plugins::{self, drafts, runtime, sources, storage};
 use serde_json::{Value, json};
 use std::fs;
 
+#[path = "tests/git.rs"]
+mod git;
+#[path = "tests/shared.rs"]
+mod shared;
+#[path = "tests/workspace.rs"]
+mod workspace;
+
 const ID: &str = "sample";
 const DRAFT: &str = "1a2b3c4d-1111-4111-8111-111111111111";
 const ATTEMPT: &str = "1a2b3c4d-2222-4222-8222-222222222222";
@@ -333,6 +340,7 @@ fn release_shaped_storage_reopens_without_applying_activation() {
     assert_ne!(portable, original_bundle);
     assert_eq!(portable_projection(&original_bundle).unwrap(), portable);
     assert_eq!(portable_projection(&portable).unwrap(), portable);
+    let portable = git::round_trip(&portable);
     let portable_stage = reconstruct(&portable, parent.path()).unwrap();
     assert!(!portable_stage.path().join("activation").exists());
     let staged = reconstruct(&original_bundle, parent.path()).unwrap();
@@ -514,7 +522,7 @@ fn schedules_and_run_history_reopen_without_copying_the_device_registry() {
     }
     let stream = Stream::scheduled(device.id);
     store::save_progress(root.path(), ID, "daily", stream, &progress).unwrap();
-    let package = capture(root.path()).unwrap();
+    let package = git::round_trip(&capture_portable(root.path()).unwrap());
     let restored = reconstruct(&package, staging.path()).unwrap();
     let target = workspace();
     restored
@@ -607,7 +615,7 @@ fn preserves_valid_migration_refs_and_requires_proof_before_omitting_a_retained_
         .map(Result::unwrap)
         .find(|entry| entry.file_name().to_string_lossy().starts_with("deleted-"))
         .unwrap();
-    let bundle = capture(source_root.path()).unwrap();
+    let bundle = git::round_trip(&capture_portable(source_root.path()).unwrap());
     let parent = temp();
     let restored = reconstruct(&bundle, parent.path()).unwrap();
     let receiving_marker = restored.path().join("plugins/sample/.situate");

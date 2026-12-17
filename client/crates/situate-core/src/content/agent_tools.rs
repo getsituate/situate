@@ -212,7 +212,7 @@ mod tests {
                 std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
                 std::fs::write(&lock, "locked").unwrap();
             } else {
-                super::super::git_storage::FAIL_REF_SYNC.set(Some(1));
+                super::super::git_storage::FAIL_REF_SYNC.set(Some(0));
             }
             let outcome = store.agent_write("note.md", Some(&before.revision), "agent text");
             if external {

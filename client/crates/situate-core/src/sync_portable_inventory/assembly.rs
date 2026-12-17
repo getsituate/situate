@@ -16,7 +16,8 @@ use std::{
 
 mod installation;
 pub use installation::{
-    InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder, recover_installation,
+    DownloadBinding, InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder,
+    current_download, published_installation, recover_installation,
     retire_unpublished_installation,
 };
 
@@ -249,6 +250,10 @@ impl WorkspaceReservation {
             Ok(_) => return Err(invalid("Invalid staged plugin directory").into()),
         }
         // Received drafts have no proven binding to a file in the new workspace.
+        crate::plugins::import_workspace_sources(
+            marker,
+            &self.path().join(WORKSPACE).join(UNPUBLISHED_MARKER),
+        )?;
         drafts.retain_in_workspace(marker)?;
         marker.create_dir("drafts")?;
         durable_storage::sync_directory(&marker.open_dir_nofollow("drafts")?)?;

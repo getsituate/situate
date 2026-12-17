@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+#[cfg(target_os = "macos")]
 use zeroize::Zeroizing;
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -42,6 +43,7 @@ pub(crate) enum Reply {
         copy: Uuid,
         preview: Uuid,
     },
+    #[cfg(target_os = "macos")]
     RecoveryKey {
         successor: Uuid,
         confirmation: Uuid,
@@ -69,6 +71,7 @@ pub(crate) enum Reply {
     Cancelled,
 }
 
+#[cfg(target_os = "macos")]
 fn serialize_key<S: serde::Serializer>(key: &str, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(key)
 }

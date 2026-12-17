@@ -368,9 +368,7 @@ fn validate_record(metadata: &Metadata) -> io::Result<()> {
     Ok(())
 }
 
-pub(in crate::sync_account) fn attach_restored(
-    installed: &InstalledAdmission<'_>,
-) -> io::Result<()> {
+fn restored_record(installed: &InstalledAdmission<'_>) -> io::Result<(BindingStore, Binding)> {
     installed.verify()?;
     let pin = installed.pin();
     let location = installed.location().map_err(io::Error::other)?;
@@ -397,6 +395,20 @@ pub(in crate::sync_account) fn attach_restored(
         },
     };
     record.owner()?;
+    Ok((store, record))
+}
+
+pub(in crate::sync_account) fn matches_restored(
+    installed: &InstalledAdmission<'_>,
+) -> io::Result<bool> {
+    let (store, record) = restored_record(installed)?;
+    Ok(store.load()?.as_ref() == Some(&record))
+}
+
+pub(in crate::sync_account) fn attach_restored(
+    installed: &InstalledAdmission<'_>,
+) -> io::Result<()> {
+    let (store, record) = restored_record(installed)?;
     match store.load()? {
         Some(existing) if existing == record => (),
         Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),

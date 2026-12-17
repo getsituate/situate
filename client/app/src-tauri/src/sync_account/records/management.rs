@@ -61,11 +61,7 @@ impl Records<'_> {
         request: CopyManagementRequest,
         bytes: Vec<u8>,
     ) -> Result<CopyManagementReply, RecordError> {
-        if !matches!(
-            request,
-            CopyManagementRequest::Fence { .. } | CopyManagementRequest::Delete { .. }
-        ) || request.encode() != bytes
-        {
+        if !matches!(request, CopyManagementRequest::Delete { .. }) || request.encode() != bytes {
             return Err(RecordError::InvalidInput);
         }
         self.management_exchange(request, bytes, true).await

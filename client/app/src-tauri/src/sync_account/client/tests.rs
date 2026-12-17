@@ -8,6 +8,7 @@ use tokio::{
 
 use super::*;
 
+mod sessions;
 mod tls;
 #[cfg(target_os = "macos")]
 mod workspace_smoke;
@@ -738,6 +739,36 @@ async fn refuses_redirect_and_caps_responses_even_with_no_declared_length() {
 }
 
 #[tokio::test]
+async fn sign_in_throttling_only_exposes_a_single_bounded_retry_delay() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = TestVault(dir.path().to_owned());
+    let (client, listener) = setup(b"worktree-a").await;
+    for (header, expected) in [
+        ("1", Some(1)),
+        ("3600", Some(3600)),
+        ("0", None),
+        ("3601", None),
+        ("+4", None),
+        ("5\r\nRetry-After: 6", None),
+        ("invalid", None),
+    ] {
+        let (result, _) = exchange(
+            client.execute(dir.path(), &vault, request_code(ADDRESS)),
+            async {
+                Call::receive(&listener, "email-code").await.send(&format!(
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {header}\r\nConnection: close\r\n\r\n{BEARER}"
+                )).await;
+            },
+        ).await;
+        let mut failure = json!({"message": "native.unavailable", "reason": "throttled"});
+        if let Some(seconds) = expected {
+            failure["retryAfterSeconds"] = json!(seconds);
+        }
+        assert_eq!(serde_json::to_value(result.unwrap_err()).unwrap(), failure);
+    }
+}
+
+#[tokio::test]
 async fn classifies_status_without_forwarding_server_error_content() {
     let dir = tempfile::tempdir().unwrap();
     let vault = TestVault(dir.path().to_owned());
@@ -746,7 +777,13 @@ async fn classifies_status_without_forwarding_server_error_content() {
         ("400 Bad Request", Reason::InvalidInput, "invalidInput"),
         ("408 Request Timeout", Reason::Timeout, "timeout"),
         ("409 Conflict", Reason::Conflict, "conflict"),
-        ("429 Too Many Requests", Reason::Throttled, "throttled"),
+        (
+            "429 Too Many Requests",
+            Reason::Throttled {
+                retry_after_seconds: None,
+            },
+            "throttled",
+        ),
         (
             "503 Service Unavailable",
             Reason::Unavailable,

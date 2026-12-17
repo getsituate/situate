@@ -15,8 +15,61 @@ use super::{
     scheduling::store::{DEVICES_DIR, portable as schedules},
 };
 
+#[cfg(target_os = "macos")]
+mod choice;
+mod git;
+pub(crate) mod shared;
+
 const MAX_ENTRIES: usize = 8192;
 const MAX_BYTES: usize = 12 * 1024 * 1024;
+// Ordinary package entries keep their existing bound. Additional loose Git
+// objects consume the same storage budget, including their paths and indexes.
+const OBJECT_OVERHEAD: usize = 256;
+const RECORD_CEILING: usize = MAX_ENTRIES + MAX_BYTES / OBJECT_OVERHEAD;
+
+struct EntryBudget {
+    ordinary: usize,
+    bytes: usize,
+}
+
+impl EntryBudget {
+    fn new() -> Self {
+        Self {
+            ordinary: MAX_ENTRIES,
+            bytes: MAX_BYTES,
+        }
+    }
+
+    fn reserve(&mut self, index: usize, path: &str, directory: bool) -> io::Result<()> {
+        let object = !directory
+            && path
+                .split_once("/.situate/history.git/objects/")
+                .is_some_and(|(_, name)| {
+                    let Some((prefix, suffix)) = name.split_once('/') else {
+                        return false;
+                    };
+                    history::entry(&["objects", prefix, suffix], false)
+                });
+        if !object {
+            self.ordinary = self
+                .ordinary
+                .checked_sub(1)
+                .ok_or_else(|| invalid("Too many plugin entries"))?;
+        }
+        if index >= MAX_ENTRIES {
+            self.charge(OBJECT_OVERHEAD)?;
+        }
+        Ok(())
+    }
+
+    fn charge(&mut self, size: usize) -> io::Result<()> {
+        self.bytes = self
+            .bytes
+            .checked_sub(size)
+            .ok_or_else(|| invalid("Portable plugin storage exceeds limits"))?;
+        Ok(())
+    }
+}
 const MAX_INFLATED: usize = 64 * 1024 * 1024;
 const MAX_FILE: u64 = 2 * MAX_TEXT;
 
@@ -43,12 +96,23 @@ pub(crate) enum ExistingPluginChange {
 impl<'de> Deserialize<'de> for Records {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
         Budget::new(Limits {
-            records: MAX_ENTRIES,
+            records: RECORD_CEILING,
             bytes: MAX_BYTES,
         })
-        .list()
+        .list::<Entry>()
         .deserialize(decoder)
-        .map(Self)
+        .and_then(|entries| {
+            let mut budget = EntryBudget::new();
+            for (index, entry) in entries.iter().enumerate() {
+                budget
+                    .reserve(index, &entry.path, entry.bytes.is_none())
+                    .map_err(D::Error::custom)?;
+                if let Some(data) = &entry.bytes {
+                    budget.charge(data.len()).map_err(D::Error::custom)?;
+                }
+            }
+            Ok(Self(entries))
+        })
     }
 }
 
@@ -324,6 +388,53 @@ impl Records {
         Ok(successor.then(|| ExistingPluginChange::Source { id: id.into() }))
     }
 
+    pub(crate) fn restore_source(
+        mut self,
+        selection: &sources::PackageRevision,
+        history: &Records,
+    ) -> io::Result<Self> {
+        for entry in self.0.iter().chain(&history.0) {
+            if classify(&entry.path, entry.bytes.is_none())? != Kind::Portable {
+                return Err(invalid("Expected inactive plugin records"));
+            }
+        }
+        let id = &selection.plugin_id;
+        let prefix = format!("plugins/{id}/code/");
+        let matches = |plugin: &str, incarnation: &str| {
+            plugin == id && selection.incarnation.as_deref() == Some(incarnation)
+        };
+        let mut clean = false;
+        let files = self
+            .0
+            .iter()
+            .map(|e| (e.path.as_str(), e.bytes.as_deref()))
+            .collect();
+        self.validate_with_source_history(|plugin, incarnation, repo, head| {
+            if matches(plugin, incarnation) {
+                clean = matches_code_tree(repo, head, &files, &prefix)?;
+            }
+            Ok(())
+        })?;
+        if !clean {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let mut restored = false;
+        history.validate_with_source_history(|plugin, incarnation, repo, _| {
+            if matches(plugin, incarnation) {
+                // The validated package ODB contains only this installation's
+                // reachable commits, never another owner's workspace objects.
+                self.replace_code(repo, &selection.revision, &prefix)?;
+                restored = true;
+            }
+            Ok(())
+        })?;
+        if !restored {
+            return Err(invalid("Missing plugin revision"));
+        }
+        self.validate()?;
+        Ok(self)
+    }
+
     pub(crate) fn install_schedule_change(
         dir: &Dir,
         previous: &[u8],
@@ -341,7 +452,30 @@ impl Records {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
+    pub(crate) fn matches_staged_package(&self, dir: &Dir, id: &str) -> io::Result<bool> {
+        if !self.package_contains_only_portable_entries(dir, id)? {
+            return Ok(false);
+        }
+        let prefix = format!("plugins/{id}");
+        let mut observed = Vec::new();
+        let mut deleted = HashSet::new();
+        let mut remaining = EntryBudget::new();
+        scan(
+            dir,
+            &prefix,
+            &mut observed,
+            &mut remaining,
+            &mut deleted,
+            true,
+        )?;
+        observed.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        let prefix = format!("{prefix}/");
+        Ok(deleted.is_empty()
+            && observed
+                .iter()
+                .eq(self.0.iter().filter(|e| e.path.starts_with(&prefix))))
+    }
+
     pub(crate) fn package_contains_only_portable_entries(
         &self,
         dir: &Dir,
@@ -362,7 +496,30 @@ impl Records {
                 {
                     continue;
                 }
-                if !paths.contains(path.as_str()) || !(metadata.is_file() || metadata.is_dir()) {
+                let template =
+                    path.split_once("/.situate/history.git/")
+                        .is_some_and(|(_, name)| {
+                            (name == shared::SHARED && metadata.is_file() && metadata.len() == 0)
+                                || matches!(
+                                    name,
+                                    "info"
+                                        | "hooks"
+                                        | "objects/info"
+                                        | "objects/pack"
+                                        | "refs/tags"
+                                        | "description"
+                                        | "hooks/README.sample"
+                                        | "info/exclude"
+                                )
+                                || name.strip_prefix("objects/").is_some_and(|s| {
+                                    s.len() == 2
+                                        && metadata.is_dir()
+                                        && s.bytes().all(|b| b.is_ascii_hexdigit())
+                                })
+                        });
+                if (!paths.contains(path.as_str()) && !template)
+                    || !(metadata.is_file() || metadata.is_dir())
+                {
                     return Ok(false);
                 }
                 if metadata.is_dir() && !check(&dir.open_dir_nofollow(name)?, &path, paths)? {
@@ -376,7 +533,8 @@ impl Records {
     }
 
     pub(crate) fn capture(root: &Path, include_activation: bool) -> io::Result<Self> {
-        let root = storage::workspace(&std::path::absolute(root)?).map_err(io::Error::other)?;
+        let workspace = std::path::absolute(root)?;
+        let root = storage::workspace(&workspace).map_err(io::Error::other)?;
         let marker = root.open_dir_nofollow(".situate")?;
         let mut plugins = false;
         for entry in marker.entries()? {
@@ -409,7 +567,8 @@ impl Records {
                 path: "plugins".into(),
                 bytes: None,
             });
-            let mut remaining = MAX_BYTES;
+            let mut remaining = EntryBudget::new();
+            remaining.reserve(0, "plugins", true)?;
             let mut deleted = HashSet::new();
             scan(
                 &required,
@@ -419,6 +578,7 @@ impl Records {
                 &mut deleted,
                 include_activation,
             )?;
+            records.normalize_histories(&marker, &workspace.join(".situate"))?;
             records.0.sort_unstable_by(|a, b| a.path.cmp(&b.path));
             if !deleted.is_empty() {
                 records.validate_with_source_history(|id, _, repo, head| {
@@ -451,23 +611,23 @@ impl Records {
     ) -> io::Result<()> {
         let mut files = BTreeMap::new();
         let mut folded = HashSet::new();
-        let mut bytes = 0usize;
+        let mut budget = EntryBudget::new();
         let mut previous = "";
         for Entry { path, bytes: data } in &self.0 {
             let kind = classify(path, data.is_none())?;
             if matches!(kind, Kind::Local | Kind::Lock)
                 || path.as_str() <= previous
                 || !folded.insert(path.to_ascii_lowercase())
-                || files.len() == MAX_ENTRIES
                 || path
                     .rsplit_once('/')
                     .is_some_and(|(parent, _)| files.get(parent) != Some(&None))
             {
                 return Err(invalid("Invalid portable plugin entries"));
             }
+            budget.reserve(files.len(), path, data.is_none())?;
             if let Some(data) = data {
-                bytes = bytes.saturating_add(data.len());
-                if data.len() as u64 > MAX_FILE || bytes > MAX_BYTES {
+                budget.charge(data.len())?;
+                if data.len() as u64 > MAX_FILE {
                     return Err(invalid("Portable plugin storage exceeds limits"));
                 }
             }
@@ -475,6 +635,21 @@ impl Records {
             previous = path;
         }
         validate_records(&files, &mut inspect)
+    }
+
+    pub(crate) fn contains_revision(&self, id: &str, revision: &str) -> io::Result<bool> {
+        if !sources::valid_revision(revision) {
+            return Err(invalid("Invalid plugin revision"));
+        }
+        let oid = git2::Oid::from_str(revision).map_err(io::Error::other)?;
+        let mut found = false;
+        self.validate_with_source_history(|plugin, _, repo, _| {
+            if plugin == id {
+                found = repo.find_commit(oid).is_ok();
+            }
+            Ok(())
+        })?;
+        Ok(found)
     }
 
     pub(crate) fn write_to_fresh_stage(&self, stage: &Dir) -> io::Result<()> {
@@ -508,7 +683,6 @@ impl Records {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn matches_code_tree(
     repo: &git2::Repository,
     revision: git2::Oid,
@@ -548,7 +722,11 @@ fn matches_code_tree(
     let mut entries = 0;
     tree.walk(git2::TreeWalkMode::PreOrder, |_, _| {
         entries += 1;
-        git2::TreeWalkResult::Ok
+        if entries > matched {
+            git2::TreeWalkResult::Skip
+        } else {
+            git2::TreeWalkResult::Ok
+        }
     })
     .map_err(io::Error::other)?;
     Ok(matched == entries)
@@ -735,7 +913,7 @@ fn scan(
     dir: &Dir,
     prefix: &str,
     records: &mut Vec<Entry>,
-    remaining: &mut usize,
+    remaining: &mut EntryBudget,
     deleted: &mut HashSet<String>,
     include_activation: bool,
 ) -> io::Result<()> {
@@ -765,6 +943,17 @@ fn scan(
             deleted.insert((*id).into());
             continue;
         }
+        if name == shared::SHARED && prefix.ends_with("/.situate/history.git") {
+            if !metadata.is_file() || metadata.len() != 0 {
+                return Err(invalid("Invalid plugin history binding"));
+            }
+            remaining.reserve(records.len(), &path, false)?;
+            records.push(Entry {
+                path,
+                bytes: Some(Vec::new()),
+            });
+            continue;
+        }
         match classify(&path, metadata.is_dir())? {
             Kind::Activation if !include_activation => continue,
             Kind::Local if name == "credentials.json" => continue,
@@ -778,9 +967,7 @@ fn scan(
             Kind::Lock => return Err(invalid("Unrecognized plugin history lock")),
             _ => {}
         }
-        if records.len() >= MAX_ENTRIES {
-            return Err(invalid("Too many plugin entries"));
-        }
+        remaining.reserve(records.len(), &path, metadata.is_dir())?;
         if metadata.is_dir() {
             if path.ends_with("/.situate/history.git") {
                 let lock = dir.symlink_metadata("content.lock")?;
@@ -808,8 +995,8 @@ fn scan(
                     return Err(invalid("Unsupported plugin file mode"));
                 }
             }
-            let bytes = read(dir, name, MAX_FILE.min(*remaining as u64))?;
-            *remaining -= bytes.len();
+            let bytes = read(dir, name, MAX_FILE.min(remaining.bytes as u64))?;
+            remaining.charge(bytes.len())?;
             records.push(Entry {
                 path,
                 bytes: Some(bytes),
@@ -867,6 +1054,31 @@ mod tests {
             .deserialize(&mut decoder)?;
         decoder.end()?;
         Ok(entries)
+    }
+
+    #[test]
+    fn loose_history_entries_consume_storage_without_displacing_package_entries() {
+        let mut budget = EntryBudget::new();
+        for i in 0..MAX_ENTRIES {
+            budget
+                .reserve(i, "plugins/sample/data/item", false)
+                .unwrap();
+        }
+        let name = format!("plugins/sample/.situate/history.git/objects/ff/{:038x}", 1);
+        assert!(
+            budget
+                .reserve(MAX_ENTRIES, "plugins/sample/data/next", false)
+                .is_err()
+        );
+        assert!(budget.reserve(MAX_ENTRIES, &name, true).is_err());
+        assert!(
+            budget
+                .reserve(MAX_ENTRIES, &format!("{name}0"), false)
+                .is_err()
+        );
+        budget.charge(MAX_BYTES - OBJECT_OVERHEAD).unwrap();
+        budget.reserve(MAX_ENTRIES, &name, false).unwrap();
+        assert!(budget.reserve(MAX_ENTRIES + 1, &name, false).is_err());
     }
 
     #[test]

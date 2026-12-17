@@ -163,7 +163,11 @@ fn migration_rewrites_the_active_revision_without_activating_editable_code() {
     .unwrap();
 
     let prepare = || {
-        situate_migrations::prepare_with_plugin_history(root, sources::migrate_manifest_revision)
+        situate_migrations::prepare_with_history(
+            root,
+            sources::migrate_manifest_revision,
+            crate::workspace_history::migrate,
+        )
     };
     let original_state = fs::read(&marker).unwrap();
     let error =

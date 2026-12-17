@@ -1,4 +1,4 @@
-use super::history_records::{Envelope, Fact, MAX_COMMITS, Operation, below, invalid};
+use super::history_records::{Envelope, Fact, Operation, below, invalid};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -168,10 +168,96 @@ pub(super) fn completed_with_budget(
     remaining: &mut usize,
 ) -> Result<Option<Operation>> {
     let record = Envelope::read(commit)?;
-    let Fact::Completed { boundary } = record.fact else {
+    validate_completion(repo, commit, &record.fact, remaining)
+}
+
+impl<'repo> HistoryCommit<'repo> {
+    pub(super) fn operations(&self) -> &[Operation] {
+        match &self.fact {
+            Fact::Merge { operations, .. } => operations,
+            _ => self.operation.as_slice(),
+        }
+    }
+
+    pub(super) fn prior_path(&self, path: &str) -> Option<String> {
+        for operation in self.operations() {
+            if let Operation::Move {
+                source,
+                destination,
+            } = operation
+                && below(path, destination)
+            {
+                return Some(format!("{source}{}", &path[destination.len()..]));
+            }
+        }
+        if self
+            .operations()
+            .iter()
+            .any(|op| matches!(op, Operation::Delete { source } if below(path, source)))
+        {
+            return None;
+        }
+        Some(path.to_owned())
+    }
+
+    // Conflict replay runs over admitted parents. Re-entering their merges
+    // would recursively expand the entire graph for each new join.
+    pub(super) fn read_parent(repo: &Repository, commit: git2::Commit<'repo>) -> Result<Self> {
+        let fact = Envelope::read(&commit)?.fact;
+        let operation = validate_completion(repo, &commit, &fact, &mut 100_000)?;
+        Ok(Self {
+            commit,
+            fact,
+            operation,
+        })
+    }
+
+    pub(super) fn read(repo: &Repository, commit: git2::Commit<'repo>) -> Result<Self> {
+        Self::read_with_budget(repo, commit, &mut 100_000)
+    }
+
+    fn read_with_budget(
+        repo: &Repository,
+        commit: git2::Commit<'repo>,
+        remaining: &mut usize,
+    ) -> Result<Self> {
+        let fact = Envelope::read(&commit)?.fact;
+        if matches!(fact, Fact::Merge { .. }) {
+            super::sync_conflicts::apply::retention::addition::verify(repo, &commit)?;
+        }
+        let operation = validate_completion(repo, &commit, &fact, remaining)?;
+        Ok(Self {
+            commit,
+            fact,
+            operation,
+        })
+    }
+}
+
+fn validate_completion(
+    repo: &Repository,
+    commit: &git2::Commit<'_>,
+    fact: &Fact,
+    remaining: &mut usize,
+) -> Result<Option<Operation>> {
+    if let Some(operation) = super::history_records::direct_write(commit)? {
+        if !matches!(fact, Fact::Change) {
+            return Err(invalid());
+        }
+        super::tree_facts::validate_operation_tree(
+            repo,
+            commit.parent(0)?.tree_id(),
+            commit.tree_id(),
+            &operation,
+            &[],
+            remaining,
+        )?;
+        return Ok(Some(operation));
+    }
+    let Fact::Completed { boundary } = fact else {
         return Ok(None);
     };
-    if commit.parent_count() != 1 || commit.parent_id(0)?.to_string() != boundary {
+    if commit.parent_count() != 1 || commit.parent_id(0)?.to_string() != *boundary {
         return Err(invalid());
     }
     let parent = commit.parent(0)?;
@@ -197,40 +283,63 @@ pub(super) fn completed_with_budget(
     Ok(Some(operation))
 }
 
-pub(super) fn validated_history_from<'repo>(
+fn metadata_size(commit: &git2::Commit<'_>) -> Result<usize> {
+    commit
+        .raw_header_bytes()
+        .len()
+        .checked_add(commit.message_bytes().len())
+        .ok_or_else(invalid)
+}
+
+fn visit_history<'repo>(
     repo: &'repo Repository,
     mut commit: git2::Commit<'repo>,
-    remaining: &mut usize,
-) -> Result<Vec<HistoryCommit<'repo>>> {
-    let mut commits = Vec::new();
-    let mut metadata = 0usize;
+    mut budget: TraceBudget<'_>,
+    mut visit: impl FnMut(HistoryCommit<'repo>, &mut usize) -> Result<()>,
+) -> Result<()> {
     loop {
-        if commits.len() >= MAX_COMMITS {
-            return Err(invalid());
-        }
-        metadata = metadata
-            .checked_add(commit.message_bytes().len())
-            .ok_or_else(invalid)?;
-        if metadata > MAX_METADATA {
-            return Err(invalid());
-        }
-        let operation = completed_with_budget(repo, &commit, remaining)?;
-        let fact = Envelope::read(&commit)?.fact;
-        let parent = if commit.parent_count() == 1 {
-            Some(commit.parent(0)?)
+        budget.charge(&commit)?;
+        let mut step = 100_000;
+        let remaining = match &mut budget {
+            TraceBudget::Single => &mut step,
+            TraceBudget::Bulk { remaining, .. } => &mut **remaining,
+        };
+        let entry = HistoryCommit::read_with_budget(repo, commit, remaining)?;
+        let parent = if entry.commit.parent_count() != 0 {
+            Some(entry.commit.parent(0)?)
         } else {
             None
         };
-        commits.push(HistoryCommit {
-            commit,
-            fact,
-            operation,
-        });
+        visit(entry, remaining)?;
         let Some(parent) = parent else {
-            return Ok(commits);
+            return Ok(());
         };
         commit = parent;
     }
+}
+
+#[cfg(test)]
+pub(super) fn validated_history_from<'repo>(
+    repo: &'repo Repository,
+    commit: git2::Commit<'repo>,
+    remaining: &mut usize,
+) -> Result<Vec<HistoryCommit<'repo>>> {
+    let mut commits = Vec::new();
+    let mut metadata_remaining = MAX_METADATA;
+    visit_history(
+        repo,
+        commit,
+        TraceBudget::Bulk {
+            remaining,
+            metadata_remaining: &mut metadata_remaining,
+            resume: false,
+        },
+        |entry, _| {
+            commits.push(entry);
+            Ok(())
+        },
+    )?;
+    Ok(commits)
 }
 
 pub(super) enum Continuity {
@@ -248,28 +357,35 @@ pub(super) fn trace_step(
     next: Option<&Fact>,
     completed: Option<&Operation>,
 ) -> Result<Continuity> {
-    match fact {
-        Fact::Boundary { operation, .. } => {
-            let paired = matches!(next, Some(Fact::Completed { boundary }) if boundary == &commit.id().to_string());
-            return Ok(if !paired && operation.affects(current) {
-                Continuity::Uncertain
-            } else {
-                Continuity::Present
-            });
-        }
-        Fact::Completed { .. } => match completed.ok_or_else(invalid)? {
+    if let Fact::Boundary { operation, .. } = fact {
+        let paired = matches!(next, Some(Fact::Completed { boundary }) if boundary == &commit.id().to_string());
+        return Ok(if !paired && operation.affects(current) {
+            Continuity::Uncertain
+        } else {
+            Continuity::Present
+        });
+    }
+    let operations = match fact {
+        Fact::Completed { .. } => std::slice::from_ref(completed.ok_or_else(invalid)?),
+        Fact::Merge { operations, .. } => operations.as_slice(),
+        _ => &[],
+    };
+    // Merge sources all name entries in the first parent. A destination
+    // must not be interpreted again as another operation's source.
+    for operation in operations {
+        match operation {
             Operation::Move {
                 source,
                 destination,
             } if below(current, source) => {
                 *current = format!("{destination}{}", &current[source.len()..]);
+                break;
             }
             Operation::Delete { source } if below(current, source) => {
                 return Ok(Continuity::Deleted);
             }
             _ => {}
-        },
-        _ => {}
+        }
     }
     match commit.tree()?.get_path(Path::new(current)) {
         Ok(entry) if supported_mode(entry.filemode(), directory) => Ok(Continuity::Present),
@@ -307,20 +423,63 @@ impl ContentStore {
     pub(super) fn validated_revision(&self, revision: &str) -> Result<git2::Commit<'_>> {
         self.admit_lineage()?;
         let commit = self.repo.find_commit(Oid::from_str(revision)?)?;
+        // A plugin source commit can have the same envelope as an ordinary
+        // file edit. Only file roots, never ODB membership, confer access.
+        let belongs = |tip| -> Result<bool> {
+            Ok(tip == commit.id() || self.repo.graph_descendant_of(tip, commit.id())?)
+        };
+        if !belongs(
+            super::git_storage::file_head(&self.repo)?
+                .peel_to_commit()?
+                .id(),
+        )? {
+            let roots = super::git_snapshot::read_roots(&self.repo, &self.history_dir)?;
+            let mut retained = false;
+            for (_, tip) in roots.retained {
+                if belongs(tip)? {
+                    retained = true;
+                    break;
+                }
+            }
+            if !retained {
+                return Err(invalid());
+            }
+        }
         completed_operation(&self.repo, &commit)?;
         Ok(commit)
     }
 
+    // Local scans release each commit after the visitor returns. Bound one
+    // revision at a time; callers retaining the entire graph use a shared budget.
+    pub(super) fn visit_local_history<'repo>(
+        &'repo self,
+        visit: impl FnMut(HistoryCommit<'repo>, &mut usize) -> Result<()>,
+    ) -> Result<()> {
+        self.admit_lineage()?;
+        visit_history(
+            &self.repo,
+            super::git_storage::file_head(&self.repo)?.peel_to_commit()?,
+            TraceBudget::Single,
+            visit,
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn validated_history(&self) -> Result<Vec<HistoryCommit<'_>>> {
         self.validated_history_with_budget(&mut 100_000)
     }
 
+    #[cfg(test)]
     pub(super) fn validated_history_with_budget(
         &self,
         remaining: &mut usize,
     ) -> Result<Vec<HistoryCommit<'_>>> {
         self.admit_lineage()?;
-        validated_history_from(&self.repo, self.repo.head()?.peel_to_commit()?, remaining)
+        validated_history_from(
+            &self.repo,
+            super::git_storage::file_head(&self.repo)?.peel_to_commit()?,
+            remaining,
+        )
     }
 
     /// Resolves a live Git-anchored path without decoding its bytes or writing history.
@@ -351,16 +510,64 @@ impl ContentStore {
         anchor: &str,
         directory: bool,
     ) -> Result<Option<String>> {
-        let mut metadata_remaining = MAX_METADATA;
-        self.resolve_entry_path_with_budget(
-            path,
-            anchor,
-            directory,
-            &mut 100_000,
-            &mut metadata_remaining,
-        )
+        self.resolve_path(path, anchor, directory, &mut TraceBudget::Single)
     }
 
+    // A structural reversal can affect every child of a directory. Replay
+    // the common suffix once, keeping the path of each original occupant.
+    pub(super) fn verify_reversal_paths(
+        &self,
+        anchor: &str,
+        paths: Vec<(String, bool)>,
+    ) -> Result<()> {
+        if let [(path, directory)] = paths.as_slice() {
+            return match self.resolve_entry_path(path, anchor, *directory)? {
+                Some(current) if current == *path => Ok(()),
+                _ => Err(ContentError::InvalidReview),
+            };
+        }
+        self.admit_lineage()?;
+        if paths.is_empty()
+            || paths.len() > MAX_ENTRIES
+            || self.history_dir.try_exists(super::text_writes::INTENT)?
+        {
+            return Err(ContentError::InvalidReview);
+        }
+        for (path, _) in &paths {
+            validate_path(path)?;
+        }
+        let active = super::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let mut current = paths.clone();
+        let mut remaining = TRACE_WORK;
+        let mut metadata_remaining = MAX_METADATA;
+        let mut window = TraceBudget::Bulk {
+            remaining: &mut remaining,
+            metadata_remaining: &mut metadata_remaining,
+            resume: true,
+        };
+        // A directory cannot be redirected through a retained file copy.
+        if !matches!(
+            trace_group(
+                &self.repo,
+                active,
+                Oid::from_str(anchor)?,
+                &mut current,
+                &mut window
+            )?,
+            Trace::Present(())
+        ) || current != paths
+        {
+            return Err(ContentError::InvalidReview);
+        }
+        for (path, directory) in paths {
+            if self.present_entry(path, directory)?.is_none() {
+                return Err(ContentError::InvalidReview);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(super) fn resolve_entry_path_with_budget(
         &self,
         path: &str,
@@ -369,36 +576,49 @@ impl ContentStore {
         remaining: &mut usize,
         metadata_remaining: &mut usize,
     ) -> Result<Option<String>> {
+        self.resolve_path(
+            path,
+            anchor,
+            directory,
+            &mut TraceBudget::Bulk {
+                remaining,
+                metadata_remaining,
+                resume: false,
+            },
+        )
+    }
+
+    fn resolve_path(
+        &self,
+        path: &str,
+        anchor: &str,
+        directory: bool,
+        budget: &mut TraceBudget<'_>,
+    ) -> Result<Option<String>> {
         self.admit_lineage()?;
         validate_path(path)?;
+        if self.history_dir.try_exists(super::text_writes::INTENT)? {
+            return Err(ContentError::History(
+                "native.content.reference.moveUncertain".into(),
+            ));
+        }
         let anchor = Oid::from_str(anchor)?;
-        let active = self.repo.head()?.peel_to_commit()?;
-        let current = match trace_to(
-            &self.repo,
-            active.clone(),
-            anchor,
-            path,
-            directory,
-            remaining,
-            metadata_remaining,
-        )? {
+        let active = super::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let current = match trace_to(&self.repo, active.clone(), anchor, path, directory, budget)? {
             Trace::Present(path) => path,
             Trace::Absent => return Ok(None),
             Trace::Foreign if !directory => {
-                let Some(path) = self.resolve_retained_copy(
-                    &active,
-                    anchor,
-                    path,
-                    remaining,
-                    metadata_remaining,
-                )?
-                else {
+                let Some(path) = self.resolve_retained_copy(&active, anchor, path, budget)? else {
                     return Ok(None);
                 };
                 path
             }
             Trace::Foreign => return Err(invalid()),
         };
+        self.present_entry(current, directory)
+    }
+
+    fn present_entry(&self, current: String, directory: bool) -> Result<Option<String>> {
         let (dir, name) = match self.parent(&current) {
             Ok(parent) => parent,
             Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
@@ -423,136 +643,316 @@ impl ContentStore {
         }
     }
 
+    pub(super) fn retained_source<'a>(
+        &self,
+        proofs: &'a super::git_snapshot::ResolvedAdditions,
+        anchor: Oid,
+    ) -> Result<Option<&'a crate::sync_git_snapshot::ResolvedAddition>> {
+        let mut selected = None;
+        for proof in proofs.values() {
+            if proof.incoming_source != anchor
+                && !self
+                    .repo
+                    .graph_descendant_of(proof.incoming_source, anchor)?
+            {
+                continue;
+            }
+            // An inner merge can also reach the anchor through its second
+            // parent. Cross the innermost first-parent bridge first.
+            let mut cursor = self.repo.find_commit(proof.incoming_source)?;
+            while cursor.id() != anchor && cursor.parent_count() != 0 {
+                cursor = cursor.parent(0)?;
+            }
+            if cursor.id() != anchor {
+                continue;
+            }
+            if selected.replace(proof).is_some() {
+                return Err(invalid());
+            }
+        }
+
+        Ok(selected)
+    }
+
     fn resolve_retained_copy(
         &self,
         active: &git2::Commit<'_>,
         anchor: Oid,
         path: &str,
-        remaining: &mut usize,
-        metadata_remaining: &mut usize,
+        budget: &mut TraceBudget<'_>,
     ) -> Result<Option<String>> {
-        let mut resolved = None;
-        for proof in self.resolved_additions_for_references()?.into_values() {
-            if active.id() != proof.projection
-                && !self
-                    .repo
-                    .graph_descendant_of(active.id(), proof.projection)?
-            {
-                continue;
-            }
+        let proofs = self.resolved_additions_for_references()?;
+        let mut anchor = anchor;
+        let mut path = path.to_owned();
+        // A retained input can itself be a prior resolution. Cross only a
+        // unique verified bridge at a time; do not infer identity from bytes.
+        for _ in 0..proofs.len() {
+            let proof = self.retained_source(&proofs, anchor)?.ok_or_else(invalid)?;
             let source = self.repo.find_commit(proof.incoming_source)?;
-            let Trace::Present(path) = trace_to(
-                &self.repo,
-                source,
-                anchor,
-                path,
-                false,
-                remaining,
-                metadata_remaining,
-            )?
-            else {
-                continue;
+            let source_path = match trace_to(&self.repo, source, anchor, &path, false, budget)? {
+                Trace::Foreign => return Err(invalid()),
+                Trace::Absent => return Ok(None),
+                Trace::Present(path) => path,
             };
-            let projected = if let Some(copy) = proof
+            path = if let Some(copy) = proof
                 .copies
                 .iter()
-                .find(|copy| copy.incoming_source_path == path)
+                .find(|copy| copy.incoming_source_path == source_path)
             {
-                &copy.copy_path
-            } else if proof.writes.binary_search(&path).is_ok() {
-                &path
+                copy.copy_path.clone()
             } else {
-                continue;
+                let Some(projected) = super::sync_conflicts::apply::retention::incoming_path(
+                    &self.repo,
+                    proof.local_predecessor,
+                    proof.incoming_source,
+                    &source_path,
+                )?
+                else {
+                    return Ok(None);
+                };
+                projected
             };
-            let landed = match trace_to(
-                &self.repo,
-                active.clone(),
-                proof.projection,
-                projected,
-                false,
-                remaining,
-                metadata_remaining,
-            )? {
-                Trace::Foreign => return Err(invalid()),
-                Trace::Absent => None,
-                Trace::Present(path) => Some(path),
-            };
-            if resolved.replace(landed).is_some() {
-                return Err(invalid());
+            anchor = proof.projection;
+            match trace_to(&self.repo, active.clone(), anchor, &path, false, budget)? {
+                Trace::Foreign => continue,
+                Trace::Absent => return Ok(None),
+                Trace::Present(path) => return Ok(Some(path)),
             }
         }
-        resolved.ok_or_else(invalid)
+        Err(invalid())
     }
 }
 
-enum Trace {
-    Present(String),
+enum Trace<T = String> {
+    Present(T),
     Absent,
     Foreign,
 }
 
+const TRACE_WORK: usize = 100_000;
+
+enum TraceBudget<'a> {
+    Single,
+    Bulk {
+        remaining: &'a mut usize,
+        metadata_remaining: &'a mut usize,
+        resume: bool,
+    },
+}
+
+impl TraceBudget<'_> {
+    fn charge(&mut self, commit: &git2::Commit<'_>) -> Result<()> {
+        self.consume(1, metadata_size(commit)?)
+    }
+
+    fn consume(&mut self, units: usize, bytes: usize) -> Result<()> {
+        if units > TRACE_WORK || bytes > MAX_METADATA {
+            return Err(invalid());
+        }
+        if let Self::Bulk {
+            remaining,
+            metadata_remaining,
+            resume,
+        } = self
+        {
+            if *resume && (**remaining < units || **metadata_remaining < bytes) {
+                std::thread::yield_now();
+                **remaining = TRACE_WORK;
+                **metadata_remaining = MAX_METADATA;
+            }
+            **remaining = remaining.checked_sub(units).ok_or_else(invalid)?;
+            **metadata_remaining = metadata_remaining.checked_sub(bytes).ok_or_else(invalid)?;
+        }
+        Ok(())
+    }
+
+    fn read<'repo>(
+        &mut self,
+        repo: &Repository,
+        commit: git2::Commit<'repo>,
+    ) -> Result<HistoryCommit<'repo>> {
+        match self {
+            Self::Single => HistoryCommit::read(repo, commit),
+            Self::Bulk {
+                remaining,
+                resume: false,
+                ..
+            } => HistoryCommit::read_with_budget(repo, commit, remaining),
+            Self::Bulk { resume: true, .. } => {
+                // A single proof must fit a full step even at a group boundary.
+                let mut available = TRACE_WORK;
+                let entry = HistoryCommit::read_with_budget(repo, commit, &mut available)?;
+                self.consume(TRACE_WORK - available, metadata_size(&entry.commit)?)?;
+                Ok(entry)
+            }
+        }
+    }
+}
+
+// Git links children to parents. Keep evenly spaced tips while walking backwards,
+// then expand one interval at a time to replay changes in chronological order.
+pub(super) struct ForwardRange {
+    tips: Vec<Oid>,
+    stride: usize,
+    len: usize,
+}
+
+impl ForwardRange {
+    pub(super) fn new() -> Self {
+        Self {
+            tips: Vec::new(),
+            stride: 1,
+            len: 0,
+        }
+    }
+
+    pub(super) fn push(&mut self, id: Oid) -> Result<()> {
+        const MAX_TIPS: usize = 1024;
+        if self.len.is_multiple_of(self.stride) {
+            if self.tips.len() == MAX_TIPS {
+                for i in 0..MAX_TIPS / 2 {
+                    self.tips[i] = self.tips[2 * i];
+                }
+                self.tips.truncate(MAX_TIPS / 2);
+                self.stride = self.stride.checked_mul(2).ok_or_else(invalid)?;
+            }
+            self.tips.push(id);
+        }
+        self.len = self.len.checked_add(1).ok_or_else(invalid)?;
+        Ok(())
+    }
+
+    pub(super) fn visit(
+        self,
+        repo: &Repository,
+        visit: &mut impl FnMut(Oid) -> Result<()>,
+    ) -> Result<()> {
+        for (index, mut id) in self.tips.into_iter().enumerate().rev() {
+            let count = self.stride.min(self.len - index * self.stride);
+            if count == 1 {
+                visit(id)?;
+            } else {
+                let mut group = Self::new();
+                group.push(id)?;
+                for _ in 1..count {
+                    id = repo.find_commit(id)?.parent_id(0)?;
+                    group.push(id)?;
+                }
+                group.visit(repo, visit)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn trace_to(
     repo: &Repository,
-    mut commit: git2::Commit<'_>,
+    commit: git2::Commit<'_>,
     anchor: Oid,
     path: &str,
     directory: bool,
-    remaining: &mut usize,
-    metadata_remaining: &mut usize,
+    budget: &mut TraceBudget<'_>,
 ) -> Result<Trace> {
-    let mut lineage = Vec::new();
-    loop {
-        if lineage.len() >= MAX_COMMITS {
-            return Err(invalid());
-        }
-        *remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
-        *metadata_remaining = metadata_remaining
-            .checked_sub(commit.message_bytes().len())
-            .ok_or_else(invalid)?;
-        let record = Envelope::read(&commit)?;
+    let mut paths = [(path.to_owned(), directory)];
+    Ok(
+        match trace_group(repo, commit, anchor, &mut paths, budget)? {
+            Trace::Present(()) => {
+                let [(path, _)] = paths;
+                Trace::Present(path)
+            }
+            Trace::Absent => Trace::Absent,
+            Trace::Foreign => Trace::Foreign,
+        },
+    )
+}
+
+fn trace_group(
+    repo: &Repository,
+    mut commit: git2::Commit<'_>,
+    anchor: Oid,
+    paths: &mut [(String, bool)],
+    budget: &mut TraceBudget<'_>,
+) -> Result<Trace<()>> {
+    let mut descendants = ForwardRange::new();
+    let mut trace = loop {
+        budget.charge(&commit)?;
         if commit.id() == anchor {
-            if matches!(record.fact, Fact::Boundary { .. }) {
+            let entry = budget.read(repo, commit)?;
+            if matches!(entry.fact, Fact::Boundary { .. }) {
                 return Err(invalid());
             }
-            let entry = commit.tree()?.get_path(Path::new(path))?;
-            if !supported_mode(entry.filemode(), directory) {
-                return Err(invalid());
+            let tree = entry.commit.tree()?;
+            budget.consume(paths.len(), 0)?;
+            for (path, directory) in paths.iter() {
+                let selected = tree.get_path(Path::new(path))?;
+                if !supported_mode(selected.filemode(), *directory) {
+                    return Err(invalid());
+                }
             }
-            completed_with_budget(repo, &commit, remaining)?;
-            break;
+            break Trace::Present(());
         }
-        if commit.parent_count() == 0 {
-            return Ok(Trace::Foreign);
+        descendants.push(commit.id())?;
+        match commit.parent_count() {
+            0 => break Trace::Foreign,
+            1 | 2 => commit = commit.parent(0)?,
+            _ => return Err(invalid()),
         }
-        let parent = commit.parent(0)?;
-        lineage.push((commit, record));
-        commit = parent;
-    }
-    lineage.reverse();
-    let mut current = path.to_owned();
-    for (index, (commit, record)) in lineage.iter().enumerate() {
-        let next = lineage.get(index + 1).map(|(_, record)| &record.fact);
-        let completed = if matches!(record.fact, Fact::Completed { .. }) {
-            completed_with_budget(repo, commit, remaining)?
-        } else {
-            None
-        };
-        match trace_step(
-            &mut current,
-            directory,
-            commit,
-            &record.fact,
-            next,
-            completed.as_ref(),
-        )? {
-            Continuity::Present => {}
-            Continuity::Deleted | Continuity::Missing => return Ok(Trace::Absent),
-            Continuity::Uncertain => {
-                return Err(ContentError::History(
-                    "native.content.reference.moveUncertain".into(),
-                ));
+    };
+
+    let path_count = paths.len();
+    let mut checked_tree = None;
+    let mut previous = None;
+    let mut advance = |entry: HistoryCommit<'_>, next: Option<&Fact>| -> Result<()> {
+        if !matches!(trace, Trace::Present(())) {
+            return Ok(());
+        }
+        // Repeated observations of an unchanged tree cannot change a path.
+        // Operation evidence still applies even when the bytes did not change.
+        if !matches!(
+            entry.fact,
+            Fact::Boundary { .. } | Fact::Completed { .. } | Fact::Merge { .. }
+        ) && checked_tree == Some(entry.commit.tree_id())
+        {
+            return Ok(());
+        }
+        if !matches!(entry.fact, Fact::Boundary { .. }) {
+            checked_tree = Some(entry.commit.tree_id());
+        }
+        for (current, directory) in paths.iter_mut() {
+            match trace_step(
+                current,
+                *directory,
+                &entry.commit,
+                &entry.fact,
+                next,
+                entry.operation.as_ref(),
+            )? {
+                Continuity::Present => {}
+                Continuity::Deleted | Continuity::Missing => {
+                    trace = Trace::Absent;
+                    break;
+                }
+                Continuity::Uncertain => {
+                    return Err(ContentError::History(
+                        "native.content.reference.moveUncertain".into(),
+                    ));
+                }
             }
         }
+        Ok(())
+    };
+    descendants.visit(repo, &mut |id| {
+        let commit = repo.find_commit(id)?;
+        budget.consume(path_count, 0)?;
+        let entry = budget.read(repo, commit)?;
+        if let Some(older) = previous.take() {
+            advance(older, Some(&entry.fact))?;
+        }
+        previous = Some(entry);
+        Ok(())
+    })?;
+    if let Some(last) = previous {
+        advance(last, None)?;
     }
-    Ok(Trace::Present(current))
+    Ok(trace)
 }

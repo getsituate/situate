@@ -6,7 +6,7 @@ digraph RestartSyncFromLocalCopy {
   locked [label="No device or recovery key\ncan unlock the synced workspace"];
   copy [label="Usable local\ncopy available?", shape=diamond, margin="0.1,0.06"];
   unavailable [label="Content cannot be recovered"];
-  select [label="Open the local workspace\nand choose Reconnect this copy"];
+  select [label="Open Synchronization settings\nand select the info button by Recovery key"];
   confirm [label="Choose Restart sync from a local copy\nand review the source folder"];
   secure [label="Save the displayed\nworkspace recovery key"];
   restart [label="Confirm the key is secured\nand start the first upload"];

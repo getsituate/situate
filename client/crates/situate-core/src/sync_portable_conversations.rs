@@ -22,6 +22,7 @@ mod fork;
 pub use addition::{ConversationAddition, confirm_conversation_addition};
 #[cfg(target_os = "macos")]
 pub use fork::ConversationFork;
+pub use stream::git_tree::{read_git_tree, write_git_tree};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

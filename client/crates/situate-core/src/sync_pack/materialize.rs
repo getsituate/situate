@@ -24,6 +24,51 @@ impl MaterializedPack {
         &self.path
     }
 
+    pub(crate) fn workspace_ranges(
+        packs: Vec<situate_sync_protocol::AuthenticatedPack>,
+        roots: &[[u8; 20]],
+        limits: super::PackPreflightLimits,
+        private: &Path,
+    ) -> io::Result<Self> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut stage = macos::empty(private, super::WORKSPACE_STORAGE_BYTES)?;
+            stage.extend_ranges(packs, roots, limits)?;
+            Ok(stage)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (packs, roots, limits, private);
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn extend_ranges(
+        &mut self,
+        packs: Vec<situate_sync_protocol::AuthenticatedPack>,
+        roots: &[[u8; 20]],
+        limits: super::PackPreflightLimits,
+    ) -> io::Result<()> {
+        self.basis.receive_ranges(&self.stage, packs, roots, limits)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn check_workspace(&self) -> io::Result<()> {
+        self.basis.check_workspace(&self.stage)
+    }
+
+    pub(super) fn verified_graph(&self) -> io::Result<&super::graph::VerifiedGraph> {
+        #[cfg(target_os = "macos")]
+        {
+            Ok(&self.basis.graph)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn remaining(
         &self,
@@ -55,7 +100,7 @@ impl fmt::Debug for MaterializedPack {
 }
 
 /// Verifies exactly the ordinary Git closure of the supplied commit IDs, then
-/// writes canonical loose objects into a fresh private bare repository. Pass the
+/// writes a locally encoded pack and index into a fresh private bare repository. Pass the
 /// active and retained commit IDs of the authenticated manifest. This does not
 /// verify Situate history records or retained ref semantics, or install refs.
 /// `private_staging` must be a stable, app-owned, owner-only directory outside

@@ -174,6 +174,8 @@ macro_rules! application_handler {
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_offer,
             #[cfg(target_os = "macos")]
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_compare,
+            #[cfg(target_os = "macos")]
+            crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_choose_source,
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,

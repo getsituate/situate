@@ -11,7 +11,14 @@ pub(super) fn capture(capture: &OpenWorkspaceCapture) -> OwnerStates {
 }
 
 pub(super) fn with_roots(capture: &OpenWorkspaceCapture, roots: &GitHistoryRoots) -> OwnerStates {
-    let [header, conversations, plugins, drafts] = capture.records.digests();
+    records(&capture.records, roots)
+}
+
+pub(in crate::sync_account) fn records(
+    records: &crate::sync_account::upload::WorkspaceRecords,
+    roots: &GitHistoryRoots,
+) -> OwnerStates {
+    let [header, conversations, plugins, drafts] = records.digests();
     OwnerStates {
         files: file_history(roots),
         header,

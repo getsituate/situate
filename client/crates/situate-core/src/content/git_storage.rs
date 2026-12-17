@@ -22,7 +22,31 @@ pub(super) fn configure(repo: Repository, directory: &Dir) -> Result<Repository>
     Ok(Repository::open_bare(path)?)
 }
 
-pub(super) fn write_object(repo: &Repository, kind: ObjectType, bytes: &[u8]) -> Result<Oid> {
+/// Before the first checkpoint (and in file-only review repositories)
+/// main itself holds the files. Afterwards writes advance the file cursor
+/// without changing the last completed workspace until every owner is ready.
+pub(crate) fn file_head(repo: &Repository) -> Result<git2::Reference<'_>> {
+    match repo.find_reference(crate::sync_git_snapshot::FILE_REF) {
+        Ok(files) => Ok(files),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(repo.head()?),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A failed first checkpoint can leave both names on the same initial
+/// file revision. Remove only that redundant cursor, never a later edit.
+pub(super) fn resume_initial_checkpoint(repo: &Repository, dir: &Dir) -> Result<()> {
+    use crate::sync_git_snapshot::{ACTIVE_REF, FILE_REF};
+    let mut files = file_head(repo)?;
+    if files.name()? == FILE_REF && files.target() == Some(repo.refname_to_id(ACTIVE_REF)?) {
+        super::history_records::Envelope::read(&files.peel_to_commit()?)?;
+        files.delete()?;
+        sync_controls(dir)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_object(repo: &Repository, kind: ObjectType, bytes: &[u8]) -> Result<Oid> {
     let oid = Oid::hash_object(kind, bytes)?;
     let database = repo.odb()?;
     if !database.exists(oid) && database.write(kind, bytes)? != oid {
@@ -31,7 +55,7 @@ pub(super) fn write_object(repo: &Repository, kind: ObjectType, bytes: &[u8]) ->
     Ok(oid)
 }
 
-pub(super) fn write_tree(repo: &Repository, builder: &mut TreeBuilder<'_>) -> Result<Oid> {
+pub(crate) fn write_tree(repo: &Repository, builder: &mut TreeBuilder<'_>) -> Result<Oid> {
     let mut entries = Vec::with_capacity(builder.len());
     builder.filter(|entry| {
         entries.push(entry.to_owned());
@@ -143,20 +167,25 @@ pub(super) fn commit_to_ref(
     let bytes = repo.commit_create_buffer(&author, &author, &message, tree, parents)?;
     let oid = write_object(repo, ObjectType::Commit, &bytes)?;
     sync_objects(directory)?;
+    crate::plugins::sync_source_objects(repo)?;
     let name = if let Some(destination) = destination {
         destination.to_owned()
     } else {
-        match repo.head() {
-            Ok(head) => head.name()?.to_owned(),
-            Err(error) if error.code() == git2::ErrorCode::UnbornBranch => repo
-                .find_reference("HEAD")?
+        if parents.is_empty() {
+            repo.find_reference("HEAD")?
                 .symbolic_target()?
                 .ok_or(ContentError::InvalidPath)?
-                .to_owned(),
-            Err(error) => return Err(error.into()),
+                .to_owned()
+        } else {
+            file_head(repo)?.name()?.to_owned()
         }
     };
     repo.reference(&name, oid, destination.is_none(), &message)?;
+    sync_published_ref(directory)?;
+    Ok(oid)
+}
+
+pub(super) fn sync_published_ref(directory: &Dir) -> Result<()> {
     #[cfg(test)]
     if FAIL_REF_SYNC.with(|failure| match failure.get() {
         Some(0) => {
@@ -171,14 +200,34 @@ pub(super) fn commit_to_ref(
     }) {
         return Err(io::Error::other("native.content.history.unavailable").into());
     }
-    sync_controls(directory)?;
-    Ok(oid)
+    sync_controls(directory)
 }
 
 pub(super) fn sync_history(directory: &Dir) -> Result<()> {
     // An unchanged retry can follow a ref update whose final flush failed.
     sync_objects(directory)?;
     sync_controls(directory)
+}
+
+// Only loose objects are written by a checkpoint. Flush the fan-out directories
+// even on a retry that reuses objects left by an interrupted first attempt.
+pub(crate) fn sync_loose_objects(directory: &Dir) -> Result<()> {
+    let objects = child_dir(directory, "objects")?;
+    let mut batch = crate::durable_storage::SyncBatch::default();
+    for entry in objects.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(name) = name.to_str()
+            && name.len() == 2
+            && name.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            batch.sync_directory(&child_dir(&objects, name)?)?;
+        }
+    }
+    batch.sync_directory(&objects)?;
+    batch.sync_directory(directory)?;
+    batch.finish()?;
+    Ok(())
 }
 
 fn sync_objects(directory: &Dir) -> Result<()> {
@@ -213,7 +262,7 @@ fn sync_object_directories(
     Ok(())
 }
 
-pub(super) fn sync_controls(directory: &Dir) -> Result<()> {
+pub(crate) fn sync_controls(directory: &Dir) -> Result<()> {
     let mut batch = crate::durable_storage::SyncBatch::default();
     for entry in directory.entries()? {
         let entry = entry?;

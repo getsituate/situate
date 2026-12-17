@@ -6,7 +6,7 @@ use situate_sync_protocol::{
     manifest::{Manifest, ManifestPolicy},
 };
 
-pub(super) const MAX_STAGED_BYTES: u64 = 1_000_000_000;
+pub(super) const MAX_STAGED_BYTES: u64 = situate_core::sync_pack::WORKSPACE_STORAGE_BYTES;
 pub(super) const WORKSPACE_HEADER: u64 = 1;
 pub(super) const CONVERSATIONS: u64 = 2;
 pub(super) const CONVERSATION_STREAM_VERSION: u64 = 2;
@@ -54,11 +54,20 @@ pub(super) fn lists_every_domain(manifest: &Manifest) -> bool {
 }
 
 pub(super) fn fits_domain_limits(manifest: &Manifest) -> bool {
+    let pack_budget = if manifest.exports.is_empty() {
+        MAX_STAGED_BYTES
+    } else {
+        PACK_LIMITS.pack_bytes
+    };
     manifest
         .packs
         .iter()
-        .try_fold(0_u64, |total, pack| total.checked_add(pack.byte_length))
-        .is_some_and(|total| total <= PACK_LIMITS.pack_bytes)
+        .all(|pack| pack.byte_length <= PACK_LIMITS.pack_bytes)
+        && manifest
+            .packs
+            .iter()
+            .try_fold(0_u64, |total, pack| total.checked_add(pack.byte_length))
+            .is_some_and(|total| total <= pack_budget)
         && manifest
             .exports
             .iter()

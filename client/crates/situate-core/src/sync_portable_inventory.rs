@@ -27,8 +27,9 @@ mod assembly;
 pub(crate) use assembly::is_private_stage;
 #[cfg(target_os = "macos")]
 pub use assembly::{
-    CompleteWorkspace, InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder,
-    WorkspaceReservation, recover_installation, retire_unpublished_installation,
+    CompleteWorkspace, DownloadBinding, InstallError, InstalledAdmission, InstalledWorkspace,
+    NewWorkspaceFolder, WorkspaceReservation, current_download, published_installation,
+    recover_installation, retire_unpublished_installation,
 };
 
 const MARKER: &str = ".situate";
@@ -135,23 +136,115 @@ pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
 /// with history. The caller must capture all other domains separately from the same
 /// closed, quiescent workspace; this record is not a complete inventory.
 pub fn capture_header(root: &Path) -> io::Result<Vec<u8>> {
+    capture_settings(root, WorkspaceHeader::read)
+}
+
+pub(crate) fn checkpoint_header(root: &Path) -> io::Result<Vec<u8>> {
+    capture_settings(root, |marker| {
+        let mut header = WorkspaceHeader::records(marker)?;
+        // Local migration metadata can carry opaque extensions. Leave them
+        // on disk; only the declared bootstrap fields belong in Git.
+        let mut compatibility: serde_json::Value =
+            serde_json::from_str(&header.compatibility).map_err(io::Error::other)?;
+        if let Some(fields) = compatibility.as_object_mut() {
+            let count = fields.len();
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "minimumReaderEpoch" | "lastAppliedMigration" | "minimumAppVersion"
+                )
+            });
+            if count != fields.len() {
+                header.compatibility = compatibility.to_string();
+            }
+        }
+        header.validate(None)?;
+        Ok(header)
+    })
+}
+
+fn capture_settings(
+    root: &Path,
+    read: fn(&Dir) -> io::Result<WorkspaceHeader>,
+) -> io::Result<Vec<u8>> {
     let root = std::path::absolute(root)?;
     let first = open_root(&root)?;
     let marker = first.open_dir_nofollow(MARKER)?;
-    let header = WorkspaceHeader::read(&marker)?;
+    let header = read(&marker)?;
     let second = open_root(&root)?;
     let current = second.open_dir_nofollow(MARKER)?;
     if identity(&first)? != identity(&second)?
         || identity(&marker)? != identity(&current)?
-        || header != WorkspaceHeader::read(&current)?
+        || header != read(&current)?
     {
         return Err(invalid("Workspace header changed during capture"));
     }
-    let bytes = serde_json::to_vec(&header).map_err(io::Error::other)?;
+    encode_header(&header)
+}
+
+fn encode_header(header: &WorkspaceHeader) -> io::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(header).map_err(io::Error::other)?;
     if bytes.len() > MAX_HEADER_BYTES {
         return Err(invalid("Workspace header exceeds byte limit"));
     }
     Ok(bytes)
+}
+
+pub fn write_git_tree(repo: &git2::Repository, bytes: &[u8]) -> io::Result<git2::Oid> {
+    if bytes.len() > MAX_HEADER_BYTES {
+        return Err(invalid("Workspace header exceeds byte limit"));
+    }
+    let header: WorkspaceHeader =
+        serde_json::from_slice(bytes).map_err(|_| invalid("Invalid workspace header"))?;
+    header.validate(None)?;
+    let records = [
+        (workspace_identity::FILE, Some(header.identity)),
+        (WORKSPACE_METADATA_FILE, Some(header.compatibility)),
+        (onboarding::FILE, header.onboarding),
+        (localization::FILE, header.localization),
+        (appearance::FILE, header.appearance),
+        (keyboard_shortcuts::FILE, header.keyboard_shortcuts),
+    ];
+    crate::sync_git_snapshot::records::write(
+        repo,
+        records
+            .iter()
+            .filter_map(|(name, value)| value.as_ref().map(|record| (*name, record.as_bytes()))),
+    )
+}
+
+pub fn read_git_tree(repo: &git2::Repository, id: git2::Oid) -> io::Result<Vec<u8>> {
+    let mut records =
+        crate::sync_git_snapshot::records::read(repo, id, 6, MAX_HEADER_BYTES, |name| {
+            Some(match name {
+                workspace_identity::FILE => workspace_identity::MAX_BYTES,
+                WORKSPACE_METADATA_FILE => WORKSPACE_METADATA_LIMIT,
+                onboarding::FILE => onboarding::MAX_BYTES,
+                localization::FILE => localization::LIMIT,
+                appearance::FILE | keyboard_shortcuts::FILE => appearance::LIMIT,
+                _ => return None,
+            } as usize)
+        })?;
+    let mut take = |name: &str| {
+        records
+            .remove(name)
+            .map(String::from_utf8)
+            .transpose()
+            .map_err(|_| invalid("Invalid workspace record encoding"))
+    };
+    let header = WorkspaceHeader {
+        version: 1,
+        identity: take(workspace_identity::FILE)?
+            .ok_or_else(|| invalid("Missing workspace identity"))?,
+        compatibility: take(WORKSPACE_METADATA_FILE)?
+            .ok_or_else(|| invalid("Missing workspace compatibility record"))?,
+        onboarding: take(onboarding::FILE)?,
+        localization: take(localization::FILE)?,
+        appearance: take(appearance::FILE)?,
+        keyboard_shortcuts: take(keyboard_shortcuts::FILE)?,
+    };
+    header.validate(None)?;
+    encode_header(&header)
 }
 
 /// The private tree has an unpublished marker, and cannot be opened as a workspace.
@@ -250,7 +343,13 @@ pub fn stage_header(
 
 impl WorkspaceHeader {
     fn read(marker: &Dir) -> io::Result<Self> {
-        let header = Self {
+        let header = Self::records(marker)?;
+        header.validate(None)?;
+        Ok(header)
+    }
+
+    fn records(marker: &Dir) -> io::Result<Self> {
+        Ok(Self {
             version: 1,
             identity: read_record(
                 marker,
@@ -266,9 +365,7 @@ impl WorkspaceHeader {
                 keyboard_shortcuts::FILE,
                 appearance::LIMIT,
             )?,
-        };
-        header.validate(None)?;
-        Ok(header)
+        })
     }
 
     fn validate(&self, recipient: Option<&str>) -> io::Result<String> {

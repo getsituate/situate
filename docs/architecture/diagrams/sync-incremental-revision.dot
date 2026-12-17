@@ -5,7 +5,7 @@ digraph IncrementalRevision {
 
   previous [label="Previous revision"];
   next [label="Revision after a note edit"];
-  base [label="Existing ciphertext\nGit packs and unchanged exports"];
+  base [label="Existing encrypted Git packs"];
   extra [label="Pack with new Git objects"];
 
   { rank=same; previous; next; }

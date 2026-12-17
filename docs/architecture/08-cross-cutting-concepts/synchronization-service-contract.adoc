@@ -1,13 +1,20 @@
 ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../diagrams
+endif::[]
 
 [[synchronization-service-contract]]
 === Synchronization service contract
 
-The official client uses the bearer-authenticated CBOR records endpoint, `POST /v1/sync/records`. Email-code sign-in and sign-out use separate account routes. The service derives the account and device from the session; client-supplied scope is not proof of identity. The records endpoint is distinct from the separate JSON and opaque byte transfer routes in the local service. See the link:{architecture-repository-root}/services/backend/src/http.rs[account routes], link:{architecture-repository-root}/services/backend/src/http/reservations.rs[records dispatcher] and link:{architecture-repository-root}/services/backend/sync-protocol[protocol code] for the implemented interface; <<synchronization-key-protocol-v1>> describes the design.
+The official client uses the bearer-authenticated CBOR records endpoint, `POST /v1/sync/records`. Email-code sign-in and sign-out use separate account routes. The service derives the account and device from the session; client-supplied scope is not proof of identity. All workspace transfers, including ciphertext uploads and downloads, use the records endpoint. See the link:{architecture-repository-root}/services/backend/src/http.rs[account routes], link:{architecture-repository-root}/services/backend/src/http/reservations.rs[records dispatcher] and link:{architecture-repository-root}/services/backend/sync-protocol[protocol code] for the implemented interface; <<synchronization-key-protocol-v1>> describes the design.
 
-Account sessions do not expire automatically. Both sign-out routes require a bearer and an empty request body. Neither changes device credentials, workspace grants or encryption keys.
+An installation can use several accounts at once (<<adr-0030>>). Both code verification and account creation require the `hostname` field, either a valid display name or explicit `null` if unavailable. The service records it only when issuing a session. A hostname is neither unique nor a credential.
+
+A successful email-code verification lets another device request a sign-in code immediately. An outstanding sign-in code has a 60-second resend interval, even if delivery fails or the user exhausts the allowed guesses. Verification for deletion or restart still requires 60 seconds since the last send. All admitted requests count toward the rolling one-hour limits of five per address and 512 per store. When either account email-code endpoint refuses a request under these limits, it returns HTTP 429 with the remaining wait in seconds in `Retry-After`. The client waits for the user to request another code.
+
+Account sessions do not expire automatically. Sign-out requires a bearer and does not change device credentials, workspace grants or encryption keys. The local and all-device routes accept only empty bodies.
 
 * `POST /v1/account/sign-out` revokes only the supplied session. A pending local sign-out stores a fingerprint, not the bearer. The client uses the matching credential from the device vault only for revocation. A 204 confirms revocation; a 401 means that credential is already unusable. A new sign-in on the same device replaces the session, so delayed requests cannot revoke the replacement. The client checks the fingerprint and credential again before cleanup.
 * `POST /v1/account/sign-out-all` revokes all current sessions for the authenticated account. A 401 does not prove that the other sessions ended. The client never retries this operation automatically.
@@ -17,7 +24,7 @@ Account sessions do not expire automatically. Both sign-out routes require a bea
 |Service operation |Implemented boundary
 
 |List and manage
-|Account-level operations can list published copies and manage grants without decrypting a workspace. A local path, workspace name or diagnostic identifier is not a server-copy binding. A new copy is reserved but not listed as available to restore until its first publication. The creator can set the workspace's display name, and a device can set its own hostname. The service stores these labels in plaintext and returns them only within the authenticated account. Local paths, synchronization content, and keys are not part of the labels. Labels are not authorization or verification evidence.
+|Account-level operations can list published copies and manage sessions without decrypting a workspace. A local path, workspace name or diagnostic identifier is not a server-copy binding. A new copy is reserved but not listed as available to restore until its first publication. The creator can set the workspace's display name, and a device can set its own hostname. The service stores these labels in plaintext and returns them only within the authenticated account. Local paths, synchronization content, and keys are not part of the labels. Labels are not authorization or verification evidence.
 
 |Admit a device
 |For an existing copy, the service checks a scoped pairing or recovery proof before admitting the recipient. The proof is not a client assertion that decryption succeeded. See <<authorizing-a-synchronization-device>>.
@@ -29,11 +36,27 @@ Account sessions do not expire automatically. Both sign-out routes require a bea
 |The service verifies a signed transition against the exact predecessor tip and current authorization, and checks that all declared units are available. An ancestor unit can be referenced again within the same copy without staging or charging it again. The transaction retains the required units and records the new head and publication outcome together. The transaction also records which ciphertext payloads the new revision no longer references. Operation receipts are scoped to the original action and caller. A changed request cannot reuse the same operation. An unrecorded result does not prove that the request is no longer in flight.
 
 |Read and protect a download
-|An unfenced workspace member can read the current revision and request a download lease for it. The lease protects the exact revision's units across later publications. An older revision cannot acquire a new lease; a reader can renew its existing unexpired lease. An account session, pending pairing envelope or live recovery challenge alone does not permit payload reads. The client must authenticate the signed chain, check the encrypted inventory and verify its local installation.
+|A signed-in workspace member can read the current revision and request a download lease for it. The lease protects the exact revision's units across later publications. An older revision cannot acquire a new lease; a reader can renew its existing unexpired lease. An account session, pending pairing envelope or live recovery challenge alone does not permit payload reads. The client must authenticate the signed chain, check the encrypted inventory and verify its local installation.
 
-|Revoke, delete or replace
-|A service fence denies later operations, including publication of previously staged ciphertext. Deletion requires fresh email verification scoped to the action and target, and separate confirmation. An explicit restart reserves a successor with new keys; authenticated cutover makes the old copy unavailable in the same transaction that publishes the successor. Until then the old copy remains current. Neither deletion nor cutover erases a device's local files.
+|Sign out, delete or replace
+|A terminated session cannot publish even previously staged ciphertext. Deletion requires fresh email verification scoped to the action and target, and separate confirmation. An explicit restart reserves a successor with new keys; authenticated cutover makes the old copy unavailable in the same transaction that publishes the successor. Until then the old copy remains current. Neither deletion nor cutover erases a device's local files.
 |===
+
+==== Published history
+
+The service orders signed entries by copy and counter. A member reads a page in the same read-only snapshot that establishes its session and access. A process can reuse a verified prefix, check its boundary and replay the suffix. It checks the admission evidence, current recovery descriptor, requested anchor and returned entries against that snapshot. A cache miss requires replay from genesis. Clients independently verify continuity from their own pins.
+
+The HTTP service uses two read-only connections for member polls, separate from the account and mutation connection. A provisional copy still needs a clock check on the writer. An authorized snapshot may finish after sign-out; the next request must authenticate again.
+
+For a published copy, a member poll without a recovery challenge can return an empty HTTP 202 while verification continues. The service checks up to 2,048 entries per step and pauses between entries after 4 MiB or one second of replay. A partial index cannot answer a request or authorize a write. It lives in memory; eviction or restart can require another replay. The client releases its session lock and repeats only the same read with the same credential. A 202 never confirms a mutation or advances a pin.
+
+A page contains at most 128 entries and must fit the response byte budget. Neither the number of earlier publications nor their combined encoded size determines whether the next publication fits. The staging count excludes published bindings but includes expired, unpublished bindings that still prevent conflicting reuse. Ciphertext quotas apply independently.
+
+The <<adr-0031,Git publication profile>> extends the signed head from three fields (revision, manifest reference and payload references) to five. It appends the previous published Git commit ID or null for the first publication, then the new commit ID. Both are raw, nonzero 20-byte Git object IDs. The first publication fixes the profile for the copy. A membership change advances the signed tip but does not change the Git base. The service can compare IDs; it cannot check the encrypted parent graph. For this profile the client requires the signed target in the encrypted manifest, at least one Git pack and no separate domain exports. New macOS copies use the five-field head. Copies created with the earlier three-field profile retain that profile.
+
+For an ordinary publication, a client with the exact verified predecessor reads forward from that pin and checks that the signed proposal appears in the returned chain. A matching receipt alone, or a reply that ends at the predecessor, cannot confirm the write. A client without a matching verified prefix replays the log from genesis.
+
+Rejections can occur during normal use when devices publish concurrently. The service admits up to eight new rejected publications per device and copy in a rolling hour, counting first publications separately. Rejections of stale genesis and recovery replacement requests and failed copy deletions have their own hourly budgets. The service keeps the original outcomes after the hour ends. Looking up an outcome, retrying an identical recorded request or committing a valid publication does not consume another rejection slot.
 
 ==== Superseded ciphertext
 
@@ -41,6 +64,54 @@ image::{architecture-diagrams-root}/sync-download-retention.svg["The current rev
 
 Publication, download lease changes and collection share a transaction lock. The collector releases only payload bytes no longer referenced by the current revision and not protected by an unexpired lease. It keeps signed log records, manifests, operation receipts and exact unit identities. Current payloads remain restorable without another device. An administrative copy deletion or restart still follows its separate access and retention contract.
 
-A client can release its own lease after durably integrating the exact revision. If it disconnects, the lease expires after 15 minutes without renewal. After expiry the client checks the current signed revision again. An already installed folder can still be confirmed against its original signed manifest. Collection does not change local workspace state or require offline devices to acknowledge a revision.
+A client can release its lease once it no longer needs the remote ciphertext. For example, an open workspace can finish checking its private local packs after releasing the lease. Release does not acknowledge installation. If it disconnects, the lease expires after 15 minutes without renewal. After expiry the client checks the current signed revision again. An already installed folder can still be confirmed against its original signed manifest. Collection does not change local workspace state or require offline devices to acknowledge a revision.
 
-See link:{architecture-repository-root}/services/backend/src/v1_staging.rs[staging], link:{architecture-repository-root}/services/backend/src/v1_publication.rs[publication] and link:{architecture-repository-root}/services/backend/src/v1_restart/cutover.rs[restart cutover]. The link:{architecture-repository-root}/services/backend/src/http/tests/reservations[service tests] cover scoped admission and management, retained data and competing or interrupted operations. Service outcomes do not establish <<synchronizing-an-open-workspace,local adoption>>.
+See link:{architecture-repository-root}/services/backend/src/sync/staging.rs[staging], link:{architecture-repository-root}/services/backend/src/sync/publication.rs[publication] and link:{architecture-repository-root}/services/backend/src/sync/restart/cutover.rs[restart cutover]. The link:{architecture-repository-root}/services/backend/src/http/tests/reservations[service tests] cover scoped admission and management, retained data and competing or interrupted operations. Service outcomes do not establish <<synchronizing-an-open-workspace,local adoption>>.
+
+[[account-session-transition]]
+==== Signed-in devices
+
+Both operations use the current bearer to identify the account and caller. Neither requires a workspace or its key.
+
+* `POST /v1/account/sessions` takes an empty body and returns `sessions`, a list of the current sign-ins with `sessionId`, `hostname` and `current`. Only the caller has `current=true`.
+* `POST /v1/account/sign-out-session` takes a JSON object with the selected `sessionId`. A 204 confirms that the service ended that session. A 409 means the selection is not a current remote session of this account. It does not disclose whether the ID belongs to another account.
+
+===== Session selection and races
+
+. List the account's current sessions, not all registered devices. Mark the caller. Give each sign-in a fresh, opaque selection ID independent of the bearer. Use this ID only for comparison, never as a credential. Return no token, token digest, device credential or pairing key. Hostnames are display metadata and can repeat.
+. Bind confirmation to the initiating account and session and the reviewed remote session. In the link:{architecture-repository-root}/services/backend/src/lib.rs[serialized write transaction], recheck the caller and delete only the matching other session of the same account. Do not select by hostname or by device ID alone. Use the existing local action for the caller. Never fall back to signing out all devices.
+. If the target signed in again between listing and confirmation, the old ID no longer matches. Refresh the list without affecting the replacement. If the reply was lost, check the exact ID again. Its absence confirms only that the reviewed session is gone, not who ended it or that the device stayed signed out. A failed check leaves the outcome unconfirmed.
+. A protected read checks the session in the same snapshot as its data. A mutation rechecks it after acquiring the write lock. Once sign-out commits, the old bearer cannot authorize another read or commit a queued write, even for already staged ciphertext. A read authorized earlier may still finish. Sign-out cannot recall a delivered grant or undo an earlier commit.
+
+The target installation learns of remote sign-out on its next authenticated request. Retire only the rejected credential, not a newer sign-in. A 401 for a previously valid bearer requires sign-in; a 403 is an authorization failure, not proof of sign-out, deletion or a network outage. Temporary unavailability does not clear a session. Preserve pending work and resolve uncertain mutations through their original operation IDs after authentication. Never infer that a failed response means a write did not happen.
+
+===== PostgreSQL model
+
+image::{architecture-diagrams-root}/sync-account-sessions.svg["One account can have many device registrations and online workspaces. Each registration has at most one current session. Signing out ends the session without changing a published workspace’s signed history."]
+
+[cols="1,3",options="header"]
+|===
+|State |Invariant
+
+|`account.devices`, `account.sessions`
+|The device credential identifies a returning registration even after sign-out. The unique account/device pair limits each registration to one session. Every link:{architecture-repository-root}/services/backend/src/account.rs[sign-in] replaces both the bearer and the selection ID.
+
+|`sync.workspaces`, `sync.workspace_log`
+|Keep the owning account and the verified roster. Do not infer membership from a session or matching email. For pairing, offer other signed-in members of this copy, not every session. A session is not evidence that the peer is online or has retained its keys. Each participant must authenticate its own requests and the grant must still match the exact attempt and signed tip.
+
+|`sync.operation_receipts`
+|Workspace receipts remain scoped to their original callers and targets. Record operation 33 is retired. Never reinterpret an old workspace block as a request to sign out an account.
+
+|`sync.restarts`, `sync.restart_members`
+|Cutover records the committed successor and the predecessor's members, including signed-out members. A returning device may need a hint. The hint cannot authorize, redirect or rebind.
+|===
+
+The link:{architecture-repository-root}/services/backend/src/schema.sql[initial schema] is incompatible with development stores that allowed per-workspace blocks. Startup rejects these stores without modifying them. Use a separate empty database rather than ignoring blocks or converting them into account-wide sign-outs. The transition does not change the portable workspace format.
+
+===== Verification cases
+
+* Sign in to two accounts in one profile. End one remote session while two of its workspaces are open. Check that the other account and the same account on a third installation continue. A closed workspace stays closed.
+* Try a session ID from another account, the caller's own ID and a stale ID after a second sign-in. None may end a session. Two registrations can share a hostname. Check the selected ID, not the name.
+* Race confirmation with a new sign-in, a queued publication and an already committed publication whose reply was lost. Keep the replacement session, reject writes under the old credential after sign-out and reconcile the earlier receipt without duplicate publication.
+* Sign back in with the same registration and intact keys. Verify existing copies independently, including unsent edits, and leave explicitly disconnected copies local. Repeat with the same email but a new registration: require pairing or workspace recovery before reading content.
+* Restart a workspace while a member is signed out. On return, show only the appropriate predecessor hint. Never publish to the successor with an old grant.

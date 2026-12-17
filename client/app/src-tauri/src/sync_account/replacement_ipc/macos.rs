@@ -127,6 +127,7 @@ pub(super) async fn dispatch<R: tauri::Runtime>(
         .map_err(|_| Failure::Inactive)?
         .map_err(|error| match error.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::InvalidData => Failure::Unavailable,
+            io::ErrorKind::WouldBlock => Failure::Busy,
             _ => Failure::Storage,
         })?;
     let _lease = binding.dispatch_lease().map_err(|_| Failure::Inactive)?;

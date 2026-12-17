@@ -110,7 +110,7 @@ impl<'a> RestartSource<'a> {
         .map_err(RebindError::Capture)?;
         let domains = fingerprint::capture(&capture.snapshot);
         let prepared = capture
-            .seal(
+            .seal_workspace(
                 SealContext {
                     scope: Scope {
                         copy: successor,
@@ -123,6 +123,7 @@ impl<'a> RestartSource<'a> {
                 },
                 data,
                 MAX_STAGED_BYTES,
+                None,
             )
             .map_err(RebindError::Capture)?;
         self.with_live(|| {

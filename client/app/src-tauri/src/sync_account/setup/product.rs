@@ -833,6 +833,7 @@ async fn first_upload<R: tauri::Runtime>(
                     }),
                     other => serde_json::json!({"kind": match other {
                         PrepareError::Capacity => "capacity",
+                        PrepareError::ProcessingLimit => "snapshot-limit",
                         PrepareError::SourceBusy => "source-busy",
                         PrepareError::SourceChanged => "source-changed",
                         PrepareError::Session(_) => "session",
@@ -848,6 +849,7 @@ async fn first_upload<R: tauri::Runtime>(
             }
             match error {
                 PrepareError::Capacity => CAPACITY,
+                PrepareError::ProcessingLimit => "syncExchange.snapshotTooLarge",
                 PrepareError::SourceBusy
                 | PrepareError::SourceChanged
                 | PrepareError::Session(_) => BUSY,

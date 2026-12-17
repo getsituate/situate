@@ -321,6 +321,139 @@ impl CompleteWorkspace {
     }
 }
 
+/// The first receive binding also identifies the device grant. Later downloads
+/// have independent pins and install receipts. Only the restore chooser follows
+/// this pointer; an open workspace always uses its own binding.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct DownloadBinding {
+    pub scope: PinScope,
+    pub previous: Option<uuid::Uuid>,
+}
+
+pub fn current_download(app_data: &Path, first: PinScope) -> io::Result<DownloadBinding> {
+    match NamespaceLease::acquire_if_present(app_data, false)? {
+        None => Ok(DownloadBinding {
+            scope: first,
+            previous: None,
+        }),
+        Some(namespace) => read_download(&namespace, first),
+    }
+}
+
+fn read_download(namespace: &NamespaceLease, first: PinScope) -> io::Result<DownloadBinding> {
+    let name = format!("download-{}", first.binding);
+    let mut file = match host::history_file_for_sync(&namespace.dir, name.as_ref()) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(DownloadBinding {
+                scope: first,
+                previous: None,
+            });
+        }
+        result => result?,
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.mode() & 0o077 != 0
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.nlink() != 1
+        || metadata.len() != 48
+    {
+        return Err(invalid("Invalid download reference"));
+    }
+    let mut bytes = [0; 48];
+    file.read_exact(&mut bytes)?;
+    let previous = uuid::Uuid::from_slice(&bytes[16..32]).map_err(io::Error::other)?;
+    let binding = uuid::Uuid::from_slice(&bytes[32..]).map_err(io::Error::other)?;
+    if bytes[..16] != first.binding.as_bytes()[..]
+        || binding == first.binding
+        || binding.is_nil()
+        || previous.is_nil()
+        || previous == binding
+    {
+        return Err(invalid("Invalid download binding"));
+    }
+    flush_directories(&[&namespace.dir])?;
+    Ok(DownloadBinding {
+        scope: PinScope { binding, ..first },
+        previous: Some(previous),
+    })
+}
+
+impl InstalledAdmission<'_> {
+    /// Select a separately secured binding only while the reviewed installation
+    /// and its pinned checkpoint are held. No existing receipt is replaced.
+    pub fn select_download(&self, first: PinScope, next: PinScope) -> io::Result<()> {
+        self.verify()?;
+        let original = self.pin().scope;
+        if original != read_download(self.namespace, first)?.scope
+            || next
+                != (PinScope {
+                    binding: next.binding,
+                    ..first
+                })
+            || next.binding == original.binding
+            || next.binding == first.binding
+        {
+            return Err(invalid("Download selection changed"));
+        }
+        let next_pin = PinStore::open_in(self.app_data_root(), next)?.try_load_preserved()?;
+        require_install_pin(&next_pin)?;
+        if next_pin.genesis_key != self.pin().genesis_key
+            || next_pin.epoch != self.pin().epoch
+            || next_pin.counter < self.pin().counter
+        {
+            return Err(invalid("Download checkpoint changed"));
+        }
+        let dir = &self.namespace.dir;
+        let stage = format!(".download-{}", uuid::Uuid::new_v4());
+        let mut options = OpenOptions::new();
+        host::private_file_options(
+            options
+                .write(true)
+                .create_new(true)
+                .follow(FollowSymlinks::No),
+        );
+        let mut file = dir.open_with(&stage, &options)?;
+        file.write_all(first.binding.as_bytes())?;
+        file.write_all(original.binding.as_bytes())?;
+        file.write_all(next.binding.as_bytes())?;
+        let mut batch = SyncBatch::default();
+        batch.sync_file(file.into_std())?;
+        batch.finish()?;
+        self.verify()?;
+        dir.rename(&stage, dir, format!("download-{}", first.binding))?;
+        flush_directories(&[dir])?;
+        self.namespace.verify()
+    }
+}
+
+/// Inspect a published tree without ever publishing a staged workspace.
+/// The caller must separately establish whether registration finished.
+pub fn published_installation(
+    app_data: &Path,
+    scope: PinScope,
+) -> std::result::Result<Option<InstalledWorkspace>, InstallError> {
+    let Some(namespace) = NamespaceLease::acquire_if_present(app_data, false)? else {
+        return Ok(None);
+    };
+    let bundle = bundle_name(scope);
+    let (pending, receipt, original) = match read_bundle(&namespace, &bundle, scope) {
+        Err(InstallError::NoPreparedInstallation) => return Ok(None),
+        result => result?,
+    };
+    if optional_directory(&pending, WORKSPACE)?.is_some() {
+        return Ok(None);
+    }
+    let target = NewWorkspaceFolder::select(&receipt.parent, &receipt.name)?;
+    if DirectoryId::read(&target.directory)? != receipt.parent_id {
+        return Err(InstallError::DestinationMismatch);
+    }
+    finish(
+        &namespace, &bundle, &pending, &receipt, &target, &original, false,
+    )
+    .map(Some)
+}
+
 /// Reconcile a previously prepared install at the same explicitly selected
 /// destination. An already published tree can be confirmed after pin advances;
 /// an unpublished tree can only be installed at the exact original pin.

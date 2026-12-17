@@ -89,10 +89,6 @@ impl PreparedWorkspace {
     }
 
     #[cfg(desktop)]
-    #[cfg_attr(
-        all(not(test), not(target_os = "macos")),
-        expect(dead_code, reason = "Open-workspace setup is currently macOS-only.")
-    )]
     pub(crate) fn validate_for_capture(&self) -> Result<(), MigrationError> {
         self._lease.validate()
     }
@@ -145,11 +141,12 @@ pub(crate) fn prepare_installation(
 ) -> Result<PreparedWorkspace, String> {
     Ok(PreparedWorkspace {
         _activation: None,
-        _lease: situate_migrations::prepare_opened_with_plugin_history(
+        _lease: situate_migrations::prepare_opened_with_history(
             installed.path(),
             installed.root(),
             installed.marker(),
             situate_core::plugins::sources::migrate_manifest_revision,
+            situate_core::workspace_history::migrate,
         )
         .map_err(localized_error)?,
     })
@@ -173,9 +170,10 @@ pub(crate) fn prepare_local(root: &std::path::Path) -> Result<PreparedWorkspace,
 }
 
 fn prepare_root(root: &std::path::Path) -> Result<WorkspaceLease, String> {
-    situate_migrations::prepare_with_plugin_history(
+    situate_migrations::prepare_with_history(
         root,
         situate_core::plugins::sources::migrate_manifest_revision,
+        situate_core::workspace_history::migrate,
     )
     .map_err(localized_error)
 }
@@ -293,7 +291,8 @@ mod tests {
         assert!(managed.join("migrations.json").is_file());
         assert!(!managed.join("localization.json").exists());
         assert!(!managed.join("native-onboarding.json").exists());
-        assert!(!managed.join("workspace.json").exists());
+        assert!(managed.join("workspace.json").is_file());
+        assert!(managed.join("history.git/refs/situate/files").is_file());
     }
 
     #[cfg(not(target_os = "ios"))]
@@ -315,7 +314,7 @@ mod tests {
 
     #[cfg(not(target_os = "ios"))]
     #[test]
-    fn opens_published_workspace_offline_without_rewriting_its_metadata() {
+    fn upgrades_published_workspace_offline_and_preserves_unknown_metadata() {
         let root = tempfile::tempdir().unwrap();
         let managed = root.path().join(".situate");
         std::fs::create_dir(&managed).unwrap();
@@ -325,7 +324,10 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         for _ in 0..2 {
             let _prepared = prepare_local(root.path()).unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let updated: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(updated["minimumReaderEpoch"], 4);
+            assert_eq!(updated["unknown"], "retained");
         }
     }
 

@@ -18,7 +18,7 @@
 mod file_kind;
 pub(crate) mod git_snapshot;
 pub use file_kind::{FileContent, classify_file};
-pub use git_snapshot::{GitHistoryReader, GitHistorySelection, GitPackExtension};
+pub use git_snapshot::{GitHistoryBasis, GitHistoryReader, GitHistorySelection, GitPackExtension};
 mod import_batch;
 pub(crate) use import_batch::read_direct_source;
 pub use import_batch::{CreateBatchOutcome, CreatedFile, PreparedFile, is_batch_manifest_path};
@@ -166,7 +166,7 @@ struct Review {
 
 mod agent_tools;
 pub use agent_tools::{ExactEdit, apply_exact_edits};
-mod git_storage;
+pub(crate) mod git_storage;
 mod history;
 #[cfg(test)]
 mod history_limits_tests;
@@ -371,7 +371,11 @@ impl ContentStore {
             } else {
                 repo
             };
-            repo.head()?.peel_to_commit()?.tree()?;
+            crate::plugins::bind_source_history(&repo, &history_path)?;
+            if observe {
+                git_storage::resume_initial_checkpoint(&repo, &directory)?;
+            }
+            git_storage::file_head(&repo)?.peel_to_commit()?.tree()?;
             repo
         } else if observe {
             initialize_history(&root, &marker, &history_path)?
@@ -444,8 +448,9 @@ impl ContentStore {
     /// their watcher/poll loop; this type does not install a filesystem watcher.
     pub fn record_external_changes(&mut self) -> Result<String> {
         self.admit_lineage()?;
+        text_writes::recover_write(&self.repo, &self.history_dir)?;
         {
-            let parent = self.repo.head()?.peel_to_commit()?;
+            let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
             let record = history_records::Envelope::read(&parent)?;
             lineage::completed_operation(&self.repo, &parent)?;
             self.sync_observed_history()?;
@@ -465,6 +470,27 @@ impl ContentStore {
             }
         }
         self.record_snapshot("native.history.externalChanges")
+    }
+
+    /// Attaches completed owner records to the last completed file revision without
+    /// observing unrelated worktree changes or changing file reference ancestry.
+    pub fn record_workspace(
+        &self,
+        snapshot: &crate::workspace_history::WorkspaceSnapshot,
+    ) -> Result<Oid> {
+        self.check_capture_binding(&snapshot.root)?;
+        sync_apply::require_no_interrupted_apply(&self.history_dir)?;
+        let roots = git_snapshot::read_roots(&self.repo, &self.history_dir)?;
+        let head = roots.active;
+        let commit = self.repo.find_commit(head)?;
+        if matches!(
+            history_records::Envelope::read(&commit)?.fact,
+            history_records::Fact::Boundary { .. }
+        ) {
+            return Err(ContentError::Busy);
+        }
+        lineage::completed_operation(&self.repo, &commit)?;
+        snapshot.install(&self.repo, &self.history_dir, head)
     }
 
     pub fn save(&mut self, path: &str, base: &TextVersion, text: &str) -> Result<SaveOutcome> {
@@ -658,20 +684,21 @@ impl ContentStore {
     /// Newest-first changes and uncertain observations, without session grouping.
     /// Internal pre-operation boundaries are not exposed as user actions.
     pub fn history(&self) -> Result<Vec<HistoryEntry>> {
-        self.validated_history()?
-            .into_iter()
-            .filter(|entry| !matches!(entry.fact, history_records::Fact::Boundary { .. }))
-            .map(|entry| {
+        let mut history = Vec::new();
+        self.visit_local_history(|entry, _| {
+            if !matches!(entry.fact, history_records::Fact::Boundary { .. }) {
                 let commit = entry.commit;
-                Ok(HistoryEntry {
+                history.push(HistoryEntry {
                     path: None,
                     deleted: false,
                     revision: commit.id().to_string(),
                     message: history_records::summary(&commit)?,
                     timestamp: commit.time().seconds(),
-                })
-            })
-            .collect()
+                });
+            }
+            Ok(())
+        })?;
+        Ok(history)
     }
 
     pub fn read_revision(&self, path: &str, revision: &str) -> Result<Vec<u8>> {
@@ -801,7 +828,7 @@ impl ContentStore {
     }
 
     fn record_file(&self, path: &str, bytes: &[u8], message: &str) -> Result<String> {
-        let parent = self.repo.head()?.peel_to_commit()?;
+        let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
         let tree_id = replace_tree_entry(
             &self.repo,
             &parent.tree()?,
@@ -865,17 +892,20 @@ impl ContentStore {
     }
 
     fn record_snapshot(&mut self, message: &str) -> Result<String> {
-        let mut blobs = HashMap::new();
-        let tree_id = snapshot_tree_cached(
+        let mut scan = observation::Scan::new()?;
+        scan_directory(
             &self.repo,
             &self.root,
             "",
             &self.observations.blobs,
-            &mut blobs,
+            &mut scan,
         )?;
-        self.observations.blobs = blobs;
+        let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let tree_id = scan.status_tree(&self.repo, &parent.tree()?, &self.observations)?;
+        self.observations.blobs = scan.blobs;
+        self.observations.directories = scan.directories;
+        self.observations.scanned_tree = Some(tree_id);
         let tree = self.repo.find_tree(tree_id)?;
-        let parent = self.repo.head()?.peel_to_commit()?;
         if parent.tree_id() == tree_id {
             self.sync_observed_history()?;
             return Ok(parent.id().to_string());
@@ -1157,6 +1187,7 @@ fn initialize_history(root: &Dir, marker: &Dir, history_path: &Path) -> Result<R
         let directory = child_dir(marker, &stage)?;
         let repo =
             git_storage::configure(Repository::init_opts(&stage_path, &options)?, &directory)?;
+        crate::plugins::bind_source_history(&repo, history_path)?;
         let tree = repo.find_tree(snapshot_tree(&repo, root)?)?;
         git_storage::commit(
             &repo,
@@ -1179,7 +1210,9 @@ fn initialize_history(root: &Dir, marker: &Dir, history_path: &Path) -> Result<R
         let _ = marker.remove_dir_all(&stage);
     }
     result?;
-    Ok(Repository::open_bare(history_path)?)
+    let repo = Repository::open_bare(history_path)?;
+    crate::plugins::bind_source_history(&repo, history_path)?;
+    Ok(repo)
 }
 
 fn publish_history(marker: &Dir, stage: &str, history_path: &Path) -> Result<()> {
@@ -1199,7 +1232,11 @@ fn child_dir(dir: &Dir, name: &str) -> io::Result<Dir> {
 fn read_file(dir: &Dir, name: &str) -> Result<(Vec<u8>, same_file::Handle)> {
     read_file_bounded(dir, name, u64::MAX)
 }
-fn read_file_bounded(dir: &Dir, name: &str, limit: u64) -> Result<(Vec<u8>, same_file::Handle)> {
+pub(crate) fn read_file_bounded(
+    dir: &Dir,
+    name: &str,
+    limit: u64,
+) -> Result<(Vec<u8>, same_file::Handle)> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     let file = dir.open_with(name, &options)?;
@@ -1376,16 +1413,18 @@ fn replace_tree_entry(
     git_storage::write_tree(repo, &mut builder)
 }
 fn snapshot_tree(repo: &Repository, dir: &Dir) -> Result<Oid> {
-    snapshot_tree_cached(repo, dir, "", &HashMap::new(), &mut HashMap::new())
+    let mut scan = observation::Scan::new()?;
+    scan_directory(repo, dir, "", &HashMap::new(), &mut scan)?;
+    scan.write_tree(repo)
 }
-fn snapshot_tree_cached(
+
+fn scan_directory(
     repo: &Repository,
     dir: &Dir,
     prefix: &str,
     previous: &HashMap<String, observation::CachedBlob>,
-    next: &mut HashMap<String, observation::CachedBlob>,
-) -> Result<Oid> {
-    let mut tree = repo.treebuilder(None)?;
+    scan: &mut observation::Scan,
+) -> Result<()> {
     for entry in dir.entries()? {
         let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
@@ -1409,21 +1448,21 @@ fn snapshot_tree_cached(
             continue;
         }
         if kind.is_dir() {
-            let oid = snapshot_tree_cached(
+            scan.directories.insert(path.clone());
+            scan_directory(
                 repo,
                 &child_dir(dir, &name)?,
                 &format!("{path}/"),
                 previous,
-                next,
+                scan,
             )?;
-            tree.insert(&name, oid, 0o040000)?;
         } else if kind.is_file() {
             if let Some(cached) = previous.get(&path) {
                 let stamp = observation::FileStamp::read(&dir.symlink_metadata(&name)?)?;
                 if cached.stamp.reusable(&stamp) {
                     // Reusing retained bytes does not authorize reading the current file.
-                    tree.insert(&name, cached.oid, cached.mode)?;
-                    next.insert(path, cached.clone());
+                    scan.stage(&path, cached.oid, cached.mode)?;
+                    scan.blobs.insert(path, cached.clone());
                     continue;
                 }
             }
@@ -1436,24 +1475,24 @@ fn snapshot_tree_cached(
                 _ => {
                     let observed = snapshot_open_blob(repo, &mut file)?;
                     if !stamp.reusable(&observation::FileStamp::read(&file.metadata()?)?) {
-                        tree.insert(&name, observed.0, observed.1)?;
+                        scan.stage(&path, observed.0, observed.1)?;
                         continue;
                     }
                     observed
                 }
             };
-            next.insert(
-                path,
+            scan.blobs.insert(
+                path.clone(),
                 observation::CachedBlob {
                     stamp,
                     oid: blob,
                     mode,
                 },
             );
-            tree.insert(&name, blob, mode)?;
+            scan.stage(&path, blob, mode)?;
         }
     }
-    git_storage::write_tree(repo, &mut tree)
+    Ok(())
 }
 fn sync_tree(dir: &Dir) -> Result<()> {
     let mut batch = crate::durable_storage::SyncBatch::default();

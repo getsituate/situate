@@ -212,13 +212,30 @@ fn source_parameters() -> Value {
         }
         variants.push(object(properties, &required));
     }
+    #[cfg(target_os = "macos")]
+    variants.push(object(
+        json!({
+            "operation":{"const":"restoreSource"},
+            "pluginId":text(64),
+            "incarnation":text(128),
+            "revision":{"type":"string","pattern":"^[a-f0-9]{40}$"},
+            "expectedRevision":{"type":"string","pattern":"^[a-f0-9]{40}$"}
+        }),
+        &[
+            "operation",
+            "pluginId",
+            "incarnation",
+            "revision",
+            "expectedRevision",
+        ],
+    ));
     json!({"type":"object","anyOf":variants})
 }
 fn is_source_operation(args: &Value) -> bool {
     matches!(
         args["operation"].as_str(),
         Some("create" | "mkdir" | "remove" | "rename" | "capture")
-    )
+    ) || (cfg!(target_os = "macos") && args["operation"] == "restoreSource")
 }
 
 fn check_properties() -> Value {
@@ -345,6 +362,8 @@ fn registrations(
     } else {
         let inspect = &mut tools[0].definition;
         inspect.description = "Inspect local plugins: list, files, read or validate. Validation is structural only. Development also supports create (new pluginId), mkdir/remove (code-relative path), rename (path and destination), and capture (record external source changes as uncertain observations). Use ordinary read/write/edit and history tools at .situate/plugins/<pluginId>/code/ for file contents. Source changes do not activate code. Credentials and runtime data are not exposed.".into();
+        #[cfg(target_os = "macos")]
+        inspect.description.push_str(" Only when the user explicitly selects an earlier revision of an inactive plugin, restoreSource records its source as a new change. Supply pluginId, incarnation and expectedRevision from capture, and the selected history revision. Never resolve a synchronization conflict with this operation.");
         let variants = inspect.parameters["anyOf"].as_array_mut().unwrap();
         variants.extend(
             source_parameters()["anyOf"]

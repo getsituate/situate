@@ -1,3 +1,5 @@
+#[cfg(desktop)]
+mod local_history;
 #[cfg(test)]
 use situate_fixtures::FixtureConversations;
 #[cfg(feature = "native-smoke")]
@@ -104,6 +106,8 @@ struct Session {
     window: String,
     files: Arc<super::files::Session>,
     operations: Arc<Mutex<u64>>,
+    #[cfg(target_os = "macos")]
+    local_changes: Arc<std::sync::atomic::AtomicU64>,
     model_check: Arc<Mutex<Option<String>>>,
     preparation: Option<Arc<crate::workspace_preparation::PreparedWorkspace>>,
     opened_at: i64,
@@ -176,6 +180,7 @@ impl AuthorizationSession {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn note_sync_change(&self) {
+        self.0.local_changes.fetch_add(1, Ordering::Release);
         self.sync_change().notify_one();
     }
 
@@ -197,7 +202,7 @@ impl AuthorizationSession {
         Ok(Path::new(&session.location.handle).canonicalize()?)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(desktop)]
     pub(crate) fn capture_at_close<T>(
         &self,
         capture: impl FnOnce(
@@ -252,6 +257,8 @@ impl AuthorizationSession {
             window: "main".into(),
             files: Arc::new(super::files::Session::default()),
             operations: Arc::new(Mutex::new(0)),
+            #[cfg(target_os = "macos")]
+            local_changes: Default::default(),
             model_check: Default::default(),
             preparation: None,
             opened_at: 0,
@@ -1150,6 +1157,10 @@ fn open_selected(
     window
         .set_title(&title)
         .map_err(|_| "native.workspace.window.presentFailed")?;
+    #[cfg(target_os = "macos")]
+    let local_changes = existing
+        .map(|index| inner.sessions[index].local_changes.clone())
+        .unwrap_or_default();
     let (files, operations, model_check, diagnostic_identity, opened_at) =
         if let Some(index) = existing {
             let session = inner.sessions.remove(index);
@@ -1187,6 +1198,8 @@ fn open_selected(
     super::localization::initialize(app, &location);
     inner.sessions.push(Session {
         diagnostic_identity,
+        #[cfg(target_os = "macos")]
+        local_changes,
         files,
         operations,
         model_check,
@@ -1221,6 +1234,10 @@ fn open_selected(
         }
     }
     if existing.is_none() {
+        #[cfg(desktop)]
+        if let Some(session) = inner.sessions.last() {
+            local_history::start(app, session);
+        }
         crate::diagnostics::workspace_event(
             app,
             inner
@@ -1319,6 +1336,14 @@ fn close_session_with_sync(
                 {
                     blocked = Some((session.window.clone(), reason));
                     return Ok(CloseOutcome::AwaitingSync);
+                }
+                // The entry window may reopen the workspace as soon as the
+                // session disappears. Finish using its store before that point.
+                #[cfg(desktop)]
+                if let Some(session) = participant
+                    && let Ok(data) = app.path().app_local_data_dir()
+                {
+                    let _ = local_history::closing(&AuthorizationSession(session.clone()), &data);
                 }
                 let mut inner = state
                     .inner
@@ -1623,6 +1648,22 @@ pub(crate) fn sync_restore_parent(
         .filter(|location| location.kind == "path")
         .map(|location| std::path::PathBuf::from(&location.handle))
         .ok_or_else(|| "native.workspace.parent.chooseAgain".into())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn known_sync_restore(
+    app: &tauri::AppHandle,
+    location: &Location,
+) -> Result<bool, String> {
+    let state = app.state::<Workspaces>();
+    let inner = state
+        .inner
+        .lock()
+        .map_err(|_| "native.workspace.state.unavailable")?;
+    if let Some(error) = &inner.error {
+        return Err(error.clone());
+    }
+    Ok(inner.registry.known.contains(location))
 }
 
 #[cfg(target_os = "macos")]
@@ -2095,6 +2136,8 @@ pub(crate) fn reopen_recovery(
     crate::plugin_actions::invalidate_scope(app, scope);
     session.files = Arc::new(super::files::Session::default());
     session.operations = Arc::new(Mutex::new(0));
+    #[cfg(desktop)]
+    local_history::start(app, session);
     session.ai_setup = onboarding;
     super::localization::initialize(app, &location);
     Ok(())
@@ -2510,7 +2553,20 @@ fn scoped_session<'a>(
 pub fn exiting(app: &tauri::AppHandle) {
     crate::ai::abort_all(app);
     if let Some(state) = app.try_state::<Workspaces>() {
-        state.quitting.store(true, Ordering::SeqCst);
+        if state.quitting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(desktop)]
+        if crate::lifecycle::ordinary_quit_pending(app) {
+            let sessions = state
+                .inner
+                .lock()
+                .map(|inner| inner.sessions.clone())
+                .unwrap_or_default();
+            for session in &sessions {
+                let _ = local_history::detached(app, session);
+            }
+        }
     }
 }
 
@@ -2540,6 +2596,8 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
                     window: (*window).to_owned(),
                     files: Arc::new(crate::files::Session::default()),
                     operations: Arc::new(Mutex::new(0)),
+                    #[cfg(target_os = "macos")]
+                    local_changes: Default::default(),
                     model_check: Default::default(),
                     preparation: None,
                     opened_at: 0,
@@ -2789,6 +2847,8 @@ mod scope_tests {
             ai_setup: false,
             opened_at: 0,
             files: Arc::new(crate::files::Session::default()),
+            #[cfg(target_os = "macos")]
+            local_changes: Default::default(),
             operations: Arc::new(Mutex::new(0)),
             model_check: Default::default(),
             preparation: None,

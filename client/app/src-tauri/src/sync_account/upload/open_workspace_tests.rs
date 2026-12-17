@@ -47,6 +47,69 @@ fn rechecks_working_files_before_packing_only_the_selected_git_objects() {
 }
 
 #[test]
+fn initial_setup_retries_only_temporary_contention_before_sealing() {
+    use crate::workspaces::sync_capture_tests::{Source, WINDOW};
+
+    let source = Source::new();
+    let mut reads = 0;
+    let result = capture_for_setup(
+        || {
+            reads += 1;
+            if reads == 1 {
+                return Err(PrepareError::SourceBusy);
+            }
+            capture_open_workspace(
+                &source.state,
+                WINDOW,
+                &source.authorization,
+                || false,
+                source.data.path(),
+            )
+        },
+        |_| {},
+    );
+    assert!(result.is_ok());
+    assert_eq!(reads, 2);
+
+    let mut waits = 0;
+    let blocked = capture_for_setup(|| Err(PrepareError::SourceBusy), |_| waits += 1);
+    assert!(matches!(blocked, Err(PrepareError::SourceBusy)));
+    assert_eq!(waits, 3);
+    let changed = capture_for_setup(|| Err(PrepareError::SourceChanged), |_| panic!());
+    assert!(matches!(changed, Err(PrepareError::SourceChanged)));
+}
+
+#[test]
+fn setup_discards_a_capture_that_overlaps_an_operation_even_when_the_bytes_match() {
+    use crate::workspaces::sync_capture_tests::{Source, WINDOW};
+    let source = std::rc::Rc::new(Source::new());
+    let writer = source.clone();
+    BEFORE_RECORDS.set(Some(Box::new(move || writer.complete_operation())));
+    let mut retries = 0;
+    let prepared = capture_for_setup(
+        || {
+            capture_open_workspace(
+                &source.state,
+                WINDOW,
+                &source.authorization,
+                || false,
+                source.data.path(),
+            )
+        },
+        |_| retries += 1,
+    )
+    .unwrap();
+    assert_eq!(retries, 1);
+    assert!(
+        prepared.stamp
+            == source
+                .state
+                .sync_capture_stamp(WINDOW, &source.authorization, || false)
+                .unwrap()
+    );
+}
+
+#[test]
 fn reading_and_saving_do_not_wait_for_paused_capture() {
     use crate::workspaces::sync_capture_tests::{Source, WINDOW};
     use std::{sync::mpsc::channel, thread, time::Duration};
