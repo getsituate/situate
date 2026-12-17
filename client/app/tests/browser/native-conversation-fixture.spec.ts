@@ -140,6 +140,63 @@ test("sending in a new chat shows the message before native acceptance", async (
   expect(await nativeRequests(page)).toHaveLength(1);
 });
 
+test("chat shows the current summary part instead of the activity comment", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState, {
+    aiConnection: connection,
+    aiModel: "gpt-4o-mini",
+    aiHoldInitialInput: true,
+  });
+  await page.goto("/");
+  const draft = page.getByRole("textbox", { name: "Message", exact: true });
+  await draft.fill("Review the garden notes");
+  await draft.press("Enter");
+  await expect(page.locator(".chat-activity")).toBeVisible();
+
+  async function request(kind: "compaction" | "main") {
+    await page.evaluate((kind) => {
+      const fixture = Reflect.get(
+        window,
+        "__nativeConversationFixture",
+      ) as NativeConversationFixture;
+      const snapshot = fixture.snapshot("garden", "legacy");
+      const events = snapshot.record.runtime!.events;
+      const sequence = (events.at(-1)?.sequence ?? 0) + 1;
+      events.push({
+        id: `request-${sequence}`,
+        runId: snapshot.actionId!,
+        sequence,
+        type: "model_intent",
+        data: { kind, requestId: String(sequence) },
+      });
+      fixture.saveRecord("garden", snapshot.record, {
+        activityComment: "Reviewing the garden notes",
+      });
+    }, kind);
+  }
+
+  const activity = page.locator(".chat-activity");
+  await request("compaction");
+  await expect(activity.locator(".comment-reveal")).toBeVisible();
+  await expect(activity.getByRole("status")).toHaveText(
+    "Summarizing chat history · Part 1",
+  );
+  await expect(activity.locator(".comment-reveal")).toHaveText(
+    "Summarizing chat history · Part 1",
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await request("compaction");
+  await expect(activity.locator(".comment-reveal")).toBeVisible();
+  await expect(activity.locator(".comment-reveal")).toHaveText(
+    "Summarizing chat history · Part 2",
+  );
+  await request("main");
+  await expect(activity.getByRole("status")).toHaveText(
+    "Reviewing the garden notes",
+  );
+});
+
 test("the starting message only appears in the queue if it remains waiting after Stop", async ({
   page,
 }) => {

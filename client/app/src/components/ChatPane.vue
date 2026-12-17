@@ -1870,7 +1870,7 @@ defineExpose({
                       v-if="chat.state.running"
                       :comment="chat.state.activityComment"
                       :starting="chat.state.submitting && !!chat.state.outgoing"
-                      :compacting="chat.state.compacting"
+                      :compaction-part="chat.state.compactionPart"
                       :suspended="
                         navigationOpen || (!!development && developmentCovered)
                       "

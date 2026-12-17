@@ -94,7 +94,7 @@
   "chat.activityProcessing": "Processing your request",
   "chat.activityOngoing": "Your request is still in progress",
   "chat.activityWaiting": "Waiting for the response",
-  "chat.compacting": "Situate is making room in this conversation",
+  "chat.compacting": "Summarizing chat history · Part {part}",
   "chat.history": "Conversation history",
   "chat.image": "Image",
   "chat.pendingRestored": "Pending messages restored to the draft.",

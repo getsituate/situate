@@ -85,7 +85,7 @@ export interface ChatState extends DictationDraft {
   recoveryFocus?: string;
   activeWork?: ActiveWorkBlock;
   toolActivity: ToolActivity[];
-  compacting: boolean;
+  compactionPart?: number;
   activityComment: string;
   activityError: unknown;
   attachmentBusy: boolean;
@@ -590,6 +590,28 @@ function recordInput(record?: ConversationRecord): ConversationInput {
     references: record?.runtime?.draftReferences ?? [],
   };
 }
+function compactionPart(snapshot: ConversationSnapshot): number | undefined {
+  if (
+    !snapshot.taskActive ||
+    snapshot.phase !== "running" ||
+    !snapshot.actionId
+  )
+    return;
+
+  // A completion ends one segment, not necessarily the whole summary.
+  let part = 0;
+  for (const event of snapshot.record.runtime?.events ?? []) {
+    if (event.runId !== snapshot.actionId) continue;
+    if (event.type === "context_compacted" || event.type === "work_block_end")
+      part = 0;
+    if (event.type !== "model_intent") continue;
+    const kind = (event.data as { kind?: string } | null)?.kind;
+    if (kind === "compaction") part++;
+    if (kind === "main") part = 0;
+  }
+  return part || undefined;
+}
+
 function nativeDraft(session: Session): ConversationInput {
   return session.client.snapshot
     ? recordInput(session.client.snapshot.record)
@@ -624,7 +646,6 @@ export function workspaceChat(
       transcript: [],
       workBlocks: [],
       toolActivity: [],
-      compacting: false,
       activityComment: "",
       activityError: "",
       attachmentBusy: false,
@@ -900,9 +921,7 @@ export function workspaceChat(
           ? (modelRequestError(snapshot.error) ??
             "ai.theResponseFailedCheckAIAccessReconnectIfYour")
           : (modelRequestError(error) ?? error);
-    current.state.compacting =
-      snapshot.taskActive &&
-      current.runtime.events.at(-1)?.type === "compaction_start";
+    current.state.compactionPart = compactionPart(snapshot);
     current.state.toolActivity = current.runtime.events
       .filter((event) => event.type === "tool_intent")
       .map((event): ToolActivity => {

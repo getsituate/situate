@@ -94,7 +94,7 @@
   "chat.activityProcessing": "Die Bearbeitung läuft",
   "chat.activityOngoing": "Deine Anfrage ist noch in Arbeit",
   "chat.activityWaiting": "Warten auf die Antwort",
-  "chat.compacting": "Situate schafft Platz in diesem Gespräch",
+  "chat.compacting": "Ich fasse den Chat zusammen · Teil {part}",
   "chat.history": "Gesprächsverlauf",
   "chat.image": "Bild",
   "chat.pendingRestored": "Ausstehende Nachrichten wurden in den Entwurf übernommen.",

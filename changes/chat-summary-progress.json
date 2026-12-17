@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-summary-progress",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-summary-progress",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Progress in long chats",
+          "paragraphs": [
+            "When Situate summarizes earlier messages, the chat shows which part it’s working on."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-summary-progress",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Fortschritt in langen Chats",
+          "paragraphs": [
+            "Wenn Situate frühere Nachrichten zusammenfasst, siehst du im Chat, welcher Teil gerade an der Reihe ist."
+          ]
+        }
+      ]
+    }
+  }
+}

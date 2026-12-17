@@ -2583,6 +2583,51 @@ test.each([
     expect(snapshot.error).toBe(error);
   },
 );
+test("summary progress follows the current run across segments and reattachment", async () => {
+  const snapshot = ensure();
+  snapshot.taskActive = true;
+  snapshot.phase = "running";
+  snapshot.actionId = "run";
+  const events = snapshot.record.runtime!.events;
+  function append(type: string, kind: string, runId = "run") {
+    const sequence = events.length + 1;
+    events.push({
+      id: String(sequence),
+      runId,
+      sequence,
+      type,
+      data: { kind },
+    });
+  }
+  append("model_intent", "compaction", "previous");
+  append("model_intent", "compaction");
+  append("model_completed", "compaction");
+  append("model_intent", "compaction");
+  append("model_completed", "comment");
+  const chat = await ready();
+  expect(chat.state.compactionPart).toBe(2);
+
+  append("model_completed", "compaction");
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBe(2);
+  append("model_intent", "main");
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBeUndefined();
+
+  append("model_intent", "compaction");
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBe(1);
+  append("context_compacted", "compaction");
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBeUndefined();
+
+  append("model_intent", "compaction");
+  snapshot.taskActive = false;
+  snapshot.phase = "interrupted";
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBeUndefined();
+});
+
 test("native wall-clock work starts retain their live monotonic age across reattachment", async () => {
   vi.useFakeTimers({ now: 100000 });
   const snapshot = ensure();
