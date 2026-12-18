@@ -192,7 +192,7 @@ test("preview serves the landing page at the root and only public assets", async
     assert.equal(response.status, 200, route);
     const body = await response.text();
     assert.ok(body.includes('<html lang="en">'));
-    assert.ok(body.includes("Put AI"));
+    assert.ok(body.includes("An AI organizer"));
     assert.ok(body.includes('class="hero"'));
     assert.ok(!body.includes("{{"), route);
     assert.equal(
@@ -359,6 +359,17 @@ test("all pages share navigation and footer in preview and static output", async
         }),
       ),
     );
+    const main = content.match(/<main\b[\s\S]*?<\/main>/)?.[0];
+    const guides = {
+      "/": ["turn-email-into-tasks", "save-an-email-draft"],
+      "/product.html": [
+        "build-your-first-plugin",
+        "connect-openai-compatible-server",
+      ],
+    };
+    for (const id of guides[route] ?? []) {
+      assert.ok(main.includes(`href="/guides/${id}.html"`), id);
+    }
     const footer = renderFooter(messages, { pathname: route });
     assert.ok(content.includes(footer));
     assert.ok(
@@ -759,7 +770,9 @@ test("landing introduces AI help, an example, setup and costs", async () => {
     "hero.secondary",
   ])
     assert.ok(hero.includes(render("{{copy}}", { copy: messages[key] })), key);
-  assert.match(hero, /notes, tasks and documents in one free app/);
+  assert.match(hero, /that adapts to you\./);
+  assert.match(hero, /Organize notes and tasks your way/);
+  assert.match(hero, /Connect an AI provider to build a custom task list/);
   assert.ok(
     hero.includes(
       'href="https://github.com/getsituate/situate">Free and open source.</a>',
@@ -895,8 +908,8 @@ test("product introduction leads with personal workflows and an illustrated requ
     ),
   ])
     assert.ok(intro.includes(render("{{copy}}", { copy: messages[key] })), key);
-  assert.match(intro, /An organization app that adapts to you\./);
-  assert.match(intro, /Tell it how you work/);
+  assert.match(intro, /Keep tasks in your notes\./);
+  assert.match(intro, /build a view you can reuse/);
   assert.match(intro, /<ul class="product-benefits" role="list">/);
   assert.equal([...intro.matchAll(/<h2>/g)].length, 3);
   assert.deepEqual(
@@ -1106,7 +1119,7 @@ test("static build removes retired pages and emits the landing page at the root"
     await build(destination);
     const content = await readFile(join(destination, "index.html"), "utf8");
     assert.ok(!content.includes("{{"));
-    assert.ok(content.includes("Put AI"));
+    assert.ok(content.includes("An AI organizer"));
     assert.ok(content.includes('class="hero"'));
     const files = await readdir(destination);
     for (const absent of [

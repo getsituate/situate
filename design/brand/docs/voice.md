@@ -33,7 +33,7 @@ Chat responses start from the same clarity but may use specialist vocabulary and
 3. Explain AI assistance or extensibility when it helps explain how the work happens.
 4. State limits, choices, or uncertainty where they affect the decision.
 
-The positioning headline is **“Your personal organization, connected.”** An expressive welcome may use **“Make room for what moves you.”** Keep it near a concrete explanation; an emotional headline cannot carry the entire product description.
+For a first introduction, use the [positioning headline](../../../docs/positioning.md#message-hierarchy) and show how the person directs the change. For example, they can ask for one view of open tasks across project notes. Avoid implying that Situate learns their habits or changes tools on its own. An expressive welcome may use **“Make room for what moves you.”** alongside a concrete explanation.
 
 A suitable general description is: “Keep tasks, knowledge, and documents together.” Describe AI as assistance with organizational work, not as the product category or an independent worker with its own goals. Product capabilities must be qualified according to what actually exists at the destination.
 

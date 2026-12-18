@@ -20,7 +20,8 @@ function renderPage(siteMessages, title, main, pathname, summary) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="canonical" href="${canonicalUrl(pathname)}">
-  <title>${title} | Situate</title>${summary ? `\n  <meta name="description" content="${escapeHtml(summary)}">` : ""}
+  <title>${escapeHtml(title)} | Situate</title>
+  <meta name="description" content="${escapeHtml(summary)}">
   <link rel="icon" href="/design/brand/assets/app-icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/design/brand/tokens.css">
   <link rel="stylesheet" href="/styles.css">
@@ -161,22 +162,24 @@ export function renderGuides(manual, siteMessages) {
       "guides/index.html",
       renderPage(
         siteMessages,
-        text("guides"),
+        guideMessages.indexTitle,
         renderIndex(navigation),
         indexPath,
-        "",
+        guideMessages.indexDescription,
       ),
     ],
     ...articles.map((article) => {
       const path = currentPath(article.id);
+      const title = guideMessages[`${article.id}.pageTitle`] ?? article.title;
+      const summary = guideMessages[`${article.id}.summary`] ?? article.summary;
       return [
         path.slice(1),
         renderPage(
           siteMessages,
-          escapeHtml(article.title),
-          renderArticle(article, navigation),
+          title,
+          renderArticle({ ...article, summary }, navigation),
           path,
-          article.summary,
+          summary,
         ),
       ];
     }),

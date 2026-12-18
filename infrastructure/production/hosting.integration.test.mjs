@@ -770,6 +770,20 @@ test(
       await robots.text(),
       "User-agent: *\nDisallow:\nSitemap: https://getsituate.com/sitemap.xml\n",
     );
+    for (const [path, destination] of [
+      ["/guides", "/guides/"],
+      ["/guides?test=1", "/guides/?test=1"],
+      ["/system", "/"],
+      ["/system/", "/"],
+      ["/system/index.html", "/"],
+    ]) {
+      const response = await fetch(origin + path, { redirect: "manual" });
+      assert.ok([301, 308].includes(response.status), path);
+      assert.equal(response.headers.get("location"), destination, path);
+      const target = await fetch(origin + destination, { redirect: "error" });
+      assert.equal(target.status, 200, path);
+    }
+    assert.equal((await fetch(`${origin}/missing.html`)).status, 404);
     assert.equal((await fetch(`${origin}/download.js`)).status, 200);
     for (const [route, file, type] of [
       ["guides/", "guides/index.html", "text/html"],

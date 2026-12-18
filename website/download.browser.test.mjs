@@ -517,7 +517,7 @@ async function checkWindowsDownload(browser, origin) {
       assert.equal(download.url(), windowsInstallerUrl(profile.expected));
       assert.deepEqual(downloads, [windowsInstallerUrl(profile.expected)]);
       assert.deepEqual(await page.evaluate(() => window.downloadEvents), [
-        ["download_clicked", { version: windowsVersion }],
+        ["download_clicked", { platform: "windows", version: windowsVersion }],
       ]);
       await dialog.waitFor({ state: "hidden" });
 

@@ -1,6 +1,10 @@
 /* global window, document, getComputedStyle */
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import {
+  windowsDownloadPath,
+  windowsDownloadsFor,
+} from "./download-fixtures.mjs";
 import { providerFixture } from "./waitlist.browser.test.mjs";
 
 const production = "https://getsituate.com";
@@ -140,6 +144,8 @@ export async function checkAnalytics(browser, origin, proofs) {
         });
       } else if (url.pathname === "/releases/current/download.json") {
         await route.fulfill({ json: release });
+      } else if (url.pathname === windowsDownloadPath) {
+        await route.fulfill({ json: windowsDownloadsFor(production) });
       } else {
         if (url.pathname.startsWith("/vendor/")) {
           sdkRequests.push(url.pathname);
@@ -205,6 +211,7 @@ export async function checkAnalytics(browser, origin, proofs) {
       assert.deepEqual(f.ingestion, []);
       await f.page.evaluate(() =>
         window.situateAnalytics.capture("download_clicked", {
+          platform: "windows",
           version: "0.0.1",
         }),
       );
@@ -315,6 +322,7 @@ export async function checkAnalytics(browser, origin, proofs) {
       await eventually(() => f.events.length === 2);
       assert.equal(f.events[1].event, "download_clicked");
       assert.equal(f.events[1].properties.version, release.version);
+      assert.equal(f.events[1].properties.platform, "macos");
       await f.page.locator('[data-waitlist-platform="ios"]').click();
       await f.page.locator("#load-platform-waitlist").click();
       await f.page
@@ -523,6 +531,64 @@ export async function checkAnalytics(browser, origin, proofs) {
       assert.deepEqual(f.ingestion, []);
       assert.deepEqual(f.unexpected, []);
     } finally {
+      await f.context.close();
+    }
+  }
+
+  {
+    const f = await fixture();
+    try {
+      const paths = [
+        "/guides/turn-email-into-tasks.html",
+        "/guides/",
+        "/principles.html",
+        "/",
+      ];
+      for (const [index, path] of paths.entries()) {
+        await f.page.goto(production + path + "?private-query#private-anchor");
+        if (index === 0) await f.grant();
+        await eventually(() => f.events.length === index + 1);
+        const { properties } = f.events[index];
+        assert.equal(properties.$pathname, path);
+        assert.equal(properties.$current_url, production + path);
+        assert.equal(
+          properties.$session_id,
+          f.events[0].properties.$session_id,
+        );
+      }
+      await f.page.evaluate(() =>
+        window.situateAnalytics.capture("download_clicked", {
+          platform: "private-value",
+          version: "1.0",
+        }),
+      );
+      const button = f.page.locator('[data-windows-architecture="x64"]');
+      await button.click();
+      await f.page.locator("[data-download-cancel]").click();
+      await button.click();
+      await f.page.locator("[data-download-confirm]").evaluate((link) => {
+        link.addEventListener("click", (event) => event.preventDefault());
+        link.click();
+      });
+      await eventually(() => f.events.length === paths.length + 1);
+      assert.equal(f.events.at(-1).event, "download_clicked");
+      assert.equal(f.events.at(-1).properties.platform, "windows");
+
+      // Simulate an unknown URL served with the landing page as a fallback.
+      await f.page.route("**/private-path", async (route) =>
+        route.fulfill({ response: await route.fetch({ url: origin + "/" }) }),
+      );
+      const requests = f.sdkRequests.length;
+      await f.page.goto(production + "/private-path");
+      assert.equal(f.sdkRequests.length, requests);
+      assert.equal(f.events.length, paths.length + 1);
+      assert.doesNotMatch(
+        JSON.stringify([f.events, f.measurements]),
+        /private-/,
+      );
+      assert.deepEqual(f.errors, []);
+    } finally {
+      await f.context.unrouteAll({ behavior: "wait" });
       await f.context.close();
     }
   }

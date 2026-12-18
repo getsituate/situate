@@ -102,7 +102,7 @@ export function renderFooter(messages, { pathname = "/" } = {}) {
   </div>
 </div>
 <script src="/analytics-config.js" defer></script>
-<script src="/analytics.js" defer></script>`;
+<script src="/analytics.js" data-page-path="${escapeHtml(pathname)}" defer></script>`;
 }
 
 export function renderViewer(messages) {

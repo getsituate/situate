@@ -113,6 +113,8 @@ await test("the root sitemap lists every public page at its canonical URL", asyn
   const listed = await urls("/sitemap.xml");
   assert.deepEqual(new Set(listed), new Set(expected));
   assert.equal(new Set(listed).size, listed.length);
+  const titles = new Set();
+  const descriptions = new Set();
   for (const url of listed) {
     const response = await fetch(origin + new URL(url).pathname, {
       redirect: "error",
@@ -120,8 +122,40 @@ await test("the root sitemap lists every public page at its canonical URL", asyn
     assert.equal(response.status, 200, url);
     const html = await response.text();
     assert.ok(html.includes(`rel="canonical" href="${url}"`), url);
+    assert.ok(html.includes(`data-page-path="${new URL(url).pathname}"`), url);
+    const title = html.match(/<title>([^<]+)<\/title>/)?.[1].trim();
+    const description = html
+      .match(/<meta name="description" content="([^"]+)"/)?.[1]
+      .trim();
+    assert.ok(title && !titles.has(title), `Missing or repeated title: ${url}`);
+    assert.ok(
+      description && !descriptions.has(description),
+      `Missing or repeated description: ${url}`,
+    );
+    titles.add(title);
+    descriptions.add(description);
     assert.doesNotMatch(html, /<meta\b[^>]*\bnoindex\b/i, url);
   }
+});
+
+await test("task guides describe the example before the first step", async (t) => {
+  const origin = await builtSite(t);
+  const plugin = await fetch(
+    origin + "/guides/build-your-first-plugin.html",
+  ).then((response) => response.text());
+  assert.match(
+    plugin,
+    /<title>Build a plugin to see open tasks across your notes \| Situate<\/title>/,
+  );
+  assert.match(plugin, /<h1 id="guide-title">Build your first plugin<\/h1>/);
+  const email = await fetch(origin + "/guides/turn-email-into-tasks.html").then(
+    (response) => response.text(),
+  );
+  const description = email.match(
+    /<meta name="description" content="([^"]+)"/,
+  )[1];
+  assert.match(description, /without connecting your inbox/);
+  assert.ok(email.includes(`<p>${description}</p>`));
 });
 
 await test("provider guides have separate pages and link back to model selection", async (t) => {

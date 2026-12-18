@@ -100,7 +100,7 @@ test("Website layout, navigation and interactions", async () => {
     assert.equal(await page.locator(".hero .eyebrow, .hero-lead").count(), 0);
     assert.deepEqual(await page.locator(".hero-facts li").allTextContents(), [
       "Free and open source.",
-      "Bring your own AI.",
+      "Works without AI, too.",
       "Your files stay yours.",
     ]);
     assert.equal(
@@ -109,7 +109,7 @@ test("Website layout, navigation and interactions", async () => {
     );
     assert.match(
       await page.locator(".hero-product").innerText(),
-      /notes, tasks and documents/,
+      /Organize notes and tasks your way\./,
     );
     assert.equal(
       await page.locator(".hero-actions .button").getAttribute("href"),

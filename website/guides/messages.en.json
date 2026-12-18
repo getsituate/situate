@@ -1,5 +1,9 @@
 {
   "guides": "Guides",
+  "indexTitle": "Set up your workspace and manage notes, tasks and email",
+  "indexDescription": "Start with your first note in Situate. Follow step-by-step guides to connect your inbox, turn an email into a task or build a personal dashboard.",
+  "build-your-first-plugin.pageTitle": "Build a plugin to see open tasks across your notes",
+  "turn-email-into-tasks.summary": "Try the sample email without connecting your inbox. Find the deadline, check for an existing task and save the commitment in your project note.",
   "topics": "Topics",
   "allTopics": "All topics",
   "startHere": "Start here",
