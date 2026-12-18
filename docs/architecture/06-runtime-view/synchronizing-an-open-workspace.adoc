@@ -17,6 +17,8 @@ The client rechecks access and the pinned revision before moving the verified wo
 
 Saving a file or chat wakes the local checkpoint worker, even when synchronization is off. The worker groups writes for 40 ms, records the workspace in Git and signals the exchange immediately. A failed checkpoint leaves the saved records available for retry. A local signal does not bypass the retry delay after an exchange error.
 
+On macOS, the agent saves progress locally during a reply. The checkpoint worker and the exchange wait until all live turns in that workspace have ended before capturing another workspace version. Otherwise another Mac could open a partial reply and treat it as an interrupted local run. A previously received prefix with no pending input can accept a verified linear continuation that completes the same run.
+
 The first check does not wait for a <<adr-0035,server-sent events stream>>. Once the exchange is quiet, the workspace joins the listener for its signed-in session. Readiness and change hints wake each subscribed workspace. A hint that arrives during an exchange can trigger the next check. Hiding a window does not stop the listener. The last subscriber leaving closes the stream. When macOS wakes from sleep, the client discards old connections and requests a fresh check for each open session.
 
 In a quiet workspace the client rechecks recorded local state and the service about every 15 seconds. Without a live stream it also probes the remote log about every three seconds between these checks. A probe can check whether the log has moved past the saved pin without reading the local workspace or downloading a manifest. It cannot acknowledge local work or advance the pin.
@@ -51,6 +53,8 @@ If the same publication must be checked again after a merge, the receiver can re
 A file merge records the verified resolution as a commit with both original revisions as parents. A receiving device with the exact input can adopt that result instead of making another conflict copy. Matching bytes or paths alone do not prove file continuity. See <<git-derived-file-references>> and the link:{architecture-repository-root}/client/app/src-tauri/src/sync_account/upload/publication/open_exchange_tls.rs[exchange and conflict tests].
 
 Live receive supports selected one-sided changes, including saved conversation additions and verified continuations, portable settings, inactive plugin packages and supported successors, and detached editor drafts. Draft paths are recovery hints, not permission to edit the file at that path. Unsupported divergence pauses the exchange rather than discarding an input. See <<strategy-sync-conflicts>> for the broader conflict design.
+
+If two Macs independently continue the same ordinary chat from a shared history, the client keeps both linear continuations as separate chats. The open chat stays on its local branch. After integrating the remote history, the client still has to publish the combined workspace before the other Mac can see both branches.
 
 For <<review-synchronization-conflicts,divergent plugin sources>>, the exchange binds the choice to the offer, local capture, integrated base and incoming publication. Before replacing the inactive package, the writer saves the local branch and journals the expected change. Even a choice that matches the incoming bytes requires a new publication joining both histories. The other device retains the new ancestors before advancing its cursor.
 

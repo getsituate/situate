@@ -845,7 +845,14 @@ async fn exchange_bound(
                         receive.history = None;
                     }
                     apply::integrate(&session, binding, receive, incoming, &capture, None)?;
-                    return completed(Exchange::Unchanged).await;
+                    // A local branch can still need publication after we have
+                    // acknowledged the incoming history.
+                    return completed(if local == incoming.domains {
+                        Exchange::Unchanged
+                    } else {
+                        Exchange::Integrated
+                    })
+                    .await;
                 }
                 for intent in fingerprint::receive_steps(base, local, incoming, merged) {
                     let result = match intent.kind {

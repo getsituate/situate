@@ -48,7 +48,7 @@ impl Checkpoints {
     ) -> Result<(), PrepareError> {
         let window = &session.0.window;
         let stamp = Stamp {
-            capture: state.sync_capture_stamp(window, session, &blocked)?,
+            capture: state.checkpoint_stamp(window, session, &blocked)?,
             #[cfg(target_os = "macos")]
             notifications: session.0.local_changes.load(Ordering::Acquire),
         };
@@ -408,7 +408,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_notified_checkpoint_records_offline_before_waking_the_exchange() {
-        let source = Source::new();
+        let mut source = Source::new();
+        let ai = crate::ai::Ai::default();
+        source.state.turns = ai.turn_activity();
         let session = &source.authorization;
         let root = source.root.path().canonicalize().unwrap();
         let _device =
@@ -439,8 +441,14 @@ mod tests {
                 Err(PrepareError::SourceBusy)
             ));
         });
+        let finish = crate::ai::tests::retain_turn(&ai, session.workspace_id(), "offline");
+        assert!(matches!(
+            poll(&mut checkpoints),
+            Err(PrepareError::SourceBusy)
+        ));
         assert!(checkpoints.requested);
         assert_eq!(std::fs::read(&tip).unwrap(), before);
+        finish();
         poll(&mut checkpoints).unwrap();
         assert_ne!(std::fs::read(&tip).unwrap(), before);
         tokio::time::timeout(Duration::from_secs(1), session.sync_change().notified())

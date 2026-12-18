@@ -1234,7 +1234,7 @@ async fn divergent_conversations_are_received_and_published_as_two_separate_hist
         s.send_log(&mut tls, Some(&second)).await;
         retained(&mut tls, s.scope, &divergent, true).await;
     });
-    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    assert!(matches!(result.unwrap(), Exchange::Integrated));
     let (result, published) = tokio::join!(run(true, &authorization), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&second)).await;

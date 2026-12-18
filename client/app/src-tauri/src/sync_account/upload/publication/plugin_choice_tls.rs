@@ -71,7 +71,14 @@ async fn a_new_chat_and_a_continuation_cross_a_large_archive() {
     exchange_fork(Fork::Chat).await
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI for the two-device TLS fixture"]
+async fn independent_completed_turns_keep_both_chats_on_each_device() {
+    exchange_fork(Fork::Turns).await
+}
+
 enum Fork {
+    Turns,
     Chat,
     Files,
     LocalSource,
@@ -105,9 +112,22 @@ async fn exchange_fork(fork: Fork) {
         );
         checkpoint_archive(&source, &root);
     }
+    if matches!(fork, Fork::Turns) {
+        let storage = Storage::open(&root, "writer").unwrap();
+        let initial = situate_core::conversation_history::HistoryEntry::new(
+            "shared",
+            None,
+            "message",
+            serde_json::json!({"message":{"role":"user","timestamp":0,"content":"Plan a garden"}}),
+        );
+        storage
+            .append_conversation_entries("planning", 0, &[initial], Some("shared"))
+            .unwrap();
+        checkpoint_archive(&source, &root);
+    }
     let peer = source.copy_with_edits(|_| ());
     let other = peer.root.path().canonicalize().unwrap();
-    let _devices = matches!(fork, Fork::Chat).then(|| {
+    let _devices = matches!(fork, Fork::Chat | Fork::Turns).then(|| {
         use situate_core::ai_storage::ConversationDevice;
         [
             ConversationDevice::prepare(&root, source.data.path()).unwrap(),
@@ -250,7 +270,35 @@ async fn exchange_fork(fork: Fork) {
         sources::write(path, "sample", "SKILL.md", text, Some(&old.revision)).unwrap();
         sources::snapshot(path, "sample").unwrap()
     };
-    let revisions = if matches!(fork, Fork::Files) {
+    let mut readers = Vec::new();
+    let revisions = if matches!(fork, Fork::Turns) {
+        use crate::workspaces::sync_capture_tests::saved_turn;
+        for (device, path, number, branch) in
+            [(&source, &root, 1, "Herbs"), (&peer, &other, 2, "Flowers")]
+        {
+            let storage = Storage::open(path, "writer").unwrap();
+            let mut entries = saved_turn(number, branch);
+            entries[0].parent_id = Some("shared".into());
+            storage
+                .append_conversation_entries(
+                    "planning",
+                    1,
+                    &entries,
+                    Some(&entries.last().unwrap().id),
+                )
+                .unwrap();
+            assert_eq!(
+                storage
+                    .list_conversation_navigation_page(false, None)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            readers.push(storage);
+            checkpoint_archive(device, path);
+        }
+        None
+    } else if matches!(fork, Fork::Files) {
         for (device, name) in [(devices[0], "local.md"), (devices[1], "peer.md")] {
             let (_, files) = device.authorization.file_context();
             crate::files::test_editor_store(&files, |store| {
@@ -280,6 +328,58 @@ async fn exchange_fork(fork: Fork) {
         s.send_log(&mut tls, Some(&second)).await;
         retained(&mut tls, s.scope, &divergent, true).await;
     });
+    if matches!(fork, Fork::Turns) {
+        assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        checkpoint_archive(&source, &root);
+        let (result, ()) = tokio::join!(run(0, &mut review, false), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&second)).await;
+            retained(&mut tls, s.scope, &divergent, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::Integrated));
+        drop(review);
+        let mut resumed = TestPoll::default();
+        let (result, (third, merge)) = tokio::join!(run(0, &mut resumed, true), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&second)).await;
+            retained(&mut tls, s.scope, &divergent, true).await;
+            accept_update(&mut tls, &s, &second).await
+        });
+        assert!(matches!(result.unwrap(), Exchange::Published));
+        drop(resumed);
+        let mut receiver = TestPoll::default();
+        let (result, ()) = tokio::join!(run(1, &mut receiver, false), async {
+            s.identify(&mut tls).await;
+            send_publication_log(&mut tls, &s, &[&second, &third]).await;
+            let mut missing = divergent[..divergent.len() - 1].to_vec();
+            missing.extend(merge);
+            retained(&mut tls, s.scope, &missing, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        tls.stop().await;
+        for (storage, (own, other)) in readers
+            .iter()
+            .zip([("Herbs", "Flowers"), ("Flowers", "Herbs")])
+        {
+            let chats = storage
+                .list_conversation_navigation_page(false, None)
+                .unwrap();
+            assert_eq!(chats.len(), 2);
+            for chat in chats {
+                let record = storage.read_conversation(&chat.id).unwrap().unwrap();
+                assert_eq!(record.messages[0]["content"], "Plan a garden");
+                assert_eq!(
+                    record.messages[2]["content"][0]["text"],
+                    if chat.id == "planning" { own } else { other }
+                );
+                assert_eq!(
+                    record.runtime.unwrap().runs.last().unwrap().state,
+                    "completed"
+                );
+            }
+        }
+        return;
+    }
     let Some((local, remote)) = revisions else {
         assert!(matches!(result.unwrap(), Exchange::Resolved(_)));
         fs::remove_dir_all(source.data.path().join("sync-ciphertext-cache-v1")).unwrap();

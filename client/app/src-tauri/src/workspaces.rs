@@ -304,6 +304,8 @@ struct Inner {
     next: u64,
 }
 pub struct Workspaces {
+    #[cfg(target_os = "macos")]
+    turns: crate::ai::TurnActivity,
     inner: Mutex<Inner>,
     quitting: AtomicBool,
 }
@@ -603,6 +605,23 @@ impl Workspaces {
         })
         .map_err(PrepareError::Session)?;
         Ok(lease)
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn checkpoint_stamp(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+    ) -> Result<SyncCaptureStamp, PrepareError> {
+        let stamp = self.sync_capture_stamp(window, authorization, quit_pending)?;
+        // A running turn saves several recoverable journal prefixes. A peer
+        // opening one would treat it as an interrupted local execution.
+        #[cfg(target_os = "macos")]
+        if !self.turns.idle(authorization.workspace_id()) {
+            return Err(PrepareError::SourceBusy);
+        }
+        Ok(stamp)
     }
 
     #[cfg(desktop)]
@@ -1514,6 +1533,8 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     };
     app.manage(crate::lifecycle::Quit::default());
     app.manage(Workspaces {
+        #[cfg(target_os = "macos")]
+        turns: app.state::<crate::ai::Ai>().turn_activity(),
         inner: Mutex::new(Inner {
             registry,
             path,
@@ -2660,6 +2681,8 @@ pub(crate) fn with_test_storage_root<T>(
 #[cfg(test)]
 pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
     Workspaces {
+        #[cfg(target_os = "macos")]
+        turns: Default::default(),
         inner: Mutex::new(Inner {
             registry: Registry::default(),
             path: PathBuf::new(),
@@ -3246,6 +3269,8 @@ mod scope_tests {
         let path = root.path().join("registry.json");
         registry.save(&path).unwrap();
         let state = Workspaces {
+            #[cfg(target_os = "macos")]
+            turns: Default::default(),
             inner: Mutex::new(Inner {
                 registry,
                 path,

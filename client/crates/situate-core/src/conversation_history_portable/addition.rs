@@ -105,7 +105,7 @@ pub(crate) fn history_extension(
                 &before,
                 &after,
             )?
-            || has_retained_work(base, &id)?
+            || !preserves_work(base, incoming, &id)?
         {
             return Ok(None);
         }
@@ -155,12 +155,30 @@ fn extends_selected_tip(
 }
 
 #[cfg(target_os = "macos")]
-fn has_retained_work(storage: &Storage, id: &str) -> io::Result<bool> {
-    let record = storage
-        .read_conversation(id)
-        .map_err(io::Error::other)?
-        .ok_or_else(invalid)?;
-    Ok(record.runtime.as_ref().is_some_and(|runtime| {
-        !runtime.pending.is_empty() || runtime.runs.iter().any(|run| run.state == "running")
-    }))
+fn preserves_work(base: &Storage, incoming: &Storage, id: &str) -> io::Result<bool> {
+    let runtime = |storage: &Storage| {
+        storage
+            .read_conversation(id)
+            .map_err(io::Error::other)?
+            .map(|record| record.runtime.unwrap_or_default())
+            .ok_or_else(invalid)
+    };
+    let before = runtime(base)?;
+    if !before.pending.is_empty() {
+        return Ok(false);
+    }
+    let mut running = before.runs.iter().filter(|run| run.state == "running");
+    let Some(run) = running.next() else {
+        return Ok(true);
+    };
+    // Older peers could publish a prefix before the answer. Only a linear
+    // extension that finishes that exact run can replace such a prefix.
+    if running.next().is_some() {
+        return Ok(false);
+    }
+    let after = runtime(incoming)?;
+    Ok(!after.runs.iter().any(|next| next.state == "running")
+        && after.runs.iter().any(|next| {
+            next.id == run.id && next.started_at == run.started_at && next.state == "completed"
+        }))
 }

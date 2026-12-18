@@ -1217,6 +1217,65 @@ fn completed_run() -> (tempfile::TempDir, PathBuf, Storage) {
     (source, chat, storage)
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn an_already_received_running_prefix_can_finish_only_the_same_turn() {
+    let (_source, source, remote) = completed_run();
+    let (_copy, chat, local) = completed_run();
+    let mut metadata: Value = serde_json::from_str(RUN_METADATA).unwrap();
+    metadata["selectedEntryId"] = json!("entry-a-1-8");
+    metadata["revision"] = json!(3);
+    metadata["eventCount"] = json!(3);
+    metadata["messageCount"] = json!(1);
+    fs::write(
+        chat.join("metadata.json"),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        chat.join("history.jsonl"),
+        RUN_HISTORY.lines().take(7).collect::<Vec<_>>().join("\n") + "\n",
+    )
+    .unwrap();
+    let (a, before) = snapshot(&local);
+    let (b, after) = snapshot(&remote);
+    let parent = tempfile::tempdir().unwrap();
+    let stage = |bytes: &[u8]| reconstruct_stream(bytes, parent.path(), STREAM_LIMIT).unwrap();
+    let (prefix, last) = RUN_HISTORY.trim_end().rsplit_once('\n').unwrap();
+    let mut unrelated: Value = serde_json::from_str(last).unwrap();
+    unrelated["data"]["startedAt"] = json!(2);
+    fs::write(
+        source.join("history.jsonl"),
+        format!("{prefix}\n{unrelated}\n"),
+    )
+    .unwrap();
+    let (wrong, wrong_digest) = snapshot(&remote);
+    assert!(
+        stage(&wrong)
+            .plan_live_change(&stage(&a), before, wrong_digest, STREAM_LIMIT)
+            .unwrap()
+            .is_none()
+    );
+    stage(&b)
+        .plan_live_change(&stage(&a), before, after, STREAM_LIMIT)
+        .unwrap()
+        .expect("the peer completed the same run")
+        .install(&local)
+        .unwrap();
+    assert_eq!(snapshot(&local).0, b);
+    assert_eq!(
+        local
+            .read_conversation("completed-run")
+            .unwrap()
+            .unwrap()
+            .runtime
+            .unwrap()
+            .runs[0]
+            .state,
+        "completed"
+    );
+}
+
 #[test]
 fn published_run_shape_reopens_with_exact_history_and_local_reference_binding() {
     let (_source, chat, storage) = completed_run();

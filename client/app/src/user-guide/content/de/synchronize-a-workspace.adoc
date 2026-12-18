@@ -49,6 +49,8 @@ Wenn du den Schlüssel verloren hast, öffne den Arbeitsbereich auf einem Mac, d
 
 Solange der Arbeitsbereich geöffnet und dein Mac online ist, synchronisiert Situate auch dann weiter, wenn du die App ausblendest oder das Fenster minimierst. Nach dem Aufwachen aus dem Ruhezustand prüft Situate erneut, ob es Änderungen gibt.
 
+Während Situate antwortet, speichert es den Zwischenstand lokal. Die Synchronisierung wartet, bis alle Antworten in diesem Arbeitsbereich fertig sind. Wenn du denselben Chat auf zwei Macs unabhängig fortsetzt, findest du nach der Synchronisierung beide Verläufe unter *Gespräche*. Auf jedem Mac bleibt die dort fortgesetzte Version geöffnet.
+
 Warte vor dem Wechsel auf dem Mac, auf dem du etwas geändert hast, bis *Auf dem neuesten Stand* erscheint. Daran erkennst du noch nicht, ob die Änderungen auf dem anderen Mac angekommen sind. Öffne dort bei Bedarf den Arbeitsbereich und prüfe, ob deine letzten Änderungen zu sehen sind, bevor du weiterarbeitest.
 
 *Änderungen stehen aus* bedeutet, dass noch nicht alles synchronisiert wurde, auch wenn unter *Zuletzt synchronisiert* ein aktueller Zeitpunkt steht. Bei *Änderungen müssen geprüft werden* sieh in den Einstellungen zur Synchronisierung nach, was zu tun ist, bevor du auf dem anderen Mac weiterarbeitest.

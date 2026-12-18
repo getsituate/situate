@@ -49,6 +49,8 @@ If you lose the key, open the workspace on a Mac that still has sync access and 
 
 Situate keeps syncing while the workspace is open and your Mac is online, even if you hide the app or minimize the window. When your Mac wakes from sleep, Situate checks for changes again.
 
+While a reply is in progress, Situate saves it locally. Sync waits for all replies in that workspace to finish. If you continue the same chat independently on two Macs, both versions appear in *Conversations* after sync. Each Mac keeps its own version open.
+
 Before switching Macs, wait for *Up to date* on the Mac where you made changes. That status doesn’t tell you whether the other Mac has received them. On the other Mac, open the workspace if needed and check that your latest changes are there before you continue editing.
 
 *Changes pending* means some changes haven’t synced yet, even if *Last synced* shows a recent time. If you see *Changes need review*, open synchronization settings to see what needs attention before you continue editing on the other Mac.

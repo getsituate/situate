@@ -763,7 +763,7 @@ pub(in crate::sync_account) fn capture_with_history(
     basis: &mut CaptureBasis,
 ) -> Result<WorkspaceCapture, PrepareError> {
     let staging = staging_dir(data, ".sync-capture-")?;
-    let stamp = workspaces.sync_capture_stamp(window, authorization, &quit_pending)?;
+    let stamp = workspaces.checkpoint_stamp(window, authorization, &quit_pending)?;
     #[cfg(all(target_os = "macos", feature = "native-smoke"))]
     let confirm_polls = crate::native_smoke::sync::pause_for_capture_polls();
     let source = authorization.sync_capture_root()?;
@@ -825,7 +825,7 @@ pub(in crate::sync_account) fn capture_with_history(
     if authorization.sync_capture_root()? != source {
         return Err(PrepareError::SourceChanged);
     }
-    let current = workspaces.sync_capture_stamp(window, authorization, quit_pending)?;
+    let current = workspaces.checkpoint_stamp(window, authorization, quit_pending)?;
     if current.files != stamp.files {
         return Err(PrepareError::SourceChanged);
     }

@@ -254,9 +254,26 @@ impl RunKey {
     }
 }
 
+type ActiveRuns = std::sync::Arc<Mutex<HashMap<RunKey, Active>>>;
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(crate) struct TurnActivity(ActiveRuns);
+
+#[cfg(target_os = "macos")]
+impl TurnActivity {
+    pub(crate) fn idle(&self, scope: &str) -> bool {
+        self.0.try_lock().is_ok_and(|active| {
+            !active.iter().any(|(key, run)| {
+                key.scope == scope && !key.title && !key.conversation.is_empty() && !run.transient
+            })
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Ai {
-    active: Mutex<HashMap<RunKey, Active>>,
+    active: ActiveRuns,
     closing: Mutex<HashSet<String>>,
     rejected: Mutex<HashSet<(String, String)>>,
     credential_epochs: Mutex<HashMap<(String, String), u64>>,
@@ -267,6 +284,11 @@ pub struct Ai {
 }
 
 impl Ai {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn turn_activity(&self) -> TurnActivity {
+        TurnActivity(self.active.clone())
+    }
+
     // Queue this host's preparations; the filesystem lock still arbitrates other processes.
     async fn credential_guard(
         &self,
@@ -2063,6 +2085,13 @@ mod transport_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn retain_turn(ai: &Ai, scope: &str, chat: &str) -> impl FnOnce() {
+        let key = RunKey::new(scope, chat);
+        ai.reserve(key.clone(), "run-1".into()).unwrap();
+        move || ai.end(&key, "run-1").unwrap()
+    }
 
     pub(crate) struct UpdateActivity<R: tauri::Runtime> {
         app: tauri::AppHandle<R>,

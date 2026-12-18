@@ -1698,6 +1698,27 @@ async fn retained_history_refresh_updates_the_existing_subscription_and_keeps_th
     assert_eq!(host.effects.load(Ordering::SeqCst), 0);
     owner.refresh_retained().await.unwrap();
     assert_eq!(owner.snapshot().await.unwrap().position, position);
+
+    let completed = HistoryEntry::new(
+        "peer-done",
+        Some("peer-run".into()),
+        "run",
+        json!({"id":"peer","state":"completed","startedAt":21,"endedAt":22,"references":[]}),
+    );
+    host.storage
+        .append_conversation_entries(
+            &host.conversation,
+            revision,
+            &[completed],
+            Some("peer-done"),
+        )
+        .unwrap();
+    owner.refresh_retained().await.unwrap();
+    let snapshot = owner.snapshot().await.unwrap();
+    assert_eq!(snapshot.phase, Phase::Idle);
+    assert_eq!(snapshot.record.draft, "A local draft");
+    assert_eq!(host.models.load(Ordering::SeqCst), 0);
+    assert_eq!(host.effects.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1725,9 +1746,12 @@ async fn retained_history_refresh_does_not_discard_a_failed_local_checkpoint() {
 
 #[tokio::test]
 async fn synchronized_tool_history_reopens_without_replay_and_survives_the_next_request() {
+    use situate_core::ai_storage::ConversationDevice;
     use situate_core::sync_portable_conversations::{capture_stream, reconstruct_stream};
 
     let source = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _sender = ConversationDevice::prepare(source.root.path(), profile.path()).unwrap();
     let owner = Owner::open(source.clone()).await.unwrap();
     owner
         .submit("first".into(), "Write it".into(), 10)
@@ -1748,6 +1772,9 @@ async fn synchronized_tool_history_reopens_without_replay_and_survives_the_next_
     .unwrap();
 
     let destination = Fixture::at_root(root, "chat");
+    let other_profile = tempfile::tempdir().unwrap();
+    let _receiver =
+        ConversationDevice::prepare(destination.root.path(), other_profile.path()).unwrap();
     *destination.turns.lock().unwrap() = VecDeque::from([turn(false)]);
     let reopened = Owner::open(destination.clone()).await.unwrap();
     let snapshot = reopened.snapshot().await.unwrap();

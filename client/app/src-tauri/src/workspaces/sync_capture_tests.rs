@@ -236,6 +236,60 @@ impl Source {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn saved_turn(
+    device: u8,
+    answer: &str,
+) -> Vec<situate_core::conversation_history::HistoryEntry> {
+    include_str!("../../../../crates/situate-core/src/sync_portable_conversations/fixtures/completed-run.history.jsonl")
+        .replace("-1-", &format!("-{device}-"))
+        .replace("run-1", &format!("run-{device}"))
+        .replace("The note lists two ideas.", answer)
+        .lines()
+        .map(|line| {
+            let mut entry: situate_core::conversation_history::HistoryEntry = serde_json::from_str(line).unwrap();
+            for pointer in ["/references", "/input/references"] {
+                if let Some(references) = entry.data.pointer_mut(pointer) {
+                    *references = serde_json::json!([]);
+                }
+            }
+            entry
+        }).collect()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn sync_waits_for_the_last_live_response_in_this_workspace() {
+    let ai = crate::ai::Ai::default();
+    let mut source = Source::new();
+    source.state.turns = ai.turn_activity();
+    let session = &source.authorization;
+    let scope = session.workspace_id();
+    let storage = Storage::open(&source.root.path().canonicalize().unwrap(), scope).unwrap();
+    let entries = saved_turn(1, "Herbs");
+    let finish_other = crate::ai::tests::retain_turn(&ai, "another-workspace", "planning");
+    let finish = crate::ai::tests::retain_turn(&ai, scope, "planning");
+    let parallel = crate::ai::tests::retain_turn(&ai, scope, "second");
+    let partial = storage
+        .append_conversation_entries("planning", 0, &entries[..7], Some(&entries[6].id))
+        .unwrap();
+    let prepare = || source.prepare(WINDOW, session);
+    assert!(matches!(prepare(), Err(PrepareError::SourceBusy)));
+    storage
+        .append_conversation_entries(
+            "planning",
+            partial.revision,
+            &entries[7..],
+            Some(&entries.last().unwrap().id),
+        )
+        .unwrap();
+    finish();
+    assert!(matches!(prepare(), Err(PrepareError::SourceBusy)));
+    parallel();
+    prepare().unwrap();
+    finish_other();
+}
+
 #[test]
 fn captures_before_the_first_file_view_opens_without_observing_edits() {
     let mut source = Source::with_edits(|store| {
