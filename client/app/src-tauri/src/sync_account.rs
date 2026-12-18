@@ -221,7 +221,11 @@ pub(crate) struct Service {
 impl Service {
     pub(crate) fn capture() -> Self {
         #[cfg(desktop)]
-        return Self::from_local_http(local_http::LocalHttp::capture());
+        return Self::from_local_http(if crate::sync_pilot::available() {
+            local_http::LocalHttp::capture()
+        } else {
+            None
+        });
         #[cfg(not(desktop))]
         Self {}
     }

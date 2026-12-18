@@ -4,31 +4,12 @@
   "locales": {
     "en": {
       "title": "Changes",
-      "entries": [
-        {
-          "id": "external-edits",
-          "type": "changed",
-          "platforms": ["macos"],
-          "title": "Sync while editing files in another app",
-          "paragraphs": [
-            "An edit to a note in another app no longer has to delay an incoming chat. Situate checks for external file changes separately, about once a minute while the workspace is open."
-          ]
-        }
-      ]
+      "entries": []
     },
     "de": {
       "title": "Änderungen",
-      "entries": [
-        {
-          "id": "external-edits",
-          "type": "changed",
-          "platforms": ["macos"],
-          "title": "Synchronisierung beim Bearbeiten in anderen Apps",
-          "paragraphs": [
-            "Wenn du eine Notiz in einer anderen App bearbeitest, kann Situate währenddessen einen neuen Chat empfangen. Solange der Arbeitsbereich geöffnet ist, prüft Situate etwa einmal pro Minute, ob sich Dateien außerhalb von Situate geändert haben."
-          ]
-        }
-      ]
+      "entries": []
     }
-  }
+  },
+  "emptyReason": "Background exchange of recorded revisions is limited to synchronization tests."
 }

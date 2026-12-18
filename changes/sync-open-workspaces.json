@@ -4,31 +4,12 @@
   "locales": {
     "en": {
       "title": "Changes",
-      "entries": [
-        {
-          "id": "change-notifications",
-          "type": "changed",
-          "platforms": ["macos"],
-          "title": "Faster updates across devices",
-          "paragraphs": [
-            "When you save a change on another device, the sync service can now tell your Mac to check for it right away, even while Situate is in the background."
-          ]
-        }
-      ]
+      "entries": []
     },
     "de": {
       "title": "Änderungen",
-      "entries": [
-        {
-          "id": "change-notifications",
-          "type": "changed",
-          "platforms": ["macos"],
-          "title": "Schnellere Synchronisierung zwischen Geräten",
-          "paragraphs": [
-            "Wenn du auf einem anderen Gerät etwas speicherst, kann der Synchronisierungsdienst deinen Mac jetzt sofort auf die Änderung hinweisen. Das funktioniert auch, wenn Situate im Hintergrund läuft."
-          ]
-        }
-      ]
+      "entries": []
     }
-  }
+  },
+  "emptyReason": "Server notifications apply only to synchronization tests."
 }

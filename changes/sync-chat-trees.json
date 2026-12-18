@@ -22,15 +22,6 @@
           "paragraphs": [
             "After the first scan, Situate can show the next page of chats without reading every chat in the workspace."
           ]
-        },
-        {
-          "id": "chat-sync",
-          "type": "fixed",
-          "platforms": ["macos"],
-          "title": "Faster chat sync",
-          "paragraphs": [
-            "When you start or continue a chat, Situate can reuse chats it has already checked instead of rebuilding the entire archive on the other device."
-          ]
         }
       ]
     },
@@ -53,15 +44,6 @@
           "title": "Schnellere Chatliste",
           "paragraphs": [
             "Nach der ersten Erfassung kann Situate die nächste Seite der Chatliste anzeigen, ohne alle Chats im Arbeitsbereich erneut zu lesen."
-          ]
-        },
-        {
-          "id": "chat-sync",
-          "type": "fixed",
-          "platforms": ["macos"],
-          "title": "Schnellere Chat-Synchronisation",
-          "paragraphs": [
-            "Wenn du einen Chat beginnst oder fortsetzt, kann Situate bereits geprüfte Chats wiederverwenden. So muss das andere Gerät nicht das gesamte Archiv neu aufbauen."
           ]
         }
       ]

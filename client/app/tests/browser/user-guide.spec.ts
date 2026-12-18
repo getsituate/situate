@@ -141,6 +141,9 @@ test("user guide is a pane view with article history and retained work @visual-d
   await visual.capture("guide.overview");
 
   const topics = pane.getByRole("navigation", { name: "Topics" });
+  await expect(
+    topics.getByRole("button", { name: "Synchronize a workspace" }),
+  ).toHaveCount(0);
   await topics.getByRole("button", { name: guideTitle }).click();
   const article = pane.getByRole("heading", { name: guideTitle, exact: true });
   await expect(article).toBeVisible();

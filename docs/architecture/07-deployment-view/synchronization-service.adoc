@@ -9,7 +9,9 @@ endif::[]
 [[synchronization-service-deployment]]
 === Situate Backend deployment
 
-.Implemented local development topology (default mail delivery)
+Development and packaged clients do not offer synchronization or connect to a backend, even with a saved opt-in. The native macOS synchronization tests use a separate service configuration and isolated profiles. Local workspace migration and Git checkpoints run independently of the service.
+
+.Local synchronization test topology (default mail delivery)
 image::{architecture-diagrams-root}/local-synchronization-stack.svg["Situate connects to the Rust service over loopback HTTPS. Inside the Compose project, the service uses PostgreSQL on a named volume and sends codes to Mailpit. A browser opens the Mailpit inbox over loopback. PostgreSQL has no published host port."]
 
 DevTUI builds the backend from the current worktree on every start. Both actions use the same PostgreSQL volume per worktree and Docker engine. `S` keeps the volume. After confirmation and a successful build, `B` deletes it and creates an empty replacement that subsequent starts use.

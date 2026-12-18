@@ -4,31 +4,12 @@
   "locales": {
     "en": {
       "title": "Changes",
-      "entries": [
-        {
-          "id": "completed-turns",
-          "type": "fixed",
-          "platforms": ["macos"],
-          "title": "Complete replies when switching Macs",
-          "paragraphs": [
-            "Situate now waits for replies to finish before syncing the workspace. If you continue the same chat independently on two Macs, both conversations appear in the list without a conflict prompt."
-          ]
-        }
-      ]
+      "entries": []
     },
     "de": {
       "title": "Änderungen",
-      "entries": [
-        {
-          "id": "completed-turns",
-          "type": "fixed",
-          "platforms": ["macos"],
-          "title": "Vollständige Antworten beim Wechsel zwischen Macs",
-          "paragraphs": [
-            "Situate wartet jetzt, bis die Antworten fertig sind, bevor es den Arbeitsbereich synchronisiert. Wenn du denselben Chat auf zwei Macs unabhängig fortsetzt, erscheinen beide Verläufe in der Gesprächsliste, ohne dass du einen Konflikt lösen musst."
-          ]
-        }
-      ]
+      "entries": []
     }
-  }
+  },
+  "emptyReason": "The exchange of completed replies is limited to synchronization tests."
 }

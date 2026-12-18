@@ -2,6 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { computed, ref, watch } from "vue";
 
+export function readSyncPilotPreference() {
+  return invoke<boolean | null>("sync_pilot_preference").catch(() => null);
+}
+
 export function useSyncPilot(desktop: () => boolean) {
   const preference = ref<boolean | null>(null);
   watch(
@@ -25,9 +29,7 @@ export function useSyncPilot(desktop: () => boolean) {
       });
       await listening;
       if (!current) return;
-      const value = await invoke<boolean | null>("sync_pilot_preference").catch(
-        () => null,
-      );
+      const value = await readSyncPilotPreference();
       if (current && !changed && typeof value === "boolean")
         preference.value = value;
     },

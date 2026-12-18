@@ -4,49 +4,12 @@
   "locales": {
     "en": {
       "title": "Changes",
-      "entries": [
-        {
-          "id": "restore-folder",
-          "type": "fixed",
-          "platforms": ["macos"],
-          "title": "Choose a new folder after a failed download",
-          "paragraphs": [
-            "If a workspace download fails, you can start again in any new folder. Situate leaves existing folders untouched."
-          ]
-        },
-        {
-          "id": "file-checks",
-          "type": "fixed",
-          "platforms": ["macos"],
-          "title": "Faster sync checks after editing a file",
-          "paragraphs": [
-            "Situate can reuse previously checked chats and plugins even when Finder adds a .DS_Store file or Vim creates a swap file."
-          ]
-        }
-      ]
+      "entries": []
     },
     "de": {
       "title": "Änderungen",
-      "entries": [
-        {
-          "id": "restore-folder",
-          "type": "fixed",
-          "platforms": ["macos"],
-          "title": "Nach einem fehlgeschlagenen Download einen neuen Ordner wählen",
-          "paragraphs": [
-            "Wenn der Download eines Arbeitsbereichs fehlschlägt, kannst du ihn in einem beliebigen neuen Ordner neu starten. Vorhandene Ordner bleiben unverändert."
-          ]
-        },
-        {
-          "id": "file-checks",
-          "type": "fixed",
-          "platforms": ["macos"],
-          "title": "Schnellere Synchronisationsprüfung nach Dateiänderungen",
-          "paragraphs": [
-            "Situate kann bereits geprüfte Chats und Plugins auch dann wiederverwenden, wenn der Finder eine .DS_Store-Datei oder Vim eine Swap-Datei anlegt."
-          ]
-        }
-      ]
+      "entries": []
     }
-  }
+  },
+  "emptyReason": "Downloads and remote file checks require the unavailable synchronization pilot."
 }
