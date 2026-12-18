@@ -822,16 +822,23 @@
           })
         );
       };
+      const waitForPose = async (checkpoint, reached) => {
+        await progress(checkpoint);
+        await wait(reached, checkpoint, 60000);
+      };
+      const innerDisplay = () => innerWidth >= 660;
       const flat = () =>
         document.documentElement.dataset.displayDivision === "flat" &&
         clearStatusArea() &&
         visible(pane).length === 2 &&
         visible(".layout-divider").length === 1 &&
         visible(field)[0] === draft;
-      await progress("duo-open");
+      await waitForPose("duo-open", innerDisplay);
       await wait(flat, "open workspace");
       const sibling = visible(pane).find((item) => item !== chat);
-      await progress("duo-book");
+      await waitForPose("duo-book", () =>
+        document.documentElement.dataset.displayDivision?.startsWith("x:"),
+      );
       await wait(() => {
         const [axis, start, end] = (
           document.documentElement.dataset.displayDivision ?? ""
@@ -845,7 +852,7 @@
           Math.abs(sibling.getBoundingClientRect().left - Number(end)) < 1
         );
       }, "workspace around fold");
-      await progress("duo-close");
+      await waitForPose("duo-close", () => !innerDisplay());
       await wait(
         () =>
           visible(pane).length === 1 &&
@@ -854,7 +861,7 @@
           innerWidth < 660,
         "folded chat",
       );
-      await progress("duo-restore");
+      await waitForPose("duo-restore", innerDisplay);
       await wait(flat, "restored workspace");
       assert(
         visible(pane).includes(sibling) &&
