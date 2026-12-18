@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 
 export const RELEASE_REPOSITORY = "getsituate/situate";
@@ -18,6 +19,21 @@ function assertGitHubId(value) {
 const networkTimeout =
   /(?:connect: (?:operation|connection) timed out|i\/o timeout|TLS handshake timeout)$/iu;
 
+async function retryTimedOutRead(read, delay) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read();
+    } catch (error) {
+      const timedOut =
+        error.name === "TimeoutError" ||
+        error.cause?.code === "UND_ERR_CONNECT_TIMEOUT" ||
+        networkTimeout.test(String(error.stderr).trimEnd());
+      if (!timedOut || error.signal || attempt >= 3) throw error;
+      await delay(attempt * 1000);
+    }
+  }
+}
+
 export function githubAdapter({
   execute = execFileSync,
   delay = setTimeout,
@@ -31,7 +47,7 @@ export function githubAdapter({
   const api = async (
     repository,
     path,
-    { method = "GET", body, binary = false, paginate = false } = {},
+    { method = "GET", body, binary = false, paginate = false, query } = {},
   ) => {
     assertReleaseRepository(repository);
     const args = [
@@ -45,6 +61,7 @@ export function githubAdapter({
       `Accept: ${binary ? "application/octet-stream" : "application/vnd.github+json"}`,
       path,
     ];
+    if (query) args.push("-f", `query=${query}`);
     if (body !== undefined) args.push("--input", "-");
     const options = {
       env,
@@ -53,20 +70,8 @@ export function githubAdapter({
       maxBuffer: 1024 * 1024 * 1024,
       stdio: ["pipe", "pipe", "pipe"],
     };
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return execute("gh", args, options);
-      } catch (error) {
-        if (
-          method !== "GET" ||
-          attempt >= 3 ||
-          error.signal ||
-          !networkTimeout.test(String(error.stderr).trimEnd())
-        )
-          throw error;
-        await delay(attempt * 1000);
-      }
-    }
+    const run = () => execute("gh", args, options);
+    return method === "GET" || query ? retryTimedOutRead(run, delay) : run();
   };
   const json = async (repo, path, options) =>
     JSON.parse(await api(repo, path, options));
@@ -80,6 +85,38 @@ export function githubAdapter({
         paginate: true,
       });
       return pages.flat();
+    },
+    async listTags(repo) {
+      const pages = await json(repo, "graphql", {
+        method: "POST",
+        paginate: true,
+        query: `query($endCursor: String) {
+          repository(owner: "getsituate", name: "situate") {
+            refs(refPrefix: "refs/tags/", first: 100, after: $endCursor) {
+              nodes { name target { __typename oid ... on Tag { message target { __typename oid } } } }
+              pageInfo { hasNextPage endCursor }
+            }
+          }
+        }`,
+      });
+      const tags = new Map();
+      for (const page of pages) {
+        for (const { name, target } of page.data.repository.refs.nodes) {
+          if (
+            target.__typename !== "Tag" ||
+            target.target.__typename !== "Commit"
+          )
+            continue;
+          assert(!tags.has(name), "Duplicate reservation tag");
+          tags.set(name, {
+            tag: name,
+            tagObject: target.oid,
+            message: target.message,
+            sourceRevision: target.target.oid,
+          });
+        }
+      }
+      return tags;
     },
     async getTag(repo, tag) {
       const ref = await json(
@@ -166,6 +203,45 @@ export function githubAdapter({
     async getWorkflow(repo, workflowId) {
       assertGitHubId(workflowId);
       return json(repo, `repos/${repo}/actions/workflows/${workflowId}`);
+    },
+  };
+}
+
+export function githubHistoryAdapter({
+  fetch = globalThis.fetch,
+  ...options
+} = {}) {
+  const { listReleases, listTags } = githubAdapter(options);
+  const metadata = new Map();
+  return {
+    listReleases,
+    listTags,
+    async downloadMetadata(repo, release, asset) {
+      assertReleaseRepository(repo);
+      assertGitHubId(asset.id);
+      assert(
+        /^v\d+\.\d+\.\d+$/.test(release.tag_name) &&
+          /^[a-z-]+\.json$/.test(asset.name),
+      );
+      const cached = metadata.get(asset.id);
+      if (cached && asset.digest === cached.digest) return cached.bytes;
+      const url = `https://github.com/${repo}/releases/download/${release.tag_name}/${asset.name}`;
+      const bytes = await retryTimedOutRead(async () => {
+        const response = await fetch(url, {
+          signal: AbortSignal.timeout(30_000),
+        });
+        assert(
+          response.ok,
+          `Could not download ${asset.name} (HTTP ${response.status})`,
+        );
+        return Buffer.from(await response.arrayBuffer());
+      }, options.delay ?? setTimeout);
+      if (asset.digest) {
+        const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+        assert.equal(digest, asset.digest, `Asset hash differs: ${asset.name}`);
+        metadata.set(asset.id, { digest, bytes });
+      }
+      return bytes;
     },
   };
 }

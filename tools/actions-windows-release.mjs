@@ -173,6 +173,7 @@ async function download(name) {
         );
         warnedAboutProducerLookup = true;
       }
+      await setTimeout(60_000);
     } else {
       const retryable =
         result.status === 1 || result.error?.code === "ETIMEDOUT";
@@ -180,8 +181,8 @@ async function download(name) {
         throw new Error(
           `Could not download ${artifact} (${ghFailureReason(result)}).`,
         );
+      await setTimeout(15_000);
     }
-    await setTimeout(15_000);
   } while (Date.now() < end);
   throw new Error(`Timed out waiting for ${artifact}.`);
 }

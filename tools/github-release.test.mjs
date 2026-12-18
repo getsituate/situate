@@ -21,6 +21,7 @@ import {
 } from "./github-release.mjs";
 import {
   githubAdapter,
+  githubHistoryAdapter,
   readOnlyGitHubAdapter,
 } from "../infrastructure/releases/github.mjs";
 
@@ -74,6 +75,12 @@ function fixture(t, options) {
     },
     async listReleases() {
       return structuredClone(releases);
+    },
+    async listTags() {
+      return new Map([[tag.tag, structuredClone(tag)]]);
+    },
+    async downloadMetadata(repo, release, asset) {
+      return this.downloadAsset(repo, release.id, asset.id);
     },
     async getRelease(repo, releaseId) {
       assert.equal(repo, identity.repository);
@@ -683,6 +690,86 @@ test("planning and migration history fetch sealed metadata but never historical 
   );
 });
 
+test("history batches tag checks and reuses only digest-bound public metadata", async (t) => {
+  const f = fixture(t);
+  await f.create();
+  const [release] = f.releases;
+  for (const asset of release.assets)
+    asset.digest = `sha256:${releaseHash(f.blobs.get(asset.id))}`;
+  let inventories = 0;
+  let tagReads = 0;
+  let downloads = 0;
+  const github = githubHistoryAdapter({
+    execute(command, args) {
+      assert.equal(command, "gh");
+      assert(args.includes("--paginate") && args.includes("--slurp"));
+      if (args.at(-1) === "repos/getsituate/situate/releases?per_page=100") {
+        inventories++;
+        return JSON.stringify([[release]]);
+      }
+      assert(args.includes("graphql"));
+      tagReads++;
+      const page = (nodes) => ({ data: { repository: { refs: { nodes } } } });
+      return JSON.stringify([
+        page([]),
+        page([
+          {
+            name: f.tag.tag,
+            target: {
+              __typename: "Tag",
+              oid: f.tag.tagObject,
+              message: f.tag.message,
+              target: { __typename: "Commit", oid: f.tag.sourceRevision },
+            },
+          },
+        ]),
+      ]);
+    },
+    async fetch(url, options) {
+      assert.equal(options.headers, undefined);
+      const asset = release.assets.find(
+        ({ name }) =>
+          url ===
+          `https://github.com/getsituate/situate/releases/download/${f.tag.tag}/${name}`,
+      );
+      assert(asset?.name.endsWith(".json"));
+      downloads++;
+      return new Response(f.blobs.get(asset.id));
+    },
+  });
+  const baseline = await readCompletedReleaseBaseline(f.directory, {
+    github,
+    execute: () => f.identity.sourceRevision,
+  });
+  const history = await readGitHubMigrationHistory(f.directory, { github });
+  assert.equal(history.releases[0].revision, baseline.source);
+  assert.equal(inventories, 2);
+  assert.equal(tagReads, 4);
+  assert.equal(downloads, 5);
+
+  const asset = release.assets.find(({ name }) => name === "manifest.json");
+  const replacement = { ...asset, id: 12345 };
+  release.assets[release.assets.indexOf(asset)] = replacement;
+  f.blobs.set(replacement.id, Buffer.from("{}"));
+  await assert.rejects(
+    readGitHubMigrationHistory(f.directory, { github }),
+    /Asset hash differs: manifest.json/,
+  );
+});
+
+test("history rejects a reservation replaced during metadata inspection", async (t) => {
+  const f = fixture(t);
+  await f.create();
+  f.github.downloadMetadata = async (_repo, _release, asset) => {
+    f.tag.tagObject = "e".repeat(40);
+    return f.blobs.get(asset.id);
+  };
+  await assert.rejects(
+    readGitHubMigrationHistory(f.directory, { github: f.github }),
+    /Reservation tag changed/,
+  );
+});
+
 const timeout = "dial tcp 192.0.2.1:443: connect: operation timed out\n";
 
 test("release reads retry a gh connection timeout against the same release", async () => {
@@ -703,6 +790,26 @@ test("release reads retry a gh connection timeout against the same release", asy
   assert.equal(calls.length, 2);
   assert.equal(calls[0].at(-1), "repos/getsituate/situate/releases/42");
   assert.deepEqual(calls[1], calls[0]);
+  assert.deepEqual(delays, [1000]);
+});
+
+test("public metadata retries timeouts but stops on an HTTP error", async () => {
+  const delays = [];
+  const github = githubHistoryAdapter({
+    delay: (ms) => delays.push(ms),
+    fetch: async () => {
+      if (!delays.length) throw new DOMException("Timed out", "TimeoutError");
+      return new Response(null, { status: 403 });
+    },
+  });
+  await assert.rejects(
+    github.downloadMetadata(
+      "getsituate/situate",
+      { tag_name: "v2026.11.1" },
+      { id: 7, name: "manifest.json" },
+    ),
+    /HTTP 403/,
+  );
   assert.deepEqual(delays, [1000]);
 });
 
