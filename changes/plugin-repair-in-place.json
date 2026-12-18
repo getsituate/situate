@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-repair-in-place",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-repair-in-place",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Investigate plugin issues in the current chat",
+          "paragraphs": [
+            "When you report a plugin issue, Situate switches the current chat to development mode if needed. If Situate spots an issue while working on something else, it offers a separate chat for the fix."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-repair-in-place",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Plugin-Fehler im aktuellen Chat untersuchen",
+          "paragraphs": [
+            "Wenn du einen Plugin-Fehler meldest, wechselt Situate bei Bedarf im aktuellen Chat in den Entwicklungsmodus. Entdeckt Situate bei einer anderen Aufgabe einen Fehler im Plugin, bietet es dir für die Reparatur einen separaten Chat an."
+          ]
+        }
+      ]
+    }
+  }
+}
