@@ -1,7 +1,80 @@
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
+
+export const scaleRounds = "ABCDEFGHIJKLMNOPQRST";
+
+const limits = {
+  inputFrame: 50,
+  list: 100,
+  open: 200,
+  create: 100,
+  capture: 200,
+  peerRead: 5000,
+  reopen: 2000,
+};
+
+export function scaleFields() {
+  const fields = {};
+  let previous = "ownerReceived";
+  for (const key of scaleRounds) {
+    fields["editReady" + key] = ["receiver", /^1$/u, previous];
+    fields["editSeen" + key] = ["publisher", /^1$/u, "editReady" + key];
+    fields["sent" + key] = [
+      "receiver",
+      /^\d{16}(:\d{1,10}){5}$/u,
+      "editSeen" + key,
+    ];
+    previous = "seen" + key;
+    fields[previous] = ["publisher", /^\d{1,10}$/u, "sent" + key];
+  }
+  for (const key of scaleRounds) {
+    fields["open" + key] = ["receiver", /^1$/u, previous];
+    fields["ready" + key] = ["receiver", /^\d{16}$/u, "open" + key];
+    previous = "warm" + key;
+    fields[previous] = ["receiver", /^\d{1,10}$/u, "ready" + key];
+  }
+  return fields;
+}
+
+export function scaleResults(messages) {
+  const names = Object.keys(limits);
+  const samples = Object.fromEntries(names.map((name) => [name, []]));
+  for (const key of scaleRounds) {
+    const row =
+      messages
+        .get("sent" + key)
+        ?.split(":")
+        .slice(1) ?? [];
+    row.push(messages.get("seen" + key), messages.get("warm" + key));
+    if (row.length !== names.length)
+      throw new Error("Missing load round " + key);
+    names.forEach((name, i) => {
+      const us = Number(row[i]);
+      if (!Number.isSafeInteger(us) || us <= 0)
+        throw new Error("Invalid load sample: " + name + key);
+      samples[name].push(us / 1000);
+    });
+  }
+  return Object.fromEntries(
+    names.map((name) => {
+      const sorted = samples[name].sort((a, b) => a - b);
+      const count = sorted.length;
+      const p95 = sorted[Math.ceil(count * 0.95) - 1];
+      return [
+        name,
+        {
+          count,
+          p95,
+          max: sorted.at(-1),
+          limit: limits[name],
+          pass: p95 < limits[name],
+        },
+      ];
+    }),
+  );
+}
 
 export const fiveYearEdits = 5 * 365 * 100;
 const editsPerPack = 7300;
@@ -66,9 +139,25 @@ function pack() {
   return { add, flush };
 }
 
+export async function seedScale(profile, name, signal, disk = statfs) {
+  if (!["calibration", "extreme"].includes(name))
+    throw new Error("Invalid load profile");
+  const full = name === "extreme";
+  const { bavail, bsize } = await disk(profile);
+  const required = full ? 256 : 2;
+  if (!(bavail * bsize >= required * 1024 ** 3))
+    throw new Error(`Load fixture requires ${required} GiB free in the guest`);
+  const edits = full ? 499999 : 399;
+  return { edits, ...(await buildHistory(profile, edits, signal, true)) };
+}
+
 export async function seedHistory(profile, edits, signal) {
   if (!Number.isInteger(edits) || edits < 0 || edits > fiveYearEdits)
     throw new Error("Invalid edit count");
+  return buildHistory(profile, edits, signal, false);
+}
+
+async function buildHistory(profile, edits, signal, scale) {
   const repo = join(profile, "aging.git");
   await mkdir(repo, { mode: 0o700 });
   const packs = join(repo, "objects", "pack");
@@ -99,7 +188,9 @@ export async function seedHistory(profile, edits, signal) {
         result_tree: tree,
         fact: { kind: parent ? "observation" : "change" },
       });
-      const at = 1609459200 + i * 864;
+      const at =
+        1609459200 +
+        (scale ? Math.floor((i * 5 * 365 * 86400) / edits) : i * 864);
       const signature = `Situate <content@situate.invalid> ${at} +0000`;
       const summary = parent ? "externalChanges" : "initialContent";
       parent = add(

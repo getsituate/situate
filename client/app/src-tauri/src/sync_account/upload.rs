@@ -42,6 +42,8 @@ pub(in crate::sync_account) struct CaptureBasis {
     history: situate_core::content::GitHistoryBasis,
     #[cfg(target_os = "macos")]
     owners: Option<cache::Cached>,
+    #[cfg(target_os = "macos")]
+    pub(in crate::sync_account) git_chats: bool,
     #[cfg(all(test, target_os = "macos"))]
     exports: [usize; 2],
 }
@@ -83,16 +85,21 @@ pub(crate) struct WorkspaceRecords {
 }
 
 pub(crate) struct ConversationExport {
-    pub(super) file: File,
+    #[cfg(target_os = "macos")]
+    trees: Option<(
+        sync_portable_conversations::ChatSnapshot,
+        sync_portable_conversations::ChatTrees,
+    )>,
+    pub(super) file: Option<File>,
     pub(crate) digest: Digest,
 }
 
 impl ConversationExport {
-    fn capture(storage: &Storage, staging: &Path) -> Result<Self, PrepareError> {
+    fn capture_limit(_staging: &Path) -> Result<u64, PrepareError> {
         #[cfg(all(target_os = "macos", feature = "native-smoke"))]
         use crate::native_smoke::sync::{QuotaCaptureFault, quota_capture_fault};
         #[cfg(all(target_os = "macos", feature = "native-smoke"))]
-        let fault = quota_capture_fault(staging);
+        let fault = quota_capture_fault(_staging);
         #[cfg(all(target_os = "macos", feature = "native-smoke"))]
         if matches!(fault, Some(QuotaCaptureFault::StorageFull)) {
             return Err(io::Error::from_raw_os_error(libc::ENOSPC).into());
@@ -104,20 +111,67 @@ impl ConversationExport {
         } else {
             byte_limit
         };
+        Ok(byte_limit)
+    }
+
+    fn capture(storage: &Storage, staging: &Path) -> Result<Self, PrepareError> {
+        let byte_limit = Self::capture_limit(staging)?;
         let mut file = tempfile::tempfile_in(staging)?;
         let digest = stream_conversations(storage, &mut file, byte_limit)?;
-        Ok(Self { file, digest })
+        Ok(Self {
+            file: Some(file),
+            digest,
+            #[cfg(target_os = "macos")]
+            trees: None,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn snapshot(&self) -> Option<&sync_portable_conversations::ChatSnapshot> {
+        self.trees.as_ref().map(|(snapshot, _)| snapshot)
     }
 
     fn matches(&self, storage: &Storage) -> Result<bool, PrepareError> {
+        #[cfg(target_os = "macos")]
+        if let Some((_, cache)) = &self.trees {
+            let snapshot = if self.file.is_none() {
+                cache.git_snapshot(storage, MAX_STAGED_BYTES)?
+            } else {
+                cache.snapshot(storage, MAX_STAGED_BYTES)?
+            };
+            return Ok(snapshot.digest() == self.digest);
+        }
         Ok(stream_conversations(storage, io::sink(), MAX_STAGED_BYTES)? == self.digest)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn stream_digest(&self) -> io::Result<Digest> {
+        if self.file.is_some() {
+            return Ok(self.digest);
+        }
+        self.snapshot()
+            .ok_or(io::ErrorKind::InvalidData)?
+            .stream_digest()
     }
 
     pub(crate) fn stage(
         &self,
         private_staging: &Path,
     ) -> io::Result<sync_portable_conversations::StagedConversations> {
-        let mut file = &self.file;
+        #[cfg(target_os = "macos")]
+        if self.file.is_none()
+            && let Some(snapshot) = self.snapshot()
+        {
+            let mut file = tempfile::tempfile_in(private_staging)?;
+            snapshot.write_stream(&mut file)?;
+            file.rewind()?;
+            return sync_portable_conversations::reconstruct_stream(
+                file,
+                private_staging,
+                MAX_STAGED_BYTES,
+            );
+        }
+        let mut file = self.file.as_ref().ok_or(io::ErrorKind::InvalidData)?;
         file.rewind()?;
         sync_portable_conversations::reconstruct_stream(file, private_staging, MAX_STAGED_BYTES)
     }
@@ -128,8 +182,10 @@ impl ConversationExport {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(bytes).unwrap();
         Self {
-            file,
+            file: Some(file),
             digest: Sha256::digest(bytes).into(),
+            #[cfg(target_os = "macos")]
+            trees: None,
         }
     }
 }
@@ -144,14 +200,17 @@ fn stream_conversations(
         out,
         hash: &mut hash,
     };
-    sync_portable_conversations::capture_stream(storage, out, byte_limit).map_err(|error| {
-        if sync_portable_conversations::is_stream_limit_error(&error) {
-            PrepareError::Capacity
-        } else {
-            error.into()
-        }
-    })?;
+    sync_portable_conversations::capture_stream(storage, out, byte_limit)
+        .map_err(conversation_error)?;
     Ok(hash.finish().as_ref().try_into().expect("SHA-256 digest"))
+}
+
+fn conversation_error(error: io::Error) -> PrepareError {
+    if sync_portable_conversations::is_stream_limit_error(&error) {
+        PrepareError::Capacity
+    } else {
+        error.into()
+    }
 }
 
 struct HashWriter<'a, W> {
@@ -250,7 +309,21 @@ impl WorkspaceRecords {
     pub(super) fn from_git(
         history: &situate_core::sync_git_snapshot::workspace::WorkspaceHistory,
         staging: &Path,
+        git_chats: bool,
     ) -> Result<Self, ContentError> {
+        if git_chats {
+            let records = history.read_other_records()?;
+            return Ok(Self {
+                header: records.settings,
+                conversations: ConversationExport {
+                    trees: None,
+                    file: None,
+                    digest: history.chat_fingerprint(MAX_STAGED_BYTES)?,
+                },
+                plugins: records.plugins,
+                file_drafts: records.drafts,
+            });
+        }
         let mut file = tempfile::tempfile_in(staging)?;
         let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
         let out = HashWriter {
@@ -261,7 +334,8 @@ impl WorkspaceRecords {
         Ok(Self {
             header: records.settings,
             conversations: ConversationExport {
-                file,
+                trees: None,
+                file: Some(file),
                 digest: hash.finish().as_ref().try_into().expect("SHA-256"),
             },
             plugins: records.plugins,
@@ -295,6 +369,7 @@ impl WorkspaceRecords {
         source: &Path,
         workspace_id: &str,
         expected: &situate_core::sync_reconciliation::OwnerStates,
+        trees: Option<&sync_portable_conversations::ChatTrees>,
     ) -> Result<bool, PrepareError> {
         let digest = |bytes: Vec<u8>| Digest::from(Sha256::digest(&bytes));
         if digest(sync_portable_inventory::capture_header(source)?) != expected.header
@@ -305,7 +380,11 @@ impl WorkspaceRecords {
             return Ok(false);
         }
         let storage = Storage::open(source, workspace_id).map_err(io::Error::other)?;
-        Ok(stream_conversations(&storage, io::sink(), MAX_STAGED_BYTES)? == expected.conversations)
+        let digest = match trees {
+            Some(cache) => cache.git_snapshot(&storage, MAX_STAGED_BYTES)?.digest(),
+            None => stream_conversations(&storage, io::sink(), MAX_STAGED_BYTES)?,
+        };
+        Ok(digest == expected.conversations)
     }
 
     fn matches(&self, source: &Path, workspace_id: &str) -> Result<bool, PrepareError> {
@@ -383,13 +462,38 @@ impl WorkspaceCapture {
         let mut capture = |repack| {
             if let Some((_, git)) = files_only {
                 workspace::capture_files(&self.snapshot.git, &git.history, repack, limit)
+            } else if let Some(trees) = records.conversations.snapshot() {
+                if trees.digest() != records.conversations.digest
+                    || (records.conversations.file.is_some()
+                        && !records.conversations.verify_into(io::sink())?)
+                {
+                    return Err(PrepareError::SourceChanged);
+                }
+                workspace::capture_chats(
+                    &self.snapshot.git,
+                    workspace::Records {
+                        settings: &records.header,
+                        conversations: trees,
+                        conversation_limit: MAX_STAGED_BYTES,
+                        plugins: &records.plugins,
+                        drafts: &records.file_drafts,
+                    },
+                    base.map(|(_, history)| history),
+                    repack,
+                    limit,
+                )
             } else {
-                records.conversations.file.rewind()?;
+                let stream = records
+                    .conversations
+                    .file
+                    .as_mut()
+                    .ok_or(PrepareError::SourceChanged)?;
+                stream.rewind()?;
                 workspace::capture(
                     &self.snapshot.git,
                     workspace::Records {
                         settings: &records.header,
-                        conversations: &records.conversations.file,
+                        conversations: stream,
                         conversation_limit: MAX_STAGED_BYTES,
                         plugins: &records.plugins,
                         drafts: &records.file_drafts,
@@ -407,7 +511,7 @@ impl WorkspaceCapture {
             })
         };
         let mut packs = base.map(|(m, _)| m.packs.clone()).unwrap_or_default();
-        let mut repack = packs.len() >= MAX_GIT_PACKS;
+        let mut repack = packs.len() >= MAX_PAYLOAD_REFS;
         let mut git = loop {
             let mut candidate = capture(repack)?;
             if repack {
@@ -534,9 +638,8 @@ fn workspace_payloads_fit(
     added: &mut [LocalPack],
     limit: u64,
 ) -> io::Result<bool> {
-    if prior.len() + added.len() > MAX_GIT_PACKS {
-        return Ok(false);
-    }
+    // Every nonempty range consumes at least one signed unit. Count actual
+    // chunks below; the legacy aggregate pack count applies only to exports.
     let mut bytes: u64 = prior.iter().map(|p| p.byte_length).sum();
     let mut units: usize = prior.iter().map(|p| p.chunks.len()).sum();
     for pack in added {
@@ -684,8 +787,13 @@ pub(in crate::sync_account) fn capture_with_history(
             #[cfg(target_os = "macos")]
             Some(cache) => {
                 let mut git = git;
-                let (records, candidate) =
-                    cache.records(&mut git, &source, workspace_id, staging.path())?;
+                let (records, candidate) = cache.records(
+                    &mut git,
+                    &source,
+                    workspace_id,
+                    staging.path(),
+                    authorization.chat_trees(),
+                )?;
                 next_owners = candidate;
                 (git, records)
             }
@@ -785,7 +893,7 @@ fn seal_inventory(
     ) {
         export.payload.clone()
     } else {
-        let mut stream = conversations.file;
+        let mut stream = conversations.file.ok_or(PrepareError::SourceChanged)?;
         stream.rewind()?;
         let prior = previous.and_then(|manifest| {
             manifest.exports.iter().find(|export| {

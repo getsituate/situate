@@ -6,6 +6,7 @@ pub use application_version::application_version;
 pub mod content;
 pub mod conversation;
 pub mod conversation_history;
+mod conversation_navigation;
 pub mod conversation_runtime;
 pub mod conversation_store;
 pub use conversation_store::{ConversationRecord, ConversationSummary};

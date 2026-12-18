@@ -36,6 +36,9 @@ pub(crate) fn pause_for_capture_polls() -> bool {
     if STEP.get() != Some(&"receiver") {
         return false;
     }
+    if aging::scale() {
+        return aging::begin_capture();
+    }
     let mut phase = CAPTURE_POLLS.lock().expect("capture poll lock");
     if *phase != "armed" {
         return false;
@@ -52,7 +55,11 @@ pub(crate) fn pause_for_capture_polls() -> bool {
 }
 
 pub(crate) fn complete_capture_polls() {
-    *CAPTURE_POLLS.lock().expect("capture poll lock") = "captured";
+    if aging::scale() {
+        aging::finish_capture();
+    } else {
+        *CAPTURE_POLLS.lock().expect("capture poll lock") = "captured";
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -926,15 +933,14 @@ fn continue_garden_conversation(
     app: &tauri::AppHandle,
     window: &str,
     scope: &str,
+    id: &str,
 ) -> Result<(), String> {
     use serde_json::json;
     use situate_core::conversation_history::HistoryEntry;
 
     crate::workspaces::with_open_storage(app, window, scope, |location| {
         let storage = crate::ai::local_storage(app, location)?;
-        let chat = storage
-            .read_conversation_metadata("garden-00")?
-            .ok_or(INVALID)?;
+        let chat = storage.read_conversation_metadata(id)?.ok_or(INVALID)?;
         let attachment =
             storage.put_attachment("image/png", "garden-plan.png", b"\x89PNG\r\n\x1a\n\x01")?;
         super::progress(
@@ -962,12 +968,7 @@ fn continue_garden_conversation(
                 json!({"id":"water","state":"completed","startedAt":4,"endedAt":5,"references":[]}),
             ),
         ];
-        storage.append_conversation_entries(
-            "garden-00",
-            chat.revision,
-            &entries,
-            Some("water-run"),
-        )?;
+        storage.append_conversation_entries(id, chat.revision, &entries, Some("water-run"))?;
         super::progress(
             window,
             "sync-continuation-history-stored",
@@ -1141,6 +1142,11 @@ pub(super) async fn invoke(
                 .await
                 .map(|_| String::new())
         }
+        (Some("receiver"), label, "timeCapture")
+            if aging::scale() && label.starts_with("workspace-") =>
+        {
+            aging::capture(key.as_deref().ok_or(INVALID)?)
+        }
         (Some("receiver"), label, "capturePolls") if label.starts_with("workspace-") => {
             let mut phase = CAPTURE_POLLS.lock().map_err(|_| INVALID)?;
             match (key.as_deref(), *phase) {
@@ -1279,10 +1285,17 @@ pub(super) async fn invoke(
             .map_err(|_| INVALID)?;
             Ok(String::new())
         }
-        (Some("receiver"), label, "continueGardenConversation")
-            if label.starts_with("workspace-") =>
-        {
-            continue_garden_conversation(app, label, key.as_deref().ok_or(INVALID)?)
+        (
+            Some("receiver"),
+            label,
+            action @ ("continueGardenConversation" | "continueMixedChat"),
+        ) if label.starts_with("workspace-") => {
+            let id = if action == "continueMixedChat" {
+                "first-mixed-chat"
+            } else {
+                "garden-00"
+            };
+            continue_garden_conversation(app, label, key.as_deref().ok_or(INVALID)?, id)
                 .map_err(|_| INVALID)?;
             Ok(String::new())
         }
@@ -1596,9 +1609,14 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
     };
     let aging = aging::profile().map_or_else(String::new, |profile| {
         format!(
-            "window.syncSmokeAging = {};\n{}",
+            "window.syncSmokeAging = {};\n{}\n{}",
             serde_json::json!(profile),
-            include_str!("sync-smoke-aging.js")
+            include_str!("sync-smoke-aging.js"),
+            if aging::scale() {
+                include_str!("sync-smoke-scale.js")
+            } else {
+                ""
+            }
         )
     });
     webview.eval(format!(

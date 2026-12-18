@@ -32,10 +32,18 @@ pub(crate) use additions::ResolvedAdditions;
 pub use basis::GitHistoryBasis;
 
 const MAX_TREE_ENTRIES: usize = 1_000_000;
-pub(super) const MAX_EXPANDED_BYTES: usize = 256 << 20;
+const MAX_EXPANDED_BYTES: usize = 256 << 20;
 pub(super) const MAX_BLOB_BYTES: usize = 64 << 20;
 
 type DeletedPreimages = HashSet<(Oid, i32)>;
+// A shared blob may have several files. A stamp mismatch always falls back to hashing.
+type WorkingStamps = HashMap<Oid, observation::FileStamp>;
+
+#[derive(Default)]
+struct WorkingCache<'a> {
+    prior: Option<&'a WorkingStamps>,
+    next: Option<&'a mut WorkingStamps>,
+}
 
 #[derive(Clone, Copy)]
 enum FileCheck {
@@ -44,8 +52,8 @@ enum FileCheck {
 }
 
 impl FileCheck {
-    fn byte_budget(self) -> Option<usize> {
-        matches!(self, Self::Checkout).then_some(MAX_EXPANDED_BYTES)
+    fn byte_budget(self) -> Option<CheckoutBudget> {
+        matches!(self, Self::Checkout).then(CheckoutBudget::default)
     }
 }
 
@@ -70,6 +78,7 @@ impl MigrationFiles {
                 &self.roots,
                 &self.deleted,
                 FileCheck::LocalMigration,
+                WorkingCache::default(),
             )?
         {
             return Err(invalid());
@@ -188,7 +197,12 @@ impl ContentStore {
         let mut deleted = DeletedPreimages::new();
         validate_closure(source.repo, &roots, Some(&mut deleted))?;
         source.validate_active_size(&roots)?;
-        let current = source.matches_history(&roots, &deleted, FileCheck::Checkout)?;
+        let current = source.matches_history(
+            &roots,
+            &deleted,
+            FileCheck::Checkout,
+            WorkingCache::default(),
+        )?;
         binding.check_repo(source.repo)?;
         binding.check(workspace)?;
         Ok(current)
@@ -313,6 +327,20 @@ impl GitHistoryReader {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn attach_chat_objects(&self, marker: &Dir, stage: &Repository) -> Result<()> {
+        if dir_identity(marker)? != self.binding.marker {
+            return Err(ContentError::Busy);
+        }
+        self.with_source(|source| {
+            let objects = source.repo.path().join("objects");
+            stage
+                .odb()?
+                .add_disk_alternate(objects.to_str().ok_or_else(invalid)?)?;
+            Ok(())
+        })
+    }
+
     fn with_source<T>(&self, read: impl FnOnce(HistorySource<'_>) -> Result<T>) -> Result<T> {
         self.binding.check(&self.workspace)?;
         super::sync_apply::require_no_interrupted_apply(&self.history)?;
@@ -345,7 +373,7 @@ impl HistorySource<'_> {
         workspace: &Path,
         private_staging: &Path,
         binding: Arc<CaptureBinding>,
-        basis: Option<&mut GitHistoryBasis>,
+        mut basis: Option<&mut GitHistoryBasis>,
     ) -> Result<GitHistorySelection> {
         super::sync_apply::require_no_interrupted_apply(self.history)?;
         let repo = binding.open_repo(self.repo.path())?;
@@ -356,8 +384,8 @@ impl HistorySource<'_> {
             }
         }
         let roots = read_roots(self.repo, self.history)?;
-        let verified = basis::select(self, workspace, &binding, &roots, basis)?;
-        let selection = GitHistorySelection {
+        let verified = basis::select(self, workspace, &binding, &roots, basis.as_deref_mut())?;
+        let mut selection = GitHistorySelection {
             workspace: workspace.to_path_buf(),
             binding,
             checkpoint: crate::workspace_history::local_tip(&repo)?,
@@ -366,6 +394,7 @@ impl HistorySource<'_> {
             deleted: verified.deleted,
             range: verified.range,
             storage: verified.storage,
+            working: verified.working,
             plugin_objects: Arc::default(),
             staging,
         };
@@ -374,8 +403,13 @@ impl HistorySource<'_> {
         if let Some(save) = basis::BEFORE_RECHECK.take() {
             save();
         }
-        if !self.matches_capture(&selection)? {
+        let mut working = WorkingStamps::default();
+        if !self.check_capture(&selection, Some(&mut working))? {
             return Err(invalid());
+        }
+        selection.working = Arc::new(working);
+        if let Some(basis) = basis {
+            basis.remember_working_files(&selection.working);
         }
         Ok(selection)
     }
@@ -388,13 +422,28 @@ impl HistorySource<'_> {
 
     fn validate_active_size(&self, roots: &GitHistoryRoots) -> Result<()> {
         let tree = self.repo.find_commit(roots.active)?.tree()?;
-        validate_active_tree_size(self.repo, &tree, &mut { MAX_EXPANDED_BYTES })
+        validate_active_tree_size(self.repo, &tree).map(|_| ())
     }
 
     fn matches_capture(&self, selection: &GitHistorySelection) -> Result<bool> {
+        self.check_capture(selection, None)
+    }
+
+    fn check_capture(
+        &self,
+        selection: &GitHistorySelection,
+        next: Option<&mut WorkingStamps>,
+    ) -> Result<bool> {
         selection.binding.check_repo(self.repo)?;
-        let matches =
-            self.matches_history(&selection.roots, &selection.deleted, FileCheck::Checkout)?;
+        let matches = self.matches_history(
+            &selection.roots,
+            &selection.deleted,
+            FileCheck::Checkout,
+            WorkingCache {
+                prior: Some(&selection.working),
+                next,
+            },
+        )?;
         selection.binding.check_repo(self.repo)?;
         if let Some(storage) = &selection.storage {
             return Ok(matches
@@ -409,6 +458,7 @@ impl HistorySource<'_> {
         roots: &GitHistoryRoots,
         deleted: &DeletedPreimages,
         check: FileCheck,
+        mut cache: WorkingCache<'_>,
     ) -> Result<bool> {
         super::sync_apply::require_no_interrupted_apply(self.history)?;
         let roots_match = roots == &read_roots(self.repo, self.history)?;
@@ -423,6 +473,7 @@ impl HistorySource<'_> {
             self.repo,
             TreeLocation::Root(".situate"),
             &mut check.byte_budget(),
+            &mut cache,
         )?;
         validate_retained_deletes(self.marker, deleted, check)?;
         super::sync_apply::require_no_interrupted_apply(self.history)?;
@@ -519,6 +570,7 @@ pub struct GitHistorySelection {
     deleted: Arc<DeletedPreimages>,
     range: Arc<ObjectRange>,
     storage: Option<Arc<basis::Storage>>,
+    working: Arc<WorkingStamps>,
     plugin_objects: Arc<[Oid]>,
     staging: PathBuf,
 }
@@ -1456,17 +1508,37 @@ impl TreeCheck<'_, '_> {
     }
 }
 
-fn charge_checkout_blob(size: usize, kind: ObjectType, remaining: &mut usize) -> Result<()> {
-    if kind != ObjectType::Blob || size > MAX_BLOB_BYTES {
-        return Err(invalid());
+#[derive(Default)]
+struct CheckoutBudget {
+    window: ValidationWindow,
+    occurrences: HashMap<Oid, usize>,
+    expanded: usize,
+}
+
+impl CheckoutBudget {
+    fn charge(&mut self, id: Oid, size: usize, kind: ObjectType) -> Result<()> {
+        if kind != ObjectType::Blob || size > MAX_BLOB_BYTES {
+            return Err(invalid());
+        }
+        self.window.charge(size)?;
+        // Count every occurrence of a shared blob, including its first path.
+        // Unlike the streaming window, this limit spans the whole tree.
+        let count = self.occurrences.entry(id).or_default();
+        *count += 1;
+        self.expanded += match *count {
+            1 => 0,
+            2 => 2 * size,
+            _ => size,
+        };
+        if self.expanded > MAX_EXPANDED_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Repeated working files exceed their staging budget",
+            )
+            .into());
+        }
+        Ok(())
     }
-    *remaining = remaining.checked_sub(size).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            "Working files exceed their staging budget",
-        )
-    })?;
-    Ok(())
 }
 
 pub(crate) fn validate_checkout_paths(repo: &Repository, tree: &Tree<'_>) -> Result<()> {
@@ -1490,21 +1562,22 @@ fn validate_windows_tree(repo: &Repository, tree: &Tree<'_>, prefix: &str) -> Re
     Ok(())
 }
 
-pub(super) fn validate_active_tree_size(
-    repo: &Repository,
-    tree: &Tree<'_>,
-    remaining: &mut usize,
-) -> Result<()> {
-    let database = repo.odb()?;
-    for entry in tree.iter() {
-        if entry.filemode_raw() == 0o040000 {
-            validate_active_tree_size(repo, &repo.find_tree(entry.id())?, remaining)?;
-        } else {
-            let (size, kind) = database.read_header(entry.id())?;
-            charge_checkout_blob(size, kind, remaining)?;
+pub(super) fn validate_active_tree_size(repo: &Repository, tree: &Tree<'_>) -> Result<u64> {
+    fn visit(repo: &Repository, tree: &Tree<'_>, budget: &mut CheckoutBudget) -> Result<u64> {
+        let database = repo.odb()?;
+        let mut bytes = 0;
+        for entry in tree.iter() {
+            if entry.filemode_raw() == 0o040000 {
+                bytes += visit(repo, &repo.find_tree(entry.id())?, budget)?;
+            } else {
+                let (size, kind) = database.read_header(entry.id())?;
+                budget.charge(entry.id(), size, kind)?;
+                bytes += size as u64;
+            }
         }
+        Ok(bytes)
     }
-    Ok(())
+    visit(repo, tree, &mut CheckoutBudget::default())
 }
 
 fn validate_retained_deletes(
@@ -1534,7 +1607,7 @@ fn retained_entry_id(
     name: &str,
     depth: usize,
     entries: &mut usize,
-    remaining: &mut Option<usize>,
+    remaining: &mut Option<CheckoutBudget>,
 ) -> Result<(Oid, i32)> {
     *entries = entries.checked_sub(1).ok_or_else(invalid)?;
     if depth > 64 {
@@ -1542,7 +1615,7 @@ fn retained_entry_id(
     }
     let file_type = parent.symlink_metadata(name)?.file_type();
     if file_type.is_file() {
-        return working_blob_id(parent, name, remaining);
+        return working_blob_id(parent, name, remaining, None).map(|(entry, _)| entry);
     }
     if !file_type.is_dir() {
         return Err(invalid());
@@ -1579,6 +1652,7 @@ pub(super) fn match_working_tree(
     tree: Option<&Tree<'_>>,
     repo: &Repository,
     location: TreeLocation<'_>,
+    selection: Option<&GitHistorySelection>,
 ) -> Result<()> {
     check_working_tree(
         dir,
@@ -1586,6 +1660,10 @@ pub(super) fn match_working_tree(
         repo,
         location,
         &mut FileCheck::Checkout.byte_budget(),
+        &mut WorkingCache {
+            prior: selection.map(|s| s.working.as_ref()),
+            next: None,
+        },
     )
 }
 
@@ -1594,7 +1672,8 @@ fn check_working_tree(
     tree: Option<&Tree<'_>>,
     repo: &Repository,
     location: TreeLocation<'_>,
-    remaining: &mut Option<usize>,
+    remaining: &mut Option<CheckoutBudget>,
+    cache: &mut WorkingCache<'_>,
 ) -> Result<()> {
     let mut matched = 0;
     for entry in dir.entries()? {
@@ -1623,6 +1702,7 @@ fn check_working_tree(
                 repo,
                 TreeLocation::Marker,
                 remaining,
+                cache,
             )?;
             matched += usize::from(expected.is_some());
             continue;
@@ -1640,10 +1720,22 @@ fn check_working_tree(
                 repo,
                 TreeLocation::Content,
                 remaining,
+                cache,
             )?,
             mode => {
-                if working_blob_id(dir, &name, remaining)? != (expected.id(), mode) {
+                let id = expected.id();
+                let cached = cache
+                    .prior
+                    .and_then(|prior| prior.get(&id))
+                    .map(|stamp| (id, stamp));
+                let (actual, stamp) = working_blob_id(dir, &name, remaining, cached)?;
+                if actual != (id, mode) {
                     return Err(invalid());
+                }
+                if let Some(next) = &mut cache.next
+                    && stamp.reusable(&stamp)
+                {
+                    next.insert(id, stamp);
                 }
             }
         }
@@ -1656,13 +1748,20 @@ fn check_working_tree(
 }
 
 pub(super) fn match_working_blob(dir: &Dir, name: &str, expected: Oid, mode: i32) -> Result<()> {
-    if working_blob_id(dir, name, &mut Some(MAX_BLOB_BYTES))? != (expected, mode) {
+    if working_blob_id(dir, name, &mut FileCheck::Checkout.byte_budget(), None)?.0
+        != (expected, mode)
+    {
         return Err(invalid());
     }
     Ok(())
 }
 
-fn working_blob_id(dir: &Dir, name: &str, remaining: &mut Option<usize>) -> Result<(Oid, i32)> {
+fn working_blob_id(
+    dir: &Dir,
+    name: &str,
+    remaining: &mut Option<CheckoutBudget>,
+    cached: Option<(Oid, &observation::FileStamp)>,
+) -> Result<((Oid, i32), observation::FileStamp)> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     let mut file = dir.open_with(name, &options)?;
@@ -1673,18 +1772,32 @@ fn working_blob_id(dir: &Dir, name: &str, remaining: &mut Option<usize>) -> Resu
         return Err(invalid());
     }
     let size = metadata.len();
-    if let Some(remaining) = remaining {
-        charge_checkout_blob(
-            usize::try_from(size).map_err(|_| invalid())?,
-            ObjectType::Blob,
-            remaining,
-        )?;
+    if remaining.is_some() && size > MAX_BLOB_BYTES as u64 {
+        return Err(invalid());
     }
     let mode = if situate_host::fs::executable(&metadata) {
         0o100755
     } else {
         0o100644
     };
+    let id = match cached {
+        Some((id, stamp)) if stamp.reusable(&before) => id,
+        _ => hash_working_file(&mut file, size)?,
+    };
+    if before != observation::FileStamp::read(&file.metadata()?)?
+        || before != observation::FileStamp::read(&dir.symlink_metadata(name)?)?
+    {
+        return Err(invalid());
+    }
+    if let Some(budget) = remaining {
+        budget.charge(id, size as usize, ObjectType::Blob)?;
+    }
+    Ok(((id, mode), before))
+}
+
+fn hash_working_file(file: &mut cap_std::fs::File, size: u64) -> Result<Oid> {
+    #[cfg(test)]
+    basis::WORKING_READS.set(basis::WORKING_READS.get() + 1);
     let mut hash = Sha1CD::default();
     hash.update(format!("blob {size}\0"));
     let mut buffer = [0; 16 * 1024];
@@ -1700,21 +1813,18 @@ fn working_blob_id(dir: &Dir, name: &str, remaining: &mut Option<usize>) -> Resu
         }
         hash.update(&buffer[..len]);
     }
-    let after = observation::FileStamp::read(&file.metadata()?)?;
-    if read != size
-        || before != after
-        || before != observation::FileStamp::read(&dir.symlink_metadata(name)?)?
-    {
+    if read != size {
         return Err(invalid());
     }
-    Ok((
-        Oid::from_bytes(&hash.finalize_cd().map_err(|_| invalid())?)?,
-        mode,
-    ))
+    Ok(Oid::from_bytes(
+        &hash.finalize_cd().map_err(|_| invalid())?,
+    )?)
 }
 
 #[cfg(target_os = "macos")]
 mod checkout;
+#[cfg(target_os = "macos")]
+pub(super) use checkout::require_staging_space;
 #[cfg(target_os = "macos")]
 pub(crate) use checkout::restore_history;
 

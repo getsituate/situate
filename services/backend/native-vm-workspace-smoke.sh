@@ -171,7 +171,7 @@ observe_authorization() {
 }
 
 usage() {
-  die "Usage: ${0##*/} [--all | --ongoing | --reconnect | --quota | --authorization | --aging-small | --aging-five-years | --restart | --copy-deletion | --account-deletion] sha256:<local-sync-image-id>"
+  die "Usage: ${0##*/} [--all | --ongoing | --reconnect | --quota | --authorization | --aging-small | --aging-chat | --aging-calibration | --aging-extreme | --aging-five-years | --restart | --copy-deletion | --account-deletion] sha256:<local-sync-image-id>"
 }
 
 main() {
@@ -201,7 +201,7 @@ main() {
     --reconnect) journey=--sync-workspace-reconnect; shift ;;
     --quota) journey=--sync-workspace-quota; shift ;;
     --authorization) journey=--sync-workspace-authorization; shift ;;
-    --aging-small | --aging-five-years) journey="--sync-workspace-${1#--}"; shift ;;
+    --aging-small | --aging-chat | --aging-calibration | --aging-extreme | --aging-five-years) journey="--sync-workspace-${1#--}"; shift ;;
     --restart) journey=--sync-workspace-restart; shift ;;
     --copy-deletion) journey=--sync-workspace-copy-deletion; shift ;;
     --account-deletion) journey=--sync-workspace-account-deletion; shift ;;
@@ -212,10 +212,21 @@ main() {
   require node
   local root namespace ca_der handoff
   root="$(cd "$stack_dir/../.." && pwd -P)"
+  if [[ "$journey" == --sync-workspace-aging-extreme ]]; then
+    local free_kib volume
+    for volume in "$root" "${TART_HOME:-$HOME/.tart}"; do
+      free_kib="$(df -Pk "$volume" | awk 'END {print $4}')"
+      if ! [[ "$free_kib" =~ ^[0-9]+$ ]] || ((free_kib < 256 * 1024 * 1024)); then
+        die 'Extreme load requires 256 GiB free on the checkout and Tart volumes.'
+      fi
+    done
+  fi
   project="situate-sync-vm-$(openssl rand -hex 12)"
   disposable=1
   export SITUATE_SYNC_ACCOUNT_BYTES=134217728 SITUATE_SYNC_STAGING_BYTES=134217728
-  if [[ "$journey" == --sync-workspace-quota ]]; then
+  if [[ "$journey" == --sync-workspace-aging-extreme ]]; then
+    export SITUATE_SYNC_ACCOUNT_BYTES=1000000000 SITUATE_SYNC_STAGING_BYTES=1000000000
+  elif [[ "$journey" == --sync-workspace-quota ]]; then
     export SITUATE_SYNC_ACCOUNT_BYTES=8388608 SITUATE_SYNC_STAGING_BYTES=8388608
   fi
   prepare_stack

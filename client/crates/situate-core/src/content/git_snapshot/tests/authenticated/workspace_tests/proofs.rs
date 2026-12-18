@@ -2,6 +2,112 @@ use super::*;
 use crate::{content::git_snapshot::additions, workspace_history::WorkspaceSnapshot};
 
 #[test]
+fn signed_chat_diff_checks_the_whole_preimage_and_installs_only_the_addition() {
+    use crate::{conversation_history::HistoryEntry, sync_portable_conversations::ChatTrees};
+    let source = workspace_folder();
+    let root = source.path().canonicalize().unwrap();
+    let store = ContentStore::open(&root).unwrap();
+    let storage = Storage::open(&root, "sender").unwrap();
+    let existing = storage.create_conversation("garden", "Garden").unwrap();
+    let image = storage
+        .put_attachment("image/png", "beds.png", b"\x89PNG\r\n\x1a\n\0\xff")
+        .unwrap();
+    let question = HistoryEntry::new(
+        "ask",
+        None,
+        "message",
+        serde_json::json!({"message":{
+        "role":"user","timestamp":1,"content":[{"type":"image","mimeType":"image/png",
+        "data":format!("attachment:{}",image.id)}]}}),
+    );
+    storage
+        .append_conversation_entries(
+            "garden",
+            existing.revision,
+            std::slice::from_ref(&question),
+            Some("ask"),
+        )
+        .unwrap();
+    let private = tempfile::tempdir().unwrap();
+    let stage = private.path();
+    let mut before = Vec::new();
+    sync_portable_conversations::capture_stream(&storage, &mut before, LIMIT).unwrap();
+    let local =
+        sync_portable_conversations::reconstruct_stream(before.as_slice(), stage, LIMIT).unwrap();
+    let destination = Storage::from_dir(
+        cap_std::fs::Dir::open_ambient_dir(local.path(), cap_std::ambient_authority()).unwrap(),
+        local.path(),
+        "reader",
+    );
+    let trees = ChatTrees::default();
+    let base = trees.snapshot(&destination, LIMIT).unwrap();
+    let added = storage.create_conversation("beds", "Beds").unwrap();
+    storage
+        .append_conversation_entries("beds", added.revision, &[question], Some("ask"))
+        .unwrap();
+    let mut after = Vec::new();
+    sync_portable_conversations::capture_stream(&storage, &mut after, LIMIT).unwrap();
+    let digest = ring::digest::digest(&ring::digest::SHA256, &after)
+        .as_ref()
+        .try_into()
+        .unwrap();
+    let selection = store.select_git_history(&root, stage).unwrap();
+    let records = workspace::Records {
+        settings: &sync_portable_inventory::capture_header(&root).unwrap(),
+        conversations: after.as_slice(),
+        conversation_limit: LIMIT,
+        plugins: &sync_portable_plugins::capture_portable(&root).unwrap(),
+        drafts: &portable_drafts::capture(&root).unwrap(),
+    };
+    let capture = workspace::capture(&selection, records, None, false, LIMIT).unwrap();
+    let mut log = genesis();
+    let (roots, _, packs) = publish(&mut log, capture, stage, Vec::new(), true);
+    let _decoder = crate::sync_pack::decode_fixture();
+    let history = workspace::stage_with_chats(
+        packs,
+        &roots,
+        log.git_targets(),
+        NETWORK_PREFLIGHT_CAPS,
+        stage,
+        Some(&base),
+    )
+    .unwrap();
+    let plan = || {
+        base.plan_change(&history, digest, stage, LIMIT)
+            .unwrap()
+            .unwrap()
+    };
+    let pending = plan();
+    let archive = local.path().join("conversations/garden/archive.json");
+    let original = fs::read(&archive).ok();
+    fs::write(&archive, b"true").unwrap();
+    assert_eq!(
+        pending.install(&destination, &trees).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(destination.read_conversation("beds").unwrap().is_none());
+    let divergent = trees.snapshot(&destination, LIMIT).unwrap();
+    assert!(
+        divergent
+            .plan_change(&history, digest, stage, LIMIT)
+            .unwrap()
+            .is_none()
+    );
+    match original {
+        Some(bytes) => fs::write(&archive, bytes).unwrap(),
+        None => fs::remove_file(&archive).unwrap(),
+    }
+    plan().install(&destination, &trees).unwrap();
+    let mut actual = Vec::new();
+    sync_portable_conversations::capture_stream(&destination, &mut actual, LIMIT).unwrap();
+    assert_eq!(actual, after);
+    assert_eq!(
+        destination.read_attachment(&image.id).unwrap().1,
+        b"\x89PNG\r\n\x1a\n\0\xff"
+    );
+}
+
+#[test]
 fn signed_native_merges_reuse_the_proofs_after_an_edit() {
     let source = workspace_folder();
     let root = source.path().canonicalize().unwrap();

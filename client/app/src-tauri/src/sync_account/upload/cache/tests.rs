@@ -30,6 +30,53 @@ fn plugin(root: &Path) -> String {
 }
 
 #[test]
+fn git_exchange_materializes_a_full_stream_only_for_reconciliation() {
+    let source = Source::new();
+    let mut basis = CaptureBasis::default();
+    let old = capture(&source, &mut basis).unwrap();
+    basis.git_chats = true;
+    let active = capture(&source, &mut basis).unwrap();
+    let chat = &active.conversations;
+    assert!(chat.file.is_none());
+    assert_eq!(
+        chat.digest,
+        old.conversations
+            .snapshot()
+            .unwrap()
+            .git_fingerprint()
+            .unwrap()
+    );
+    assert_ne!(chat.digest, old.conversations.digest);
+    let restored = chat.stage(source.data.path()).unwrap();
+    assert_eq!(
+        restored
+            .checked_stream_digest(chat.digest, MAX_STAGED_BYTES)
+            .unwrap(),
+        old.conversations.digest
+    );
+    assert!(
+        restored
+            .checked_stream_digest(old.conversations.digest, MAX_STAGED_BYTES)
+            .is_err()
+    );
+    add_note(&source);
+    let unchanged = capture(&source, &mut basis).unwrap();
+    assert!(unchanged.conversations.file.is_none());
+    assert_eq!(unchanged.digests(), active.digests());
+    let storage = Storage::open(&source.root.path().canonicalize().unwrap(), "writer").unwrap();
+    storage.create_conversation("greeting", "Hello").unwrap();
+    let latest = capture(&source, &mut basis).unwrap();
+    assert!(latest.conversations.file.is_none());
+    assert_ne!(latest.conversations.digest, chat.digest);
+    basis.git_chats = false;
+    let legacy = capture(&source, &mut basis).unwrap();
+    assert_eq!(
+        latest.conversations.stream_digest().unwrap(),
+        legacy.conversations.digest
+    );
+}
+
+#[test]
 fn a_file_save_reuses_both_exports_and_owner_changes_invalidate_them_independently() {
     let source = Source::new();
     let root = source.root.path().canonicalize().unwrap();
@@ -157,7 +204,13 @@ fn a_damaged_stream_is_rebuilt_and_changes_during_reuse_are_not_accepted() {
     let source = Source::new();
     let mut basis = CaptureBasis::default();
     let first = capture(&source, &mut basis).unwrap();
-    first.conversations.file.set_len(0).unwrap();
+    first
+        .conversations
+        .file
+        .as_ref()
+        .unwrap()
+        .set_len(0)
+        .unwrap();
     let fresh = capture(&source, &mut basis).unwrap();
     assert_eq!(first.digests(), fresh.digests());
     assert_eq!(basis.exports, [2, 1]);
@@ -189,23 +242,11 @@ fn a_damaged_stream_is_rebuilt_and_changes_during_reuse_are_not_accepted() {
 #[test]
 #[ignore = "local timing probe with 72 MiB of synthetic conversation text"]
 fn measure_file_save_with_large_conversation_archive() {
-    use situate_core::conversation_history::HistoryEntry;
     let source = Source::new();
     let root = source.root.path().canonicalize().unwrap();
     plugin(&root);
     let storage = Storage::open(&root, source.authorization.workspace_id()).unwrap();
-    for index in 0..96 {
-        let id = format!("archive-{index}");
-        let chat = storage.create_conversation(&id, "Archive").unwrap();
-        let entries: Vec<_> = (0..32).map(|i| HistoryEntry::new(
-            format!("m{i}"), (i > 0).then(|| format!("m{}", i - 1)), "message",
-            serde_json::json!({"message":{"role":"user","timestamp":1_609_459_200_000_i64+i64::from(i),
-                "content":"abcd".repeat(6144)}}),
-        )).collect();
-        storage
-            .append_conversation_entries(&id, chat.revision, &entries, Some("m31"))
-            .unwrap();
-    }
+    crate::workspaces::sync_capture_tests::seed_chat_archive(&storage);
     let mut basis = CaptureBasis::default();
     fs::write(
         root.join(".situate/history.git/objects/.DS_Store"),
@@ -215,7 +256,16 @@ fn measure_file_save_with_large_conversation_archive() {
     let start = Instant::now();
     let cold = capture(&source, &mut basis).unwrap();
     let elapsed = start.elapsed();
-    assert!(cold.conversations.file.metadata().unwrap().len() >= 72 << 20);
+    assert!(
+        cold.conversations
+            .file
+            .as_ref()
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .len()
+            >= 72 << 20
+    );
     add_note(&source);
     fs::write(root.join(".Garden.md.swp"), "Vim").unwrap();
     fs::write(root.join(".situate/conversations/.DS_Store"), "Finder").unwrap();
@@ -238,4 +288,23 @@ fn measure_file_save_with_large_conversation_archive() {
     );
     assert_eq!(basis.exports, [1, 1]);
     assert_eq!(cold.digests(), warm.digests());
+    storage.create_conversation("greeting", "Greeting").unwrap();
+    let start = Instant::now();
+    let edited = capture(&source, &mut basis).unwrap();
+    let incremental = start.elapsed();
+    let start = Instant::now();
+    let full = capture_open_workspace(
+        &source.state,
+        WINDOW,
+        &source.authorization,
+        || false,
+        source.data.path(),
+    )
+    .unwrap();
+    eprintln!(
+        "New chat with a 72 MiB archive: Git {incremental:?}, full {:?}",
+        start.elapsed()
+    );
+    assert_eq!(edited.digests(), full.snapshot.records.digests());
+    assert_ne!(warm.digests(), edited.digests());
 }

@@ -185,7 +185,7 @@ pub(super) fn merge_delta(
     };
     let mut before = tree_image(repo, repo.find_commit(from)?.tree_id())?;
     let tree = repo.find_commit(target)?.tree()?;
-    validate_active_tree_size(repo, &tree, &mut { super::MAX_EXPANDED_BYTES })?;
+    validate_active_tree_size(repo, &tree)?;
     let after = tree_image(repo, tree.id())?;
     let mut changes = Changes::default();
     for variant in proof.copies.iter().filter(|_| peer) {

@@ -193,10 +193,13 @@ window.syncSmokePair = (() => {
     require(attachment.reference.name === "beds.png");
     require(attachment.bytes.join(",") === "137,80,78,71,13,10,26,10,0,255");
   };
-  const verifyGardenContinuation = async (scope) => {
+  const verifyGardenContinuation = async (
+    scope,
+    conversation = "garden-00",
+  ) => {
     const page = await invoke("ai_conversation_history", {
       scope,
-      conversation: "garden-00",
+      conversation,
       limit: 15,
     });
     require(page.metadata.selectedEntryId === "water-run");
@@ -1117,7 +1120,12 @@ window.syncSmokePair = (() => {
 
     await requestAccess("offer");
     await click("Codes match");
+    const downloadStart = performance.now();
     await download("Paired garden");
+    if (aging?.chats)
+      await mark(
+        `aging-download-chooser-ms-${Math.round(performance.now() - downloadStart)}`,
+      );
     if (await channel.request("authorization")) {
       await channel.take("ownerBase");
       await channel.take("peerBase");
@@ -1145,6 +1153,7 @@ window.syncSmokePair = (() => {
         return !dialog.isConnected || !dialog.open;
       }, "Sign-out was not confirmed");
       await channel.publish("signedOut");
+      if (aging?.chats) await aging.reopen(channel, mark);
       return;
     }
 
@@ -1166,6 +1175,12 @@ window.syncSmokePair = (() => {
     const channel = wire(fixture);
     const { id: scope } = state.current;
     const sync = runtime(scope);
+    if (!owner && aging?.chats) {
+      const key = await channel.request("opening");
+      if (key) {
+        return aging.ready(channel, key, scope, readText, sync, quiet);
+      }
+    }
     const [copy, publisher] = (await channel.take("references")).split(":");
     const [peer] = (await channel.take("offer")).split(":");
     const device = owner ? publisher : peer;
@@ -1286,7 +1301,7 @@ window.syncSmokePair = (() => {
       await channel.take("peerTried", 90000);
       await mark("authorization-owner-publish");
       await read(scope, gate, seed);
-      if (aging)
+      if (aging && !aging.chats && aging.name !== "chat")
         await aging.measure({ scope, click, sync, quiet, readText, mark });
       await publishFile(scope, ownerNote, ownerEdit);
       require((await sync()).bindingId === baseline.bindingId);
@@ -1331,13 +1346,39 @@ window.syncSmokePair = (() => {
       await checkIdentity();
       await read(scope, gate, peerEdit);
       await read(scope, ownerNote, ownerEdit);
-      if (aging) {
+      if (aging && !aging.chats && aging.name !== "chat") {
         await read(scope, "Daily.md", aging.expected);
         await mark(`aging-catchup-${Math.round(performance.now() - resumed)}`);
       }
       await channel.publish("peerResumed");
       await channel.take("ownerReceived", 90000);
     }
+    if (aging?.chats) {
+      await aging.measureScale({
+        owner,
+        scope,
+        click,
+        sync,
+        quiet,
+        readText,
+        channel,
+        fixture,
+        mark,
+      });
+      return owner;
+    }
+    if (aging?.name === "chat")
+      await aging.measureChat({
+        owner,
+        scope,
+        sync,
+        quiet,
+        channel,
+        fixture,
+        mark,
+        verifyChat: () => verifyMixedChat(scope, firstMixedChat),
+        verifyTurn: () => verifyGardenContinuation(scope, firstMixedChat),
+      });
   }
 
   async function reopenAfterClose(fixture, mark, stage) {

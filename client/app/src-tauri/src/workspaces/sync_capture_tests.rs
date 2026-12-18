@@ -21,6 +21,23 @@ pub(crate) struct Source {
     pub(crate) authorization: AuthorizationSession,
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn seed_chat_archive(storage: &situate_core::ai_storage::Storage) {
+    use situate_core::conversation_history::HistoryEntry;
+    for index in 0..96 {
+        let id = format!("archive-{index}");
+        let chat = storage.create_conversation(&id, "Archive").unwrap();
+        let entries: Vec<_> = (0..32).map(|i| HistoryEntry::new(
+            format!("m{i}"), (i > 0).then(|| format!("m{}", i - 1)), "message",
+            serde_json::json!({"message":{"role":"user","timestamp":1_609_459_200_000_i64 + i64::from(index) * 1000 + i64::from(i),
+                "content":"abcd".repeat(6144)}}),
+        )).collect();
+        storage
+            .append_conversation_entries(&id, chat.revision, &entries, Some("m31"))
+            .unwrap();
+    }
+}
+
 impl Source {
     pub(crate) fn new() -> Self {
         Self::with_edits(|_| {})
@@ -260,6 +277,36 @@ fn captures_before_the_first_file_view_opens_without_observing_edits() {
         fs::read_to_string(note).unwrap(),
         "An edit from another program"
     );
+}
+
+#[test]
+fn reading_a_chat_keeps_the_capture_generation_but_a_write_invalidates_it() {
+    let source = Source::new();
+    let session = &source.authorization;
+    let stamp = || {
+        source
+            .state
+            .sync_capture_stamp(WINDOW, session, || false)
+            .unwrap()
+    };
+    let before = stamp();
+    let read = || {
+        source
+            .state
+            .with_retained_storage_read(WINDOW, session, |location| {
+                let storage = situate_core::ai_storage::Storage::open(
+                    Path::new(&location.handle),
+                    &location.id,
+                )?;
+                storage.read_conversation_metadata("new-chat")
+            })
+    };
+    read().unwrap();
+    assert!(stamp() == before);
+    source.complete_operation();
+    assert!(stamp() != before);
+    let _next = source.reopen_session();
+    assert!(read().is_err());
 }
 
 #[test]

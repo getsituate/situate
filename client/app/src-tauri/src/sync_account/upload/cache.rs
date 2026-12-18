@@ -15,19 +15,28 @@ pub(super) struct Cached {
 
 impl ConversationExport {
     fn copy_verified(&self, staging: &Path) -> io::Result<Option<Self>> {
+        if self.file.is_none() {
+            return Ok(self.trees.clone().map(|trees| Self {
+                file: None,
+                trees: Some(trees),
+                digest: self.digest,
+            }));
+        }
         let mut file = tempfile::tempfile_in(staging)?;
         Ok(self.verify_into(&mut file)?.then_some(Self {
-            file,
+            file: Some(file),
             digest: self.digest,
+            trees: self.trees.clone(),
         }))
     }
 
     pub(in crate::sync_account) fn verify_into(&self, mut out: impl Write) -> io::Result<bool> {
+        let file = self.file.as_ref().ok_or(io::ErrorKind::InvalidData)?;
         let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
         let mut buffer = vec![0; 128 * 1024];
         let mut offset = 0;
         loop {
-            let count = self.file.read_at(&mut buffer, offset)?;
+            let count = file.read_at(&mut buffer, offset)?;
             if count == 0 {
                 break;
             }
@@ -49,15 +58,22 @@ impl CaptureBasis {
         root: &Path,
         scope: &str,
         staging: &Path,
+        trees: &sync_portable_conversations::ChatTrees,
     ) -> Result<(WorkspaceRecords, Option<Cached>), PrepareError> {
         let storage = Storage::open(root, scope).map_err(io::Error::other)?;
-        let inputs = git.owner_inputs(&storage).map_err(PrepareError::Content)?;
+        // Git captures compare the actual projection inputs twice. Only
+        // standalone streams need a separate directory inventory.
+        let inputs = git
+            .owner_inputs(&storage, !self.git_chats)
+            .map_err(PrepareError::Content)?;
         let previous = self.owners.as_ref();
         #[cfg(test)]
         open_workspace_tests::before_records();
+        let limit = ConversationExport::capture_limit(staging)?;
         let cached_chat = previous
-            .filter(|old| inputs.same_conversations(&old.inputs))
+            .filter(|old| limit == MAX_STAGED_BYTES && inputs.same_conversations(&old.inputs))
             .and_then(|old| old.conversations.as_ref())
+            .filter(|chat| chat.file.is_none() == self.git_chats)
             .and_then(|chat| chat.copy_verified(staging).ok().flatten());
         let conversations = match cached_chat {
             Some(export) => export,
@@ -66,7 +82,25 @@ impl CaptureBasis {
                 {
                     self.exports[0] += 1;
                 }
-                ConversationExport::capture(&storage, staging)?
+                let (snapshot, file) = if self.git_chats {
+                    (
+                        trees
+                            .git_snapshot(&storage, limit)
+                            .map_err(conversation_error)?,
+                        None,
+                    )
+                } else {
+                    let mut file = tempfile::tempfile_in(staging)?;
+                    let snapshot = trees
+                        .capture(&storage, &mut file, limit)
+                        .map_err(conversation_error)?;
+                    (snapshot, Some(file))
+                };
+                ConversationExport {
+                    file,
+                    digest: snapshot.digest(),
+                    trees: Some((snapshot, trees.clone())),
+                }
             }
         };
         let cached_plugins = previous
@@ -91,7 +125,9 @@ impl CaptureBasis {
             file_drafts: portable_drafts::capture(root).map_err(PrepareError::Content)?,
         };
         sync_portable_inventory::validate_workspace_inventory(root)?;
-        let after = git.owner_inputs(&storage).map_err(PrepareError::Content)?;
+        let after = git
+            .owner_inputs(&storage, !self.git_chats)
+            .map_err(PrepareError::Content)?;
         let chat_stable = inputs.same_conversations(&after);
         let plugins_stable = inputs.same_plugins(&after) && plugin_basis.is_some();
         if (!chat_stable && !records.conversations.matches(&storage)?)
@@ -104,14 +140,16 @@ impl CaptureBasis {
             return Err(PrepareError::SourceChanged);
         }
         let conversations = if chat_stable {
-            records
-                .conversations
-                .file
-                .try_clone()
+            let chat = &records.conversations;
+            chat.file
+                .as_ref()
+                .map(File::try_clone)
+                .transpose()
                 .ok()
                 .map(|file| ConversationExport {
                     file,
-                    digest: records.conversations.digest,
+                    digest: chat.digest,
+                    trees: chat.trees.clone(),
                 })
         } else {
             None

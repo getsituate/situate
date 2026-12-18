@@ -12,6 +12,14 @@ import {
 import { createServer } from "node:net";
 import { dirname, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+  fiveYearEdits,
+  scaleFields,
+  scaleResults,
+  scaleRounds,
+  seedHistory,
+  seedScale,
+} from "./native-smoke-sync-aging.mjs";
 import { runSmokePhase } from "./native-smoke-runtime.mjs";
 import {
   syncSocketPaths,
@@ -92,6 +100,8 @@ export async function pairBridge(
   { publisher, receiver },
   {
     authorization,
+    measureChat,
+    scale,
     reconnectOnly,
     verifyDenied,
     verifyOffline,
@@ -127,6 +137,14 @@ export async function pairBridge(
     peerBlocked: ["receiver", /^1$/, "ownerWrote"],
     peerResumed: ["receiver", /^1$/, "peerBlocked"],
     ownerReceived: ["publisher", /^1$/, "peerResumed"],
+    ...(scale && scaleFields()),
+    ...(measureChat && {
+      chatReady: ["publisher", /^1$/, "ownerReceived"],
+      chatSent: ["receiver", /^[1-9][0-9]{12}$/u, "chatReady"],
+      chatRead: ["publisher", /^1$/, "chatSent"],
+      turnSent: ["receiver", /^[1-9][0-9]{12}$/u, "chatRead"],
+      turnRead: ["publisher", /^1$/, "turnSent"],
+    }),
   };
   const fields = {
     references: ["publisher", new RegExp(`^${reference}:${reference}$`)],
@@ -207,6 +225,8 @@ export async function pairBridge(
     if (!["publisher", "receiver"].includes(role) || extra.length) return "!";
     if (key === "authorization" && !value) return authorization ? "1" : "";
     if (key === "reconnectOnly" && !value) return reconnectOnly ? "1" : "";
+    if (scale && key === "opening" && role === "receiver" && !value)
+      return [...scaleRounds].findLast((k) => messages.has("open" + k)) ?? "";
     if (Object.hasOwn(authorizationFields, key)) {
       if (!authorization) return "!";
       if (value === undefined) return messages.get(key) ?? "";
@@ -459,8 +479,22 @@ export async function pairBridge(
   await once(server, "listening");
   return {
     verifyAuthorizationComplete() {
+      if (scale) {
+        const metrics = scaleResults(messages);
+        console.log(
+          "SITUATE_SMOKE_PROGRESS " +
+            JSON.stringify({
+              stage: "aging-load-ms",
+              details: { profile: scale, metrics },
+            }),
+        );
+        assert.ok(
+          Object.values(metrics).every((m) => m.pass),
+          "Load p95 exceeded a strict latency limit",
+        );
+      }
       assert.ok(
-        messages.has("ownerReceived"),
+        messages.has(measureChat ? "turnRead" : "ownerReceived"),
         "The reauthenticated device did not finish its final check",
       );
     },
@@ -837,11 +871,12 @@ export function authorizationObservations(root) {
 
 export async function runSyncPairSmoke(executable, { syncPair, signal }) {
   const { root, owner, sync, authorization, reconnectOnly, aging } = syncPair;
+  const scale = ["calibration", "extreme"].includes(aging) ? aging : undefined;
   if (aging !== undefined) {
     assert.ok(
       authorization &&
         !reconnectOnly &&
-        ["small", "five-years"].includes(aging),
+        (scale || ["small", "chat", "five-years"].includes(aging)),
     );
   }
   validateSyncHandoff(sync);
@@ -877,6 +912,8 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
           ? authorizationObservations(root)
           : undefined,
         reconnectOnly,
+        measureChat: aging === "chat",
+        scale,
         observeReconnect: reconnectOnly ? reconnect.observe : undefined,
         signOutPending: async () =>
           (await readdir(join(root, "receiver", "sync-account-local-v1"))).some(
@@ -956,11 +993,11 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     ]);
     let sample;
     if (aging) {
-      const { fiveYearEdits, seedHistory } =
-        await import("./native-smoke-sync-aging.mjs");
-      const edits = aging === "five-years" ? fiveYearEdits : 0;
+      let edits = aging === "five-years" ? fiveYearEdits : 0;
       const start = performance.now();
-      ({ sample } = await seedHistory(profiles[0], edits, lifetime));
+      if (scale)
+        ({ sample, edits } = await seedScale(profiles[0], scale, lifetime));
+      else ({ sample } = await seedHistory(profiles[0], edits, lifetime));
       console.log(
         "SITUATE_SMOKE_PROGRESS " +
           JSON.stringify({

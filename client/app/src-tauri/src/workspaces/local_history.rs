@@ -47,8 +47,7 @@ impl Checkpoints {
             return Ok(());
         }
         let root = session.sync_capture_root()?;
-        let snapshot = WorkspaceSnapshot::capture(&root, session.workspace_id(), data)
-            .map_err(PrepareError::Content)?;
+        let snapshot = capture(session, &root, data)?;
         let operations = state.try_sync_admission(window, session, blocked)?;
         let expected = self.pending.as_ref().ok_or(PrepareError::SourceChanged)?;
         if expected.capture.operations != *operations
@@ -114,10 +113,26 @@ pub(super) fn start(app: &tauri::AppHandle, session: &Session) {
     });
 }
 
+fn capture(
+    session: &AuthorizationSession,
+    root: &Path,
+    data: &Path,
+) -> Result<WorkspaceSnapshot, PrepareError> {
+    #[cfg(target_os = "macos")]
+    let snapshot = WorkspaceSnapshot::capture_with_chats(
+        root,
+        session.workspace_id(),
+        data,
+        session.chat_trees(),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let snapshot = WorkspaceSnapshot::capture(root, session.workspace_id(), data);
+    snapshot.map_err(PrepareError::Content)
+}
+
 pub(super) fn closing(session: &AuthorizationSession, data: &Path) -> Result<(), PrepareError> {
-    session.capture_at_close(|root, scope, store| {
-        let snapshot =
-            WorkspaceSnapshot::capture(root, scope, data).map_err(PrepareError::Content)?;
+    session.capture_at_close(|root, _, store| {
+        let snapshot = capture(session, root, data)?;
         store
             .record_workspace(&snapshot)
             .map_err(PrepareError::Content)?;
@@ -147,8 +162,7 @@ fn finish(session: &AuthorizationSession, data: &Path) -> Result<(), PrepareErro
         Err(error) => return Err(error.into()),
     }
     .map_err(PrepareError::Content)?;
-    let snapshot = WorkspaceSnapshot::capture(&root, session.workspace_id(), data)
-        .map_err(PrepareError::Content)?;
+    let snapshot = capture(session, &root, data)?;
     if session.sync_capture_root()? != root {
         return Err(PrepareError::SourceChanged);
     }

@@ -10,6 +10,11 @@ use std::io::{Read, Write};
 
 mod ancestry;
 
+use crate::conversation_history::portable::stream::{
+    Projection,
+    git_tree::{VerifiedChats, check_tree, read_tree},
+};
+
 const DIR: i32 = 0o040000;
 const MARKER: &str = ".situate";
 const METHOD: &str = "working-method.md";
@@ -35,6 +40,7 @@ pub struct WorkspaceHistory {
     #[cfg(target_os = "macos")]
     pub(crate) projection: git_snapshot::WorkspaceProjection,
     owners: Owners,
+    verified_chats: VerifiedChats,
 }
 
 struct Owners {
@@ -43,6 +49,11 @@ struct Owners {
 }
 
 impl WorkspaceHistory {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn chat_tree(&self) -> (Oid, &VerifiedChats) {
+        (self.owners.trees[0], &self.verified_chats)
+    }
+
     pub fn owner_trees(&self) -> [Oid; 4] {
         self.owners.trees
     }
@@ -99,27 +110,38 @@ impl WorkspaceHistory {
         self.files
     }
 
+    pub fn chat_fingerprint(&self, limit: u64) -> Result<[u8; 32]> {
+        Ok(self
+            .verified_chats
+            .fingerprint(self.owners.trees[0], limit)?
+            .1)
+    }
+
     pub fn read_records(
         &self,
         out: impl Write,
         conversation_limit: u64,
     ) -> Result<RestoredRecords> {
         let repo = Repository::open_bare(self.files.path())?;
-        Self::decode(&repo, &self.owners, out, conversation_limit)
+        let history = self.owners.trees[0];
+        read_tree(
+            &repo,
+            history,
+            out,
+            conversation_limit,
+            Projection::VerifyPortable,
+            &mut self.verified_chats.clone(),
+        )?;
+        self.read_other_records()
     }
 
-    fn decode(
-        repo: &Repository,
-        owners: &Owners,
-        out: impl Write,
-        conversation_limit: u64,
-    ) -> Result<RestoredRecords> {
-        let [history, drafts, packages, header] = owners.trees;
-        chats::read_git_tree(repo, history, out, conversation_limit)?;
+    pub fn read_other_records(&self) -> Result<RestoredRecords> {
+        let repo = Repository::open_bare(self.files.path())?;
+        let [_, drafts, packages, header] = self.owners.trees;
         Ok(RestoredRecords {
-            settings: settings::read_git_tree(repo, header)?,
-            plugins: plugins::read_workspace_tree(repo, packages, &owners.sources)?,
-            drafts: portable_drafts::read_git_tree(repo, drafts)?,
+            settings: settings::read_git_tree(&repo, header)?,
+            plugins: plugins::read_workspace_tree(&repo, packages, &self.owners.sources)?,
+            drafts: portable_drafts::read_git_tree(&repo, drafts)?,
         })
     }
 }
@@ -138,11 +160,51 @@ pub fn capture(
     repack: bool,
     limit: u64,
 ) -> Result<WorkspaceCapture> {
+    capture_records(files, records, base, repack, limit, |repo, input, limit| {
+        Ok(chats::write_git_tree(repo, input, limit)?)
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn capture_chats(
+    files: &GitHistorySelection,
+    records: Records<'_, &chats::ChatSnapshot>,
+    base: Option<&WorkspaceHistory>,
+    repack: bool,
+    limit: u64,
+) -> Result<WorkspaceCapture> {
+    capture_records(
+        files,
+        records,
+        base,
+        repack,
+        limit,
+        |repo, snapshot, limit| {
+            if snapshot.length > limit {
+                return Err(std::io::Error::from(std::io::ErrorKind::FileTooLarge).into());
+            }
+            let authenticated = base
+                .map(|b| Repository::open_bare(b.files.path()))
+                .transpose()?;
+            let prior = authenticated.as_ref().map(Repository::odb).transpose()?;
+            snapshot.install_after(repo, prior.as_ref())
+        },
+    )
+}
+
+fn capture_records<R>(
+    files: &GitHistorySelection,
+    records: Records<'_, R>,
+    base: Option<&WorkspaceHistory>,
+    repack: bool,
+    limit: u64,
+    write: impl FnOnce(&Repository, R, u64) -> Result<Oid>,
+) -> Result<WorkspaceCapture> {
     build(files, base, repack, limit, |repo| {
         let (packages, sources) = plugins::write_workspace_tree(repo, records.plugins)?;
         Ok(Owners {
             trees: [
-                chats::write_git_tree(repo, records.conversations, records.conversation_limit)?,
+                write(repo, records.conversations, records.conversation_limit)?,
                 portable_drafts::write_git_tree(repo, records.drafts)?,
                 packages,
                 settings::write_git_tree(repo, records.settings)?,
@@ -208,7 +270,13 @@ fn build(
         .id();
     let prior_odb = prior.as_ref().map(Repository::odb).transpose()?;
     let mut objects = selected.to_vec();
-    let local_tip = ancestry::include_checkpoints(files, &repo, prior_odb.as_ref(), &mut objects)?;
+    let local_tip = ancestry::include_checkpoints(
+        files,
+        &repo,
+        prior_odb.as_ref(),
+        base.map(|history| &history.verified_chats),
+        &mut objects,
+    )?;
     let parent_ids = base
         .iter()
         .map(|b| b.target)
@@ -304,6 +372,43 @@ pub fn stage(
     limits: PackPreflightLimits,
     private: &Path,
 ) -> Result<WorkspaceHistory> {
+    stage_seeded(
+        packs,
+        roots,
+        targets,
+        limits,
+        private,
+        VerifiedChats::default(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub fn stage_with_chats(
+    packs: Vec<AuthenticatedPack>,
+    roots: &GitHistoryRoots,
+    targets: &[[u8; 20]],
+    limits: PackPreflightLimits,
+    private: &Path,
+    local: Option<&chats::ChatSnapshot>,
+) -> Result<WorkspaceHistory> {
+    stage_seeded(
+        packs,
+        roots,
+        targets,
+        limits,
+        private,
+        local.map(|s| (*s.verified).clone()).unwrap_or_default(),
+    )
+}
+
+fn stage_seeded(
+    packs: Vec<AuthenticatedPack>,
+    roots: &GitHistoryRoots,
+    targets: &[[u8; 20]],
+    limits: PackPreflightLimits,
+    private: &Path,
+    seed: VerifiedChats,
+) -> Result<WorkspaceHistory> {
     let parent = staging_parent(private)?;
     git_snapshot::validate_ref_names(roots)?;
     #[cfg(target_os = "macos")]
@@ -311,7 +416,7 @@ pub fn stage(
     let staged = MaterializedPack::workspace_ranges(packs, &root_ids(roots), limits, &parent)?;
     let repo = Repository::open_bare(staged.path())?;
     let mut tips = Default::default();
-    let (files, owners) = verify(&repo, roots, targets, None, &mut tips)?;
+    let (files, owners, verified_chats) = verify(&repo, roots, targets, None, &mut tips, seed)?;
     let mut projection = git_snapshot::WorkspaceProjection::default();
     let additions =
         git_snapshot::project_workspace_refs(&repo, None, &files, &tips, &mut projection)?;
@@ -326,6 +431,7 @@ pub fn stage(
             pack_bytes,
         },
         owners,
+        verified_chats,
         target: roots.active,
         publications: targets.len(),
         #[cfg(target_os = "macos")]
@@ -349,12 +455,13 @@ pub fn extend(
     stage.extend_ranges(packs, &root_ids(roots), limits)?;
     let repo = Repository::open_bare(stage.path())?;
     let mut tips = std::collections::HashSet::from([basis.files.roots.active]);
-    let (files, owners) = verify(
+    let (files, owners, verified_chats) = verify(
         &repo,
         roots,
         targets,
         Some((basis.publications, basis.target, &basis.owners)),
         &mut tips,
+        basis.verified_chats,
     )?;
     basis.files.additions = git_snapshot::project_workspace_refs(
         &repo,
@@ -373,6 +480,7 @@ pub fn extend(
     basis.files.roots = files;
     basis.files.pack_bytes += bytes;
     basis.owners = owners;
+    basis.verified_chats = verified_chats;
     basis.target = roots.active;
     basis.publications = targets.len();
     Ok(basis)
@@ -384,7 +492,8 @@ fn verify(
     targets: &[[u8; 20]],
     base: Option<(usize, Oid, &Owners)>,
     tips: &mut std::collections::HashSet<Oid>,
-) -> Result<(GitHistoryRoots, Owners)> {
+    seed: VerifiedChats,
+) -> Result<(GitHistoryRoots, Owners, VerifiedChats)> {
     if targets.last().map(|id| id.as_slice()) != Some(roots.active.as_bytes()) {
         return Err(git_snapshot::invalid());
     }
@@ -399,6 +508,7 @@ fn verify(
     let mut latest = None;
     let mut verified = std::collections::HashSet::new();
     let mut checked = ancestry::CheckedTrees::default();
+    checked.published = seed;
     if let Some((_, id, owners)) = base {
         verified.insert(id);
         checked.include_verified(owners);
@@ -417,6 +527,9 @@ fn verify(
         let private = &node.branches[usize::from(previous.is_some())..];
         if private.len() > 1 {
             return Err(git_snapshot::invalid());
+        }
+        if !private.is_empty() {
+            checked.seed_ancestors_from_publication();
         }
         let mut pending = private.to_vec();
         while let Some(parent) = pending.pop() {
@@ -439,6 +552,7 @@ fn verify(
             retained: roots.retained.clone(),
         },
         owners,
+        checked.published,
     ))
 }
 

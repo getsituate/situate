@@ -5,6 +5,21 @@ use crate::{
 };
 use std::os::unix::fs::PermissionsExt;
 
+pub(crate) fn require_staging_space(dir: &Dir, bytes: u64) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the directory stays open and fstatfs initializes stat on success.
+    if unsafe { libc::fstatfs(dir.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stat = unsafe { stat.assume_init() };
+    let available = stat.f_bavail.saturating_mul(u64::from(stat.f_bsize));
+    if bytes > available {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn restore_history(
     history: ValidatedGitHistory,
     root: &Dir,
@@ -20,11 +35,18 @@ pub(crate) fn restore_history(
             return Err(invalid());
         }
         let tree = repo.find_commit(roots.active)?.tree()?;
+        require_staging_space(root, validate_active_tree_size(&repo, &tree)?)?;
         let mut batch = SyncBatch::default();
-        let mut remaining = MAX_EXPANDED_BYTES;
+        let mut remaining = CheckoutBudget::default();
         check_out(&repo, &tree, root, Some(marker), &mut remaining, &mut batch)?;
         batch.finish()?;
-        match_working_tree(root, Some(&tree), &repo, TreeLocation::Root(marker_name))?;
+        match_working_tree(
+            root,
+            Some(&tree),
+            &repo,
+            TreeLocation::Root(marker_name),
+            None,
+        )?;
     }
     sync_tree(&source)?;
     let (parent, name) = path
@@ -42,7 +64,7 @@ fn check_out(
     tree: &Tree<'_>,
     destination: &Dir,
     marker: Option<&Dir>,
-    remaining: &mut usize,
+    remaining: &mut CheckoutBudget,
     batch: &mut SyncBatch,
 ) -> Result<()> {
     for entry in tree.iter() {
@@ -67,7 +89,7 @@ fn check_out(
             mode @ (0o100644 | 0o100755) => {
                 let database = repo.odb()?;
                 let (size, kind) = database.read_header(entry.id())?;
-                charge_checkout_blob(size, kind, remaining)?;
+                remaining.charge(entry.id(), size, kind)?;
                 let blob = database.read(entry.id())?;
                 if blob.kind() != kind || blob.data().len() != size {
                     return Err(invalid());
@@ -96,6 +118,40 @@ fn check_out(
 
 #[cfg(test)]
 #[test]
+fn distinct_blobs_restore_and_verify_across_windows() {
+    let source = tempfile::tempdir().unwrap();
+    let repo = Repository::init_bare(source.path()).unwrap();
+    let mut builder = repo.treebuilder(None).unwrap();
+    let mut data = vec![0; 16 << 20];
+    for index in 0..17 {
+        data[0] = index;
+        builder
+            .insert(format!("file-{index}"), repo.blob(&data).unwrap(), 0o100644)
+            .unwrap();
+    }
+    let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let dir = Dir::open_ambient_dir(target.path(), ambient_authority()).unwrap();
+    let bytes = validate_active_tree_size(&repo, &tree).unwrap();
+    assert_eq!(bytes, 272 << 20);
+    require_staging_space(&dir, bytes).unwrap();
+    let mut batch = SyncBatch::default();
+    check_out(
+        &repo,
+        &tree,
+        &dir,
+        None,
+        &mut CheckoutBudget::default(),
+        &mut batch,
+    )
+    .unwrap();
+    batch.finish().unwrap();
+    match_working_tree(&dir, Some(&tree), &repo, TreeLocation::Content, None).unwrap();
+    assert_eq!(dir.read("file-16").unwrap()[0], 16);
+}
+
+#[cfg(test)]
+#[test]
 fn writing_tree_charges_reused_blobs_and_does_not_replace_existing_files() {
     let source = tempfile::tempdir().unwrap();
     let repo = Repository::init_bare(source.path()).unwrap();
@@ -113,7 +169,10 @@ fn writing_tree_charges_reused_blobs_and_does_not_replace_existing_files() {
             &tree,
             &dir,
             None,
-            &mut { budget },
+            &mut CheckoutBudget {
+                expanded: MAX_EXPANDED_BYTES - budget,
+                ..Default::default()
+            },
             &mut SyncBatch::default(),
         )
     };
@@ -131,6 +190,16 @@ fn writing_tree_charges_reused_blobs_and_does_not_replace_existing_files() {
     builder.insert("link", blob, 0o120000).unwrap();
     dir.remove_file("a").unwrap();
     let tree = repo.find_tree(builder.write().unwrap()).unwrap();
-    assert!(check_out(&repo, &tree, &dir, None, &mut 10, &mut SyncBatch::default()).is_err());
+    assert!(
+        check_out(
+            &repo,
+            &tree,
+            &dir,
+            None,
+            &mut CheckoutBudget::default(),
+            &mut SyncBatch::default()
+        )
+        .is_err()
+    );
     assert!(dir.symlink_metadata("link").is_err());
 }

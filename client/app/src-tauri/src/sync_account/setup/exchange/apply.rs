@@ -71,7 +71,21 @@ pub(super) fn integrate(
             plan.apply(store).map_err(apply_error)?;
         }
         checkpoint.retain(store)?;
-        checkpoint.integrate(incoming)
+        let initial = checkpoint.old == Cursor::default()
+            && checkpoint.history.is_some()
+            && incoming.domains.conversations == capture.snapshot.records.conversations.digest;
+        let upgrade = if initial {
+            capture
+                .snapshot
+                .records
+                .conversations
+                .snapshot()
+                .map(|chats| chats.git_fingerprint())
+                .transpose()?
+        } else {
+            None
+        };
+        checkpoint.integrate(incoming, upgrade)
     })
 }
 
@@ -86,11 +100,18 @@ impl Checkpoint<'_> {
         Ok(())
     }
 
-    fn integrate(&self, incoming: Integrated) -> Result<(), ExchangeError> {
+    fn integrate(
+        &self,
+        incoming: Integrated,
+        upgrade: Option<[u8; 32]>,
+    ) -> Result<(), ExchangeError> {
         let mut next = self.old;
         next.integrate(incoming);
         next.offered = None;
         next.resolution = None;
+        if let Some(digest) = upgrade {
+            next.upgrade_chats(incoming, digest);
+        }
         Ok(self.cursor.save(next)?)
     }
 }
@@ -224,7 +245,7 @@ pub(super) fn resume_portable(
                 let storage = Storage::open(root, id).map_err(std::io::Error::other)?;
                 confirm_conversation_addition(
                     &storage,
-                    capture.snapshot.records.conversations.digest,
+                    capture.snapshot.records.conversations.stream_digest()?,
                     MAX_STAGED_BYTES,
                 )?;
                 super::Exchange::ConversationIntegrated

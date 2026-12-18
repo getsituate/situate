@@ -74,7 +74,10 @@ pub(super) async fn stage(
     pin: Pin,
     inventory: &AuthenticatedInventory<'_>,
     cached: Option<Basis>,
+    conversations: &crate::sync_account::upload::ConversationExport,
 ) -> Result<Stage, ExchangeError> {
+    let git_chats = conversations.file.is_none();
+    let local = conversations.snapshot();
     let manifest = inventory.manifest();
     let head = ExactHead::new(
         pin.epoch.get(),
@@ -98,6 +101,7 @@ pub(super) async fn stage(
                     cached.git.history,
                     cached.private.path(),
                     Some(cached.git.records),
+                    git_chats,
                 )?;
                 Ok::<_, ReconstructionError>(Stage { git, pin, ..cached })
             })
@@ -131,17 +135,19 @@ pub(super) async fn stage(
                     None => {
                         let private =
                             staging_dir(&std::env::temp_dir(), "situate-workspace-range-")?;
-                        let history = workspace::stage(
+                        let history = workspace::stage_with_chats(
                             packs,
                             &roots,
                             log.git_targets(),
                             PACK_LIMITS,
                             private.path(),
+                            local,
                         )?;
                         (history, private, None)
                     }
                 };
-                let git = GitWorkspace::open_or_reuse(history, private.path(), reusable)?;
+                let git =
+                    GitWorkspace::open_or_reuse(history, private.path(), reusable, git_chats)?;
                 Ok::<_, ReconstructionError>(Some(Stage {
                     git,
                     private,

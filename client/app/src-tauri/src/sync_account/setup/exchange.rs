@@ -441,6 +441,7 @@ async fn exchange_bound(
     if !check() {
         return Err(ExchangeError::Closed);
     }
+    poll.cache.capture.git_chats = state.git_chats;
     let capture = records
         .prepare_unlocked(|| session.capture(&mut poll.cache.capture))
         .await?
@@ -468,6 +469,9 @@ async fn exchange_bound(
     let inventory = open_inventory(&context, &key.content_key, &bytes, MAX_STAGED_BYTES)
         .map_err(ExchangeError::Download)?;
     let local = fingerprint::capture(&capture.snapshot);
+    if state.git_chats && head.git_target().is_none() {
+        return Err(ExchangeError::ApplyInterrupted);
+    }
     let mut git = None;
     let incoming = if head.git_target().is_some() {
         if let Some(known) = state
@@ -483,6 +487,7 @@ async fn exchange_bound(
                 pin,
                 &inventory,
                 poll.cache.workspace.take(),
+                &capture.snapshot.records.conversations,
             )
             .await?;
             let incoming = stage.git.integrated(remote);
@@ -567,6 +572,53 @@ async fn exchange_bound(
     }
     if state.integrated != Some(incoming) && !state.can_publish_resolution(incoming, local) {
         let same_history = local.files == incoming.domains.files;
+        if state.is_settled()
+            && let Some(base) = state.integrated
+            && base.domains == local
+            && base.head.precedes(incoming.head, log)
+            && local.conversations != incoming.domains.conversations
+            && (situate_core::sync_reconciliation::OwnerStates {
+                conversations: local.conversations,
+                ..incoming.domains
+            }) == local
+            && let Some(stage) = &git
+            && let Some(chats) = capture.snapshot.records.conversations.snapshot()
+            && let Some(plan) = chats.plan_change(
+                &stage.git.history,
+                incoming.domains.conversations,
+                capture.staging.path(),
+                MAX_STAGED_BYTES,
+            )?
+        {
+            if situate_core::sync_portable_inventory::validate_header_identity(
+                &stage.git.records.header,
+                recipient_app,
+            )? != binding.workspace_identity()
+            {
+                return Err(ExchangeError::WorkspaceMismatch);
+            }
+            let intent =
+                fingerprint::receive_steps(base.domains, local, incoming, incoming.domains)
+                    .next()
+                    .expect("only the conversation owner changed");
+            apply::install_portable(
+                &session,
+                binding,
+                apply::Checkpoint {
+                    history: Some(&stage.git.history),
+                    ..checkpoint()
+                },
+                &capture,
+                intent,
+                |root, id| {
+                    let storage = situate_core::ai_storage::Storage::open(root, id)
+                        .map_err(io::Error::other)?;
+                    plan.install(&storage, session.authorization.chat_trees())
+                },
+            )?;
+            poll.cache.workspace = git.and_then(workspace::Stage::retain);
+            return Ok(Exchange::ConversationIntegrated);
+        }
         if !same_history
             && incoming.domains.plugins == local.plugins
             && state.receiving.is_none()
@@ -728,17 +780,28 @@ async fn exchange_bound(
             {
                 let conversations = &capture.snapshot.records.conversations;
                 let before = conversations.stage(capture.staging.path())?;
-                if let Some(fork) = incoming_workspace.conversations.plan_fork(
-                    before,
+                let (left, right) = stream_pair(
+                    &before,
+                    &incoming_workspace.conversations,
                     local.conversations,
                     incoming.domains.conversations,
+                    state.git_chats,
+                )?;
+                if let Some(fork) = incoming_workspace.conversations.plan_fork(
+                    before,
+                    left,
+                    right,
                     MAX_STAGED_BYTES,
                 )? {
                     let intent = LocalResolution {
                         predecessor: incoming,
                         before: local,
                         after: situate_core::sync_reconciliation::OwnerStates {
-                            conversations: fork.digest(),
+                            conversations: if state.git_chats {
+                                fork.git_fingerprint()?
+                            } else {
+                                fork.digest()
+                            },
                             ..local
                         },
                         kind: ResolutionKind::ConversationAddition,
@@ -776,10 +839,17 @@ async fn exchange_bound(
                         ResolutionKind::ConversationAddition => {
                             let conversations = &capture.snapshot.records.conversations;
                             let before = conversations.stage(capture.staging.path())?;
-                            let Some(plan) = incoming_workspace.conversations.plan_live_change(
+                            let (left, right) = stream_pair(
                                 &before,
+                                &incoming_workspace.conversations,
                                 conversations.digest,
                                 incoming.domains.conversations,
+                                state.git_chats,
+                            )?;
+                            let Some(plan) = incoming_workspace.conversations.plan_live_change(
+                                &before,
+                                left,
+                                right,
                                 MAX_STAGED_BYTES,
                             )?
                             else {
@@ -1022,6 +1092,13 @@ async fn exchange_bound(
         return Ok(Exchange::Reconcile(inputs));
     }
     if local == incoming.domains && !state.can_publish_resolution(incoming, local) {
+        if head.git_target().is_some()
+            && !state.git_chats
+            && let Some(chats) = capture.snapshot.records.conversations.snapshot()
+            && state.upgrade_chats(incoming, chats.git_fingerprint()?)
+        {
+            cursor.save(state)?;
+        }
         if let Some(stage) = git {
             poll.cache.workspace = stage.retain();
         }
@@ -1103,6 +1180,24 @@ async fn exchange_bound(
         (owner, &mut poll.cache.log),
     )
     .await
+}
+
+// Divergence and mixed-owner reconciliation use the stream-based planners.
+// Bind both complete stages to the reviewed Git images before converting.
+fn stream_pair(
+    local: &situate_core::sync_portable_conversations::StagedConversations,
+    incoming: &situate_core::sync_portable_conversations::StagedConversations,
+    before: [u8; 32],
+    after: [u8; 32],
+    git_chats: bool,
+) -> io::Result<([u8; 32], [u8; 32])> {
+    if !git_chats {
+        return Ok((before, after));
+    }
+    Ok((
+        local.checked_stream_digest(before, MAX_STAGED_BYTES)?,
+        incoming.checked_stream_digest(after, MAX_STAGED_BYTES)?,
+    ))
 }
 
 pub(in crate::sync_account) fn record_installed_baseline(

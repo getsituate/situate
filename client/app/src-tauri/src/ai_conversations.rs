@@ -188,12 +188,11 @@ impl Context {
     {
         let context = self.clone();
         self.blocking(move || {
-            #[cfg(target_os = "macos")]
-            let saved = matches!(
+            let reading = matches!(
                 kind,
-                crate::diagnostics::OperationKind::Conversation { save: true, .. }
+                crate::diagnostics::OperationKind::Conversation { save: false, .. }
             );
-            let result = context.with_location(|location| {
+            let access = |location: &situate_core::workspaces::Location| {
                 observed_conversation_storage(
                     &context.app,
                     &context.window,
@@ -202,9 +201,16 @@ impl Context {
                     cache,
                     operation,
                 )
-            });
+            };
+            if reading {
+                return context
+                    .app
+                    .state::<crate::workspaces::Workspaces>()
+                    .with_retained_storage_read(&context.window, &context.authorization, access);
+            }
+            let result = context.with_location(access);
             #[cfg(target_os = "macos")]
-            if saved && result.is_ok() {
+            if result.is_ok() {
                 context.authorization.note_sync_change();
             }
             result

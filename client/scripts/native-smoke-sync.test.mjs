@@ -122,6 +122,9 @@ const syncFlags = [
   "--sync-workspace-quota",
   "--sync-workspace-authorization",
   "--sync-workspace-aging-small",
+  "--sync-workspace-aging-chat",
+  "--sync-workspace-aging-calibration",
+  "--sync-workspace-aging-extreme",
   "--sync-workspace-aging-five-years",
   "--sync-workspace-restart",
   "--sync-workspace-copy-deletion",
@@ -440,14 +443,17 @@ test("a gated relay cut ignores earlier traffic and allows the next request", as
   }
 });
 
-for (const [matches, authorization, reconnectOnly] of [
+for (const [matches, authorization, reconnectOnly, measureChat] of [
   [true, false, false],
   [false, false, false],
   [true, true, false],
+  [true, true, false, true],
   [true, false, true],
 ]) {
   const scenario = authorization
-    ? "enabling only authorization checkpoints"
+    ? measureChat
+      ? "measuring chat exchange after authorization"
+      : "enabling only authorization checkpoints"
     : reconnectOnly
       ? "reconnecting a stopped copy without the crash journey"
       : matches
@@ -481,6 +487,7 @@ for (const [matches, authorization, reconnectOnly] of [
           ? async (stage) => checkpoints.push(stage)
           : undefined,
         reconnectOnly,
+        measureChat,
         verifyDenied: async () => assert.ok(restoreAbsent),
         verifyOffline: async () => gate.push("checked"),
         verifyOfflineClose: async () => {
@@ -600,6 +607,19 @@ for (const [matches, authorization, reconnectOnly] of [
         assert.equal(await send("publisher ownerReceived 1"), "!");
         assert.equal(await send("receiver peerResumed 1"), "");
         assert.equal(await send("publisher ownerReceived 1"), "");
+        if (measureChat) {
+          assert.throws(
+            () => bridge.verifyAuthorizationComplete(),
+            /final check/,
+          );
+          assert.equal(await send("receiver chatSent 1609459200000"), "!");
+          assert.equal(await send("publisher chatReady 1"), "");
+          assert.equal(await send("receiver chatSent 1609459200000"), "");
+          assert.equal(await send("receiver turnSent 1609459201000"), "!");
+          assert.equal(await send("publisher chatRead 1"), "");
+          assert.equal(await send("receiver turnSent 1609459201000"), "");
+          assert.equal(await send("publisher turnRead 1"), "");
+        } else assert.equal(await send("publisher chatReady 1"), "!");
         bridge.verifyAuthorizationComplete();
         assert.equal(await send("receiver offline 1"), "!");
         assert.deepEqual(checkpoints, [
@@ -616,6 +636,9 @@ for (const [matches, authorization, reconnectOnly] of [
           "peerBlocked",
           "peerResumed",
           "ownerReceived",
+          ...(measureChat
+            ? ["chatReady", "chatSent", "chatRead", "turnSent", "turnRead"]
+            : []),
         ]);
         assert.deepEqual(gate, []);
         return;

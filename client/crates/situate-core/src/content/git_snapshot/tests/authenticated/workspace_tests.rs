@@ -66,6 +66,13 @@ fn deleted_migrated_chat_keeps_only_inert_markers_in_authenticated_ancestry() {
     let repo = Repository::open_bare(marker.join("history.git")).unwrap();
     let old = crate::workspace_history::local_tip(&repo).unwrap().unwrap();
     assert!(sync_portable_conversations::capture_stream(&storage, std::io::sink(), LIMIT).is_err());
+    let trees = sync_portable_conversations::ChatTrees::default();
+    assert!(trees.snapshot(&storage, LIMIT).is_err());
+    let local = crate::workspace_history::WorkspaceSnapshot::capture_with_chats(
+        &root, "sender", stage, &trees,
+    )
+    .unwrap();
+    assert_eq!(store.record_workspace(&local).unwrap(), old);
     storage.delete_conversation("compatibility").unwrap();
     let snapshot =
         crate::workspace_history::WorkspaceSnapshot::capture(&root, "sender", stage).unwrap();

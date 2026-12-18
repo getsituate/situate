@@ -65,10 +65,29 @@ async fn publishing_a_file_merge_rechecks_the_predecessor_without_downloading_it
     exchange_fork(Fork::Files).await
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI for the two-device TLS fixture"]
+async fn a_new_chat_and_a_continuation_cross_a_large_archive() {
+    exchange_fork(Fork::Chat).await
+}
+
 enum Fork {
+    Chat,
     Files,
     LocalSource,
     IncomingSource,
+}
+
+fn checkpoint_archive(device: &Source, root: &std::path::Path) {
+    let snapshot = situate_core::workspace_history::WorkspaceSnapshot::capture_with_chats(
+        root,
+        device.authorization.workspace_id(),
+        device.data.path(),
+        device.authorization.chat_trees(),
+    )
+    .unwrap();
+    let (_, files) = device.authorization.file_context();
+    crate::files::test_editor_store(&files, |store| store.record_workspace(&snapshot).unwrap());
 }
 
 async fn exchange_fork(fork: Fork) {
@@ -80,6 +99,12 @@ async fn exchange_fork(fork: Fork) {
     sources::write(&root, "sample", "plugin.json", r#"{"id":"sample","schemaVersion":3,"name":"Sample","description":"Sample skill","skills":["SKILL.md"]}"#, None).unwrap();
     sources::write(&root, "sample", "SKILL.md", "Start", None).unwrap();
     sources::snapshot(&root, "sample").unwrap();
+    if matches!(fork, Fork::Chat) {
+        crate::workspaces::sync_capture_tests::seed_chat_archive(
+            &Storage::open(&root, "archive").unwrap(),
+        );
+        checkpoint_archive(&source, &root);
+    }
     let peer = source.copy_with_edits(|_| ());
     let other = peer.root.path().canonicalize().unwrap();
     let (first, original) = capture_revision(&s, &source, None, 10, true);
@@ -129,6 +154,83 @@ async fn exchange_fork(fork: Fork) {
             retained(&mut tls, s.scope, &original, true).await;
         });
         assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    }
+    if matches!(fork, Fork::Chat) {
+        use situate_core::conversation_history::HistoryEntry;
+        let storage = Storage::open(&other, "writer").unwrap();
+        let receiver = Storage::open(&root, "reader").unwrap();
+        let mut reader = TestPoll::default();
+        let mut previous = first;
+        let mut units = original;
+        for (index, text) in ["Hello", "Good morning"].into_iter().enumerate() {
+            let start = std::time::Instant::now();
+            if index == 0 {
+                storage.create_conversation("greeting", "Greeting").unwrap();
+            }
+            let chat = storage
+                .read_conversation_metadata("greeting")
+                .unwrap()
+                .unwrap();
+            let id = format!("entry-{index}");
+            let entry = HistoryEntry::new(
+                id.clone(),
+                (index > 0).then(|| "entry-0".into()),
+                "message",
+                serde_json::json!({"message":{"role":"user","timestamp":index+1,"content":text}}),
+            );
+            storage
+                .append_conversation_entries("greeting", chat.revision, &[entry], Some(&id))
+                .unwrap();
+            checkpoint_archive(&peer, &other);
+            let checkpoint = start.elapsed();
+            let mut writer = TestPoll::default();
+            let (result, (next, uploaded)) = tokio::join!(run(1, &mut writer, true), async {
+                s.identify(&mut tls).await;
+                s.send_log(&mut tls, (index > 0).then_some(&previous)).await;
+                retained(&mut tls, s.scope, &units, true).await;
+                accept_update(&mut tls, &s, &previous).await
+            });
+            assert!(matches!(result.unwrap(), Exchange::Published));
+            let published = start.elapsed();
+            let wire_bytes: usize = uploaded.iter().map(|(_, bytes)| bytes.len()).sum();
+            assert!(
+                wire_bytes < 64 << 10,
+                "unexpected full transfer: {wire_bytes} bytes"
+            );
+            drop(writer);
+            let (result, ()) = tokio::join!(run(0, &mut reader, false), async {
+                s.identify(&mut tls).await;
+                if index == 0 {
+                    s.send_log(&mut tls, Some(&next)).await;
+                } else {
+                    send_publication_log(&mut tls, &s, &[&previous, &next]).await;
+                }
+                retained(&mut tls, s.scope, &uploaded, true).await;
+            });
+            assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+            let saved = receiver.read_conversation("greeting").unwrap().unwrap();
+            assert_eq!(saved.messages.as_array().unwrap().len(), index + 1);
+            assert_eq!(saved.messages[index]["content"], text);
+            eprintln!(
+                "Chat edit {index}: {wire_bytes} encrypted bytes, checkpoint after {checkpoint:?}, published after {published:?}, verified peer read after {:?}",
+                start.elapsed()
+            );
+            previous = next;
+            units = uploaded;
+        }
+        assert_eq!(
+            receiver
+                .read_conversation("archive-95")
+                .unwrap()
+                .unwrap()
+                .messages
+                .as_array()
+                .unwrap()
+                .len(),
+            32
+        );
+        tls.stop().await;
+        return;
     }
     let edit = |path: &Path, text: &str| {
         let old = sources::read(path, "sample", "SKILL.md").unwrap();

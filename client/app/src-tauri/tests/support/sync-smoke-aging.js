@@ -47,6 +47,66 @@
       throw new Error("Restored archive did not match");
   };
 
+  profile.measureChat = async ({
+    owner,
+    scope,
+    sync,
+    quiet,
+    channel,
+    fixture,
+    mark,
+    verifyChat,
+    verifyTurn,
+  }) => {
+    const sample = await invoke("ai_conversation_history", {
+      scope,
+      conversation: "journal-059-1",
+      limit: 1,
+    });
+    if (
+      sample.metadata.selectedEntryId !== "m39" ||
+      sample.entries[0].data.message.content !==
+        "Observation journal-059-1/39: " +
+          "Review the garden notes for this week. ".repeat(320)
+    )
+      throw new Error("Missing archived chat history");
+
+    const check = await sync("syncNow");
+    if (!Number.isSafeInteger(check.checkId))
+      throw new Error("Missing chat warm-up check ticket");
+    let before = await quiet(sync, (s) => s.checkId === check.checkId);
+    if (owner) await channel.publish("chatReady");
+    else await channel.take("chatReady");
+
+    for (const [step, action, verify] of [
+      ["chat", "saveFirstMixedChat", verifyChat],
+      ["turn", "continueMixedChat", verifyTurn],
+    ]) {
+      let start;
+      if (owner) {
+        start = Number(await channel.take(`${step}Sent`));
+      } else {
+        start = Date.now();
+        await fixture(action, scope);
+      }
+      await sync("syncNow");
+      before = await quiet(
+        sync,
+        (s) => s.lastIntegratedAt > before.lastIntegratedAt,
+      );
+      if (owner) {
+        await verify();
+        const ms = Date.now() - start;
+        if (!(ms > 0)) throw new Error("Invalid chat exchange time");
+        await mark(`aging-${step}-peer-read-ms-${ms}`);
+        await channel.publish(`${step}Read`);
+      } else {
+        await channel.publish(`${step}Sent`, String(start));
+        await channel.take(`${step}Read`);
+      }
+    }
+  };
+
   profile.measure = async ({ scope, click, sync, quiet, readText, mark }) => {
     await invoke("smoke_window_state", { focus: true });
     const polls = [];

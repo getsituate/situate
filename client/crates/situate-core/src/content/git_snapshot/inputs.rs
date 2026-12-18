@@ -136,13 +136,21 @@ pub struct PluginBasis {
 }
 
 impl GitHistorySelection {
-    pub fn owner_inputs(&self, storage: &Storage) -> Result<OwnerInputs> {
+    pub fn owner_inputs(
+        &self,
+        storage: &Storage,
+        include_conversation_stream: bool,
+    ) -> Result<OwnerInputs> {
         if dir_identity(&storage.dir)? != self.binding.marker {
             return Err(ContentError::Busy);
         }
         Ok(OwnerInputs {
             binding: self.binding.clone(),
-            conversations: Inventory::conversations(storage).ok(),
+            conversations: if include_conversation_stream {
+                Inventory::conversations(storage).ok()
+            } else {
+                None
+            },
             plugins: Inventory::plugins(&storage.dir).ok(),
         })
     }

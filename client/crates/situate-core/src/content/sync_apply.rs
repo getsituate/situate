@@ -1,8 +1,8 @@
 use super::{
     ContentError, ContentStore, GitHistorySelection, Result, child_dir,
     git_snapshot::{
-        MAX_EXPANDED_BYTES, TreeLocation, match_working_blob, match_working_tree, read_roots,
-        retention_input, validate_active_tree_size, validate_checkout_paths,
+        TreeLocation, match_working_blob, match_working_tree, read_roots, retention_input,
+        validate_active_tree_size, validate_checkout_paths,
     },
     git_storage,
     history_records::{Envelope, Fact, Operation, below, invalid},
@@ -220,8 +220,9 @@ fn prove_changes(
 ) -> ApplyResult<Changes> {
     let mut changes = Changes::default();
     let mut window = super::sync_conflicts::Window::<INCOMING_WINDOW>::default();
+    let mut entries = super::sync_conflicts::Window::<100_000>::default();
     let mut commit = repo.find_commit(tip)?;
-    validate_active_tree_size(repo, &commit.tree()?, &mut { MAX_EXPANDED_BYTES })?;
+    validate_active_tree_size(repo, &commit.tree()?)?;
     loop {
         window.step();
         let mut budget = 100_000;
@@ -287,7 +288,7 @@ fn prove_changes(
                     changes.previous.insert(path, entry.id());
                 }
             } else {
-                collect_additions(repo, &before, &after, "", &mut changes, &mut budget)?;
+                collect_additions(repo, &before, &after, "", &mut changes, &mut entries)?;
             }
         }
         if parent.id() == base {
@@ -364,12 +365,10 @@ fn collect_additions(
     after: &Tree<'_>,
     prefix: &str,
     changes: &mut Changes,
-    budget: &mut usize,
+    entries: &mut super::sync_conflicts::Window<100_000>,
 ) -> ApplyResult<()> {
-    *budget = budget
-        .checked_sub(before.len() + after.len())
-        .ok_or(ApplyError::Unsupported)?;
     for entry in before.iter() {
+        entries.step();
         let next = after
             .get_name_bytes(entry.name_bytes())
             .ok_or(ApplyError::Unsupported)?;
@@ -389,10 +388,11 @@ fn collect_additions(
             &repo.find_tree(next.id())?,
             &format!("{prefix}{name}/"),
             changes,
-            budget,
+            entries,
         )?;
     }
     for entry in after.iter() {
+        entries.step();
         if before.get_name_bytes(entry.name_bytes()).is_none() {
             let name = entry.name()?;
             if technical(name) {
@@ -445,6 +445,22 @@ impl FileIntegration<'_> {
             )?;
         }
         self.import_objects(store)?;
+        #[cfg(target_os = "macos")]
+        {
+            let database = self.repo.odb()?;
+            let mut bytes = 0;
+            for addition in self.additions.values() {
+                bytes += match *addition {
+                    Addition::File(id) => database.read_header(id)?.0 as u64,
+                    Addition::Directory(id) => {
+                        validate_active_tree_size(&self.repo, &self.repo.find_tree(id)?)?
+                    }
+                };
+            }
+            #[cfg(test)]
+            let bytes = tests::STAGING_BYTES.take().unwrap_or(bytes);
+            super::git_snapshot::require_staging_space(&store.history_dir, bytes)?;
+        }
         self.recheck(store)?;
         let before = self.local.roots().active;
         let mut intent = format!("{before}\n{}\n", self.incoming.active);
@@ -609,6 +625,7 @@ impl FileIntegration<'_> {
             Some(&tree),
             &store.repo,
             TreeLocation::Root(".situate"),
+            Some(self.local),
         )?;
         for (destination, identity, addition) in &installed {
             destination.check_installed(store, identity, *addition)?;

@@ -13,6 +13,7 @@ situate-migrations = { path = "../situate-migrations" }
 situate-sync-protocol = { path = "../../../services/backend/sync-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3.23"
 jiff = "0.2"
 cap-std = "3"

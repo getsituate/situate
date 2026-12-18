@@ -35,6 +35,12 @@ After closure or application exit, reopening waits for user interaction before c
 Outside recovery mode, separately configured plugin triggers follow their missed-run policy instead of silently resuming that conversation.
 Normal and development conversations share the conversation list, which shows ongoing work under link:{strategy-requirements-root}/data/requirements/REQ-0039-show-expressive-chat-activity.md[REQ-0039].
 
+The conversation list uses a device-local SQLite index to find a page by archive status, last user message time and conversation ID.
+The index contains lookup keys and file fingerprints, not titles or messages. Situate reads the displayed rows from the workspace.
+Opening the index reconciles it with the conversation directories. Local writes and received changes invalidate the affected rows.
+An external edit inside an existing directory can change the order of an offscreen chat. The list checks a further 64 rows per request, so that edit may not appear immediately.
+If the cache is missing or damaged, Situate can rebuild it from the workspace without consulting the synchronization service.
+
 Devices synchronize completed conversational turns so work can continue elsewhere when Situate is waiting for input.
 Live progress mirroring, simultaneous execution of one conversation and in-flight run handoff are not required, avoiding a distributed agent runtime.
 An interrupted external call can have an uncertain outcome. Situate retains that uncertainty and does not replay the effect automatically; investigation depends on the agent runtime and model, without a dedicated recovery protocol or guaranteed resolution.

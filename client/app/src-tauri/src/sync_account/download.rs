@@ -204,11 +204,7 @@ pub(in crate::sync_account) fn open_inventory<'a>(
     let inventory = AuthenticatedInventory::open(context, key, bytes, &policy)
         .map_err(DownloadError::Manifest)?;
     let manifest = inventory.manifest();
-    if context.git_target().is_some() {
-        if manifest.packs.len() > super::portable::MAX_GIT_PACKS {
-            return Err(DownloadError::IncompleteInventory);
-        }
-    } else if !lists_every_domain(manifest) {
+    if context.git_target().is_none() && !lists_every_domain(manifest) {
         return Err(DownloadError::IncompleteInventory);
     }
     if !fits_domain_limits(manifest) {

@@ -64,6 +64,15 @@ impl StagedConversations {
 }
 
 impl ConversationFork {
+    pub fn git_fingerprint(&self) -> io::Result<[u8; 32]> {
+        let storage = open_records(&self.stage, "portable-validation")?;
+        let snapshot = ChatTrees::default().git_snapshot(&storage, self.limit)?;
+        if snapshot.stream_digest()? != self.after {
+            return Err(invalid_bundle());
+        }
+        Ok(snapshot.digest())
+    }
+
     pub fn digest(&self) -> [u8; 32] {
         self.after
     }

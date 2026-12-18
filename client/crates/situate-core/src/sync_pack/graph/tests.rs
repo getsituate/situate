@@ -283,6 +283,57 @@ fn reusing_a_subtree_charges_its_full_extent_to_each_new_path() {
 }
 
 #[test]
+fn segmented_directories_charge_repeated_expansion_across_packs() {
+    let mut prefix = VerifiedGraph::default();
+    let children = vec![(Kind::Blob, 1); MAX_EXPANDED_ENTRIES / 2];
+    let leaves = range(
+        1,
+        vec![
+            node(Kind::Blob, &[]),
+            node(Kind::Tree, &children),
+            node(Kind::Tree, &children),
+        ],
+    );
+    prefix.append_range(leaves, None).unwrap();
+    let root = |child| {
+        range(
+            4,
+            vec![
+                node(Kind::Tree, &[(Kind::Tree, 2), (Kind::Tree, child)]),
+                node(Kind::Commit, &[(Kind::Tree, 4)]),
+            ],
+        )
+    };
+    let mut next = VerifiedGraph::from_base(Some(&prefix));
+    assert_eq!(
+        next.append_range(root(2), Some(&prefix))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    next.append_range(root(3), Some(&prefix)).unwrap();
+    next.finish_ranges(&[[5; 20]], Some(&prefix)).unwrap();
+}
+
+#[test]
+fn a_large_flat_directory_still_requires_sorted_unique_tree_entries() {
+    let mut bytes = Vec::new();
+    for index in 0..50_000 {
+        bytes.extend(entry(b"40000", format!("chat-{index:05}").as_bytes(), 1));
+    }
+    let mut graph = Graph::new(1, Instant::now() + Duration::from_secs(30));
+    graph
+        .add([2; 20], Kind::Tree, bytes.len() as u64, || Ok(&bytes))
+        .unwrap();
+    bytes.extend(entry(b"40000", b"chat-49999", 1));
+    assert!(
+        graph
+            .add([3; 20], Kind::Tree, bytes.len() as u64, || Ok(&bytes))
+            .is_err()
+    );
+}
+
+#[test]
 fn workspace_merge_keeps_the_published_parent_and_an_independent_file_tip() {
     let mut nodes = [
         node(

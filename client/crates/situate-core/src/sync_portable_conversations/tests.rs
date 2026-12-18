@@ -575,6 +575,63 @@ fn receives_tool_history_with_links_and_visible_results_but_no_provider_or_tool_
 }
 
 #[test]
+fn stream_and_git_keep_distinct_images_beyond_the_inline_bundle_limit() {
+    let source = Fixture::new();
+    let storage = source.storage();
+    let mut ids = Vec::new();
+    for index in 0..65 {
+        let id = format!("sample-{index}");
+        let mut bytes = IMAGE.to_vec();
+        bytes[16] = index;
+        let reference = storage
+            .put_attachment("image/gif", "sample.gif", &bytes)
+            .unwrap();
+        let chat = source.marker.join("conversations").join(&id);
+        fs::create_dir(&chat).unwrap();
+        let line = json!({
+            "version":1,"id":"m0","parentId":null,"type":"message",
+            "data":{"message":{"role":"user","timestamp":1,"content":[
+                {"type":"image","data":format!("attachment:{}",reference.id),"mimeType":"image/gif"}
+            ]}}
+        });
+        fs::write(chat.join("history.jsonl"), format!("{line}\n")).unwrap();
+        fs::write(
+            chat.join("metadata.json"),
+            json!({
+                "version":3,"id":id,"title":"Image","revision":2,
+                "selectedEntryId":"m0","messageCount":1,"eventCount":0
+            })
+            .to_string(),
+        )
+        .unwrap();
+        ids.push((reference.id, bytes));
+    }
+    assert!(capture(&storage).is_err());
+    let mut bytes = Vec::new();
+    capture_stream(&storage, &mut bytes, 1 << 20).unwrap();
+    let stream = git_tests::roundtrip(&bytes);
+    let parent = tempfile::tempdir().unwrap();
+    let stage = reconstruct_stream(stream.as_slice(), parent.path(), stream.len() as u64).unwrap();
+    let restored = open_records(&stage, "recipient").unwrap();
+    for (id, image) in &ids {
+        assert_eq!(&restored.read_attachment(id).unwrap().1, image);
+    }
+    #[cfg(target_os = "macos")]
+    let trees = ChatTrees::default();
+    #[cfg(target_os = "macos")]
+    trees.snapshot(&storage, 1 << 20).unwrap();
+    fs::remove_file(
+        source
+            .marker
+            .join(format!("attachment-{}.bin", ids.last().unwrap().0)),
+    )
+    .unwrap();
+    assert!(capture_stream(&storage, io::sink(), 1 << 20).is_err());
+    #[cfg(target_os = "macos")]
+    assert!(trees.snapshot(&storage, 1 << 20).is_err());
+}
+
+#[test]
 fn streams_an_existing_large_store_and_restores_exact_records() {
     let source = Fixture::new();
     let data = tempfile::tempdir().unwrap();

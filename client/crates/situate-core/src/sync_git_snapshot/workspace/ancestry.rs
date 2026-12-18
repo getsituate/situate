@@ -19,16 +19,25 @@ pub(super) enum Role {
 
 #[derive(Default)]
 pub(super) struct CheckedTrees {
-    conversations: HashSet<(Oid, Role)>,
+    ancestor_trees: HashSet<Oid>,
+    published_tree: Option<Oid>,
+    pub(super) published: VerifiedChats,
+    ancestors: VerifiedChats,
     drafts: HashSet<Oid>,
     packages: HashMap<Oid, Vec<Oid>>,
     settings: HashSet<Oid>,
 }
 
 impl CheckedTrees {
+    // Publication checks are stricter. An ancestor may reuse those proofs,
+    // but its local migration markers must never authorize a publication.
+    pub(super) fn seed_ancestors_from_publication(&mut self) {
+        self.ancestors = self.published.clone();
+    }
+
     pub(super) fn include_verified(&mut self, owners: &Owners) {
         let [chats, drafts, packages, settings] = owners.trees;
-        self.conversations.insert((chats, Role::Publication));
+        self.published_tree = Some(chats);
         self.drafts.insert(drafts);
         self.packages.insert(packages, owners.sources.clone());
         self.settings.insert(settings);
@@ -65,16 +74,30 @@ pub(super) fn read(
     // A valid current snapshot does not authorize exporting unclassified
     // records from an earlier checkpoint, even if the user deleted that chat.
     let [history, drafts, packages, header] = trees;
-    if checked.conversations.insert((history, role)) {
-        let limit = crate::sync_pack::WORKSPACE_STORAGE_BYTES;
-        match role {
-            Role::Ancestor => {
-                crate::conversation_history::portable::stream::git_tree::validate_ancestor(
-                    repo, history, limit,
-                )?
-            }
-            Role::Publication => chats::read_git_tree(repo, history, std::io::sink(), limit)?,
+    // The per-chat index must describe the final target, including an A-B-A
+    // sequence where the last publication restores an earlier tree.
+    let limit = crate::sync_pack::WORKSPACE_STORAGE_BYTES;
+    match role {
+        Role::Ancestor if checked.ancestor_trees.insert(history) => {
+            check_tree(
+                repo,
+                history,
+                limit,
+                Projection::VerifyCheckpoint,
+                &mut checked.ancestors,
+            )?;
         }
+        Role::Publication if checked.published_tree != Some(history) => {
+            check_tree(
+                repo,
+                history,
+                limit,
+                Projection::VerifyPortable,
+                &mut checked.published,
+            )?;
+            checked.published_tree = Some(history);
+        }
+        _ => {}
     }
     if checked.drafts.insert(drafts) {
         portable_drafts::read_git_tree(repo, drafts)?;
@@ -103,6 +126,7 @@ pub(super) fn include_checkpoints(
     files: &GitHistorySelection,
     repo: &Repository,
     prior: Option<&Odb<'_>>,
+    published: Option<&VerifiedChats>,
     objects: &mut Vec<Oid>,
 ) -> Result<Option<Oid>> {
     let stage = repo;
@@ -117,6 +141,9 @@ pub(super) fn include_checkpoints(
     }
     let mut seen = HashSet::new();
     let mut checked = CheckedTrees::default();
+    if let Some(chats) = published {
+        checked.ancestors = chats.clone();
+    }
     let mut pending = vec![tip];
     let mut sources = Vec::new();
     let mut trees = Vec::new();

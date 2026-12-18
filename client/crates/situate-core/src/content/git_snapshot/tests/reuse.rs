@@ -237,6 +237,30 @@ fn importing_new_objects_does_not_invalidate_the_reviewed_preimage() {
 }
 
 #[test]
+fn unchanged_working_files_skip_hashing_but_restoring_mtime_cannot_hide_edits() {
+    let (workspace, mut store) = fixture(&[("a.md", "first"), ("b.md", "second")]);
+    let stage = tempfile::tempdir().unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let capture = |basis: &mut GitHistoryBasis| select(workspace.path(), stage.path(), basis);
+    capture(&mut basis).unwrap();
+    fs::write(workspace.path().join("b.md"), "edited").unwrap();
+    store.record_external_changes().unwrap();
+    basis::WORKING_READS.set(0);
+    let current = capture(&mut basis).unwrap();
+    assert_eq!(basis::WORKING_READS.get(), 1);
+    assert!(store.git_selection_is_current(&current).unwrap());
+    assert_eq!(basis::WORKING_READS.get(), 1);
+
+    let path = workspace.path().join("a.md");
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    let time = file.metadata().unwrap().modified().unwrap();
+    fs::write(&path, "other").unwrap();
+    file.set_modified(time).unwrap();
+    assert!(store.git_selection_is_current(&current).is_err());
+    assert!(capture(&mut basis).is_err());
+}
+
+#[test]
 fn unobserved_edit_and_save_between_selection_and_recheck_cannot_escape() {
     let (workspace, mut store) = fixture(&[("note.md", "before")]);
     let stage = tempfile::tempdir().unwrap();

@@ -58,11 +58,20 @@ impl ConversationAddition<'_> {
         destination: &Storage,
         before_publish: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
+        self.install_checked(destination, before_publish, stream::digest)
+    }
+
+    pub(super) fn install_checked(
+        self,
+        destination: &Storage,
+        before_publish: impl FnOnce() -> io::Result<()>,
+        digest: impl Fn(&Storage, u64) -> io::Result<[u8; 32]>,
+    ) -> io::Result<()> {
         let _conversations = destination.lock_conversation(true).map_err(lock_error)?;
         let _attachments = destination
             .lock_named("attachments.lock")
             .map_err(lock_error)?;
-        if stream::digest(destination, self.byte_limit)? != self.before {
+        if digest(destination, self.byte_limit)? != self.before {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let source = Dir::open_ambient_dir(self.stage.path(), ambient_authority())?;
@@ -81,14 +90,16 @@ impl ConversationAddition<'_> {
         if let Some(wire) = &self.previous {
             let chats = destination_chats.as_ref().ok_or_else(invalid_bundle)?;
             publish_attachments(&source, &destination.dir, &self.addition.attachments)?;
-            super::fork::publish(
-                &source_chats,
-                chats,
-                &self.addition.id,
-                wire,
-                before_publish,
-            )?;
-            return verify_install(destination, self.byte_limit, self.after);
+            destination.navigation_directory_change(chats, &self.addition.id, || {
+                super::fork::publish(
+                    &source_chats,
+                    chats,
+                    &self.addition.id,
+                    wire,
+                    before_publish,
+                )
+            })?;
+            return verify_install(digest(destination, self.byte_limit)?, self.after);
         }
         #[cfg(target_os = "macos")]
         if let Some(chats) = &destination_chats {
@@ -99,18 +110,20 @@ impl ConversationAddition<'_> {
         publish_attachments(&source, &destination.dir, &self.addition.attachments)?;
         before_publish()?;
         if let Some(chats) = destination_chats {
-            rename_noreplace(&source_chats, &self.addition.id, &chats, &self.addition.id)?;
+            destination.navigation_directory_change(&chats, &self.addition.id, || {
+                rename_noreplace(&source_chats, &self.addition.id, &chats, &self.addition.id)
+            })?;
             sync_directory(&chats)?;
         } else {
             rename_noreplace(&source, "conversations", &destination.dir, "conversations")?;
             sync_directory(&destination.dir)?;
         }
-        verify_install(destination, self.byte_limit, self.after)
+        verify_install(digest(destination, self.byte_limit)?, self.after)
     }
 }
 
-fn verify_install(destination: &Storage, limit: u64, expected: [u8; 32]) -> io::Result<()> {
-    if stream::digest(destination, limit)? != expected {
+fn verify_install(actual: [u8; 32], expected: [u8; 32]) -> io::Result<()> {
+    if actual != expected {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok(())

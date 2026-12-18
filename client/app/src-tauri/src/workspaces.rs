@@ -108,7 +108,10 @@ struct Session {
     operations: Arc<Mutex<u64>>,
     #[cfg(target_os = "macos")]
     local_changes: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(target_os = "macos")]
+    chat_trees: situate_core::sync_portable_conversations::ChatTrees,
     model_check: Arc<Mutex<Option<String>>>,
+    navigation: Arc<situate_core::ai_storage::ConversationCache>,
     preparation: Option<Arc<crate::workspace_preparation::PreparedWorkspace>>,
     opened_at: i64,
     ai_setup: bool,
@@ -135,6 +138,11 @@ impl PartialEq for SessionGeneration {
 }
 
 impl AuthorizationSession {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn chat_trees(&self) -> &situate_core::sync_portable_conversations::ChatTrees {
+        &self.0.chat_trees
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn generation(&self) -> SessionGeneration {
         SessionGeneration(Arc::downgrade(&self.0.operations))
@@ -259,7 +267,10 @@ impl AuthorizationSession {
             operations: Arc::new(Mutex::new(0)),
             #[cfg(target_os = "macos")]
             local_changes: Default::default(),
+            #[cfg(target_os = "macos")]
+            chat_trees: Default::default(),
             model_check: Default::default(),
+            navigation: Default::default(),
             preparation: None,
             opened_at: 0,
             ai_setup: false,
@@ -395,14 +406,21 @@ impl Workspaces {
         mobile: bool,
         operation: impl FnOnce(&Location, &mut u64) -> Result<T, String>,
     ) -> Result<T, String> {
-        let candidate = {
-            let inner = self
-                .inner
-                .lock()
-                .map_err(|_| "native.workspace.state.unavailable")?;
-            storage_session(&inner.sessions, window, expected, mobile)?.clone()
-        };
+        let candidate = self.storage_candidate(window, expected, mobile)?;
         self.with_storage_candidate(window, expected, mobile, candidate, operation)
+    }
+
+    fn storage_candidate(
+        &self,
+        window: &str,
+        expected: &str,
+        mobile: bool,
+    ) -> Result<Session, String> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "native.workspace.state.unavailable")?;
+        storage_session(&inner.sessions, window, expected, mobile).cloned()
     }
 
     fn with_storage_candidate<T>(
@@ -480,6 +498,21 @@ impl Workspaces {
                 *revision = revision.wrapping_add(1);
                 operation(location)
             },
+        )
+    }
+
+    pub(crate) fn with_retained_storage_read<T>(
+        &self,
+        window: &str,
+        session: &AuthorizationSession,
+        operation: impl FnOnce(&Location) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_authorization_lease(
+            window,
+            session,
+            || false,
+            true,
+            |location, _| operation(location),
         )
     }
 
@@ -1161,6 +1194,9 @@ fn open_selected(
     let local_changes = existing
         .map(|index| inner.sessions[index].local_changes.clone())
         .unwrap_or_default();
+    let navigation = existing
+        .map(|index| inner.sessions[index].navigation.clone())
+        .unwrap_or_default();
     let (files, operations, model_check, diagnostic_identity, opened_at) =
         if let Some(index) = existing {
             let session = inner.sessions.remove(index);
@@ -1200,9 +1236,12 @@ fn open_selected(
         diagnostic_identity,
         #[cfg(target_os = "macos")]
         local_changes,
+        #[cfg(target_os = "macos")]
+        chat_trees: Default::default(),
         files,
         operations,
         model_check,
+        navigation,
         preparation,
         location,
         opened_at,
@@ -2262,6 +2301,23 @@ pub(crate) fn with_open_storage_without_sync_write<T>(
     )
 }
 
+pub(crate) fn with_navigation_storage<T>(
+    app: &tauri::AppHandle,
+    window: &str,
+    scope: &str,
+    operation: impl FnOnce(&Location, situate_core::ai_storage::ConversationCache) -> Result<T, String>,
+) -> Result<T, String> {
+    let state = app.state::<Workspaces>();
+    let candidate = state.storage_candidate(window, scope, cfg!(mobile))?;
+    let mut cache = (*candidate.navigation).clone();
+    state.with_storage_candidate(window, scope, cfg!(mobile), candidate, |location, _| {
+        if let Ok(base) = app.path().app_cache_dir() {
+            cache = cache.with_navigation_directory(base);
+        }
+        operation(location, cache)
+    })
+}
+
 pub(crate) fn with_open_storage_root_without_sync_write<T>(
     app: &tauri::AppHandle,
     window: &str,
@@ -2313,13 +2369,7 @@ pub(crate) fn storage_authorization_session<R: tauri::Runtime>(
     scope: &str,
 ) -> Result<AuthorizationSession, String> {
     let state = app.state::<Workspaces>();
-    let candidate = {
-        let inner = state
-            .inner
-            .lock()
-            .map_err(|_| "native.workspace.state.unavailable")?;
-        storage_session(&inner.sessions, window, scope, cfg!(mobile))?.clone()
-    };
+    let candidate = state.storage_candidate(window, scope, cfg!(mobile))?;
     if candidate.window != window {
         return Err("native.workspace.session.inactive".into());
     }
@@ -2582,7 +2632,10 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
                     operations: Arc::new(Mutex::new(0)),
                     #[cfg(target_os = "macos")]
                     local_changes: Default::default(),
+                    #[cfg(target_os = "macos")]
+                    chat_trees: Default::default(),
                     model_check: Default::default(),
+                    navigation: Default::default(),
                     preparation: None,
                     opened_at: 0,
                     ai_setup: false,
@@ -2833,8 +2886,11 @@ mod scope_tests {
             files: Arc::new(crate::files::Session::default()),
             #[cfg(target_os = "macos")]
             local_changes: Default::default(),
+            #[cfg(target_os = "macos")]
+            chat_trees: Default::default(),
             operations: Arc::new(Mutex::new(0)),
             model_check: Default::default(),
+            navigation: Default::default(),
             preparation: None,
         }
     }

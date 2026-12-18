@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     io,
     time::Instant,
 };
@@ -18,6 +18,9 @@ const MAX_ROOTS: usize = 10_000;
 const MAX_EXPANDED_ENTRIES: usize = 100_000;
 const MAX_COMMIT_BYTES: u64 = 128 * 1024;
 const MAX_TREE_BYTES: u64 = 1024 * 1024;
+// A single flat chat directory may span several metadata windows. Only
+// ordinary, short, directory-only entries qualify for this layout.
+const MAX_DIRECTORY_BYTES: u64 = (64 + 27) * MAX_EXPANDED_ENTRIES as u64;
 const MAX_PATH_DEPTH: usize = 64;
 const MAX_PATH_BYTES: usize = 4096;
 
@@ -108,7 +111,7 @@ impl Graph {
             let limit = if kind == Kind::Commit {
                 MAX_COMMIT_BYTES
             } else {
-                MAX_TREE_BYTES
+                MAX_DIRECTORY_BYTES
             };
             if bytes > limit {
                 return Err(metadata_limit());
@@ -133,6 +136,15 @@ impl Graph {
                 parsed
             }
         };
+        if kind == Kind::Tree
+            && bytes > MAX_TREE_BYTES
+            && node
+                .edges
+                .iter()
+                .any(|e| e.kind != Kind::Tree || e.name_bytes > 64 || e.marker)
+        {
+            return Err(metadata_limit());
+        }
         self.nodes.push(node);
         Ok(())
     }
@@ -177,6 +189,7 @@ impl Node {
 #[derive(Default)]
 pub(super) struct VerifiedGraph {
     objects: HashMap<Id, VerifiedObject>,
+    directories: HashMap<Id, Box<[Id]>>,
     roots: BTreeSet<Id>,
     inflated: u64,
 }
@@ -213,7 +226,50 @@ impl VerifiedGraph {
                 .map(|id| (*id, graph.nodes[graph.ids[id]].kind)),
             graph.deadline,
             known,
+            super::MAX_PACK_OBJECTS,
         )?;
+        let directories = graph
+            .ids
+            .iter()
+            .filter_map(|(id, &index)| {
+                let node = &graph.nodes[index];
+                if node.kind != Kind::Tree || !node.edges.iter().any(|e| e.kind == Kind::Tree) {
+                    return None;
+                }
+                let children = node
+                    .edges
+                    .iter()
+                    .filter(|e| e.kind == Kind::Tree)
+                    .map(|e| e.id)
+                    .collect::<Box<[_]>>();
+                Some((*id, children))
+            })
+            .collect::<HashMap<_, _>>();
+        // A wide, genuinely populated workspace may exceed one traversal
+        // window. Still charge every path through a shared subtree, even
+        // when its children were authenticated in a different pack.
+        for (root, &index) in &graph.ids {
+            if let Visit::Finished(extent) = state[index]
+                && extent.entries > MAX_EXPANDED_ENTRIES
+            {
+                check_expansion(*root, graph.deadline, |id| {
+                    let children = directories
+                        .get(id)
+                        .or_else(|| self.directories.get(id))
+                        .or_else(|| base?.directories.get(id));
+                    let extent = if let Some(&n) = graph.ids.get(id) {
+                        let Visit::Finished(extent) = state[n] else {
+                            return None;
+                        };
+                        extent
+                    } else {
+                        known(id)?.extent
+                    };
+                    Some((extent.entries, children.map_or(&[][..], AsRef::as_ref)))
+                })?;
+            }
+        }
+        self.directories.extend(directories);
         for id in consumed {
             self.roots.remove(&id);
         }
@@ -301,6 +357,7 @@ fn closure(
             missing.remove(id);
             prefix.objects.get(id).copied()
         },
+        MAX_EXPANDED_ENTRIES,
     )
     .and_then(|state| {
         if missing.is_empty() {
@@ -311,12 +368,39 @@ fn closure(
     })
 }
 
+fn check_expansion<'a>(
+    root: Id,
+    deadline: Instant,
+    mut directory: impl FnMut(&Id) -> Option<(usize, &'a [Id])>,
+) -> io::Result<()> {
+    let mut pending = vec![root];
+    let mut visited = HashSet::new();
+    let mut shared = HashSet::new();
+    let mut remaining = MAX_EXPANDED_ENTRIES;
+    while let Some(id) = pending.pop() {
+        check_deadline(deadline)?;
+        let (entries, children) = directory(&id).ok_or_else(malformed)?;
+        if visited.insert(id) {
+            pending.extend_from_slice(children);
+        } else {
+            // The first reuse makes both paths shared. A later one adds just
+            // that path. Do not expand an already counted dependency again.
+            let paths = if shared.insert(id) { 2 } else { 1 };
+            remaining = remaining
+                .checked_sub((entries + 1) * paths)
+                .ok_or_else(metadata_limit)?;
+        }
+    }
+    Ok(())
+}
+
 fn walk(
     nodes: &[Node],
     ids: &HashMap<Id, usize>,
     roots: impl Iterator<Item = (Id, Kind)>,
     deadline: Instant,
     mut prior: impl FnMut(&Id) -> Option<VerifiedObject>,
+    entry_limit: usize,
 ) -> io::Result<Vec<Visit>> {
     let mut required = |id: &Id, kind| {
         if let Some(&index) = ids.get(id).filter(|&&index| nodes[index].kind == kind) {
@@ -393,7 +477,7 @@ fn walk(
                 extent.entries = extent
                     .entries
                     .checked_add(1 + child_extent.entries)
-                    .filter(|&count| count <= MAX_EXPANDED_ENTRIES)
+                    .filter(|&count| count <= entry_limit)
                     .ok_or_else(metadata_limit)?;
                 extent.depth = extent.depth.max(1 + child_extent.depth);
                 extent.path_bytes = extent.path_bytes.max(

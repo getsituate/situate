@@ -339,6 +339,43 @@ Both variants use an optimized development build and the authorization journey. 
 
 Compare only successful runs on the same VM and service image. The report separates initial transfer, polling, editor interaction, local readback and convergence. Input handler time is not the time until a save is durable. A single pair of runs does not establish a latency guarantee.
 
+To measure chat synchronization, run `bash services/backend/native-vm-workspace-smoke.sh --aging-chat "$LOCAL_SYNC_IMAGE_ID"`. Both clients first check a workspace with 120 existing conversations and 4,800 messages. The `aging-chat-peer-read-ms` and `aging-turn-peer-read-ms` events measure the time from the first device starting a new chat or adding a turn until the other device reads and verifies the messages and attachment. The interval includes local storage and polling.
+
+For the two-client chat load test, start with the calibration profile. Both profiles use the same authorization, transfer, editing and reopening steps. Neither runs with `--all`.
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --aging-calibration "$LOCAL_SYNC_IMAGE_ID"
+# Only on a dedicated VM with sufficient disk space:
+bash services/backend/native-vm-workspace-smoke.sh --aging-extreme "$LOCAL_SYNC_IMAGE_ID"
+```
+
+| Synthetic archive |  Chats |  Messages | Referenced GIFs |   Files | File bytes | Git commits |
+| ----------------- | -----: | --------: | --------------: | ------: | ---------: | ----------: |
+| Calibration       |     40 |       800 |              20 |      80 |      40 MB |         400 |
+| Extreme           | 50,000 | 1,000,000 |          25,000 | 100,000 |      50 GB |     500,000 |
+
+Counts exclude the ordinary journey data. The files contain compressible text, each GIF has a distinct color, and the Git chain records changes to one note over five years. The receiver checks the middle revision, the last archive file and a referenced image. The disposable service allows 128 MiB for calibration and 1 GB for the extreme run, measured on encrypted data. A quota rejection or timeout before measurement is a failed run, not latency evidence.
+
+Calibration requires 2 GiB free in the guest. Extreme checks for 256 GiB free on the checkout, Tart home and guest volumes before seeding. Check the actual VM backing volume separately if it differs from Tart home. These checks do not reserve space. Allow for retained failed runs, staging and both working copies.
+
+Each round starts a background check while the receiver edits a note and requests the chat list and an existing chat. After the editor saves, a second check covers the saved file. The publisher must read the exact edit before the receiver starts the timed chat creation. Reopening starts only after the publisher has read all 20 new drafts.
+
+Read the `aging-load-ms` event for 20 samples per metric. It reports the nearest-rank p95 and maximum in milliseconds. Each p95 must be strictly below its limit. Fixture construction, initial upload and the download chooser are timed separately.
+
+| Metric                   |            Limit | Measurement                                                                                                                                                                                                                                  |
+| ------------------------ | ---------------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inputFrame`             |            50 ms | Synthetic source edit through two animation frames with the expected text in the focused, visible editor. This approximates a paint opportunity, not hardware input or display latency.                                                      |
+| `list`, `open`, `create` | 100, 200, 100 ms | Native IPC for the first active chat page, a different existing chat snapshot each round, and a new local chat with a draft. These exclude chat UI rendering. The page and history requests run alongside input and a background sync check. |
+| `capture`                |           200 ms | First native capture hook after arming through validated snapshot, including retries. Excludes scheduling, sealing and transfer.                                                                                                             |
+| `peerRead`               |         5,000 ms | Start of local creation through verified draft read in the other client, including explicit sync checks and coordination.                                                                                                                    |
+| `reopen`                 |         2,000 ms | Open request in the running app through navigation availability, verified note read and two frames in the new workspace window.                                                                                                              |
+
+For a local check without the service, run these macOS library tests separately from the native journey. The first builds the navigation index, queries 100 cursor positions and reopens the index. The second compares an incremental Git capture across 16,385 chats with the full portable stream. Neither test measures window readiness or peer latency.
+
+```sh
+node tools/run-coordinated.mjs -- cargo test --manifest-path client/Cargo.toml --locked -p situate-core --lib -- fifty_thousand_chat_keyset_pages wide_chat_tree_reuses_verified_records_after_a_single_addition --ignored --test-threads=1 --nocapture
+```
+
 To check restarting synchronization from an existing workspace, run:
 
 ```sh

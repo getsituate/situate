@@ -11,6 +11,8 @@ use std::{
 };
 
 thread_local! {
+    #[cfg(target_os = "macos")]
+    pub(super) static STAGING_BYTES: Cell<Option<u64>> = const { Cell::new(None) };
     static COLLISION: RefCell<Option<&'static str>> = const { RefCell::new(None) };
     static INTERRUPT_AFTER_REF: Cell<bool> = const { Cell::new(false) };
     static WRITE_AT_RETIREMENT: Cell<bool> = const { Cell::new(false) };
@@ -202,6 +204,63 @@ fn prepare_copy<'a>(
         roots,
         None,
     )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn insufficient_staging_space_leaves_the_tip_and_working_files_retryable() {
+    let mut copies = Copies::new();
+    copies.add_incoming_directory();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    let prepare = || prepare_copy(&local, &incoming, &roots).unwrap();
+    STAGING_BYTES.set(Some(u64::MAX));
+    assert!(matches!(
+        prepare().apply(&mut copies.writer),
+        Err(ApplyError::Content(ContentError::Io(e))) if e.kind() == io::ErrorKind::StorageFull
+    ));
+    assert_eq!(tip(&copies.writer), local.roots().active);
+    assert!(!is_interrupted(&copies.writer.history_dir).unwrap());
+    assert!(!copies.local.path().join("project").exists());
+    prepare().apply(&mut copies.writer).unwrap();
+    assert_eq!(tip(&copies.writer), roots.active);
+}
+
+#[test]
+fn one_addition_in_a_wide_directory_preserves_all_existing_entries() {
+    let source = tempfile::tempdir().unwrap();
+    let repo = Repository::init_bare(source.path()).unwrap();
+    let blob = repo.blob(b"original").unwrap();
+    let mut builder = repo.treebuilder(None).unwrap();
+    for index in 0..50_000 {
+        builder
+            .insert(format!("file-{index}"), blob, 0o100644)
+            .unwrap();
+    }
+    let before = repo.find_tree(builder.write().unwrap()).unwrap();
+    let added = repo.blob(b"added").unwrap();
+    builder.insert("new", added, 0o100644).unwrap();
+    let collect = |id| {
+        let after = repo.find_tree(id).unwrap();
+        let mut changes = Changes::default();
+        collect_additions(
+            &repo,
+            &before,
+            &after,
+            "",
+            &mut changes,
+            &mut Default::default(),
+        )?;
+        Ok::<_, ApplyError>(changes.additions)
+    };
+    let additions = collect(builder.write().unwrap()).unwrap();
+    assert_eq!(additions.len(), 1);
+    assert!(matches!(additions["new"], Addition::File(id) if id == added));
+    builder.insert("file-9999", added, 0o100644).unwrap();
+    assert!(matches!(
+        collect(builder.write().unwrap()),
+        Err(ApplyError::Unsupported)
+    ));
 }
 
 #[test]

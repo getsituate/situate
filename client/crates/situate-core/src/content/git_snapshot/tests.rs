@@ -437,11 +437,11 @@ fn expanded_active_tree_charges_each_path_to_a_shared_blob() {
         builder.insert(format!("note-{i}"), blob, 0o100644).unwrap();
     }
     let tree = repo.find_tree(builder.write().unwrap()).unwrap();
-    validate_active_tree_size(&repo, &tree, &mut { MAX_EXPANDED_BYTES }).unwrap();
+    validate_active_tree_size(&repo, &tree).unwrap();
     builder.insert("one-more", blob, 0o100644).unwrap();
     let tree = repo.find_tree(builder.write().unwrap()).unwrap();
     assert!(matches!(
-        validate_active_tree_size(&repo, &tree, &mut { MAX_EXPANDED_BYTES }),
+        validate_active_tree_size(&repo, &tree),
         Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::FileTooLarge
     ));
 }

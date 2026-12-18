@@ -124,12 +124,39 @@ pub struct WorkspaceSnapshot {
     sources: Vec<Oid>,
     repo: Repository,
     _stage: tempfile::TempDir,
+    #[cfg(target_os = "macos")]
+    chats: Option<crate::sync_portable_conversations::ChatSnapshot>,
 }
 
 impl WorkspaceSnapshot {
     /// Capture outside the editor lease. The caller must fence owner changes from
     /// before capture until recording and discard the result on a generation change.
     pub fn capture(root: &Path, scope: &str, private_staging: &Path) -> Result<Self> {
+        Self::capture_inner(
+            root,
+            scope,
+            private_staging,
+            #[cfg(target_os = "macos")]
+            None,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn capture_with_chats(
+        root: &Path,
+        scope: &str,
+        private_staging: &Path,
+        trees: &crate::sync_portable_conversations::ChatTrees,
+    ) -> Result<Self> {
+        Self::capture_inner(root, scope, private_staging, Some(trees))
+    }
+
+    fn capture_inner(
+        root: &Path,
+        scope: &str,
+        private_staging: &Path,
+        #[cfg(target_os = "macos")] trees: Option<&crate::sync_portable_conversations::ChatTrees>,
+    ) -> Result<Self> {
         let marker = same_file::Handle::from_path(root.join(".situate"))?;
         let parent = private_staging.canonicalize()?;
         for ancestor in parent.ancestors() {
@@ -151,14 +178,28 @@ impl WorkspaceSnapshot {
         options.bare(true).external_template(false);
         let repo = Repository::init_opts(stage.path(), &options)?;
         let storage = Storage::open(root, scope).map_err(io::Error::other)?;
-        let mut stream = tempfile::tempfile_in(stage.path())?;
         const MAX_STAGED_BYTES: u64 = 1_000_000_000;
-        stream::checkpoint(&storage, &mut stream, MAX_STAGED_BYTES)?;
-        let size = stream.stream_position()?;
-        stream.rewind()?;
+        // A migrated journal can be a valid local checkpoint without being
+        // portable. Never make the local writer depend on export eligibility.
+        #[cfg(target_os = "macos")]
+        let chats = trees.and_then(|cache| cache.git_snapshot(&storage, MAX_STAGED_BYTES).ok());
+        #[cfg(target_os = "macos")]
+        let projected = chats.as_ref().map(|snapshot| snapshot.tree);
+        #[cfg(not(target_os = "macos"))]
+        let projected = None;
+        let conversations = match projected {
+            Some(tree) => tree,
+            None => {
+                let mut stream = tempfile::tempfile_in(stage.path())?;
+                stream::checkpoint(&storage, &mut stream, MAX_STAGED_BYTES)?;
+                let size = stream.stream_position()?;
+                stream.rewind()?;
+                stream::git_tree::write_checkpoint(&repo, stream, size)?
+            }
+        };
         let (packages, sources) = plugins::write_checkpoint(root, &repo)?;
         let owners = [
-            stream::git_tree::write_checkpoint(&repo, stream, size)?,
+            conversations,
             portable_drafts::write_git_tree(&repo, &portable_drafts::capture(root)?)?,
             packages,
             settings::write_git_tree(&repo, &settings::checkpoint_header(root)?)?,
@@ -170,6 +211,8 @@ impl WorkspaceSnapshot {
             sources,
             repo,
             _stage: stage,
+            #[cfg(target_os = "macos")]
+            chats,
         })
     }
 
@@ -230,6 +273,10 @@ impl WorkspaceSnapshot {
         }
         let source = self.repo.odb()?;
         let target = repo.odb()?;
+        #[cfg(target_os = "macos")]
+        if let Some(chats) = &self.chats {
+            chats.install(repo)?;
+        }
         let mut missing = Vec::new();
         source.foreach(|id| {
             if !target.exists(*id) {

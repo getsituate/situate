@@ -54,17 +54,32 @@ pub struct ConversationCache {
             std::collections::HashMap<String, crate::conversation_history::HistoryIndex>,
         >,
     >,
+    pub(crate) navigation: crate::conversation_navigation::Navigation,
+}
+
+impl ConversationCache {
+    pub fn with_navigation_directory(mut self, directory: std::path::PathBuf) -> Self {
+        self.navigation.directory = Some(directory);
+        self
+    }
+
+    pub(crate) fn lock(
+        &self,
+    ) -> std::sync::LockResult<
+        std::sync::MutexGuard<
+            '_,
+            std::collections::HashMap<String, crate::conversation_history::HistoryIndex>,
+        >,
+    > {
+        self.indexes.lock()
+    }
 }
 
 pub struct Storage {
     pub(crate) dir: Dir,
     pub(crate) scope: String,
-    pub(crate) conversation_indexes: std::sync::Arc<
-        std::sync::Mutex<
-            std::collections::HashMap<String, crate::conversation_history::HistoryIndex>,
-        >,
-    >,
-    location: std::path::PathBuf,
+    pub(crate) conversation_indexes: ConversationCache,
+    pub(crate) location: std::path::PathBuf,
     ios_association: Option<std::path::PathBuf>,
     pub(crate) device: Option<Box<Storage>>,
     access_guard: Option<Box<dyn Send + Sync>>,
@@ -99,7 +114,7 @@ impl Storage {
         }
     }
     pub fn with_conversation_cache(mut self, cache: ConversationCache) -> Self {
-        self.conversation_indexes = cache.indexes;
+        self.conversation_indexes = cache;
         self
     }
     pub fn with_access_guard(mut self, guard: impl Send + Sync + 'static) -> Self {

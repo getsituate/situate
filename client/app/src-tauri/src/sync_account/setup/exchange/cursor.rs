@@ -26,6 +26,8 @@ const MAX_RECORD: u64 = 8192;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::sync_account::setup) struct Cursor {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) git_chats: bool,
     pub(super) integrated: Option<Integrated>,
     pub(super) offered: Option<Offer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +58,22 @@ impl Cursor {
             && !self.has_unconfirmed_offer()
             && self.receiving.is_none()
             && self.resolution.is_none()
+    }
+
+    // Never reinterpret an in-flight offer, receive or resolution. The caller
+    // has verified the same Git head and the complete V2 preimage.
+    pub(super) fn upgrade_chats(&mut self, current: Integrated, digest: Digest) -> bool {
+        if self.git_chats || !self.is_settled() || self.integrated != Some(current) {
+            return false;
+        }
+        let mut next = current;
+        next.domains.conversations = digest;
+        self.integrated = Some(next);
+        if let Some(offer) = &mut self.offered {
+            offer.captured = next;
+        }
+        self.git_chats = true;
+        true
     }
 
     fn matches_installed(&self, installed: Integrated) -> bool {
@@ -426,6 +444,50 @@ mod tests {
         assert_eq!(reopened.integrated_at, Some(25));
         assert_eq!(reopened.resolution, None);
         assert_eq!(serde_json::to_vec(&reopened).unwrap(), raw);
+    }
+
+    #[test]
+    fn only_a_settled_exact_capture_can_upgrade_its_chat_fingerprint() {
+        let snapshot = Integrated {
+            head: ExactHead {
+                epoch: 1,
+                revision: [1; 32],
+                inventory: [2; 32],
+            },
+            domains: OwnerStates {
+                conversations: [3; 32],
+                ..Default::default()
+            },
+        };
+        let old = Cursor {
+            integrated: Some(snapshot),
+            offered: Some(Offer {
+                operation: [4; 32],
+                captured: snapshot,
+            }),
+            integrated_at: Some(22),
+            ..Default::default()
+        };
+        let mut pending = old;
+        pending.receiving = Some(Receiving {
+            base: snapshot.domains,
+            target: snapshot,
+        });
+        let unchanged = pending;
+        assert!(!pending.upgrade_chats(snapshot, [5; 32]));
+        assert_eq!(pending, unchanged);
+        let mut cursor = old;
+        let mut different = snapshot;
+        different.domains.conversations = [6; 32];
+        assert!(!cursor.upgrade_chats(different, [5; 32]));
+        assert_eq!(cursor, old);
+        assert!(cursor.upgrade_chats(snapshot, [5; 32]));
+        let reopened: Cursor =
+            serde_json::from_slice(&serde_json::to_vec(&cursor).unwrap()).unwrap();
+        assert!(reopened.git_chats && reopened.is_settled());
+        assert_eq!(reopened.integrated.unwrap().domains.conversations, [5; 32]);
+        assert_eq!(reopened.integrated_at, Some(22));
+        assert_eq!(reopened.offered.unwrap().operation, [4; 32]);
     }
 
     #[test]

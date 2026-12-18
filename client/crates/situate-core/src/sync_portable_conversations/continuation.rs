@@ -20,11 +20,11 @@ pub enum ConversationChange<'a> {
 }
 
 pub struct ConversationContinuation<'a> {
-    stage: &'a StagedConversations,
-    before: [u8; 32],
-    after: [u8; 32],
-    limit: u64,
-    changes: Continuation,
+    pub(super) stage: &'a StagedConversations,
+    pub(super) before: [u8; 32],
+    pub(super) after: [u8; 32],
+    pub(super) limit: u64,
+    pub(super) changes: Continuation,
 }
 
 impl StagedConversations {
@@ -70,18 +70,22 @@ impl ConversationChange<'_> {
     pub fn install(self, destination: &Storage) -> io::Result<()> {
         match self {
             Self::Addition(plan) => plan.install(destination),
-            Self::Continuation(plan) => plan.install(destination),
+            Self::Continuation(plan) => plan.install_checked(destination, stream::digest),
         }
     }
 }
 
 impl ConversationContinuation<'_> {
-    fn install(self, destination: &Storage) -> io::Result<()> {
+    pub(super) fn install_checked(
+        self,
+        destination: &Storage,
+        digest: impl Fn(&Storage, u64) -> io::Result<[u8; 32]>,
+    ) -> io::Result<()> {
         let _conversations = destination.lock_conversation(true).map_err(lock_error)?;
         let _attachments = destination
             .lock_named("attachments.lock")
             .map_err(lock_error)?;
-        if stream::digest(destination, self.limit)? != self.before {
+        if digest(destination, self.limit)? != self.before {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let directory = destination
@@ -147,10 +151,12 @@ impl ConversationContinuation<'_> {
         sync_directory(&replacement)?;
         publish_attachments(&stage.dir, &destination.dir, &self.changes.attachments)?;
         // Metadata and its selected history must become visible together.
-        exchange_directory_names(&source, &wire, &directory, id)?;
+        destination.navigation_directory_change(&directory, id, || {
+            exchange_directory_names(&source, &wire, &directory, id)
+        })?;
         sync_directory(&directory)?;
         sync_directory(&source)?;
-        if stream::digest(destination, self.limit)? != self.after {
+        if digest(destination, self.limit)? != self.after {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())

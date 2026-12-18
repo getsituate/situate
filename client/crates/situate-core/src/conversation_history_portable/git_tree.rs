@@ -1,6 +1,11 @@
 use super::*;
+use crate::content::git_storage;
 use git2::{ObjectType, Oid, Repository, TreeBuilder};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+
+#[cfg(target_os = "macos")]
+#[path = "chat_trees.rs"]
+pub(crate) mod incremental;
 
 const FILE: i32 = 0o100644;
 const DIR: i32 = 0o040000;
@@ -30,34 +35,54 @@ fn write_tree(
     byte_limit: u64,
     verify: Projection,
 ) -> io::Result<Oid> {
-    let mut store = Store {
-        repo,
-        root: builder(repo)?,
-        chats: builder(repo)?,
-        attachments: builder(repo)?,
-    };
+    let mut store = Store::new(repo)?;
     decode_stream(source, byte_limit, &mut store, verify)?;
-    if !store.chats.is_empty() {
-        subtree(&mut store.root, "chats", &store.chats)?;
+    store.finish()
+}
+
+impl<'a> Store<'a> {
+    fn new(repo: &'a Repository) -> io::Result<Self> {
+        Ok(Self {
+            repo,
+            root: builder(repo)?,
+            chats: builder(repo)?,
+            attachments: builder(repo)?,
+        })
     }
-    if !store.attachments.is_empty() {
-        subtree(&mut store.root, "attachments", &store.attachments)?;
+
+    fn finish(mut self) -> io::Result<Oid> {
+        if !self.chats.is_empty() {
+            subtree(self.repo, &mut self.root, "chats", &mut self.chats)?;
+        }
+        if !self.attachments.is_empty() {
+            subtree(
+                self.repo,
+                &mut self.root,
+                "attachments",
+                &mut self.attachments,
+            )?;
+        }
+        git_storage::write_tree(self.repo, &mut self.root).map_err(io::Error::other)
     }
-    store.root.write().map_err(io::Error::other)
 }
 
 fn builder(repo: &Repository) -> io::Result<TreeBuilder<'_>> {
     repo.treebuilder(None).map_err(io::Error::other)
 }
 
-fn subtree(parent: &mut TreeBuilder<'_>, name: &str, child: &TreeBuilder<'_>) -> io::Result<()> {
-    let id = child.write().map_err(io::Error::other)?;
+fn subtree(
+    repo: &Repository,
+    parent: &mut TreeBuilder<'_>,
+    name: &str,
+    child: &mut TreeBuilder<'_>,
+) -> io::Result<()> {
+    let id = git_storage::write_tree(repo, child).map_err(io::Error::other)?;
     parent.insert(name, id, DIR).map_err(io::Error::other)?;
     Ok(())
 }
 
 fn blob(repo: &Repository, tree: &mut TreeBuilder<'_>, name: &str, data: &[u8]) -> io::Result<()> {
-    let id = repo.blob(data).map_err(io::Error::other)?;
+    let id = git_storage::write_object(repo, ObjectType::Blob, data).map_err(io::Error::other)?;
     tree.insert(name, id, FILE).map_err(io::Error::other)?;
     Ok(())
 }
@@ -100,12 +125,12 @@ impl Destination for Store<'_> {
             pages.seal()?;
         }
         let mut chat = builder(self.repo)?;
-        subtree(&mut chat, "history", &pages.tree)?;
+        subtree(self.repo, &mut chat, "history", &mut pages.tree)?;
         blob(self.repo, &mut chat, "metadata.json", metadata.as_bytes())?;
         if let Some(value) = archive {
             blob(self.repo, &mut chat, "archive.json", boolean(value))?;
         }
-        subtree(&mut self.chats, id, &chat)
+        subtree(self.repo, &mut self.chats, id, &mut chat)
     }
 
     fn attachment(
@@ -121,7 +146,7 @@ impl Destination for Store<'_> {
             record.metadata.as_bytes(),
         )?;
         blob(self.repo, &mut files, "content.bin", &record.bytes)?;
-        subtree(&mut self.attachments, &record.id, &files)
+        subtree(self.repo, &mut self.attachments, &record.id, &mut files)
     }
 }
 
@@ -163,11 +188,19 @@ pub fn read_git_tree(
     out: impl Write,
     byte_limit: u64,
 ) -> io::Result<()> {
-    read_tree(repo, tree, out, byte_limit, Projection::VerifyPortable)
+    read_tree(
+        repo,
+        tree,
+        out,
+        byte_limit,
+        Projection::VerifyPortable,
+        &mut VerifiedChats::default(),
+    )
 }
 
 /// Ancestors are never materialized as live chats. Accept only the same
 /// payload-free migration markers that the local checkpoint writer emits.
+#[cfg(test)]
 pub(crate) fn validate_ancestor(repo: &Repository, tree: Oid, byte_limit: u64) -> io::Result<()> {
     read_tree(
         repo,
@@ -175,15 +208,153 @@ pub(crate) fn validate_ancestor(repo: &Repository, tree: Oid, byte_limit: u64) -
         io::sink(),
         byte_limit,
         Projection::VerifyCheckpoint,
+        &mut VerifiedChats::default(),
     )
 }
 
-fn read_tree(
+#[derive(Default, Clone)]
+pub(crate) struct VerifiedChats {
+    chats: BTreeMap<String, Arc<VerifiedChat>>,
+    images: BTreeMap<String, Arc<VerifiedImage>>,
+}
+
+struct VerifiedImage {
+    oid: Oid,
+    reference: super::super::AttachmentRef,
+    summary: Summary,
+}
+
+#[derive(Clone, Copy)]
+struct Summary {
+    length: u64,
+    hash: [u8; 32],
+}
+
+impl Summary {
+    fn finish(meter: Meter<impl Write>) -> Self {
+        let (length, hash) = meter.finish();
+        Self { length, hash }
+    }
+}
+
+impl VerifiedChats {
+    // Each digest covers one complete, typed and length-framed V2 record,
+    // including its ID. Bind their order and the initialized/empty distinction
+    // without reading any unchanged history pages or images.
+    pub(crate) fn fingerprint(&self, tree: Oid, limit: u64) -> io::Result<(u64, [u8; 32])> {
+        let mut length = MAGIC.len() as u64 + 2;
+        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+        hash.update(b"situate-chat-tree-v1");
+        hash.update(tree.as_bytes());
+        for record in self
+            .chats
+            .values()
+            .map(|chat| chat.summary)
+            .chain(self.images.values().map(|image| image.summary))
+        {
+            length = length.checked_add(record.length).ok_or_else(too_large)?;
+            hash.update(&record.hash);
+        }
+        if length > limit {
+            return Err(too_large());
+        }
+        Ok((length, hash.finish().as_ref().try_into().expect("SHA-256")))
+    }
+}
+
+struct VerifiedChat {
+    oid: Oid,
+    summary: Summary,
+    references: Attachments,
+    #[cfg(target_os = "macos")]
+    record: Option<incremental::Record>,
+}
+
+fn read_record(
+    repo: &Repository,
+    id: &str,
+    oid: Oid,
+    out: &mut BoundedWriter<impl Write>,
+    verify: Projection,
+    known: Option<&Arc<VerifiedChat>>,
+) -> io::Result<Arc<VerifiedChat>> {
+    #[cfg(target_os = "macos")]
+    if let Some(chat) = known
+        && let Some(record) = &chat.record
+    {
+        record.copy(out)?;
+        return Ok(chat.clone());
+    }
+    let (metadata, archive, mut history) = open_chat(repo, oid)?;
+    let length = u64::from(history.length);
+    let remaining = out.remaining;
+    let mut meter = Meter::new(out);
+    write_chat_header(&mut meter, id, &metadata, archive, length)?;
+    if length.saturating_add(meter.length) >= remaining {
+        return Err(too_large());
+    }
+    if let Some(chat) = known {
+        if io::copy(&mut history, &mut meter)? != length
+            || Summary::finish(meter).hash != chat.summary.hash
+        {
+            return Err(invalid());
+        }
+        return Ok(chat.clone());
+    }
+    let mut references = Attachments::new();
+    validate_history(
+        id,
+        &metadata,
+        Lines::new(history, length),
+        &mut references,
+        verify,
+        &mut meter,
+    )?;
+    Ok(Arc::new(VerifiedChat {
+        oid,
+        summary: Summary::finish(meter),
+        references,
+        #[cfg(target_os = "macos")]
+        record: None,
+    }))
+}
+
+fn merge_references(all: &mut Attachments, references: &Attachments) -> io::Result<()> {
+    for (id, usage) in references {
+        super::super::require_attachment(all, id, &usage.mime, usage.metadata.as_ref())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn read_tree(
     repo: &Repository,
     tree: Oid,
     out: impl Write,
     byte_limit: u64,
     verify: Projection,
+    verified: &mut VerifiedChats,
+) -> io::Result<()> {
+    visit_tree(repo, tree, out, byte_limit, verify, verified, false)
+}
+
+pub(crate) fn check_tree(
+    repo: &Repository,
+    tree: Oid,
+    byte_limit: u64,
+    verify: Projection,
+    verified: &mut VerifiedChats,
+) -> io::Result<()> {
+    visit_tree(repo, tree, io::sink(), byte_limit, verify, verified, true)
+}
+
+fn visit_tree(
+    repo: &Repository,
+    tree: Oid,
+    out: impl Write,
+    byte_limit: u64,
+    verify: Projection,
+    verified: &mut VerifiedChats,
+    checking: bool,
 ) -> io::Result<()> {
     let mut out = BoundedWriter {
         out,
@@ -194,6 +365,7 @@ fn read_tree(
     out.write_all(MAGIC)?;
     out.write_all(&[u8::from(initialized)])?;
     let mut attachments = Attachments::new();
+    let mut next = VerifiedChats::default();
     if initialized && root.contains_key("chats") {
         let chats = entries(repo, take(&mut root, "chats", DIR)?, MAX_CONVERSATIONS)?;
         for (id, (mode, oid)) in chats {
@@ -201,34 +373,19 @@ fn read_tree(
             if mode != DIR {
                 return Err(invalid());
             }
-            let mut chat = entries(repo, oid, 3)?;
-            let archive = if chat.contains_key("archive.json") {
-                Some(read_bool(repo, take(&mut chat, "archive.json", FILE)?)?)
-            } else {
-                None
+            let known = verified.chats.get(&id).filter(|chat| chat.oid == oid);
+            let chat = match (checking, known) {
+                (true, Some(chat)) => {
+                    out.remaining = out
+                        .remaining
+                        .checked_sub(chat.summary.length)
+                        .ok_or_else(too_large)?;
+                    chat.clone()
+                }
+                _ => read_record(repo, &id, oid, &mut out, verify, known)?,
             };
-            let metadata = text(read_blob(
-                repo,
-                take(&mut chat, "metadata.json", FILE)?,
-                MAX_METADATA,
-            )?)?;
-            let history = History::open(repo, take(&mut chat, "history", DIR)?)?;
-            if !chat.is_empty() {
-                return Err(invalid());
-            }
-            let length = u64::from(history.length);
-            write_chat_header(&mut out, &id, &metadata, archive, length)?;
-            if length >= out.remaining {
-                return Err(too_large());
-            }
-            validate_history(
-                &id,
-                &metadata,
-                Lines::new(history, length),
-                &mut attachments,
-                verify,
-                &mut out,
-            )?;
+            merge_references(&mut attachments, &chat.references)?;
+            next.chats.insert(id, chat);
         }
     }
     if !attachments.is_empty() {
@@ -238,30 +395,121 @@ fn read_tree(
             attachments.len(),
         )?;
         for (id, expected) in attachments {
-            let mut files = entries(repo, take(&mut records, &id, DIR)?, 2)?;
-            let record = Attachment {
-                id,
-                metadata: text(read_blob(
-                    repo,
-                    take(&mut files, "metadata.json", FILE)?,
-                    MAX_ATTACHMENT_METADATA,
-                )?)?,
-                bytes: read_blob(
-                    repo,
-                    take(&mut files, "content.bin", FILE)?,
-                    attachment::MAX_ATTACHMENT_BYTES,
-                )?,
+            let oid = take(&mut records, &id, DIR)?;
+            let image = if checking
+                && let Some(image) = verified.images.get(&id).filter(|image| image.oid == oid)
+            {
+                out.remaining = out
+                    .remaining
+                    .checked_sub(image.summary.length)
+                    .ok_or_else(too_large)?;
+                image.clone()
+            } else {
+                let record = open_attachment(repo, id.clone(), oid)?;
+                let reference = record.reference()?;
+                let mut meter = Meter::new(&mut out);
+                write_attachment(&mut meter, &record)?;
+                Arc::new(VerifiedImage {
+                    oid,
+                    reference,
+                    summary: Summary::finish(meter),
+                })
             };
-            if !expected.matches(&record.reference()?) {
+            if !expected.matches(&image.reference) {
                 return Err(invalid());
             }
-            write_attachment(&mut out, &record)?;
+            next.images.insert(id, image);
         }
     }
     if !root.is_empty() {
         return Err(invalid());
     }
-    out.write_all(b"E")
+    out.write_all(b"E")?;
+    *verified = next;
+    Ok(())
+}
+
+fn open_chat(repo: &Repository, oid: Oid) -> io::Result<(String, Option<bool>, History<'_>)> {
+    let mut chat = entries(repo, oid, 3)?;
+    let archive = if chat.contains_key("archive.json") {
+        Some(read_bool(repo, take(&mut chat, "archive.json", FILE)?)?)
+    } else {
+        None
+    };
+    let metadata = text(read_blob(
+        repo,
+        take(&mut chat, "metadata.json", FILE)?,
+        MAX_METADATA,
+    )?)?;
+    let history = History::open(repo, take(&mut chat, "history", DIR)?)?;
+    if !chat.is_empty() {
+        return Err(invalid());
+    }
+    Ok((metadata, archive, history))
+}
+
+fn open_attachment(repo: &Repository, id: String, oid: Oid) -> io::Result<Attachment> {
+    let mut files = entries(repo, oid, 2)?;
+    Ok(Attachment {
+        id,
+        metadata: text(read_blob(
+            repo,
+            take(&mut files, "metadata.json", FILE)?,
+            MAX_ATTACHMENT_METADATA,
+        )?)?,
+        bytes: read_blob(
+            repo,
+            take(&mut files, "content.bin", FILE)?,
+            attachment::MAX_ATTACHMENT_BYTES,
+        )?,
+    })
+}
+
+#[cfg(target_os = "macos")]
+impl VerifiedChats {
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.chats.contains_key(id)
+    }
+
+    pub(crate) fn checkout(
+        &self,
+        repo: &Repository,
+        tree: Oid,
+        id: &str,
+        storage: &Storage,
+        limit: u64,
+    ) -> io::Result<Option<Vec<String>>> {
+        let Some(chat) = self.chats.get(id) else {
+            return Ok(None);
+        };
+        let references = &chat.references;
+        let (metadata, archive, mut history) = open_chat(repo, chat.oid)?;
+        let mut stage = Stage(storage);
+        stage.initialize(true)?;
+        let length = u64::from(history.length);
+        if length > limit {
+            return Err(too_large());
+        }
+        stage.chat(id, &metadata, archive, |out| {
+            if io::copy(&mut history, out)? != length {
+                return Err(invalid());
+            }
+            Ok(())
+        })?;
+        if !references.is_empty() {
+            let mut root = entries(repo, tree, 3)?;
+            let mut records = entries(repo, take(&mut root, "attachments", DIR)?, MAX_ATTACHMENTS)?;
+            for (name, expected) in references.iter() {
+                let record = open_attachment(repo, name.clone(), take(&mut records, name, DIR)?)?;
+                let reference = record.reference()?;
+                if !expected.matches(&reference) {
+                    return Err(invalid());
+                }
+                stage.attachment(&record, &reference)?;
+            }
+        }
+        Ok(Some(references.keys().cloned().collect()))
+    }
 }
 
 fn read_bool(repo: &Repository, id: Oid) -> io::Result<bool> {

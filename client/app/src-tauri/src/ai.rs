@@ -684,10 +684,15 @@ pub async fn ai_attachment_read(
     id: String,
 ) -> Result<AttachmentData, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::workspaces::with_open_storage(&app, window.label(), &scope, |location| {
-            let (reference, bytes) = local_storage(&app, location)?.read_attachment(&id)?;
-            Ok(AttachmentData { reference, bytes })
-        })
+        crate::workspaces::with_open_storage_without_sync_write(
+            &app,
+            window.label(),
+            &scope,
+            |location| {
+                let (reference, bytes) = local_storage(&app, location)?.read_attachment(&id)?;
+                Ok(AttachmentData { reference, bytes })
+            },
+        )
     })
     .await
     .map_err(|_| NETWORK_ERROR.to_owned())?
@@ -1575,7 +1580,7 @@ async fn conversation_storage_command<T: Send + 'static>(
     operation: impl FnOnce(&Storage) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::workspaces::with_open_storage(&app, window.label(), &scope, |location| {
+        let access = |location: &situate_core::workspaces::Location| {
             observed_conversation_storage(
                 &app,
                 window.label(),
@@ -1587,7 +1592,17 @@ async fn conversation_storage_command<T: Send + 'static>(
                 None,
                 operation,
             )
-        })
+        };
+        if save {
+            crate::workspaces::with_open_storage(&app, window.label(), &scope, access)
+        } else {
+            crate::workspaces::with_open_storage_without_sync_write(
+                &app,
+                window.label(),
+                &scope,
+                access,
+            )
+        }
     })
     .await
     .map_err(|_| "native.ai.conversation.storageUnavailable".to_owned())?
@@ -1601,11 +1616,33 @@ pub async fn ai_conversations(
     archived: Option<bool>,
     after: Option<situate_core::conversation_store::ConversationCursor>,
 ) -> Result<Vec<ConversationSummary>, String> {
-    conversation_storage_command(app, window, scope, false, move |storage| match archived {
-        Some(archived) => storage.list_conversation_navigation_page(archived, after),
-        None => storage.list_conversations_for_navigation(),
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspaces::with_navigation_storage(
+            &app,
+            window.label(),
+            &scope,
+            |location, cache| {
+                observed_conversation_storage(
+                    &app,
+                    window.label(),
+                    location,
+                    crate::diagnostics::OperationKind::Conversation {
+                        save: false,
+                        initiator: "user",
+                    },
+                    Some(cache),
+                    |storage| match archived {
+                        Some(archived) => {
+                            storage.list_conversation_navigation_page(archived, after)
+                        }
+                        None => storage.list_conversations_for_navigation(),
+                    },
+                )
+            },
+        )
     })
     .await
+    .map_err(|_| situate_core::ai_storage::CONVERSATION_STORAGE_UNAVAILABLE.to_owned())?
 }
 
 #[tauri::command]

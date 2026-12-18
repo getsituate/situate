@@ -14,6 +14,7 @@ pub(crate) use addition::{Addition, conversation_addition};
 #[cfg(target_os = "macos")]
 pub(crate) use addition::{Continuation, copy_retained_history, history_extension};
 
+// Only the inline JSON bundle holds every payload in memory.
 const MAX_RECORDS: usize = 64;
 const MAX_V1_ENTRIES: usize = 1024;
 const MAX_JSON_VALUES: usize = 128 * 1024;
@@ -893,9 +894,12 @@ fn require_attachment(
     if !valid_attachment_id(id) {
         return Err(invalid());
     }
-    let at_capacity = attachments.len() >= MAX_RECORDS;
+    // Streaming readers retain references, not attachment bodies. The inline
+    // bundle independently limits its combined conversation and image count.
+    let at_capacity = attachments.len() >= stream::MAX_ATTACHMENTS;
     match attachments.entry(id.to_owned()) {
-        Entry::Vacant(slot) if !at_capacity => {
+        Entry::Vacant(_) if at_capacity => return Err(io::ErrorKind::FileTooLarge.into()),
+        Entry::Vacant(slot) => {
             slot.insert(AttachmentUse {
                 mime: mime.into(),
                 metadata: metadata.cloned(),

@@ -211,7 +211,7 @@ pub(crate) fn validate_id(id: &str) -> Result<(), String> {
 fn entry_identity(id: &str) -> bool {
     crate::conversation_runtime::identity(id)
 }
-fn open_dir(parent: &Dir, name: &str, create: bool) -> Result<Option<Dir>, String> {
+pub(crate) fn open_dir(parent: &Dir, name: &str, create: bool) -> Result<Option<Dir>, String> {
     if create {
         let mut builder = cap_std::fs::DirBuilder::new();
         situate_host::fs::private_dir_builder(&mut builder);
@@ -260,7 +260,7 @@ fn file(
         Err(_) => Err(STORAGE.into()),
     }
 }
-fn read_archive(dir: &Dir) -> Result<bool, String> {
+pub(crate) fn read_archive(dir: &Dir) -> Result<bool, String> {
     let Some(file) = file(dir, ARCHIVE, false, false)? else {
         return Ok(false);
     };
@@ -279,7 +279,7 @@ fn replace_archive(dir: &Dir, bytes: &[u8]) -> Result<(), String> {
     }
     Ok(())
 }
-fn metadata(dir: &Dir, id: &str) -> Result<Option<ConversationMetadata>, String> {
+pub(crate) fn metadata(dir: &Dir, id: &str) -> Result<Option<ConversationMetadata>, String> {
     let Some(mut file) = file(dir, "metadata.json", false, false)? else {
         return Ok(None);
     };
@@ -465,6 +465,7 @@ impl Storage {
         metadata(&dir, id)?.ok_or(CONFLICT)?;
         read_archive(&dir)?;
         let bytes: &[u8] = if archived { b"true" } else { b"false" };
+        self.invalidate_navigation(id);
         replace_archive(&dir, bytes)
     }
 
@@ -497,7 +498,10 @@ impl Storage {
             return Err(INVALID.into());
         }
         let _lock = self.lock_conversation(true)?;
-        let dir = self.conversation_dir(&value.id, true)?.ok_or(STORAGE)?;
+        let root = self.conversations_directory(true)?.ok_or(STORAGE)?;
+        let dir = self
+            .navigation_directory_change(&root, &value.id, || open_dir(&root, &value.id, true))?
+            .ok_or(STORAGE)?;
         if metadata(&dir, &value.id)?.is_some() {
             return Err(CONFLICT.into());
         }
@@ -525,7 +529,8 @@ impl Storage {
             return Ok(());
         }
         let retired = format!("conversation-delete-{}", uuid::Uuid::new_v4());
-        root.rename(id, &self.dir, &retired).map_err(|_| STORAGE)?;
+        self.navigation_directory_change(&root, id, || root.rename(id, &self.dir, &retired))
+            .map_err(|_| STORAGE)?;
         let durable = (|| {
             #[cfg(test)]
             fail_if(|fault| matches!(fault, Fault::DirectorySync))?;
@@ -606,6 +611,7 @@ impl Storage {
         metadata_references(&mut saved, &self.scope, true)?;
         self.validate_draft_attachments(value)?;
         saved.revision = expected_revision.checked_add(1).ok_or(CONFLICT)?;
+        self.invalidate_navigation(&value.id);
         replace_metadata(&dir, &saved)?;
         metadata_references(&mut saved, &self.scope, false)?;
         Ok(saved)
@@ -708,6 +714,7 @@ impl Storage {
                         Some(value.last_user_message_at.map_or(at, |old| old.max(at)));
                 }
             }
+            self.invalidate_navigation(id);
             replace_metadata(&dir, &value)?;
             metadata_references(&mut value, &self.scope, false)?;
             Ok(value)

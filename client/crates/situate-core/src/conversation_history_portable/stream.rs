@@ -11,15 +11,19 @@ use super::{
 pub(crate) mod git_tree;
 
 const MAGIC: &[u8] = b"SITUCNV2";
-const MAX_CONVERSATIONS: usize = 16_384;
-const MAX_ATTACHMENTS: usize = 16_384;
+// Budget the ordered identifier and dependency tables independently of
+// the payload stream. IDs are at most 64 bytes; attachment names at most
+// 1024. The decoder only needs the preceding conversation ID for ordering.
+const MAX_CONVERSATIONS: usize = (16 << 20) / (64 + size_of::<String>());
+pub(super) const MAX_ATTACHMENTS: usize =
+    (64 << 20) / (1024 + 48 + size_of::<super::AttachmentUse>());
 
 pub(crate) fn capture(storage: &Storage, out: impl Write, byte_limit: u64) -> io::Result<()> {
     capture_with(storage, out, byte_limit, Projection::Portable)
 }
 
 #[derive(Clone, Copy)]
-enum Projection {
+pub(crate) enum Projection {
     Portable,
     Checkpoint,
     VerifyPortable,
@@ -226,12 +230,7 @@ fn decode_stream(
     let mut attachments = Attachments::new();
     let mut tag = byte(&mut input)?;
     let mut previous = String::new();
-    let mut count = 0;
     while tag == b'C' {
-        count += 1;
-        if count > MAX_CONVERSATIONS {
-            return Err(too_large());
-        }
         if !initialized {
             return Err(invalid());
         }
@@ -500,9 +499,6 @@ fn validate_history(
         changed |= projected;
     }
     verify_graph(&graph, &metadata)?;
-    if attachments.len() > MAX_ATTACHMENTS {
-        return Err(too_large());
-    }
     Ok(changed)
 }
 

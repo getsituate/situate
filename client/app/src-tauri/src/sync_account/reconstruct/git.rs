@@ -1,4 +1,5 @@
 use super::*;
+use crate::sync_account::portable::MAX_STAGED_BYTES;
 use crate::sync_account::upload::WorkspaceRecords;
 use situate_core::sync_git_snapshot::workspace::{self, WorkspaceHistory};
 use situate_sync_protocol::manifest::Manifest;
@@ -22,25 +23,35 @@ impl GitWorkspace {
         history: WorkspaceHistory,
         staging: &Path,
     ) -> Result<Self, ReconstructionError> {
-        Self::open_or_reuse(history, staging, None)
+        Self::open_or_reuse(history, staging, None, false)
     }
 
     pub(in crate::sync_account) fn open_or_reuse(
         history: WorkspaceHistory,
         staging: &Path,
         same_trees: Option<WorkspaceRecords>,
+        git_chats: bool,
     ) -> Result<Self, ReconstructionError> {
         history.files().validate_checkout_paths()?;
         let records = match same_trees {
             Some(records)
-                if records
-                    .conversations
-                    .verify_into(std::io::sink())
-                    .unwrap_or(false) =>
+                if git_chats
+                    && records.conversations.file.is_none()
+                    && records.conversations.digest
+                        == history.chat_fingerprint(MAX_STAGED_BYTES)? =>
             {
                 records
             }
-            _ => WorkspaceRecords::from_git(&history, staging)?,
+            Some(records)
+                if !git_chats
+                    && records
+                        .conversations
+                        .verify_into(std::io::sink())
+                        .unwrap_or(false) =>
+            {
+                records
+            }
+            _ => WorkspaceRecords::from_git(&history, staging, git_chats)?,
         };
         Ok(Self { history, records })
     }
@@ -63,7 +74,12 @@ impl GitWorkspace {
         let root = reservation.path();
         let integrated = self.integrated(head);
         let header = stage_header(&self.records.header, root, recipient)?;
-        let conversations = self.records.conversations.stage(root)?;
+        let conversations = if self.records.conversations.file.is_none() {
+            let full = WorkspaceRecords::from_git(&self.history, root, false)?;
+            full.conversations.stage(root)?
+        } else {
+            self.records.conversations.stage(root)?
+        };
         let plugins = sync_portable_plugins::reconstruct(&self.records.plugins, root)?;
         let drafts = stage_recovery(&self.records.file_drafts, root)?;
         Ok(DetachedWorkspace {

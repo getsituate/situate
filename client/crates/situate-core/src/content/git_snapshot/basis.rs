@@ -15,12 +15,22 @@ struct Prefix {
     state: ValidationState,
     range: Arc<ObjectRange>,
     deleted: Arc<DeletedPreimages>,
+    working: Arc<WorkingStamps>,
+}
+
+impl GitHistoryBasis {
+    pub(super) fn remember_working_files(&mut self, working: &Arc<WorkingStamps>) {
+        if let Some(prefix) = &mut self.0 {
+            prefix.working = Arc::clone(working);
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Verified {
     pub range: Arc<ObjectRange>,
     pub deleted: Arc<DeletedPreimages>,
+    pub working: Arc<WorkingStamps>,
     pub storage: Option<Arc<Storage>>,
 }
 
@@ -55,6 +65,7 @@ pub(super) fn select(
         state = prefix.state;
         verified.range = prefix.range;
         verified.deleted = prefix.deleted;
+        verified.working = prefix.working;
         start = verified.range.ids.len();
         // All side branches are pinned by the same ordered references and
         // immutable storage. Only the extension of the active chain is new.
@@ -115,6 +126,7 @@ pub(super) fn select(
             state,
             range: Arc::clone(range),
             deleted: Arc::clone(&verified.deleted),
+            working: Arc::default(),
         });
     }
     Ok(verified)
@@ -258,6 +270,7 @@ fn hex(text: &str, len: usize) -> bool {
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static WORKING_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static HASH_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static BEFORE_RECHECK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };

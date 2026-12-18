@@ -855,7 +855,10 @@
     } else if (step === "receiver" || step === "receiver-resume") {
       const args = { state, mark, settings, heading, click, fixture, signIn };
       if (step === "receiver" && (await fixture("pair-authorization"))) {
-        await window.syncSmokePair.authorization(args, "receiver");
+        if (
+          (await window.syncSmokePair.authorization(args, "receiver")) === false
+        )
+          return;
       } else {
         await window.syncSmokePair.receiver({
           ...args,
