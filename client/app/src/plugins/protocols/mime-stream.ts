@@ -309,6 +309,12 @@ export async function* compose(
   yield octets("\r\n");
 }
 
+function trimTrailingSpacesAndTabs(value: string) {
+  let end = value.length;
+  while (end && (value[end - 1] === " " || value[end - 1] === "\t")) end--;
+  return value.slice(0, end);
+}
+
 function parseHeaders(block: string): MimeStreamHeader[] {
   const headers: MimeStreamHeader[] = [];
   if (!block) return headers;
@@ -326,11 +332,9 @@ function parseHeaders(block: string): MimeStreamHeader[] {
     } catch {
       invalid();
     }
-    let end = value.length;
-    while (end && (value[end - 1] === " " || value[end - 1] === "\t")) end--;
     headers.push({
       name: line.slice(0, colon).toLowerCase(),
-      value: value.slice(0, end).replace(/^[ \t]+/, ""),
+      value: trimTrailingSpacesAndTabs(value).replace(/^[ \t]+/, ""),
     });
     if (headers.length > 1024) limit();
   }
@@ -460,9 +464,9 @@ function scanBody(
     const lineLength = (end < 0 ? buffer.length : end) - (start - 2);
     if (end < 0 && !eof && lineLength <= 999) return { count: marker };
     if (lineLength > 998) continue;
-    const line = buffer
-      .slice(start, end < 0 ? undefined : end)
-      .replace(/[ \t]+$/, "");
+    const line = trimTrailingSpacesAndTabs(
+      buffer.slice(start, end < 0 ? undefined : end),
+    );
     const close = line === parent.delimiter + "--";
     if (close || line === parent.delimiter) {
       if (close ? !parent.started : end < 0) invalid();

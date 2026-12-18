@@ -124,8 +124,8 @@ watchPostEffect((cleanup) => {
     const scale = view.width / frame.offsetWidth;
     const text = target.getBoundingClientRect();
     const padding = getComputedStyle(target);
-    const left = text.left + parseFloat(padding.paddingLeft) * scale;
-    const right = text.right - parseFloat(padding.paddingRight) * scale;
+    const left = text.left + Number.parseFloat(padding.paddingLeft) * scale;
+    const right = text.right - Number.parseFloat(padding.paddingRight) * scale;
     let next = 0;
     for (const bar of bars) {
       if (!bar.offsetHeight) continue;

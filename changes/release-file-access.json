@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "release-file-access",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Release file permissions, MIME parsing and explicit control labels do not change app behavior."
+}

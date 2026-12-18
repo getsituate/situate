@@ -188,14 +188,20 @@ function saveDevices() {
               :text="schedule.multiple ? c.multipleDevices : c.singleDevice"
             />
           </div>
-          <label v-for="device in activityDevices" :key="device.id">
+          <label
+            v-for="(device, index) in activityDevices"
+            :key="device.id"
+            :for="`${id}-device-${index}`"
+          >
             <SituateCheckbox
               v-if="schedule.multiple"
+              :id="`${id}-device-${index}`"
               :model-value="draft.includes(device.id)"
               @update:model-value="toggleDevice(device.id, $event)"
             />
             <SituateRadio
               v-else
+              :id="`${id}-device-${index}`"
               :name="`${id}-device`"
               :value="device.id"
               :model-value="draft[0]"

@@ -688,6 +688,44 @@ function remoteHarness(t, extraFiles = {}) {
   return { root, host, stage, files, tar, request, invoke };
 }
 
+for (const action of ["promote", "publish"]) {
+  test(`${action} grants public read access only to downloads and feeds`, (t) => {
+    const { host, invoke } = remoteHarness(t, {
+      "artifact.tar.gz": "updater",
+      "artifact.tar.gz.sig": "signature",
+      "Situate-1.2.3-windows-x64-setup.exe": "x64",
+      "Situate-1.2.3-windows-arm64-setup.exe": "arm64",
+      "metadata/windows-update.json": JSON.stringify({ version: "1.2.3" }),
+      "metadata/windows-download.json": "download",
+      "release-qualification.json": "evidence",
+      "other.exe": "unlisted",
+    });
+    const result = invoke(action);
+    assert.equal(result.status, 0, result.stderr);
+    const mode = (name) =>
+      statSync(join(host, "releases/1.2.3", name)).mode & 0o777;
+    for (const name of [
+      "artifact.dmg",
+      "artifact.tar.gz",
+      "artifact.tar.gz.sig",
+      "Situate-1.2.3-windows-x64-setup.exe",
+      "Situate-1.2.3-windows-arm64-setup.exe",
+      "metadata/update.json",
+      "metadata/download.json",
+      "metadata/windows-update.json",
+      "metadata/windows-download.json",
+    ])
+      assert.equal(mode(name), 0o644, name);
+    for (const name of [
+      "manifest.json",
+      "metadata/descriptor.json",
+      "release-qualification.json",
+      "other.exe",
+    ])
+      assert.equal(mode(name), 0o600, name);
+  });
+}
+
 test("promotion removes interrupted transfer scratch without a recovery journal", (t) => {
   const { invoke, host, request } = remoteHarness(t);
   mkdirSync(join(host, ".release-transfer"));
@@ -1295,11 +1333,6 @@ test("remote storage publishes immutable bytes before one pointer and rejects do
   assert.equal(existsSync(join(host, "release-pending.json")), false);
   for (const path of ["releases", "releases/1.2.3", "releases/1.2.3/metadata"])
     assert.equal(statSync(join(host, path)).mode & 0o777, 0o755);
-  for (const path of [
-    "releases/1.2.3/artifact.dmg",
-    "releases/1.2.3/metadata/update.json",
-  ])
-    assert.equal(statSync(join(host, path)).mode & 0o777, 0o644);
   assert.equal(invoke("publish", { ...request, version: "1.2.2" }).status, 1);
   assert.equal(
     invoke("publish", { ...request, version: "1.2.3+replaced" }).status,

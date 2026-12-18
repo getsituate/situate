@@ -62,9 +62,10 @@ async function preview(sound: Sound) {
 </script>
 
 <template>
-  <label class="sound-row master">
+  <label class="sound-row master" :for="`${id}-sound-enabled`">
     {{ t("sounds.enabled") }}
     <SituateSwitch
+      :id="`${id}-sound-enabled`"
       :checked="soundSettings.enabled"
       @change="change('enabled', $event)"
     />
