@@ -1102,14 +1102,25 @@ fn open_selected(
         .position(|s| s.location.id == location.id);
     let preparation = prepare_session(&inner.sessions, &location, || match mode {
         OpenMode::Local { .. } => {
-            crate::workspace_preparation::prepare(app, &location).map(Arc::new)
+            let known_local = inner
+                .registry
+                .known
+                .iter()
+                .chain(&inner.registry.restore)
+                .any(|old| {
+                    old.id == location.id
+                        && old.kind == location.kind
+                        && old.handle == location.handle
+                });
+            crate::workspace_preparation::prepare(app, &location, known_local).map(Arc::new)
         }
         #[cfg(target_os = "macos")]
-        OpenMode::Restored(installed) => {
-            crate::workspace_preparation::prepare_installation(installed)?
-                .with_device_activation(app, installed.path())
-                .map(Arc::new)
-        }
+        OpenMode::Restored(installed) => crate::workspace_preparation::prepare_installation(
+            &crate::workspace_preparation::device_profile(app)?,
+            installed,
+        )?
+        .with_device_activation(app, installed.path())
+        .map(Arc::new),
     })?;
     #[cfg(target_os = "macos")]
     let restored_identity = match mode {

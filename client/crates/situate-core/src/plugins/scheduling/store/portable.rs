@@ -22,14 +22,12 @@ pub(crate) fn entry<'a>(parts: &[&'a str], dir: bool) -> Option<Option<Record<'a
         }
         (["schedules.json"], false) => Some(Some(Record::Schedules)),
         ([root], true) | ([root, "archive"], true) if run_root(root) => Some(None),
-        ([root, file], false) if run_root(root) && progress_name_valid(file) => {
+        ([root, file], false) if run_root(root) && progress_device(file).is_some() => {
             Some(Some(Record::Progress { name: file }))
         }
         ([root, "archive", file], false) if run_root(root) => {
             let (progress, index) = file.strip_suffix(".json")?.rsplit_once('.')?;
-            if !progress_name_valid(progress) {
-                return None;
-            }
+            progress_device(progress)?;
             let position: u64 = index.parse().ok()?;
             (position.to_string() == index).then_some(Some(Record::Archive {
                 progress,
@@ -40,17 +38,12 @@ pub(crate) fn entry<'a>(parts: &[&'a str], dir: bool) -> Option<Option<Record<'a
     }
 }
 
-fn progress_name_valid(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".json") else {
-        return false;
-    };
-    let Some((id, suffix)) = stem.split_at_checked(stem.len().saturating_sub(37)) else {
-        return false;
-    };
-    super::super::super::valid_id(id)
-        && suffix
-            .strip_prefix('-')
-            .is_some_and(|device| Uuid::parse_str(device).is_ok_and(|id| id.to_string() == device))
+pub(super) fn progress_device(name: &str) -> Option<Uuid> {
+    let stem = name.strip_suffix(".json")?;
+    let (id, suffix) = stem.split_at_checked(stem.len().checked_sub(37)?)?;
+    let device = suffix.strip_prefix('-')?;
+    let uuid = Uuid::parse_str(device).ok()?;
+    (super::super::super::valid_id(id) && uuid.to_string() == device).then_some(uuid)
 }
 
 pub(crate) fn is_selection_change(previous: &[u8], next: &[u8]) -> io::Result<bool> {

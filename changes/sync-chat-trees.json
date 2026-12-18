@@ -6,6 +6,15 @@
       "title": "Changes",
       "entries": [
         {
+          "id": "portable-workspaces",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Copy a workspace without transferring access",
+          "paragraphs": [
+            "Close the workspace before copying its folder. The copy keeps your chats and their history. On a new device, set up your AI connection and choose which plugins to enable."
+          ]
+        },
+        {
           "id": "chat-list",
           "type": "fixed",
           "platforms": ["macos"],
@@ -28,6 +37,15 @@
     "de": {
       "title": "Änderungen",
       "entries": [
+        {
+          "id": "portable-workspaces",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Arbeitsbereich ohne Zugriffsrechte kopieren",
+          "paragraphs": [
+            "Schließe den Arbeitsbereich, bevor du seinen Ordner kopierst. Die Kopie enthält deine Chats und deren Verlauf. Auf einem neuen Gerät richtest du die KI-Verbindung ein und wählst aus, welche Plugins du aktivieren möchtest."
+          ]
+        },
         {
           "id": "chat-list",
           "type": "fixed",

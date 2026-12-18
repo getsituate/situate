@@ -33,7 +33,7 @@ fn publication_includes_initial_progress_without_native_followup() {
         serde_json::from_slice(&fs::read(root.join(".situate/migrations.json")).unwrap()).unwrap();
     assert_eq!(
         compatibility,
-        serde_json::json!({"minimumAppVersion":"2026.12.39","lastAppliedMigration":4,"minimumReaderEpoch":4})
+        serde_json::json!({"minimumAppVersion":"2026.12.42","lastAppliedMigration":4,"minimumReaderEpoch":4})
     );
     #[cfg(unix)]
     assert_eq!(

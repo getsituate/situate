@@ -22,7 +22,7 @@ fn bootstrap_and_conversion_preserve_opaque_managed_bytes_and_user_files() {
     for (name, bytes) in files(&fixtures.join("before")) {
         fs::write(managed.join(name), bytes).unwrap();
     }
-    let lease = situate_migrations::prepare(root.path()).unwrap();
+    let lease = super::upgrade_conversations(root.path());
     let after = files(&fixtures.join("after"));
     assert_eq!(
         fs::read(managed.join("opaque.json")).unwrap(),
@@ -36,7 +36,7 @@ fn bootstrap_and_conversion_preserve_opaque_managed_bytes_and_user_files() {
         serde_json::from_slice(&fs::read(managed.join("migrations.json")).unwrap()).unwrap();
     assert_eq!(
         metadata,
-        serde_json::json!({"minimumAppVersion":"2026.12.39","lastAppliedMigration":4,"minimumReaderEpoch":4})
+        serde_json::json!({"minimumAppVersion":"2026.12.42","lastAppliedMigration":4,"minimumReaderEpoch":4})
     );
     let conversation: serde_json::Value = serde_json::from_slice(
         &fs::read(managed.join("conversations/fixture/metadata.json")).unwrap(),

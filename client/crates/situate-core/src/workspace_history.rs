@@ -11,7 +11,7 @@ use crate::{
 use cap_std::{ambient_authority, fs::Dir};
 use git2::{ObjectType, Oid, Repository, RepositoryInitOptions, Signature, Tree};
 use std::{
-    io::{self, Seek},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -178,6 +178,7 @@ impl WorkspaceSnapshot {
         options.bare(true).external_template(false);
         let repo = Repository::init_opts(stage.path(), &options)?;
         let storage = Storage::open(root, scope).map_err(io::Error::other)?;
+        #[cfg(target_os = "macos")]
         const MAX_STAGED_BYTES: u64 = 1_000_000_000;
         // A migrated journal can be a valid local checkpoint without being
         // portable. Never make the local writer depend on export eligibility.
@@ -189,13 +190,7 @@ impl WorkspaceSnapshot {
         let projected = None;
         let conversations = match projected {
             Some(tree) => tree,
-            None => {
-                let mut stream = tempfile::tempfile_in(stage.path())?;
-                stream::checkpoint(&storage, &mut stream, MAX_STAGED_BYTES)?;
-                let size = stream.stream_position()?;
-                stream.rewind()?;
-                stream::git_tree::write_checkpoint(&repo, stream, size)?
-            }
+            None => stream::git_tree::write_checkpoint(&repo, &storage)?,
         };
         let (packages, sources) = plugins::write_checkpoint(root, &repo)?;
         let owners = [
@@ -313,6 +308,31 @@ impl WorkspaceSnapshot {
     }
 }
 
+/// During an upgrade, only an existing local registration may retain activation.
+/// A restored or newly discovered copy has no such authority.
+pub fn migrate_local(
+    root: &Path,
+    profile: &Path,
+    layout: &Path,
+    known_local: bool,
+) -> situate_migrations::Result<()> {
+    use crate::plugins::device_activation::DeviceActivation;
+    let root = root.canonicalize()?;
+    let scope = crate::workspaces::location_at(&root)
+        .map_err(io::Error::other)?
+        .id;
+    let _activation = if known_local {
+        DeviceActivation::prepare_upgrade(&root, profile)
+    } else {
+        DeviceActivation::prepare(&root, profile)
+    }
+    .map_err(io::Error::other)?;
+    crate::layout_storage::LayoutStorage::open_device(&root, &scope, layout)
+        .and_then(|storage| storage.migrate())
+        .map_err(io::Error::other)?;
+    migrate(&root)
+}
+
 /// Runs only under the migration runner's exclusive lease and backup.
 /// The portable header already names the new epoch; returning an error
 /// restores both that header and the original repositories.
@@ -329,6 +349,10 @@ fn migrate_checked(root: &Path) -> Result<()> {
     let store = crate::content::ContentStore::open(&root)?;
     let private = tempfile::tempdir()?;
     let prior = store.migration_files(&root)?;
+    Storage::open(&root, &scope)
+        .and_then(|storage| storage.retire_workspace_credentials())
+        .map_err(io::Error::other)?;
+    crate::ai_storage::migrate_conversations(&root).map_err(io::Error::other)?;
     crate::plugins::migrate_workspace_history(&root)?;
     let snapshot = WorkspaceSnapshot::capture(&root, &scope, private.path())?;
     let id = store.record_workspace(&snapshot)?;

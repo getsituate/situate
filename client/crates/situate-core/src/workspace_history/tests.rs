@@ -229,7 +229,7 @@ fn migration_preserves_released_ids_and_publishes_the_complete_tree_on_main() {
     let metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join(".situate/migrations.json")).unwrap()).unwrap();
     assert_eq!(metadata["minimumReaderEpoch"], 4);
-    assert_eq!(metadata["minimumAppVersion"], "2026.12.39");
+    assert_eq!(metadata["minimumAppVersion"], "2026.12.42");
     drop(lease);
     let _lease =
         situate_migrations::prepare_with_history(&root, sources::migrate_manifest_revision, |_| {
@@ -273,6 +273,166 @@ fn migration_preserves_released_ids_and_publishes_the_complete_tree_on_main() {
         repo.find_commit(appended).unwrap().tree_id()
     );
     assert!(!history.join("index").exists());
+}
+
+#[test]
+fn a_closed_folder_copy_opens_without_the_originating_device() {
+    use crate::{
+        ai_storage::ConversationDevice,
+        conversation_history::{ConversationMetadata, HistoryEntry},
+    };
+    use serde_json::json;
+
+    fn copy_checked(from: &Path, to: &Path) {
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                fs::create_dir(&target).unwrap();
+                copy_checked(&entry.path(), &target);
+            } else {
+                assert!(entry.file_type().unwrap().is_file());
+                let bytes = fs::read(entry.path()).unwrap();
+                assert!(!bytes.windows(8).any(|window| window == b"private-"));
+                fs::write(target, bytes).unwrap();
+            }
+        }
+    }
+
+    let source = workspace();
+    let root = source.path().canonicalize().unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let journal = ".situate/conversations/chat/history.jsonl";
+    let entry = HistoryEntry::new(
+        "answer",
+        None,
+        "message",
+        json!({"message":{
+            "role":"assistant", "timestamp":2, "usage":null, "stopReason":"stop",
+            "responseId":"private-response", "content":[{"type":"text","text":"Garden","textSignature":"private-signature"}]
+        }}),
+    );
+    let data = profile.path().canonicalize().unwrap();
+    let prepare = || {
+        situate_migrations::prepare_with_history(
+            &root,
+            sources::migrate_manifest_revision,
+            |path| migrate_local(path, &data, &data, true),
+        )
+        .unwrap()
+    };
+    let storage = Storage::open(&root, "sender").unwrap();
+    storage
+        .create_conversation_metadata(&ConversationMetadata::new("chat", "Garden"))
+        .unwrap();
+    storage
+        .append_conversation_entries("chat", 0, std::slice::from_ref(&entry), Some("answer"))
+        .unwrap();
+    drop(storage);
+    assert!(
+        fs::read_to_string(root.join(journal))
+            .unwrap()
+            .contains("private-response")
+    );
+    fs::write(root.join(".situate/chat-model.json"), b"private-model").unwrap();
+    let tip = {
+        let _device = ConversationDevice::prepare(&root, profile.path()).unwrap();
+        let lease = prepare();
+        assert!(!root.join(".situate/chat-model.json").exists());
+        drop(lease);
+        let _reopened = prepare();
+        let storage = Storage::open(&root, "sender").unwrap();
+        assert_eq!(
+            storage.read_conversation_entry("chat", "answer").unwrap(),
+            Some(entry)
+        );
+        let repo = Repository::open_bare(root.join(".situate/history.git")).unwrap();
+        let tip = local_tip(&repo).unwrap().unwrap();
+        let tree = repo.find_commit(tip).unwrap().tree().unwrap();
+        let page = tree
+            .get_path(Path::new(
+                ".situate/conversations/chats/chat/history/0000.jsonl",
+            ))
+            .unwrap();
+        assert_eq!(
+            repo.find_blob(page.id()).unwrap().content(),
+            fs::read(root.join(journal)).unwrap()
+        );
+        repo.odb()
+            .unwrap()
+            .foreach(|id| {
+                let object = repo.odb().unwrap();
+                let bytes = object.read(*id).unwrap();
+                assert!(!bytes.data().windows(8).any(|window| window == b"private-"));
+                true
+            })
+            .unwrap();
+        tip
+    };
+    let copy = tempfile::tempdir().unwrap();
+    copy_checked(&root, copy.path());
+    drop(source);
+    drop(profile);
+    let destination = copy.path().canonicalize().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let _device = ConversationDevice::prepare(&destination, other.path()).unwrap();
+    let _lease = situate_migrations::prepare_with_history(
+        &destination,
+        sources::migrate_manifest_revision,
+        |_| panic!("a complete copy needs no conversion"),
+    )
+    .unwrap();
+    let storage = Storage::open(&destination, "receiver").unwrap();
+    let read = storage
+        .read_conversation_entry("chat", "answer")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        read.data["message"]["content"],
+        json!([{"type":"text","text":"Garden"}])
+    );
+    assert!(read.data["message"].get("responseId").is_none());
+    let store = ContentStore::open(&destination).unwrap();
+    assert_eq!(checkpoint(&destination, &store).unwrap(), tip);
+    assert_eq!(fs::read(destination.join("notes.md")).unwrap(), b"Seeds");
+}
+
+#[test]
+fn development_four_keeps_its_workspace_tip_and_does_not_repeat_the_conversion() {
+    let source = workspace();
+    let root = source.path().canonicalize().unwrap();
+    let marker = root.join(".situate");
+    let header = marker.join("migrations.json");
+    fs::write(
+        &header,
+        include_bytes!(
+            "../../../situate-migrations/tests/fixtures/m0004/development/migrations.json"
+        ),
+    )
+    .unwrap();
+    let repo_path = marker.join("history.git");
+    let previous = {
+        let store = ContentStore::open(&root).unwrap();
+        checkpoint(&root, &store).unwrap()
+    };
+    let prepare = || {
+        situate_migrations::prepare_with_history(&root, sources::migrate_manifest_revision, migrate)
+            .unwrap()
+    };
+    let lease = prepare();
+    let repo = Repository::open_bare(repo_path).unwrap();
+    let next = local_tip(&repo).unwrap().unwrap();
+    assert_eq!(
+        repo.find_commit(next).unwrap().parent_id(0).unwrap(),
+        previous
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(header).unwrap()).unwrap()["minimumAppVersion"],
+        "2026.12.42"
+    );
+    drop(lease);
+    let _lease = prepare();
+    assert_eq!(local_tip(&repo).unwrap(), Some(next));
 }
 
 #[test]

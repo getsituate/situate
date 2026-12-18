@@ -58,7 +58,7 @@ Do not require a separate preparatory commit for every edit in the target format
 
 Earlier clients interpret `main` as a linear file history. They cannot safely write a repository whose main branch contains complete workspace commits and whose file revisions can have two parents.
 Keeping both representations writable would require translating every merge and reconstructing package repositories for earlier clients.
-Use the format-specific exception in link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069]. The minimum version is 2026.12.39 with reader epoch 4; older readers must request an update.
+Use the format-specific exception in link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069]. See <<adr-0034>> for the final migration guard and the handling of development workspaces.
 
 Run the conversion under the <<workspace-migrations,workspace opening gate>>. Preserve the existing commits and their IDs as ancestors. Move plugin objects into the workspace object database and retain package-specific revision selectors. Neither conversion nor recovery activates plugin code. The public plugin interfaces are unchanged.
 

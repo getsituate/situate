@@ -126,7 +126,13 @@ fn migrate(root: &Path) -> Result<()> {
             let Some(marker) = optional_child(&plugin, ".runtime")? else {
                 continue;
             };
-            if folder::read(&marker, "credential-migration")
+            let Some(local) =
+                device_activation::local_metadata(root, &info.plugin_id, &marker, false)
+                    .map_err(|_| PluginError::Unavailable)?
+            else {
+                continue;
+            };
+            if folder::read(&local, "credential-migration")
                 .map_err(|_| PluginError::Unavailable)?
                 .is_none()
             {

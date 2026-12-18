@@ -18,25 +18,45 @@ const MAX_PAGES: usize = (u32::MAX as usize).div_ceil(PAGE);
 /// Writes a V2 capture to a private Git object database, without updating refs.
 /// Discard the staging repository on failure: it may contain unreachable objects.
 pub fn write_git_tree(repo: &Repository, source: impl Read, byte_limit: u64) -> io::Result<Oid> {
-    write_tree(repo, source, byte_limit, Projection::VerifyPortable)
-}
-
-pub(crate) fn write_checkpoint(
-    repo: &Repository,
-    source: impl Read,
-    byte_limit: u64,
-) -> io::Result<Oid> {
-    write_tree(repo, source, byte_limit, Projection::VerifyCheckpoint)
-}
-
-fn write_tree(
-    repo: &Repository,
-    source: impl Read,
-    byte_limit: u64,
-    verify: Projection,
-) -> io::Result<Oid> {
     let mut store = Store::new(repo)?;
-    decode_stream(source, byte_limit, &mut store, verify)?;
+    decode_stream(source, byte_limit, &mut store, Projection::VerifyPortable)?;
+    store.finish()
+}
+
+pub(crate) fn write_checkpoint(repo: &Repository, storage: &Storage) -> io::Result<Oid> {
+    let root = portable_root(storage)?;
+    let ids = view_ids(root.as_ref())?;
+    let mut store = Store::new(repo)?;
+    store.initialize(ids.is_some())?;
+    let mut attachments = Attachments::new();
+    if let Some((root, ids)) = root.as_ref().zip(ids.as_ref()) {
+        let identities = super::super::identities::Identities::read(root, ids)?;
+        for physical in ids {
+            let id = identities.wire(physical);
+            let mut remaining = usize::MAX;
+            let mut chat = Chat::read(root, physical, &mut remaining)?;
+            if identities.is_mapped() {
+                super::super::identities::reidentify(&mut chat.metadata, |id| {
+                    identities.wire(id).to_owned()
+                })?;
+            }
+            store.chat(id, &chat.metadata, chat.archive, |pages| {
+                validate_history(
+                    id,
+                    &chat.metadata,
+                    Lines::new(&mut chat.history, chat.length),
+                    &mut attachments,
+                    Projection::VerifyCheckpoint,
+                    pages,
+                )
+            })?;
+        }
+    }
+    for (id, usage) in attachments {
+        let mut remaining = usize::MAX;
+        let image = read_attachment(storage, id, &usage, &mut remaining)?;
+        store.attachment(&image, &image.reference()?)?;
+    }
     store.finish()
 }
 
@@ -266,8 +286,6 @@ struct VerifiedChat {
     oid: Oid,
     summary: Summary,
     references: Attachments,
-    #[cfg(target_os = "macos")]
-    record: Option<incremental::Record>,
 }
 
 fn read_record(
@@ -278,13 +296,6 @@ fn read_record(
     verify: Projection,
     known: Option<&Arc<VerifiedChat>>,
 ) -> io::Result<Arc<VerifiedChat>> {
-    #[cfg(target_os = "macos")]
-    if let Some(chat) = known
-        && let Some(record) = &chat.record
-    {
-        record.copy(out)?;
-        return Ok(chat.clone());
-    }
     let (metadata, archive, mut history) = open_chat(repo, oid)?;
     let length = u64::from(history.length);
     let remaining = out.remaining;
@@ -314,8 +325,6 @@ fn read_record(
         oid,
         summary: Summary::finish(meter),
         references,
-        #[cfg(target_os = "macos")]
-        record: None,
     }))
 }
 

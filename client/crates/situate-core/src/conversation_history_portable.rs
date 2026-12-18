@@ -12,7 +12,7 @@ use std::{collections::btree_map::Entry, fmt, io};
 mod addition;
 pub(crate) use addition::{Addition, conversation_addition};
 #[cfg(target_os = "macos")]
-pub(crate) use addition::{Continuation, copy_retained_history, history_extension};
+pub(crate) use addition::{Continuation, history_extension};
 
 // Only the inline JSON bundle holds every payload in memory.
 const MAX_RECORDS: usize = 64;
@@ -218,6 +218,7 @@ pub(crate) mod identities;
 pub(crate) mod stream;
 #[path = "conversation_history_portable/work_history.rs"]
 mod work_history;
+pub(super) use work_history::checkpoint;
 
 pub(crate) fn portable_root(storage: &Storage) -> io::Result<Option<Dir>> {
     let mut has_conversations = false;

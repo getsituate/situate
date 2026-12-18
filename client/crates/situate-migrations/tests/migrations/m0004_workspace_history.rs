@@ -7,6 +7,7 @@ use situate_migrations::{
 use std::{fs, path::Path};
 
 const BEFORE: &[u8] = include_bytes!("../fixtures/m0004/before/migrations.json");
+const DEVELOPMENT: &[u8] = include_bytes!("../fixtures/m0004/development/migrations.json");
 const AFTER: &[u8] = include_bytes!("../fixtures/m0004/after/migrations.json");
 
 fn legacy() -> tempfile::TempDir {
@@ -134,17 +135,92 @@ fn interrupted_history_restarts_from_the_pre_epoch_backup() {
         .unwrap();
         panic!("Missing conversion");
     }
-    let root = legacy();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("interrupted_history_restarts_from_the_pre_epoch_backup")
-        .env(CHILD, root.path())
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(73));
-    check_epoch(root.path());
-    drop(prepare_with_history(root.path(), plugin, convert).unwrap());
-    check_epoch(root.path());
-    assert!(!root.path().join(".situate/.migrations/backup.tar").exists());
+    for header in [BEFORE, DEVELOPMENT] {
+        let root = legacy();
+        let marker = root.path().join(".situate");
+        fs::write(marker.join("migrations.json"), header).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("interrupted_history_restarts_from_the_pre_epoch_backup")
+            .env(CHILD, root.path())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        check_epoch(root.path());
+        drop(prepare_with_history(root.path(), plugin, convert).unwrap());
+        check_epoch(root.path());
+        assert!(!marker.join(".migrations/backup.tar").exists());
+        drop(prepare_with_history(root.path(), plugin, |_| panic!("Already converted")).unwrap());
+        assert_eq!(
+            fs::read(marker.join("history.git/HEAD")).unwrap(),
+            b"workspace tip"
+        );
+    }
+}
+
+#[test]
+fn development_four_requires_conversion_even_without_git() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join(".situate");
+    fs::create_dir(&marker).unwrap();
+    let path = marker.join("migrations.json");
+    fs::write(&path, DEVELOPMENT).unwrap();
+    assert_eq!(
+        prepare(root.path()).unwrap_err().kind(),
+        MigrationErrorKind::MigrationFailed
+    );
+    assert_eq!(fs::read(path).unwrap(), DEVELOPMENT);
+    drop(
+        prepare_with_history(root.path(), plugin, |root| {
+            check_epoch(root);
+            fs::write(root.join(".situate/converted"), b"done")?;
+            Ok(())
+        })
+        .unwrap(),
+    );
+    assert_eq!(fs::read(marker.join("converted")).unwrap(), b"done");
+}
+
+#[test]
+fn legacy_conversations_cannot_skip_the_history_adapter() {
+    for (name, bytes, header) in [
+        (
+            "native-conversation-one.json",
+            include_bytes!("../fixtures/m0002/before/native-conversation-one.json").as_slice(),
+            None,
+        ),
+        (
+            "conversations/one/history.jsonl",
+            include_bytes!("../fixtures/m0002/after/conversations/one/history.jsonl").as_slice(),
+            Some(BEFORE),
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join(".situate");
+        let path = marker.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        let managed = Dir::open_ambient_dir(&marker, ambient_authority()).unwrap();
+        assert_eq!(
+            initialize_fresh(&managed).unwrap_err().kind(),
+            MigrationErrorKind::InvalidMetadata
+        );
+        let metadata = marker.join("migrations.json");
+        if let Some(header) = header {
+            fs::write(&metadata, header).unwrap();
+        }
+        assert_eq!(
+            prepare_with_plugin_history(root.path(), plugin)
+                .unwrap_err()
+                .kind(),
+            MigrationErrorKind::MigrationFailed
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert!(!marker.join(".migrations/backup.tar").exists());
+        match header {
+            Some(header) => assert_eq!(fs::read(metadata).unwrap(), header),
+            None => assert!(!metadata.exists()),
+        }
+    }
 }
 
 #[test]
@@ -187,9 +263,24 @@ fn fresh_markers_and_portable_restores_use_the_same_reader_floor() {
     initialize_fresh(&Dir::open_ambient_dir(marker, ambient_authority()).unwrap()).unwrap();
     drop(prepare_with_history(root.path(), plugin, |_| panic!("Already current")).unwrap());
     check_epoch(root.path());
-    validate_portable_bootstrap(AFTER, Some("2026.12.39")).unwrap();
-    for recipient in ["2026.11.1", "2026.12.36", "2026.12.38", "2026.12.39-rc.1"] {
+    validate_portable_bootstrap(DEVELOPMENT, None).unwrap();
+    validate_portable_bootstrap(DEVELOPMENT, Some("2026.12.42")).unwrap();
+    validate_portable_bootstrap(AFTER, Some("2026.12.42")).unwrap();
+    for invalid in [
+        r#"{"minimumAppVersion":"2026.12.40","minimumReaderEpoch":4,"lastAppliedMigration":4}"#,
+        r#"{"minimumAppVersion":"2026.12.39","minimumReaderEpoch":4,"lastAppliedMigration":4,"extra":true}"#,
+        r#"{"minimumAppVersion":"2026.12.42","minimumReaderEpoch":4,"lastAppliedMigration":5}"#,
+    ] {
+        assert!(validate_portable_bootstrap(invalid.as_bytes(), None).is_err());
+    }
+    for recipient in [
+        "2026.11.1",
+        "2026.12.36",
+        "2026.12.39",
+        "2026.12.41",
+        "2026.12.42-rc.1",
+    ] {
         let error = validate_portable_bootstrap(AFTER, Some(recipient)).unwrap_err();
-        assert_eq!(error.required_app_version(), Some("2026.12.39"));
+        assert_eq!(error.required_app_version(), Some("2026.12.42"));
     }
 }

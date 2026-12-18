@@ -1,36 +1,8 @@
 use super::*;
 use crate::{content::GitHistoryReader, conversation_history::portable::identities};
-use std::{fs::File, os::unix::fs::FileExt, sync::Mutex};
+use std::sync::Mutex;
 
-// The V2 digest covers the complete ordered stream. Keep the canonical bytes
-// of checked Git subtrees in one anonymous file so hashing a new view needs
-// neither a second JSON pass nor inflation of every unchanged Git blob.
-pub(super) struct Record {
-    file: Arc<File>,
-    offset: u64,
-    length: u64,
-    digest: [u8; 32],
-}
-
-impl Record {
-    pub(super) fn copy(&self, out: impl Write) -> io::Result<()> {
-        let mut meter = Meter::new(out);
-        let mut buffer = [0; 32 * 1024];
-        while meter.length < self.length {
-            let count = (self.length - meter.length).min(buffer.len() as u64) as usize;
-            self.file
-                .read_exact_at(&mut buffer[..count], self.offset + meter.length)?;
-            meter.write_all(&buffer[..count])?;
-        }
-        if meter.finish().1 != self.digest {
-            return Err(invalid());
-        }
-        Ok(())
-    }
-}
-
-/// An open workspace shares only strict portable projections. Neither the
-/// scratch ODB nor its input stamps confer authority to update a workspace.
+/// The scratch ODB and its input stamps never authorize a workspace update.
 #[derive(Clone, Default)]
 pub struct ChatTrees(Arc<Mutex<Option<Index>>>);
 
@@ -42,7 +14,6 @@ struct Index {
     initialized: bool,
     limit: u64,
     allocated: u64,
-    records: Arc<File>,
 }
 
 #[derive(Clone)]
@@ -276,10 +247,7 @@ impl ChatTrees {
                 (repo, Arc::new(directory), backing, 0)
             }
         };
-        let records = match &prior {
-            Some(index) => index.records.clone(),
-            None => Arc::new(tempfile::tempfile_in(objects.path())?),
-        };
+
         let mut store = Store::resume(&repo, prior.as_ref())?;
         store.initialize(ids.is_some())?;
         let mut budget = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -314,18 +282,10 @@ impl ChatTrees {
                     allocated = allocated.saturating_add(chat.length + chat.metadata.len() as u64);
 
                     store.chat(id, &chat.metadata, chat.archive, |pages| {
-                        let mut output = BoundedWriter {
-                            out: pages,
-                            remaining: limit,
-                        };
-                        validate_history(
-                            id,
-                            &chat.metadata,
-                            Lines::new(&mut chat.history, chat.length),
-                            &mut references,
-                            Projection::Portable,
-                            &mut output,
-                        )?;
+                        let mut lines = Lines::new(&mut chat.history, chat.length);
+                        while let Some(line) = lines.next()? {
+                            pages.write_all(line)?;
+                        }
                         Ok(())
                     })?;
                     let oid = store
@@ -334,27 +294,18 @@ impl ChatTrees {
                         .map_err(io::Error::other)?
                         .ok_or_else(invalid)?
                         .id();
-                    let mut file = records.as_ref();
-                    let offset = file.stream_position()?;
-                    let mut record = BoundedWriter {
-                        out: Meter::new(file),
-                        remaining: limit,
-                    };
-                    let mut checked = read_record(
+                    let checked = read_record(
                         &repo,
                         id,
                         oid,
-                        &mut record,
+                        &mut BoundedWriter {
+                            out: io::sink(),
+                            remaining: limit,
+                        },
                         Projection::VerifyPortable,
                         None,
                     )?;
-                    let (length, digest) = record.out.finish();
-                    Arc::get_mut(&mut checked).expect("fresh record").record = Some(Record {
-                        file: records.clone(),
-                        offset,
-                        length,
-                        digest,
-                    });
+                    merge_references(&mut references, &checked.references)?;
                     verified.chats.insert(id.to_owned(), checked);
                     if Input::read(root, physical)? != input {
                         return Err(io::ErrorKind::WouldBlock.into());
@@ -455,7 +406,6 @@ impl ChatTrees {
             initialized: ids.is_some(),
             limit,
             allocated,
-            records,
         });
         Ok(snapshot)
     }
@@ -489,12 +439,6 @@ impl ChatSnapshot {
     #[cfg(test)]
     pub(crate) fn shares_chat(&self, other: &Self, id: &str) -> bool {
         Arc::ptr_eq(&self.verified.chats[id], &other.verified.chats[id])
-    }
-
-    #[cfg(test)]
-    pub(crate) fn corrupt_record(&self, id: &str) {
-        let record = self.verified.chats[id].record.as_ref().unwrap();
-        record.file.write_all_at(b"!", record.offset).unwrap();
     }
 
     pub(crate) fn open(&self) -> io::Result<Repository> {

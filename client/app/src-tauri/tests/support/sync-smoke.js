@@ -122,8 +122,23 @@
   };
   const setupStatus = (scope) =>
     invoke("workspace_sync_setup", { scope, request: { action: "status" } });
-  const runtimeStatus = (scope) =>
-    invoke("workspace_sync_runtime", { scope, request: { action: "status" } });
+  const runtimeStatus = (scope, action = "status") =>
+    invoke("workspace_sync_runtime", { scope, request: { action } });
+  // A verified, idle client can switch from stream to Git fingerprints.
+  // Compare the two persisted cursors only after both clients finish a check.
+  const checkIntegrated = async (scope) => {
+    const { status: started } = await runtimeStatus(scope, "syncNow");
+    if (!started?.checkId) throw new Error("No synchronization check started");
+    await wait(async () => {
+      const { status } = await runtimeStatus(scope);
+      return (
+        status?.checkId === started.checkId &&
+        status.phase === "quiet" &&
+        status.lastIntegratedAt &&
+        !status.knownPending
+      );
+    }, "The workspace did not finish verifying its published revision");
+  };
   const onlineCopy = async () => {
     await mark("check-online-copy");
     await wait(() => {
@@ -552,12 +567,13 @@
         () => {},
       );
       return;
-    } else if (step === "restored") {
+    } else if (step === "restored" || step === "restored-check") {
       await mark("restored-workspace");
       await settings();
       const status = await setupStatus(state.current.id);
       if (status.kind !== "status" || status.status !== "linked")
         throw new Error("Restored workspace is not linked");
+      if (step === "restored-check") await checkIntegrated(state.current.id);
     } else if (step === "quota-check" || step === "quota-local") {
       const scope = state.current.id;
       const local = step === "quota-local";
@@ -674,6 +690,7 @@
       await verifyLegacySignIn();
     } else if (step === "replace-key") {
       await settings();
+      await checkIntegrated(state.current.id);
       await mark("prepare-replacement-key");
       let preparing = false;
       let retried = false;

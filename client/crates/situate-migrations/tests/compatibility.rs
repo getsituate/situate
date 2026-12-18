@@ -30,14 +30,14 @@ fn opens_published_migration_three_metadata_without_release_build_inputs() {
                 &fs::read(root.path().join(".situate/migrations.json")).unwrap()
             )
             .unwrap(),
-            serde_json::json!({"minimumAppVersion":"2026.12.39","minimumReaderEpoch":4,"lastAppliedMigration":4,"future":{"opaque":true}})
+            serde_json::json!({"minimumAppVersion":"2026.12.42","minimumReaderEpoch":4,"lastAppliedMigration":4,"future":{"opaque":true}})
         );
     }
 }
 
 #[test]
 fn later_position_and_unknown_fields_are_preserved_byte_for_byte() {
-    let bytes = r#"{"minimumAppVersion":"2026.12.39","minimumReaderEpoch":4,"lastAppliedMigration":43,"future":{"opaque":true}}"#;
+    let bytes = r#"{"minimumAppVersion":"2026.12.42","minimumReaderEpoch":4,"lastAppliedMigration":43,"future":{"opaque":true}}"#;
     let root = workspace(Some(bytes));
     let first = prepare(root.path()).unwrap();
     let second = prepare(root.path()).unwrap();
@@ -103,6 +103,9 @@ fn unknown_reader_epoch_refuses_opening_without_writing() {
 fn explicit_reader_metadata_cannot_lower_the_guard_for_legacy_clients() {
     for bytes in [
         r#"{"minimumAppVersion":"2026.12.39","lastAppliedMigration":4}"#,
+        r#"{"minimumAppVersion":"2026.12.39","lastAppliedMigration":5,"minimumReaderEpoch":4}"#,
+        r#"{"minimumAppVersion":"2026.12.43","lastAppliedMigration":4,"minimumReaderEpoch":4}"#,
+        r#"{"minimumAppVersion":"2026.12.42","lastAppliedMigration":4}"#,
         r#"{"minimumAppVersion":"2026.12.39","lastAppliedMigration":4,"minimumReaderEpoch":3}"#,
         r#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":4,"minimumReaderEpoch":4}"#,
         r#"{"minimumAppVersion":"0.1.6","lastAppliedMigration":3,"minimumReaderEpoch":3}"#,

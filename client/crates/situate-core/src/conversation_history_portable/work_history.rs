@@ -8,7 +8,7 @@ pub(super) fn project(value: &mut Value) -> io::Result<bool> {
     let mut changed = false;
     match value["type"].as_str() {
         Some("message") => {
-            let message = &mut value["data"]["message"];
+            let message = value.pointer_mut("/data/message").ok_or_else(invalid)?;
             match message["role"].as_str() {
                 Some("assistant") => {
                     changed |= remove(message, &["responseId", "rawStopReason", "continuation"])?;
@@ -44,6 +44,9 @@ pub(super) fn project(value: &mut Value) -> io::Result<bool> {
                 }
                 _ => {}
             }
+            if message["role"] != "assistant" {
+                changed |= strip_block_continuations(message)?;
+            }
         }
         Some("event") => {
             let event = &mut value["data"];
@@ -57,6 +60,7 @@ pub(super) fn project(value: &mut Value) -> io::Result<bool> {
             if event["type"] == "tool_execution_end" {
                 if let Some(result) = event["data"].get_mut("result") {
                     changed |= remove(result, &["details", "structuredContent", "nestedCalls"])?;
+                    changed |= strip_block_continuations(result)?;
                 }
             } else if event["type"] == "execution_finished" && event["data"]["error"].is_string() {
                 event["data"]["error"] = Value::Null;
@@ -69,9 +73,7 @@ pub(super) fn project(value: &mut Value) -> io::Result<bool> {
 }
 
 // Migration 2 preserved unrecognized runtime fields in the local journal.
-// Checkpoint only their declared counterparts, never the opaque payload.
-// Network capture still refuses to replace the journal with this projection.
-pub(super) fn checkpoint(value: &mut Value) -> io::Result<bool> {
+pub(in crate::conversation_history) fn checkpoint(value: &mut Value) -> io::Result<bool> {
     let mut changed = project(value)?;
     if !value["id"].as_str().is_some_and(migrated) {
         return Ok(changed);
@@ -80,6 +82,9 @@ pub(super) fn checkpoint(value: &mut Value) -> io::Result<bool> {
     // earlier runtimes. Pending inputs have their own portable schema.
     if value["type"] == "legacy" {
         let data = &value["data"];
+        if *data == json!({"scope":"local"}) {
+            return Ok(false);
+        }
         if !(data["scope"] == "runtime" && data["field"] == "pending")
             && *data != json!({"scope":"record","field":"version","value":2})
         {
@@ -96,6 +101,18 @@ pub(super) fn checkpoint(value: &mut Value) -> io::Result<bool> {
         }
     }
     let (record, fields): (&mut Value, &[&str]) = match value["type"].as_str() {
+        Some("legacy") if value["data"]["field"] == "pending" => (
+            &mut value["data"]["value"],
+            &[
+                "id",
+                "kind",
+                "state",
+                "text",
+                "timestamp",
+                "attachments",
+                "references",
+            ],
+        ),
         Some("run") => (
             &mut value["data"],
             &["id", "state", "startedAt", "endedAt", "usage", "references"],
@@ -112,7 +129,11 @@ pub(super) fn checkpoint(value: &mut Value) -> io::Result<bool> {
             ],
         ),
         Some("event") => {
-            if value["data"]["type"] == "custom" && value["data"]["data"].is_object() {
+            if value["data"]["type"] == "custom"
+                && value["data"]["data"]
+                    .as_object()
+                    .is_some_and(|data| !data.is_empty())
+            {
                 value["data"]["data"] = json!({});
                 changed = true;
             }
@@ -145,6 +166,16 @@ pub(super) fn local_marker(entry: &HistoryEntry) -> io::Result<bool> {
         }
         _ => Ok(false),
     }
+}
+
+fn strip_block_continuations(message: &mut Value) -> io::Result<bool> {
+    let mut changed = false;
+    if let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) {
+        for block in content {
+            changed |= remove(block, &["continuation", "textSignature"])?;
+        }
+    }
+    Ok(changed)
 }
 
 fn migrated(id: &str) -> bool {

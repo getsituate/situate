@@ -1,16 +1,11 @@
-use std::io::{Seek, SeekFrom};
-
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::fs::OpenOptions;
+use cap_fs_ext::DirExt;
 
 use super::{
     addition::{existing, lock_error, publish_attachments},
     *,
 };
 use crate::{
-    conversation_history::portable::{
-        Continuation, copy_retained_history, history_extension, identities,
-    },
+    conversation_history::portable::{Continuation, history_extension, identities},
     durable_storage::{exchange_directory_names, sync_directory},
 };
 
@@ -121,33 +116,10 @@ impl ConversationContinuation<'_> {
             }
         }
         identities::localize(&replacement, &identities)?;
-        let mut suffix = replacement.open_with(
-            "history.jsonl",
-            OpenOptions::new().read(true).follow(FollowSymlinks::No),
-        )?;
-        let limit = self
-            .limit
-            .checked_sub(self.changes.suffix_bytes)
-            .ok_or_else(invalid_bundle)?;
-        if suffix.metadata()?.len() != self.changes.prefix_bytes + self.changes.suffix_bytes {
+        let history = replacement.symlink_metadata("history.jsonl")?;
+        if !history.is_file() || history.len() != self.changes.length {
             return Err(invalid_bundle());
         }
-        suffix.seek(SeekFrom::Start(self.changes.prefix_bytes))?;
-        let mut options = OpenOptions::new();
-        options
-            .write(true)
-            .create_new(true)
-            .follow(FollowSymlinks::No);
-        situate_host::fs::private_file_options(&mut options);
-        let mut file = replacement.open_with("history.tmp", &options)?;
-        copy_retained_history(&current, limit, &mut file)?;
-        if io::copy(&mut suffix.take(self.changes.suffix_bytes), &mut file)?
-            != self.changes.suffix_bytes
-        {
-            return Err(invalid_bundle());
-        }
-        file.sync_all()?;
-        replacement.rename("history.tmp", &replacement, "history.jsonl")?;
         sync_directory(&replacement)?;
         publish_attachments(&stage.dir, &destination.dir, &self.changes.attachments)?;
         // Metadata and its selected history must become visible together.

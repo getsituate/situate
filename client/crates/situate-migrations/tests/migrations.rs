@@ -6,3 +6,15 @@ mod m0002_conversation_history;
 mod m0003_plugin_manifests;
 #[path = "migrations/m0004_workspace_history.rs"]
 mod m0004_workspace_history;
+
+fn upgrade_conversations(root: &std::path::Path) -> situate_migrations::WorkspaceLease {
+    situate_migrations::prepare_with_history(
+        root,
+        |_, _, _, _| panic!("No pinned revisions"),
+        |root| {
+            assert!(root.join(".situate/conversations").is_dir());
+            Ok(())
+        },
+    )
+    .unwrap()
+}

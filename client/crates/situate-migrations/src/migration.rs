@@ -55,7 +55,7 @@ impl MigrationDescriptor {
 
 /// Converts managed history under the exclusive migration lease. The adapter
 /// must leave user files and the migration control directory untouched.
-pub type WorkspaceHistoryMigration = fn(&Path) -> Result<()>;
+pub type WorkspaceHistoryMigration<'a> = dyn Fn(&Path) -> Result<()> + 'a;
 pub type ManifestConversion = fn(&[u8]) -> Result<Option<Vec<u8>>>;
 pub type PluginHistoryMigration = fn(&Path, &str, &str, ManifestConversion) -> Result<String>;
 
@@ -64,7 +64,7 @@ pub struct MigrationWorkspace<'a> {
     pub(crate) managed: &'a Dir,
     pub(crate) root: &'a Path,
     pub(crate) plugin_history: Option<PluginHistoryMigration>,
-    pub(crate) workspace_history: Option<WorkspaceHistoryMigration>,
+    pub(crate) workspace_history: Option<&'a WorkspaceHistoryMigration<'a>>,
 }
 impl MigrationWorkspace<'_> {
     #[cfg(test)]

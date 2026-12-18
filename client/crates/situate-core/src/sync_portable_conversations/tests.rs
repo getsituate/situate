@@ -279,6 +279,15 @@ fn installs_a_completed_continuation_without_removing_local_provider_details() {
         fs::write(workspace.chat.join("metadata.json"), metadata).unwrap();
         fs::write(workspace.chat.join("history.jsonl"), history).unwrap();
     }
+    let profile = tempfile::tempdir().unwrap();
+    let mut devices = Vec::new();
+    for workspace in [&receiver, &source] {
+        devices.push(
+            crate::ai_storage::ConversationDevice::prepare(workspace.root.path(), profile.path())
+                .unwrap(),
+        );
+        crate::ai_storage::migrate_conversations(workspace.root.path()).unwrap();
+    }
     let (base, before) = snapshot(&receiver.storage());
     assert_eq!(snapshot(&source.storage()).0, base);
     let response = HistoryEntry::new(
@@ -324,7 +333,12 @@ fn installs_a_completed_continuation_without_removing_local_provider_details() {
     std::io::Write::write_all(&mut editor, b" later").unwrap();
     assert_eq!(fs::read(artifact).unwrap(), b"local only later");
     let installed = fs::read_to_string(receiver.chat.join("history.jsonl")).unwrap();
-    assert!(installed.starts_with(&local));
+    assert!(!installed.contains("LOCAL_DETAILS"));
+    let answer = reopened
+        .read_conversation_entry("retained", "answer")
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.data["message"]["responseId"], "LOCAL_DETAILS");
     assert!(!installed.contains("SOURCE_DETAILS"));
     let record = reopened.read_conversation("retained").unwrap().unwrap();
     assert_eq!(
@@ -505,6 +519,11 @@ fn receives_tool_history_with_links_and_visible_results_but_no_provider_or_tool_
     .unwrap();
     fs::write(source.chat.join("history.jsonl"), &history).unwrap();
     assert!(capture(&source.storage()).is_err());
+    assert!(capture_stream(&source.storage(), io::sink(), STREAM_LIMIT).is_err());
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        crate::ai_storage::ConversationDevice::prepare(source.root.path(), profile.path()).unwrap();
+    crate::ai_storage::migrate_conversations(source.root.path()).unwrap();
     let parent = tempfile::tempdir().unwrap();
     let mut wire = vec![];
     capture_stream(&source.storage(), &mut wire, 64 << 10).unwrap();
@@ -554,10 +573,9 @@ fn receives_tool_history_with_links_and_visible_results_but_no_provider_or_tool_
     let mut second = vec![];
     capture_stream(&storage, &mut second, 64 << 10).unwrap();
     assert_eq!(second, wire);
-    assert_eq!(
-        fs::read_to_string(source.chat.join("history.jsonl")).unwrap(),
-        history
-    );
+    let stored = fs::read(source.chat.join("history.jsonl")).unwrap();
+    assert!(!String::from_utf8_lossy(&stored).contains(secret));
+    assert!(wire.windows(stored.len()).any(|bytes| bytes == stored));
 
     let mut forged = b"SITUCNV2\x01C\x00".to_vec();
     for value in [

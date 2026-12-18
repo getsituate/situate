@@ -474,9 +474,8 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             let sync_reuses_profile = false;
             #[cfg(desktop)]
             if !sync_reuses_profile
-                && (std::env::var("SITUATE_UPGRADE_SMOKE_PHASE").as_deref() == Ok("open")
-                    || (std::env::var("SITUATE_UPGRADE_SMOKE_PHASE").as_deref() != Ok("reopen")
-                        && !directory.join("smoke-restart.json").exists()))
+                && std::env::var_os("SITUATE_UPGRADE_SMOKE_PHASE").is_none()
+                && !directory.join("smoke-restart.json").exists()
             {
                 let registry = directory.join("workspaces-v1.json");
                 if registry.exists() {

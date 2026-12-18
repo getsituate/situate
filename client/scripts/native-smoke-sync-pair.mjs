@@ -1083,10 +1083,9 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
       "garden-00",
       "history.jsonl",
     );
-    assert.match(
-      await readFile(join(source, savedHistory), "utf8"),
-      /fixture-provider-only/u,
-    );
+    const publishedHistory = await readFile(join(source, savedHistory), "utf8");
+    assert.match(publishedHistory, /There are two seedlings\./u);
+    assert.doesNotMatch(publishedHistory, /fixture-provider-only/u);
     const receivedHistory = await readFile(
       join(installed, savedHistory),
       "utf8",

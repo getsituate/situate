@@ -16,6 +16,7 @@ import test from "node:test";
 import {
   materializeUpgradeWorkspace,
   upgradeActivationPath,
+  upgradeTranscripts,
   upgradeNote,
   upgradeNoteBefore,
   upgradeNoteAfter,
@@ -190,7 +191,7 @@ test("device activation must match this installation, package and enabled revisi
     join(marker, "migrations.json"),
     JSON.stringify({
       minimumReaderEpoch: 4,
-      minimumAppVersion: "2026.12.39",
+      minimumAppVersion: "2026.12.42",
       lastAppliedMigration: 4,
     }),
   );
@@ -203,6 +204,22 @@ test("device activation must match this installation, package and enabled revisi
     mkdirSync(dirname(target), { recursive: true });
     renameSync(join(packages, path), target);
   }
+  assert.throws(() => verify(), /Portable transcript/);
+  const transcripts = upgradeTranscripts(root, parent);
+  for (const { relative, expected, directory, records } of transcripts) {
+    writeFileSync(join(root, relative), expected);
+    mkdirSync(directory, { recursive: true });
+    for (const record of records)
+      writeFileSync(join(directory, record.name), record.bytes);
+  }
+  const {
+    directory,
+    records: [first],
+  } = transcripts[0];
+  const privateFile = join(directory, first.name);
+  writeFileSync(privateFile, "wrong record");
+  assert.throws(() => verify(), /Local conversation details/);
+  writeFileSync(privateFile, first.bytes);
   assert.throws(() => verify(), /remained in the portable workspace/);
   const runtime = join(root, ".situate/plugins/upgrade-fixture/.runtime");
   const file = upgradeActivationPath(root, parent);

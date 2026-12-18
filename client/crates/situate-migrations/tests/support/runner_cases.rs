@@ -199,6 +199,21 @@ fn a_reader_without_the_required_epoch_refuses_legacy_and_explicit_metadata() {
 }
 
 #[test]
+fn development_reader_refuses_the_revised_epoch_four_before_writing() {
+    let mut development = registry::MIGRATIONS[..4].to_vec();
+    development[3].minimum_app_version = Some("2026.12.39");
+    let temp = root();
+    let managed = temp.path().join(".situate");
+    let path = managed.join("migrations.json");
+    let revised = include_bytes!("../fixtures/m0004/after/migrations.json");
+    fs::write(&path, revised).unwrap();
+    let error = runner::prepare_with(temp.path(), &development).unwrap_err();
+    assert_eq!(error.kind(), MigrationErrorKind::InvalidMetadata);
+    assert!(!managed.join(".migrations").exists());
+    assert_eq!(fs::read(path).unwrap(), revised);
+}
+
+#[test]
 fn registry_rejects_duplicate_missing_reordered_and_invalid_version_entries() {
     for entries in [
         vec![CHAIN[0], CHAIN[0]],

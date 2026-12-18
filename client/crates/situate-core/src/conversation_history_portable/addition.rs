@@ -57,8 +57,7 @@ pub(crate) fn conversation_addition(
 #[cfg(target_os = "macos")]
 pub(crate) struct Continuation {
     pub(crate) id: String,
-    pub(crate) prefix_bytes: u64,
-    pub(crate) suffix_bytes: u64,
+    pub(crate) length: u64,
     pub(crate) attachments: Vec<String>,
 }
 
@@ -114,8 +113,7 @@ pub(crate) fn history_extension(
         next.validate(&id, &mut attachments)?;
         result = Some(Continuation {
             id,
-            prefix_bytes: old.length,
-            suffix_bytes,
+            length: next.length,
             attachments: attachments.into_keys().collect(),
         });
     }
@@ -165,20 +163,4 @@ fn has_retained_work(storage: &Storage, id: &str) -> io::Result<bool> {
     Ok(record.runtime.as_ref().is_some_and(|runtime| {
         !runtime.pending.is_empty() || runtime.runs.iter().any(|run| run.state == "running")
     }))
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn copy_retained_history(
-    directory: &Dir,
-    budget: u64,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    let (history, length) = stream::history_file(directory)?;
-    if length > budget {
-        return Err(stream::too_large());
-    }
-    if io::copy(&mut history.take(length), out)? != length {
-        return Err(invalid());
-    }
-    Ok(())
 }

@@ -408,10 +408,13 @@ export async function runSyncWorkspaceSmoke(
       await assert.rejects(lstat(interrupted), { code: "ENOENT" });
     }
     if (next === "restore" || preserving) {
-      const expected = (await soleCursor(setupDirectory)).integrated;
+      const original = await soleCursor(setupDirectory);
+      const restored = await soleCursor(restoredRoot);
+      assert.equal(restored.git_chats, original.git_chats);
+      const expected = original.integrated;
       assert.ok(expected?.head, "Expected a confirmed source revision");
       assert.deepEqual(
-        (await soleCursor(restoredRoot)).integrated,
+        restored.integrated,
         expected,
         "The restored revision differs from the confirmed source revision",
       );
@@ -459,11 +462,7 @@ export async function runSyncWorkspaceSmoke(
       assert.deepEqual((await readdir(join(installed, records))).sort(), names);
       let historyBytes = 0;
       for (const name of names) {
-        const expected =
-          name === "garden-00"
-            ? ["metadata.json"]
-            : ["metadata.json", "history.jsonl"];
-        for (const record of expected) {
+        for (const record of ["metadata.json", "history.jsonl"]) {
           const restored = await readFile(
             join(installed, records, name, record),
           );

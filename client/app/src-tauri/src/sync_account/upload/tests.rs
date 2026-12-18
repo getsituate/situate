@@ -221,11 +221,11 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
     let marker = source.path().join(".situate");
     let identity = br#"{"version":1,"id":"1d44dd21-3194-42cc-bb00-a2a8e77456ca"}"#;
     let compatibility =
-        br#"{"minimumAppVersion":"2026.12.39","minimumReaderEpoch":4,"lastAppliedMigration":4}"#;
+        br#"{"minimumAppVersion":"2026.12.42","minimumReaderEpoch":4,"lastAppliedMigration":4}"#;
     fs::write(marker.join("workspace.json"), identity).unwrap();
     fs::write(marker.join("migrations.json"), compatibility).unwrap();
     drop(git);
-    let version = "2026.12.39";
+    let version = "2026.12.42";
     drop(situate_migrations::prepare(source.path()).unwrap());
     let workspace = source.path().canonicalize().unwrap();
     let storage = Storage::open(&workspace, "test-workspace").unwrap();
@@ -474,7 +474,10 @@ fn reconstruct_example(
             fs::rename(restored.join(".situate"), &old_marker).unwrap();
             fs::rename(replacement.join(".situate"), restored.join(".situate")).unwrap();
             assert!(attach_restored(admission).is_err());
-            assert!(crate::workspace_preparation::prepare_installation(admission).is_err());
+            assert!(
+                crate::workspace_preparation::prepare_installation(receiver.path(), admission)
+                    .is_err()
+            );
             assert!(!receiver.path().join("sync-bindings-v1").exists());
             fs::rename(restored.join(".situate"), replacement.join(".situate")).unwrap();
             fs::rename(&old_marker, restored.join(".situate")).unwrap();

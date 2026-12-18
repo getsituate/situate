@@ -153,6 +153,68 @@ export function upgradeActivationPath(root, profile) {
   );
 }
 
+function runtimeKey(...parts) {
+  const hash = createHash("sha256");
+  for (const part of parts) {
+    const length = Buffer.alloc(8);
+    length.writeBigUInt64BE(BigInt(Buffer.byteLength(part)));
+    hash.update(length).update(part);
+  }
+  return hash.digest("hex");
+}
+
+export function upgradeTranscripts(root, profile) {
+  const marker = lstatSync(join(root, ".situate"), { bigint: true });
+  const inode = Buffer.alloc(8);
+  inode.writeBigUInt64BE(marker.ino);
+  const created = Buffer.alloc(16);
+  created.writeBigUInt64BE(marker.birthtimeNs, 8);
+  const directory = join(
+    realpathSync(profile),
+    "conversation-runtime-v1",
+    runtimeKey(realpathSync(root), inode, created),
+  );
+  return histories.map((relative) => {
+    const chat = relative.split("/")[2];
+    const records = [];
+    const expected =
+      bytes(relative)
+        .toString()
+        .trimEnd()
+        .split("\n")
+        .map((line) => {
+          const entry = JSON.parse(line);
+          const message = entry.data.message;
+          delete message.structuredContent;
+          if (message.role === "assistant") {
+            for (const block of message.content) {
+              if (block.type === "toolCall") block.arguments = {};
+            }
+          }
+          if (JSON.stringify(entry) === line) return line;
+          // The migration serializes modified JSON objects in key order.
+          const portable = JSON.stringify(entry, (_, value) =>
+            value && typeof value === "object" && !Array.isArray(value)
+              ? Object.fromEntries(
+                  Object.entries(value).sort(([a], [b]) =>
+                    a < b ? -1 : a > b ? 1 : 0,
+                  ),
+                )
+              : value,
+          );
+          const name = runtimeKey(chat, portable + "\n");
+          const original = line + "\n";
+          records.push({
+            name,
+            bytes: Buffer.from(runtimeKey(name, original) + original),
+          });
+          return portable;
+        })
+        .join("\n") + "\n";
+    return { relative, expected: Buffer.from(expected), directory, records };
+  });
+}
+
 export function verifyUpgradeWorkspace(
   root,
   expectedNote,
@@ -168,7 +230,7 @@ export function verifyUpgradeWorkspace(
       retainedBytes(root, ".situate/migrations.json"),
     );
     assert.equal(metadata.minimumReaderEpoch, 4);
-    assert.equal(metadata.minimumAppVersion, "2026.12.39");
+    assert.equal(metadata.minimumAppVersion, "2026.12.42");
     const cursor = retainedBytes(
       root,
       ".situate/history.git/refs/situate/files",
@@ -181,7 +243,22 @@ export function verifyUpgradeWorkspace(
     assert.match(main, /^[a-f0-9]{40}\n$/);
     assert.notEqual(cursor, main, "Missing workspace checkpoint");
   }
+  if (upgraded) {
+    for (const transcript of upgradeTranscripts(root, profile)) {
+      assert(
+        retainedBytes(root, transcript.relative).equals(transcript.expected),
+        "Portable transcript differs from the original conversation",
+      );
+      for (const record of transcript.records) {
+        assert(
+          retainedBytes(transcript.directory, record.name).equals(record.bytes),
+          "Local conversation details were not preserved",
+        );
+      }
+    }
+  }
   for (const relative of retained) {
+    if (upgraded && histories.includes(relative)) continue;
     if (
       upgraded &&
       relative.startsWith(`${pluginPackage}/.situate/history.git/objects/`)

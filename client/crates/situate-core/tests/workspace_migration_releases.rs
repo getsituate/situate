@@ -1,5 +1,8 @@
 use serde_json::json;
-use situate_core::{ai_storage::Storage, conversation_history::HistoryEntry};
+use situate_core::{
+    ai_storage::{ConversationDevice, Storage},
+    conversation_history::HistoryEntry,
+};
 use std::{fs, path::Path};
 
 fn prepare(root: &Path) -> situate_migrations::WorkspaceLease {
@@ -26,6 +29,8 @@ fn migrated_runtime_opaque_fields_remain_available_after_typed_projection_and_wr
         serde_json::to_vec(&source).unwrap(),
     )
     .unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let device = ConversationDevice::prepare(root.path(), profile.path()).unwrap();
     let lease = prepare(root.path());
     let store = Storage::open(root.path(), "synthetic").unwrap();
     assert!(
@@ -67,7 +72,14 @@ fn migrated_runtime_opaque_fields_remain_available_after_typed_projection_and_wr
     );
     let path = managed.join("conversations/compatibility/history.jsonl");
     let bytes = fs::read(&path).unwrap();
-    assert!(String::from_utf8_lossy(&bytes).contains("private-extension"));
+    for field in [
+        "private-extension",
+        "opaqueInput",
+        "opaqueEvent",
+        "opaqueRun",
+    ] {
+        assert!(!String::from_utf8_lossy(&bytes).contains(field));
+    }
     let repo = git2::Repository::open_bare(managed.join("history.git")).unwrap();
     repo.odb()
         .unwrap()
@@ -97,6 +109,8 @@ fn migrated_runtime_opaque_fields_remain_available_after_typed_projection_and_wr
     assert_eq!(fs::read(&path).unwrap(), bytes);
     drop(store);
     drop(lease);
+    drop(device);
+    let _device = ConversationDevice::prepare(root.path(), profile.path()).unwrap();
     let _lease = prepare(root.path());
     let store = Storage::open(root.path(), "synthetic").unwrap();
     assert_eq!(
@@ -126,6 +140,8 @@ fn public_release_conversations_drafts_and_queues_survive_migration_and_reopen()
             )
             .unwrap();
         }
+        let profile = tempfile::tempdir().unwrap();
+        let device = ConversationDevice::prepare(root.path(), profile.path()).unwrap();
         let lease = prepare(root.path());
         let metadata = fs::read(managed.join("migrations.json")).unwrap();
         let store = Storage::open(root.path(), "synthetic-qualification").unwrap();
@@ -174,8 +190,10 @@ fn public_release_conversations_drafts_and_queues_survive_migration_and_reopen()
         drop(store);
         drop(lease);
         let state: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
-        assert_eq!(state["minimumAppVersion"], "2026.12.39");
+        assert_eq!(state["minimumAppVersion"], "2026.12.42");
         assert_eq!(state["minimumReaderEpoch"], 4);
+        drop(device);
+        let _device = ConversationDevice::prepare(root.path(), profile.path()).unwrap();
         let _reopened = prepare(root.path());
         let store = Storage::open(root.path(), "synthetic-qualification").unwrap();
         let record = store.read_conversation("compatibility").unwrap().unwrap();

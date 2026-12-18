@@ -4,7 +4,7 @@ use super::{
     Attachment, Attachments, Dir, MAX_ATTACHMENT_METADATA, MAX_JSON_VALUES, MAX_METADATA, Storage,
     attachment, file, graph::Graph, invalid, io, open_dir, parse, portable_ids, portable_root,
     read, read_archive, read_attachment, text, validate_line, validate_metadata,
-    validate_portable_id, verify_graph, work_history, write_metadata,
+    validate_portable_id, verify_graph, write_metadata,
 };
 
 #[path = "git_tree.rs"]
@@ -19,51 +19,15 @@ pub(super) const MAX_ATTACHMENTS: usize =
     (64 << 20) / (1024 + 48 + size_of::<super::AttachmentUse>());
 
 pub(crate) fn capture(storage: &Storage, out: impl Write, byte_limit: u64) -> io::Result<()> {
-    capture_with(storage, out, byte_limit, Projection::Portable)
+    let root = portable_root(storage)?;
+    let ids = view_ids(root.as_ref())?;
+    write_view(storage, root.as_ref(), ids.as_deref(), out, byte_limit)
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Projection {
-    Portable,
-    Checkpoint,
     VerifyPortable,
     VerifyCheckpoint,
-}
-
-impl Projection {
-    fn apply(self, value: &mut super::Value) -> io::Result<bool> {
-        match self {
-            Self::Portable => work_history::project(value),
-            Self::Checkpoint => work_history::checkpoint(value),
-            Self::VerifyPortable | Self::VerifyCheckpoint => Ok(false),
-        }
-    }
-
-    fn local(self) -> bool {
-        matches!(self, Self::Checkpoint | Self::VerifyCheckpoint)
-    }
-}
-
-pub(crate) fn checkpoint(storage: &Storage, out: impl Write, byte_limit: u64) -> io::Result<()> {
-    capture_with(storage, out, byte_limit, Projection::Checkpoint)
-}
-
-fn capture_with(
-    storage: &Storage,
-    out: impl Write,
-    byte_limit: u64,
-    project: Projection,
-) -> io::Result<()> {
-    let root = portable_root(storage)?;
-    let ids = view_ids(root.as_ref())?;
-    write_view(
-        storage,
-        root.as_ref(),
-        ids.as_deref(),
-        out,
-        byte_limit,
-        project,
-    )
 }
 
 pub(super) fn view_ids(root: Option<&super::Dir>) -> io::Result<Option<Vec<String>>> {
@@ -78,14 +42,7 @@ pub(super) fn view_digest(
     byte_limit: u64,
 ) -> io::Result<[u8; 32]> {
     let mut meter = Meter::new(io::sink());
-    write_view(
-        storage,
-        root,
-        ids,
-        &mut meter,
-        byte_limit,
-        Projection::Portable,
-    )?;
+    write_view(storage, root, ids, &mut meter, byte_limit)?;
     Ok(meter.finish().1)
 }
 
@@ -101,7 +58,6 @@ fn write_view(
     ids: Option<&[String]>,
     out: impl Write,
     byte_limit: u64,
-    project: Projection,
 ) -> io::Result<()> {
     let mut out = BoundedWriter {
         out,
@@ -125,7 +81,7 @@ fn write_view(
                     identities.wire(id).to_owned()
                 })?;
             }
-            chat.write(id, &mut attachments, &mut out, project)?;
+            chat.write(id, &mut attachments, &mut out)?;
         }
         for (id, expected) in attachments {
             let attachment = read_attachment(storage, id, &expected, &mut read_budget)?;
@@ -356,42 +312,18 @@ impl Chat {
         id: &str,
         attachments: &mut Attachments,
         out: &mut impl Write,
-        project: Projection,
     ) -> io::Result<()> {
-        let mut measured = Meter::new(io::sink());
-        let projected = validate_history(
+        write_chat_header(out, id, &self.metadata, self.archive, self.length)?;
+        validate_history(
             id,
             &self.metadata,
             Lines::new(&mut self.history, self.length),
             attachments,
-            project,
-            &mut measured,
+            Projection::VerifyPortable,
+            out,
         )?;
-        let (length, expected) = measured.finish();
-        write_chat_header(out, id, &self.metadata, self.archive, length)?;
-        let mut output = BoundedWriter {
-            out: Meter::new(out),
-            remaining: length,
-        };
-        self.history.rewind()?;
-        // The V2 length precedes the history. Check that the second read emits the bytes measured above.
-        if projected {
-            let mut lines = Lines::new(&mut self.history, self.length);
-            let mut projected = Vec::new();
-            while let Some(line) = lines.next()? {
-                let mut value = parse_line(line)?;
-                let changed = project.apply(&mut value)?;
-                output.write_all(projected_bytes(line, changed, &value, &mut projected)?)?;
-            }
-        } else {
-            io::copy(&mut (&mut self.history).take(self.length), &mut output)?;
-        }
-        if output.out.finish() != (length, expected)
-            || self.history.metadata()?.len() != self.length
-        {
-            return Err(io::Error::other(
-                "Conversation history changed during capture",
-            ));
+        if self.history.metadata()?.len() != self.length {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())
     }
@@ -459,47 +391,28 @@ fn parse_line(line: &[u8]) -> io::Result<super::Value> {
     )
 }
 
-fn projected_bytes<'a>(
-    line: &'a [u8],
-    changed: bool,
-    value: &super::Value,
-    buffer: &'a mut Vec<u8>,
-) -> io::Result<&'a [u8]> {
-    if !changed {
-        return Ok(line);
-    }
-    buffer.clear();
-    serde_json::to_writer(&mut *buffer, value).map_err(io::Error::other)?;
-    buffer.push(b'\n');
-    if buffer.len() as u64 > MAX_ENTRY_BYTES {
-        return Err(too_large());
-    }
-    Ok(buffer)
-}
-
 fn validate_history(
     id: &str,
     metadata: &str,
     mut lines: Lines<impl Read>,
     attachments: &mut Attachments,
-    project: Projection,
+    verify: Projection,
     mut out: impl Write,
-) -> io::Result<bool> {
+) -> io::Result<()> {
     let mut budget = MAX_JSON_VALUES;
     let metadata = validate_metadata(id, metadata, attachments, true, &mut budget)?;
     let mut graph = Graph::default();
-    let mut changed = false;
-    let mut buffer = Vec::new();
     while let Some(line) = lines.next()? {
-        let mut value = parse_line(line)?;
-        let projected = project.apply(&mut value)?;
-        let bytes = projected_bytes(line, projected, &value, &mut buffer)?;
-        validate_line(value, &mut graph, attachments, true, project.local())?;
-        out.write_all(bytes)?;
-        changed |= projected;
+        validate_line(
+            parse_line(line)?,
+            &mut graph,
+            attachments,
+            true,
+            matches!(verify, Projection::VerifyCheckpoint),
+        )?;
+        out.write_all(line)?;
     }
-    verify_graph(&graph, &metadata)?;
-    Ok(changed)
+    verify_graph(&graph, &metadata)
 }
 
 struct Meter<W> {

@@ -45,7 +45,7 @@ An unsupported epoch keeps the workspace closed and prompts for an update. Malfo
 
 For metadata without an epoch, the reader checks the legacy guard against the migration position. The recorded guards are `0.0.0` before migration 2, `0.1.6` for migration 2, and `2026.11.27` for migration 3. Development builds before the first release of migration 3 could record `0.1.6` at position 3. An unrecognized guard is not evidence of compatibility. Opening an already-current workspace does not rewrite its metadata.
 
-Migration 4 introduces <<adr-0031,workspace Git history>>. It requires both reader epoch 4 and the legacy guard `2026.12.39`. A position of 4 without an epoch is invalid. The exception covers versions through 2026.12.38, not future format changes.
+Migration 4 introduces <<adr-0031,workspace Git history>>. It requires both reader epoch 4 and the legacy guard `2026.12.42`. A position of 4 without an epoch is invalid. Only the earlier development record with position and epoch 4 and guard `2026.12.39` needs the revised conversion at the same position. See <<adr-0034>>. The exception covers versions through 2026.12.41, not future format changes.
 
 Migration 4 compares working files with their Git objects by streaming the file contents. It imports plugin objects individually, checks each package’s revision selectors and verifies the shared copies before removing the originals. Neither step requires the history to fit in a synchronization export. A successful local upgrade does not imply that another device can download and check out that state.
 

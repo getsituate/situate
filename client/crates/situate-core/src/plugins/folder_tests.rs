@@ -225,9 +225,11 @@ fn device_migration_can_open_pre_incarnation_state_without_an_intermediate_app()
     let package = install(root.path(), "sample", &[]);
     legacy_state(root.path(), &package);
     let data = tempfile::tempdir().unwrap();
-    let activation =
-        crate::plugins::device_activation::DeviceActivation::prepare(root.path(), data.path())
-            .unwrap();
+    let activation = crate::plugins::device_activation::DeviceActivation::prepare_upgrade(
+        root.path(),
+        data.path(),
+    )
+    .unwrap();
     let listing = runtime::list(root.path()).unwrap();
     assert!(listing.plugins[0].enabled);
     assert_eq!(

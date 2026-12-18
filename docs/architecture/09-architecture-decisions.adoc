@@ -86,6 +86,9 @@
 |link:09-architecture-decisions/ADR-0033-use-hpke-for-sync-device-grants.adoc[ADR-0033]
 |Use authenticated HPKE for workspace device grants and separate workspace recovery wrapping.
 |<<authorizing-a-synchronization-device,Device authorization>>
+|link:09-architecture-decisions/ADR-0034-store-portable-workspace-records.adoc[ADR-0034]
+|Write portable workspace records directly and keep provider state on the device.
+|Accepted; <<workspace-migrations,Workspace migrations>>
 |===
 
 :architecture-repository-root: ../..
@@ -146,6 +149,8 @@ include::09-architecture-decisions/ADR-0031-one-git-history-per-workspace.adoc[l
 include::09-architecture-decisions/ADR-0032-host-rust-synchronization-service-on-hetzner.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0033-use-hpke-for-sync-device-grants.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0034-store-portable-workspace-records.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

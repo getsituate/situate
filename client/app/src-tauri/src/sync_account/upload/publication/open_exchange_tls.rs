@@ -1045,7 +1045,8 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     let (first, original) = capture(&s, &source, None, 10);
     let (middle, middle_units) = capture(&s, &peer, Some(&first), 20);
     let (latest, latest_units) = capture(&s, &later, Some(&middle), 30);
-    let _local_activation = DeviceActivation::prepare(&root, source.data.path()).unwrap();
+    let _local_activation = DeviceActivation::prepare_upgrade(&root, source.data.path()).unwrap();
+    runtime::check_enabled(&root, "sample").unwrap();
     s.prefix = Some(first);
     let data = source.data.path();
     let pki = tempfile::tempdir().unwrap();

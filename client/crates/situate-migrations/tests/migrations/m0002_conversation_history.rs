@@ -20,7 +20,7 @@ fn public_release_conversations_keep_original_messages_drafts_and_waiting_input(
             }
             fs::write(managed.join(name), bytes).unwrap();
         }
-        let _lease = prepare(root.path()).unwrap();
+        let _lease = super::upgrade_conversations(root.path());
         let metadata: Value = serde_json::from_slice(
             &fs::read(managed.join("conversations/compatibility/metadata.json")).unwrap(),
         )
@@ -58,7 +58,7 @@ fn numbered_conversion_matches_independent_fixture_and_reopens_without_repeating
         managed.join("native-conversation-one.json"),
     )
     .unwrap();
-    let lease = prepare(root.path()).unwrap();
+    let lease = super::upgrade_conversations(root.path());
     let actual: Value =
         serde_json::from_slice(&fs::read(managed.join("conversations/one/metadata.json")).unwrap())
             .unwrap();

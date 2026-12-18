@@ -352,7 +352,7 @@ pub(super) fn service(
     ) {
         let location = situate_core::workspaces::create(root, "Garden")?;
         let path = Path::new(&location.handle);
-        let _lease = crate::workspace_preparation::prepare_local(path)?;
+        let _lease = crate::workspace_preparation::prepare(app, &location, false)?;
         if publisher() && aging::profile().is_some() {
             aging::install(root, path)?;
         }
@@ -398,7 +398,7 @@ pub(super) fn service(
         }
         if publisher() {
             use situate_core::content::{OperationOutcome, SaveOutcome};
-            seed_legacy_device_activation(path)?;
+            seed_device_activation(path)?;
             let conversations = situate_core::ai_storage::Storage::open(path, &location.id)?;
             conversations.create_conversation("garden-00", "Earlier garden work")?;
             if let Some(profile) = aging::profile() {
@@ -524,10 +524,17 @@ fn seed_work_history(storage: &situate_core::ai_storage::Storage) -> Result<(), 
         &records,
         Some("tool-outcome"),
     )?;
+    if storage
+        .read_conversation_entry("garden-00", "tool-call")?
+        .as_ref()
+        != Some(&records[1])
+    {
+        return Err(INVALID.into());
+    }
     Ok(())
 }
 
-fn seed_legacy_device_activation(path: &Path) -> Result<(), String> {
+fn seed_device_activation(path: &Path) -> Result<(), String> {
     use situate_core::plugins::{runtime, sources};
     let id = "garden-notes";
     sources::create(path, id)?;
@@ -1572,13 +1579,12 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
             "copy-deletion-restored"
         }
         (Some("account-deletion"), "main") => "account-deletion",
-        (
-            Some(
-                "resume-restore" | "repeat-restore" | "open-restored" | "restart-restore"
-                | "quota-restore",
-            ),
-            label,
-        ) if label.starts_with("workspace-") => "restored",
+        (Some("resume-restore"), label) if label.starts_with("workspace-") => "restored-check",
+        (Some("repeat-restore" | "open-restored" | "restart-restore" | "quota-restore"), label)
+            if label.starts_with("workspace-") =>
+        {
+            "restored"
+        }
         (Some("restart"), label) if label.starts_with("workspace-") => "restart",
         (Some("publisher"), label) if label.starts_with("workspace-") => "publisher",
         (Some("receiver"), "main") => "pair",

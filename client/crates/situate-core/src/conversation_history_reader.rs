@@ -30,6 +30,7 @@ pub struct ConversationHistoryReader<'a> {
     storage: &'a Storage,
     metadata: ConversationMetadata,
     history: File,
+    runtime: Option<super::device::Runtime>,
     generation: FileStamp,
     offsets: std::fs::File,
     records: u64,
@@ -64,7 +65,8 @@ impl ConversationHistoryReader<'_> {
         self.offsets.read_exact(&mut record).map_err(|_| STORAGE)?;
         let offset = u64::from_le_bytes(record[..8].try_into().map_err(|_| INVALID)?);
         let length = u64::from_le_bytes(record[8..16].try_into().map_err(|_| INVALID)?);
-        let (mut entry, actual_length) = read_entry(&self.history, offset)?;
+        let (mut entry, actual_length) =
+            super::index::read_local_entry(&self.history, offset, self.runtime.as_ref())?;
         if actual_length != length {
             return Err(INVALID.into());
         }
@@ -217,6 +219,7 @@ impl Storage {
         metadata_references(&mut metadata, &self.scope, false)?;
         Ok(ConversationHistoryReader {
             storage: self,
+            runtime: self.runtime(id)?,
             metadata,
             history,
             generation,

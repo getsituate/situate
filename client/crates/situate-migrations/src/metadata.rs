@@ -15,7 +15,8 @@ pub fn validate_portable_bootstrap(bytes: &[u8], recipient: Option<&str>) -> Res
     let release_floor = match metadata.position {
         2 => "0.1.6",
         3 => "2026.11.27",
-        4 => "2026.12.39",
+        4 if metadata.is_development_four() => "2026.12.39",
+        4 => "2026.12.42",
         _ => return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata)),
     };
     let expected_fields = 2 + usize::from(metadata.reader_epoch.is_some());
@@ -84,6 +85,12 @@ pub(crate) fn parse(value: &Value) -> Result<Metadata<'_>> {
     })
 }
 
+impl Metadata<'_> {
+    pub(crate) fn is_development_four(&self) -> bool {
+        self.position == 4 && self.reader_epoch == Some(4) && self.legacy_floor == "2026.12.39"
+    }
+}
+
 pub(crate) fn require_reader(value: &Value, migrations: &[MigrationDescriptor]) -> Result<u64> {
     let metadata = parse(value)?;
     let expected = registry::reader_at(migrations, metadata.position);
@@ -93,6 +100,10 @@ pub(crate) fn require_reader(value: &Value, migrations: &[MigrationDescriptor]) 
             return Err(MigrationError::new(
                 MigrationErrorKind::ReaderUpdateRequired,
             ));
+        }
+        // The unreleased epoch 4 completed only the first three canonical steps.
+        if metadata.is_development_four() && expected.legacy_floor == "2026.12.42" {
+            return Ok(3);
         }
         if epoch != expected.epoch || metadata.legacy_floor != expected.legacy_floor {
             return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));

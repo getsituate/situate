@@ -53,6 +53,8 @@ fn deleted_migrated_chat_keeps_only_inert_markers_in_authenticated_ancestry() {
         serde_json::to_vec(&legacy).unwrap(),
     )
     .unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let _device = crate::ai_storage::ConversationDevice::prepare(&root, profile.path()).unwrap();
     let _lease = situate_migrations::prepare_with_history(
         &root,
         sources::migrate_manifest_revision,

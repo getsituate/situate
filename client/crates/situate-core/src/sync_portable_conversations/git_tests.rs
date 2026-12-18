@@ -164,7 +164,15 @@ fn rechecks_attachment_bytes_and_rejects_a_damaged_cached_chat() {
     assert!(first.shares_chat(&changed, "retained"));
     assert_ne!(first.digest(), changed.digest());
     assert_eq!(changed.digest(), snapshot(&storage).1);
-    changed.corrupt_record("retained");
+    let repo = changed.open().unwrap();
+    let blob = at(&repo, changed.tree, "chats/retained/history/0000.jsonl").to_string();
+    let path = repo
+        .path()
+        .join("objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    fs::remove_file(&path).unwrap();
+    fs::write(path, b"damaged").unwrap();
     storage.create_conversation("another", "Another").unwrap();
     assert!(trees.capture(&storage, io::sink(), STREAM_LIMIT).is_err());
     let rebuilt = trees.snapshot(&storage, STREAM_LIMIT).unwrap();

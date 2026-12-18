@@ -26,7 +26,7 @@ main() {
     SITUATE_DEV_SYNC_API_CA="$ca_der" \
     SITUATE_DEV_SYNC_SERVICE_NAMESPACE="$namespace" \
     SITUATE_SYNC_WORKSPACE_SMOKE_MAIL="$mail_url" \
-    SITUATE_RELEASE_VERSION=2026.12.39 \
+    SITUATE_RELEASE_VERSION=2026.12.42 \
     SITUATE_MIGRATION_MINIMUM_VERSIONS='{"3":"2026.11.27"}' \
     stack_run node "$root/tools/run-coordinated.mjs" -- cargo test --locked -p situate-client --lib \
     sync_account::client::tests::workspace_smoke::two_native_sessions_publish_and_restore_a_workspace -- --ignored --exact
