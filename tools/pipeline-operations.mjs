@@ -18,6 +18,7 @@ import { releaseEnvironment } from "./release-environment.mjs";
 import { ordinaryEnvironment } from "./pipeline-environment.mjs";
 import {
   githubAdapter,
+  githubHistoryAdapter,
   readOnlyGitHubAdapter,
 } from "../infrastructure/releases/github.mjs";
 
@@ -127,7 +128,7 @@ export function readConfiguration(
 
 export async function readBaseline(
   root,
-  { repository, source, environment = process.env },
+  { repository, source, environment = process.env, github },
 ) {
   assert(
     typeof source === "string" && sha.test(source),
@@ -138,6 +139,7 @@ export async function readBaseline(
     repository,
     revision: source,
     environment,
+    github,
   });
   if (completed)
     return {
@@ -239,6 +241,7 @@ export async function verifiedBuilds(
   plan,
   { hostSnapshot: history },
   environment,
+  github,
 ) {
   const { readGitHubMigrationHistory } = await import("./github-release.mjs");
   assert(
@@ -249,6 +252,7 @@ export async function verifiedBuilds(
     repository: plan.repository,
     includeBuilds: true,
     environment,
+    github,
   });
   return { complete: true, builds: [...history.builds, ...published.builds] };
 }
@@ -372,6 +376,7 @@ export async function productionStages(
     return acknowledgement;
   };
   const stageDirectory = `${directory}-publication`;
+  const githubHistory = githubHistoryAdapter({ environment });
   const preparedInputs = async (operation, identity) => {
     const { assembleReleaseInputs, verifyReleaseInputs } =
       await import("./release-inputs.mjs");
@@ -412,6 +417,7 @@ export async function productionStages(
       completed = await readCompletedReleaseBaseline(root, {
         repository: plan.repository,
         revision: plan.source,
+        github: githubHistory,
         environment,
       });
       assert(
@@ -469,7 +475,7 @@ export async function productionStages(
     withAllocatorLock: hostLock,
     environment: publicationEnvironment(environment),
     readVerifiedBuilds: (snapshot) =>
-      verifiedBuilds(root, plan, snapshot, environment),
+      verifiedBuilds(root, plan, snapshot, environment, githubHistory),
   });
   const stages = {
     persistIntent:
@@ -523,6 +529,7 @@ export async function productionStages(
       if (resume && claim) await claim.inspect();
       if (claim) await claim.claim({ resume });
       const currentBaseline = await readBaseline(root, {
+        github: githubHistory,
         repository: plan.repository,
         source: plan.source,
         environment,
@@ -537,6 +544,7 @@ export async function productionStages(
       const { readPublicationHistory } =
         await import("../infrastructure/releases/transport.mjs");
       const result = await qualifyPublicCompatibilityMigrations(root, {
+        github: githubHistory,
         revision: plan.source,
         history: readPublicationHistory(root, {
           environment,

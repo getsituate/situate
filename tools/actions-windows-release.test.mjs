@@ -54,7 +54,7 @@ let calls = 0;
 const lookupFailure = process.env.MOCK_LOOKUP_FAILURE;
 let now = 0;
 Date.now = () => now;
-timers.setTimeout = async (ms) => { now += process.env.MOCK_MISSING_ARTIFACT ? 75 * 60_000 : ms; };
+timers.setTimeout = async (ms) => { now += ms; };
 childProcess.spawnSync = (command, args) => {
   assert(isAbsolute(command));
   if (args[0] === "api") {
@@ -73,7 +73,8 @@ childProcess.spawnSync = (command, args) => {
     "run", "download", "123", "--repo", "getsituate/situate",
     "--name", "windows-reservation-2", "--dir",
   ]);
-  if (++calls <= (lookupFailure ? 2 : 1) || process.env.MOCK_MISSING_ARTIFACT)
+  assert(++calls <= 75, "Exceeded the reservation polling budget");
+  if (calls <= (lookupFailure ? 2 : 1) || process.env.MOCK_MISSING_ARTIFACT)
     return { status: 1, stderr: "no artifact matches any of the names or patterns provided" };
   for (const name of ["reservation.json", "release-inputs.json", "situate-release-history.json"])
     copyFileSync(join(process.env.MOCK_INPUTS, name), join(args.at(-1), name));

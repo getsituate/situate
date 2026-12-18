@@ -26,6 +26,7 @@ import {
 import {
   assertReleaseRepository,
   githubAdapter,
+  githubHistoryAdapter,
   readOnlyGitHubAdapter,
 } from "../infrastructure/releases/github.mjs";
 
@@ -446,7 +447,14 @@ function readMarker(release) {
 }
 
 async function verifyTag(identity, github) {
-  const tag = await github.getTag(identity.repository, identity.tag);
+  return validateTag(
+    identity,
+    await github.getTag(identity.repository, identity.tag),
+  );
+}
+
+function validateTag(identity, tag) {
+  assert(tag, `Missing annotated reservation: ${identity.tag}`);
   assert.equal(tag.tag, identity.tag);
   assert(revision.test(tag.tagObject), "Missing annotated reservation object");
   assert.equal(
@@ -623,13 +631,7 @@ export async function inspectGitHubRelease(
   request,
   { github = readOnlyGitHubAdapter() } = {},
 ) {
-  return inspectReleaseData(request, { github });
-}
-
-async function inspectReleaseData(
-  { identity, evidence, evidenceSha256 },
-  { github = readOnlyGitHubAdapter(), metadataOnly = false } = {},
-) {
+  const { identity } = request;
   validateIdentity(identity);
   id(identity.releaseId);
   const tag = await verifyTag(identity, github);
@@ -637,6 +639,23 @@ async function inspectReleaseData(
     identity.repository,
     identity.releaseId,
   );
+  const result = await inspectReleaseData(request, release, (asset) =>
+    github.downloadAsset(identity.repository, release.id, asset.id),
+  );
+  assert.equal(
+    (await verifyTag(identity, github)).tagObject,
+    tag.tagObject,
+    "Reservation tag changed during inspection",
+  );
+  return result;
+}
+
+async function inspectReleaseData(
+  { identity, evidence, evidenceSha256 },
+  release,
+  download,
+  { metadataOnly = false } = {},
+) {
   const markers = readMarker(release);
   const digest = evidence ? releaseHash(encoded(evidence)) : evidenceSha256;
   assert(sha.test(digest), "Supply exact evidence or its SHA-256");
@@ -648,13 +667,7 @@ async function inspectReleaseData(
     (asset) => asset.name === EVIDENCE_ASSET,
   );
   assert.equal(evidenceAssets.length, 1, "Missing or duplicate evidence asset");
-  const bytes = Buffer.from(
-    await github.downloadAsset(
-      identity.repository,
-      release.id,
-      evidenceAssets[0].id,
-    ),
-  );
+  const bytes = Buffer.from(await download(evidenceAssets[0]));
   assert.equal(releaseHash(bytes), digest, "Evidence bytes differ");
   const sealed = validateReleaseEvidence(JSON.parse(bytes), identity);
   if (evidence)
@@ -688,9 +701,7 @@ async function inspectReleaseData(
       expected.name !== windowsManifest
     )
       continue;
-    const data = Buffer.from(
-      await github.downloadAsset(identity.repository, release.id, asset.id),
-    );
+    const data = Buffer.from(await download(asset));
     verifyBytes(data, expected);
     files[expected.name] = data;
   }
@@ -708,11 +719,6 @@ async function inspectReleaseData(
       ...asset,
     })),
   };
-  assert.equal(
-    (await verifyTag(identity, github)).tagObject,
-    tag.tagObject,
-    "Reservation tag changed during inspection",
-  );
   return {
     identity: receipt.identity,
     evidence: sealed,
@@ -1047,11 +1053,42 @@ export async function resolveWorkflowRunRelease(
   return matches[0];
 }
 
+async function completedReleases(repository, github) {
+  const releases = (await github.listReleases(repository)).filter(
+    (release) => !release.draft && !release.prerelease,
+  );
+  if (!releases.length) return [];
+  const before = await github.listTags(repository);
+  const completed = [];
+  for (const release of releases) {
+    const metadata = readMarker(release);
+    const identity = { ...metadata.identity, releaseId: release.id };
+    validateIdentity(identity);
+    validateTag(identity, before.get(identity.tag));
+    completed.push(
+      await inspectReleaseData(
+        { identity, evidenceSha256: metadata.evidenceSha256 },
+        release,
+        (asset) => github.downloadMetadata(repository, release, asset),
+        { metadataOnly: true },
+      ),
+    );
+  }
+  const after = await github.listTags(repository);
+  for (const { identity } of completed)
+    assert.equal(
+      after.get(identity.tag)?.tagObject,
+      before.get(identity.tag).tagObject,
+      "Reservation tag changed during inspection",
+    );
+  return completed;
+}
+
 export async function readCompletedReleaseBaseline(
   root,
   {
     environment = process.env,
-    github = readOnlyGitHubAdapter({ environment }),
+    github = githubHistoryAdapter({ environment }),
     repository = "getsituate/situate",
     revision: candidate = "HEAD",
     execute = execFileSync,
@@ -1071,25 +1108,9 @@ export async function readCompletedReleaseBaseline(
     }).trim();
   const source = git("rev-parse", "--verify", `${candidate}^{commit}`);
   assert(revision.test(source), "Missing candidate source history");
-  const completed = [];
-  for (const release of await github.listReleases(repository)) {
-    if (release.draft || release.prerelease) continue;
-    const metadata = readMarker(release);
-    const verified = await inspectReleaseData(
-      {
-        identity: { ...metadata.identity, releaseId: release.id },
-        evidenceSha256: metadata.evidenceSha256,
-      },
-      { github, metadataOnly: true },
-    );
-    git(
-      "merge-base",
-      "--is-ancestor",
-      verified.identity.sourceRevision,
-      source,
-    );
-    completed.push(verified);
-  }
+  const completed = await completedReleases(repository, github);
+  for (const { identity } of completed)
+    git("merge-base", "--is-ancestor", identity.sourceRevision, source);
   completed.sort((left, right) => {
     const a = left.identity.version.split(".").map(BigInt),
       b = right.identity.version.split(".").map(BigInt);
@@ -1132,7 +1153,7 @@ export async function readGitHubMigrationHistory(
   root,
   {
     environment = process.env,
-    github = readOnlyGitHubAdapter({ environment }),
+    github = githubHistoryAdapter({ environment }),
     repository = "getsituate/situate",
     includeBuilds = false,
   } = {},
@@ -1140,16 +1161,7 @@ export async function readGitHubMigrationHistory(
   assertReleaseRepository(repository);
   const releases = [];
   const builds = [];
-  for (const release of await github.listReleases(repository)) {
-    if (release.draft || release.prerelease) continue;
-    const metadata = readMarker(release);
-    const verified = await inspectReleaseData(
-      {
-        identity: { ...metadata.identity, releaseId: release.id },
-        evidenceSha256: metadata.evidenceSha256,
-      },
-      { github, metadataOnly: true },
-    );
+  for (const verified of await completedReleases(repository, github)) {
     if (includeBuilds) {
       const manifest = JSON.parse(verified.files["manifest.json"]);
       const build = manifest.artifacts[0].buildNumber ?? manifest.buildNumber;
