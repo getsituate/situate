@@ -722,7 +722,7 @@ async fn reopening_a_long_tail_reuses_the_saved_summary_without_resummarizing_or
 }
 
 fn append_run_updates(host: &Fixture, count: usize) {
-    let ids: Vec<_> = (0..count).map(|i| format!("update-{i}")).collect();
+    let ids: Vec<_> = (0..count).map(|i| format!("update-{count}-{i}")).collect();
     seed(
         host,
         ids.iter()
@@ -791,6 +791,168 @@ async fn technical_entries_on_a_sibling_branch_do_not_trigger_or_inherit_a_summa
             .map(persistence::message_text)
             .collect::<Vec<_>>(),
         ["Shared request", "Selected branch", "Continue"]
+    );
+}
+
+#[tokio::test]
+async fn summary_keeps_a_call_and_uncertain_result_together_across_storage_pages() {
+    let host = Fixture::new();
+    use_small_context(&host);
+    seed_summary(&host);
+    seed(
+        &host,
+        vec![("call", "message", json!({"message":turn(true)}))],
+    );
+    append_run_updates(&host, 140);
+    let result = json!({
+        "role":"toolResult","toolCallId":"call-1","toolName":"write","timestamp":21,
+        "content":[{"type":"text","text":"Outcome unknown"}],"isError":true
+    });
+    seed(
+        &host,
+        vec![
+            ("result", "message", json!({"message":result})),
+            ("large", "message", history_message(&"A".repeat(16000))),
+        ],
+    );
+    append_run_updates(
+        &host,
+        situate_core::conversation_history::ACTIVE_HISTORY_LIMIT,
+    );
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("next".into(), "Continue".into(), 400)
+        .await
+        .unwrap();
+    assert_eq!(finish(&owner).await.phase, Phase::Idle);
+    let requests = host.requests.lock().unwrap();
+    let prompts = requests
+        .iter()
+        .filter(|r| r.kind == RequestKind::Compaction)
+        .map(|r| persistence::message_text(&r.context[0]))
+        .collect::<Vec<_>>();
+    let receipt = prompts
+        .iter()
+        .find(|p| p.contains("Outcome unknown"))
+        .unwrap();
+    assert!(receipt.contains(r#""type":"toolCall""#));
+    assert!(receipt.contains("Saved decision"));
+    assert_eq!(host.effects.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn reopening_keeps_values_from_an_old_file_revision_in_chat_and_summary() {
+    let host = Fixture::new();
+    use_small_context(&host);
+    seed_summary(&host);
+    let mut call = turn(true);
+    call["content"][0]["name"] = json!("read");
+    call["content"][0]["arguments"] = json!({"path":"lab/approval.md"});
+    let text = format!(
+        "{}Code FALKE-739; limit 17.4 C.",
+        "Inspection field. ".repeat(200)
+    );
+    let result = json!({
+        "role":"toolResult","toolCallId":"call-1","toolName":"read","timestamp":21,
+        "content":[{"type":"text","text":text}],"isError":false,
+        "details":{"path":"lab/approval.md","revision":"r-56"}
+    });
+    seed(
+        &host,
+        vec![
+            ("call", "message", json!({"message":call})),
+            ("result", "message", json!({"message":result})),
+        ],
+    );
+    append_run_updates(&host, 300);
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false), turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit(
+            "first".into(),
+            "Keep the old values; the file was replaced.".into(),
+            400,
+        )
+        .await
+        .unwrap();
+    assert_eq!(finish(&owner).await.phase, Phase::Idle);
+    {
+        let requests = host.requests.lock().unwrap();
+        assert!(!requests.iter().any(|r| r.kind == RequestKind::Compaction));
+        let main = requests
+            .iter()
+            .find(|r| r.kind == RequestKind::Main)
+            .unwrap();
+        assert!(main.context.contains(&result));
+    }
+    owner
+        .submit("second".into(), "Recent work. ".repeat(560), 401)
+        .await
+        .unwrap();
+    assert_eq!(finish(&owner).await.phase, Phase::Idle);
+    let requests = host.requests.lock().unwrap();
+    let prompts = requests
+        .iter()
+        .filter(|r| r.kind == RequestKind::Compaction)
+        .map(|r| persistence::message_text(&r.context[0]))
+        .collect::<Vec<_>>();
+    assert_eq!(prompts.len(), 1);
+    for fact in [
+        "Saved decision",
+        "lab/approval.md",
+        "r-56",
+        "FALKE-739",
+        "17.4 C",
+    ] {
+        assert!(prompts[0].contains(fact), "{fact}");
+    }
+}
+
+#[tokio::test]
+async fn oversized_reference_docs_do_not_force_a_summary_on_reopen() {
+    let host = Fixture::new();
+    use_small_context(&host);
+    seed_summary(&host);
+    let mut call = turn(true);
+    call["content"][0]["name"] = json!("read_plugin_development");
+    call["content"][0]["arguments"] = json!({"resource":"agent-tools"});
+    let result = json!({
+        "role":"toolResult","toolCallId":"call-1","toolName":"read_plugin_development","timestamp":21,
+        "content":[{"type":"text","text":"Tool reference. ".repeat(1500)}],"isError":false
+    });
+    seed(
+        &host,
+        vec![
+            ("call", "message", json!({"message":call})),
+            ("result", "message", json!({"message":result})),
+        ],
+    );
+    append_run_updates(&host, 300);
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("next".into(), "Continue".into(), 400)
+        .await
+        .unwrap();
+    assert_eq!(finish(&owner).await.phase, Phase::Idle);
+    let requests = host.requests.lock().unwrap();
+    assert!(!requests.iter().any(|r| r.kind == RequestKind::Compaction));
+    let main = requests
+        .iter()
+        .find(|r| r.kind == RequestKind::Main)
+        .unwrap();
+    assert!(persistence::message_text(&main.context[0]).contains("Saved decision"));
+    assert_eq!(main.context[2], call);
+    assert!(!persistence::message_text(&main.context[3]).contains("Tool reference."));
+    assert_eq!(main.context[4]["content"], "Continue");
+    assert_eq!(
+        host.storage
+            .find_conversation_entry("chat", "result")
+            .unwrap()
+            .unwrap()
+            .data["message"],
+        result
     );
 }
 
@@ -889,6 +1051,223 @@ async fn a_new_checkpoint_can_keep_messages_before_the_visible_page_across_reope
     assert_eq!(&inputs[1][..first.len()], first);
     assert_eq!(inputs[1].len(), first.len() + 2);
     assert_eq!(persistence::message_text(inputs[1].last().unwrap()), "Next");
+}
+
+#[tokio::test]
+async fn smaller_model_rejects_an_oversized_handoff_before_replacing_the_saved_summary() {
+    let host = Fixture::new();
+    use_small_context(&host);
+    seed_summary(&host);
+    host.config.lock().unwrap().instructions =
+        vec![json!({"role":"system","content":"System. ".repeat(600)})];
+    seed(
+        &host,
+        vec![("large", "message", history_message(&"x".repeat(7_500)))],
+    );
+    host.compaction_response.lock().unwrap()["content"][0]["text"] = json!("x".repeat(18_000));
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("small".into(), "Continue".into(), 401)
+        .await
+        .unwrap();
+    let snapshot = finish(&owner).await;
+    assert_eq!(snapshot.error.as_deref(), Some("chat.compactionFailed"));
+    assert_eq!(host.models.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        host.durable().runtime.unwrap().checkpoint.unwrap().summary,
+        "Saved decision"
+    );
+}
+
+#[tokio::test]
+async fn smaller_model_can_resegment_a_saved_summary_larger_than_its_window() {
+    for size in [30, 30_000] {
+        let host = Fixture::new();
+        seed(
+            &host,
+            vec![
+                ("old", "message", history_message("Already summarized")),
+                ("kept", "message", history_message(&"x".repeat(size))),
+                (
+                    "summary",
+                    "compaction",
+                    json!({
+                        "firstKeptEntryId":"kept","summary":"~".repeat(36_000),"runId":"prior"
+                    }),
+                ),
+            ],
+        );
+        {
+            let mut config = host.config.lock().unwrap();
+            config.context_window = 4096;
+            config.max_tokens = 4096;
+        }
+        *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+        let owner = Owner::open(host.clone()).await.unwrap();
+        owner
+            .submit("small".into(), "Continue".into(), 401)
+            .await
+            .unwrap();
+        let snapshot = finish(&owner).await;
+        assert_eq!(snapshot.phase, Phase::Idle, "{:?}", snapshot.error);
+        let requests = host.requests.lock().unwrap();
+        let (main, summaries) = requests.split_last().unwrap();
+        assert_eq!(main.kind, RequestKind::Main);
+        assert!(snapshot.context_estimate.unwrap().tokens < 4096);
+        let mut carried = 0;
+        for request in summaries {
+            assert_eq!(request.kind, RequestKind::Compaction);
+            let prompt = persistence::message_text(&request.context[0]);
+            assert!(!prompt.contains("Already summarized"));
+            carried += prompt.matches('~').count();
+            let input = compaction::tokens(&request.context[0])
+                + request
+                    .config
+                    .instructions
+                    .iter()
+                    .map(compaction::tokens)
+                    .sum::<u64>();
+            assert!(input + request.config.max_tokens <= 4096);
+        }
+        assert_eq!(carried, 36_000);
+    }
+}
+
+async fn check_smaller_model(host: Arc<Fixture>, reopen: bool) {
+    {
+        let mut config = host.config.lock().unwrap();
+        config.settings = json!({"main":"large"});
+        config.context_window = 1_000_000;
+        config.instructions = vec![json!({"role":"system","content":"Instructions. ".repeat(500)})];
+    }
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false), turn(false), turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("large".into(), "Review.".into(), 400)
+        .await
+        .unwrap();
+    let snapshot = finish(&owner).await;
+    assert_eq!(snapshot.phase, Phase::Idle);
+    let initial = snapshot.context_estimate.unwrap().tokens;
+    assert!((500_000..510_000).contains(&initial), "{initial}");
+    {
+        let requests = std::mem::take(&mut *host.requests.lock().unwrap());
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].kind, RequestKind::Main);
+        assert_eq!(requests[0].config.settings["main"], "large");
+    }
+    {
+        let mut config = host.config.lock().unwrap();
+        config.settings = json!({"main":"small"});
+        config.context_window = 200_000;
+        config.max_tokens = 32_000;
+    }
+    let owner = if reopen {
+        drop(owner);
+        Owner::open(host.clone()).await.unwrap()
+    } else {
+        owner
+    };
+    owner
+        .submit("small".into(), "Explain only.".into(), 401)
+        .await
+        .unwrap();
+    let snapshot = finish(&owner).await;
+    assert_eq!(snapshot.phase, Phase::Idle, "{:?}", snapshot.error);
+    let estimate = snapshot.context_estimate.unwrap();
+    assert_eq!((estimate.window, estimate.threshold), (200_000, 126_000));
+    let requests = std::mem::take(&mut *host.requests.lock().unwrap());
+    let (main, summaries) = requests.split_last().unwrap();
+    assert_eq!(main.kind, RequestKind::Main);
+    assert_eq!(main.context.last().unwrap()["content"], "Explain only.");
+    let mut payload = 0;
+    for request in &requests {
+        let config = &request.config;
+        assert_eq!(config.settings["main"], "small");
+        assert_eq!(config.context_window, 200_000);
+        let tokens = compaction::overhead(config, &request.definitions)
+            + request.context.iter().map(compaction::tokens).sum::<u64>();
+        assert!(
+            tokens + config.max_tokens <= config.context_window,
+            "{:?}: {tokens} input tokens",
+            request.kind
+        );
+        for message in &request.context {
+            payload += persistence::message_text(message).matches('~').count();
+        }
+    }
+    assert_eq!(payload, 1_500_000);
+    assert!(summaries.len() >= 3);
+    for request in summaries {
+        assert_eq!(request.kind, RequestKind::Compaction);
+        assert!(!persistence::message_text(&request.context[0]).contains("Explain only."));
+    }
+    assert!(estimate.tokens <= estimate.threshold);
+    assert_eq!(host.effects.load(Ordering::SeqCst), 0);
+    drop(owner);
+    let reopened = Owner::open(host.clone()).await.unwrap();
+    reopened
+        .submit("next".into(), "And now?".into(), 402)
+        .await
+        .unwrap();
+    assert_eq!(finish(&reopened).await.phase, Phase::Idle);
+    let requests = host.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].kind, RequestKind::Main);
+}
+
+#[tokio::test]
+async fn smaller_model_compacts_half_a_million_tokens_before_its_first_reply() {
+    for reopen in [false, true] {
+        let host = Fixture::new();
+        seed_summary(&host);
+        let ids = (0..100).map(|i| format!("part-{i}")).collect::<Vec<_>>();
+        seed(
+            &host,
+            ids.iter()
+                .map(|id| (id.as_str(), "message", history_message(&"~".repeat(15_000))))
+                .collect(),
+        );
+        if reopen {
+            append_run_updates(&host, 300);
+        }
+        check_smaller_model(host, reopen).await;
+    }
+}
+
+#[tokio::test]
+async fn smaller_model_summarizes_the_whole_parallel_batch_despite_a_short_last_result() {
+    let host = Fixture::new();
+    let mut call = turn(true);
+    call["content"] = json!(
+        ["a", "b", "c", "d"]
+            .map(|id| json!({"type":"toolCall","id":id,"name":"read","arguments":{}}))
+    );
+    let mut rows = vec![
+        (
+            "prior",
+            "message",
+            history_message("Read the observations."),
+        ),
+        ("call", "message", json!({"message":call})),
+    ];
+    for id in ["a", "b", "c", "d"] {
+        let text = if id == "d" {
+            "Last result".into()
+        } else {
+            "~".repeat(500_000)
+        };
+        rows.push((
+            id,
+            "message",
+            json!({"message":{
+                "role":"toolResult","toolCallId":id,"toolName":"read","timestamp":21,
+                "content":[{"type":"text","text":text}],"isError":false
+            }}),
+        ));
+    }
+    seed(&host, rows);
+    check_smaller_model(host, false).await;
 }
 
 #[tokio::test]

@@ -33,9 +33,7 @@ fn summary_chunks_exclude_opaque_continuation_without_mutating_canonical_records
         ]}),
     ];
     let original = source.clone();
-    let summary = chunks(&source, &summary_config(&config()))
-        .unwrap()
-        .concat();
+    let summary = summary_source(&source, false);
     assert!(!summary.contains("OpaqueSentinel"));
     let projected: Value = serde_json::from_str(&summary).unwrap();
     assert_eq!(projected[0]["content"][0]["text"], "Visible answer");
@@ -69,47 +67,232 @@ fn summary_budget_uses_own_instructions_and_reserves_bounded_output_and_previous
             .unwrap()
             .contains("PrivateMainInstructions")
     );
-    let source = vec![user(&"x".repeat(100000))];
-    let larger = chunks(&source, &summary).unwrap();
     let mut small_output = main.clone();
     small_output.max_tokens = 256;
     assert_eq!(summary_config(&small_output).max_tokens, 256);
-    let mut smaller = summary.clone();
-    smaller.context_window = 1024;
-    smaller.max_tokens = 256;
-    let smaller_chunks = chunks(&source, &smaller).unwrap();
-    assert!(smaller_chunks[0].len() < larger[0].len());
-    let instructions = smaller.instructions.iter().map(tokens).sum::<u64>();
-    let wrapper = tokens(&json!({"content":"Previous summary:\n\nSegment:\n"}));
-    assert!(
-        instructions + wrapper + smaller.max_tokens * 2 + text_tokens(&smaller_chunks[0])
-            <= smaller.context_window
-    );
-    smaller.context_window = 256;
-    smaller.max_tokens = 256;
-    assert_eq!(
-        chunks(&source, &smaller),
-        Err("chat.compactionFailed".into())
-    );
+    let source = "x".repeat(100000);
+    let previous = "s".repeat(18000);
+    for order in [SummaryOrder::Append, SummaryOrder::Prepend] {
+        let mut remaining = source.as_str();
+        let first = order.next_prompt(&mut remaining, "", &summary).unwrap();
+        let consumed = source.len() - remaining.len();
+        let mut remaining = source.as_str();
+        let next = order
+            .next_prompt(&mut remaining, &previous, &summary)
+            .unwrap();
+        assert!(source.len() - remaining.len() < consumed);
+        assert!(next.contains(&previous));
+        for prompt in [first, next] {
+            let used =
+                summary.instructions.iter().map(tokens).sum::<u64>() + tokens(&user(&prompt));
+            assert!(used + summary.max_tokens <= summary.context_window);
+        }
+        let mut remaining = source.as_str();
+        assert_eq!(
+            order.next_prompt(&mut remaining, &source, &summary),
+            Err("chat.compactionFailed".into())
+        );
+        assert_eq!(remaining, source);
+    }
 }
 
 #[test]
-fn older_observations_can_be_masked_but_not_receipts_failures_or_current_request() {
+fn one_summary_keeps_decisions_and_effects_by_omitting_reference_docs() {
+    let mut cfg = config();
+    cfg.context_window = 32768;
+    cfg.max_tokens = 4096;
+    cfg.instructions = vec![json!({"role":"system","content":"main".repeat(5000)})];
+    let mut source = vec![user("Keep inbox.md; do not send mail.")];
+    for i in 0..6 {
+        let id = format!("read-{i}");
+        let mut read = call(&[&id]);
+        read["content"][0]["name"] = json!("read_plugin_development");
+        read["content"][0]["arguments"] = json!({"resource":format!("chapter-{i}")});
+        source.push(read);
+        source.push(result(
+            &id,
+            "read_plugin_development",
+            &"Replaceable.".repeat(1000),
+            false,
+        ));
+    }
+    for (name, text, failed) in [
+        (
+            "read",
+            format!("Only observation: {}", "data".repeat(11000)),
+            false,
+        ),
+        ("write", "Saved revision abc".into(), false),
+        ("read", "Access denied".into(), true),
+        ("send", "Disconnected: delivery unknown".into(), true),
+    ] {
+        let mut request = call(&[name]);
+        request["content"][0]["name"] = json!(name);
+        source.push(request);
+        source.push(result(name, name, &text, failed));
+    }
+    source.push(user(&"Current request ".repeat(600)));
+    let original = source.clone();
+    let (main, boundary, _) = plan(&source, None, &cfg, &[]);
+    let (prefix, recent) = source.split_at(boundary.unwrap());
+    assert_eq!(&main[prefix.len()..], recent);
+    let input = SummaryOrder::Append
+        .prepare(prefix, "Prior decision", &summary_config(&cfg))
+        .unwrap();
+    let mut remaining = input.as_str();
+    let prompt = SummaryOrder::Append
+        .next_prompt(&mut remaining, "Prior decision", &summary_config(&cfg))
+        .unwrap();
+    assert!(remaining.is_empty(), "{} bytes left", remaining.len());
+    assert!(prompt.contains("Prior decision"));
+    assert!(prompt.contains(&input));
+    assert!(!input.contains("Replaceable."));
+    assert!(!input.contains("Current request"));
+    for fact in [
+        "Keep inbox.md; do not send mail.",
+        "chapter-5",
+        "Only observation:",
+    ] {
+        assert!(input.contains(fact), "{fact}");
+    }
+    assert_eq!(recent.len(), 7);
+    assert_eq!(source, original);
+}
+
+#[test]
+fn oversized_file_observations_survive_in_both_summary_directions() {
+    let mut cfg = summary_config(&config());
+    cfg.context_window = 4096;
+    let observation = format!("FALKE-739 {} 17.4 C", "日🌍".repeat(3000));
+    let mut result = result("lab", "read", &observation, false);
+    result["details"] = json!({"revision":"r-56"});
+    let source = [call(&["lab"]), result];
+    for order in [SummaryOrder::Append, SummaryOrder::Prepend] {
+        let input = order.prepare(&source, "", &cfg).unwrap();
+        let mut remaining = input.as_str();
+        let mut parts = Vec::new();
+        while !remaining.is_empty() {
+            let prompt = order.next_prompt(&mut remaining, "", &cfg).unwrap();
+            parts.push(prompt.rsplit_once('\n').unwrap().1.to_owned());
+        }
+        assert!(parts.len() > 1);
+        if matches!(order, SummaryOrder::Prepend) {
+            parts.reverse();
+        }
+        let restored: Vec<Value> = serde_json::from_str(&parts.concat()).unwrap();
+        assert_eq!(restored, source);
+    }
+}
+
+#[test]
+fn summary_keeps_reference_docs_unless_omitting_them_saves_a_segment() {
+    let mut read = call(&["reference"]);
+    read["content"][0]["name"] = json!("read_plugin_design");
+    let source = [
+        user(&"Keep this decision. ".repeat(110)),
+        read,
+        result(
+            "reference",
+            "read_plugin_design",
+            &"Manual.".repeat(200),
+            false,
+        ),
+        user(&"Keep this request. ".repeat(200)),
+    ];
+    for order in [SummaryOrder::Append, SummaryOrder::Prepend] {
+        for (window, expected) in [(8192, 1), (2700, 2)] {
+            let mut cfg = summary_config(&config());
+            cfg.context_window = window;
+            let input = order.prepare(&source, "", &cfg).unwrap();
+            assert!(input.contains("Manual."));
+            let mut rest = input.as_str();
+            for _ in 0..expected {
+                assert!(!rest.is_empty());
+                order.next_prompt(&mut rest, "", &cfg).unwrap();
+            }
+            assert!(rest.is_empty());
+        }
+    }
+}
+
+#[test]
+fn summary_carries_each_receipt_once_and_keeps_parallel_results_with_the_call() {
+    let details = json!({"revision":"rev-123","pluginId":"inbox"});
+    let mut write = result("save", "write", &details.to_string(), false);
+    write["details"] = details;
+    let mut requests = call(&["save", "read", "send"]);
+    requests["content"][0]["name"] = json!("write");
+    requests["content"][2]["name"] = json!("send");
+    let group = vec![
+        requests,
+        write,
+        result("read", "read", &"Access denied.".repeat(80), true),
+        result("send", "send", "Delivery unknown", true),
+    ];
+    let mut cfg = summary_config(&config());
+    cfg.context_window = 2200;
+    let mut source = vec![user(&"A".repeat(2200))];
+    source.extend(group);
+    source.push(user(&"B".repeat(2200)));
+    let input = summary_source(&source, false);
+    assert_eq!(input.matches("rev-123").count(), 1);
+    for order in [SummaryOrder::Append, SummaryOrder::Prepend] {
+        let mut remaining = input.as_str();
+        let mut batches = 0;
+        while !remaining.is_empty() {
+            let prompt = order
+                .next_prompt(&mut remaining, "Prior decision", &cfg)
+                .unwrap();
+            if prompt.contains("rev-123") {
+                assert!(prompt.contains("Delivery unknown"));
+                assert!(prompt.contains(&"Access denied.".repeat(80)));
+                assert!(prompt.contains("toolCall"));
+                batches += 1;
+            }
+        }
+        assert_eq!(batches, 1);
+    }
+}
+
+#[test]
+fn a_fitting_context_keeps_older_reference_docs_and_file_values_intact() {
+    let mut cfg = config();
+    cfg.context_window = 8192;
+    let mut source = vec![user("Original")];
+    for name in ["read_plugin_development", "read"] {
+        source.push(call(&[name]));
+        source.push(result(name, name, &"Original value.".repeat(300), false));
+    }
+    source.push(user("Continue"));
+    let (main, boundary, _) = plan(&source, None, &cfg, &[]);
+    assert_eq!(boundary, None);
+    assert_eq!(main, source);
+}
+
+#[test]
+fn only_technical_references_can_be_omitted_to_avoid_a_summary() {
     for (name, error, masked) in [
-        ("read", false, true),
+        ("read", false, false),
+        ("read_revision", false, false),
+        ("read_plugin_source", false, false),
+        ("read_conversation", false, false),
+        ("grep", false, false),
+        ("read_plugin_design", false, true),
+        ("read_plugin_development", true, false),
         ("read_plugin_development", false, true),
         ("write", false, false),
         ("read", true, false),
         ("plugin", false, false),
+        ("inspect_plugin", false, false),
     ] {
         let source = vec![
             user("Original"),
             call(&["old"]),
             result("old", name, &"Observation".repeat(1000), error),
-            user(&"Current request".repeat(500)),
+            user("Current request"),
         ];
         let original = source.clone();
-        let (messages, boundary) = plan(&source, None, &config(), &[]);
+        let (messages, boundary, _) = plan(&source, None, &config(), &[]);
         assert_eq!(
             messages[2]["content"][0]["text"]
                 .as_str()
@@ -119,9 +302,21 @@ fn older_observations_can_be_masked_but_not_receipts_failures_or_current_request
         );
         assert_eq!(messages[2]["details"], source[2]["details"]);
         assert_eq!(messages.last(), source.last());
-        assert!(boundary.is_some());
+        assert_eq!(boundary.is_none(), masked);
         assert_eq!(source, original);
     }
+}
+
+#[test]
+fn summary_preserves_attachment_references_but_not_inline_image_data() {
+    let mut read = result("image", "read_plugin_design", "See attachment", false);
+    read["content"] = json!([
+        {"type":"image","data":"attachment:diagram","mimeType":"image/png"},
+        {"type":"image","data":"inline-bytes","mimeType":"image/png"}
+    ]);
+    let text = summary_source(&[read], true);
+    assert!(text.contains("attachment:diagram"));
+    assert!(!text.contains("inline-bytes"));
 }
 
 #[test]
@@ -130,13 +325,13 @@ fn image_sizing_does_not_depend_on_base64_and_old_screenshots_keep_receipts() {
         user("Original"),
         call(&["image"]),
         result("image", "write", "Receipt", false),
-        user(&"Latest".repeat(1000)),
+        user("Latest"),
     ];
     source[2]["content"]
         .as_array_mut()
         .unwrap()
         .push(json!({"type":"image","data":"image-bytes","mimeType":"image/png"}));
-    let (messages, boundary) = plan(&source, None, &config(), &[]);
+    let (messages, boundary, _) = plan(&source, None, &config(), &[]);
     assert_eq!(messages[2]["content"][0]["text"], "Receipt");
     assert_eq!(messages[2]["content"][1]["text"], OMITTED);
     assert_eq!(messages[2]["details"], source[2]["details"]);
@@ -156,7 +351,13 @@ fn retention_boundaries_do_not_split_parallel_tool_batches() {
     let mut cfg = config();
     cfg.context_window = 256;
     cfg.max_tokens = 64;
-    let (_, boundary) = plan(&source, None, &cfg, &[]);
+    let (_, boundary, _) = plan(&source, None, &cfg, &[]);
+    assert_eq!(boundary, Some(4));
+
+    let mut fitting = source;
+    fitting[0] = user(&"Earlier".repeat(200));
+    fitting[2] = result("one", "write", "short", false);
+    let (_, boundary, _) = plan(&fitting, None, &cfg, &[]);
     assert_eq!(boundary, Some(1));
 }
 

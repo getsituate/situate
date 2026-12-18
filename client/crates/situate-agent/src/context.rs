@@ -96,7 +96,7 @@ impl<H: Host> Owner<H> {
         config: &RunConfig,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
-        let (mut before, first_kept, checkpoint, cached) = {
+        let (mut before, first_kept, checkpoint, cached, mut past_request) = {
             let state = self.state.lock().await;
             let Some(range) = &state.older.range else {
                 return Ok(());
@@ -111,14 +111,21 @@ impl<H: Host> Owner<H> {
                     .as_ref()
                     .and_then(|r| r.checkpoint.clone()),
                 state.resolved_inputs.clone(),
+                state
+                    .active_inputs
+                    .iter()
+                    .any(|id| state.snapshot.message_entry_ids.contains(id)),
             )
         };
 
         // Walk backwards from the original projection, not the UI cursor, which can move on save.
         let mut recent: Vec<(String, Value)> = Vec::new();
         let mut tokens = 0;
+        let mut references: Vec<usize> = Vec::new();
         let mut summary = String::new();
         let summary_config = compaction::summary_config(config);
+        let mut source = Vec::new();
+        let mut source_tokens = 0;
         loop {
             if cancel.is_cancelled() {
                 return Err("native.ai.response.stopped".into());
@@ -131,7 +138,6 @@ impl<H: Host> Owner<H> {
             if done && first_kept.is_some() && start.is_none() {
                 return Err("chat.compactionFailed".into());
             }
-            let mut source = Vec::new();
             for entry in page.entries[start.unwrap_or_default()..]
                 .iter()
                 .rev()
@@ -151,34 +157,51 @@ impl<H: Host> Owner<H> {
                 if cancel.is_cancelled() {
                     return Err("native.ai.response.stopped".into());
                 }
-                // Keep a model window outside the transcript. A result cannot start the retained suffix.
-                if tokens < config.context_window
-                    || recent
-                        .last()
-                        .is_some_and(|(_, m)| m["role"] == "toolResult")
-                {
+                let inside_group = recent
+                    .last()
+                    .is_some_and(|(_, m)| m["role"] == "toolResult");
+                // Only discard an older manual when another original would otherwise spill
+                // into a separate summary. Never replace a file read in the restored context.
+                while tokens >= config.context_window && !inside_group {
+                    let Some(index) = references.pop() else { break };
+                    let doc = &mut recent[index].1;
+                    tokens -= compaction::tokens(doc);
+                    compaction::omit_reference(doc);
+                    tokens += compaction::tokens(doc);
+                }
+                if tokens < config.context_window || inside_group {
+                    if past_request && !inside_group && compaction::reference_doc(&message) {
+                        references.push(recent.len());
+                    }
+                    past_request |= message["role"] == "user";
                     tokens += compaction::tokens(&message);
                     recent.push((entry.id.clone(), message));
                 } else {
+                    source_tokens += compaction::tokens(&message);
                     source.push(message);
                 }
             }
-            if !source.is_empty() || (done && !summary.is_empty() && checkpoint.is_some()) {
+            // A storage page may start with a result whose call is on the preceding page.
+            let full = source_tokens >= config.context_window
+                && source.last().is_some_and(|m| m["role"] != "toolResult");
+            let merge_checkpoint = done && !summary.is_empty() && checkpoint.is_some();
+            if full || (done && !source.is_empty()) || merge_checkpoint {
                 source.reverse();
                 if done {
                     source = compaction::compact(&source, checkpoint.as_ref());
                 }
-                for chunk in compaction::chunks(&source, &summary_config)?
-                    .into_iter()
-                    .rev()
-                {
-                    let prompt = format!(
-                        "Summary of later segments:\n{summary}\nEarlier segment (precedes that summary):\n{chunk}"
-                    );
-                    summary = self
-                        .request_summary(action, prompt, &summary_config, cancel)
-                        .await?;
-                }
+                summary = self
+                    .summarize(
+                        action,
+                        &source,
+                        summary,
+                        compaction::SummaryOrder::Prepend,
+                        &summary_config,
+                        cancel,
+                    )
+                    .await?;
+                source.clear();
+                source_tokens = 0;
             }
             if done {
                 break;
@@ -208,7 +231,28 @@ impl<H: Host> Owner<H> {
         Ok(())
     }
 
-    pub(crate) async fn request_summary(
+    pub(super) async fn summarize(
+        self: &Arc<Self>,
+        action: &str,
+        source: &[Value],
+        mut summary: String,
+        order: compaction::SummaryOrder,
+        config: &RunConfig,
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
+        let input = order.prepare(source, &summary, config)?;
+        let mut remaining = input.as_str();
+        while !remaining.is_empty() {
+            if cancel.is_cancelled() {
+                return Err("native.ai.response.stopped".into());
+            }
+            let prompt = order.next_prompt(&mut remaining, &summary, config)?;
+            summary = self.request_summary(action, prompt, config, cancel).await?;
+        }
+        Ok(summary)
+    }
+
+    async fn request_summary(
         self: &Arc<Self>,
         action: &str,
         prompt: String,

@@ -102,7 +102,18 @@ pub struct QuiescenceSnapshot {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ContextEstimate {
+    pub tokens: u64,
+    pub message_count: usize,
+    pub window: u64,
+    pub threshold: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_estimate: Option<ContextEstimate>,
     pub record: ConversationRecord,
     pub message_entry_ids: Vec<String>,
     pub selected_entry_id: Option<String>,
@@ -226,6 +237,7 @@ impl<H: Host> Owner<H> {
             host,
             state: Mutex::new(State {
                 snapshot: Snapshot {
+                    context_estimate: None,
                     phase: if record
                         .runtime
                         .as_ref()

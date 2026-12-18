@@ -407,22 +407,60 @@ impl<H: Host> Owner<H> {
         let pinned_count = pinned.len();
         original_indices.splice(0..0, std::iter::repeat_n(0, pinned_count));
         source.splice(0..0, pinned);
-        let (messages, boundary) =
+        let (messages, boundary, tokens) =
             compaction::plan(&source, checkpoint.as_ref(), config, definitions);
+        {
+            let mut state = self.state.lock().await;
+            self.check_active(&state, action)?;
+            let snapshot = &mut state.snapshot;
+            snapshot.context_estimate = Some(ContextEstimate {
+                tokens,
+                message_count: snapshot.message_offset + snapshot.message_entry_ids.len(),
+                window: config.context_window,
+                threshold: compaction::threshold(config),
+            });
+        }
         let Some(boundary) = boundary else {
             return Ok(messages);
         };
         let previous = checkpoint.as_ref().map_or(0, |c| c.source_count);
-        let mut summary = checkpoint
-            .as_ref()
-            .map(|c| c.summary.clone())
-            .unwrap_or_default();
-        let summary_config = compaction::summary_config(config);
-        for chunk in compaction::chunks(&source[previous..boundary], &summary_config)? {
-            let prompt = format!("Previous summary:\n{summary}\nSegment:\n{chunk}");
-            summary = self
-                .request_summary(action, prompt, &summary_config, cancel)
-                .await?;
+        let expanded;
+        let (prefix, prior) = if checkpoint.is_some()
+            && (boundary == previous
+                || compaction::tokens(&messages[0]) > compaction::threshold(config))
+        {
+            // Segment the saved handoff as history instead of repeating it in every prompt.
+            expanded = compaction::compact(&source[..boundary], checkpoint.as_ref());
+            (expanded.as_slice(), String::new())
+        } else {
+            (
+                &source[previous..boundary],
+                checkpoint.map(|c| c.summary).unwrap_or_default(),
+            )
+        };
+        drop(messages);
+        let summary = self
+            .summarize(
+                action,
+                prefix,
+                prior,
+                compaction::SummaryOrder::Append,
+                &compaction::summary_config(config),
+                cancel,
+            )
+            .await?;
+        let compacted = compaction::compact(
+            &source,
+            Some(&Checkpoint {
+                source_count: boundary,
+                summary: summary.clone(),
+                run_id: action.into(),
+            }),
+        );
+        let tokens = compaction::overhead(config, definitions)
+            + compacted.iter().map(compaction::tokens).sum::<u64>();
+        if tokens > compaction::budget(config.context_window, config.max_tokens) {
+            return Err("chat.compactionFailed".into());
         }
         {
             let mut state = self.state.lock().await;
@@ -436,7 +474,7 @@ impl<H: Host> Owner<H> {
             let mut record = state.snapshot.record.clone();
             record.runtime.get_or_insert_default().checkpoint = Some(Checkpoint {
                 source_count: original_indices[boundary],
-                summary: summary.clone(),
+                summary,
                 run_id: action.into(),
             });
             append_event(
@@ -446,15 +484,11 @@ impl<H: Host> Owner<H> {
                 json!({"sourceCount":boundary}),
             );
             self.persist(&mut state, record).await?;
+            if let Some(estimate) = &mut state.snapshot.context_estimate {
+                estimate.tokens = tokens;
+            }
         }
-        Ok(compaction::compact(
-            &source,
-            Some(&Checkpoint {
-                source_count: boundary,
-                summary,
-                run_id: action.into(),
-            }),
-        ))
+        Ok(compacted)
     }
 
     pub(crate) async fn drive_response(

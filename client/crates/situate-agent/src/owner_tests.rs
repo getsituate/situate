@@ -1729,7 +1729,13 @@ async fn compaction_updates_only_derived_context_and_records_separate_usage() {
         .map(|entry| entry.data["message"].clone())
         .collect();
     assert_eq!(&messages[..2], original.as_array().unwrap());
-    assert_eq!(owner.snapshot().await.unwrap().message_offset, 2);
+    let snapshot = owner.snapshot().await.unwrap();
+    assert_eq!(snapshot.message_offset, 2);
+    let estimate = snapshot.context_estimate.unwrap();
+    assert_eq!(estimate.window, 1024);
+    assert_eq!(estimate.threshold, 576);
+    assert_eq!(estimate.message_count, 3);
+    assert!(estimate.tokens > 0 && estimate.tokens < estimate.threshold);
     assert_eq!(
         record
             .runtime
