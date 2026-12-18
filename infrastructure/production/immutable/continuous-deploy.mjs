@@ -15,6 +15,7 @@ import {
 import {
   discoverProduction,
   hetzner,
+  MultipleProductionHostsError,
   productionHandoff,
 } from "./hosting-inventory.mjs";
 import { observeHost, observeHttps } from "./probe.mjs";
@@ -166,6 +167,7 @@ export function bootstrapData(operator, publisher, enrollment) {
 function liveDriver(root, revision, inventory, credentials, event, api) {
   const { host: previous } = inventory;
   const handoff = productionHandoff(api, previous);
+  const receiptPath = `/var/lib/situate-handoffs/${revision}.json`;
   const operatorKey = credentials.operatorKey;
   const publisherKey = credentials.publisherKey;
   const ca = credentials.ca;
@@ -408,17 +410,19 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
           candidate,
           proof,
         });
-        const path = `/var/lib/situate-handoffs/${revision}.json`;
-        ssh(
-          previous.ipv4,
-          `sudo -n install -d -m 0700 /var/lib/situate-handoffs && sudo -n sh -ec 'umask 077; set -C; cat > "${path}"; sync -f "${path}"'`,
-          { input: `${receipt}\n` },
-        );
+        const input = `${receipt}\n`;
+        for (const host of [previous, candidate]) {
+          ssh(
+            host.ipv4,
+            `sudo -n install -d -m 0700 /var/lib/situate-handoffs && sudo -n sh -ec 'umask 077; set -C; cat > "${receiptPath}"; sync -f "${receiptPath}"'`,
+            { input },
+          );
+        }
         ssh(
           previous.ipv4,
           `sudo -n systemctl stop ${hostingService} && ${stateTool} unmount && ${stateTool} fenced`,
         );
-        return { proof };
+        return { proof, receiptHash: hash(input) };
       }
       if (step === "detach") {
         ssh(previous.ipv4, `${stateTool} fenced`);
@@ -473,11 +477,24 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
         runNew(`${stateTool} writable`);
         return j.completed.verifyPublic;
       }
+      if (step === "retire") {
+        ensure(
+          j.completed.resume?.publicEndpointsVerified === true &&
+            j.completed.resume.publisherTargetVerified === true,
+          "The replacement has not passed public verification.",
+        );
+        const digest = runNew(`sudo -n sha256sum ${receiptPath}`).split(
+          /\s+/,
+        )[0];
+        ensure(
+          digest === j.completed.fence.receiptHash,
+          "The replacement does not hold the verified handoff receipt.",
+        );
+        return handoff.retire(candidate, () =>
+          ssh(previous.ipv4, `${stateTool} fenced`),
+        );
+      }
       throw new Error("Unknown production rollout step.");
-    },
-    async finish(j) {
-      await handoff.verify(j.completed.stage.candidate);
-      ssh(previous.ipv4, `${stateTool} fenced`);
     },
   };
 }
@@ -552,8 +569,17 @@ async function deploy(root, env, revision, gate) {
     gate,
   );
   console.log(
-    "Production replacement verified; the fenced predecessor remains protected.",
+    "Production replacement verified and the previous server deleted.",
   );
+}
+
+export function deploymentDiagnostic(error) {
+  if (
+    error instanceof MultipleProductionHostsError ||
+    error?.cause instanceof MultipleProductionHostsError
+  )
+    return "::error::Hetzner reports multiple production hosts. Check the handoff receipt, DNS and volume ownership before reconciling the inventory.";
+  return deploymentRequestDiagnostic(error);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -570,8 +596,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         ? `Production deployment stopped at ${step}.`
         : "Production deployment stopped.",
     );
-    const requestDiagnostic = deploymentRequestDiagnostic(error);
-    if (requestDiagnostic) console.error(requestDiagnostic);
+    const diagnostic = deploymentDiagnostic(error);
+    if (diagnostic) console.error(diagnostic);
     console.error(
       "Inspect the GitHub deployment record, Hetzner and DNS before retrying or clearing the gate.",
     );

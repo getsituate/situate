@@ -8,7 +8,6 @@ endif::[]
 
 Status:: accepted; the start of the production recovery record is refined by <<adr-0023,ADR-0023>>.
 Date:: 2026-11-19
-Implementation:: Local verification; production cutover and a live production workflow run remain pending.
 
 == Context
 
@@ -18,7 +17,7 @@ link:{architecture-repository-root}/docs/architecture/09-architecture-decisions/
 
 Use a fresh GitHub-hosted runner for each production deployment. Discover live infrastructure in Hetzner as defined in <<adr-0027,ADR-0027>>. Supply credentials from the protected production environment and serialize production jobs. Keep phase results in the job and save one private handoff receipt before detach.
 
-Before the first infrastructure change, create a GitHub deployment record. Mark it successful only after public checks, publication resumption and verification that the protected predecessor remains fenced. If a step fails or the runner exits, stop; do not automatically roll back, resume or retry a write. An unresolved deployment record blocks the next run. The operator inspects Hetzner, DNS, both hosts and the retained handoff receipt, restores a consistent topology, and then marks the record inactive. GitHub records that an operation is unresolved, not the phase to replay.
+Before the first infrastructure change, create a GitHub deployment record. Mark it successful only after public checks, publication resumption and confirmed deletion of the fenced predecessor under <<adr-0027,ADR-0027>>. If a step fails or the runner exits, stop; do not automatically roll back, resume or retry a write. An unresolved deployment record blocks the next run. The operator inspects Hetzner, DNS, the remaining hosts and the retained handoff receipt, restores a consistent topology, and then marks the record inactive. GitHub records that an operation is unresolved, not the phase to replay.
 
 This replaces the automated recovery journal from ADR-0019. The volume, publication safety checks and requirement to verify the replacement before retiring the predecessor are unchanged. A read-only failure before the first infrastructure change need not block a later run.
 

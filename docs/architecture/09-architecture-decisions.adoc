@@ -66,8 +66,8 @@
 |Shared AES-256-GCM for local secrets, data-preserving desktop upgrades and a first iOS submission without the legacy cipher.
 |Accepted; AES writes and desktop migration implemented; native qualification remains
 |link:09-architecture-decisions/ADR-0027-discover-production-hosting-in-hetzner.adoc[ADR-0027]
-|Discover the production host, volume and apex DNS in Hetzner without a separate infrastructure state backend.
-|Accepted; direct API cutover pending
+|Discover production resources in Hetzner and automatically delete the predecessor after public verification.
+|Accepted
 |link:09-architecture-decisions/ADR-0028-bound-live-plugin-resources.adoc[ADR-0028]
 |Bound live buffers, handles and outstanding requests instead of limiting total plugin work.
 |Accepted

@@ -44,7 +44,7 @@ Once continuous deployment is qualified and enabled, normal deployments need no 
 Serialize production deployments without cancelling an active handoff. Coordinate with website and app publishers, and keep a durable operation record so interruption blocks new changes until the outcome is reconciled.
 
 Stage and verify the replacement alongside the serving VM. If Hetzner cannot provision it, leave the serving VM, volume, DNS and publishers unchanged.
-Plan a short maintenance window with exactly one writer authority; this is not a high-availability design. Retain the protected previous VM until a separately approved retirement after public acceptance. Retain the volume and the previous qualified image.
+Plan a short maintenance window with exactly one writer authority; this is not a high-availability design. After public acceptance, delete the fenced predecessor automatically as defined in <<adr-0027,ADR-0027>>. Retain the volume and the previous qualified image.
 A host rollback must serve the latest committed publication state, including releases committed after cutover, or leave traffic paused until that state can be served safely.
 Never rewind the application feed or overwrite published artifacts as part of host recovery.
 
