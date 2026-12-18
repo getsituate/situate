@@ -108,6 +108,7 @@
       }
       dialog.close();
       void window.situateAnalytics?.capture("download_clicked", {
+        platform: "windows",
         version: release.version,
       });
     });
@@ -221,6 +222,7 @@
   link.addEventListener("click", () => {
     if (availableVersion)
       void window.situateAnalytics?.capture("download_clicked", {
+        platform: "macos",
         version: availableVersion,
       });
   });

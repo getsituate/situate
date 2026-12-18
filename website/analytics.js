@@ -12,6 +12,8 @@
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   const lifetime = 180 * 24 * 60 * 60 * 1000;
   const token = window.situateAnalyticsConfig?.token;
+  // Attribute only the static page rendered by the build, never an arbitrary URL.
+  const pagePath = document.currentScript?.dataset.pagePath;
   const panel = document.querySelector("[data-analytics-panel]");
   const settings = document.querySelector("[data-analytics-settings]");
   if (!panel || !settings) return;
@@ -45,6 +47,7 @@
 
   const enabled =
     window.location.origin === origin &&
+    pagePath === location.pathname.replace(/\/index\.html$/, "/") &&
     typeof token === "string" &&
     /^phc_[A-Za-z0-9]{20,200}$/.test(token);
   const allowed = () =>
@@ -82,17 +85,6 @@
     }
     clearIdentity();
     viewed = false;
-  }
-
-  function pagePath() {
-    return [
-      "/",
-      "/product.html",
-      "/privacy.html",
-      "/legal-notice.html",
-    ].includes(location.pathname)
-      ? location.pathname
-      : "/";
   }
 
   function referringDomain() {
@@ -149,8 +141,8 @@
       $process_person_profile: false,
       $geoip_disable: true,
       $host: "getsituate.com",
-      $pathname: pagePath(),
-      $current_url: origin + pagePath(),
+      $pathname: pagePath,
+      $current_url: origin + pagePath,
       $referring_domain: referringDomain(),
       $device_type: ["Desktop", "Mobile", "Tablet"].includes(
         properties.$device_type,
@@ -192,11 +184,12 @@
     }
     if (event.event === "download_clicked") {
       if (
+        !["macos", "windows"].includes(properties.platform) ||
         typeof properties.version !== "string" ||
         !/^[0-9A-Za-z.+-]{1,100}$/.test(properties.version)
       )
         return null;
-      safe.platform = "macos";
+      safe.platform = properties.platform;
       safe.version = properties.version;
     }
     try {
@@ -281,7 +274,7 @@
           save_referrer: false,
           mask_personal_data_properties: true,
           disable_capture_url_hashes: true,
-          get_current_url: () => origin + pagePath(),
+          get_current_url: () => origin + pagePath,
           ip: false,
           debug: false,
           request_batching: false,

@@ -124,7 +124,10 @@ test("only the available artifact link reports a download click", async () => {
   const valid = await load(release);
   valid.click();
   assert.deepEqual(valid.analytics, [
-    { event: "download_clicked", properties: { version: release.version } },
+    {
+      event: "download_clicked",
+      properties: { platform: "macos", version: release.version },
+    },
   ]);
   const unavailable = await load(null);
   unavailable.click();
