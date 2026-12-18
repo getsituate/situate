@@ -10,7 +10,7 @@ fn capture(source: &Source, basis: &mut CaptureBasis) -> Result<WorkspaceRecords
         &source.authorization,
         || false,
         source.data.path(),
-        Some(basis),
+        basis,
     )
     .map(|capture| capture.snapshot.records)
 }

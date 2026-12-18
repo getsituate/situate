@@ -778,6 +778,10 @@ fn streams_and_restores_long_conversation_history_without_truncating_it() {
                 .try_into()
                 .unwrap()
         };
+        let trees = ChatTrees::default();
+        let git_limit = crate::sync_pack::WORKSPACE_STORAGE_BYTES;
+        let initial = trees.git_snapshot(&storage, git_limit).unwrap();
+        assert_eq!(initial.stream_digest().unwrap(), digest(&stream));
         let next = HistoryEntry::new(
             "follow-up",
             Some("done".into()),
@@ -789,6 +793,17 @@ fn streams_and_restores_long_conversation_history_without_truncating_it() {
             .unwrap();
         let mut continued = Vec::new();
         capture_stream(&storage, &mut continued, limit).unwrap();
+        let changed = trees.git_snapshot(&storage, git_limit).unwrap();
+        assert_eq!(changed.stream_digest().unwrap(), digest(&continued));
+        assert!(
+            trees
+                .git_snapshot(&storage, git_limit)
+                .unwrap()
+                .shares_chat(&changed, "garden-log")
+        );
+        let rebuilt = trees.git_snapshot(&storage, limit).unwrap();
+        assert_eq!(rebuilt.digest(), changed.digest());
+        assert!(!rebuilt.shares_chat(&changed, "garden-log"));
         git_tests::check_history_append(&stream, &continued);
         let next = reconstruct_stream(continued.as_slice(), parent.path(), limit).unwrap();
         let receiver = open_records(&restored, "receiver").unwrap();

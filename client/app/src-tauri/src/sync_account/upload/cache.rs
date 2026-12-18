@@ -15,13 +15,6 @@ pub(super) struct Cached {
 
 impl ConversationExport {
     fn copy_verified(&self, staging: &Path) -> io::Result<Option<Self>> {
-        if self.file.is_none() {
-            return Ok(self.trees.clone().map(|trees| Self {
-                file: None,
-                trees: Some(trees),
-                digest: self.digest,
-            }));
-        }
         let mut file = tempfile::tempfile_in(staging)?;
         Ok(self.verify_into(&mut file)?.then_some(Self {
             file: Some(file),
@@ -61,20 +54,21 @@ impl CaptureBasis {
         trees: &sync_portable_conversations::ChatTrees,
     ) -> Result<(WorkspaceRecords, Option<Cached>), PrepareError> {
         let storage = Storage::open(root, scope).map_err(io::Error::other)?;
-        // Git captures compare the actual projection inputs twice. Only
-        // standalone streams need a separate directory inventory.
-        let inputs = git
-            .owner_inputs(&storage, !self.git_chats)
-            .map_err(PrepareError::Content)?;
+        let inputs = git.owner_inputs(&storage).map_err(PrepareError::Content)?;
         let previous = self.owners.as_ref();
+        let limit = ConversationExport::capture_limit(staging)?;
+        // Legacy cursors compare a stream digest, but use the same Git
+        // worktree as new cursors to decide whether those bytes are current.
+        let cached_chat = match previous.and_then(|old| old.conversations.as_ref()) {
+            Some(chat)
+                if !self.git_chats && limit == MAX_STAGED_BYTES && chat.matches(&storage)? =>
+            {
+                chat.copy_verified(staging).ok().flatten()
+            }
+            _ => None,
+        };
         #[cfg(test)]
         open_workspace_tests::before_records();
-        let limit = ConversationExport::capture_limit(staging)?;
-        let cached_chat = previous
-            .filter(|old| limit == MAX_STAGED_BYTES && inputs.same_conversations(&old.inputs))
-            .and_then(|old| old.conversations.as_ref())
-            .filter(|chat| chat.file.is_none() == self.git_chats)
-            .and_then(|chat| chat.copy_verified(staging).ok().flatten());
         let conversations = match cached_chat {
             Some(export) => export,
             None => {
@@ -125,12 +119,9 @@ impl CaptureBasis {
             file_drafts: portable_drafts::capture(root).map_err(PrepareError::Content)?,
         };
         sync_portable_inventory::validate_workspace_inventory(root)?;
-        let after = git
-            .owner_inputs(&storage, !self.git_chats)
-            .map_err(PrepareError::Content)?;
-        let chat_stable = inputs.same_conversations(&after);
+        let after = git.owner_inputs(&storage).map_err(PrepareError::Content)?;
         let plugins_stable = inputs.same_plugins(&after) && plugin_basis.is_some();
-        if (!chat_stable && !records.conversations.matches(&storage)?)
+        if !records.conversations.matches(&storage)?
             || (!plugins_stable
                 && records.plugins != sync_portable_plugins::capture_portable(root)?)
             || records.header != sync_portable_inventory::capture_header(root)?
@@ -139,21 +130,16 @@ impl CaptureBasis {
         {
             return Err(PrepareError::SourceChanged);
         }
-        let conversations = if chat_stable {
-            let chat = &records.conversations;
-            chat.file
-                .as_ref()
-                .map(File::try_clone)
-                .transpose()
-                .ok()
-                .map(|file| ConversationExport {
-                    file,
-                    digest: chat.digest,
-                    trees: chat.trees.clone(),
-                })
-        } else {
-            None
-        };
+        let chat = &records.conversations;
+        let conversations = chat
+            .file
+            .as_ref()
+            .and_then(|file| file.try_clone().ok())
+            .map(|file| ConversationExport {
+                file: Some(file),
+                digest: chat.digest,
+                trees: chat.trees.clone(),
+            });
         let plugins = plugin_basis
             .filter(|_| plugins_stable)
             .map(|basis| (basis, records.plugins.clone()));

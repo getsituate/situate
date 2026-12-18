@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ai_storage::Storage, conversation_history::portable, plugins::portable::Records};
+use crate::{ai_storage::Storage, plugins::portable::Records};
 use cap_fs_ext::DirExt;
 use std::time::SystemTime;
 
@@ -82,24 +82,6 @@ impl Inventory {
         Ok(())
     }
 
-    fn conversations(storage: &Storage) -> io::Result<Self> {
-        let mut inventory = Self::default();
-        if portable::portable_root(storage)?.is_some() {
-            inventory.add(&storage.dir, "conversations".into(), 0)?;
-            for entry in storage.dir.entries()? {
-                let name = entry?.file_name();
-                if name
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .starts_with("attachment-")
-                {
-                    inventory.add(&storage.dir, name.into(), 0)?;
-                }
-            }
-        }
-        Ok(inventory)
-    }
-
     fn plugins(marker: &Dir) -> io::Result<Self> {
         let mut inventory = Self::default();
         if Records::has_packages(marker)? {
@@ -109,21 +91,13 @@ impl Inventory {
     }
 }
 
-/// Physical inputs of the two expensive exports. The ordinary readers remain
-/// authoritative when a complete, no-follow change stamp cannot be obtained.
+/// Optional no-follow evidence for reusing an unchanged plugin export.
 pub struct OwnerInputs {
     binding: Arc<CaptureBinding>,
-    conversations: Option<Inventory>,
     plugins: Option<Inventory>,
 }
 
 impl OwnerInputs {
-    pub fn same_conversations(&self, other: &Self) -> bool {
-        self.binding == other.binding
-            && self.conversations.is_some()
-            && self.conversations == other.conversations
-    }
-
     pub fn same_plugins(&self, other: &Self) -> bool {
         self.binding == other.binding && self.plugins.is_some() && self.plugins == other.plugins
     }
@@ -136,21 +110,12 @@ pub struct PluginBasis {
 }
 
 impl GitHistorySelection {
-    pub fn owner_inputs(
-        &self,
-        storage: &Storage,
-        include_conversation_stream: bool,
-    ) -> Result<OwnerInputs> {
+    pub fn owner_inputs(&self, storage: &Storage) -> Result<OwnerInputs> {
         if dir_identity(&storage.dir)? != self.binding.marker {
             return Err(ContentError::Busy);
         }
         Ok(OwnerInputs {
             binding: self.binding.clone(),
-            conversations: if include_conversation_stream {
-                Inventory::conversations(storage).ok()
-            } else {
-                None
-            },
             plugins: Inventory::plugins(&storage.dir).ok(),
         })
     }

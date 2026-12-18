@@ -168,10 +168,14 @@ pub(super) fn choose_source(
         kind: ResolutionKind::PluginChoice,
         partial_base: None,
     };
-    let snapshot =
-        WorkspaceSnapshot::capture(&source, session.authorization.workspace_id(), private)
-            .map_err(PrepareError::Content)
-            .map_err(capture_error)?;
+    let snapshot = WorkspaceSnapshot::capture_with_chats(
+        &source,
+        session.authorization.workspace_id(),
+        private,
+        session.authorization.chat_trees(),
+    )
+    .map_err(PrepareError::Content)
+    .map_err(capture_error)?;
     with_current(session, binding, &checkpoint, capture, |root, _, store| {
         store
             .record_workspace(&snapshot)

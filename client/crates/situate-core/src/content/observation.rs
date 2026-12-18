@@ -1,59 +1,137 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-// A detached index never reads the repository's index, attributes or ignore files.
-// Only the no-follow scanner supplies paths, modes and already hashed bytes.
-pub(super) struct Scan {
+pub(super) fn snapshot_tree(repo: &Repository, dir: &Dir) -> Result<Oid> {
+    let mut scan = Scan::new(git2::Index::new()?);
+    scan.walk(dir, "", Some(repo))?;
+    scan.write_tree(repo)
+}
+
+struct Scan {
     index: git2::Index,
-    pub directories: BTreeSet<String>,
-    pub blobs: HashMap<String, CachedBlob>,
+    directories: BTreeSet<String>,
+    roots: BTreeSet<String>,
 }
 
 impl Scan {
-    pub fn new() -> Result<Self> {
-        Ok(Self {
-            index: git2::Index::new()?,
+    fn new(index: git2::Index) -> Self {
+        Self {
+            index,
             directories: BTreeSet::new(),
-            blobs: HashMap::new(),
-        })
+            roots: BTreeSet::new(),
+        }
     }
 
-    pub fn stage(&mut self, path: &str, id: Oid, mode: i32) -> Result<()> {
-        self.index.add(&git2::IndexEntry {
-            path: path.as_bytes().to_vec(),
-            id,
-            mode: mode as u32,
-            ctime: git2::IndexTime::new(0, 0),
-            mtime: git2::IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            uid: 0,
-            gid: 0,
-            file_size: 0,
-            flags: 0,
-            flags_extended: 0,
-        })?;
+    // Git omits empty directories and stops at nested repositories. When
+    // Git cannot enumerate the tree safely, stage admitted files here too.
+    fn walk(&mut self, dir: &Dir, prefix: &str, full: Option<&Repository>) -> Result<bool> {
+        for entry in dir.entries()? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                if full.is_none() {
+                    return Ok(false);
+                }
+                continue;
+            };
+            let kind = entry.file_type()?;
+            if full.is_none()
+                && (name.eq_ignore_ascii_case(".gitattributes")
+                    || (name.eq_ignore_ascii_case(".gitignore") && !kind.is_file())
+                    || (!prefix.is_empty() && name.eq_ignore_ascii_case(".git"))
+                    || (prefix.is_empty() && name.starts_with('!'))
+                    || !(kind.is_file() || kind.is_dir() || kind.is_symlink()))
+            {
+                return Ok(false);
+            }
+            if prefix == ".situate/" && name != "working-method.md" {
+                continue;
+            }
+            if full.is_none() && !prefix.is_empty() && !kind.is_dir() {
+                continue;
+            }
+            let path = format!("{prefix}{name}");
+            if paths::validate_tree_path(&path, kind.is_dir()).is_err()
+                || crate::ignored_files::is_ignored(&name)
+            {
+                if path == ".situate" {
+                    return Err(ContentError::InvalidPath);
+                }
+                if full.is_none() && kind.is_dir() && !prefix.is_empty() {
+                    return Ok(false);
+                }
+                continue;
+            }
+            if full.is_none() && prefix.is_empty() && name != ".situate" {
+                self.roots.insert(name.clone());
+            }
+            if kind.is_dir() {
+                self.directories.insert(path.clone());
+                if !self.walk(&child_dir(dir, &name)?, &format!("{path}/"), full)? {
+                    return Ok(false);
+                }
+            } else if let Some(repo) = full
+                && kind.is_file()
+            {
+                self.file(repo, dir, &name, &path)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn file(&mut self, repo: &Repository, dir: &Dir, name: &str, path: &str) -> Result<()> {
+        let mut options = OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No).nonblock(true);
+        let mut file = dir.open_with(name, &options)?;
+        let metadata = file.metadata()?;
+        let (id, mode) = snapshot_open_blob(repo, &mut file)?;
+        if FileStamp::read(&metadata)? != FileStamp::read(&dir.symlink_metadata(name)?)? {
+            return Err(ContentError::Busy);
+        }
+        self.index
+            .add(&git_worktree::entry(path, &metadata, id, mode))?;
         Ok(())
     }
 
-    pub fn status_tree(
-        &self,
-        repo: &Repository,
-        parent: &git2::Tree<'_>,
-        previous: &ObservationCache,
-    ) -> Result<Oid> {
-        if previous.scanned_tree == Some(parent.id()) && previous.directories == self.directories {
-            let status = repo.diff_tree_to_index(Some(parent), Some(&self.index), None)?;
-            if status.deltas().len() == 0 {
-                return Ok(parent.id());
+    fn apply(&mut self, repo: &Repository, root: &Dir, diff: &git2::Diff<'_>) -> Result<()> {
+        for delta in diff.deltas() {
+            let new = delta.new_file();
+            let Some(path) = new
+                .path_bytes()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            else {
+                continue;
+            };
+            let Ok(parts) = validate_path(path) else {
+                continue;
+            };
+            if parts
+                .iter()
+                .any(|name| crate::ignored_files::is_ignored(name))
+            {
+                continue;
             }
+            if !matches!(
+                new.mode(),
+                git2::FileMode::Blob | git2::FileMode::BlobExecutable
+            ) {
+                if self.index.get_path(Path::new(path), 0).is_some() {
+                    self.index.remove(Path::new(path), 0)?;
+                }
+                continue;
+            }
+            let (name, parents) = parts.split_last().ok_or(ContentError::InvalidPath)?;
+            let mut dir = root.try_clone()?;
+            for parent in parents {
+                dir = child_dir(&dir, parent)?;
+            }
+            self.file(repo, &dir, name, path)?;
         }
-        self.write_tree(repo)
+        Ok(())
     }
 
     // Git's index omits empty directories. Preserve those legacy entries and use
     // the same non-freshening object writer as single-file edits on Windows.
-    pub fn write_tree(&self, repo: &Repository) -> Result<Oid> {
+    fn write_tree(&self, repo: &Repository) -> Result<Oid> {
         let mut trees = BTreeMap::new();
         trees.insert(String::new(), repo.treebuilder(None)?);
         for path in &self.directories {
@@ -89,9 +167,82 @@ impl Scan {
 #[derive(Default)]
 pub(super) struct ObservationCache {
     pub durable_head: std::cell::Cell<Option<Oid>>,
-    pub scanned_tree: Option<Oid>,
-    pub directories: BTreeSet<String>,
-    pub blobs: HashMap<String, CachedBlob>,
+    worktree: Option<Worktree>,
+}
+
+struct Worktree {
+    status: Repository,
+    tree: Oid,
+    directories: BTreeSet<String>,
+    roots: BTreeSet<String>,
+}
+
+impl ObservationCache {
+    pub fn snapshot(&mut self, repo: &Repository, root: &Dir) -> Result<Oid> {
+        // A failed observation can leave a partly updated index. Only reuse
+        // the index and its tree together after a successful refresh.
+        let previous = self.worktree.take();
+        let workdir = repo
+            .path()
+            .parent()
+            .and_then(Path::parent)
+            .ok_or(ContentError::InvalidPath)?;
+
+        // Plugin histories can be separate from their content directories.
+        if same_file::Handle::from_path(workdir)?
+            != same_file::Handle::from_file(root.try_clone()?.into_std_file())?
+            || repo.path().join("info/attributes").try_exists()?
+        {
+            return snapshot_tree(repo, root);
+        }
+        let mut worktree = if let Some(cache) = previous {
+            cache
+        } else {
+            let status = git_worktree::open(repo.path(), workdir)?;
+            // Plugin data stores keep their refs here but their blobs in the workspace.
+            status.set_odb(&repo.odb()?)?;
+
+            Worktree {
+                status,
+                tree: Oid::ZERO_SHA1,
+                directories: BTreeSet::new(),
+                roots: BTreeSet::new(),
+            }
+        };
+        let mut scan = Scan::new(worktree.status.index()?);
+        if !scan.walk(root, "", None)? {
+            return snapshot_tree(repo, root);
+        }
+        let mut options = git_worktree::status_options();
+        options.pathspec(WORKING_METHOD_PATH);
+        // Literal roots exclude managed state. Include vanished roots for deletions.
+        for name in scan.roots.union(&worktree.roots) {
+            options.pathspec(name.as_str());
+        }
+        let diff = worktree
+            .status
+            .diff_index_to_workdir(Some(&scan.index), Some(&mut options))
+            .map_err(io::Error::other)?;
+        if diff
+            .deltas()
+            .any(|delta| delta.status() == git2::Delta::Unreadable)
+        {
+            return snapshot_tree(repo, root);
+        }
+        if worktree.tree.is_zero()
+            || worktree.directories != scan.directories
+            || diff.deltas().len() != 0
+        {
+            scan.apply(repo, root, &diff)?;
+            worktree.tree = scan.write_tree(repo)?;
+        }
+        drop(diff);
+        let tree = worktree.tree;
+        worktree.roots = scan.roots;
+        worktree.directories = scan.directories;
+        self.worktree = Some(worktree);
+        Ok(tree)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,13 +266,6 @@ impl FileStamp {
         // Reuse requires file identity and change time, not just a restorable modification time.
         self.identity.is_some() && self == other
     }
-}
-
-#[derive(Clone)]
-pub(super) struct CachedBlob {
-    pub stamp: FileStamp,
-    pub oid: Oid,
-    pub mode: i32,
 }
 
 impl ContentStore {
@@ -307,6 +451,124 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worktree_status_tracks_ignored_additions_and_deleted_roots_literally() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        std::fs::create_dir(path.join(".situate")).unwrap();
+        let mut store = ContentStore::open(path).unwrap();
+        std::fs::write(path.join(".gitignore"), "ignored/\n*.md\n").unwrap();
+        std::fs::create_dir(path.join("ignored")).unwrap();
+        std::fs::write(path.join("ignored/new.md"), b"one\r\n").unwrap();
+        std::fs::write(path.join("[note].md"), b"literal").unwrap();
+        std::fs::write(path.join(WORKING_METHOD_PATH), b"instructions").unwrap();
+        std::fs::write(path.join(".situate/private"), b"local").unwrap();
+        let revision = store.record_external_changes().unwrap();
+        assert_eq!(
+            store.read_revision("ignored/new.md", &revision).unwrap(),
+            b"one\r\n"
+        );
+        assert_eq!(
+            store.read_revision("[note].md", &revision).unwrap(),
+            b"literal"
+        );
+        assert_eq!(
+            store.read_revision(WORKING_METHOD_PATH, &revision).unwrap(),
+            b"instructions"
+        );
+        let index = store
+            .observations
+            .worktree
+            .as_ref()
+            .unwrap()
+            .status
+            .index()
+            .unwrap();
+        assert!(index.get_path(Path::new(".situate/private"), 0).is_none());
+        std::fs::write(path.join("ignored/new.md"), b"two\r\n").unwrap();
+        let next = store.record_external_changes().unwrap();
+        assert_eq!(
+            store.read_revision("ignored/new.md", &next).unwrap(),
+            b"two\r\n"
+        );
+        std::fs::remove_dir_all(path.join("ignored")).unwrap();
+        std::fs::remove_file(path.join("[note].md")).unwrap();
+        let deleted = store.record_external_changes().unwrap();
+        assert!(store.read_revision("[note].md", &deleted).is_err());
+        assert!(store.read_revision("ignored/new.md", &deleted).is_err());
+        assert!(index.get_path(Path::new("ignored/new.md"), 0).is_none());
+    }
+
+    #[test]
+    fn external_files_keep_raw_bytes_and_ignore_nested_git_controls() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        std::fs::create_dir(path.join(".situate")).unwrap();
+        let mut store = ContentStore::open(path).unwrap();
+        let disk_index = store.repo.path().join("index");
+        std::fs::write(&disk_index, b"not a Git index").unwrap();
+        std::fs::write(path.join(".gitignore"), "nested/\n").unwrap();
+        std::fs::write(path.join(".gitattributes"), "*.md text eol=lf\n").unwrap();
+        std::fs::create_dir_all(path.join("nested/.git")).unwrap();
+        std::fs::write(path.join("nested/.git/config"), "private").unwrap();
+        std::fs::write(path.join("nested/note.md"), b"one\r\ntwo\r\n").unwrap();
+        std::fs::write(path.join(".situate/private"), "private").unwrap();
+        let id = store.record_external_changes().unwrap();
+        assert_eq!(
+            store.read_revision("nested/note.md", &id).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        let tree = git_storage::file_head(&store.repo)
+            .unwrap()
+            .peel_to_tree()
+            .unwrap();
+        assert!(tree.get_path(Path::new("nested/.git")).is_err());
+        assert!(tree.get_path(Path::new(".situate/private")).is_err());
+        drop(tree);
+        std::fs::write(path.join("nested/note.md"), b"two\r\none\r\n").unwrap();
+        let next = store.record_external_changes().unwrap();
+        assert_eq!(
+            store.read_revision("nested/note.md", &next).unwrap(),
+            b"two\r\none\r\n"
+        );
+        drop(store);
+        assert_eq!(
+            ContentStore::open(path)
+                .unwrap()
+                .record_external_changes()
+                .unwrap(),
+            next
+        );
+        assert_eq!(std::fs::read(disk_index).unwrap(), b"not a Git index");
+    }
+
+    #[test]
+    fn replacing_an_indexed_file_with_a_directory_and_back_preserves_empty_trees() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".situate")).unwrap();
+        let path = root.path().join("item");
+        std::fs::write(&path, "original").unwrap();
+        let mut store = ContentStore::open(root.path()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("child"), "new").unwrap();
+        let nested = store.record_external_changes().unwrap();
+        assert_eq!(store.read_revision("item/child", &nested).unwrap(), b"new");
+        std::fs::remove_file(path.join("child")).unwrap();
+        let empty = store.record_external_changes().unwrap();
+        let tree = git_storage::file_head(&store.repo)
+            .unwrap()
+            .peel_to_tree()
+            .unwrap();
+        assert_eq!(tree.get_name("item").unwrap().filemode(), 0o040000);
+        drop(tree);
+        std::fs::remove_dir(&path).unwrap();
+        assert_ne!(store.record_external_changes().unwrap(), empty);
+        std::fs::write(&path, "restored").unwrap();
+        let restored = store.record_external_changes().unwrap();
+        assert_eq!(store.read_revision("item", &restored).unwrap(), b"restored");
+    }
+
+    #[test]
     fn selected_versions_are_retained_without_observing_unrelated_files() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join(".situate")).unwrap();
@@ -470,7 +732,17 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let deleted = store.record_external_changes().unwrap();
         assert!(store.read_revision("note.md", &deleted).is_err());
-        assert!(!store.observations.blobs.contains_key("note.md"));
+        assert!(
+            store
+                .observations
+                .worktree
+                .as_ref()
+                .unwrap()
+                .status
+                .index()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

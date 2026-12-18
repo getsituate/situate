@@ -25,9 +25,9 @@ mod import_batch;
 pub(crate) use import_batch::read_direct_source;
 pub use import_batch::{CreateBatchOutcome, CreatedFile, PreparedFile, is_batch_manifest_path};
 mod paths;
+use paths::validate_history_path as validate_path;
 pub use paths::{WORKING_METHOD_PATH, validate_portable_path, validate_provider_path};
 pub(crate) use paths::{sync_name_key, validate_sync_name};
-use paths::{technical, validate_history_path as validate_path};
 
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
 use cap_std::{
@@ -169,6 +169,7 @@ struct Review {
 mod agent_tools;
 pub use agent_tools::{ExactEdit, apply_exact_edits};
 pub(crate) mod git_storage;
+pub(crate) mod git_worktree;
 mod history;
 #[cfg(test)]
 mod history_limits_tests;
@@ -176,6 +177,7 @@ mod history_records;
 mod lineage;
 mod live_references;
 mod observation;
+use observation::snapshot_tree;
 #[cfg(test)]
 mod operation_tests;
 mod operations;
@@ -894,19 +896,8 @@ impl ContentStore {
     }
 
     fn record_snapshot(&mut self, message: &str) -> Result<String> {
-        let mut scan = observation::Scan::new()?;
-        scan_directory(
-            &self.repo,
-            &self.root,
-            "",
-            &self.observations.blobs,
-            &mut scan,
-        )?;
-        let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
-        let tree_id = scan.status_tree(&self.repo, &parent.tree()?, &self.observations)?;
-        self.observations.blobs = scan.blobs;
-        self.observations.directories = scan.directories;
-        self.observations.scanned_tree = Some(tree_id);
+        let parent = git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let tree_id = self.observations.snapshot(&self.repo, &self.root)?;
         let tree = self.repo.find_tree(tree_id)?;
         if parent.tree_id() == tree_id {
             self.sync_observed_history()?;
@@ -1414,88 +1405,7 @@ fn replace_tree_entry(
     }
     git_storage::write_tree(repo, &mut builder)
 }
-fn snapshot_tree(repo: &Repository, dir: &Dir) -> Result<Oid> {
-    let mut scan = observation::Scan::new()?;
-    scan_directory(repo, dir, "", &HashMap::new(), &mut scan)?;
-    scan.write_tree(repo)
-}
 
-fn scan_directory(
-    repo: &Repository,
-    dir: &Dir,
-    prefix: &str,
-    previous: &HashMap<String, observation::CachedBlob>,
-    scan: &mut observation::Scan,
-) -> Result<()> {
-    for entry in dir.entries()? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let path = format!("{prefix}{name}");
-        let instruction_directory = prefix.is_empty() && name == ".situate";
-        if (prefix == ".situate/" && name != "working-method.md")
-            || (technical(&name) && !instruction_directory)
-            || crate::ignored_files::is_ignored(&name)
-        {
-            continue;
-        }
-        let kind = entry.file_type()?;
-        if instruction_directory && !kind.is_dir() {
-            return Err(ContentError::InvalidPath);
-        }
-        if paths::validate_tree_path(&path, kind.is_dir()).is_err()
-            || !(kind.is_file() || kind.is_dir())
-        {
-            continue;
-        }
-        if kind.is_dir() {
-            scan.directories.insert(path.clone());
-            scan_directory(
-                repo,
-                &child_dir(dir, &name)?,
-                &format!("{path}/"),
-                previous,
-                scan,
-            )?;
-        } else if kind.is_file() {
-            if let Some(cached) = previous.get(&path) {
-                let stamp = observation::FileStamp::read(&dir.symlink_metadata(&name)?)?;
-                if cached.stamp.reusable(&stamp) {
-                    // Reusing retained bytes does not authorize reading the current file.
-                    scan.stage(&path, cached.oid, cached.mode)?;
-                    scan.blobs.insert(path, cached.clone());
-                    continue;
-                }
-            }
-            let mut options = OpenOptions::new();
-            options.read(true).follow(FollowSymlinks::No).nonblock(true);
-            let mut file = dir.open_with(&name, &options)?;
-            let stamp = observation::FileStamp::read(&file.metadata()?)?;
-            let (blob, mode) = match previous.get(&path) {
-                Some(cached) if cached.stamp.reusable(&stamp) => (cached.oid, cached.mode),
-                _ => {
-                    let observed = snapshot_open_blob(repo, &mut file)?;
-                    if !stamp.reusable(&observation::FileStamp::read(&file.metadata()?)?) {
-                        scan.stage(&path, observed.0, observed.1)?;
-                        continue;
-                    }
-                    observed
-                }
-            };
-            scan.blobs.insert(
-                path.clone(),
-                observation::CachedBlob {
-                    stamp,
-                    oid: blob,
-                    mode,
-                },
-            );
-            scan.stage(&path, blob, mode)?;
-        }
-    }
-    Ok(())
-}
 fn sync_tree(dir: &Dir) -> Result<()> {
     let mut batch = crate::durable_storage::SyncBatch::default();
     sync_tree_in_batch(dir, &mut batch)?;

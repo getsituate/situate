@@ -104,7 +104,7 @@ impl OpenSession<'_> {
             self.authorization,
             self.quit_pending,
             &std::env::temp_dir(),
-            Some(basis),
+            basis,
         )
     }
 }

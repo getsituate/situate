@@ -21,6 +21,16 @@ File merges have two Git parents. The receiver checks the result against both br
 
 The workspace binds plugin source revisions to a particular installation of a package. Package selectors identify their own revisions in the shared object database. Transferring a revision preserves its Git ID, not the compression or file layout of an earlier repository.
 
+==== Detecting local changes
+
+The core compares the working directory with an in-memory Git index. Each index belongs to one open store. A copy or a reopened store builds its own index; an index file in the workspace cannot supply trusted paths or object IDs. Git reports candidates, including ignored and untracked files. The owner applies Situate's path rules and reads the bytes to commit without following links.
+
+For ordinary files the core also checks the directory layout. Git's index omits empty directories, but workspace history preserves them. Where Git traversal could skip files or transform their contents, for example in a nested repository or under custom attributes, the core reads the admitted files directly.
+
+On macOS, local checkpoints and synchronization share the conversation index. It tracks the physical journal as one file even when the commit splits it into several pages. A change to a journal, its metadata or its archive flag selects the chat for validation. A change to the set of chat directories also requires a membership check, so a partially created chat cannot disappear from the result. Attachments and plugin packages have separate integrity checks.
+
+Git status may inspect unchanged files. It neither proves that a capture is still current nor authorizes a publication. The client rechecks the workspace binding, file history and owner records before accepting the capture.
+
 ==== Transfer and protection boundaries
 
 Both the Git profile and the earlier <<adr-0015,export profile>> use client-encrypted Git packs and encrypted revision manifests. An update can reference ciphertext already published in the same workspace and key epoch. Its manifest still lists everything needed to restore the current workspace and retained history without contacting another device.

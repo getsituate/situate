@@ -109,6 +109,86 @@ fn wide_chat_tree_reuses_verified_records_after_a_single_addition() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn git_status_tracks_the_bound_folder_without_inheriting_workspace_rules() {
+    let source = Fixture::new();
+    let storage = source.storage();
+    let chats = source.chat.parent().unwrap();
+    let trees = ChatTrees::default();
+    let capture = || trees.git_snapshot(&storage, STREAM_LIMIT);
+    let status = |expected: &[&str]| assert_eq!(trees.tracked_files(), expected);
+    let original = capture().unwrap();
+    status(&[
+        "retained/archive.json",
+        "retained/history.jsonl",
+        "retained/metadata.json",
+    ]);
+    fs::write(chats.join(".gitignore"), "*\n").unwrap();
+    fs::write(chats.join(".gitattributes"), "* text eol=lf\n").unwrap();
+    storage.create_conversation("another", "Another").unwrap();
+    let added = capture().unwrap();
+    assert_ne!(original.tree, added.tree);
+    assert!(added.shares_chat(&original, "retained"));
+    assert_eq!(added.stream_digest().unwrap(), snapshot(&storage).1);
+    fs::remove_file(source.chat.join("archive.json")).unwrap();
+    let archived = capture().unwrap();
+    assert_ne!(archived.tree, added.tree);
+    assert_eq!(archived.stream_digest().unwrap(), snapshot(&storage).1);
+    storage.set_conversation_archived("retained", true).unwrap();
+    let changed = capture().unwrap();
+    assert_ne!(changed.tree, archived.tree);
+    assert_eq!(changed.stream_digest().unwrap(), snapshot(&storage).1);
+    fs::remove_file(source.chat.join("archive.json")).unwrap();
+    storage.delete_conversation("another").unwrap();
+    let deleted = capture().unwrap();
+    assert_eq!(deleted.stream_digest().unwrap(), snapshot(&storage).1);
+    status(&["retained/history.jsonl", "retained/metadata.json"]);
+    let index = deleted.open().unwrap().path().join("index");
+    assert!(!index.exists());
+    fs::write(&index, b"broken index").unwrap();
+    let retained = capture().unwrap();
+    assert!(retained.shares_chat(&deleted, "retained"));
+    storage.set_conversation_archived("retained", true).unwrap();
+    assert_ne!(capture().unwrap().tree, deleted.tree);
+    assert_eq!(fs::read(index).unwrap(), b"broken index");
+    assert!(!chats.join(".git").exists());
+    assert!(!source.root.path().join(".git").exists());
+    let other = Fixture::new();
+    let switched = trees.git_snapshot(&other.storage(), STREAM_LIMIT).unwrap();
+    assert_eq!(switched.tree, original.tree);
+    assert!(!switched.shares_chat(&original, "retained"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn status_rejects_replaced_records_and_rebuilds_after_repair() {
+    use std::os::unix::fs::symlink;
+    let source = Fixture::new();
+    let storage = source.storage();
+    let trees = ChatTrees::default();
+    let capture = || trees.git_snapshot(&storage, STREAM_LIMIT);
+    let original = capture().unwrap();
+    let journal = source.chat.join("history.jsonl");
+    let other = source.root.path().join("outside");
+    fs::rename(&journal, &other).unwrap();
+    symlink(&other, &journal).unwrap();
+    assert!(capture().is_err());
+    fs::rename(&other, &journal).unwrap();
+    assert_eq!(capture().unwrap().tree, original.tree);
+    let modified = journal.metadata().unwrap().modified().unwrap();
+    fs::write(&journal, vec![b'x'; HISTORY.len()]).unwrap();
+    fs::File::open(&journal)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert!(capture().is_err());
+    fs::write(&journal, HISTORY).unwrap();
+    assert_eq!(capture().unwrap().tree, original.tree);
+    fs::create_dir(source.chat.with_file_name("partial")).unwrap();
+    assert!(capture().is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn projecting_one_chat_reuses_the_other_verified_git_subtrees() {
     let source = Fixture::new();
     let storage = source.storage();

@@ -2,16 +2,18 @@ use super::*;
 use crate::{content::GitHistoryReader, conversation_history::portable::identities};
 use std::sync::Mutex;
 
-/// The scratch ODB and its input stamps never authorize a workspace update.
+#[path = "worktree.rs"]
+mod worktree;
+
+/// The private Git index and scratch objects cannot authorize a workspace update.
 #[derive(Clone, Default)]
 pub struct ChatTrees(Arc<Mutex<Option<Index>>>);
 
 struct Index {
     snapshot: ChatSnapshot,
-    inputs: BTreeMap<String, Input>,
+    worktree: Option<worktree::Worktree>,
     images: BTreeMap<String, [Stamp; 2]>,
-    mapped: bool,
-    initialized: bool,
+    directory: Option<(u64, u64, i64, i64, u32)>,
     limit: u64,
     allocated: u64,
 }
@@ -47,60 +49,6 @@ impl Stamp {
             modified: file.modified()?.into_std(),
             length: file.len(),
         })
-    }
-}
-
-#[derive(PartialEq, Eq)]
-struct Input {
-    metadata: Stamp,
-    history: Stamp,
-    archive: Option<Stamp>,
-}
-
-impl Input {
-    fn read(root: &Dir, name: &str) -> io::Result<Self> {
-        use cap_fs_ext::DirExt;
-        let dir = root.open_dir_nofollow(name)?;
-        let archive = match Stamp::read(&dir, super::super::super::ARCHIVE) {
-            Ok(stamp) => Some(stamp),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        Ok(Self {
-            metadata: Stamp::read(&dir, "metadata.json")?,
-            history: Stamp::read(&dir, "history.jsonl")?,
-            archive,
-        })
-    }
-
-    fn status(root: &Dir, ids: &[String]) -> io::Result<Vec<Self>> {
-        let read = |chunk: &[String]| {
-            chunk
-                .iter()
-                .map(|id| Self::read(root, id))
-                .collect::<io::Result<Vec<_>>>()
-        };
-        if ids.len() < 1024 {
-            return read(ids);
-        }
-        // Keep the Git order while bounding concurrent metadata I/O.
-        std::thread::scope(|scope| {
-            let workers = ids
-                .chunks(ids.len().div_ceil(4))
-                .map(|chunk| scope.spawn(move || read(chunk)))
-                .collect::<Vec<_>>();
-            let mut status = Vec::with_capacity(ids.len());
-            for worker in workers {
-                status.extend(worker.join().map_err(|_| invalid())??);
-            }
-            Ok(status)
-        })
-    }
-
-    fn length(&self) -> u64 {
-        self.metadata.length
-            + self.history.length
-            + self.archive.as_ref().map_or(0, |file| file.length)
     }
 }
 
@@ -148,13 +96,30 @@ impl<'a> Store<'a> {
         Ok(Self {
             repo,
             root: builder(repo)?,
-            chats: directory("chats", old.inputs.len())?,
+            chats: directory("chats", old.snapshot.verified.chats.len())?,
             attachments: directory("attachments", old.images.len())?,
         })
     }
 }
 
 impl ChatTrees {
+    #[cfg(test)]
+    pub(crate) fn tracked_files(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .worktree
+            .as_ref()
+            .unwrap()
+            .index()
+            .unwrap()
+            .iter()
+            .map(|file| String::from_utf8(file.path).unwrap())
+            .collect()
+    }
+
     pub fn capture(
         &self,
         storage: &Storage,
@@ -181,32 +146,72 @@ impl ChatTrees {
     ) -> io::Result<ChatSnapshot> {
         let mut slot = self.0.lock().map_err(|_| invalid())?;
         let root = portable_root(storage)?;
-        let ids = view_ids(root.as_ref())?;
-        let status = match root.as_ref().zip(ids.as_ref()) {
-            Some((dir, ids)) => {
-                let identities = identities::Identities::read(dir, ids)?;
-                let status = Input::status(dir, ids)?;
-                if output == Output::Git
-                    && !identities.is_mapped()
-                    && let Some(old) = slot.as_ref()
-                    && old.initialized
-                    && !old.mapped
-                    && old.snapshot.git
-                    && old.limit == limit
-                    && old.inputs.iter().eq(ids.iter().zip(&status))
-                    && old.images.iter().all(|(id, stamps)| {
-                        image_input(storage, id).is_ok_and(|new| &new == stamps)
-                    })
-                {
-                    return Ok(old.snapshot.clone());
-                }
-                Some((identities, status))
+        let directory = root
+            .as_ref()
+            .map(|dir| {
+                situate_host::fs::file_change_identity(&dir.dir_metadata()?).ok_or_else(invalid)
+            })
+            .transpose()?;
+        let mut prior = slot.take().filter(|old| old.allocated < limit);
+        if let Some(old) = &prior {
+            match (&old.worktree, &root) {
+                (Some(worktree), Some(dir)) if worktree.matches(dir)? => (),
+                (None, None) => (),
+                _ => prior = None,
             }
-            None => None,
+        }
+        // Git does not track empty directories. Check membership on initial
+        // binding and after structural changes, not for individual messages.
+        let mut ids = None;
+        let mut identities = identities::Identities::default();
+        if let Some(dir) = &root {
+            let aliases = match dir.symlink_metadata(identities::ALIASES) {
+                Ok(_) => true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
+            if aliases || prior.as_ref().is_none_or(|old| old.directory != directory) {
+                let names = portable_ids(dir, MAX_CONVERSATIONS)?;
+                identities = identities::Identities::read(dir, &names)?;
+                ids = Some(names);
+            }
+        }
+        if identities.is_mapped() {
+            prior = None;
+        }
+        let mut changes = match prior.as_ref().and_then(|old| old.worktree.as_ref()) {
+            Some(worktree) => worktree.changes()?,
+            None => Default::default(),
         };
-        // Bound unreachable objects from edits. A live upload may still own
-        // the old ODB, so rotate rather than pruning it in place.
-        let prior = slot.take().filter(|index| index.allocated < limit);
+        if let Some(ids) = &ids {
+            if let Some(old) = &prior {
+                let chats = &old.snapshot.verified.chats;
+                changes.extend(ids.iter().filter(|id| !chats.contains_key(*id)).cloned());
+                changes.extend(
+                    chats
+                        .keys()
+                        .filter(|id| ids.binary_search(id).is_err())
+                        .cloned(),
+                );
+            } else {
+                changes.extend(ids.iter().cloned());
+            }
+        }
+        if let Some(old) = &prior
+            && output == Output::Git
+            && old.snapshot.git
+            && old.limit == limit
+            && changes.is_empty()
+            && old
+                .images
+                .iter()
+                .all(|(id, stamps)| image_input(storage, id).is_ok_and(|new| &new == stamps))
+        {
+            let current = old.snapshot.clone();
+            *slot = prior;
+            return Ok(current);
+        }
+
         let (repo, objects, backing, mut allocated) = match &prior {
             Some(index) => (
                 index.snapshot.open()?,
@@ -249,32 +254,37 @@ impl ChatTrees {
         };
 
         let mut store = Store::resume(&repo, prior.as_ref())?;
-        store.initialize(ids.is_some())?;
+        store.initialize(root.is_some())?;
         let mut budget = usize::try_from(limit).unwrap_or(usize::MAX);
-        let mut inputs = BTreeMap::new();
         let mut images = BTreeMap::new();
-        let mut mapped = false;
         let mut references = Attachments::new();
         let mut verified = VerifiedChats::default();
-        if let (Some(root), Some(ids), Some((identities, status))) =
-            (root.as_ref(), ids.as_ref(), status)
-        {
-            mapped = identities.is_mapped();
-            for (physical, input) in ids.iter().zip(status) {
+        let mut worktree = prior.as_mut().and_then(|old| old.worktree.take());
+        if let Some(root) = root.as_ref() {
+            if worktree.is_none() {
+                worktree = Some(worktree::Worktree::open(storage, root, objects.path())?);
+            }
+            let current = worktree.as_ref().ok_or_else(invalid)?;
+            let mut index = current.take_index()?;
+            if let Some(old) = &prior {
+                verified.chats = old.snapshot.verified.chats.clone();
+            }
+            for physical in &changes {
                 let id = identities.wire(physical);
-                if let Some(known) = prior
+                if ids
                     .as_ref()
-                    .filter(|old| !mapped && !old.mapped && old.inputs.get(id) == Some(&input))
-                    .and_then(|old| old.snapshot.verified.chats.get(id))
+                    .is_some_and(|ids| ids.binary_search(physical).is_err())
                 {
-                    merge_references(&mut references, &known.references)?;
-                    budget = budget
-                        .checked_sub(input.length() as usize)
-                        .ok_or_else(too_large)?;
-                    verified.chats.insert(id.to_owned(), known.clone());
-                } else {
-                    let mut chat = Chat::read(root, physical, &mut budget)?;
-                    if mapped {
+                    if verified.chats.remove(id).is_some() {
+                        index
+                            .remove_dir(std::path::Path::new(physical), 0)
+                            .map_err(io::Error::other)?;
+                        store.chats.remove(id).map_err(io::Error::other)?;
+                    }
+                    continue;
+                }
+                worktree::stage(&mut index, root, physical, &mut budget, |chat, hash| {
+                    if identities.is_mapped() {
                         identities::reidentify(&mut chat.metadata, |id| {
                             identities.wire(id).to_owned()
                         })?;
@@ -284,36 +294,39 @@ impl ChatTrees {
                     store.chat(id, &chat.metadata, chat.archive, |pages| {
                         let mut lines = Lines::new(&mut chat.history, chat.length);
                         while let Some(line) = lines.next()? {
+                            hash.update(line);
                             pages.write_all(line)?;
                         }
                         Ok(())
-                    })?;
-                    let oid = store
-                        .chats
-                        .get(id)
-                        .map_err(io::Error::other)?
-                        .ok_or_else(invalid)?
-                        .id();
-                    let checked = read_record(
-                        &repo,
-                        id,
-                        oid,
-                        &mut BoundedWriter {
-                            out: io::sink(),
-                            remaining: limit,
-                        },
-                        Projection::VerifyPortable,
-                        None,
-                    )?;
-                    merge_references(&mut references, &checked.references)?;
-                    verified.chats.insert(id.to_owned(), checked);
-                    if Input::read(root, physical)? != input {
-                        return Err(io::ErrorKind::WouldBlock.into());
-                    }
-                }
-                if inputs.insert(id.to_owned(), input).is_some() {
-                    return Err(invalid());
-                }
+                    })
+                })?;
+                let oid = store
+                    .chats
+                    .get(id)
+                    .map_err(io::Error::other)?
+                    .ok_or_else(invalid)?
+                    .id();
+                let checked = read_record(
+                    &repo,
+                    id,
+                    oid,
+                    &mut BoundedWriter {
+                        out: io::sink(),
+                        remaining: limit,
+                    },
+                    Projection::VerifyPortable,
+                    None,
+                )?;
+                verified.chats.insert(id.to_owned(), checked);
+            }
+            for chat in verified.chats.values() {
+                merge_references(&mut references, &chat.references)?;
+            }
+            current.set_index(&mut index)?;
+            if !current.matches(root)?
+                || situate_host::fs::file_change_identity(&root.dir_metadata()?) != directory
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
             }
         }
         for (id, usage) in references {
@@ -358,9 +371,6 @@ impl ChatTrees {
             verified.images.insert(id, image);
         }
         if let Some(old) = &prior {
-            for id in old.inputs.keys().filter(|key| !inputs.contains_key(*key)) {
-                store.chats.remove(id).map_err(io::Error::other)?;
-            }
             for id in old.images.keys().filter(|key| !images.contains_key(*key)) {
                 store.attachments.remove(id).map_err(io::Error::other)?;
             }
@@ -398,15 +408,16 @@ impl ChatTrees {
             digest,
             git,
         };
-        *slot = Some(Index {
-            snapshot: snapshot.clone(),
-            inputs,
-            images,
-            mapped,
-            initialized: ids.is_some(),
-            limit,
-            allocated,
-        });
+        if !identities.is_mapped() {
+            *slot = Some(Index {
+                snapshot: snapshot.clone(),
+                worktree,
+                images,
+                directory,
+                limit,
+                allocated,
+            });
+        }
         Ok(snapshot)
     }
 }

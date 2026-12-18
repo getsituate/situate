@@ -743,7 +743,14 @@ pub(in crate::sync_account) fn capture_open_workspace(
     quit_pending: impl Fn() -> bool,
     data: &Path,
 ) -> Result<WorkspaceCapture, PrepareError> {
-    capture_with_history(workspaces, window, authorization, quit_pending, data, None)
+    capture_with_history(
+        workspaces,
+        window,
+        authorization,
+        quit_pending,
+        data,
+        &mut CaptureBasis::default(),
+    )
 }
 
 pub(in crate::sync_account) fn capture_with_history(
@@ -752,7 +759,7 @@ pub(in crate::sync_account) fn capture_with_history(
     authorization: &crate::workspaces::AuthorizationSession,
     quit_pending: impl Fn() -> bool,
     data: &Path,
-    mut basis: Option<&mut CaptureBasis>,
+    basis: &mut CaptureBasis,
 ) -> Result<WorkspaceCapture, PrepareError> {
     let staging = staging_dir(data, ".sync-capture-")?;
     let stamp = workspaces.sync_capture_stamp(window, authorization, &quit_pending)?;
@@ -766,11 +773,9 @@ pub(in crate::sync_account) fn capture_with_history(
         let reader = situate_core::content::GitHistoryReader::open(&source)
             .map_err(PrepareError::Content)?;
         sync_portable_inventory::validate_workspace_inventory(&source)?;
-        let git = match basis.as_deref_mut() {
-            Some(cache) => reader.select_git_history_with_basis(staging.path(), &mut cache.history),
-            None => reader.select_git_history(staging.path()),
-        }
-        .map_err(PrepareError::Content)?;
+        let git = reader
+            .select_git_history_with_basis(staging.path(), &mut basis.history)
+            .map_err(PrepareError::Content)?;
         if !stamp.files.pending_paths.is_empty() {
             let drafts = situate_core::content::read_recovery_drafts(&source)
                 .map_err(PrepareError::Content)?;
@@ -783,28 +788,27 @@ pub(in crate::sync_account) fn capture_with_history(
                 return Err(PrepareError::SourceBusy);
             }
         }
-        let (git, records) = match basis.as_deref_mut() {
-            #[cfg(target_os = "macos")]
-            Some(cache) => {
-                let mut git = git;
-                let (records, candidate) = cache.records(
-                    &mut git,
-                    &source,
-                    workspace_id,
-                    staging.path(),
-                    authorization.chat_trees(),
-                )?;
-                next_owners = candidate;
-                (git, records)
+        #[cfg(target_os = "macos")]
+        let (git, records) = {
+            let mut git = git;
+            let (records, candidate) = basis.records(
+                &mut git,
+                &source,
+                workspace_id,
+                staging.path(),
+                authorization.chat_trees(),
+            )?;
+            next_owners = candidate;
+            (git, records)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let records = {
+            let records = WorkspaceRecords::capture(&source, workspace_id, staging.path())?;
+            sync_portable_inventory::validate_workspace_inventory(&source)?;
+            if !records.matches(&source, workspace_id)? {
+                return Err(PrepareError::SourceChanged);
             }
-            _ => {
-                let records = WorkspaceRecords::capture(&source, workspace_id, staging.path())?;
-                sync_portable_inventory::validate_workspace_inventory(&source)?;
-                if !records.matches(&source, workspace_id)? {
-                    return Err(PrepareError::SourceChanged);
-                }
-                (git, records)
-            }
+            records
         };
         if !reader
             .git_selection_is_current(&git)
@@ -828,8 +832,8 @@ pub(in crate::sync_account) fn capture_with_history(
         return Err(PrepareError::SourceBusy);
     }
     #[cfg(target_os = "macos")]
-    if let Some(cache) = basis {
-        cache.owners = next_owners;
+    {
+        basis.owners = next_owners;
     }
     #[cfg(all(target_os = "macos", feature = "native-smoke"))]
     if confirm_polls {
