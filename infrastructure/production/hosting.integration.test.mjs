@@ -670,6 +670,27 @@ test(
     const image = readFileSync(join(directory, "compose.yaml"), "utf8").match(
       /image: (\S+)/,
     )[1];
+    // Keep browser events inside the test container, including on machines with network access.
+    const config = join(directory, "nginx.conf");
+    const nginx = readFileSync(config, "utf8");
+    assert.ok(nginx.includes("proxy_pass https://$ingest_host/e/?ip=0;"));
+    writeFileSync(
+      config,
+      nginx
+        .replace("eu.i.posthog.com", "127.0.0.1:8082")
+        .replace("https://$ingest_host/", "http://$ingest_host/")
+        .replace(
+          "http {",
+          `http {
+    server {
+        listen 127.0.0.1:8082;
+        location = /e/ {
+            add_header Set-Cookie "unexpected=1";
+            return 200 "$request_method|$args|$content_type|$content_length|$http_cookie|$http_authorization|$http_x_forwarded_for|$http_referer|$http_user_agent";
+        }
+    }`,
+        ),
+    );
     const name = `situate-production-test-${randomBytes(8).toString("hex")}`;
     docker([
       "create",
@@ -719,6 +740,26 @@ test(
       /connect-src 'self'/,
     );
     assert.equal(page.headers.get("x-robots-tag"), null);
+    const endpoint = `${origin}/ingest/e/`;
+    assert.equal((await fetch(endpoint)).status, 405);
+    const post = {
+      method: "POST",
+      body: "{}",
+      headers: {
+        origin: "https://getsituate.com",
+        "content-type": "application/json",
+        cookie: "session=private",
+        authorization: "Bearer synthetic",
+        "x-forwarded-for": "192.0.2.1",
+        referer: "https://getsituate.com/private",
+      },
+    };
+    const event = await fetch(`${endpoint}?ip=1&extra=test`, post);
+    assert.equal(event.status, 200);
+    assert.equal(event.headers.get("set-cookie"), null);
+    assert.equal(await event.text(), "POST|ip=0|application/json|2|||||");
+    assert.equal((await fetch(endpoint, { ...post, headers: {} })).status, 403);
+    assert.equal((await fetch(`${origin}/ingest/flags/`, post)).status, 404);
     const robots = await fetch(`${origin}/robots.txt`);
     assert.equal(robots.status, 200);
     assert.match(robots.headers.get("content-type"), /^text\/plain/);

@@ -51,7 +51,7 @@ export async function checkAnalytics(browser, origin, proofs) {
         window.analyticsFetches = [];
         const fetch = window.fetch;
         window.fetch = function (url, options) {
-          if (String(url).startsWith("https://eu.i.posthog.com/e/"))
+          if (String(url).startsWith("https://getsituate.com/ingest/e/"))
             window.analyticsFetches.push(options.keepalive);
           return fetch.call(this, url, options);
         };
@@ -84,11 +84,13 @@ export async function checkAnalytics(browser, origin, proofs) {
     await context.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
-      if (url.origin === "https://eu.i.posthog.com") {
+      if (url.origin === production && url.pathname.startsWith("/ingest/")) {
         ingestion.push(request.url());
         assert.equal(request.headers().cookie, undefined);
         assert.equal(request.headers().referer, undefined);
-        assert.equal(url.pathname, "/e/", "only event ingestion is permitted");
+        assert.equal(url.pathname, "/ingest/e/");
+        assert.equal(request.method(), "POST");
+        assert.equal(request.headers().origin, production);
         if (request.method() === "POST") {
           const body = request.postData();
           let data;
@@ -577,7 +579,7 @@ export async function checkAnalytics(browser, origin, proofs) {
       await f.page.clock.install();
       const failed = f.page.waitForResponse(
         (response) =>
-          response.url().startsWith("https://eu.i.posthog.com/") &&
+          response.url().startsWith(`${production}/ingest/e/`) &&
           response.status() === 503,
       );
       await f.grant();
