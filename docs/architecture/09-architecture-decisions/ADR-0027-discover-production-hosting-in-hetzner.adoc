@@ -6,8 +6,9 @@ ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
 
-Status:: accepted; direct API cutover pending
+Status:: accepted
 Date:: 2026-12-11
+Amended:: 2026-12-18
 
 == Context
 
@@ -15,14 +16,19 @@ Hosted Terraform state was required even though Hetzner already records the iden
 
 == Decision
 
-Use the Hetzner API as the authority for host and volume identity, attachment, and apex DNS. Validate that both address records resolve to the one settled, protected production host before staging its replacement. Keep the existing zone, mail records, firewall, keys and volume outside the automated replacement's write scope.
+Use the Hetzner API as the authority for host and volume identity, attachment, and apex DNS. Validate that both address records resolve to the one settled, protected production host before staging its replacement. Preserve the zone, mail records, firewall rules, keys and publication volume. Change only the volume attachment and the apex A and AAAA records during the handoff.
 
-Keep the serialized GitHub workflow and its blocking operation record. Qualify an exact image before staging; stop the old writer and retain an immutable, root-only handoff receipt with identity and publication digests before detaching the volume. The receipt is not a copy of the infrastructure inventory. After verifying the candidate and then public IPv4 and IPv6, resume publication. Leave the old VM fenced and protected until separately authorized retirement. Interruptions stop the production workflow pending operator reconciliation; the isolated checkpoint workflow cannot resume production.
+Keep the serialized GitHub workflow and its blocking operation record. Qualify the exact image before staging. Stop the old writer and save the same root-only handoff receipt on both hosts before detaching the volume. The receipt identifies the operation, both hosts, the volume and the frozen publication digests.
+
+Once public DNS and HTTPS checks over IPv4 and IPv6 confirm that the replacement serves the expected content, resume publication and automatically delete the fenced predecessor in the same run. No waiting period or separate approval applies. Only the server identified as the predecessor in this handoff is eligible.
+
+Before disabling the predecessor's delete and rebuild protection and again before deletion, confirm that the predecessor is fenced and has no attached volumes, and that both apex records and the protected publication volume point to the replacement. Retain the previous qualified image. Confirm deletion and the remaining production host before marking the operation successful. If a check fails or a write has an uncertain outcome, stop for operator reconciliation under <<adr-0020,ADR-0020>>. A later run must not infer a deletion target from leftover servers.
 
 This supersedes link:{architecture-repository-root}/docs/architecture/09-architecture-decisions/ADR-0014-host-production-state-in-hcp-terraform.adoc[ADR-0014] and changes the provider operations in <<adr-0019,ADR-0019>>. The recovery gate in <<adr-0023,ADR-0023>> still opens before staging.
 
 == Alternatives
 
+* Keeping the fenced VM until manual approval blocks the next replacement, which requires a single production host. Retaining its image instead permits a fresh replacement without keeping a second server running.
 * A local or object-store Terraform backend would preserve the plan/apply model and resource mapping, but would still duplicate a small live inventory and require state ownership, locking and recovery.
 * Whole-project reconciliation against the API would also discover live state. It would add unnecessary mutation scope: DNS mail, firewall rules and other durable resources are not part of host replacement.
 

@@ -94,8 +94,8 @@
 <!-- resume -->
 <g id="node8" class="node">
 <title>resume</title>
-<path fill="#f5f7fa" stroke="#536171" d="M236.67,-99.4C236.67,-99.4 100.5,-99.4 100.5,-99.4 94.5,-99.4 88.5,-93.4 88.5,-87.4 88.5,-87.4 88.5,-70 88.5,-70 88.5,-64 94.5,-58 100.5,-58 100.5,-58 236.67,-58 236.67,-58 242.67,-58 248.67,-64 248.67,-70 248.67,-70 248.67,-87.4 248.67,-87.4 248.67,-93.4 242.67,-99.4 236.67,-99.4"/>
-<text xml:space="preserve" text-anchor="middle" x="168.59" y="-79.85" font-family="Helvetica,sans-Serif" font-size="13.00">Verify public endpoints</text>
+<path fill="#f5f7fa" stroke="#536171" d="M280.55,-99.4C280.55,-99.4 56.63,-99.4 56.63,-99.4 50.63,-99.4 44.63,-93.4 44.63,-87.4 44.63,-87.4 44.63,-70 44.63,-70 44.63,-64 50.63,-58 56.63,-58 56.63,-58 280.55,-58 280.55,-58 286.55,-58 292.55,-64 292.55,-70 292.55,-70 292.55,-87.4 292.55,-87.4 292.55,-93.4 286.55,-99.4 280.55,-99.4"/>
+<text xml:space="preserve" text-anchor="middle" x="168.59" y="-79.85" font-family="Helvetica,sans-Serif" font-size="13.00">Verify public IPv4 and IPv6 endpoints</text>
 <text xml:space="preserve" text-anchor="middle" x="168.59" y="-66.35" font-family="Helvetica,sans-Serif" font-size="13.00">Resume publishers</text>
 </g>
 <!-- verify&#45;&gt;resume -->
@@ -107,13 +107,13 @@
 <!-- retire -->
 <g id="node9" class="node">
 <title>retire</title>
-<path fill="#e5effa" stroke="#536171" d="M303.42,-36C303.42,-36 33.75,-36 33.75,-36 27.75,-36 21.75,-30 21.75,-24 21.75,-24 21.75,-12 21.75,-12 21.75,-6 27.75,0 33.75,0 33.75,0 303.42,0 303.42,0 309.42,0 315.42,-6 315.42,-12 315.42,-12 315.42,-24 315.42,-24 315.42,-30 309.42,-36 303.42,-36"/>
-<text xml:space="preserve" text-anchor="middle" x="168.59" y="-12.4" font-family="Helvetica,sans-Serif" font-size="13.00">Separately approve and retire the fenced VM</text>
+<path fill="#e5effa" stroke="#536171" d="M274.55,-36C274.55,-36 62.63,-36 62.63,-36 56.63,-36 50.63,-30 50.63,-24 50.63,-24 50.63,-12 50.63,-12 50.63,-6 56.63,0 62.63,0 62.63,0 274.55,0 274.55,0 280.55,0 286.55,-6 286.55,-12 286.55,-12 286.55,-24 286.55,-24 286.55,-30 280.55,-36 274.55,-36"/>
+<text xml:space="preserve" text-anchor="middle" x="168.59" y="-12.4" font-family="Helvetica,sans-Serif" font-size="13.00">Automatically delete the fenced VM</text>
 </g>
 <!-- resume&#45;&gt;retire -->
 <g id="edge7" class="edge">
 <title>resume&#45;&gt;retire</title>
-<path fill="none" stroke="#536171" stroke-dasharray="5,2" d="M168.59,-57.83C168.59,-53.83 168.59,-49.56 168.59,-45.38"/>
+<path fill="none" stroke="#536171" d="M168.59,-57.83C168.59,-53.83 168.59,-49.56 168.59,-45.38"/>
 <polygon fill="#536171" stroke="#536171" points="171.21,-45.51 168.59,-38.01 165.96,-45.51 171.21,-45.51"/>
 </g>
 </g>

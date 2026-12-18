@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { deploymentDiagnostic } from "./continuous-deploy.mjs";
 import {
   discoverProduction,
   hetzner,
@@ -26,6 +27,7 @@ function server(id, revision, { ipv4, network, imageId, protection = true }) {
       qualification_b: qualification.slice(32),
     },
     status: "running",
+    volumes: [],
     image: { id: imageId, type: "snapshot" },
     location: { name: "nbg1" },
     public_net: {
@@ -93,6 +95,14 @@ function cloud() {
       if (path === "volumes?per_page=50") return { volumes: [volume] };
       if (path === "volumes/21") return { volume };
       if (path === "servers/11") return { server: hosts[1] };
+      if (path === "images/99")
+        return {
+          image: {
+            id: 99,
+            type: "snapshot",
+            status: data.snapshot ?? "available",
+          },
+        };
       if (path === "images/100")
         return {
           image: {
@@ -115,6 +125,11 @@ function cloud() {
         };
       assert.fail(`Unexpected GET ${path}`);
     },
+    async deleteServer(id) {
+      writes.push([`DELETE servers/${id}`]);
+      assert.equal(id, "10");
+      if (!data.keepOld) hosts.shift();
+    },
     async post(path, body) {
       writes.push([path, body]);
       if (path === data.fail) throw new Error("Unacknowledged mutation");
@@ -131,7 +146,15 @@ function cloud() {
       }
       if (path === "servers/11/actions/change_protection")
         hosts[1].protection = body;
-      else if (path === "volumes/21/actions/detach") volume.server = null;
+      else if (path === "servers/10/actions/change_protection") {
+        assert.equal(
+          body.delete,
+          body.rebuild,
+          "Hetzner couples both protections",
+        );
+        hosts[0].protection = { ...body };
+        data.afterUnlock?.();
+      } else if (path === "volumes/21/actions/detach") volume.server = null;
       else if (path === "volumes/21/actions/attach")
         volume.server = body.server;
       else if (path === `${A}/actions/set_records`)
@@ -174,14 +197,26 @@ test("read-only discovery binds both apex addresses to the protected volume and 
   assert.deepEqual(writes, []);
 });
 
-test("handoff stages and protects only the qualified replacement, moves only the publication volume and updates only the apex", async () => {
-  const { api, hosts, volume, writes } = cloud();
-  const handoff = productionHandoff(api, (await discoverProduction(api)).host);
+async function switched() {
+  const fixture = cloud();
+  const { api } = fixture;
+  const previous = (await discoverProduction(api)).host;
+  const handoff = productionHandoff(api, previous);
   const candidate = await handoff.stage(receipt);
   await handoff.detach();
   await handoff.attach(candidate);
   await handoff.route(candidate);
   await handoff.verify(candidate);
+  return { ...fixture, handoff, previous, candidate };
+}
+
+test("a verified handoff deletes only the detached predecessor and leaves the next deployment ready", async () => {
+  const { api, hosts, volume, writes, handoff, candidate } = await switched();
+  const checks = [];
+  await handoff.retire(candidate, () =>
+    checks.push(hosts[0].protection.delete),
+  );
+  assert.deepEqual(checks, [true, false]);
   assert.deepEqual(
     writes.map(([path]) => path),
     [
@@ -191,6 +226,8 @@ test("handoff stages and protects only the qualified replacement, moves only the
       "volumes/21/actions/attach",
       `${A}/actions/set_records`,
       `${AAAA}/actions/set_records`,
+      "servers/10/actions/change_protection",
+      "DELETE servers/10",
     ],
   );
   assert.equal(writes[0][1].image, "100");
@@ -198,11 +235,78 @@ test("handoff stages and protects only the qualified replacement, moves only the
   assert.deepEqual(writes[3][1], { server: 11, automount: false });
   assert.equal(writes[4][1].records[0].comment, "existing apex comment");
   assert.equal(volume.server, 11);
+  assert.deepEqual(writes[6][1], { delete: false, rebuild: false });
   assert.equal(hosts[0].protection.delete, true);
+  assert.deepEqual((await discoverProduction(api)).host, candidate);
+});
+
+test("a fresh run cannot adopt a leftover host for deletion", async () => {
+  const { api, previous, candidate, writes } = await switched();
   await assert.rejects(
-    discoverProduction(api),
-    /reconcile or retire any predecessor/,
+    productionHandoff(api, previous).retire(candidate, () => {}),
+    /staged by this handoff/,
   );
+  await assert.rejects(discoverProduction(api), (error) => {
+    const diagnostic = deploymentDiagnostic(error);
+    assert.match(
+      diagnostic,
+      /^::error::Hetzner reports multiple production hosts/,
+    );
+    assert.match(diagnostic, /handoff receipt/);
+    assert.equal(
+      deploymentDiagnostic(new Error("stage", { cause: error })),
+      diagnostic,
+    );
+    return true;
+  });
+  assert.equal(writes.length, 6);
+});
+
+test("unsafe retirement leaves the predecessor protected", async () => {
+  for (const change of [
+    ({ routes }) => (routes[1] = "2001:db8:10::1"),
+    ({ volume }) => (volume.server = 10),
+    ({ hosts }) => hosts[0].volumes.push(42),
+    ({ hosts }) => (hosts[0].image.id = 42),
+    ({ hosts }) => (hosts[1].protection.delete = false),
+    ({ hosts }) => (hosts[1].protection.rebuild = false),
+    ({ data }) => (data.snapshot = "unavailable"),
+    ({ data }) => (data.active = [{ id: 42 }]),
+  ]) {
+    const fixture = await switched();
+    change(fixture);
+    const { handoff, candidate, writes } = fixture;
+    await assert.rejects(handoff.retire(candidate, () => {}));
+    assert.equal(writes.length, 6);
+  }
+  const { handoff, candidate, writes } = await switched();
+  await assert.rejects(
+    handoff.retire(candidate, () => {
+      throw new Error("not fenced");
+    }),
+    /not fenced/,
+  );
+  assert.equal(writes.length, 6);
+});
+
+test("a change after removing protection stops deletion", async () => {
+  const { handoff, candidate, data, hosts, writes } = await switched();
+  data.afterUnlock = () => hosts[0].volumes.push(42);
+  await assert.rejects(
+    handoff.retire(candidate, () => {}),
+    /attached volume/,
+  );
+  assert.equal(writes.length, 7);
+});
+
+test("a deletion acknowledgement alone cannot confirm retirement", async () => {
+  const { handoff, candidate, data, writes } = await switched();
+  data.keepOld = true;
+  await assert.rejects(
+    handoff.retire(candidate, () => {}),
+    /still lists the predecessor/,
+  );
+  assert.equal(writes.length, 8);
 });
 
 test("a divergent image, attachment or partial DNS switch cannot authorize the next step", async () => {
@@ -240,7 +344,9 @@ test("provider errors never retry a mutation and successful mutations wait for t
     delay: async () => {},
     fetchImpl: async (url, opts) => {
       calls.push([new URL(url).pathname, opts.method]);
-      if (new URL(url).pathname.endsWith("/detach"))
+      if (opts.method === "DELETE" && url.endsWith("/10"))
+        return Response.json({ action: { id: 44 } });
+      if (opts.method === "DELETE" || new URL(url).pathname.endsWith("/detach"))
         throw new Error("connection failed");
       if (opts.method === "POST")
         return Response.json({
@@ -256,10 +362,15 @@ test("provider errors never retry a mutation and successful mutations wait for t
     /no mutation was retried/,
   );
   await api.post("volumes/21/actions/attach", { server: 11 });
+  await api.deleteServer("10");
+  await assert.rejects(api.deleteServer("12"), /no mutation was retried/);
   assert.deepEqual(calls, [
     ["/v1/volumes/21/actions/detach", "POST"],
     ["/v1/volumes/21/actions/attach", "POST"],
     ["/v1/actions/42", "GET"],
     ["/v1/actions/43", "GET"],
+    ["/v1/servers/10", "DELETE"],
+    ["/v1/actions/44", "GET"],
+    ["/v1/servers/12", "DELETE"],
   ]);
 });

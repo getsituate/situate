@@ -10,6 +10,7 @@ export const rolloutSteps = [
   "route",
   "verifyPublic",
   "resume",
+  "retire",
 ];
 
 export async function rollOut(files, driver, gate) {
@@ -36,6 +37,5 @@ export async function rollOut(files, driver, gate) {
       });
     }
   }
-  await driver.finish(run, files);
   await gate.succeed();
 }

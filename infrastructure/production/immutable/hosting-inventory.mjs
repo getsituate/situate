@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const domain = "getsituate.com";
@@ -69,6 +70,11 @@ export function hetzner(token, { fetchImpl = fetch, delay = sleep } = {}) {
   }
   return {
     get: (path) => request("GET", path),
+    async deleteServer(serverId) {
+      require(/^[1-9][0-9]{0,14}$/.test(serverId), "Invalid server ID.");
+      const result = await request("DELETE", `servers/${serverId}`);
+      await waitAction(result.action);
+    },
     async post(path, body) {
       const result = await request("POST", path, body);
       await waitAction(result.action);
@@ -84,7 +90,7 @@ function managed(resource) {
   );
 }
 
-function hostInfo(server) {
+function hostInfo(server, expectProtection = true) {
   const generation = server?.name?.slice("getsituate-".length);
   const ipv4 = server?.public_net?.ipv4?.ip;
   const subnet = /^([0-9a-f:]+::)\/64$/i.exec(
@@ -109,9 +115,9 @@ function hostInfo(server) {
     server.public_net.firewalls?.some(
       (entry) => entry.id === firewallId && entry.status === "applied",
     ) &&
-    server.protection?.delete === true &&
+    server.protection?.delete === expectProtection &&
     server.protection?.rebuild ===
-      true, "Hetzner did not confirm a protected immutable production host.");
+      expectProtection, "Hetzner did not confirm the expected production host and protection settings.");
   return {
     generation,
     serverId: String(server.id),
@@ -165,7 +171,13 @@ async function list(api, kind) {
   return value[kind];
 }
 
-export async function discoverProduction(api) {
+export class MultipleProductionHostsError extends Error {}
+
+export function discoverProduction(api) {
+  return readProduction(api);
+}
+
+async function readProduction(api, { retiring, absentId } = {}) {
   await settled(api);
   const [{ zone }, { firewall }, { ssh_key: key }, servers, volumes, sets] =
     await Promise.all([
@@ -189,9 +201,43 @@ export async function discoverProduction(api) {
     /^ssh-ed25519 [A-Za-z0-9+/]{68}(?:\s|$)/.test(
       key.public_key ?? "",
     ), "Hetzner did not confirm the production zone, firewall and publisher key.");
-  const owned = servers.filter(managed);
-  require(owned.length ===
-    1, "Expected one production generation; reconcile or retire any predecessor before replacing the host.");
+  if (absentId)
+    require(!servers.some(
+      (server) => String(server.id) === absentId,
+    ), "Hetzner still lists the predecessor after deletion.");
+  if (retiring) {
+    const { previous, expectProtection } = retiring;
+    const old = servers.find((s) => String(s.id) === previous.serverId);
+    require(isDeepStrictEqual(
+      { ...hostInfo(old, expectProtection), volumeId: previous.volumeId },
+      previous,
+    ) &&
+      Array.isArray(old.volumes) &&
+      old.volumes.length === 0 &&
+      volumes.every(
+        ({ server }) =>
+          server === null || (numeric(server) && server !== old.id),
+      ) &&
+      !sameAddress(sets[0].record.value, previous.ipv4) &&
+      !sameAddress(
+        sets[1].record.value,
+        previous.ipv6,
+      ), "The predecessor changed, has an attached volume or still serves an apex address.");
+    const { image } = await api.get(`images/${previous.imageId}`);
+    require(String(image?.id) === previous.imageId &&
+      image.type === "snapshot" &&
+      image.status ===
+        "available", "The previous qualified snapshot is unavailable.");
+  }
+  const owned = servers.filter(
+    (server) =>
+      managed(server) && String(server.id) !== retiring?.previous.serverId,
+  );
+  if (owned.length > 1)
+    throw new MultipleProductionHostsError(
+      "Expected one production generation; reconcile or retire any predecessor before replacing the host.",
+    );
+  require(owned.length === 1, "No managed production host found.");
   const host = hostInfo(owned[0]);
   require(onHost(
     sets,
@@ -209,12 +255,14 @@ export async function discoverProduction(api) {
     volume.protection?.delete ===
       true, "The production publication volume is not protected.");
   const members = firewall.applied_to;
-  require(members?.length === 1 &&
-    members[0].type === "server" &&
-    members[0].server?.id ===
-      Number(
-        host.serverId,
-      ), "The production firewall has unexpected live members.");
+  const expected = [Number(host.serverId)];
+  if (retiring) expected.push(Number(retiring.previous.serverId));
+  require(members?.length === expected.length &&
+    expected.every((id) =>
+      members.some(
+        (member) => member.type === "server" && member.server?.id === id,
+      ),
+    ), "The production firewall has unexpected live members.");
   await settled(api);
   return {
     host: { ...host, volumeId: String(volume.id) },
@@ -223,6 +271,7 @@ export async function discoverProduction(api) {
 }
 
 export function productionHandoff(api, previous) {
+  let staged;
   async function liveVolume() {
     const { volume } = await api.get(`volumes/${previous.volumeId}`);
     require(volume?.id === Number(previous.volumeId) &&
@@ -292,7 +341,8 @@ export function productionHandoff(api, previous) {
         checked.generation ===
           generation, "The staged host does not match the reviewed image.");
       await unchangedOld(previous.serverId);
-      return { ...checked, volumeId: previous.volumeId };
+      staged = { ...checked, volumeId: previous.volumeId };
+      return { ...staged };
     },
     async detach() {
       await unchangedOld(previous.serverId);
@@ -343,6 +393,35 @@ export function productionHandoff(api, previous) {
         ), "Hetzner did not confirm the apex record update.");
       }
       return { routed: true };
+    },
+    async retire(candidate, checkFenced) {
+      require(staged &&
+        isDeepStrictEqual(candidate, staged) &&
+        candidate.serverId !==
+          previous.serverId, "Retirement requires the replacement staged by this handoff.");
+      async function check(expectProtection) {
+        const live = await readProduction(api, {
+          retiring: { previous, expectProtection },
+        });
+        require(isDeepStrictEqual(
+          live.host,
+          staged,
+        ), "The serving host changed before retirement.");
+        await checkFenced();
+      }
+      await check(true);
+      await api.post(`servers/${previous.serverId}/actions/change_protection`, {
+        delete: false,
+        rebuild: false,
+      });
+      await check(false);
+      await api.deleteServer(previous.serverId);
+      const live = await readProduction(api, { absentId: previous.serverId });
+      require(isDeepStrictEqual(
+        live.host,
+        staged,
+      ), "The remaining host does not match the verified replacement.");
+      return { retired: true };
     },
     async verify(candidate) {
       await settled(api);

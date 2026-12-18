@@ -13,9 +13,6 @@ function fixture(failure) {
       if (step === failure) throw new Error("injected failure");
       return { verified: true };
     },
-    async finish() {
-      calls.push("finish");
-    },
   };
   const gate = {
     async begin() {
@@ -37,8 +34,16 @@ test("the gate precedes staging and success follows final verification", async (
     "qualify",
     "rehearse",
     "begin",
-    ...rolloutSteps.slice(2),
-    "finish",
+    "stage",
+    "prepare",
+    "fence",
+    "detach",
+    "attach",
+    "verifyCandidate",
+    "route",
+    "verifyPublic",
+    "resume",
+    "retire",
     "success",
   ]);
 });
@@ -64,17 +69,22 @@ test("an unresolved deployment or failed stage leaves the old host alone", async
   }
 });
 
-test("a failed handoff or public check stops before publication resumes", async () => {
+test("a failed handoff, public check or retirement stops without advancing the gate", async () => {
   for (const failure of [
     "detach",
     "attach",
     "verifyCandidate",
     "route",
     "verifyPublic",
+    "resume",
+    "retire",
   ]) {
     const { calls, run } = fixture(failure);
     await assert.rejects(run(), new RegExp(`stopped at ${failure}`));
     assert.equal(calls.at(-1), failure);
-    assert.ok(!calls.includes("resume") && !calls.includes("success"));
+    assert.ok(!calls.includes("success"));
+    if (failure !== "retire") assert.ok(!calls.includes("retire"));
+    if (!["resume", "retire"].includes(failure))
+      assert.ok(!calls.includes("resume"));
   }
 });
