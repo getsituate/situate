@@ -1,4 +1,5 @@
 pub mod account;
+pub mod events;
 mod schema;
 mod sync;
 
@@ -84,7 +85,7 @@ impl Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Resolved bearer identity. Storage operations recheck revocation in their own transaction.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Session {
     account: String,
     device: String,
@@ -120,6 +121,7 @@ impl Default for Limits {
 
 pub struct Store {
     db: RefCell<Client>,
+    events: events::Registry,
     limits: Limits,
     namespace: Digest,
     published_cleanup_after: String,
@@ -174,6 +176,7 @@ impl Store {
         let (db, limits, namespace) = schema::open(database_url, initialize, limits, service)?;
         Ok(Self {
             db: RefCell::new(db),
+            events: events::Registry::default(),
             limits,
             namespace,
             published_cleanup_after: String::new(),

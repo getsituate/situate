@@ -5,7 +5,7 @@ endif::[]
 [[encrypted-git-synchronization]]
 === Encrypted Git synchronization
 
-<<adr-0031>> defines the target: one portable Git commit per published workspace state. Git parents can branch, but each accepted publication advances a single service head. The device keeps its local worktree, last verified publication and last durable integration distinct. A lost reply or an interrupted installation can leave all three different.
+In the <<adr-0031,Git profile>>, each published workspace state names one portable Git commit. Git parents can branch, but each accepted publication advances a single service head. The device keeps its local worktree, last verified publication and last durable integration distinct. A lost reply or an interrupted installation can leave all three different.
 
 ==== Published workspace tree
 
@@ -26,6 +26,8 @@ The workspace binds plugin source revisions to a particular installation of a pa
 A text save checks the target and records its previous contents before publishing the replacement. It updates that path in the previous Git tree. An unrelated edit in another program stays on disk until the next observation. If a file disappeared, its identity moved or a write was interrupted, the core can require a full observation before proceeding.
 
 The desktop client checks ordinary files on opening and periodically in a separate worker. The worker compares the working directory with a private in-memory Git index. A copy or a reopened store builds its own index; an index file in the workspace cannot supply trusted paths or object IDs. Git reports candidates, including ignored and untracked files. The owner applies Situate's path rules and reads the bytes to commit without following links.
+
+The link:{architecture-repository-root}/client/crates/situate-core/src/ignored_files.rs[shared file rules] recognize specific system and editor artifacts such as `.DS_Store` and swap files. In managed directories, a matching name cannot hide a directory, link or special file. In Git storage these rules never hide locks, packs or indexes. A `.tmp` or `.bak` suffix alone does not exclude a user file.
 
 For ordinary files the core also checks the directory layout. Git's index omits empty directories, but workspace history preserves them. Where Git traversal could skip files or transform their contents, for example in a nested repository or under custom attributes, the core reads the admitted files directly.
 
@@ -49,9 +51,11 @@ A Git update adds an ordinary pack without external delta bases when the predece
 
 A device can receive new history without any change to the current files. For example, a user can select the already published plugin source while retaining a different local revision. The other device imports the new ancestry before acknowledging the publication, so it can still read either revision offline.
 
+The link:{architecture-repository-root}/client/crates/situate-core/src/content/git_snapshot/workspace_install.rs[history installer] rechecks objects in the current tree even when it can stop walking earlier commits at an installed checkpoint. For file objects already verified and installed separately, it checks that each object is present. For large batches of small objects, up to four independent readers compare local types and bytes with the verified source. Large objects are compared one at a time. Only missing objects are imported; a corrupt local object blocks installation. The workspace writer flushes the objects before advancing the reference and makes that update durable before the integration cursor can advance. If the incoming ancestry omits an unpublished local checkpoint, the writer keeps it reachable through an additional local commit without modifying the signed target.
+
 The sender can read selected file objects through a temporary Git alternate. It never uses the contents of the entire object database as the export list. On macOS the receiver decodes the incoming bytes in private staging and checks the object graph before writing its own pack and index. Before extending that repository, it checks both files against locally recorded SHA-256 digests and rejects unexpected files that could change how Git resolves an object.
 
-The Git profile stores chat histories as JSONL pages split at record boundaries. An append can reuse completed pages and existing attachments. For one added or extended chat, the receiver compares the verified Git trees and checks out only that chat and its referenced attachments. It checks the complete local state before and after the change. Ambiguous changes still need full reconciliation.
+The Git profile stores chat histories as JSONL pages split at record boundaries. Identical pages and attachments can reuse existing Git objects for transfer. The writer still validates the changed journal. For one added or extended chat, the receiver compares the verified Git trees and checks out only that chat and its referenced attachments. It checks the affected local records and attachments before and after installation. Ambiguous changes still need full reconciliation.
 
 A settled device can switch its local comparison from the SHA-256 digest of the complete conversation stream to a fingerprint of the Git tree ID and ordered SHA-256 record digests. The switch requires a matching verified publication. An unfinished receive, publication or conflict resolution keeps its original comparison. The fingerprint is not a network credential or a replacement for the signed Git closure.
 
@@ -99,7 +103,7 @@ Finder metadata in the loose Git reference directories is not a history root. Sy
 |Run the existing compatibility and opening gate before installing records. During live exchange, apply supported changes to appearance, regional formats and shortcuts one record at a time through the settings writers. Do not replace identity, compatibility or onboarding records in an open workspace.
 
 |Plugins
-|Code, portable configuration and data with their separate histories, retained versions and drafts. Exclude OS credentials, runtime processes, activation choices and receipts, and device-local resolution of plugin dependencies. Activation is scoped to the local workspace installation and package identity. Device registrations stay in the local folder. Saved schedules, assignment IDs, and supported run records travel with the plugin. Restoring those records does not assign a new device or activate the plugin. Historical exports containing activation records are verified as written; only the portable records participate in comparison.
+|Code, portable configuration and data with their separate histories, retained versions and drafts. Exclude OS credentials, runtime processes, activation choices and receipts, and device-local resolution of plugin dependencies. Activation is scoped to the local workspace installation and package identity. Scheduling device registrations stay in the local application profile, outside the workspace. Saved schedules, assignment IDs, and supported run records travel with the plugin. Restoring those records does not assign a new device or activate the plugin. Historical exports containing activation records are verified as written; only the portable records participate in comparison.
 |Live exchange can add an inactive package, adopt a verified successor of an inactive package's committed text sources, or update supported schedule controls. It retains a displaced source directory locally so an editor with an open handle can still save to it. Receiving code does not activate a plugin, run its schedules or perform migrations for an active plugin.
 |===
 
@@ -118,6 +122,8 @@ The split requires verifiable histories and unchanged unrelated conversation rec
 ==== Limits and qualification
 
 The Git profile bounds each pack to 100,000 objects, 64 MiB of pack data and 256 MiB of uncompressed objects. The sender normally starts a new range at 32,768 objects and splits large ranges further. Dependencies must occur in the same or an earlier range. The receiver tracks objects not yet referenced by later ranges. Before installation, it checks that the signed roots reach every object, verifies the publication chain and checks the file and plugin parents. A partial set of ranges is never a usable workspace.
+
+During idle periods the macOS client can group small loose objects into local packs in an open store. It prepares a pack outside the editor lock and compares each selected object with a private database containing only that pack. The writer installs and flushes the pack and index, checks both files and refreshes the object database. It then removes at most 32 redundant loose copies per writer lock, rechecking their identity and bytes. A concurrent edit can interrupt cleanup and leave duplicate copies. This maintenance does not prune unreachable objects, change refs or select objects for publication.
 
 The pack limit does not bound the number of loose files in a local object database. Before reusing a verified prefix, the reader checks file identities and change stamps by object directory. It hashes only new objects when the prefix is intact. A replacement, a changed pack or a new loose copy that could mask a packed object requires fresh verification.
 

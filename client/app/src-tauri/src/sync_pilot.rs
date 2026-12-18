@@ -55,6 +55,8 @@ pub(crate) async fn sync_pilot_preference(
             .map_err(|_| error)?
             .map_err(|_| error)?;
         if enabled.is_some() {
+            #[cfg(target_os = "macos")]
+            crate::sync_account::setup::exchange::runtime::reset_streams(&app);
             let _ = app.emit("sync-pilot-preference-changed", saved);
         }
         Ok(Some(saved))

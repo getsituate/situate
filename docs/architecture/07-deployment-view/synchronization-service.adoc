@@ -22,6 +22,8 @@ The default stack captures email codes locally without sending them to real inbo
 
 *Hosted design.* <<adr-0032>> places Situate Backend in one Rust container in the existing EU Hetzner environment. Synchronization runs in this deployment unit today; the deferred plugin marketplace is planned for the same unit. Keep the PostgreSQL data outside the service container: it holds accounts, grants, the signed publication catalog, outcomes and ciphertext. Replacing the container must not rewind the database or restore revoked access. The server-copy store and its rollout are separate from website and app-release publication. The pilot design does not include server-copy backups.
 
+The <<adr-0035,notification stream>> uses the same HTTPS origin and backend process as the records API. Open streams hold neither a database connection nor a transfer slot. Restarting the process discards listeners, not publications. Clients check the signed log again on reconnect. A second active backend would need a way to share notifications as well as a change to the single-writer deployment.
+
 The link:{architecture-repository-root}/infrastructure/backend/README.md[backend preflight guide] covers readiness, image provenance and PostgreSQL format checks under a deployment fence. A planned image rollback does not roll back database state. Hosted admission belongs at the service boundary, not in the desktop experimental-feature preference.
 
 *Qualification limits.* The implemented macOS path uses the local HTTPS service. Windows synchronization, a deployed external service or pilot, and qualification of a clean release build are not established. Local SMTP delivery and a locally qualified exchange do not establish hosted readiness.

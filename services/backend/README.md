@@ -48,6 +48,23 @@ Filter by `event`, `level`, or `span.route`. An `http_request_completed` event r
 
 Logs use route templates and bounded categories rather than raw paths, addresses, headers, request bodies, workspace identifiers, or secrets. Collectors can consume the JSON stream without changing the service. The service does not send logs to an external destination.
 
+### Notification stream
+
+After a publication commits, `GET /v1/sync/events` can wake other authorized devices through server-sent events (SSE). The client sends its bearer token in the authorization header, never in the URL. The stream carries no workspace IDs or content. Clients still use `POST /v1/sync/records` to check for changes and transfer data. If the stream is unavailable, the client polls instead.
+
+The [listener registry](src/events.rs) and [HTTP handler](src/http/events.rs) set these limits per backend process:
+
+| Resource                | Limit                                   |
+| ----------------------- | --------------------------------------- |
+| Active listeners        | 128, at most one per account and device |
+| Concurrent handshakes   | 2                                       |
+| Authentication attempts | 132 per rolling 10 seconds              |
+| Listener replacements   | 4 per rolling 10 seconds                |
+
+Reconnecting the same device replaces its previous listener. Otherwise, when full, the service replaces the oldest listener. Both count against the replacement limit. The departing stream can send a `reconnect` event before closing. If admission is busy or a limit prevents replacement, the new request receives HTTP 429 with `Retry-After: 10`. Neither response throttles the records endpoint.
+
+To diagnose frequent reconnects, compare `sync_listener_opened` and `sync_listener_closed` with `sync_listener_replaced` (including its `duplicate` flag), `sync_listener_deferred` and `sync_listener_attempts_limited`. The `active` count tracks registered listeners, not all open sockets. HTTP 200 confirms only that the stream opened. If `sync_listener_check_failed` appears, the service could not verify the affected sessions and drops those listeners. This does not roll back a committed publication.
+
 ### Deliver codes to a real inbox
 
 For an intentional delivery test, set `SITUATE_SYNC_LOCAL_SMTP_FILE` to the absolute path of a private JSON file when launching `./dev.sh` or `local-stack.sh`. Keep the file outside the repository with mode `0600`. It must contain these fields:
@@ -68,7 +85,7 @@ Run `bash services/backend/docker-smoke.sh` with the local stack prerequisites, 
 
 The test submits signed records and encrypted units to `/v1/sync/records`. It checks account isolation, retries and session revocation. After replacing both containers but keeping the PostgreSQL volume, it verifies the publication receipts, downloaded bytes and store identity. It also checks that the old CA no longer works and that an expired upload no longer counts against the quota. A second disposable store must reject the first store’s namespace even with a valid session.
 
-Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuilding, reloading, or modifying that image. In both modes, the script runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance and removes its test data on exit.
+Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuilding, reloading, or modifying that image. In both modes, the script runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance and removes its test data on exit. The route tests check that only authorized peers receive change hints after a new publication, that sign-out closes the listener and that repeated connections can be deferred without interrupting the active stream.
 
 On macOS, run `bash services/backend/native-workspace-smoke.sh` with the local stack prerequisites and the client Rust and Volta toolchains. It uses two native client sessions with separate application data and test vaults. One publishes an encrypted workspace; the other signs in to the same account, uses the recovery key, and restores the verified workspace to a separate new folder. The test reopens it through the storage APIs and checks file history, conversations, and detached drafts. It waits for the email resend interval. No app window opens or workspace registers, and no existing PostgreSQL volume or real credentials are used.
 

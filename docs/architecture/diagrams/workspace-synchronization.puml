@@ -21,21 +21,26 @@ participant "Publishing device" as Sender
 participant "Synchronization API\nand PostgreSQL" as Service
 participant "Receiving device" as Receiver
 
+Sender -> Sender: Record local changes in Git
 Sender -> Sender: Reconcile with verified tip
 Sender -> Sender: Capture roots and owner states; seal revision
 Sender -> Sender: Save offer, signed request and ciphertext spool
 Sender -> Service: Stage ciphertext
 Sender -> Service: Publish against signed tip
 Service -> Service: Check grant, tip and units; commit head and receipt
+Service -->> Receiver: Optional change hint (SSE)
 Service --> Sender: Publication receipt
 Sender -> Service: Read signed log
 Service --> Sender: Committed entry
 Sender -> Sender: Verify entry; save pin and exact capture
 
-Receiver -> Service: Read signed log and retained ciphertext
-Service --> Receiver: Entries, encrypted manifest and units
+Receiver -> Service: Check signed log on hint or timer
+Service --> Receiver: Signed entries
+Receiver -> Service: Request missing ciphertext
+Service --> Receiver: Encrypted manifest and units
 Receiver -> Receiver: Verify chain, decrypt, validate and stage
 Receiver -> Receiver: Reconcile with current workspace
-Receiver -> Receiver: Apply through owners; save integration cursor
+Receiver -> Receiver: Apply changes and retain Git history
+Receiver -> Receiver: Save integration cursor
 note right of Receiver: Acknowledgement is local
 @enduml

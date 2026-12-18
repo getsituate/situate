@@ -130,7 +130,9 @@ impl AccountAuth {
                 return Err(Error::Denied);
             }
             delete_account(tx, account)
-        })
+        })?;
+        store.refresh_listeners();
+        Ok(())
     }
 
     fn account_deletion_mac(&self, id: &Digest, code: &str) -> CodeMac {

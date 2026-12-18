@@ -358,8 +358,9 @@ impl CopyFixture {
         .await;
     }
 
-    async fn advance(&self) -> SignedEntry {
-        let revision = [0x33; 32];
+    async fn advance_after(&self, previous: &SignedEntry) -> SignedEntry {
+        let counter = previous.body().counter() + 1;
+        let revision = previous.hash(&self.scope);
         let unit = seal(
             &self.scope,
             NonZeroU64::MIN,
@@ -382,10 +383,10 @@ impl CopyFixture {
         );
         let entry = EntryBody {
             actor: self.owner_identity.device,
-            operation: [0x34; 32],
+            operation: revision,
             transition: Transition::Publication {
-                counter: 2.try_into().unwrap(),
-                previous: self.first.hash(&self.scope),
+                counter: counter.try_into().unwrap(),
+                previous: previous.hash(&self.scope),
                 head: Head::new(revision, unit.reference, vec![]).unwrap(),
             },
         }
@@ -447,6 +448,78 @@ async fn reopen(state: &AccountState<Inbox>, url: &str) {
     })
     .await
     .unwrap();
+}
+
+#[test]
+fn events_wake_only_current_peers_for_a_newly_committed_publication() {
+    use futures_util::{FutureExt, StreamExt};
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let copy = CopyFixture::publish(&state, url).await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let unpaired = sign_in(&copy.app, &state, EMAIL, 4).await;
+        let mut publisher = events::listen(&copy.app, &copy.owner).await;
+        let mut peer = events::listen(&copy.app, &copy.candidate).await;
+        let mut stranger = events::listen(&copy.app, &copy.outsider).await;
+        let mut account_only = events::listen(&copy.app, &unpaired).await;
+
+        let (admission, _) = copy.prepare_admission(copy.open().await).await;
+        let reply = pairing_reply(
+            &copy.app,
+            &copy.candidate,
+            copy.scope,
+            Action::Admit(Box::new(admission.clone())),
+        )
+        .await;
+        assert!(matches!(
+            reply,
+            Reply::Admission(EntryReceipt::Committed { .. })
+        ));
+        assert!(peer.next().now_or_never().is_none());
+
+        let entry = copy.advance_after(&admission).await;
+        events::frame(&mut peer, b"event: changed\ndata: 1\n\n");
+        let replay = PublicationRequest::publish(copy.scope, entry.clone()).unwrap();
+        let receipt = PublicationRequest::read_receipt(copy.scope, replay.operation());
+        for request in [replay, receipt] {
+            assert!(matches!(
+                publication_reply(&copy.app, &copy.owner, &request).await,
+                EntryReceipt::Committed { .. }
+            ));
+        }
+        let mut stale = entry.body().clone();
+        stale.operation = [0x67; 32];
+        let request = PublicationRequest::publish(
+            copy.scope,
+            stale.sign(&copy.scope, &copy.approver).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            publication_reply(&copy.app, &copy.owner, &request).await,
+            EntryReceipt::Rejected(ReservationRejection::StaleState)
+        );
+        for listener in [&mut publisher, &mut peer, &mut stranger, &mut account_only] {
+            assert!(listener.next().now_or_never().is_none());
+        }
+
+        // Replace the session outside the HTTP hooks to exercise the publication-time check.
+        let device = uuid::Uuid::from_bytes(*copy.recipient_record.device.as_bytes()).to_string();
+        let url = url.to_owned();
+        tokio::task::spawn_blocking(move || {
+            assert_eq!(
+                fixture_database::connect(&url)
+                    .execute(
+                        "UPDATE sessions SET digest = $1 WHERE device_id = $2",
+                        &[&&[0x76u8; 32][..], &device],
+                    )
+                    .unwrap(),
+                1
+            );
+        })
+        .await
+        .unwrap();
+        copy.advance_after(&entry).await;
+        events::closed(&mut peer);
+    });
 }
 
 #[test]
@@ -665,7 +738,7 @@ fn pairing_attempts_do_not_survive_publication_conflict_cancellation_or_clock_ro
         let copy = CopyFixture::publish(&state, url).await;
         let prior = copy.open().await;
         let (entry, read) = copy.prepare_admission(prior).await;
-        let advanced = copy.advance().await;
+        let advanced = copy.advance_after(&copy.first).await;
         empty(
             pairing_call(&copy.app, &copy.candidate, copy.scope, read).await,
             StatusCode::FORBIDDEN,

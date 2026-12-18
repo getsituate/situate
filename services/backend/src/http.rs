@@ -1,4 +1,5 @@
 mod account_deletion;
+mod events;
 mod request_log;
 mod reservations;
 #[cfg(all(test, feature = "postgres-tests"))]
@@ -102,6 +103,7 @@ pub(crate) fn serve(
                 if tokio::task::spawn_blocking(move || {
                     let LocalAccount { store, auth, .. } = &mut *account;
                     retention::report("account_verifications", auth.prune_expired(store));
+                    store.refresh_listeners();
                     retention::sweep(store);
                 })
                 .await
@@ -160,6 +162,7 @@ type HttpResult<T> = Result<T, HttpError>;
 
 fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Router {
     let account = Router::new()
+        .route("/v1/sync/events", events::route::<M>())
         .route("/v1/account/email-code", post(request_code::<M>))
         .route("/v1/account/verify-code", post(verify_code::<M>))
         .route("/v1/account/confirm-creation", post(confirm_creation::<M>))

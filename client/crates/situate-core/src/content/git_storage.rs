@@ -2,6 +2,11 @@ use super::*;
 use git2::{ObjectType, Odb, OdbWriter, Tree, TreeBuilder};
 use sha1collisiondetection::Sha1CD;
 
+// Retirement requires a reusable change identity and unlink without clearing
+// READONLY on hard-linked objects. The Windows host provides neither today.
+#[cfg(unix)]
+pub(super) mod packing;
+
 // Situate owns this repository and does not run GC. Reusing an immutable object
 // must not invoke libgit2's freshening, which can clear READONLY on Windows.
 pub(super) fn configure(repo: Repository, directory: &Dir) -> Result<Repository> {

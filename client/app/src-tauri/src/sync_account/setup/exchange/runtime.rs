@@ -27,7 +27,7 @@ use super::{
 use crate::{
     sync_account::{
         Service,
-        client::VAULT,
+        client::{VAULT, events::Subscription},
         deletion_ipc::proof,
         download::DownloadError,
         reconstruct::ReconstructionError,
@@ -51,7 +51,6 @@ use diagnostics::Failure;
 const EVENT: &str = "workspace-sync-runtime-changed";
 const QUIET_INTERVAL: Duration = Duration::from_secs(15);
 const REMOTE_INTERVAL: Duration = Duration::from_secs(3);
-const LOCAL_SETTLE: Duration = Duration::from_millis(250);
 const QUICK_RETRY_DELAY: Duration = Duration::from_millis(750);
 const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 static NEXT_CHECK: AtomicU64 = AtomicU64::new(1);
@@ -310,6 +309,53 @@ impl Sessions {
             && let Some(task) = tasks.remove(scope)
         {
             task.cancel.cancel();
+        }
+    }
+}
+
+pub(crate) fn observe_wake(app: &AppHandle) -> impl Drop + use<> {
+    use objc2::{rc::Retained, runtime::ProtocolObject};
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
+    use objc2_foundation::NSObjectProtocol;
+
+    struct Observer(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+    impl Drop for Observer {
+        fn drop(&mut self) {
+            // The token belongs to the workspace center, not the default center.
+            unsafe {
+                NSWorkspace::sharedWorkspace()
+                    .notificationCenter()
+                    .removeObserver(self.0.as_ref())
+            };
+        }
+    }
+
+    let app = app.clone();
+    let wake = block2::RcBlock::new(move |_| {
+        reset_streams(&app);
+    });
+    // The center copies the block. The application owns the observer until run returns.
+    Observer(unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidWakeNotification),
+                None,
+                None,
+                &wake,
+            )
+    })
+}
+
+pub(crate) fn reset_streams(app: &AppHandle) {
+    if let Some(service) = app.try_state::<Service>()
+        && let Some(client) = &service.client
+    {
+        client.streams.reset();
+    }
+    if let Ok(tasks) = app.state::<Sessions>().0.lock() {
+        for task in tasks.values() {
+            task.wake.notify_one();
         }
     }
 }
@@ -711,6 +757,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             };
             cache = candidate;
             if !keep_cache {
+                cache.events = None;
                 cache.log = None;
             }
             local_checked = if keep_cache { next_local_check } else { None };
@@ -724,30 +771,34 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                 tauri::async_runtime::spawn_blocking(move || drop((retired_offer, unused_offer)));
             }
             if local_checked.is_some() {
-                REMOTE_INTERVAL.min(local_check_remaining(local_checked))
+                let remaining = local_check_remaining(local_checked);
+                if cache.events.as_ref().is_some_and(Subscription::connected) {
+                    remaining
+                } else {
+                    REMOTE_INTERVAL.min(remaining)
+                }
             } else {
                 interval
             }
         } else {
             cache.log = None;
+            cache.events = None;
             local_checked = None;
             RETRY_INTERVAL
         };
-        let wake_on_save = task
-            .status()
-            .is_some_and(|status| matches!(status.phase, Phase::Quiet | Phase::Checking));
-        probe_remote = tokio::select! { biased;
-            _ = task.cancel.cancelled() => break,
-            _ = task.wake.notified() => false,
-            _ = task.authorization.sync_change().notified(), if wake_on_save => {
-                tokio::select! { biased;
-                    _ = task.cancel.cancelled() => break,
-                    _ = task.wake.notified() => (),
-                    _ = tokio::time::sleep(LOCAL_SETTLE) => (),
-                }
-                false
-            },
-            _ = tokio::time::sleep(interval) => local_checked.is_some(),
+        probe_remote = match wait_for_cycle(
+            &task.cancel,
+            &task.wake,
+            task.authorization.sync_change(),
+            task.status().map(|status| status.phase),
+            interval,
+            cache.events.as_mut().map(|sub| &mut sub.live),
+        )
+        .await
+        {
+            Wake::Cancelled => break,
+            Wake::Local => false,
+            Wake::Timer => local_checked.is_some(),
         };
     }
     tauri::async_runtime::spawn_blocking(move || drop(cache));
@@ -766,6 +817,34 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             .is_some_and(|current| Arc::ptr_eq(&task, current))
     {
         tasks.remove(&task.scope);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Wake {
+    Cancelled,
+    Local,
+    Timer,
+}
+
+async fn wait_for_cycle(
+    cancel: &CancellationToken,
+    request: &Notify,
+    checkpoint: &Notify,
+    phase: Option<Phase>,
+    interval: Duration,
+    events: Option<&mut tokio::sync::watch::Receiver<bool>>,
+) -> Wake {
+    tokio::select! { biased;
+        _ = cancel.cancelled() => Wake::Cancelled,
+        _ = request.notified() => Wake::Local,
+        _ = checkpoint.notified(), if matches!(phase, Some(Phase::Quiet | Phase::Checking)) => Wake::Local,
+        Some(()) = async { events?.changed().await.ok() }, if phase == Some(Phase::Quiet) => {
+            #[cfg(feature = "native-smoke")]
+            crate::native_smoke::sync::returning_trace("sync-returning-exchange-event");
+            Wake::Timer
+        },
+        _ = tokio::time::sleep(interval) => Wake::Timer,
     }
 }
 
@@ -939,6 +1018,7 @@ async fn cycle<R: Runtime>(
         };
     }
     let contact = contact(app, task);
+    let locator = contact.as_ref().ok().map(|(_, locator)| *locator);
     let result = match contact {
         Ok((records, account_locator)) => {
             let workspaces = app.state::<Workspaces>();
@@ -1072,6 +1152,12 @@ async fn cycle<R: Runtime>(
         );
     }
     outcome.observe_durable_state(pending, cursor.map(|state| state.integrated_at));
+    if outcome.phase == Phase::Quiet
+        && let Some(locator) = locator
+        && let Some(client) = &app.state::<Service>().client
+    {
+        client.subscribe(data, locator, &mut cache.events);
+    }
     if outcome.phase != Phase::Quiet && !(published && outcome.phase == Phase::Pending) {
         cache.log = None;
     }
@@ -1215,6 +1301,124 @@ fn classify(error: &ExchangeError) -> Phase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn checkpoint_wakes_a_waiting_local_check_without_a_delay() {
+        let cancel = CancellationToken::new();
+        let request = Notify::new();
+        let checkpoint = Notify::new();
+        let wait = wait_for_cycle(
+            &cancel,
+            &request,
+            &checkpoint,
+            Some(Phase::Quiet),
+            REMOTE_INTERVAL,
+            None,
+        );
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        let start = tokio::time::Instant::now();
+        checkpoint.notify_one();
+        assert_eq!(wait.await, Wake::Local);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn checkpoints_during_a_check_coalesce_without_losing_a_concurrent_request() {
+        let cancel = CancellationToken::new();
+        let request = Notify::new();
+        let checkpoint = Notify::new();
+        let wait = |phase| {
+            wait_for_cycle(
+                &cancel,
+                &request,
+                &checkpoint,
+                Some(phase),
+                REMOTE_INTERVAL,
+                None,
+            )
+        };
+        checkpoint.notify_one();
+        checkpoint.notify_one();
+        request.notify_one();
+        let start = tokio::time::Instant::now();
+        assert_eq!(wait(Phase::Checking).await, Wake::Local);
+        assert_eq!(wait(Phase::Checking).await, Wake::Local);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(wait(Phase::Quiet).await, Wake::Timer);
+        assert_eq!(start.elapsed(), REMOTE_INTERVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn checkpoints_do_not_bypass_retry_backoff_or_cancellation() {
+        let cancel = CancellationToken::new();
+        let request = Notify::new();
+        let checkpoint = Notify::new();
+        let wait = |phase| {
+            wait_for_cycle(
+                &cancel,
+                &request,
+                &checkpoint,
+                Some(phase),
+                RETRY_INTERVAL,
+                None,
+            )
+        };
+        checkpoint.notify_one();
+        let start = tokio::time::Instant::now();
+        assert_eq!(wait(Phase::Unavailable).await, Wake::Timer);
+        assert_eq!(start.elapsed(), RETRY_INTERVAL);
+        assert_eq!(wait(Phase::Quiet).await, Wake::Local);
+        checkpoint.notify_one();
+        request.notify_one();
+        cancel.cancel();
+        assert_eq!(wait(Phase::Quiet).await, Wake::Cancelled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_remote_hint_wakes_a_quiet_exchange_without_consuming_a_save() {
+        let cancel = CancellationToken::new();
+        let request = Notify::new();
+        let checkpoint = Notify::new();
+        let (events, mut listener) = tokio::sync::watch::channel(true);
+        let start = tokio::time::Instant::now();
+        events.send_replace(true);
+        checkpoint.notify_one();
+        let mut next = async || {
+            wait_for_cycle(
+                &cancel,
+                &request,
+                &checkpoint,
+                Some(Phase::Quiet),
+                QUIET_INTERVAL,
+                Some(&mut listener),
+            )
+            .await
+        };
+        assert_eq!(next().await, Wake::Local);
+        assert_eq!(next().await, Wake::Timer);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(next().await, Wake::Timer);
+        assert_eq!(start.elapsed(), QUIET_INTERVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusal_of_the_optional_stream_cannot_start_a_reconnect_loop() {
+        let (events, mut listener) = tokio::sync::watch::channel(false);
+        drop(events);
+        let start = tokio::time::Instant::now();
+        let wake = wait_for_cycle(
+            &CancellationToken::new(),
+            &Notify::new(),
+            &Notify::new(),
+            Some(Phase::Quiet),
+            REMOTE_INTERVAL,
+            Some(&mut listener),
+        )
+        .await;
+        assert_eq!(wake, Wake::Timer);
+        assert_eq!(start.elapsed(), REMOTE_INTERVAL);
+    }
 
     #[test]
     fn typed_access_reasons_require_owner_or_copy_access_evidence() {

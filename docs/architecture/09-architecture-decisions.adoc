@@ -89,6 +89,9 @@
 |link:09-architecture-decisions/ADR-0034-store-portable-workspace-records.adoc[ADR-0034]
 |Write portable workspace records directly and keep provider state on the device.
 |Accepted; <<workspace-migrations,Workspace migrations>>
+|link:09-architecture-decisions/ADR-0035-wake-sync-with-server-sent-events.adoc[ADR-0035]
+|Wake open workspaces through one server-sent events stream per device session and retain periodic checks.
+|Accepted; <<synchronization-service-deployment,Deployment and state>>
 |===
 
 :architecture-repository-root: ../..
@@ -151,6 +154,8 @@ include::09-architecture-decisions/ADR-0032-host-rust-synchronization-service-on
 include::09-architecture-decisions/ADR-0033-use-hpke-for-sync-device-grants.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0034-store-portable-workspace-records.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0035-wake-sync-with-server-sent-events.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

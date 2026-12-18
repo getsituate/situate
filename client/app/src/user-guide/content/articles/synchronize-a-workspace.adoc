@@ -3,14 +3,14 @@
 
 The opt-in macOS pilot lets you choose which workspaces to sync across your Macs. On each Mac, you work in a local folder. When you first upload a workspace, Situate creates an encrypted online copy. Your Macs exchange changes through that copy.
 
-WARNING: During the pilot, the online copy may be reset or deleted. Your local folders and changes stay on your Macs, but anything stored only online may be lost. Keep a separate backup of important work.
+WARNING: During the pilot, the online copy may be reset or deleted. Your local folders and changes stay on your Macs, but anything stored only online may be lost. To back up the workspace, close it first and copy the entire folder, including the hidden `.situate` folder.
 
 [[what-sync-covers]]
 == What sync covers
 
 Sync carries the files stored in the workspace, including notes and documents, along with file history, saved chats and their attachments, and workspace preferences such as your working method. It can also carry plugins and their workspace data. A reference to a file stored elsewhere doesn’t bring the original file with it.
 
-Your window and tab layout, AI connections, and provider or plugin credentials stay on each Mac. Set up any connections you need on the other Mac. Synced plugin code isn’t activated by the transfer, and a saved chat doesn’t move a running AI task to the other Mac.
+Your window and tab layout, AI connections, model choices, and provider or plugin credentials stay on each Mac. Set up any connections you need on the other Mac. Synced plugin code isn’t activated by the transfer, and a saved chat doesn’t move a running AI task to the other Mac.
 
 Situate encrypts the synced workspace so the sync service can’t read or unlock it. This is separate from the information sent to an AI model when you use it in chat.
 
@@ -47,7 +47,11 @@ If you lose the key, open the workspace on a Mac that still has sync access and 
 [[check-sync-status]]
 == Check for pending changes before switching Macs
 
-Situate syncs while the workspace is open and online. Before switching Macs, check the synchronization indicator. Wait for *Up to date* on the Mac where you made changes, then open the workspace on the other Mac and wait for it to catch up. *Changes pending* means some changes haven’t synced yet, even if *Last synced* shows a recent time. If you see *Changes need review*, open synchronization settings to see what needs attention before you continue editing on the other Mac.
+Situate keeps syncing while the workspace is open and your Mac is online, even if you hide the app or minimize the window. When your Mac wakes from sleep, Situate checks for changes again.
+
+Before switching Macs, wait for *Up to date* on the Mac where you made changes. That status doesn’t tell you whether the other Mac has received them. On the other Mac, open the workspace if needed and check that your latest changes are there before you continue editing.
+
+*Changes pending* means some changes haven’t synced yet, even if *Last synced* shows a recent time. If you see *Changes need review*, open synchronization settings to see what needs attention before you continue editing on the other Mac.
 
 If you save a file in another app, the indicator may still say *Up to date*. Situate checks the open folder for these edits about once a minute. If you’re switching Macs right away, close the workspace and wait for synchronization to finish.
 

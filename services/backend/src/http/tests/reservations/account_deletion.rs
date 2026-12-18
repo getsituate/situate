@@ -210,9 +210,11 @@ fn account_deletion_atomically_erases_copies_credentials_and_charges() {
         })
         .await;
 
+        let mut stream = events::listen(&app, &second).await;
         let response = deletion_request(&app, CONFIRM_DELETION, &owner, confirmation.clone()).await;
         // The caller cannot obtain this success again after losing the original response.
         empty(response, StatusCode::NO_CONTENT).await;
+        events::closed(&mut stream);
         empty(
             deletion_request(&app, CONFIRM_DELETION, &owner, confirmation).await,
             StatusCode::UNAUTHORIZED,

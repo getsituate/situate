@@ -189,6 +189,10 @@ impl Store {
             }
         }
         tx.commit()?;
+        if rejection.is_none() {
+            // Publication changes the head, not the verified membership.
+            self.notify_peers(session, log);
+        }
         Ok(rejection.map_or(
             V1PublicationOutcome::Committed(input_digest),
             V1PublicationOutcome::Rejected,

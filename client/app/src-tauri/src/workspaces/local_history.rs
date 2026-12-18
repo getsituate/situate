@@ -14,6 +14,10 @@ struct Checkpoints {
     requested: bool,
     pending: Option<Stamp>,
     completed: Option<Stamp>,
+    #[cfg(target_os = "macos")]
+    next_pack: Option<std::time::Instant>,
+    #[cfg(target_os = "macos")]
+    packing: Option<situate_core::content::HistoryPacking>,
 }
 
 impl Checkpoints {
@@ -49,6 +53,24 @@ impl Checkpoints {
             notifications: session.0.local_changes.load(Ordering::Acquire),
         };
         if !self.ready(stamp) {
+            #[cfg(target_os = "macos")]
+            if self.pending.is_none()
+                && let Some(idle) = &self.completed
+                && let Some(packing) = self.packing.as_ref().filter(|p| p.is_open())
+                && self
+                    .next_pack
+                    .is_none_or(|due| std::time::Instant::now() >= due)
+            {
+                // A failed maintenance pass must not invalidate the checkpoint.
+                let delay = match pack_history(state, session, idle, data, packing, blocked) {
+                    Ok(true) => Duration::ZERO,
+                    Err(PrepareError::SourceChanged | PrepareError::SourceBusy) => {
+                        Duration::from_secs(2)
+                    }
+                    _ => Duration::from_secs(60),
+                };
+                self.next_pack = Some(std::time::Instant::now() + delay);
+            }
             return Ok(());
         }
         let root = session.sync_capture_root()?;
@@ -75,6 +97,10 @@ impl Checkpoints {
             return Err(PrepareError::SourceChanged);
         }
         crate::files::with_capture_store(&session.0.files, &root, |store| {
+            #[cfg(target_os = "macos")]
+            {
+                self.packing = Some(store.history_packing());
+            }
             store.record_workspace(&snapshot)
         })?
         .map_err(PrepareError::Content)?;
@@ -85,6 +111,56 @@ impl Checkpoints {
         }
         self.requested = false;
         Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pack_history(
+    state: &Workspaces,
+    session: &AuthorizationSession,
+    idle: &Stamp,
+    data: &Path,
+    packing: &situate_core::content::HistoryPacking,
+    blocked: impl Fn() -> bool,
+) -> Result<bool, PrepareError> {
+    if !idle.capture.files.pending_paths.is_empty() {
+        return Err(PrepareError::SourceBusy);
+    }
+    let root = session.sync_capture_root()?;
+    let Some(mut batch) = packing
+        .prepare(&root, data)
+        .map_err(PrepareError::Content)?
+    else {
+        return Ok(false);
+    };
+    // The writer gate also advances both generations, invalidating optimistic
+    // captures that might have enumerated a mixture of loose and packed files.
+    let window = &session.0.window;
+    let mut stamp = &idle.capture;
+    let mut next;
+    loop {
+        if !packing.is_open() {
+            return Err(PrepareError::SourceChanged);
+        }
+        if state.with_sync_writer(window, session, &blocked, stamp, |current, _, store| {
+            if current != root
+                || session.0.local_changes.load(Ordering::Acquire) != idle.notifications
+            {
+                return Err(PrepareError::SourceChanged);
+            }
+            batch
+                .install_step(current, store)
+                .map_err(PrepareError::Content)
+        })?? {
+            return Ok(true);
+        }
+        let expected = stamp.operations.wrapping_add(1);
+        std::thread::yield_now();
+        next = state.sync_capture_stamp(window, session, &blocked)?;
+        if next.operations != expected {
+            return Err(PrepareError::SourceChanged);
+        }
+        stamp = &next;
     }
 }
 
@@ -371,6 +447,62 @@ mod tests {
             .await
             .unwrap();
         assert!(!checkpoints.requested);
+    }
+
+    #[test]
+    fn idle_packing_rejects_intervening_operations_close_and_session_replacement() {
+        let source = Source::new();
+        let session = &source.authorization;
+        for id in 0..150 {
+            std::fs::write(source.root.path().join(format!("{id}.txt")), id.to_string()).unwrap();
+        }
+        source
+            .state
+            .observe_external(session, &mut Default::default(), || false)
+            .unwrap();
+        let packs = source.root.path().join(".situate/history.git/objects/pack");
+        let idle = |session: &AuthorizationSession| Stamp {
+            capture: source
+                .state
+                .sync_capture_stamp(WINDOW, session, || false)
+                .unwrap(),
+            notifications: session.0.local_changes.load(Ordering::Acquire),
+        };
+        let packing =
+            crate::files::test_editor_store(&session.0.files, |store| store.history_packing());
+        let run = |stamp| {
+            pack_history(
+                &source.state,
+                session,
+                stamp,
+                source.data.path(),
+                &packing,
+                || false,
+            )
+        };
+        let first = idle(session);
+        source.complete_operation();
+        assert!(matches!(run(&first), Err(PrepareError::SourceChanged)));
+        let next = idle(session);
+        crate::files::with_test_editor_lock(&session.0.files, || {
+            assert!(matches!(run(&next), Err(PrepareError::SourceBusy)));
+        });
+        session.0.files.close_ready.store(true, Ordering::Release);
+        assert!(run(&next).is_err());
+        session.0.files.close_ready.store(false, Ordering::Release);
+        let current = source.reopen_session();
+        assert!(run(&next).is_err());
+        assert_eq!(std::fs::read_dir(&packs).unwrap().count(), 0);
+        let mut checkpoints = Checkpoints::default();
+        let poll = |queue: &mut Checkpoints| {
+            queue.poll(&source.state, &current, source.data.path(), || false)
+        };
+        poll(&mut checkpoints).unwrap();
+        poll(&mut checkpoints).unwrap();
+        let before = idle(&current);
+        poll(&mut checkpoints).unwrap();
+        assert_eq!(std::fs::read_dir(packs).unwrap().count(), 2);
+        assert!(before != idle(&current));
     }
 
     #[test]

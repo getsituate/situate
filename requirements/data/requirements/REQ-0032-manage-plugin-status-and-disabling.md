@@ -150,7 +150,9 @@ Connections remain plugins in the same workspace runtime, not a second extension
 
 ### Uninstallation and directory ownership
 
-The plugin directory is the authority for its installation and contains all plugin-owned code, settings, data, runtime metadata, development drafts and plugin-specific histories. A directory containing only unactivated development work does not by itself grant execution or establish an installed package. An absent directory never becomes an installed entry through retained metadata elsewhere.
+The plugin directory is the authority for its installation and contains all plugin-owned code, settings, data, runtime metadata, development drafts and plugin-specific histories. The directory’s history references select revisions from the shared [workspace object database](../foundations.md#workspace-storage-and-history). Device-local permission to run a revision is separate from the plugin’s own metadata. Copying a directory transfers neither activation nor credentials.
+
+A directory containing only unactivated development work does not by itself grant execution or establish an installed package. An absent directory never becomes an installed entry through retained metadata elsewhere.
 
 Uninstallation removes this entire directory after confirmation. Plugins that need state to be removed with them must retain it inside their own directory. Ordinary user content outside it remains intact; uninstalling does not rewrite conversations, erase general workspace history, revoke an external account or undo effects already triggered.
 

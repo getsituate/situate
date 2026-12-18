@@ -35,7 +35,7 @@ The workspace records its migration position and minimum reader epoch in `.situa
 
 The app owns one central, ordered registry of migration IDs and implementations.
 Append new migrations after all published entries. Do not reuse an ID or insert a step before a published entry.
-Corrections normally require a new migration. The only exception is the validation-only correction to `m0002_conversation_history`: it leaves unrelated siblings untouched, still rejects corrupt conversation records and valid-ID symlinks, and does not change conversion or the data format.
+Corrections to published migrations normally require a new migration. The only exception is the validation-only correction to `m0002_conversation_history`: it leaves unrelated siblings untouched, still rejects corrupt conversation records and valid-ID symlinks, and does not change conversion or the data format.
 Release verification accepts only the exact original-to-corrected implementation bytes at that path.
 
 .Compatibility gate for valid metadata, with no recovery or cleanup pending.
@@ -69,9 +69,10 @@ image::{architecture-diagrams-root}/workspace-migration-lifecycle.svg["A compati
 Backup, restoration or cleanup failure also leaves the workspace closed.
 The backup state determines recovery after an interruption.
 
-All migration writes stay inside `.situate`, which contains Situate-managed state, not user-authored working files.
-Back up the complete managed state that can be changed, including compatibility metadata, conversations, pending work, plugin state and histories; exclude the backup and temporary migration artifacts themselves.
-Do not modify or restore user files outside `.situate`, device-local app settings, credentials or external services.
+Within the workspace, migrations write only under `.situate`. Back up all managed state that can change, including compatibility metadata, conversations, pending work, plugin state and histories. Exclude the backup and temporary migration files themselves. Leave user files and external services untouched.
+
+Migration 4 also moves private records to the <<adr-0034,local device profile>>. The workspace backup does not cover that profile. Preserve private records there before removing their workspace copies. Restoring the workspace does not roll back the profile: a retry must verify any existing copies rather than overwrite conflicting data.
+Only a known local installation can carry forward plugin activation during upgrade. A newly discovered folder cannot activate plugins or select a provider through imported records. Archiving legacy connection files does not replace the device's current connections.
 Migration must not execute plugins, resume conversations or replay tools.
 
 For a chain `M001 -> M002 -> M003`, failure in the final step restores the state before `M002`, including its original migration position, rather than retaining a partially upgraded workspace.
@@ -120,5 +121,5 @@ Existing per-record versions and protections remain in place until their support
 
 Qualify with synthetic released-format fixtures: skipped releases, old/new write round trips, retained unknown fields, newer migration IDs on compatible older apps, and refusal below the minimum.
 Interrupt backup creation, restoration, every migration step, completion, retirement and deletion; also cover disk-full and flush failures.
-Verify exact original-state recovery, unchanged files outside `.situate`, no repeated external effects and independence of other workspaces.
+Verify exact recovery of managed workspace files, unchanged user files and safe retry with already migrated device records. Check that recovery does not repeat external effects or change other workspaces.
 Migration-path retention beyond the support window remains a release-policy decision, not an indefinite commitment.

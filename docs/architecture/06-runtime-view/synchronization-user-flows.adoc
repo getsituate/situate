@@ -181,6 +181,8 @@ The settings and cloud menu show the same upload progress when transferred and t
 |Sync is not configured or is paused, for example because the device is offline, the user is signed out, or a conflict needs attention.
 |===
 
+On macOS, minimizing or hiding a window leaves its workspace open and syncing. After waking from sleep, the Mac checks for changes again. *Up to date* describes the last completed check. It does not confirm delivery to another Mac or include edits from another app that Situate has not detected yet.
+
 When offline, changes stay on the device. If connectivity returns while the workspace is open and nothing else blocks sync, transfer resumes automatically. After <<sign-out-on-all-devices,signing out>>, the indicator offers a way to sign in again. See <<synchronizing-an-open-workspace>> for when an exchange counts as complete.
 
 [[review-synchronization-conflicts]]

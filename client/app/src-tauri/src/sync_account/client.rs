@@ -70,7 +70,12 @@ impl Vault for Store {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(in crate::sync_account) mod events;
+
 pub(super) struct Client {
+    #[cfg(target_os = "macos")]
+    pub(super) streams: events::Streams,
     pub(super) http: LocalHttp,
     worktree: String,
     sign_in: SignIn,
@@ -114,6 +119,8 @@ impl Client {
             http,
             worktree,
             sign_in: SignIn::default(),
+            #[cfg(target_os = "macos")]
+            streams: events::Streams::default(),
             sign_out_wake: tokio::sync::Notify::new(),
             record_vault: Arc::new(Semaphore::new(1)),
             #[cfg(target_os = "macos")]
@@ -225,6 +232,8 @@ impl Client {
                             }
                             Verified::SignedIn { bearer } => {
                                 let reply = markers.save_session(vault, &session, &bearer)?;
+                                #[cfg(target_os = "macos")]
+                                self.streams.retire(self.account_locator(&email));
                                 let _ = self.remember_email(data, &email, vault);
                                 Ok(reply)
                             }
@@ -253,6 +262,8 @@ impl Client {
                         let result = result?;
                         check_reply_deadline(deadline)?;
                         let reply = markers.save_session(vault, &session, &result.bearer)?;
+                        #[cfg(target_os = "macos")]
+                        self.streams.retire(self.account_locator(&email));
                         let _ = self.remember_email(data, &email, vault);
                         Ok(reply)
                     })
@@ -281,6 +292,8 @@ impl Client {
                 self.sign_in.cancel_for(&email).await;
                 self.remember_email(data, &email, vault)?;
                 self.queue_sign_out(data, &markers, &bearer)?;
+                #[cfg(target_os = "macos")]
+                self.streams.retire(self.account_locator(&email));
                 self.sign_out_wake.notify_one();
                 Ok(Reply::SignedOut)
             }
@@ -291,6 +304,8 @@ impl Client {
                 let bearer = vault.read(&session)?.ok_or(Reason::SessionExpired)?;
                 self.sign_in.cancel_for(&email).await;
                 markers.begin_sign_out()?;
+                #[cfg(target_os = "macos")]
+                self.streams.retire(self.account_locator(&email));
                 let request = self
                     .post("/v1/account/sign-out-all")
                     .bearer_auth(encode_secret(&bearer));

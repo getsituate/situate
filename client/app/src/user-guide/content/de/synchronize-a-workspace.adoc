@@ -3,14 +3,14 @@
 
 Im freiwilligen Pilotprogramm für macOS entscheidest du, welche Arbeitsbereiche du auf deinen Macs synchronisierst. Auf jedem Mac arbeitest du in einem lokalen Ordner. Beim ersten Upload erstellt Situate eine verschlüsselte Online-Kopie des Arbeitsbereichs. Über diese Kopie gleichen deine Macs Änderungen ab.
 
-WARNING: Im Pilotbetrieb kann die Online-Kopie zurückgesetzt oder gelöscht werden. Deine lokalen Ordner und Änderungen bleiben auf deinen Macs. Was nur online gespeichert ist, kann verloren gehen. Sichere wichtige Arbeit zusätzlich an einem anderen Ort.
+WARNING: Im Pilotbetrieb kann die Online-Kopie zurückgesetzt oder gelöscht werden. Deine lokalen Ordner und Änderungen bleiben auf deinen Macs. Was nur online gespeichert ist, kann verloren gehen. Für eine Sicherung schließe zuerst den Arbeitsbereich. Kopiere dann den gesamten Ordner einschließlich des versteckten Unterordners `.situate` an einen anderen Ort.
 
 [[what-sync-covers]]
 == Was synchronisiert wird
 
 Situate synchronisiert die Dateien im Arbeitsbereich, etwa Notizen und Dokumente, samt Dateiverlauf. Auch gespeicherte Chats mit Anhängen und Einstellungen des Arbeitsbereichs wie deine Arbeitsweise werden übertragen. Plugins und ihre Arbeitsbereichsdaten können ebenfalls übertragen werden. Ein Verweis auf eine Datei außerhalb des Arbeitsbereichs überträgt die Originaldatei nicht.
 
-Deine Fenster- und Tab-Anordnung, KI-Verbindungen und Zugangsdaten für Anbieter oder Plugins bleiben auf dem jeweiligen Mac. Richte auf dem anderen Mac die Verbindungen ein, die du dort brauchst. Übertragene Plugins werden dabei nicht aktiviert. Im gespeicherten Chat kannst du nachlesen, was passiert ist; ein laufender KI-Auftrag wechselt dadurch nicht auf den anderen Mac.
+Deine Fenster- und Tab-Anordnung, KI-Verbindungen, Modellauswahl und Zugangsdaten für Anbieter oder Plugins bleiben auf dem jeweiligen Mac. Richte auf dem anderen Mac die Verbindungen ein, die du dort brauchst. Übertragene Plugins werden dabei nicht aktiviert. Im gespeicherten Chat kannst du nachlesen, was passiert ist; ein laufender KI-Auftrag wechselt dadurch nicht auf den anderen Mac.
 
 Situate verschlüsselt den synchronisierten Arbeitsbereich so, dass der Synchronisierungsdienst ihn weder lesen noch entsperren kann. Davon unabhängig sind die Informationen, die bei der Nutzung eines KI-Modells im Chat an das Modell gesendet werden.
 
@@ -47,7 +47,11 @@ Wenn du den Schlüssel verloren hast, öffne den Arbeitsbereich auf einem Mac, d
 [[check-sync-status]]
 == Vor dem Wechsel auf einen anderen Mac auf ausstehende Änderungen prüfen
 
-Situate synchronisiert, solange der Arbeitsbereich geöffnet und der Mac online ist. Prüfe vor dem Wechsel die Synchronisierungsanzeige. Warte auf dem Mac, auf dem du etwas geändert hast, bis *Auf dem neuesten Stand* erscheint. Öffne den Arbeitsbereich dann auf dem anderen Mac und warte dort ebenfalls, bis er auf dem neuesten Stand ist. *Änderungen stehen aus* bedeutet, dass noch nicht alles synchronisiert wurde, auch wenn unter *Zuletzt synchronisiert* ein aktueller Zeitpunkt steht. Bei *Änderungen müssen geprüft werden* sieh in den Einstellungen zur Synchronisierung nach, was zu tun ist, bevor du auf dem anderen Mac weiterarbeitest.
+Solange der Arbeitsbereich geöffnet und dein Mac online ist, synchronisiert Situate auch dann weiter, wenn du die App ausblendest oder das Fenster minimierst. Nach dem Aufwachen aus dem Ruhezustand prüft Situate erneut, ob es Änderungen gibt.
+
+Warte vor dem Wechsel auf dem Mac, auf dem du etwas geändert hast, bis *Auf dem neuesten Stand* erscheint. Daran erkennst du noch nicht, ob die Änderungen auf dem anderen Mac angekommen sind. Öffne dort bei Bedarf den Arbeitsbereich und prüfe, ob deine letzten Änderungen zu sehen sind, bevor du weiterarbeitest.
+
+*Änderungen stehen aus* bedeutet, dass noch nicht alles synchronisiert wurde, auch wenn unter *Zuletzt synchronisiert* ein aktueller Zeitpunkt steht. Bei *Änderungen müssen geprüft werden* sieh in den Einstellungen zur Synchronisierung nach, was zu tun ist, bevor du auf dem anderen Mac weiterarbeitest.
 
 Wenn du eine Datei in einer anderen App speicherst, kann die Anzeige zunächst noch *Auf dem neuesten Stand* zeigen. Situate prüft den geöffneten Ordner etwa einmal pro Minute auf solche Änderungen. Wenn du direkt danach den Mac wechselst, schließe den Arbeitsbereich und warte, bis die Synchronisierung abgeschlossen ist.
 

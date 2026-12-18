@@ -10,6 +10,7 @@ use std::fs;
 
 mod aging;
 mod proofs;
+mod retention;
 
 fn workspace_folder() -> tempfile::TempDir {
     let source = tempfile::tempdir().unwrap();
@@ -459,6 +460,18 @@ fn round_trip(edits: u32) {
             crate::workspace_history::local_tip(&installed).unwrap(),
             Some(fifth.active)
         );
+        for parent in [fourth.active, branch, merge.id()] {
+            assert!(installed.graph_descendant_of(fifth.active, parent).unwrap());
+        }
+        let revision = git2::Oid::from_str(&package.revision).unwrap();
+        assert!(
+            installed
+                .graph_descendant_of(fifth.active, revision)
+                .unwrap()
+        );
+        let code = installed.find_commit(revision).unwrap().tree().unwrap();
+        let skill = code.get_name("SKILL.md").unwrap().id();
+        assert_eq!(installed.find_blob(skill).unwrap().content(), b"Before\n");
         drop(writer);
         let reopened = ContentStore::open(peer.path()).unwrap();
         assert_eq!(reopened.read_text("local.md").unwrap().text, "Mint");

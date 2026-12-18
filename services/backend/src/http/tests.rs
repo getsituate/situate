@@ -11,6 +11,7 @@ use tower::ServiceExt as _;
 
 use super::*;
 
+mod events;
 #[allow(dead_code)]
 #[path = "../../tests/support/postgres.rs"]
 mod fixture_database;

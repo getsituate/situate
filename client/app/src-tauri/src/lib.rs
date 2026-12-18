@@ -379,21 +379,21 @@ pub fn run() {
         }
     }
 
-    builder
-        .build(context)
-        .expect("could not run Situate")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { ref api, .. } = event {
-                lifecycle::exit_requested(app, api);
-            }
-            if matches!(event, tauri::RunEvent::Exit) {
-                diagnostics::shutdown(app);
-                #[cfg(desktop)]
-                app.state::<document_original::Copies>().clear();
-            }
-            #[cfg(feature = "native-smoke")]
-            if matches!(event, tauri::RunEvent::Exit) {
-                agent_e2e::cleanup_on_exit();
-            }
-        });
+    let app = builder.build(context).expect("could not run Situate");
+    #[cfg(target_os = "macos")]
+    let _wake = sync_account::setup::exchange::runtime::observe_wake(app.handle());
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { ref api, .. } = event {
+            lifecycle::exit_requested(app, api);
+        }
+        if matches!(event, tauri::RunEvent::Exit) {
+            diagnostics::shutdown(app);
+            #[cfg(desktop)]
+            app.state::<document_original::Copies>().clear();
+        }
+        #[cfg(feature = "native-smoke")]
+        if matches!(event, tauri::RunEvent::Exit) {
+            agent_e2e::cleanup_on_exit();
+        }
+    });
 }

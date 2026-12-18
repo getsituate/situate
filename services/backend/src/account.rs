@@ -185,7 +185,7 @@ impl AccountAuth {
         let mut id = [0; 16];
         hex::decode_to_slice(challenge, &mut id).map_err(|_| Error::Denied)?;
         let device_digest = device_digest(device_credential)?;
-        self.timed_decision(store, |tx, now| {
+        let outcome = self.timed_decision(store, |tx, now| {
             let row = tx.query_opt(
                 "SELECT verifier, attempts_left FROM email_challenges
                  WHERE email = $1 AND id = $2 AND delivered AND expires_at > $3",
@@ -237,7 +237,11 @@ impl AccountAuth {
                     Ok(VerifiedCode::CreationRequired(ticket))
                 }
             }
-        })
+        })?;
+        if matches!(outcome, VerifiedCode::SignedIn(_)) {
+            store.refresh_listeners();
+        }
+        Ok(outcome)
     }
 
     /// Confirm with the same device credential used to obtain the ticket. Leaving the ticket
@@ -382,6 +386,7 @@ impl Store {
             return Err(Error::Conflict);
         }
         tx.commit()?;
+        self.refresh_listeners();
         Ok(())
     }
 
@@ -411,6 +416,7 @@ impl Store {
             &[&session.digest.as_slice()],
         )?;
         tx.commit()?;
+        self.refresh_listeners();
         Ok(())
     }
 
@@ -423,6 +429,7 @@ impl Store {
             &[&session.account],
         )?;
         tx.commit()?;
+        self.refresh_listeners();
         Ok(())
     }
 }

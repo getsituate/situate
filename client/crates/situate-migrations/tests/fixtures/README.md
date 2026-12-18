@@ -27,6 +27,12 @@ Migration 1 metadata initialization imposes no new minimum app version and perfo
 
 ## Conversation history conversion
 
-`m0002/before` and `m0002/after` specify an independent version-2-to-JSONL fixture pair. Migration 2 also consumes the public-release inputs above in forward-upgrade tests, retaining messages, drafts and waiting inputs. The target requires app version 0.1.6 or newer; it provides no reverse conversion or older writer.
+`m0002/before` and `m0002/after` specify an independent version-2-to-JSONL fixture pair. Migration 2 also consumes the public-release inputs above in forward-upgrade tests, retaining messages, drafts and waiting inputs. The `0.1.6` minimum belongs to migration 2, not the end of the current migration chain.
 
 The package tests cover conversion failure after earlier conversations were written, process termination during conversion and source cleanup, restoration and repeated reopening. The production core tests separately validate that converted entries can be read, edited and reopened. The listed signed source revisions predate the workspace compatibility gate. Their binaries cannot acquire a minimum-version check retroactively and are unsupported for converted workspaces. The tests exercise rejection at the current gate when given an older app version; they do not claim that a released pre-gate binary performs that rejection. Upgrade every installation that opens the workspace before conversion, and retain a separate backup of the closed workspace. No old-format writer or reverse conversion is provided.
+
+## Workspace history and portable records
+
+The [migration 4 fixtures](m0004/) distinguish three headers. `before` is position 3, reader epoch 3, minimum app version `2026.11.27`. Both `development` and `after` have position and epoch 4. Only the exact development header with minimum version `2026.12.39` needs conversion again. It is not a public release fixture. The final header requires `2026.12.42`.
+
+The [migration tests](../migrations/m0004_workspace_history.rs) cover conversion without an existing Git repository. The [core tests](../../../situate-core/src/workspace_history/tests.rs) also check that the development workspace retains its previous commit as a parent, reopening does not repeat conversion, and a closed copy opens without the originating device profile.

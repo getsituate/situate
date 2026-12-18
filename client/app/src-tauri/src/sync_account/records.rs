@@ -26,6 +26,8 @@ use super::{client::RecordSession, local_http::LocalHttp};
 pub(super) mod account_deletion;
 mod catalog;
 #[cfg(target_os = "macos")]
+pub(in crate::sync_account) mod events;
+#[cfg(target_os = "macos")]
 pub(crate) mod labels;
 #[allow(dead_code, reason = "Copy management has no app interface caller yet.")]
 mod management;

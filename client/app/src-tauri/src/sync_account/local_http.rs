@@ -16,10 +16,8 @@ use reqwest::{Method, RequestBuilder, Url};
     all(dev, debug_assertions),
     all(feature = "native-smoke", target_os = "macos")
 ))]
-use std::{
-    net::{Ipv4Addr, SocketAddrV4},
-    time::Duration,
-};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::time::Duration;
 
 #[cfg(any(
     test,
@@ -123,6 +121,16 @@ impl LocalHttp {
     }
 
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.build_request(method, path)
+            .timeout(Duration::from_secs(12))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn events(&self) -> RequestBuilder {
+        self.build_request(Method::GET, "/v1/sync/events")
+    }
+
+    fn build_request(&self, method: Method, path: &str) -> RequestBuilder {
         let mut url = self.origin.clone();
         url.set_path(path);
         self.http.request(method, url)
@@ -192,7 +200,6 @@ fn client_builder() -> ClientBuilder {
         .no_deflate()
         .http1_only()
         .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_secs(12))
 }
 
 #[cfg(test)]
@@ -277,6 +284,18 @@ mod tests {
             assert!(LocalHttp::from_handoff(url, ca, Some(&malformed)).is_none());
         }
         assert!(LocalHttp::from_handoff(url, Some("YWJjZA=="), namespace).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_event_stream_has_no_total_request_deadline() {
+        let http = LocalHttp::test_plaintext(1234);
+        let request = http
+            .request(Method::POST, "/v1/sync/records")
+            .build()
+            .unwrap();
+        assert_eq!(request.timeout(), Some(&Duration::from_secs(12)));
+        assert_eq!(http.events().build().unwrap().timeout(), None);
     }
 
     #[test]

@@ -246,8 +246,11 @@ fn session_selection_is_private_and_bound_to_one_sign_in() {
         end_email_cooldown(&state, url, EMAIL).await;
         let old = sign_in(&app, &state, EMAIL, 3).await;
         let stale = list_sessions(&app, &old).await["sessions"][0]["sessionId"].clone();
+        let mut old_stream = events::listen(&app, &old).await;
         end_email_cooldown(&state, url, EMAIL).await;
         let replacement = sign_in_with_hostname(&app, &state, EMAIL, 3, hostname).await;
+        events::closed(&mut old_stream);
+        let mut current_stream = events::listen(&app, &replacement).await;
         let selected = list_sessions(&app, &replacement).await["sessions"][0]["sessionId"].clone();
         assert_ne!(selected, stale);
         revoke(&app, &manager, &stale, StatusCode::CONFLICT).await;
@@ -266,6 +269,7 @@ fn session_selection_is_private_and_bound_to_one_sign_in() {
             json!({"sessions":rows})
         );
         revoke(&app, &manager, &selected, StatusCode::NO_CONTENT).await;
+        events::closed(&mut current_stream);
         revoke(&app, &manager, &selected, StatusCode::CONFLICT).await;
         empty(
             sign_out_at(&app, SESSIONS, Some(&format!("Bearer {replacement}"))).await,

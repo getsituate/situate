@@ -169,6 +169,8 @@ struct Review {
 mod agent_tools;
 pub use agent_tools::{ExactEdit, apply_exact_edits};
 pub(crate) mod git_storage;
+#[cfg(unix)]
+pub use git_storage::packing::{HistoryPacking, PreparedHistoryPack};
 pub(crate) mod git_worktree;
 mod history;
 #[cfg(test)]
@@ -233,7 +235,7 @@ pub struct ContentStore {
     drafts: Dir,
     history_dir: Dir,
     repo: Repository,
-    _ownership: ContentOwnership,
+    _ownership: std::sync::Arc<ContentOwnership>,
     reviews: HashMap<String, Review>,
     observations: observation::ObservationCache,
     #[cfg(target_os = "macos")]
@@ -404,7 +406,7 @@ impl ContentStore {
             history_dir: child_dir(&marker, "history.git")?,
             marker,
             repo,
-            _ownership: ownership,
+            _ownership: std::sync::Arc::new(ownership),
             reviews: HashMap::new(),
             observations: Default::default(),
             #[cfg(target_os = "macos")]
@@ -1343,6 +1345,14 @@ fn temporary_file_with_permissions(
     bytes: &[u8],
     permissions: Option<cap_std::fs::Permissions>,
 ) -> Result<String> {
+    stage_file(dir, bytes, permissions, |file| file.sync_all())
+}
+fn stage_file(
+    dir: &Dir,
+    bytes: &[u8],
+    permissions: Option<cap_std::fs::Permissions>,
+    sync: impl FnOnce(File) -> io::Result<()>,
+) -> Result<String> {
     let name = format!(".situate-write-{}", uuid::Uuid::new_v4());
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true).follow(FollowSymlinks::No);
@@ -1353,7 +1363,7 @@ fn temporary_file_with_permissions(
             file.set_permissions(permissions)?;
         }
         file.write_all(bytes)?;
-        file.sync_all()
+        sync(file.into_std())
     };
     if let Err(e) = write() {
         let _ = dir.remove_file(&name);

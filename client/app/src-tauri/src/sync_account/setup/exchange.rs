@@ -197,6 +197,7 @@ pub(crate) struct Reconciliation {
 
 #[derive(Default)]
 struct Caches {
+    events: Option<crate::sync_account::client::events::Subscription>,
     log: Option<verified::Cache>,
     files: Option<file_history::Basis>,
     workspace: Option<workspace::Basis>,
