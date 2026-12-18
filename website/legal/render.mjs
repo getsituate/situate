@@ -41,7 +41,7 @@ export function renderLegalPage(page, messages) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="canonical" href="${canonicalUrl(page.path)}">
-<title>${title}</title>
+<title>${title}</title>${page.summaryKey ? `\n<meta name="description" content="${text(page.summaryKey)}">` : ""}
 <link rel="icon" href="/design/brand/assets/app-icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/design/brand/tokens.css">
 <link rel="stylesheet" href="/legal/styles.css">

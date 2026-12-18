@@ -7,7 +7,7 @@ async function inspectIntroduction(page, { fitBenefits = true } = {}) {
     (await page.locator("#product-title").innerText())
       .replace(/\s+/g, " ")
       .trim(),
-    "An organization app that adapts to you. Not the other way around.",
+    "Keep tasks in your notes. See them in one view.",
   );
   const benefits = page.locator(".product-benefits");
   for (const title of [

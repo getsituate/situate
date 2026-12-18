@@ -2,7 +2,11 @@
 
 ## Positioning
 
-Situate is a personal organizational system built around the way you work. It manages tasks, knowledge and documents, connects external email, calendar and other services, and uses AI to carry organizational work forward. Users can describe additional tools and integrations they need in their own words.
+**Situate is an AI-powered organizer that adapts to the way you work.**
+
+For example, you might keep tasks in project notes and want to see what’s still open across projects. Describe the view you need and ask Situate to build it with you. The tasks stay in the notes where you wrote them.
+
+Lead with the ability to keep a working method you like. Explain what you ask Situate to change and what work that saves. Whether this is the strongest reason to try Situate is a [market hypothesis](marketing/positioning-rationale.md).
 
 Three areas form the product core:
 
@@ -14,25 +18,24 @@ None of these areas is subordinate to another. The product should support the us
 
 ## Audience and benefit
 
-The initial audience is people who actively think about organizing their personal lives and want to reduce the effort of maintaining several disconnected systems. They do not need to be developers. Knowledge workers and independent professionals are examples, not the definition of the audience.
+Start with people who have developed a way of organizing their lives and keep running into limits in their tools. They may maintain a second task list by hand or repeatedly gather the same information before replying to an email. They can describe the problem in everyday language. They do not need to be developers.
 
 The primary promise is less manual coordination and support that fits the user's way of working. Extensibility explains how the product can address individual needs; it is not a promise that every requested integration can be implemented safely or reliably.
 
 ## Message hierarchy
 
-1. **Benefit:** a personal organizational system that takes on routine work in the way you work.
-2. **Context:** manage tasks, knowledge and documents together, connected to existing email, calendars and supplementary sources.
-3. **Mechanism:** describe what you need; Situate can create suitable tools as plugins.
-4. **Choice:** use the free local application with your own AI access, or choose paid synchronization and managed AI services.
-5. **Trust:** explain data handling, software availability, limitations, and responsibilities accurately.
+1. **Fit:** Keep your working method. Describe a view, tool or workflow you need and use AI to build it with Situate.
+2. **Benefit:** Show the routine work this saves, such as copying tasks into a separate list or gathering details for a reply.
+3. **Context:** Show which notes, tasks and documents the example uses. Identify any connections needed for email, calendar or other sources.
+4. **Trust:** Explain where files live, what the chosen AI provider receives and what people can inspect in the open-source code.
 
-A suitable headline is:
+For a first introduction:
 
-> Your personal organization, connected.
+> An AI organizer that adapts to you. Not the other way around.
+>
+> Organize notes and tasks your way. Connect an AI provider to build a custom task list or draft a reply from your notes.
 
-A supporting message is:
-
-> Keep tasks, knowledge and documents together. Let AI handle the routine work.
+For a guide, lead with the task the reader wants to complete. For example, “Turn an email into a task” is more useful in a search result than a general introduction to Situate.
 
 Situate serves one person. It is not a shared workspace; collaboration remains in external services that can be connected through integrations.
 
@@ -46,6 +49,7 @@ Users need understandable information about plugin access, generated-code risks,
 
 ## Trust claims and limits
 
+- The local app is free. AI features require configured access to a supported provider, which may charge for use. People can read and edit local notes without AI. Paid synchronization and managed AI are [planned services](product-concept.md#free-application-and-optional-services).
 - Public source code enables inspection; it does not prove that an independent security audit has occurred.
 - Original software and documentation use MIT; original artwork uses CC BY 4.0. Describe the [license scope and third-party exceptions](../LICENSING.md) accurately; free reuse does not imply official affiliation.
 - Encrypted synchronization does not establish end-to-end encryption or private AI processing. Describe each data flow separately.
@@ -55,9 +59,7 @@ Users need understandable information about plugin access, generated-code risks,
 
 ## Differentiation
 
-The proposed distinction is a combination of personal context, organizational work, and user-requested extensions rather than only predefined assistant features. Users direct the work and retain access to their data; paid services provide convenience and reliable operation.
-
-This is a positioning hypothesis, not proof of a unique market position. Specific competitor comparisons require current evidence.
+Show how a request can become a reusable tool. A one-time answer lists today’s open tasks. A [custom view](../client/app/src/user-guide/content/articles/build-your-first-plugin.adoc) lets someone return to their project notes tomorrow and see which tasks remain. Avoid claims that only Situate can do this.
 
 ## Avoid
 

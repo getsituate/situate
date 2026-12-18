@@ -125,7 +125,12 @@
               <p class="eyebrow">{{plugins.eyebrow}}</p>
               <h2 id="plugins-title">{{plugins.title}}</h2>
             </div>
-            <p>{{plugins.body}}</p>
+            <p>
+              {{plugins.body}}
+              <a class="guide-link" href="/guides/build-your-first-plugin.html"
+                >{{plugins.guide}}</a
+              >
+            </p>
           </div>
           <ol class="plugin-path">
             <li><span>01</span>{{plugins.step1}}</li>
@@ -308,7 +313,14 @@
             <article>
               <span class="choice-icon" aria-hidden="true">⌘</span>
               <h3>{{models.local}}</h3>
-              <p>{{models.localBody}}</p>
+              <p>
+                {{models.localBody}}
+                <a
+                  class="guide-link"
+                  href="/guides/connect-openai-compatible-server.html"
+                  >{{models.localGuide}}</a
+                >
+              </p>
             </article>
             <article>
               <span class="choice-icon" aria-hidden="true">↳</span>

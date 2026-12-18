@@ -50,15 +50,15 @@ These examples describe product direction. Each requires working tools, service 
 
 # Turn the position into a message
 
-> Your personal organization, connected.
+> An AI organizer that adapts to you. Not the other way around.
 
-> Keep tasks, knowledge and documents together. Let AI help with the routine work.
+> Organize notes and tasks your way. Connect an AI provider to build a custom task list or draft a reply from your notes.
 
-The proposed distinction combines personal context, organizational work and tools developed from individual requests. We need to test how much this combination matters to people and how it compares with the alternatives they already use.
+## Show what changes and what stays the same
 
-## Lead with the benefit
+Start with a habit someone wants to keep. They might write tasks in project notes but copy them into a second list every Friday. Show how they can ask Situate to build a view of open tasks across those notes. The tasks stay where they wrote them, and they can open the view again next Friday.
 
-Describe work Situate could take on: gathering material, updating tasks or preparing a reply. Show how a requested tool could fit the person's method—for example, a view of open tasks kept in project notes. Identify the sources, access and working code it requires.
+Explain what the person requests and which tools and connections they need. We still need to learn whether this flexibility is the main reason people try Situate.
 
 ## Cost and choice
 

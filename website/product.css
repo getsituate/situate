@@ -12,11 +12,11 @@
   font-size: clamp(48px, 4.5vw, 70px);
   line-height: 1.04;
   letter-spacing: -0.06em;
+  text-wrap: balance;
 }
 .product-intro h1 em {
   display: block;
   margin-top: 8px;
-  text-wrap: balance;
 }
 .product-lead {
   max-width: 60ch;
