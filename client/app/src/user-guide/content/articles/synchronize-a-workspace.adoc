@@ -51,6 +51,8 @@ Situate keeps syncing while the workspace is open and your Mac is online, even i
 
 While a reply is in progress, Situate saves it locally. Sync waits for all replies in that workspace to finish. If you continue the same chat independently on two Macs, both versions appear in *Conversations* after sync. Each Mac keeps its own version open.
 
+Only the Mac that generated a reply plays the notification sound. An unread reply stays marked on both Macs until you view the end of the reply in the active window. After sync, the mark disappears on the other Mac too.
+
 Before switching Macs, wait for *Up to date* on the Mac where you made changes. That status doesn’t tell you whether the other Mac has received them. On the other Mac, open the workspace if needed and check that your latest changes are there before you continue editing.
 
 *Changes pending* means some changes haven’t synced yet, even if *Last synced* shows a recent time. If you see *Changes need review*, open synchronization settings to see what needs attention before you continue editing on the other Mac.

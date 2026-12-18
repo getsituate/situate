@@ -66,6 +66,7 @@ export interface ChatState extends DictationDraft {
   questionActionPending?: string;
   ephemeral: boolean;
   hydrated: boolean;
+  replyTarget?: { entry: string; token: string };
   loadError?: unknown;
   pluginNotices?: PluginNotice[];
   pluginNoticeAnnouncement?: PluginNotice;
@@ -436,6 +437,8 @@ export function workspaceConversations(scope: string) {
         );
       }
       owner.state.conversations = [...next.values()].sort(compareConversations);
+      await owner.unread.observe(rows, mode === "refresh" && !archived);
+      if (!current()) return;
       state.loaded = true;
       if (!archived) owner.state.error = null;
     } catch (error) {
@@ -851,6 +854,16 @@ export function workspaceChat(
         runtime.runs.some((run) => run.id === outgoing.id))
     )
       current.state.outgoing = undefined;
+    const entry = snapshot.replyEntryId;
+    const index = entry ? (snapshot.messageEntryIds?.indexOf(entry) ?? -1) : -1;
+    const message = snapshot.record.messages[index];
+    current.state.replyTarget =
+      entry && message?.role === "assistant"
+        ? {
+            entry,
+            token: `reply:${(snapshot.messageOffset ?? 0) + index}:${message.timestamp}:entry:${entry}`,
+          }
+        : undefined;
     current.state.transcript = [
       ...record.messages,
       ...(snapshot.partialMessage ? [snapshot.partialMessage] : []),
@@ -1014,6 +1027,18 @@ export function workspaceChat(
       )
         owner.unread.update(conversation);
       current.notify(snapshot, questionId);
+      if (
+        snapshot.replyEntryId &&
+        !current.state.pending.some((input) => input.state === "pending")
+      ) {
+        void owner.unread.observe([
+          {
+            id: conversation,
+            revision: record.revision,
+            replyEntryId: snapshot.replyEntryId,
+          },
+        ]);
+      }
     }
     if (replaceDraft) setInput(current.draftBase);
     current.state.hydrated = true;
@@ -1606,13 +1631,18 @@ export function workspaceChat(
   return {
     state: current.state,
     get unreadReply() {
-      return current.state.hydrated
-        ? owner.unread.replies.get(conversation)
-        : undefined;
+      if (!current.state.hydrated) return;
+      const token = owner.unread.replies.get(conversation);
+      if (!token?.startsWith("entry:")) return token;
+      const target = current.state.replyTarget;
+      return target?.entry === token.slice(6) ? target.token : undefined;
     },
     markRead(token: string) {
-      if (live() && owner.unread.replies.get(conversation) === token)
-        owner.unread.update(conversation);
+      if (!live() || this.unreadReply !== token) return;
+      owner.unread.markRead(
+        conversation,
+        owner.unread.replies.get(conversation)!,
+      );
     },
     async loadOlder(): Promise<void> {
       const snapshot = current.client.snapshot;
@@ -1679,7 +1709,7 @@ export function workspaceChat(
         current.stopWatching?.();
         owner.sessions.delete(conversation);
         owner.state.deletedConversationIds.add(conversation);
-        owner.unread.update(conversation);
+        owner.unread.forget(conversation);
         ++owner.listVersion;
         ++owner.archiveVersion;
         owner.state.loading = false;

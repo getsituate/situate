@@ -1612,6 +1612,34 @@ async fn completed_native_text_and_tool_history_can_continue_without_losing_mess
         .await
         .unwrap();
     reopened.settled().await.unwrap();
+    let snapshot = reopened.snapshot().await.unwrap();
+    let reply = snapshot.reply_entry_id.unwrap();
+    assert_eq!(Some(&reply), snapshot.message_entry_ids.last());
+    assert_eq!(snapshot.retained_run_id.as_deref(), Some("first"));
+    let first = owner.snapshot().await.unwrap().reply_entry_id.unwrap();
+    host.storage
+        .mark_reply_read(&host.conversation, &first)
+        .unwrap();
+    assert!(
+        host.storage
+            .read_replies(vec![reply.clone()])
+            .unwrap()
+            .is_empty()
+    );
+    host.storage
+        .mark_reply_read(&host.conversation, &reply)
+        .unwrap();
+    let restored = Owner::open(host.clone())
+        .await
+        .unwrap()
+        .snapshot()
+        .await
+        .unwrap();
+    assert_eq!(restored.reply_entry_id.as_ref(), Some(&reply));
+    assert_eq!(
+        host.storage.read_replies(vec![reply.clone()]).unwrap(),
+        [reply]
+    );
     let durable = host.durable();
     assert_eq!(durable.messages.as_array().unwrap().len(), 6);
     assert_eq!(durable.messages[2]["toolCallId"], "call-1");
@@ -1716,6 +1744,7 @@ async fn retained_history_refresh_updates_the_existing_subscription_and_keeps_th
     owner.refresh_retained().await.unwrap();
     let snapshot = owner.snapshot().await.unwrap();
     assert_eq!(snapshot.phase, Phase::Idle);
+    assert_eq!(snapshot.retained_run_id.as_deref(), Some("peer"));
     assert_eq!(snapshot.record.draft, "A local draft");
     assert_eq!(host.models.load(Ordering::SeqCst), 0);
     assert_eq!(host.effects.load(Ordering::SeqCst), 0);

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-read-replies",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "read-replies",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Read replies stay read across Macs",
+          "paragraphs": [
+            "When you read a reply on one Mac, the unread mark disappears on your other Macs after sync. Receiving a reply through sync no longer plays a second notification sound."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "read-replies",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Gelesene Antworten bleiben auf allen Macs gelesen",
+          "paragraphs": [
+            "Wenn du eine Antwort auf einem Mac liest, verschwindet die Markierung nach der Synchronisierung auch auf deinen anderen Macs. Beim Empfang spielt Situate den Benachrichtigungston nicht noch einmal ab."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -37,6 +37,7 @@ enum Fact {
     LegacyInput(String),
     Action(String),
     ToolResult(String),
+    Reply,
 }
 
 impl Fact {
@@ -49,6 +50,7 @@ impl Fact {
                 kind: string(&data["input"]["kind"])?,
                 timestamp: data["input"]["timestamp"].as_u64().ok_or_else(invalid)?,
             },
+            "message" if data["message"]["role"] == "assistant" => Self::Reply,
             "message" if data["message"]["role"] == "toolResult" => {
                 Self::ToolResult(string(&data["message"]["toolCallId"])?)
             }
@@ -64,7 +66,7 @@ impl Fact {
         match self {
             Self::Input { id, kind, .. } => id.len() + kind.len(),
             Self::LegacyInput(id) | Self::Action(id) | Self::ToolResult(id) => id.len(),
-            Self::None => 0,
+            Self::None | Self::Reply => 0,
         }
     }
 }
@@ -188,6 +190,18 @@ impl Graph {
             proof,
         });
         Ok(())
+    }
+
+    pub(super) fn verify_reply(&self, tip: Option<&str>, reply: &str) -> io::Result<()> {
+        let target = *self.by_id.get(reply).ok_or_else(invalid)?;
+        let mut current = tip.and_then(|id| self.by_id.get(id).copied());
+        while let Some(index) = current {
+            if index == target && matches!(self.nodes[index].fact, Fact::Reply) {
+                return Ok(());
+            }
+            current = self.nodes[index].parent;
+        }
+        Err(invalid())
     }
 
     pub(super) fn verify(

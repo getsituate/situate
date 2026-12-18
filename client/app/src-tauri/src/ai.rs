@@ -1683,6 +1683,33 @@ pub async fn ai_conversation_title(
 }
 
 #[tauri::command]
+pub async fn ai_read_replies(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    entries: Vec<String>,
+) -> Result<Vec<String>, String> {
+    conversation_storage_command(app, window, scope, false, move |storage| {
+        storage.read_replies(entries)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_mark_reply_read(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    conversation: String,
+    entry: String,
+) -> Result<(), String> {
+    conversation_storage_command(app, window, scope, true, move |storage| {
+        storage.mark_reply_read(&conversation, &entry)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn ai_conversation_archive(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,

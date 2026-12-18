@@ -38,6 +38,8 @@ pub(super) async fn load_state<H: Host>(
             } else {
                 Phase::Idle
             },
+            retained_run_id: last_run.map(|run| run.id.clone()),
+            reply_entry_id: context.metadata.reply_entry_id().map(str::to_owned),
             action_id: last_run.map(|run| run.id.clone()),
             message_entry_ids,
             selected_entry_id: context.metadata.selected_entry_id.clone(),

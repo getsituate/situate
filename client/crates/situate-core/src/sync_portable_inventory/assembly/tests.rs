@@ -41,6 +41,8 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     let shortcuts = br#"{"version":1,"bindings":{"macos":{"navigation.files":"Meta+F8"}},"retainedShortcutField":true}"#;
     fs::write(marker.join("appearance.json"), appearance).unwrap();
     fs::write(marker.join("keyboard-shortcuts.json"), shortcuts).unwrap();
+    let receipts = b"AAAAAAAAAAAAAAAAAAAAAA";
+    fs::write(marker.join("read-replies-v1"), receipts).unwrap();
     for local in ["layout.json", ".DS_Store", "notes-from-user.txt"] {
         fs::write(marker.join(local), b"only on sender").unwrap();
     }
@@ -374,6 +376,10 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     assert_eq!(
         fs::read(restored.join(".situate/appearance.json")).unwrap(),
         appearance
+    );
+    assert_eq!(
+        fs::read(restored.join(".situate/read-replies-v1")).unwrap(),
+        receipts
     );
     assert_eq!(
         fs::read(restored.join(".situate/keyboard-shortcuts.json")).unwrap(),

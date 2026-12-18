@@ -743,6 +743,41 @@ impl HistoryIndex {
         }
         Ok(entry)
     }
+    pub(super) fn final_reply(
+        &mut self,
+        file: &File,
+        run: &HistoryEntry,
+    ) -> Result<Option<String>, String> {
+        let mut parent = run.parent_id.clone();
+        while let Some(id) = parent {
+            let entry = self.read(file, &id)?;
+            match entry.kind.as_str() {
+                "event" if entry.data["runId"] == run.data["id"] => parent = entry.parent_id,
+                "run" if entry.data["id"] == run.data["id"] && entry.data["state"] == "running" => {
+                    parent = entry.parent_id
+                }
+                "message" => {
+                    let message = &entry.data["message"];
+                    let content = &message["content"];
+                    let visible =
+                        |s: &serde_json::Value| s.as_str().is_some_and(|s| !s.trim().is_empty());
+                    let text = visible(content)
+                        || content.as_array().is_some_and(|blocks| {
+                            blocks
+                                .iter()
+                                .any(|block| block["type"] == "text" && visible(&block["text"]))
+                        });
+                    return Ok((message["role"] == "assistant"
+                        && text
+                        && super::portable::reply_id(&id))
+                    .then_some(id));
+                }
+                _ => break,
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn counts(
         &mut self,
         file: &File,

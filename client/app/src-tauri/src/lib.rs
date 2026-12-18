@@ -207,6 +207,8 @@ macro_rules! application_handler {
             crate::ai_conversations::ai_conversation_action,
             crate::ai_conversations::ai_conversation_delete,
             crate::ai::ai_conversation_archive,
+            crate::ai::ai_read_replies,
+            crate::ai::ai_mark_reply_read,
             crate::ai::ai_conversation_title,
             crate::ai_conversations::ai_presentation_take,
             crate::ai_conversations::ai_presentation_ack,

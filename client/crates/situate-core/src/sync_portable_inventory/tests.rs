@@ -80,6 +80,85 @@ fn git_settings_preserve_released_records_and_reject_device_files() {
 }
 
 #[test]
+fn read_receipts_merge_without_replacing_settings_or_losing_later_reads() {
+    use crate::ai_storage::Storage;
+    let left = fixture(V3);
+    let right = fixture(V3);
+    let path = |dir: &TempDir| dir.path().canonicalize().unwrap();
+    let open = |dir: &TempDir| Storage::open(&path(dir), "test").unwrap();
+    let header = |dir: &TempDir| capture_header(&path(dir)).unwrap();
+    let entries = ["entry-a-1-2", "entry-a-2-2", "entry-a-1-3"];
+    let mark = |dir: &TempDir, num: usize| {
+        let storage = open(dir);
+        let id = format!("chat{num}");
+        storage.create_conversation(&id, "Garden").unwrap();
+        let mut metadata = storage.read_conversation_metadata(&id).unwrap().unwrap();
+        metadata
+            .extra
+            .insert("replyEntryId".into(), json!(entries[num]));
+        let revision = metadata.revision;
+        storage
+            .update_conversation_metadata(&metadata, revision)
+            .unwrap();
+        storage.mark_reply_read(&id, entries[num]).unwrap();
+    };
+    let initial = header(&left);
+    mark(&left, 0);
+    mark(&right, 1);
+    let earlier = header(&left);
+    assert_eq!(header_digests(&earlier).0, header_digests(&initial).0);
+    let other = header(&right);
+    let stale = ReadMerge::plan(&earlier, &other).unwrap().unwrap();
+    mark(&left, 2);
+    assert_eq!(
+        stale.install(&open(&left)).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    ReadMerge::plan(&header(&left), &other)
+        .unwrap()
+        .unwrap()
+        .install(&open(&left))
+        .unwrap();
+    let merged = header(&left);
+    for old in [initial, earlier, other] {
+        assert!(ReadMerge::plan(&merged, &old).unwrap().is_none());
+    }
+    let ids = entries.map(String::from).to_vec();
+    assert_eq!(open(&left).read_replies(ids.clone()).unwrap(), ids);
+    let git = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init_bare(git.path()).unwrap();
+    let tree = write_git_tree(&repo, &merged).unwrap();
+    assert_eq!(read_git_tree(&repo, tree).unwrap(), merged);
+    let staged = stage_header(&merged, git.path(), NEWER).unwrap();
+    assert_eq!(
+        staged.workspace_identity().unwrap(),
+        validate_header_identity(&merged, NEWER).unwrap()
+    );
+    fs::write(
+        path(&right).join(MARKER).join(appearance::FILE),
+        br#"{"version":1,"accent":"sky"}"#,
+    )
+    .unwrap();
+    let staged = stage_header(&header(&right), git.path(), NEWER).unwrap();
+    staged
+        .plan_settings(&merged)
+        .unwrap()
+        .unwrap()
+        .install(&path(&left))
+        .unwrap();
+    assert_eq!(header_digests(&header(&left)).1, header_digests(&merged).1);
+    assert_eq!(
+        header_digests(&header(&left)).0,
+        header_digests(&header(&right)).0
+    );
+    let file = path(&left).join(MARKER).join(read_replies::FILE);
+    fs::write(&file, b"truncated").unwrap();
+    assert!(capture_header(&path(&left)).is_err());
+    assert!(open(&left).mark_reply_read("chat0", entries[0]).is_err());
+    assert_eq!(fs::read(file).unwrap(), b"truncated");
+}
+
+#[test]
 fn header_of_a_versioned_workspace_stages_without_publishing_a_marker() {
     let source = fixture(V3);
     let store = content::ContentStore::open(source.path()).unwrap();

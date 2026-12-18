@@ -39,6 +39,8 @@ pub struct ConversationSummary {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_entry_id: Option<String>,
 }
 
 pub(crate) const CONVERSATION_PAGE_SIZE: usize = 30;
@@ -61,6 +63,7 @@ impl ConversationSummary {
             return None;
         }
         Some(Self {
+            reply_entry_id: metadata.reply_entry_id().map(str::to_owned),
             last_user_message_at: metadata.last_user_message_at,
             development: metadata.development,
             id: metadata.id,

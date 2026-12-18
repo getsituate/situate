@@ -18,10 +18,12 @@ pub(in crate::sync_account) fn records(
     records: &crate::sync_account::upload::WorkspaceRecords,
     roots: &GitHistoryRoots,
 ) -> OwnerStates {
-    let [header, conversations, plugins, drafts] = records.digests();
+    let [_, conversations, plugins, drafts] = records.digests();
+    let (header, reads) = situate_core::sync_portable_inventory::header_digests(&records.header);
     OwnerStates {
         files: file_history(roots),
         header,
+        reads,
         conversations,
         plugins,
         drafts,
@@ -51,6 +53,7 @@ pub(in crate::sync_account) fn manifest(manifest: &Manifest) -> io::Result<Owner
                 .map(|root| (root.name.as_slice(), root.commit.as_slice())),
         ),
         header: header.payload.digest,
+        reads: None,
         conversations: conversations.payload.digest,
         plugins: plugins.payload.digest,
         drafts: drafts.payload.digest,
@@ -108,7 +111,7 @@ pub(super) fn receive_steps(
 }
 
 pub(super) fn settings_step(mut intent: LocalResolution, postimage: &[u8]) -> LocalResolution {
-    let header = Sha256::digest(postimage).into();
+    let (header, _) = situate_core::sync_portable_inventory::header_digests(postimage);
     if intent.after.header != header {
         intent.after.header = header;
         intent.partial_base = Some(OwnerStates {

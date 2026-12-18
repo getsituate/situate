@@ -108,6 +108,10 @@ pub struct ConversationMetadata {
     pub extra: BTreeMap<String, Value>,
 }
 impl ConversationMetadata {
+    pub fn reply_entry_id(&self) -> Option<&str> {
+        self.extra.get("replyEntryId")?.as_str()
+    }
+
     pub fn active_development(&self) -> Option<&Development> {
         if self
             .extra
@@ -732,9 +736,28 @@ impl Storage {
             history.sync_all().map_err(|_| DURABILITY)?;
             index.acknowledge(&history)?;
             value.revision = expected_revision.checked_add(1).ok_or(CONFLICT)?;
+            if let Some(reply) = value.reply_entry_id()
+                && let Some(previous) = value.selected_entry_id.as_deref()
+                && !index.is_ancestor(&history, selected_entry_id, previous)?
+                && !index.is_ancestor(&history, selected_entry_id, reply)?
+            {
+                value.extra.remove("replyEntryId");
+            }
             value.selected_entry_id = selected_entry_id.map(str::to_owned);
             value.message_count = messages;
             value.event_count = events;
+            if let Some(tip) = entries
+                .last()
+                .filter(|tip| Some(tip.id.as_str()) == selected_entry_id)
+                && tip.kind == "run"
+                && tip.data["state"] == "completed"
+                && let Some(reply) = index.final_reply(&history, tip)?
+                && index.active_ids(&history, selected_entry_id)?.is_empty()
+            {
+                value
+                    .extra
+                    .insert("replyEntryId".into(), Value::String(reply));
+            }
             for entry in entries {
                 if entry.kind == "message"
                     && entry.data["message"]["role"] == "user"

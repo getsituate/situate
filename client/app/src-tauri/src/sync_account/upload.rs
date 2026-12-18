@@ -373,7 +373,9 @@ impl WorkspaceRecords {
         trees: Option<&sync_portable_conversations::ChatTrees>,
     ) -> Result<bool, PrepareError> {
         let digest = |bytes: Vec<u8>| Digest::from(Sha256::digest(&bytes));
-        if digest(sync_portable_inventory::capture_header(source)?) != expected.header
+        if sync_portable_inventory::header_digests(&sync_portable_inventory::capture_header(
+            source,
+        )?) != (expected.header, expected.reads)
             || digest(portable_drafts::capture(source).map_err(PrepareError::Content)?)
                 != expected.drafts
             || digest(sync_portable_plugins::capture_portable(source)?) != expected.plugins

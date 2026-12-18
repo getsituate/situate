@@ -2,7 +2,7 @@
 
 use crate::{
     appearance, content, durable_storage, keyboard_shortcuts, localization, onboarding,
-    plugins::scheduling::store::DEVICES_DIR, workspace_identity,
+    plugins::scheduling::store::DEVICES_DIR, read_replies, workspace_identity,
 };
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
@@ -19,7 +19,7 @@ use std::{
 };
 
 mod settings;
-pub use settings::{WorkspaceSettingsChange, confirm_settings};
+pub use settings::{ReadMerge, WorkspaceSettingsChange, confirm_settings, header_digests};
 
 #[cfg(target_os = "macos")]
 mod assembly;
@@ -56,6 +56,12 @@ struct WorkspaceHeader {
         skip_serializing_if = "Option::is_none"
     )]
     keyboard_shortcuts: Option<String>,
+    #[serde(
+        default,
+        rename = "readReplies",
+        skip_serializing_if = "Option::is_none"
+    )]
+    read_replies: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -104,6 +110,7 @@ pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
             | appearance::LOCK
             | keyboard_shortcuts::FILE
             | keyboard_shortcuts::LOCK
+            | read_replies::FILE
             | WORKING_METHOD
             | "layout.json"
             | "chat-model.json"
@@ -203,6 +210,7 @@ pub fn write_git_tree(repo: &git2::Repository, bytes: &[u8]) -> io::Result<git2:
         (localization::FILE, header.localization),
         (appearance::FILE, header.appearance),
         (keyboard_shortcuts::FILE, header.keyboard_shortcuts),
+        (read_replies::FILE, header.read_replies),
     ];
     crate::sync_git_snapshot::records::write(
         repo,
@@ -214,13 +222,14 @@ pub fn write_git_tree(repo: &git2::Repository, bytes: &[u8]) -> io::Result<git2:
 
 pub fn read_git_tree(repo: &git2::Repository, id: git2::Oid) -> io::Result<Vec<u8>> {
     let mut records =
-        crate::sync_git_snapshot::records::read(repo, id, 6, MAX_HEADER_BYTES, |name| {
+        crate::sync_git_snapshot::records::read(repo, id, 7, MAX_HEADER_BYTES, |name| {
             Some(match name {
                 workspace_identity::FILE => workspace_identity::MAX_BYTES,
                 WORKSPACE_METADATA_FILE => WORKSPACE_METADATA_LIMIT,
                 onboarding::FILE => onboarding::MAX_BYTES,
                 localization::FILE => localization::LIMIT,
                 appearance::FILE | keyboard_shortcuts::FILE => appearance::LIMIT,
+                read_replies::FILE => read_replies::LIMIT,
                 _ => return None,
             } as usize)
         })?;
@@ -241,6 +250,7 @@ pub fn read_git_tree(repo: &git2::Repository, id: git2::Oid) -> io::Result<Vec<u
         localization: take(localization::FILE)?,
         appearance: take(appearance::FILE)?,
         keyboard_shortcuts: take(keyboard_shortcuts::FILE)?,
+        read_replies: take(read_replies::FILE)?,
     };
     header.validate(None)?;
     encode_header(&header)
@@ -315,6 +325,7 @@ pub fn stage_header(
         (localization::FILE, &header.localization),
         (appearance::FILE, &header.appearance),
         (keyboard_shortcuts::FILE, &header.keyboard_shortcuts),
+        (read_replies::FILE, &header.read_replies),
     ] {
         if let Some(record) = record {
             let mut options = OpenOptions::new();
@@ -359,6 +370,7 @@ impl WorkspaceHeader {
             onboarding: read_optional_record(marker, onboarding::FILE, onboarding::MAX_BYTES)?,
             localization: read_optional_record(marker, localization::FILE, localization::LIMIT)?,
             appearance: read_optional_record(marker, appearance::FILE, appearance::LIMIT)?,
+            read_replies: read_optional_record(marker, read_replies::FILE, read_replies::LIMIT)?,
             keyboard_shortcuts: read_optional_record(
                 marker,
                 keyboard_shortcuts::FILE,
@@ -388,6 +400,12 @@ impl WorkspaceHeader {
         if let Some(record) = &self.appearance {
             appearance::decode(Some(record.as_bytes()))
                 .map_err(|_| invalid("Invalid workspace appearance record"))?;
+        }
+        if let Some(record) = &self.read_replies {
+            if record.is_empty() {
+                return Err(invalid("Empty read receipt record"));
+            }
+            read_replies::validate(record.as_bytes())?;
         }
         if let Some(record) = &self.keyboard_shortcuts {
             keyboard_shortcuts::validate_portable_record(record.as_bytes())

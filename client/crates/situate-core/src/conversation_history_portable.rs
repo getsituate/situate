@@ -478,7 +478,12 @@ fn validate_metadata(
         "legacyDraft",
     ];
     if work_history {
-        metadata_keys.extend(["development", "pluginDevelopmentPaused"]);
+        metadata_keys.extend(["development", "pluginDevelopmentPaused", "replyEntryId"]);
+        if let Some(reply) = value.get("replyEntryId")
+            && !reply.as_str().is_some_and(reply_id)
+        {
+            return Err(invalid());
+        }
         work_history::validate_development(&value)?;
     }
     keys(&value, &metadata_keys)?;
@@ -537,6 +542,9 @@ fn validate_line(
 }
 
 fn verify_graph(graph: &graph::Graph, metadata: &ConversationMetadata) -> io::Result<()> {
+    if let Some(reply) = metadata.reply_entry_id() {
+        graph.verify_reply(metadata.selected_entry_id.as_deref(), reply)?;
+    }
     graph.verify(
         metadata.selected_entry_id.as_deref(),
         metadata.message_count,
@@ -850,6 +858,10 @@ fn local_request_id(value: &Value) -> bool {
             .parse::<u64>()
             .is_ok_and(|number| number.to_string() == serial);
     }
+    reply_id(value)
+}
+
+pub(super) fn reply_id(value: &str) -> bool {
     let Some(id) = value.strip_prefix("entry-") else {
         return false;
     };

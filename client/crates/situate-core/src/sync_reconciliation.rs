@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub struct OwnerStates {
     pub files: [u8; 32],
     pub header: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<[u8; 32]>,
     pub conversations: [u8; 32],
     pub plugins: [u8; 32],
     pub drafts: [u8; 32],
@@ -18,6 +20,7 @@ impl OwnerStates {
         Some(Self {
             files: choose(self.files, local.files, incoming.files)?,
             header: choose(self.header, local.header, incoming.header)?,
+            reads: choose(self.reads, local.reads, incoming.reads)?,
             conversations: choose(
                 self.conversations,
                 local.conversations,
@@ -63,6 +66,7 @@ mod tests {
             conversations: [4; 32],
             plugins: [2; 32],
             drafts: [5; 32],
+            reads: None,
         };
         assert_eq!(base.reconcile(left, right), Some(expected));
         assert_eq!(base.reconcile(right, left), Some(expected));

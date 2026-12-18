@@ -35,6 +35,12 @@ export function conversationFeedback(
       failedAction = snapshot.questionBusy ? undefined : snapshot.actionId;
       return;
     }
+    if (run && run.id === snapshot.retainedRunId && run.id !== settled) {
+      settled = run.id;
+      question = pendingQuestion;
+      failedAction = snapshot.actionId;
+      return;
+    }
     const { actionId, error, questionBusy } = snapshot;
     if (
       chat.questionActionPending &&
@@ -78,7 +84,11 @@ export function conversationFeedback(
     const last = messages.at(-1);
     if (last?.role === "assistant" && chat.messages.at(-1)?.text.trim()) {
       const index = (snapshot.messageOffset ?? 0) + messages.length - 1;
-      unread(`reply:${index}:${last.timestamp}:${run.id}`);
+      unread(
+        snapshot.replyEntryId
+          ? `entry:${snapshot.replyEntryId}`
+          : `reply:${index}:${last.timestamp}:${run.id}`,
+      );
     }
     chatSound(
       chat.toolActivity.some((tool) => activatedPlugin(tool, run.id))

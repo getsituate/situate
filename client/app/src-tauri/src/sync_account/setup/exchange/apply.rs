@@ -116,6 +116,22 @@ impl Checkpoint<'_> {
     }
 }
 
+// A union is idempotent. Leave the cursor untouched until the next capture
+// verifies the complete result, including any intervening local reads.
+pub(super) fn merge_reads(
+    session: &OpenSession<'_>,
+    binding: &OpenLinkedBinding,
+    checkpoint: Checkpoint<'_>,
+    capture: &WorkspaceCapture,
+    plan: situate_core::sync_portable_inventory::ReadMerge,
+) -> Result<(), ExchangeError> {
+    with_current(session, binding, &checkpoint, capture, |root, id, _| {
+        let storage = Storage::open(root, id).map_err(std::io::Error::other)?;
+        plan.install(&storage)?;
+        Ok(())
+    })
+}
+
 pub(super) fn install_portable(
     session: &OpenSession<'_>,
     binding: &OpenLinkedBinding,

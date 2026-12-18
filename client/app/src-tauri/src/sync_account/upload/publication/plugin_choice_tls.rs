@@ -294,6 +294,9 @@ async fn exchange_fork(fork: Fork) {
                     .len(),
                 1
             );
+            if number == 1 {
+                storage.mark_reply_read("planning", "entry-a-1-9").unwrap();
+            }
             readers.push(storage);
             checkpoint_archive(device, path);
         }
@@ -352,11 +355,17 @@ async fn exchange_fork(fork: Fork) {
             s.identify(&mut tls).await;
             send_publication_log(&mut tls, &s, &[&second, &third]).await;
             let mut missing = divergent[..divergent.len() - 1].to_vec();
-            missing.extend(merge);
+            missing.extend(merge.clone());
             retained(&mut tls, s.scope, &missing, true).await;
         });
+        assert!(matches!(result.unwrap(), Exchange::ReadsIntegrated));
+        checkpoint_archive(&peer, &other);
+        let (result, ()) = tokio::join!(run(1, &mut receiver, false), async {
+            s.identify(&mut tls).await;
+            send_publication_log(&mut tls, &s, &[&second, &third]).await;
+            retained(&mut tls, s.scope, &merge, false).await;
+        });
         assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
-        tls.stop().await;
         for (storage, (own, other)) in readers
             .iter()
             .zip([("Herbs", "Flowers"), ("Flowers", "Herbs")])
@@ -365,6 +374,11 @@ async fn exchange_fork(fork: Fork) {
                 .list_conversation_navigation_page(false, None)
                 .unwrap();
             assert_eq!(chats.len(), 2);
+            let entries = chats
+                .iter()
+                .map(|chat| chat.reply_entry_id.clone().unwrap())
+                .collect();
+            assert_eq!(storage.read_replies(entries).unwrap(), ["entry-a-1-9"]);
             for chat in chats {
                 let record = storage.read_conversation(&chat.id).unwrap().unwrap();
                 assert_eq!(record.messages[0]["content"], "Plan a garden");
@@ -378,6 +392,38 @@ async fn exchange_fork(fork: Fork) {
                 );
             }
         }
+        readers[1]
+            .mark_reply_read("planning", "entry-a-2-9")
+            .unwrap();
+        checkpoint_archive(&peer, &other);
+        let (result, (fourth, receipts)) = tokio::join!(run(1, &mut receiver, true), async {
+            s.identify(&mut tls).await;
+            send_publication_log(&mut tls, &s, &[&second, &third]).await;
+            retained(&mut tls, s.scope, &merge, false).await;
+            accept_update(&mut tls, &s, &third).await
+        });
+        assert!(matches!(result.unwrap(), Exchange::Published));
+        drop(receiver);
+        let mut returning = TestPoll::default();
+        for first_check in [true, false] {
+            let (result, ()) = tokio::join!(run(0, &mut returning, false), async {
+                s.identify(&mut tls).await;
+                send_publication_log(&mut tls, &s, &[&second, &third, &fourth]).await;
+                let mut missing = merge[..merge.len() - 1].to_vec();
+                missing.extend(receipts.clone());
+                retained(&mut tls, s.scope, &missing, first_check).await;
+            });
+            if first_check {
+                assert!(matches!(result.unwrap(), Exchange::ReadsIntegrated));
+                checkpoint_archive(&source, &root);
+            } else {
+                assert!(matches!(result.unwrap(), Exchange::Unchanged));
+            }
+        }
+        let reopened = Storage::open(&root, "reader").unwrap();
+        let both = vec!["entry-a-1-9".to_string(), "entry-a-2-9".to_string()];
+        assert_eq!(reopened.read_replies(both.clone()).unwrap(), both);
+        tls.stop().await;
         return;
     }
     let Some((local, remote)) = revisions else {

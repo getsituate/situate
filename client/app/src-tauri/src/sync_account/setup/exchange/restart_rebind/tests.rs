@@ -13,6 +13,7 @@ const REVISION: Id = [4; 32];
 const DOMAINS: OwnerStates = OwnerStates {
     files: [5; 32],
     header: [6; 32],
+    reads: None,
     conversations: [7; 32],
     plugins: [8; 32],
     drafts: [9; 32],

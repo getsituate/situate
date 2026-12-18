@@ -153,6 +153,7 @@ pub(crate) enum Exchange {
     Integrated,
     ConversationIntegrated,
     SettingsIntegrated,
+    ReadsIntegrated,
     PluginIntegrated {
         id: String,
     },
@@ -248,6 +249,7 @@ fn only_plugins_differ(
     local.plugins != incoming.domains.plugins
         && situate_core::sync_reconciliation::OwnerStates {
             plugins: local.plugins,
+            reads: local.reads,
             ..incoming.domains
         } == local
 }
@@ -585,14 +587,74 @@ async fn exchange_bound(
     }
     if state.integrated != Some(incoming) && !state.can_publish_resolution(incoming, local) {
         let same_history = local.files == incoming.domains.files;
+        if local.reads != incoming.domains.reads
+            && incoming.domains.reads.is_some()
+            && let Some(stage) = &git
+        {
+            let header = &stage.git.records.header;
+            if situate_core::sync_portable_inventory::validate_header_identity(
+                header,
+                recipient_app,
+            )? != binding.workspace_identity()
+            {
+                return Err(ExchangeError::WorkspaceMismatch);
+            }
+            if let Some(plan) = situate_core::sync_portable_inventory::ReadMerge::plan(
+                &capture.snapshot.records.header,
+                header,
+            )? {
+                apply::merge_reads(&session, binding, checkpoint(), &capture, plan)?;
+                poll.cache.workspace = git.and_then(workspace::Stage::retain);
+                return Ok(Exchange::ReadsIntegrated);
+            }
+        }
+        // Receipts are now a superset of the peer's. Never replace them with
+        // the older set when merging unrelated workspace owners.
+        let mut combined = incoming.domains;
+        combined.reads = local.reads;
+        if local == combined
+            && state.is_settled()
+            && let Some(base) = state.integrated
+            && base.domains.reads != incoming.domains.reads
+            && base.head.precedes(incoming.head, log)
+            && let Some(stage) = &git
+        {
+            if situate_core::sync_portable_inventory::validate_header_identity(
+                &stage.git.records.header,
+                recipient_app,
+            )? != binding.workspace_identity()
+            {
+                return Err(ExchangeError::WorkspaceMismatch);
+            }
+            apply::integrate(
+                &session,
+                binding,
+                apply::Checkpoint {
+                    history: Some(&stage.git.history),
+                    ..checkpoint()
+                },
+                incoming,
+                &capture,
+                None,
+            )?;
+            poll.cache.workspace = git.and_then(workspace::Stage::retain);
+            return Ok(if local == incoming.domains {
+                Exchange::Unchanged
+            } else {
+                Exchange::Integrated
+            });
+        }
         if state.is_settled()
             && let Some(base) = state.integrated
-            && base.domains == local
+            && (situate_core::sync_reconciliation::OwnerStates {
+                reads: local.reads,
+                ..base.domains
+            }) == local
             && base.head.precedes(incoming.head, log)
             && local.conversations != incoming.domains.conversations
             && (situate_core::sync_reconciliation::OwnerStates {
                 conversations: local.conversations,
-                ..incoming.domains
+                ..combined
             }) == local
             && let Some(stage) = &git
             && let Some(chats) = capture.snapshot.records.conversations.snapshot()
@@ -610,10 +672,9 @@ async fn exchange_bound(
             {
                 return Err(ExchangeError::WorkspaceMismatch);
             }
-            let intent =
-                fingerprint::receive_steps(base.domains, local, incoming, incoming.domains)
-                    .next()
-                    .expect("only the conversation owner changed");
+            let intent = fingerprint::receive_steps(base.domains, local, incoming, combined)
+                .next()
+                .expect("only the conversation owner changed");
             apply::install_portable(
                 &session,
                 binding,
@@ -752,7 +813,7 @@ async fn exchange_bound(
         let recipient_app = recipient_app.to_owned();
         let identical_owner_exports = (situate_core::sync_reconciliation::OwnerStates {
             files: local.files,
-            ..incoming.domains
+            ..combined
         }) == local;
         let (incoming_workspace, capture) = records
             .prepare_selected(move || {
@@ -838,7 +899,7 @@ async fn exchange_bound(
                     return completed(Exchange::ConversationIntegrated).await;
                 }
             }
-            if let Some(merged) = base.reconcile(local, incoming.domains) {
+            if let Some(merged) = base.reconcile(local, combined) {
                 if merged == local {
                     let mut receive = checkpoint();
                     if !same_history {
@@ -972,7 +1033,12 @@ async fn exchange_bound(
         if identical_owner_exports && state.receiving.is_none() {
             if same_history {
                 apply::integrate(&session, binding, checkpoint(), incoming, &capture, None)?;
-                return completed(Exchange::Unchanged).await;
+                return completed(if local == incoming.domains {
+                    Exchange::Unchanged
+                } else {
+                    Exchange::Integrated
+                })
+                .await;
             }
             if state.integrated.is_some_and(|base| base.domains == local) {
                 match prepare_fast_forward(&capture.snapshot.git, &incoming_workspace.history) {

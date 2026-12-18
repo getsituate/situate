@@ -117,6 +117,8 @@ pub struct Snapshot {
     pub context_estimate: Option<ContextEstimate>,
     pub record: ConversationRecord,
     pub message_entry_ids: Vec<String>,
+    pub retained_run_id: Option<String>,
+    pub reply_entry_id: Option<String>,
     pub selected_entry_id: Option<String>,
     pub history_before: Option<String>,
     pub message_offset: usize,

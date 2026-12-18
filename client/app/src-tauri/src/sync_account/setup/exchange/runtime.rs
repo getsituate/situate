@@ -1104,6 +1104,16 @@ async fn cycle<R: Runtime>(
             }
             Outcome::progress(check)
         }
+        Ok(Exchange::ReadsIntegrated) => {
+            if admits(app, task, false) {
+                let _ = app.emit_to(
+                    task.window.as_str(),
+                    "ai-conversations-changed",
+                    &task.scope,
+                );
+            }
+            Outcome::progress(check)
+        }
         Ok(Exchange::SettingsIntegrated) => {
             if admits(app, task, false) {
                 let _ = app.emit_to(

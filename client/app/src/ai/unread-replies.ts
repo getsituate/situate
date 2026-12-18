@@ -1,4 +1,5 @@
 import { shallowReactive } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import { captureIncident } from "../errors/runtime";
 
 async function storageKey(scope: string) {
@@ -17,13 +18,18 @@ async function storageKey(scope: string) {
 
 export function unreadReplies(scope: string) {
   const replies = shallowReactive(new Map<string, string>());
+  const latest = new Map<string, { entry: string; revision: number }>();
+  const seen = new Set<string>();
   const pending = new Set<string>();
   let key: string | undefined;
 
   function persist() {
     if (!key) return;
     try {
-      if (replies.size) localStorage.setItem(key, JSON.stringify([...replies]));
+      const local = [...replies].filter(
+        ([, token]) => !token.startsWith("entry:"),
+      );
+      if (local.length) localStorage.setItem(key, JSON.stringify(local));
       else localStorage.removeItem(key);
     } catch (error) {
       captureIncident("conversation", error, scope, false);
@@ -66,11 +72,68 @@ export function unreadReplies(scope: string) {
 
   function update(id: string, token?: string) {
     if (restoring) pending.add(id);
-    if (replies.get(id) === token) return;
+    const previous = replies.get(id);
+    if (previous === token) return;
     if (token) replies.set(id, token);
     else replies.delete(id);
-    persist();
+    if ([previous, token].some((value) => value && !value.startsWith("entry:")))
+      persist();
   }
 
-  return { replies, update, ready };
+  async function observe(
+    rows: { id: string; revision: number; replyEntryId?: string | null }[],
+    refresh = false,
+  ) {
+    const changed: string[] = [];
+    for (const { id, revision, replyEntryId: entry } of rows) {
+      if (!entry) continue;
+      const previous = latest.get(id);
+      if (previous && previous.revision > revision) continue;
+      if (previous?.entry === entry && previous.revision === revision) continue;
+      latest.set(id, { entry, revision });
+      if (previous?.entry !== entry) changed.push(id);
+    }
+    const ids = refresh ? [...latest.keys()] : changed;
+    const entries = ids.map((id) => latest.get(id)!.entry);
+    if (!entries.length) return;
+    try {
+      const read = await invoke<string[]>("ai_read_replies", {
+        scope,
+        entries,
+      });
+      for (const entry of read) seen.add(entry);
+      ids.forEach((id, i) => {
+        const entry = entries[i]!;
+        if (
+          latest.get(id)?.entry !== entry ||
+          replies.get(id)?.startsWith("question:")
+        )
+          return;
+        update(id, seen.has(entry) ? undefined : `entry:${entry}`);
+      });
+    } catch (error) {
+      captureIncident("conversation", error, scope, false);
+    }
+  }
+
+  function markRead(id: string, token: string) {
+    if (replies.get(id) !== token) return;
+    update(id);
+    if (!token.startsWith("entry:")) return;
+    const entry = token.slice(6);
+    seen.add(entry);
+    void invoke("ai_mark_reply_read", { scope, conversation: id, entry }).catch(
+      (error) => {
+        seen.delete(entry);
+        captureIncident("conversation", error, scope, true);
+      },
+    );
+  }
+
+  function forget(id: string) {
+    latest.delete(id);
+    update(id);
+  }
+
+  return { replies, update, ready, observe, markRead, forget };
 }

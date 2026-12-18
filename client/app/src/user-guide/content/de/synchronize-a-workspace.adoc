@@ -51,6 +51,8 @@ Solange der Arbeitsbereich geöffnet und dein Mac online ist, synchronisiert Sit
 
 Während Situate antwortet, speichert es den Zwischenstand lokal. Die Synchronisierung wartet, bis alle Antworten in diesem Arbeitsbereich fertig sind. Wenn du denselben Chat auf zwei Macs unabhängig fortsetzt, findest du nach der Synchronisierung beide Verläufe unter *Gespräche*. Auf jedem Mac bleibt die dort fortgesetzte Version geöffnet.
 
+Nur der Mac, auf dem die Antwort entstanden ist, spielt den Benachrichtigungston ab. Die Antwort bleibt auf beiden Macs als ungelesen markiert, bis du das Ende der Antwort im aktiven Fenster siehst. Nach der Synchronisierung verschwindet die Markierung auch auf dem anderen Mac.
+
 Warte vor dem Wechsel auf dem Mac, auf dem du etwas geändert hast, bis *Auf dem neuesten Stand* erscheint. Daran erkennst du noch nicht, ob die Änderungen auf dem anderen Mac angekommen sind. Öffne dort bei Bedarf den Arbeitsbereich und prüfe, ob deine letzten Änderungen zu sehen sind, bevor du weiterarbeitest.
 
 *Änderungen stehen aus* bedeutet, dass noch nicht alles synchronisiert wurde, auch wenn unter *Zuletzt synchronisiert* ein aktueller Zeitpunkt steht. Bei *Änderungen müssen geprüft werden* sieh in den Einstellungen zur Synchronisierung nach, was zu tun ist, bevor du auf dem anderen Mac weiterarbeitest.
