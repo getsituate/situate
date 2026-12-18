@@ -2,12 +2,14 @@ import type { RuntimeEvent } from "./queue-runtime";
 import { workIssues, type ChatIssue } from "./chat-recovery";
 
 export interface ActiveWorkBlock {
+  summary?: string | null;
   id: string;
   startMessageCount: number;
   startedAt: number;
 }
 
 export interface WorkBlock {
+  summary?: string | null;
   id: string;
   messageCount: number;
   startMessageCount?: number;
@@ -19,6 +21,7 @@ export interface WorkBlock {
 export function workBlocks(
   events: RuntimeEvent[],
   retainedMessageCount?: number,
+  summaries?: ReadonlyMap<string, string | null>,
 ): WorkBlock[] {
   const ended = new Map<string, WorkBlock>();
   const starts = new Map<RuntimeEvent, number>();
@@ -29,6 +32,7 @@ export function workBlocks(
     else runs.set(event.runId, [event]);
   }
   function decorate(block: WorkBlock, runId: string): WorkBlock {
+    if (summaries?.has(runId)) block.summary = summaries.get(runId);
     if (block.id !== runId) return block;
     const run = runs.get(runId) ?? [];
     const issues = workIssues(run, block.outcome === "interrupted");

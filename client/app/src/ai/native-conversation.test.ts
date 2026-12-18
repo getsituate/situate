@@ -84,6 +84,29 @@ test.each([
   );
 });
 
+test("context estimates can exceed the threshold but must have valid token counts and limits", () => {
+  const value = snapshot();
+  const estimate = {
+    tokens: 500_000,
+    window: 200_000,
+    threshold: 126_000,
+    messageCount: 0,
+  };
+  value.contextEstimate = estimate;
+  expect(readSnapshot(value, "chat").contextEstimate).toEqual(estimate);
+  for (const invalid of [
+    { tokens: -1 },
+    { messageCount: 0.5 },
+    { threshold: 0 },
+    { threshold: 200_001 },
+  ]) {
+    value.contextEstimate = { ...estimate, ...invalid };
+    expect(() => readSnapshot(value, "chat")).toThrow(
+      "native.ai.conversation.versionInvalid",
+    );
+  }
+});
+
 test("failed persistence replies and subscription updates retain outcomes without incomplete durable IDs", async () => {
   const retained = snapshot();
   retained.phase = "persistenceFailed";

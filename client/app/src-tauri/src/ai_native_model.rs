@@ -80,7 +80,7 @@ pub(super) async fn execute(
         &context.app,
         &context.window,
         &context.scope,
-        crate::diagnostics::OperationKind::Model,
+        crate::diagnostics::OperationKind::Model(request.kind),
         None,
     );
     let result = {
@@ -115,7 +115,7 @@ pub(super) async fn execute(
         rejected.insert((context.scope.clone(), connection));
     }
     if let Some(diagnostic) = diagnostic {
-        diagnostic.result(&result);
+        diagnostic.model_result(&result);
     }
     result
 }
@@ -222,42 +222,58 @@ async fn execute_admitted(
         .try_state::<crate::model_failure_capture::ModelFailureCapture>()
         .and_then(|state| state.start(&context.app));
     let body_capture = &mut capture;
+    let mut timing = StreamTiming::default();
+    let stream = &mut timing;
     let mut transport = Box::pin(send(
         (connection, api, url, body, headers),
         token.clone(),
         move |frame| {
+            if matches!(frame, Frame::Headers { .. }) {
+                stream.headers();
+            }
             if let Frame::Data { bytes } = frame {
+                let started = stream.data();
                 if let Some(capture) = body_capture {
                     capture.push(&bytes);
                 }
-                if let Some(partial) = callback_assembler
+                let result = callback_assembler
                     .lock()
                     .map_err(|_| NETWORK_ERROR)?
-                    .push(&bytes)?
-                {
-                    partial_send.send_replace(Some(partial));
-                }
+                    .push(&bytes)
+                    .map(|partial| {
+                        if let Some(message) = partial {
+                            partial_send.send_replace(Some(message));
+                        }
+                    });
+                stream.processed(started);
+                return result;
             }
             Ok(())
         },
         diagnostic,
     ));
     let mut progress_error = None;
+    let mut progress_time = Duration::ZERO;
     let transport_result = loop {
         tokio::select! {
             result = &mut transport => break result,
             changed = partial_receive.changed(), if progress.is_some() && progress_error.is_none() => {
                 if changed.is_err() { continue; }
+                let started = tokio::time::Instant::now();
                 let partial = partial_receive.borrow_and_update().clone();
                 if let (Some(progress),Some(partial))=(&progress,partial)
                     && let Err(error)=progress.send(Progress::PartialMessage(partial)).await {
                     progress_error=Some(error);
                     token.cancel();
                 }
+                progress_time += started.elapsed();
             }
         }
     };
     drop(transport);
+    if let Some(diagnostic) = diagnostic {
+        timing.report(diagnostic, progress_time);
+    }
     let mut assembler = Arc::try_unwrap(assembler)
         .map_err(|_| NETWORK_ERROR)?
         .into_inner()
@@ -287,6 +303,48 @@ async fn execute_admitted(
         }
     }
     result
+}
+
+#[derive(Default)]
+struct StreamTiming {
+    headers: Option<tokio::time::Instant>,
+    last_data: Option<tokio::time::Instant>,
+    first_data: Option<Duration>,
+    longest_gap: Duration,
+    frames: Duration,
+}
+
+impl StreamTiming {
+    fn headers(&mut self) {
+        self.headers = Some(tokio::time::Instant::now());
+    }
+
+    fn data(&mut self) -> tokio::time::Instant {
+        let now = tokio::time::Instant::now();
+        if let Some(start) = self.headers {
+            self.first_data.get_or_insert(now - start);
+            self.longest_gap = self.longest_gap.max(now - self.last_data.unwrap_or(start));
+            self.last_data = Some(now);
+        }
+        now
+    }
+
+    fn processed(&mut self, started: tokio::time::Instant) {
+        self.frames += started.elapsed();
+    }
+
+    fn report(self, diagnostic: &crate::diagnostics::Operation, progress: Duration) {
+        if let Some(start) = self.headers {
+            let end = tokio::time::Instant::now();
+            diagnostic.model_stream(
+                end - start,
+                self.first_data,
+                self.longest_gap.max(end - self.last_data.unwrap_or(start)),
+                self.frames,
+                progress,
+            );
+        }
+    }
 }
 
 fn capture_error(error: &str) -> &'static str {
@@ -339,4 +397,51 @@ pub(super) async fn refresh(
             .await?;
     }
     Ok(connection)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{diagnostics::OperationKind, openai_oauth::diagnostic_tests::Capture};
+    use tokio::time::advance;
+
+    #[tokio::test(start_paused = true)]
+    async fn summary_diagnostics_separate_stream_gaps_from_local_work_without_content() {
+        let capture = Capture::new();
+        let operation = capture.operation_kind(OperationKind::Model(RequestKind::Compaction), None);
+        let mut timing = StreamTiming::default();
+        timing.headers();
+        advance(Duration::from_secs(2)).await;
+        let first = timing.data();
+        advance(Duration::from_millis(150)).await;
+        timing.processed(first);
+        advance(Duration::from_millis(4850)).await;
+        let second = timing.data();
+        timing.processed(second);
+        advance(Duration::from_secs(1)).await;
+        timing.report(&operation, Duration::from_millis(25));
+        operation.model_result(&Ok(serde_json::json!({
+            "content": "PRIVATE_SUMMARY",
+            "usage": {"input": 32000, "output": 2300, "details": "PRIVATE_USAGE"}
+        })));
+
+        let records = capture.records();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0]["attributes"]["request_kind"], "compaction");
+        let stream = &records[1]["attributes"];
+        assert_eq!(stream["stage"], "stream_timing");
+        assert_eq!(stream["body_ms"], 8000.0);
+        assert_eq!(stream["first_data_ms"], 2000.0);
+        assert_eq!(stream["max_gap_ms"], 5000.0);
+        assert_eq!(stream["frame_ms"], 150.0);
+        assert_eq!(stream["progress_ms"], 25.0);
+        assert_eq!(records[1]["context"], records[2]["context"]);
+        let finished = &records[2]["attributes"];
+        assert_eq!(finished["request_kind"], "compaction");
+        assert_eq!(finished["input_tokens"], 32000);
+        assert_eq!(finished["output_tokens"], 2300);
+        assert_eq!(finished["outcome"], "success");
+        let serialized = serde_json::to_string(&records).unwrap();
+        assert!(!serialized.contains("PRIVATE_"));
+    }
 }

@@ -941,7 +941,20 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
     });
     workspace.save(&connection, true);
     let mut toggled = initial.clone();
+    assert_eq!(
+        serde_json::to_value(
+            model::load_connection_settings(
+                &storage,
+                &workspace.keys,
+                connection.config.connection_id.as_deref()
+            )
+            .unwrap()
+        )
+        .unwrap()["showContextUsage"],
+        false
+    );
     toggled["showInlineModel"] = json!(true);
+    toggled["showContextUsage"] = json!(true);
     model::save_current_settings(
         &storage,
         &connection,

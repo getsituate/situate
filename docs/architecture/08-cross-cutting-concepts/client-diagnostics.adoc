@@ -56,6 +56,10 @@ OpenAI browser sign-in records `operation.progress` with `component=openai_login
 The dependency direction follows link:{architecture-docs-root}/index.adoc#current-client-packages[current client package boundaries].
 The production Plugin Runtime and its logger injection remain part of the broader unimplemented plugin integration.
 
+For model requests, match events by span ID. The start and finish identify the request kind, such as `compaction`. Successful requests include input and output token counts when the provider reports them.
+After response headers arrive, one `stream_timing` event at stream termination measures the body interval (`body_ms`), time to the first data chunk (`first_data_ms`, absent if none arrived), and longest gap between chunks, including the initial and final waits (`max_gap_ms`).
+The body interval includes time spent processing chunks (`frame_ms`) and forwarding progress (`progress_ms`). Subtract those two times to estimate how long the client waited. This estimate includes scheduling and network delays; it does not isolate provider processing time.
+
 ==== Event contract and causality
 
 Use versioned structured events and UTF-8 JSON Lines on disk: one complete JSON object per line.

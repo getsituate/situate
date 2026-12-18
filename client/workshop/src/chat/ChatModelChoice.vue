@@ -36,11 +36,13 @@ import {
   resolveThinking,
   type ThinkingSelection,
 } from "./thinking";
+import ContextMeter from "./ContextMeter.vue";
 const props = withDefaults(
   defineProps<{
     state: AiState;
     thinking: ThinkingChoices;
     active?: boolean;
+    showContext?: boolean;
     locale?: "en" | "de";
   }>(),
   { active: true, locale: "en" },
@@ -129,7 +131,6 @@ const models = computed(() => [
   {
     id: "",
     label: labels.value.workspaceDefault,
-    source: "↳",
     detail: defaultConnection.value
       ? `${current.value.defaultModel === "recommended" ? `${labels.value.recommended} · ` : ""}${defaultConnectionName.value} · ${defaultName.value}`
       : copy.noAccess,
@@ -172,7 +173,6 @@ const levels = computed(() => {
     {
       id: "",
       label: labels.value.workspaceDefault,
-      source: "↳",
       detail: `${preference === "recommended" ? `${labels.value.recommended} · ` : ""}${labels.value[resolveThinking(capability, preference)]}`,
     },
     {
@@ -338,7 +338,7 @@ onBeforeUnmount(() => {
 <template>
   <div ref="root" class="chat-model-choice">
     <div
-      v-if="pickerVisible || issue || $slots.default"
+      v-if="pickerVisible || issue || showContext || $slots.default"
       class="composer-meta"
       :class="{ 'picker-hidden': !pickerVisible && !issue }"
     >
@@ -359,7 +359,6 @@ onBeforeUnmount(() => {
           :title="modelDetail"
           @click="openManual"
         >
-          <small v-if="!current.model.selected" aria-hidden="true">↳</small>
           <span>{{ choiceName }}</span
           ><SituateIcon name="chevron" />
         </SituateButton>
@@ -371,7 +370,6 @@ onBeforeUnmount(() => {
           :value="current.model.selected ?? ''"
           :text="choiceName"
           :title="modelDetail"
-          :source="current.model.selected ? undefined : '↳'"
           :accessible-text="`${choiceName}. ${modelSource}`"
           :options="models"
           :disabled="modelLocked(state)"
@@ -387,19 +385,14 @@ onBeforeUnmount(() => {
           :value="thinkingValue"
           :text="thinkingText"
           :title="thinkingDetail"
-          :source="
-            !thinkingValue
-              ? '↳'
-              : thinkingValue === 'recommended'
-                ? '☆'
-                : undefined
-          "
+          :source="thinkingValue === 'recommended' ? '☆' : undefined"
           :accessible-text="`${thinkingText}. ${thinkingSource}`"
           :options="levels"
           :disabled="!!guard"
           :describedby="guard ? `${id}-status` : undefined"
           @select="selectThinking"
         />
+        <ContextMeter v-if="showContext" :locale="locale" />
         <ModelIssuePopup
           :issue="active ? issue : null"
           :workspace="state.workspace"

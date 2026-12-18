@@ -318,7 +318,7 @@ function selectEvent(kind: "chat" | "comment", event: Event): void {
   void select(kind, value);
 }
 function toggle(
-  key: "generatedComments" | "showInlineModel",
+  key: "generatedComments" | "showInlineModel" | "showContextUsage",
   event: Event,
 ): void {
   if (!settings.value) return;
@@ -386,6 +386,18 @@ function thinking(event: Event): void {
           :checked="settings?.showInlineModel ?? false"
           :disabled="disabled"
           @change="toggle('showInlineModel', $event)"
+        />
+      </div>
+      <div class="setting-row">
+        <label :for="`settings-context-${id}`">{{
+          t("settings.ai.showContextUsage")
+        }}</label>
+        <SituateSwitch
+          :id="`settings-context-${id}`"
+          :aria-busy="!!(service?.state.loading || service?.state.saving)"
+          :checked="settings?.showContextUsage ?? false"
+          :disabled="disabled"
+          @change="toggle('showContextUsage', $event)"
         />
       </div>
       <SituateDisclosure

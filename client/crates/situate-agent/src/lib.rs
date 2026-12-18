@@ -102,7 +102,18 @@ pub struct QuiescenceSnapshot {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ContextEstimate {
+    pub tokens: u64,
+    pub message_count: usize,
+    pub window: u64,
+    pub threshold: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_estimate: Option<ContextEstimate>,
     pub record: ConversationRecord,
     pub message_entry_ids: Vec<String>,
     pub selected_entry_id: Option<String>,
@@ -134,7 +145,7 @@ struct State {
     input_entry_ids: std::collections::HashMap<String, String>,
     active_inputs: Vec<String>,
     draft_receipts: std::collections::HashMap<String, Value>,
-    context_truncated: bool,
+    older: context::OlderContext,
 }
 
 struct PendingMutation<H: Host> {
@@ -226,6 +237,7 @@ impl<H: Host> Owner<H> {
             host,
             state: Mutex::new(State {
                 snapshot: Snapshot {
+                    context_estimate: None,
                     phase: if record
                         .runtime
                         .as_ref()
@@ -260,6 +272,7 @@ impl<H: Host> Owner<H> {
                 deferred: None,
                 cleanup_required: false,
                 title_epoch: 0,
+                older: context::OlderContext::from_projection(&context)?,
                 metadata: context.metadata,
                 saved,
                 batch: None,
@@ -276,7 +289,6 @@ impl<H: Host> Owner<H> {
                     .collect(),
                 active_inputs: vec![],
                 draft_receipts: Default::default(),
-                context_truncated: context.truncated,
             }),
             actions: Mutex::new(()),
             pending_mutations: AtomicUsize::new(0),
@@ -880,18 +892,23 @@ impl<H: Host> Owner<H> {
         }
     }
 
-    async fn checkpoint(
-        &self,
-        action: &str,
-        mutate: impl FnOnce(&mut ConversationRecord),
-    ) -> Result<(), String> {
-        let mut state = self.state.lock().await;
+    fn check_active(&self, state: &State, action: &str) -> Result<(), String> {
         if state.snapshot.phase == Phase::PersistenceFailed {
             return Err("native.ai.conversation.saveFailed".into());
         }
         if state.snapshot.action_id.as_deref() != Some(action) {
             return Err("native.ai.turn.inactive".into());
         }
+        Ok(())
+    }
+
+    async fn checkpoint(
+        &self,
+        action: &str,
+        mutate: impl FnOnce(&mut ConversationRecord),
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().await;
+        self.check_active(&state, action)?;
         let mut record = state.snapshot.record.clone();
         mutate(&mut record);
         self.persist(&mut state, record).await

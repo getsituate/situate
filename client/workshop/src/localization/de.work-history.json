@@ -1,4 +1,8 @@
 {
+  "context": "Belegtes Kontextbudget:",
+  "contextDetail": "Kontextfenster: 128.000 Tokens\nGeschätzt belegt: 55.296 Tokens\nZusammenfassung ab ca. 86.400 Tokens",
+  "summary": "Bisherigen Chat zusammengefasst",
+  "summaryText": "Für Donnerstag sind zwei Termine bestätigt. Der Vormittag bleibt zum Schreiben frei. Den Plan unter Donnerstag.md aktualisieren, keine Einladungen verschicken.",
   "screen": "Chat · Arbeitsverlauf",
   "history": "Arbeitsverlauf",
   "reasoning": "Gedankengang des Modells",

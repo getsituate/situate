@@ -14,6 +14,7 @@ export interface WorkspaceAiSettings {
   comment: ModelChoice | null;
   generatedComments: boolean;
   showInlineModel: boolean;
+  showContextUsage: boolean;
 }
 export function defaultAiSettings(): WorkspaceAiSettings {
   return {
@@ -22,6 +23,7 @@ export function defaultAiSettings(): WorkspaceAiSettings {
     comment: null,
     generatedComments: true,
     showInlineModel: false,
+    showContextUsage: false,
   };
 }
 export function workspaceAiSettings(scope: string, connectionId?: string) {

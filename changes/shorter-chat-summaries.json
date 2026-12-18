@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "shorter-chat-summaries",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "shorter-chat-summaries",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Summaries for long chats",
+          "paragraphs": [
+            "Situate can now summarize more of a chat in one step. When you switch to a model with a smaller context window, Situate splits long histories into parts that fit the new model. Summaries focus on your decisions, what changed, which actions still need verification and what remains to be done. The original messages stay in the chat."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "shorter-chat-summaries",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Zusammenfassungen langer Chats",
+          "paragraphs": [
+            "Situate kann jetzt mehr Nachrichten auf einmal zusammenfassen. Wechselst du zu einem Modell mit kleinerem Kontextfenster, teilt Situate lange Verläufe in entsprechend kleinere Abschnitte auf. Im Mittelpunkt stehen deine Entscheidungen, die bisherigen Änderungen und offene Aufgaben. Dazu gehören auch Aktionen, deren Ergebnis noch unklar ist. Die ursprünglichen Nachrichten bleiben im Chat."
+          ]
+        }
+      ]
+    }
+  }
+}

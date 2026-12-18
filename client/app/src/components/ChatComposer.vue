@@ -322,7 +322,9 @@ function keydown(event: KeyboardEvent): void {
     >
     <div class="composer-bottom">
       <slot name="activity" />
-      <div class="composer-selectors"><slot name="model" /></div>
+      <div class="composer-selectors">
+        <slot name="model" /><slot name="context" />
+      </div>
     </div>
   </div>
 </template>
@@ -417,9 +419,27 @@ textarea:focus:where(html:not([data-input-modality="pointer"]) *) {
 .composer-bottom:has(> .chat-activity) .composer-selectors {
   max-width: min(45%, 260px);
 }
+.composer-bottom .composer-selectors:has(.context-meter) {
+  max-width: min(100%, 318px);
+  align-items: center;
+  gap: var(--situate-space-1);
+}
+.composer-selectors:has(.context-meter) :deep(.choice-trigger) {
+  gap: var(--situate-space-0-5);
+  padding-inline: var(--situate-space-1);
+}
 .composer-bottom > :deep(.chat-activity .activity-comment) {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+@container (min-width: 481px) and (max-width: 560px) {
+  .composer-bottom:has(> .chat-activity):has(.model-picker + .context-meter) {
+    flex-wrap: wrap;
+    gap: 0;
+  }
+  .composer-bottom:has(.model-picker + .context-meter) > :deep(.chat-activity) {
+    flex-basis: 100%;
+  }
 }
 @container (max-width: 480px) {
   .composer-bottom:has(> .chat-activity) {
@@ -431,6 +451,10 @@ textarea:focus:where(html:not([data-input-modality="pointer"]) *) {
   }
   .composer-bottom:has(> .chat-activity) .composer-selectors {
     max-width: min(100%, 260px);
+  }
+  .composer-bottom:has(> .chat-activity)
+    .composer-selectors:has(.context-meter) {
+    max-width: 100%;
   }
 }
 .draft-attachments {

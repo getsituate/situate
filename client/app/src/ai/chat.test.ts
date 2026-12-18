@@ -2583,6 +2583,108 @@ test.each([
     expect(snapshot.error).toBe(error);
   },
 );
+test("only saved summaries appear in their own activity, never as original messages", async () => {
+  const snapshot = ensure();
+  const runtime = snapshot.record.runtime!;
+  runtime.events.push({
+    id: "start",
+    runId: "current",
+    sequence: 1,
+    type: "work_block_start",
+    data: { workId: "current", startedAt: 1, startMessageCount: 0 },
+  });
+  snapshot.taskActive = true;
+  snapshot.actionId = "current";
+  snapshot.phase = "running";
+  runtime.checkpoint = {
+    runId: "earlier",
+    sourceCount: 0,
+    summary: "Previous summary",
+  };
+  const chat = await ready();
+  expect(chat.state.activeWork?.summary).toBeUndefined();
+  runtime.checkpoint = {
+    runId: "current",
+    sourceCount: 0,
+    summary: "Keep revision 3",
+  };
+  runtime.events.push({
+    id: "summary",
+    runId: "current",
+    sequence: 2,
+    type: "context_compacted",
+    data: { sourceCount: 2 },
+  });
+  snapshot.phase = "persistenceFailed";
+  publish(snapshot);
+  expect(chat.state.activeWork?.summary).toBeUndefined();
+  snapshot.phase = "running";
+  publish(snapshot);
+  expect(chat.state.activeWork?.summary).toBe("Keep revision 3");
+  snapshot.taskActive = false;
+  snapshot.phase = "idle";
+  runtime.events.push({
+    id: "end",
+    runId: "current",
+    sequence: 3,
+    type: "work_block_end",
+    data: {
+      workId: "current",
+      startMessageCount: 0,
+      messageCount: 0,
+      durationMs: 1200,
+      outcome: "complete",
+    },
+  });
+  publish(snapshot);
+  expect(chat.state.workBlocks[0]?.summary).toBe("Keep revision 3");
+  expect(chat.state.transcript).toEqual([]);
+});
+test("summary progress follows the current run across segments and reattachment", async () => {
+  const snapshot = ensure();
+  snapshot.taskActive = true;
+  snapshot.phase = "running";
+  snapshot.actionId = "run";
+  const events = snapshot.record.runtime!.events;
+  function append(type: string, kind: string, runId = "run") {
+    const sequence = events.length + 1;
+    events.push({
+      id: String(sequence),
+      runId,
+      sequence,
+      type,
+      data: { kind },
+    });
+  }
+  append("model_intent", "compaction", "previous");
+  append("model_intent", "compaction");
+  append("model_completed", "compaction");
+  append("model_intent", "compaction");
+  append("model_completed", "comment");
+  const chat = await ready();
+  expect(chat.state.compactionPart).toBe(2);
+
+  append("model_completed", "compaction");
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBe(2);
+  append("model_intent", "main");
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBeUndefined();
+
+  append("model_intent", "compaction");
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBe(1);
+  append("context_compacted", "compaction");
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBeUndefined();
+
+  append("model_intent", "compaction");
+  snapshot.taskActive = false;
+  snapshot.phase = "interrupted";
+  publish(snapshot);
+  expect(chat.state.compactionPart).toBeUndefined();
+});
+
 test("native wall-clock work starts retain their live monotonic age across reattachment", async () => {
   vi.useFakeTimers({ now: 100000 });
   const snapshot = ensure();
@@ -2612,6 +2714,13 @@ test("older pages retain originals across descendant updates and are cleared on 
   snapshot.messageEntryIds = ["recent"];
   snapshot.selectedEntryId = "recent";
   snapshot.historyBefore = "recent";
+  snapshot.eventOffset = 1;
+  snapshot.contextEstimate = {
+    tokens: 500,
+    window: 4096,
+    threshold: 2304,
+    messageCount: 2,
+  };
   snapshot.record.messages = [
     { role: "user", content: "Recent", timestamp: 2 },
   ];
@@ -2626,7 +2735,7 @@ test("older pages retain originals across descendant updates and are cleared on 
           {
             version: 1,
             id: "recent",
-            parentId: "earlier",
+            parentId: "end",
             type: "message",
             data: {
               message: { role: "user", content: "Recent", timestamp: 2 },
@@ -2635,7 +2744,7 @@ test("older pages retain originals across descendant updates and are cleared on 
         ],
         nextBefore: "recent",
         messageOffset: 1,
-        eventOffset: 0,
+        eventOffset: 1,
       });
     if (command === "ai_conversation_history")
       return Promise.resolve({
@@ -2650,6 +2759,32 @@ test("older pages retain originals across descendant updates and are cleared on 
               message: { role: "user", content: "Earlier", timestamp: 1 },
             },
           },
+          {
+            version: 1,
+            id: "summary",
+            parentId: "earlier",
+            type: "compaction",
+            data: { runId: "previous", summary: "Keep the old revision" },
+          },
+          {
+            version: 1,
+            id: "end",
+            parentId: "summary",
+            type: "event",
+            data: {
+              id: "end",
+              runId: "previous",
+              sequence: 1,
+              type: "work_block_end",
+              data: {
+                workId: "previous",
+                startMessageCount: 0,
+                messageCount: 1,
+                durationMs: 200,
+                outcome: "complete",
+              },
+            },
+          },
         ],
         nextBefore: null,
         messageOffset: 0,
@@ -2661,7 +2796,10 @@ test("older pages retain originals across descendant updates and are cleared on 
   expect(chat.state.transcript.map((message) => message.content)).toEqual([
     "Recent",
   ]);
+  expect(chat.state.contextUsage?.().used).toBe(500);
   await chat.loadOlder();
+  expect(chat.state.contextUsage?.().used).toBe(500);
+  expect(chat.state.workBlocks[0]?.summary).toBe("Keep the old revision");
   expect(chat.state.transcript.map((message) => message.content)).toEqual([
     "Earlier",
     "Recent",
@@ -2681,7 +2819,10 @@ test("older pages retain originals across descendant updates and are cleared on 
     "Recent",
     "Newer",
   ]);
+  expect(chat.state.workBlocks[0]?.summary).toBe("Keep the old revision");
   descendant = false;
+  snapshot.contextEstimate = undefined;
+  snapshot.eventOffset = 0;
   snapshot.selectedEntryId = "branch";
   snapshot.messageEntryIds = ["branch"];
   snapshot.messageOffset = 1;
@@ -2693,6 +2834,8 @@ test("older pages retain originals across descendant updates and are cleared on 
   expect(chat.state.transcript.map((message) => message.content)).toEqual([
     "Other branch",
   ]);
+  expect(chat.state.workBlocks).toEqual([]);
+  expect(chat.state.contextUsage?.().used).toBeUndefined();
 });
 
 test("workspace abort works without any frontend workspace cache", async () => {

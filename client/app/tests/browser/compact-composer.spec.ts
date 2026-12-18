@@ -1,5 +1,9 @@
 import { expect, test } from "./test";
-import { shellState, workspaceFixture } from "./workspace-fixture";
+import {
+  shellState,
+  workspaceFixture,
+  type NativeConversationFixture,
+} from "./workspace-fixture";
 
 test("long manual model IDs stay bounded without inventing thinking support", async ({
   page,
@@ -31,6 +35,93 @@ test("long manual model IDs stay bounded without inventing thinking support", as
       ),
     ).toBe(true);
   }
+});
+
+test.describe("German context details", () => {
+  test.use({ localizationMode: "real", locale: "de-DE" });
+  test("context meter reserves space for the ongoing activity and shows the threshold on focus", async ({
+    page,
+    browserName,
+  }, info) => {
+    await workspaceFixture(page, shellState, {
+      aiConnection: {
+        provider: "openai",
+        endpoint: null,
+        connectionId: "personal",
+        label: "Personal",
+      },
+      aiModel: "gpt-6.1-sol",
+      showInlineModel: true,
+      showContextUsage: true,
+      aiHoldResponse: true,
+      aiComment:
+        "Ich prüfe die Zusammenhänge und ordne die offenen Punkte für die nächste Antwort.",
+      localization: {
+        language: "de",
+        formats: { time: "24", date: "dmy-dot", number: "comma-dot" },
+        writable: true,
+      },
+    });
+    await page.goto("/");
+    const input = page.locator(".chat-composer textarea");
+    await input.fill("Check revisions");
+    await input.press("Enter");
+    await expect(page.locator(".comment-reveal")).toContainText(
+      "nächste Antwort",
+    );
+    await page.evaluate(() => {
+      const host = Reflect.get(
+        window,
+        "__nativeConversationFixture",
+      ) as NativeConversationFixture;
+      const { scope, conversation } = host.requests()[0];
+      host.publish(scope, conversation, {
+        partialMessage: null,
+        contextEstimate: {
+          tokens: 691550,
+          threshold: 691500,
+          window: 1050000,
+          messageCount: host.snapshot(scope, conversation).record.messages
+            .length,
+        },
+      });
+    });
+    const meter = page.locator(".context-meter");
+    await expect(meter).toHaveAccessibleName(/100\s% belegt/);
+    for (const width of [1280, 920, 540, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      const controls = (await page
+        .locator(".composer-selectors")
+        .boundingBox())!;
+      const activity = (await page.locator(".chat-activity").boundingBox())!;
+      expect(
+        activity.y + activity.height <= controls.y + 1 ||
+          activity.x + activity.width <= controls.x,
+      ).toBe(true);
+      await expect(meter).toBeInViewport({ ratio: 1 });
+      expect(
+        await page
+          .locator(".composer-bottom")
+          .evaluate((e) => e.scrollWidth <= e.clientWidth),
+      ).toBe(true);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await input.fill("Keep this draft");
+    await page.locator(".thinking-choice .choice-trigger").focus();
+    await page.keyboard.press(
+      process.platform === "darwin" && browserName === "webkit"
+        ? "Alt+Tab"
+        : "Tab",
+    );
+    await expect(meter).toBeFocused();
+    await expect(page.getByRole("tooltip")).toContainText(
+      /100\s%.*1\.050\.000.*691\.550.*691\.500/s,
+    );
+    await page.screenshot({ path: info.outputPath("context-focus.png") });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await expect(input).toHaveValue("Keep this draft");
+  });
 });
 
 for (const language of ["en", "de"] as const) {
@@ -168,6 +259,11 @@ for (const language of ["en", "de"] as const) {
           const row = (await page.locator(".composer-bottom").boundingBox())!;
           const settings = (await controls.boundingBox())!;
           expect(settings.x + settings.width).toBeCloseTo(row.x + row.width, 0);
+          expect(
+            await thinking
+              .locator(":scope > span")
+              .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+          ).toBe(true);
           await visual.capture("chat.controls.idle");
         },
       );

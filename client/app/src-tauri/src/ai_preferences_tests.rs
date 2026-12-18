@@ -449,12 +449,11 @@ fn override_settings_remain_usable_after_the_workspace_default_is_removed() {
     assert!(storage.selected_connection().unwrap().is_none());
     let mut defaults = load_connection_settings(&storage, &fixture.keys, Some(a_id)).unwrap();
     defaults.show_inline_model = true;
+    defaults.show_context_usage = true;
     save_current_settings(&storage, &a, defaults).unwrap();
-    assert!(
-        load_connection_settings(&fixture.storage(), &fixture.keys, Some(a_id))
-            .unwrap()
-            .show_inline_model
-    );
+    let reopened = load_connection_settings(&fixture.storage(), &fixture.keys, Some(a_id)).unwrap();
+    assert!(reopened.show_inline_model);
+    assert!(reopened.show_context_usage);
     assert_eq!(
         admit_conversation(&storage, &a, "one").unwrap().model,
         "gpt-4o-mini"

@@ -52,6 +52,130 @@ async function finishSelection(page: Page) {
   });
 }
 
+for (const width of [320, 390, 800, 1280]) {
+  test(`context meter and saved summary at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 780 });
+    await workspaceFixture(
+      page,
+      { ...shellState, mobile: width < 600 },
+      {
+        aiConnection: connection,
+        aiModel: "gpt-6.1-sol",
+        showInlineModel: true,
+        showContextUsage: true,
+        aiHoldResponse: true,
+      },
+    );
+    await page.goto("/");
+    const meter = page.locator(".context-meter");
+    await expect(meter).toHaveText("");
+    await expect(meter).toHaveAccessibleName(/: 0%$/);
+    await expect(page.locator(".choice-source")).toHaveCount(0);
+    await message(page).fill("Check the old values");
+    await send(page).click();
+    await expect(page.locator(".chat-activity")).toBeVisible();
+    await page.evaluate(() => {
+      const host = Reflect.get(
+        window,
+        "__nativeConversationFixture",
+      ) as NativeConversationFixture;
+      const { scope, conversation } = host.requests()[0];
+      const snapshot = host.snapshot(scope, conversation);
+      const events = snapshot.record.runtime!.events;
+      events.push({
+        id: "summary-request",
+        runId: snapshot.actionId!,
+        sequence: (events.at(-1)?.sequence ?? 0) + 1,
+        type: "model_intent",
+        data: { kind: "compaction" },
+      });
+      host.saveRecord(scope, snapshot.record, {
+        partialMessage: null,
+        contextEstimate: {
+          tokens: 55296,
+          threshold: 86400,
+          window: 128000,
+          messageCount: snapshot.record.messages.length,
+        },
+      });
+    });
+    await expect(meter).toHaveAccessibleName(/: 64%$/);
+    await expect(meter.locator("circle").last()).toHaveAttribute(
+      "stroke-dasharray",
+      "64 100",
+    );
+    await expect(page.locator(".comment-reveal")).toHaveText(
+      "Summarizing chat history · Part 1",
+    );
+    const controls = page.locator(".composer-selectors button:visible");
+    await expect(controls).toHaveCount(3);
+    const area = (await page.locator(".chat-composer").boundingBox())!;
+    let right = area.x;
+    for (const button of await controls.all()) {
+      const box = (await button.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(right - 1);
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      right = box.x + box.width;
+    }
+    expect(right).toBeLessThanOrEqual(area.x + area.width + 1);
+    expect(
+      await page
+        .locator(".thinking-choice .choice-trigger > span")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    ).toBe(true);
+    await page.screenshot({ path: info.outputPath("meter.png") });
+    if (width >= 800) {
+      await meter.hover();
+      await expect(page.getByRole("tooltip")).toContainText(/64%.*55,296/s);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+    }
+    await meter.click();
+    await expect(page.locator(".context-detail")).toContainText(
+      /64%.*128,000.*55,296.*86,400/s,
+    );
+    await expect(page.locator(".context-detail")).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath("meter-details.png") });
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const host = Reflect.get(
+        window,
+        "__nativeConversationFixture",
+      ) as NativeConversationFixture;
+      const { scope, conversation } = host.requests()[0];
+      const snapshot = host.snapshot(scope, conversation);
+      snapshot.record.runtime!.checkpoint = {
+        runId: snapshot.actionId!,
+        sourceCount: 0,
+        summary: "Keep revision r-56. Do not send anything.",
+      };
+      host.saveRecord(scope, snapshot.record, {
+        contextEstimate: {
+          tokens: 864,
+          threshold: 86400,
+          window: 128000,
+          messageCount: snapshot.record.messages.length,
+        },
+      });
+      host.finish(scope, conversation, "The values are unchanged.");
+    });
+    await expect(page.locator(".chat-activity")).toHaveCount(0);
+    await expect(meter).toHaveAccessibleName(/: <1%$/);
+    await page.locator(".work-history-toggle").click();
+    const summary = page.getByText("Summarized earlier messages", {
+      exact: true,
+    });
+    await expect(page.getByText(/Keep revision r-56/)).not.toBeVisible();
+    await summary.click();
+    await expect(page.getByText(/Keep revision r-56/)).toBeVisible();
+    await expect(page.locator(".message.assistant")).toHaveCount(1);
+    await page.screenshot({ path: info.outputPath("summary.png") });
+  });
+}
+
 for (const width of [375, 1280]) {
   test(`stopping a response is non-modal and preserves the conversation at ${width}px`, async ({
     page,

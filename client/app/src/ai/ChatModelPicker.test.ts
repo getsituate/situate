@@ -139,6 +139,8 @@ test.each([375, 1280])(
     expect(menu().get('[data-choice=""]').attributes("aria-checked")).toBe(
       "true",
     );
+    expect(trigger.text()).not.toContain("↳");
+    expect(menu().get('[data-choice=""]').text()).not.toContain("↳");
     expect(menu().get('[data-choice=""] small').text()).toBe(
       "Personal · openai · gpt-4o-mini",
     );
@@ -605,7 +607,7 @@ test.each([
     inherited: true,
     preference: "recommended",
     level: "medium",
-    mark: "↳",
+    mark: "",
     source: "ai.workspaceDefault",
   },
   {
@@ -647,6 +649,7 @@ test.each([
     );
     expect(trigger.attributes("aria-description")).toContain(example.source);
     await openMenu(wrapper, 1);
+    expect(menu().get('[data-choice=""]').text()).not.toContain("↳");
     expect(menu().get('[data-choice=""]').text()).toContain(
       "⟦settings.ai.thinking.high⟧",
     );

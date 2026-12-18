@@ -355,6 +355,7 @@ pub(super) fn save_observed(
                 comment: None,
                 generated_comments: true,
                 show_inline_model: false,
+                show_context_usage: false,
             }
         }
     };
@@ -626,6 +627,7 @@ mod tests {
             }),
             generated_comments: true,
             show_inline_model: false,
+            show_context_usage: false,
         };
         write_settings(&storage, &config, &saved).unwrap();
         let main = required(&storage, &config).unwrap();

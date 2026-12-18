@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-context-usage",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-context-usage",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Chat context and summaries",
+          "paragraphs": [
+            "Expand the work history to read the summary of earlier messages. In AI settings, turn on the context ring to see how much of the chat’s context budget is used. Hover over the ring or tap it for the percentage and token counts."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-context-usage",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Kontext und Zusammenfassungen im Chat",
+          "paragraphs": [
+            "Im Arbeitsverlauf kannst du die Zusammenfassung früherer Nachrichten aufklappen. In den KI-Einstellungen kannst du die Kontextbelegung als Ring einblenden. Zeige mit der Maus auf den Ring oder tippe ihn an, um den Prozentwert und die Tokenzahlen zu sehen."
+          ]
+        }
+      ]
+    }
+  }
+}

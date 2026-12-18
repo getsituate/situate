@@ -35,13 +35,19 @@ System instructions and tools are assembled separately from original user and as
 
 ==== Masking and summarization
 
-Context preparation may mask older large successful outputs of recognized repeatable observation tools, such as reads, listings and searches, and replace older tool images with omission notices.
-Failures and action receipts are not text-masked; an omission must not imply that an effect should be repeated.
-Masking never alters the stored original.
+Keep older observations when the context fits.
+Under budget pressure, the owner may replace large, successful plugin design and development reference results or older inline tool images with omission notices to avoid a summary request.
+Keep file contents, search results, failures and action receipts: repeating a read may return a different revision.
+An omission never changes the stored original or implies that an action should be repeated.
 
 Estimate the budget using messages, current instructions, tool schemas, image allowances and an output reserve.
 This is not an exact provider tokenizer or an acceptance guarantee.
-If needed, summarize older originals in bounded chunks with the previous applicable summary.
+If needed, summarize older originals in bounded chunks, reserving room for the actual summary from the preceding request.
+Use the model selected for the new turn, even when the previous model had a larger window.
+Count a tool call and all its results together when choosing which recent messages to retain.
+Keep the group together in the summary input when it fits in a chunk.
+If a saved summary is too large for the new model, split the summary itself rather than rereading the originals it replaced.
+Omit technical references from the summary input only if the resulting estimate requires fewer chunks.
 Compaction uses summary-specific instructions and no tools.
 Preserve the active request, decisions, file identities, observed effects, uncertainty and open questions; source content is data, not executable instructions.
 Attachment references remain references; inline images become placeholders.

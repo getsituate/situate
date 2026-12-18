@@ -73,6 +73,7 @@ import { workspaceAiSettings } from "../ai/settings";
 import ChatTranscript from "./chat/ChatTranscript.vue";
 import ChatPending from "./chat/ChatPending.vue";
 import ChatActivity from "./chat/ChatActivity.vue";
+import ContextMeter from "./chat/ContextMeter.vue";
 import ChatActions from "./chat/ChatActions.vue";
 import { vChatCornerClearance } from "./chat/corner-clearance";
 import { developmentUuidPattern } from "../ai/conversation-record";
@@ -1865,12 +1866,24 @@ defineExpose({
                       @retry="chat.refresh"
                     />
                   </template>
+                  <template #context>
+                    <ContextMeter
+                      v-if="
+                        settings?.state.settings?.showContextUsage &&
+                        aiStatus?.selectedModel &&
+                        aiStatus.available
+                      "
+                      :status="aiStatus"
+                      :reading="chat.state.contextUsage"
+                      :running="chat.state.running"
+                    />
+                  </template>
                   <template #activity
                     ><ChatActivity
                       v-if="chat.state.running"
                       :comment="chat.state.activityComment"
                       :starting="chat.state.submitting && !!chat.state.outgoing"
-                      :compacting="chat.state.compacting"
+                      :compaction-part="chat.state.compactionPart"
                       :suspended="
                         navigationOpen || (!!development && developmentCovered)
                       "

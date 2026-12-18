@@ -39,7 +39,8 @@ describe("compact composer controls", () => {
       "Example Reasoning",
       "Medium",
     ]);
-    expect(dropdowns.map((item) => item.props("source"))).toEqual(["↳", "↳"]);
+    for (const dropdown of dropdowns)
+      expect(dropdown.props("source")).toBeUndefined();
     expect(
       wrapper.get(".model-trigger > button").attributes("aria-label"),
     ).toContain("Workspace default");

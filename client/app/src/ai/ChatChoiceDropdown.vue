@@ -84,7 +84,7 @@ watch(
         role="menuitemradio"
         tabindex="-1"
         :aria-checked="value === option.id"
-        :aria-label="option.source ? option.label : undefined"
+        :aria-label="option.detail ? option.label : undefined"
         :aria-describedby="option.detail ? `${id}-${index}-detail` : undefined"
         :data-choice="option.id"
         @click="choose(option.id)"

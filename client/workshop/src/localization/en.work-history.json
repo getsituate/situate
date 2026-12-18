@@ -1,4 +1,8 @@
 {
+  "context": "Context budget used:",
+  "contextDetail": "Context window: 128,000 tokens\nEstimated usage: 55,296 tokens\nSummary at about 86,400 tokens",
+  "summary": "Summarized earlier messages",
+  "summaryText": "Two appointments are confirmed for Thursday. Keep the morning free for writing. Update the plan in Thursday.md without sending invitations.",
   "screen": "Chat · work history",
   "history": "Work history",
   "reasoning": "Model reasoning",

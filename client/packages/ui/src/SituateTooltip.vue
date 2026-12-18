@@ -230,6 +230,7 @@ onBeforeUnmount(() => {
   font-weight: 400;
   line-height: 1.5;
   overflow-wrap: anywhere;
+  white-space: pre-line;
   text-align: start;
   z-index: 100;
 }

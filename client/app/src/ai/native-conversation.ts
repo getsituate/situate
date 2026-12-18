@@ -48,6 +48,12 @@ export type ConversationAction = { version: 1 } & (
     }
 );
 export interface ConversationSnapshot {
+  contextEstimate?: {
+    tokens: number;
+    messageCount: number;
+    window: number;
+    threshold: number;
+  };
   version: 1;
   generation: string;
   position: number;
@@ -100,6 +106,17 @@ export function readSnapshot(
   const snapshot = value as ConversationSnapshot;
   if (
     snapshot.version !== 1 ||
+    (snapshot.contextEstimate !== undefined &&
+      (!snapshot.contextEstimate ||
+        ![
+          snapshot.contextEstimate.tokens,
+          snapshot.contextEstimate.messageCount,
+          snapshot.contextEstimate.window,
+          snapshot.contextEstimate.threshold,
+        ].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+        !snapshot.contextEstimate.threshold ||
+        snapshot.contextEstimate.threshold >
+          snapshot.contextEstimate.window)) ||
     typeof snapshot.generation !== "string" ||
     !snapshot.generation ||
     !Number.isSafeInteger(snapshot.position) ||

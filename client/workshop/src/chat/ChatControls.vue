@@ -148,11 +148,9 @@ function outcome(id: string) {
     <option value="de">Deutsch</option>
   </SituateSelect>
   <p>
-    Compact controls show resolved values. ↳ follows the workspace default; ☆
-    follows the recommendation; an unmarked value is a conversation choice. Open
-    either menu for the full name and source. Changes apply to the next message,
-    not the active request. Below 480 px of pane width, activity gets its own
-    left-aligned row; controls remain on the right below it.
+    Open either menu to see whether the chat follows the workspace default. A
+    star marks an explicit recommendation. Changes apply to the next message,
+    not the active request.
   </p>
   <template v-if="state.workTimeMs !== undefined">
     <p>{{ workTimeCopy.en.controlsNote }}</p>
@@ -213,6 +211,22 @@ function outcome(id: string) {
       }}
     </option>
   </SituateSelect>
+  <label v-if="state.workHistory">
+    <input
+      type="checkbox"
+      :checked="state.workHistory.showContext"
+      @change="
+        emit('update:state', {
+          ...state,
+          workHistory: {
+            ...state.workHistory,
+            showContext: ($event.target as HTMLInputElement).checked,
+          },
+        })
+      "
+    />
+    Context usage and saved summary
+  </label>
   <label for="chat-model-fixture">Model choice example</label>
   <SituateSelect
     id="chat-model-fixture"

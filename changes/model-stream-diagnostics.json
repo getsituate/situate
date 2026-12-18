@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "model-stream-diagnostics",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Local diagnostics distinguish model request types and measure response timing and token counts without changing chat behavior."
+}

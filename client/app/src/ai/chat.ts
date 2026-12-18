@@ -1,4 +1,5 @@
 import { effectScope, reactive, shallowReactive, watch } from "vue";
+import { estimatedContextTokens } from "./context-usage";
 import { projectHistory, rebaseHistoryEvent } from "./conversation-history";
 import { invoke } from "@tauri-apps/api/core";
 import { isRetiredSetupQuestion } from "../onboarding/questions";
@@ -85,7 +86,11 @@ export interface ChatState extends DictationDraft {
   recoveryFocus?: string;
   activeWork?: ActiveWorkBlock;
   toolActivity: ToolActivity[];
-  compacting: boolean;
+  compactionPart?: number;
+  contextUsage?: () => {
+    used?: number;
+    estimate?: ConversationSnapshot["contextEstimate"];
+  };
   activityComment: string;
   activityError: unknown;
   attachmentBusy: boolean;
@@ -106,6 +111,7 @@ interface Session {
   record?: ConversationRecord;
   historyPrefix?: {
     record: ConversationRecord;
+    summaries: Map<string, string>;
     offset: number;
     tip: string;
     before: string | null;
@@ -590,6 +596,28 @@ function recordInput(record?: ConversationRecord): ConversationInput {
     references: record?.runtime?.draftReferences ?? [],
   };
 }
+function compactionPart(snapshot: ConversationSnapshot): number | undefined {
+  if (
+    !snapshot.taskActive ||
+    snapshot.phase !== "running" ||
+    !snapshot.actionId
+  )
+    return;
+
+  // A completion ends one segment, not necessarily the whole summary.
+  let part = 0;
+  for (const event of snapshot.record.runtime?.events ?? []) {
+    if (event.runId !== snapshot.actionId) continue;
+    if (event.type === "context_compacted" || event.type === "work_block_end")
+      part = 0;
+    if (event.type !== "model_intent") continue;
+    const kind = (event.data as { kind?: string } | null)?.kind;
+    if (kind === "compaction") part++;
+    if (kind === "main") part = 0;
+  }
+  return part || undefined;
+}
+
 function nativeDraft(session: Session): ConversationInput {
   return session.client.snapshot
     ? recordInput(session.client.snapshot.record)
@@ -624,7 +652,6 @@ export function workspaceChat(
       transcript: [],
       workBlocks: [],
       toolActivity: [],
-      compacting: false,
       activityComment: "",
       activityError: "",
       attachmentBusy: false,
@@ -739,6 +766,9 @@ export function workspaceChat(
             prefix.record.runtime!.events.push(
               ...missing.flatMap((page) => page.events),
             );
+            for (const page of missing)
+              for (const [run, summary] of page.summaries)
+                prefix.summaries.set(run, summary);
             prefix.tip = tip;
           }
           projectRecord(snapshot);
@@ -855,6 +885,25 @@ export function workspaceChat(
           (notice) =>
             !previousNotices.some((previous) => previous.id === notice.id),
         );
+    current.state.contextUsage = () => ({
+      used: estimatedContextTokens(snapshot),
+      estimate: snapshot.contextEstimate,
+    });
+    const summaries = new Map<string, string | null>(prefix?.summaries);
+    const checkpoint = runtime.checkpoint;
+    for (const event of events)
+      if (
+        event.type === "context_compacted" &&
+        event.runId !== checkpoint?.runId &&
+        !summaries.has(event.runId)
+      )
+        summaries.set(event.runId, null);
+    if (
+      checkpoint &&
+      snapshot.phase !== "persistenceFailed" &&
+      checkpoint.summary.trim()
+    )
+      summaries.set(checkpoint.runId, checkpoint.summary);
     const active = snapshot.taskActive
       ? [...current.runtime.events]
           .reverse()
@@ -876,6 +925,7 @@ export function workspaceChat(
       work && Number.isFinite(work.startedAt)
         ? {
             id: work.workId ?? active!.id,
+            summary: summaries.get(active!.runId),
             // Persisted starts use wall time; the live view uses a monotonic clock.
             startedAt:
               performance.now() - Math.max(0, Date.now() - work.startedAt),
@@ -885,6 +935,7 @@ export function workspaceChat(
     current.state.workBlocks = workBlocks(
       current.runtime.events.filter((event) => event !== active),
       record.messages.length,
+      summaries,
     );
     const lastWork = current.state.workBlocks.at(-1);
     const modelFailed =
@@ -900,9 +951,7 @@ export function workspaceChat(
           ? (modelRequestError(snapshot.error) ??
             "ai.theResponseFailedCheckAIAccessReconnectIfYour")
           : (modelRequestError(error) ?? error);
-    current.state.compacting =
-      snapshot.taskActive &&
-      current.runtime.events.at(-1)?.type === "compaction_start";
+    current.state.compactionPart = compactionPart(snapshot);
     current.state.toolActivity = current.runtime.events
       .filter((event) => event.type === "tool_intent")
       .map((event): ToolActivity => {
@@ -1578,6 +1627,10 @@ export function workspaceChat(
         const existing = current.historyPrefix;
         const source = existing?.record ?? snapshot.record;
         current.historyPrefix = {
+          summaries: new Map([
+            ...older.summaries,
+            ...(existing?.summaries ?? []),
+          ]),
           offset: page.messageOffset,
           tip: page.metadata.selectedEntryId!,
           before: page.nextBefore,

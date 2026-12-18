@@ -25,6 +25,7 @@ export const historyExamples = [
 export type HistoryExample = (typeof historyExamples)[number];
 export interface WorkHistoryState {
   example: HistoryExample;
+  showContext?: boolean;
   milliseconds: number;
 }
 export function historyExample(scenario: string): HistoryExample {

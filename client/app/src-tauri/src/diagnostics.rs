@@ -665,7 +665,7 @@ pub fn parse_context(value: Value) -> Option<OperationContext> {
 pub enum OperationKind {
     File(&'static str),
     Conversation { save: bool, initiator: &'static str },
-    Model,
+    Model(crate::ai::RequestKind),
     OpenAiLogin,
     Tool { shell: bool },
 }
@@ -679,7 +679,7 @@ impl OperationKind {
                 "conversation",
                 initiator,
             ),
-            Self::Model => ("model", "request", "model", "agent"),
+            Self::Model(_) => ("model", "request", "model", "agent"),
             Self::OpenAiLogin => ("model", "connect", "openai_login", "user"),
             Self::Tool { shell } => (
                 "tool",
@@ -787,6 +787,44 @@ impl Operation {
             attributes,
         );
     }
+    pub(crate) fn model_stream(
+        &self,
+        body: Duration,
+        first_data: Option<Duration>,
+        longest_gap: Duration,
+        frames: Duration,
+        progress: Duration,
+    ) {
+        let ms = |time: Duration| json!((time.as_secs_f64() * 1000.0).min(86_400_000.0));
+        let mut attributes = Map::from_iter([
+            ("stage".into(), json!("stream_timing")),
+            ("body_ms".into(), ms(body)),
+            ("max_gap_ms".into(), ms(longest_gap)),
+            ("frame_ms".into(), ms(frames)),
+            ("progress_ms".into(), ms(progress)),
+        ]);
+        if let Some(first) = first_data {
+            attributes.insert("first_data_ms".into(), ms(first));
+        }
+        self.record("operation.progress", "success", None, attributes);
+    }
+
+    pub(crate) fn model_result(self, result: &Result<Value, String>) {
+        let Ok(response) = result else {
+            return self.result(result);
+        };
+        let mut attributes = Map::new();
+        for (field, key) in [("input_tokens", "input"), ("output_tokens", "output")] {
+            if let Some(count) = response["usage"][key]
+                .as_u64()
+                .filter(|n| *n <= situate_core::diagnostics::MAX_SAFE_INTEGER)
+            {
+                attributes.insert(field.into(), json!(count));
+            }
+        }
+        self.finish_with_attributes("success", None, attributes);
+    }
+
     pub(crate) fn model_response(
         &self,
         stage: &'static str,
@@ -834,6 +872,11 @@ impl Operation {
         let (category, action, component, _) = self.kind.fields();
         attributes.insert("action".into(), json!(action));
         attributes.insert("component".into(), json!(component));
+        if name != "operation.progress"
+            && let OperationKind::Model(kind) = self.kind
+        {
+            attributes.insert("request_kind".into(), json!(kind));
+        }
         if name == "operation.finished" || (error.is_some() && name != "operation.retry") {
             attributes.insert("outcome".into(), json!(outcome));
         }
@@ -936,8 +979,17 @@ impl Operation {
             Err(_) => self.finish("failure", Some("unknown")),
         }
     }
-    pub fn finish(mut self, outcome: &str, error: Option<&str>) {
-        self.record("operation.finished", outcome, error, Map::new());
+    pub fn finish(self, outcome: &str, error: Option<&str>) {
+        self.finish_with_attributes(outcome, error, Map::new());
+    }
+
+    fn finish_with_attributes(
+        mut self,
+        outcome: &str,
+        error: Option<&str>,
+        attributes: Map<String, Value>,
+    ) {
+        self.record("operation.finished", outcome, error, attributes);
         self.finished = true;
     }
 }

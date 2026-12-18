@@ -16,7 +16,7 @@ const MiniBendPlayful = defineAsyncComponent(
 const props = defineProps<{
   comment?: string;
   starting?: boolean;
-  compacting?: boolean;
+  compactionPart?: number;
   suspended?: boolean;
 }>();
 const paused = ref(false);
@@ -39,8 +39,9 @@ const fallbackPhrases = computed(() => [
 ]);
 const fallback = ref(Math.floor(Math.random() * 4));
 const phrase = computed(() => {
+  if (props.compactionPart)
+    return t("chat.compacting", { part: props.compactionPart });
   if (props.starting) return t("chat.activityStarting");
-  if (props.compacting) return t("chat.compacting");
   return props.comment?.trim() || fallbackPhrases.value[fallback.value];
 });
 const revealed = ref(phrase.value);
@@ -51,6 +52,7 @@ function reveal() {
   clearTimeout(typing);
   const text = phrase.value;
   if (
+    props.compactionPart ||
     !media ||
     media.matches ||
     paused.value ||
@@ -76,7 +78,7 @@ function reconcile() {
   revealed.value = phrase.value;
   if (suspended.value || paused.value || document.visibilityState !== "visible")
     return;
-  if (!props.comment?.trim() && !props.compacting && !props.starting)
+  if (!props.comment?.trim() && !props.compactionPart && !props.starting)
     rotation = setTimeout(() => {
       fallback.value =
         (fallback.value +

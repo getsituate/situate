@@ -88,7 +88,6 @@ function service() {
     transcript: [{ role: "user", content: "Earlier message", timestamp: 1 }],
     workBlocks: [],
     toolActivity: [],
-    compacting: false,
     activityComment: "",
     activityError: "",
     attachmentBusy: false,

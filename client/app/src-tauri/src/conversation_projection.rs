@@ -567,6 +567,7 @@ mod tests {
     }
     fn snapshot(storage: &Storage) -> situate_agent::Snapshot {
         situate_agent::Snapshot {
+            context_estimate: None,
             record: storage.read_conversation("chat").unwrap().unwrap(),
             message_entry_ids: vec!["input".into()],
             selected_entry_id: Some("consumed".into()),
