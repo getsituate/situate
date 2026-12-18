@@ -17,7 +17,7 @@ const preview = computed(() => fileImagePreview(props.image.data));
 const source = ref("");
 const failed = ref(false);
 watch(
-  () => [props.scope, props.image.data, props.image.mimeType] as const,
+  [() => props.scope, () => props.image.data, () => props.image.mimeType],
   async (_value, _previous, cleanup) => {
     let current = true;
     let resolved = "";
