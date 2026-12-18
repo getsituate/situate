@@ -51,7 +51,7 @@ export async function checkAnalytics(browser, origin, proofs) {
         window.analyticsFetches = [];
         const fetch = window.fetch;
         window.fetch = function (url, options) {
-          if (String(url).startsWith("https://getsituate.com/ingest/e/"))
+          if (String(url).startsWith("https://getsituate.com/bend/e/"))
             window.analyticsFetches.push(options.keepalive);
           return fetch.call(this, url, options);
         };
@@ -84,11 +84,11 @@ export async function checkAnalytics(browser, origin, proofs) {
     await context.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
-      if (url.origin === production && url.pathname.startsWith("/ingest/")) {
+      if (url.origin === production && url.pathname.startsWith("/bend/")) {
         ingestion.push(request.url());
         assert.equal(request.headers().cookie, undefined);
         assert.equal(request.headers().referer, undefined);
-        assert.equal(url.pathname, "/ingest/e/");
+        assert.equal(url.pathname, "/bend/e/");
         assert.equal(request.method(), "POST");
         assert.equal(request.headers().origin, production);
         if (request.method() === "POST") {
@@ -579,7 +579,7 @@ export async function checkAnalytics(browser, origin, proofs) {
       await f.page.clock.install();
       const failed = f.page.waitForResponse(
         (response) =>
-          response.url().startsWith(`${production}/ingest/e/`) &&
+          response.url().startsWith(`${production}/bend/e/`) &&
           response.status() === 503,
       );
       await f.grant();

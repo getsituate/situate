@@ -740,7 +740,7 @@ test(
       /connect-src 'self'/,
     );
     assert.equal(page.headers.get("x-robots-tag"), null);
-    const endpoint = `${origin}/ingest/e/`;
+    const endpoint = `${origin}/bend/e/`;
     assert.equal((await fetch(endpoint)).status, 405);
     const post = {
       method: "POST",
@@ -759,7 +759,10 @@ test(
     assert.equal(event.headers.get("set-cookie"), null);
     assert.equal(await event.text(), "POST|ip=0|application/json|2|||||");
     assert.equal((await fetch(endpoint, { ...post, headers: {} })).status, 403);
-    assert.equal((await fetch(`${origin}/ingest/flags/`, post)).status, 404);
+    assert.equal((await fetch(`${origin}/bend/flags/`, post)).status, 404);
+    const previous = await fetch(`${origin}/ingest/e/`, post);
+    assert.equal(previous.status, 200);
+    assert.equal(await previous.text(), "POST|ip=0|application/json|2|||||");
     const robots = await fetch(`${origin}/robots.txt`);
     assert.equal(robots.status, 200);
     assert.match(robots.headers.get("content-type"), /^text\/plain/);

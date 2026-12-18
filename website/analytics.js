@@ -240,7 +240,7 @@
         controller = new AbortController();
         const identity = localStorage.getItem(identityKey);
         sdk = window.posthog.init(token, {
-          api_host: `${origin}/ingest`,
+          api_host: `${origin}/bend`,
           ui_host: "https://eu.posthog.com",
           // SDK persistence also retains raw entry/referrer URLs; persist only its generated browser ID.
           persistence: "memory",
