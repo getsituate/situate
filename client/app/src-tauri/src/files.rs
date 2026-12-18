@@ -41,6 +41,10 @@ pub struct Session {
     pub close_ready: AtomicBool,
     #[cfg(target_os = "macos")]
     pub(crate) sync_dirty: tokio::sync::Notify,
+    #[cfg(desktop)]
+    pub(crate) checkpoint: Arc<tokio::sync::Notify>,
+    #[cfg(desktop)]
+    pub(crate) foreground: Arc<tokio::sync::Notify>,
 }
 #[derive(Default)]
 struct ContentSession {
@@ -967,7 +971,11 @@ fn execute(
     match request.operation {
         Operation::Snapshot => {
             if let Some(store) = &mut session.store {
-                store.record_external_changes().map_err(err)?;
+                // Deleted entries come from history. Ordinary listings already read
+                // the live directory and do not need a second worktree walk.
+                if request.include_deleted || cfg!(mobile) {
+                    store.record_external_changes().map_err(err)?;
+                }
                 let entries: Vec<_> = store
                     .list()
                     .map_err(err)?
@@ -1518,12 +1526,44 @@ pub(crate) fn with_capture_store<T>(
 }
 
 #[cfg(desktop)]
+pub(crate) fn record_observation(
+    session: &Session,
+    root: &Path,
+    expected: &FileCaptureStamp,
+    candidate: situate_core::content::PreparedObservation,
+) -> Result<bool, PrepareError> {
+    let mut content = active_sync_content(session)?;
+    if content.revision != expected.revision || content.pending_paths != expected.pending_paths {
+        return Err(PrepareError::SourceChanged);
+    }
+    let mut temporary;
+    let store = match &mut content.store {
+        Some(store) => store,
+        None => {
+            temporary = ContentStore::open_existing_history(root, &root.join(".situate"))
+                .map_err(PrepareError::Content)?;
+            &mut temporary
+        }
+    };
+    let changed = store
+        .record_observation(candidate)
+        .map_err(|error| match error {
+            situate_core::content::ContentError::Busy => PrepareError::SourceBusy,
+            other => PrepareError::Content(other),
+        })?;
+    if changed {
+        content.record_write();
+    }
+    Ok(changed)
+}
+
+#[cfg(desktop)]
 pub(crate) fn with_close_capture<T>(
     session: &Session,
     root: &Path,
-    capture: impl FnOnce(&ContentStore) -> T,
+    capture: impl FnOnce(&mut ContentStore) -> T,
 ) -> Result<T, String> {
-    let content = session
+    let mut content = session
         .inner
         .try_lock()
         .map_err(|_| "native.content.store.busy")?;
@@ -1534,11 +1574,12 @@ pub(crate) fn with_close_capture<T>(
     {
         return Err("native.content.store.busy".into());
     }
-    if let Some(store) = &content.store {
+    if let Some(store) = &mut content.store {
         return Ok(capture(store));
     }
-    let store = ContentStore::open_existing_history(root, &root.join(".situate")).map_err(err)?;
-    Ok(capture(&store))
+    let mut store =
+        ContentStore::open_existing_history(root, &root.join(".situate")).map_err(err)?;
+    Ok(capture(&mut store))
 }
 
 #[derive(PartialEq, Eq)]
@@ -1656,8 +1697,12 @@ pub(crate) fn agent_request_in_window(
         "write" | "edit" | "move" | "copy" | "create_batch" | "shell"
     );
     let scope = session.0.id.clone();
+    #[cfg(desktop)]
+    let checkpoint = session.1.checkpoint.clone();
     let result = agent_request(app, session, request, token);
     if mutation && result.is_ok() {
+        #[cfg(desktop)]
+        checkpoint.notify_one();
         let _ = app.emit_to(window, "workspace-content-changed", scope);
     }
     result

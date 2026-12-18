@@ -171,6 +171,50 @@ fn independent_reader_selects_and_revalidates_while_writer_is_held() {
 }
 
 #[test]
+fn recorded_selection_exports_only_committed_files_and_rechecks_the_same_version() {
+    let (workspace, mut store) = fixture(&[("note.md", "original")]);
+    let staging = tempfile::tempdir().unwrap();
+    let reader = GitHistoryReader::open(workspace.path()).unwrap();
+    let mut basis = GitHistoryBasis::default();
+    let strict = reader
+        .select_git_history_with_basis(staging.path(), &mut basis)
+        .unwrap();
+    fs::write(workspace.path().join("note.md"), "external").unwrap();
+    fs::write(workspace.path().join("unknown.md"), "private").unwrap();
+    basis::WORKING_READS.set(0);
+    let recorded = reader
+        .select_recorded_history_with_basis(staging.path(), &mut basis)
+        .unwrap();
+    assert_eq!(recorded.roots(), strict.roots());
+    assert!(reader.git_selection_is_current(&recorded).unwrap());
+    assert!(store.git_selection_is_current(&recorded).unwrap());
+    assert_eq!(basis::WORKING_READS.get(), 0);
+    let pack = stage_local_history(recorded.export(LIMIT).unwrap(), staging.path(), LIMIT).unwrap();
+    let repo = pack.repository();
+    let tree = repo
+        .find_commit(recorded.roots().active)
+        .unwrap()
+        .tree()
+        .unwrap();
+    assert!(tree.get_name("unknown.md").is_none());
+    assert_eq!(
+        repo.find_blob(tree.get_name("note.md").unwrap().id())
+            .unwrap()
+            .content(),
+        b"original"
+    );
+    assert!(
+        reader
+            .select_git_history_with_basis(staging.path(), &mut basis)
+            .is_err()
+    );
+    assert!(store.git_selection_is_current(&strict).is_err());
+    store.record_external_changes().unwrap();
+    assert!(!reader.git_selection_is_current(&recorded).unwrap());
+    assert!(!store.git_selection_is_current(&recorded).unwrap());
+}
+
+#[test]
 fn independent_reader_rejects_unobserved_changes_and_old_git_roots() {
     let (workspace, mut store) = fixture(&[("note.md", "original")]);
     let staging = tempfile::tempdir().unwrap();

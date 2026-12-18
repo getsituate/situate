@@ -87,8 +87,7 @@ impl ContentStore {
             base: Some(before.clone()),
             text: text.into(),
         })?;
-        self.record_external_changes()?;
-        self.replace_checked(path, &before, &identity, text, "native.history.editFile")
+        self.replace_observed_text(path, &before, &identity, text, "native.history.editFile")
     }
 }
 

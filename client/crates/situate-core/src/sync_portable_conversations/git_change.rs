@@ -32,9 +32,13 @@ enum Change {
 
 impl ChatChange {
     pub fn install(self, destination: &Storage, trees: &ChatTrees) -> io::Result<()> {
+        let id = match &self.change {
+            Change::New(addition) => addition.id.clone(),
+            Change::Append(changes) => changes.id.clone(),
+        };
         let digest = |storage: &Storage, limit| {
             Ok(if self.git {
-                trees.git_snapshot(storage, limit)?
+                trees.check_destination(storage, limit, &id)?
             } else {
                 trees.snapshot(storage, limit)?
             }
@@ -75,13 +79,29 @@ impl ChatSnapshot {
         if self.git && incoming.chat_fingerprint(limit).map_err(io::Error::other)? != after {
             return Err(invalid_bundle());
         }
+        self.plan_tree_change(
+            incoming.files().path(),
+            incoming.chat_tree(),
+            after,
+            parent,
+            limit,
+        )
+    }
+
+    pub(super) fn plan_tree_change(
+        &self,
+        source: &Path,
+        (target, verified): (Oid, &stream::git_tree::VerifiedChats),
+        after: [u8; 32],
+        parent: &Path,
+        limit: u64,
+    ) -> io::Result<Option<ChatChange>> {
         let repo = self.open()?;
-        let alternate = incoming.files().path().join("objects");
+        let alternate = source.join("objects");
         repo.odb()
             .map_err(io::Error::other)?
             .add_disk_alternate(alternate.to_str().ok_or_else(invalid_bundle)?)
             .map_err(io::Error::other)?;
-        let (target, verified) = incoming.chat_tree();
         let Some(id) = one_chat(&repo, self.tree, target)? else {
             return Ok(None);
         };

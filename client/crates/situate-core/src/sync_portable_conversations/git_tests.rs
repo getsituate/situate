@@ -109,6 +109,175 @@ fn wide_chat_tree_reuses_verified_records_after_a_single_addition() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn registered_checkpoints_follow_writers_without_discovering_unrelated_changes() {
+    use crate::{ai_storage::ConversationDevice, conversation_history::HistoryEntry};
+    let source = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device = ConversationDevice::prepare(source.root.path(), profile.path()).unwrap();
+    let storage = source.storage();
+    let writer = source.storage();
+    let trees = ChatTrees::default();
+    let background = ChatTrees::default();
+    let capture = || trees.known_snapshot(&storage, STREAM_LIMIT).unwrap();
+    let original = capture();
+    background.git_snapshot(&storage, STREAM_LIMIT).unwrap();
+    let archive = source.chat.join("archive.json");
+    fs::write(&archive, "true").unwrap();
+    let partial = source.chat.with_file_name("partial");
+    fs::create_dir(&partial).unwrap();
+    let binary = source.marker.join(format!("attachment-{ID}.bin"));
+    fs::remove_file(&binary).unwrap();
+    assert_eq!(capture().tree, original.tree);
+    writer.create_conversation("other", "Other").unwrap();
+    let created = capture();
+    assert_ne!(original.tree, created.tree);
+    assert_eq!(
+        background
+            .known_snapshot(&storage, STREAM_LIMIT)
+            .unwrap()
+            .tree,
+        created.tree
+    );
+    let entry = HistoryEntry::new(
+        "one",
+        None,
+        "message",
+        json!({"message":{"role":"user","content":"Hello","timestamp":1}}),
+    );
+    let mut meta = writer
+        .append_conversation_entries("other", 0, &[entry], Some("one"))
+        .unwrap();
+    let appended = capture();
+    assert_ne!(appended.tree, created.tree);
+    meta.title = "Renamed".into();
+    writer.update_conversation_metadata(&meta, 1).unwrap();
+    let edited = capture();
+    assert_ne!(edited.tree, appended.tree);
+    writer.set_conversation_archived("other", true).unwrap();
+    let archived = capture();
+    assert_ne!(archived.tree, edited.tree);
+    assert!(archived.shares_chat(&original, "retained"));
+    writer.delete_conversation("other").unwrap();
+    assert_eq!(capture().tree, original.tree);
+    fs::write(&binary, IMAGE).unwrap();
+    assert!(trees.git_snapshot(&storage, STREAM_LIMIT).is_err());
+    fs::remove_dir(partial).unwrap();
+    let observed = trees.git_snapshot(&storage, STREAM_LIMIT).unwrap();
+    assert_ne!(observed.tree, original.tree);
+    assert_eq!(observed.stream_digest().unwrap(), snapshot(&storage).1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn git_receive_rechecks_the_destination_but_defers_unrelated_edits() {
+    use crate::{ai_storage::ConversationDevice, conversation_history::HistoryEntry};
+    let receiver = Fixture::new();
+    let sender = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let _guard = ConversationDevice::prepare(receiver.root.path(), scratch.path()).unwrap();
+    let local = receiver.storage();
+    let remote = sender.storage();
+    let trees = ChatTrees::default();
+    let before = trees.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    let plan = |base: &ChatSnapshot, target: &ChatSnapshot| {
+        base.plan_tree_change(
+            target.open().unwrap().path(),
+            (target.tree, &target.verified),
+            target.digest(),
+            scratch.path(),
+            STREAM_LIMIT,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let attachment = add_transcript(&remote, true);
+    let added = ChatTrees::default()
+        .git_snapshot(&remote, STREAM_LIMIT)
+        .unwrap();
+    fs::write(receiver.chat.join("archive.json"), "true").unwrap();
+    plan(&before, &added).install(&local, &trees).unwrap();
+    assert_eq!(
+        trees.known_snapshot(&local, STREAM_LIMIT).unwrap().tree,
+        added.tree
+    );
+
+    let entry = HistoryEntry::new(
+        "next",
+        Some("assistant-1".into()),
+        "message",
+        json!({"message":{"role":"user","content":"More","timestamp":3}}),
+    );
+    remote
+        .append_conversation_entries("new-garden", 1, &[entry], Some("next"))
+        .unwrap();
+    let after = ChatTrees::default()
+        .git_snapshot(&remote, STREAM_LIMIT)
+        .unwrap();
+    let archive = receiver
+        .chat
+        .with_file_name("new-garden")
+        .join("archive.json");
+    let pending = plan(&added, &after);
+    fs::write(&archive, "true").unwrap();
+    assert_eq!(
+        pending.install(&local, &trees).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(fs::read(&archive).unwrap(), b"true");
+    assert_eq!(
+        local
+            .read_conversation_metadata("new-garden")
+            .unwrap()
+            .unwrap()
+            .revision,
+        1
+    );
+    fs::remove_file(archive).unwrap();
+    let binary = receiver.marker.join(format!("attachment-{attachment}.bin"));
+    let pending = plan(&added, &after);
+    let mut competing = IMAGE.to_vec();
+    competing[14] ^= 1;
+    fs::write(&binary, &competing).unwrap();
+    assert!(pending.install(&local, &trees).is_err());
+    assert_eq!(fs::read(&binary).unwrap(), competing);
+    fs::write(binary, IMAGE).unwrap();
+    plan(&added, &after).install(&local, &trees).unwrap();
+    assert_eq!(
+        trees.known_snapshot(&local, STREAM_LIMIT).unwrap().tree,
+        after.tree
+    );
+    assert_ne!(
+        trees.git_snapshot(&local, STREAM_LIMIT).unwrap().tree,
+        after.tree
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn missing_or_reopened_registration_requires_discovery() {
+    use crate::ai_storage::ConversationDevice;
+    let source = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let open = || ConversationDevice::prepare(source.root.path(), profile.path()).unwrap();
+    let storage = source.storage();
+    let trees = ChatTrees::default();
+    let capture = || trees.known_snapshot(&storage, STREAM_LIMIT).unwrap();
+    let archive = source.chat.join("archive.json");
+    let original = capture();
+    fs::write(&archive, "true").unwrap();
+    assert_ne!(capture().tree, original.tree);
+    let device = open();
+    let registered = capture();
+    drop(device);
+    fs::write(&archive, "false").unwrap();
+    let _reopened = open();
+    let current = capture();
+    assert_ne!(current.tree, registered.tree);
+    assert_eq!(current.tree, original.tree);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn git_status_tracks_the_bound_folder_without_inheriting_workspace_rules() {
     let source = Fixture::new();
     let storage = source.storage();

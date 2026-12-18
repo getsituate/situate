@@ -89,7 +89,6 @@
         start = Date.now();
         await fixture(action, scope);
       }
-      await sync("syncNow");
       before = await quiet(
         sync,
         (s) => s.lastIntegratedAt > before.lastIntegratedAt,

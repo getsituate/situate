@@ -965,6 +965,7 @@ async fn cycle<R: Runtime>(
                     cache,
                     account_locator,
                     remote_only,
+                    manual: check.ticket.is_some(),
                     pending_work: &|| {
                         let snapshot = task.state.lock().ok().and_then(|mut state| {
                             if state.status.known_pending {

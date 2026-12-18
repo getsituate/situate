@@ -30,6 +30,46 @@ fn checkpoint(root: &Path, store: &ContentStore) -> Result<Oid> {
     store.record_workspace(&WorkspaceSnapshot::capture(root, "sender", private.path())?)
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn known_checkpoints_install_each_changed_subtree_before_advancing_main() {
+    let source = workspace();
+    let root = source.path().canonicalize().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let _device = crate::ai_storage::ConversationDevice::prepare(&root, data.path()).unwrap();
+    let storage = Storage::open(&root, "writer").unwrap();
+    let store = ContentStore::open(&root).unwrap();
+    let trees = chats::ChatTrees::default();
+    let capture =
+        || WorkspaceSnapshot::capture_known(&root, "writer", data.path(), &trees).unwrap();
+    storage.create_conversation("first", "First").unwrap();
+    let before = store.record_workspace(&capture()).unwrap();
+    storage.create_conversation("second", "Second").unwrap();
+    let after = store.record_workspace(&capture()).unwrap();
+    assert_ne!(before, after);
+    drop(store);
+    drop(trees);
+    let repo = Repository::open_bare(root.join(".situate/history.git")).unwrap();
+    assert_eq!(local_tip(&repo).unwrap(), Some(after));
+    assert_eq!(
+        repo.find_commit(after).unwrap().parent_id(0).unwrap(),
+        before
+    );
+    let tree = repo
+        .find_commit(after)
+        .unwrap()
+        .tree()
+        .unwrap()
+        .get_path(Path::new(".situate/conversations"))
+        .unwrap()
+        .id();
+    let mut actual = Vec::new();
+    chats::read_git_tree(&repo, tree, &mut actual, 1_000_000).unwrap();
+    let mut expected = Vec::new();
+    chats::capture_stream(&storage, &mut expected, 1_000_000).unwrap();
+    assert_eq!(actual, expected);
+}
+
 #[test]
 fn offline_owners_share_history_without_rebinding_released_file_references() {
     let source = workspace();

@@ -101,18 +101,7 @@ pub(super) fn select(
     if let Some(basis) = basis
         && range.largest <= NETWORK_PREFLIGHT_CAPS.object_bytes
     {
-        // Header checks alone cannot establish that an old blob is safe to reuse.
-        let database = source.repo.odb()?;
-        let mut window = ValidationWindow::default();
-        for &id in &range.ids[start..] {
-            #[cfg(test)]
-            HASH_READS.set(HASH_READS.get() + 1);
-            let object = database.read(id)?;
-            window.charge(object.data().len())?;
-            if Oid::hash_object(object.kind(), object.data())? != id {
-                return Err(invalid());
-            }
-        }
+        verify_objects(source.repo, &range.ids[start..])?;
         let Some(storage) = storage else {
             return Ok(verified);
         };
@@ -130,6 +119,22 @@ pub(super) fn select(
         });
     }
     Ok(verified)
+}
+
+// Header checks alone cannot establish that an old blob is safe to reuse.
+pub(super) fn verify_objects(repo: &Repository, ids: &[Oid]) -> Result<()> {
+    let database = repo.odb()?;
+    let mut window = ValidationWindow::default();
+    for &id in ids {
+        #[cfg(test)]
+        HASH_READS.set(HASH_READS.get() + 1);
+        let object = database.read(id)?;
+        window.charge(object.data().len())?;
+        if Oid::hash_object(object.kind(), object.data())? != id {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 // A loose object can shadow a packed object. Only new, unrelated loose names

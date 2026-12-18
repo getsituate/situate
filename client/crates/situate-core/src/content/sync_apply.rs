@@ -437,7 +437,8 @@ impl FileIntegration<'_> {
         if is_interrupted(&store.history_dir)? {
             return Err(ApplyError::Interrupted);
         }
-        self.recheck(store)?;
+        let mut parents = BTreeMap::new();
+        self.recheck(store, &mut parents)?;
         if cfg!(windows) {
             validate_checkout_paths(
                 &self.repo,
@@ -461,7 +462,7 @@ impl FileIntegration<'_> {
             let bytes = tests::STAGING_BYTES.take().unwrap_or(bytes);
             super::git_snapshot::require_staging_space(&store.history_dir, bytes)?;
         }
-        self.recheck(store)?;
+        self.recheck(store, &mut parents)?;
         let before = self.local.roots().active;
         let mut intent = format!("{before}\n{}\n", self.incoming.active);
         for movement in &self.moves {
@@ -487,13 +488,71 @@ impl FileIntegration<'_> {
             .follow(FollowSymlinks::No);
         situate_host::fs::private_file_options(&mut options);
         let file = store.history_dir.open_with(INTENT, &options)?;
-        self.publish(store, file.into_std(), &intent, &retirements)
+        self.publish(store, file.into_std(), &intent, &retirements, parents)
             .map_err(|_| ApplyError::Interrupted)
     }
 
-    fn recheck(&self, store: &ContentStore) -> ApplyResult<()> {
+    fn recheck<'a>(
+        &'a self,
+        store: &ContentStore,
+        parents: &mut BTreeMap<&'a str, Rc<HeldParent>>,
+    ) -> ApplyResult<()> {
         if !store.git_selection_is_current(self.local)? || self.has_target_draft(store)? {
             return Err(ApplyError::Stale);
+        }
+        if self.local.recorded_only() {
+            self.check_preimages(store, parents)
+                .map_err(|error| match error {
+                    ContentError::Io(ref io) if io.kind() != io::ErrorKind::NotFound => {
+                        ApplyError::Content(error)
+                    }
+                    _ => ApplyError::Stale,
+                })?;
+        }
+        Ok(())
+    }
+
+    fn sources(&self) -> impl Iterator<Item = (&str, Oid)> {
+        self.retirements
+            .iter()
+            .map(|(path, blob)| (path.as_str(), *blob))
+            .chain(self.moves.iter().map(|m| (m.source.as_str(), m.blob)))
+    }
+
+    fn check_preimages<'a>(
+        &'a self,
+        store: &ContentStore,
+        parents: &mut BTreeMap<&'a str, Rc<HeldParent>>,
+    ) -> Result<()> {
+        for (path, blob) in self.sources() {
+            let source = Destination::bind(&store.root, path, parents)?;
+            let pin = PinnedEntry::File(file_identity(&source.parent.dir, source.name)?);
+            source.check_installed(store, &pin, Addition::File(blob))?;
+        }
+        for path in self
+            .additions
+            .keys()
+            .filter(|path| !self.sources().any(|(source, _)| source == path.as_str()))
+            .chain(self.moves.iter().map(|m| &m.copy))
+        {
+            let target = Destination::bind(&store.root, path, parents)?;
+            target.recheck(&store.root)?;
+            require_unoccupied(&target.parent.dir, target.name)?;
+        }
+        Ok(())
+    }
+
+    fn check_removals<'a>(
+        &'a self,
+        store: &ContentStore,
+        parents: &mut BTreeMap<&'a str, Rc<HeldParent>>,
+    ) -> Result<()> {
+        for (path, _) in self.sources() {
+            if !self.additions.contains_key(path) {
+                let source = Destination::bind(&store.root, path, parents)?;
+                source.recheck(&store.root)?;
+                require_unoccupied(&source.parent.dir, source.name)?;
+            }
         }
         Ok(())
     }
@@ -534,19 +593,19 @@ impl FileIntegration<'_> {
         Ok(())
     }
 
-    fn publish(
-        &self,
+    fn publish<'a>(
+        &'a self,
         store: &mut ContentStore,
         mut file: std::fs::File,
         intent: &str,
-        retirements: &[Retirement<'_>],
+        retirements: &[Retirement<'a>],
+        mut parents: BTreeMap<&'a str, Rc<HeldParent>>,
     ) -> Result<()> {
         file.write_all(intent.as_bytes())?;
         file.sync_all()?;
         sync_dir(&store.history_dir)?;
         let intent_id = same_file::Handle::from_file(file)?;
         let mut installed = Vec::new();
-        let mut parents = BTreeMap::new();
         let mut staged = Vec::new();
         for (path, addition) in &self.additions {
             let destination = Destination::bind(&store.root, path, &mut parents)?;
@@ -620,13 +679,20 @@ impl FileIntegration<'_> {
         sync_dir(&store.history_dir)?;
         store.check_capture_binding(&self.local.workspace)?;
         let tree = store.repo.find_commit(self.incoming.active)?.tree()?;
-        match_working_tree(
-            &store.root,
-            Some(&tree),
-            &store.repo,
-            TreeLocation::Root(".situate"),
-            Some(self.local),
-        )?;
+        if self.local.recorded_only() {
+            if tree.id() != self.repo.find_commit(self.incoming.active)?.tree_id() {
+                return Err(invalid());
+            }
+            self.check_removals(store, &mut parents)?;
+        } else {
+            match_working_tree(
+                &store.root,
+                Some(&tree),
+                &store.repo,
+                TreeLocation::Root(".situate"),
+                Some(self.local),
+            )?;
+        }
         for (destination, identity, addition) in &installed {
             destination.check_installed(store, identity, *addition)?;
         }
@@ -664,6 +730,9 @@ impl FileIntegration<'_> {
         git_storage::sync_controls(&store.history_dir)?;
         #[cfg(test)]
         tests::after_ref()?;
+        if self.local.recorded_only() {
+            self.check_removals(store, &mut parents)?;
+        }
         for (destination, identity, addition) in &installed {
             destination.check_installed(store, identity, *addition)?;
         }
@@ -764,6 +833,7 @@ impl<'a> Destination<'a> {
         path: &'a str,
         parents: &mut BTreeMap<&'a str, Rc<HeldParent>>,
     ) -> Result<Self> {
+        super::paths::validate_portable_path(path)?;
         let (path, name) = path.rsplit_once('/').unwrap_or(("", path));
         let parent = if let Some(parent) = parents.get(path) {
             Rc::clone(parent)
@@ -781,6 +851,7 @@ impl<'a> Destination<'a> {
         let mut dir = root.try_clone()?;
         if !path.is_empty() {
             for name in path.split('/') {
+                require_exact_name(&dir, name, true)?;
                 dir = child_dir(&dir, name)?;
             }
         }
@@ -801,19 +872,36 @@ impl<'a> Destination<'a> {
         addition: Addition,
     ) -> Result<()> {
         self.recheck(&store.root)?;
+        require_exact_name(&self.parent.dir, self.name, true)?;
         check_addition(&self.parent.dir, self.name, entry, addition, &store.repo)
     }
 }
 
 fn require_unoccupied(root: &Dir, name: &str) -> Result<()> {
+    require_exact_name(root, name, false)?;
+    match root.symlink_metadata(name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(_) => Err(invalid()),
+    }
+}
+
+fn require_exact_name(root: &Dir, name: &str, present: bool) -> Result<()> {
+    let key = sync_name_key(name);
+    let mut found = false;
     for entry in root.entries()? {
-        if entry?
-            .file_name()
-            .to_str()
-            .is_some_and(|entry| name.eq_ignore_ascii_case(entry))
+        let spelling = entry?.file_name();
+        if let Some(other) = spelling.to_str()
+            && sync_name_key(other) == key
         {
-            return Err(invalid());
+            if other != name || found {
+                return Err(invalid());
+            }
+            found = true;
         }
+    }
+    if found != present {
+        return Err(invalid());
     }
     Ok(())
 }

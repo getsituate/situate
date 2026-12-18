@@ -49,6 +49,8 @@ Wenn du den Schlüssel verloren hast, öffne den Arbeitsbereich auf einem Mac, d
 
 Situate synchronisiert, solange der Arbeitsbereich geöffnet und der Mac online ist. Prüfe vor dem Wechsel die Synchronisierungsanzeige. Warte auf dem Mac, auf dem du etwas geändert hast, bis *Auf dem neuesten Stand* erscheint. Öffne den Arbeitsbereich dann auf dem anderen Mac und warte dort ebenfalls, bis er auf dem neuesten Stand ist. *Änderungen stehen aus* bedeutet, dass noch nicht alles synchronisiert wurde, auch wenn unter *Zuletzt synchronisiert* ein aktueller Zeitpunkt steht. Bei *Änderungen müssen geprüft werden* sieh in den Einstellungen zur Synchronisierung nach, was zu tun ist, bevor du auf dem anderen Mac weiterarbeitest.
 
+Wenn du eine Datei in einer anderen App speicherst, kann die Anzeige zunächst noch *Auf dem neuesten Stand* zeigen. Situate prüft den geöffneten Ordner etwa einmal pro Minute auf solche Änderungen. Wenn du direkt danach den Mac wechselst, schließe den Arbeitsbereich und warte, bis die Synchronisierung abgeschlossen ist.
+
 Beim Schließen versucht Situate, die Synchronisierung abzuschließen. Sobald sie fertig ist, schließt sich der Arbeitsbereich ohne weitere Bestätigung, auch wenn der Dialog schon sichtbar ist. Mit *Offen lassen* brichst du das Schließen ab. Mit *Jetzt schließen* wartest du nicht auf die Synchronisierung. Noch nicht synchronisierte Änderungen bleiben auf diesem Mac und können beim nächsten Öffnen synchronisiert werden.
 
 [[manage-synchronization]]

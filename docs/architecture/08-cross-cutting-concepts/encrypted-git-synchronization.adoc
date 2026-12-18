@@ -23,13 +23,17 @@ The workspace binds plugin source revisions to a particular installation of a pa
 
 ==== Detecting local changes
 
-The core compares the working directory with an in-memory Git index. Each index belongs to one open store. A copy or a reopened store builds its own index; an index file in the workspace cannot supply trusted paths or object IDs. Git reports candidates, including ignored and untracked files. The owner applies Situate's path rules and reads the bytes to commit without following links.
+A text save checks the target and records its previous contents before publishing the replacement. It updates that path in the previous Git tree. An unrelated edit in another program stays on disk until the next observation. If a file disappeared, its identity moved or a write was interrupted, the core can require a full observation before proceeding.
+
+The desktop client checks ordinary files on opening and periodically in a separate worker. The worker compares the working directory with a private in-memory Git index. A copy or a reopened store builds its own index; an index file in the workspace cannot supply trusted paths or object IDs. Git reports candidates, including ignored and untracked files. The owner applies Situate's path rules and reads the bytes to commit without following links.
 
 For ordinary files the core also checks the directory layout. Git's index omits empty directories, but workspace history preserves them. Where Git traversal could skip files or transform their contents, for example in a nested repository or under custom attributes, the core reads the admitted files directly.
 
-On macOS, local checkpoints and synchronization share the conversation index. It tracks the physical journal as one file even when the commit splits it into several pages. A change to a journal, its metadata or its archive flag selects the chat for validation. A change to the set of chat directories also requires a membership check, so a partially created chat cannot disappear from the result. Attachments and plugin packages have separate integrity checks.
+The worker walks directories and hashes files without holding the editor lock. Under the writer guard, it rechecks the session, workspace binding, file generation and Git parent. It reads new blobs again before storing them. A stale result cannot advance the file reference. The next attempt rebuilds any index whose result the writer did not accept.
 
-Git status may inspect unchanged files. It neither proves that a capture is still current nor authorizes a publication. The client rechecks the workspace binding, file history and owner records before accepting the capture.
+On macOS, each conversation writer marks the affected chat for the open session's Git index. A checkpoint validates those chats and their attachment dependencies. The index tracks a physical journal as one file even when the commit splits it into several pages. The hints live only in memory. After a restart or loss of the index, the first capture checks the chat directories again, including changes saved before an interrupted checkpoint.
+
+Routine exchange selects recorded file revisions and the session's verified conversation trees. It does not certify that every file on disk matches Git. A new publication still requires the source checks and authenticated history described below. Before applying a file change, the receiver checks the affected paths, including their parent directories, spelling, prior contents and any destinations that must be free. A chat addition or continuation checks the destination and its attachments again during installation.
 
 ==== Transfer and protection boundaries
 

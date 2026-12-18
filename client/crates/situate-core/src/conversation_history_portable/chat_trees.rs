@@ -1,6 +1,7 @@
 use super::*;
+use crate::conversation_history::device::Cursor;
 use crate::{content::GitHistoryReader, conversation_history::portable::identities};
-use std::sync::Mutex;
+use std::{collections::BTreeSet, sync::Mutex};
 
 #[path = "worktree.rs"]
 mod worktree;
@@ -10,6 +11,7 @@ mod worktree;
 pub struct ChatTrees(Arc<Mutex<Option<Index>>>);
 
 struct Index {
+    cursor: Option<Cursor>,
     snapshot: ChatSnapshot,
     worktree: Option<worktree::Worktree>,
     images: BTreeMap<String, [Stamp; 2]>,
@@ -29,7 +31,7 @@ pub struct ChatSnapshot {
     pub(crate) git: bool,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Stamp {
     identity: (u64, u64, i64, i64, u32),
     modified: std::time::SystemTime,
@@ -60,10 +62,11 @@ fn image_input(storage: &Storage, id: &str) -> io::Result<[Stamp; 2]> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Output {
+enum Output<'a> {
     Stream,
     Digest,
     Git,
+    Known(Option<&'a str>),
 }
 
 impl<'a> Store<'a> {
@@ -137,22 +140,55 @@ impl ChatTrees {
         self.project(storage, io::sink(), limit, Output::Git)
     }
 
+    /// Capture application writes since the last projection. External edits
+    /// outside those chats remain pending until the next `git_snapshot`.
+    pub fn known_snapshot(&self, storage: &Storage, limit: u64) -> io::Result<ChatSnapshot> {
+        self.project(storage, io::sink(), limit, Output::Known(None))
+    }
+
+    pub(crate) fn check_destination(
+        &self,
+        storage: &Storage,
+        limit: u64,
+        id: &str,
+    ) -> io::Result<ChatSnapshot> {
+        self.project(storage, io::sink(), limit, Output::Known(Some(id)))
+    }
+
     fn project(
         &self,
         storage: &Storage,
         out: impl Write,
         limit: u64,
-        output: Output,
+        output: Output<'_>,
     ) -> io::Result<ChatSnapshot> {
-        let mut slot = self.0.lock().map_err(|_| invalid())?;
-        let root = portable_root(storage)?;
-        let directory = root
-            .as_ref()
-            .map(|dir| {
-                situate_host::fs::file_change_identity(&dir.dir_metadata()?).ok_or_else(invalid)
-            })
-            .transpose()?;
+        let git = matches!(output, Output::Git | Output::Known(_));
+        let receiving = matches!(output, Output::Known(Some(_)));
+        let mut slot = if receiving {
+            // Receive holds the writer lock. Do not queue behind a background scan.
+            self.0.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?
+        } else {
+            self.0.lock().map_err(|_| invalid())?
+        };
+        let mut cursor = slot.as_ref().and_then(|old| old.cursor.clone());
+        let registered = cursor.is_some();
+        let pending = Cursor::take(storage, &mut cursor)?;
         let mut prior = slot.take().filter(|old| old.allocated < limit);
+        if pending.is_none() && (registered || cursor.is_some()) {
+            prior = None;
+        }
+        let mut direct = matches!(output, Output::Known(_))
+            && pending.is_some()
+            && prior
+                .as_ref()
+                .is_some_and(|old| old.snapshot.git && old.limit == limit);
+        let mut root = if direct {
+            storage
+                .conversations_directory(false)
+                .map_err(io::Error::other)?
+        } else {
+            portable_root(storage)?
+        };
         if let Some(old) = &prior {
             match (&old.worktree, &root) {
                 (Some(worktree), Some(dir)) if worktree.matches(dir)? => (),
@@ -160,29 +196,43 @@ impl ChatTrees {
                 _ => prior = None,
             }
         }
+        let aliases = root
+            .as_ref()
+            .map(identities::has_aliases)
+            .transpose()?
+            .unwrap_or(false);
+        if direct && (prior.is_none() || aliases) {
+            direct = false;
+            root = portable_root(storage)?;
+        }
+        let directory = root
+            .as_ref()
+            .map(|dir| {
+                situate_host::fs::file_change_identity(&dir.dir_metadata()?).ok_or_else(invalid)
+            })
+            .transpose()?;
         // Git does not track empty directories. Check membership on initial
         // binding and after structural changes, not for individual messages.
         let mut ids = None;
         let mut identities = identities::Identities::default();
-        if let Some(dir) = &root {
-            let aliases = match dir.symlink_metadata(identities::ALIASES) {
-                Ok(_) => true,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-                Err(error) => return Err(error),
-            };
-            if aliases || prior.as_ref().is_none_or(|old| old.directory != directory) {
-                let names = portable_ids(dir, MAX_CONVERSATIONS)?;
-                identities = identities::Identities::read(dir, &names)?;
-                ids = Some(names);
-            }
+        if let Some(dir) = &root
+            && !direct
+            && (aliases || prior.as_ref().is_none_or(|old| old.directory != directory))
+        {
+            let names = portable_ids(dir, MAX_CONVERSATIONS)?;
+            identities = identities::Identities::read(dir, &names)?;
+            ids = Some(names);
         }
         if identities.is_mapped() {
             prior = None;
         }
-        let mut changes = match prior.as_ref().and_then(|old| old.worktree.as_ref()) {
-            Some(worktree) => worktree.changes()?,
-            None => Default::default(),
-        };
+        let mut changes = pending.unwrap_or_default();
+        if let Output::Known(Some(id)) = output {
+            changes.insert(identities.physical(id).to_owned());
+        }
+        if !direct && let Some(worktree) = prior.as_ref().and_then(|old| old.worktree.as_ref()) {
+            changes.extend(worktree.changes()?);
+        }
         if let Some(ids) = &ids {
             if let Some(old) = &prior {
                 let chats = &old.snapshot.verified.chats;
@@ -198,17 +248,21 @@ impl ChatTrees {
             }
         }
         if let Some(old) = &prior
-            && output == Output::Git
+            && git
             && old.snapshot.git
             && old.limit == limit
             && changes.is_empty()
-            && old
-                .images
-                .iter()
-                .all(|(id, stamps)| image_input(storage, id).is_ok_and(|new| &new == stamps))
+            && (direct
+                || old
+                    .images
+                    .iter()
+                    .all(|(id, stamps)| image_input(storage, id).is_ok_and(|new| &new == stamps)))
         {
             let current = old.snapshot.clone();
-            *slot = prior;
+            if cursor.as_ref().is_some_and(|c| !c.current()) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            *slot = prior.map(|old| Index { cursor, ..old });
             return Ok(current);
         }
 
@@ -238,7 +292,7 @@ impl ChatTrees {
                 // The workspace ODB is a read-through source, not a proof of
                 // portability. Recompute the IDs from the current input and
                 // verify the selected records even on the first hit after restart.
-                let backing = if output == Output::Git
+                let backing = if git
                     && let Ok(reader) = GitHistoryReader::open(&storage.location)
                     && storage.location.to_str().is_some()
                 {
@@ -257,6 +311,7 @@ impl ChatTrees {
         store.initialize(root.is_some())?;
         let mut budget = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut images = BTreeMap::new();
+        let mut affected_images = BTreeSet::new();
         let mut references = Attachments::new();
         let mut verified = VerifiedChats::default();
         let mut worktree = prior.as_mut().and_then(|old| old.worktree.take());
@@ -271,10 +326,16 @@ impl ChatTrees {
             }
             for physical in &changes {
                 let id = identities.wire(physical);
-                if ids
-                    .as_ref()
-                    .is_some_and(|ids| ids.binary_search(physical).is_err())
-                {
+                let missing = if let Some(names) = &ids {
+                    names.binary_search(physical).is_err()
+                } else {
+                    match root.symlink_metadata(physical) {
+                        Ok(_) => false,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                        Err(error) => return Err(error),
+                    }
+                };
+                if missing {
                     if verified.chats.remove(id).is_some() {
                         index
                             .remove_dir(std::path::Path::new(physical), 0)
@@ -317,7 +378,13 @@ impl ChatTrees {
                     Projection::VerifyPortable,
                     None,
                 )?;
+                if direct || receiving {
+                    affected_images.extend(checked.references.keys().cloned());
+                }
                 verified.chats.insert(id.to_owned(), checked);
+            }
+            if verified.chats.len() > MAX_CONVERSATIONS {
+                return Err(too_large());
             }
             for chat in verified.chats.values() {
                 merge_references(&mut references, &chat.references)?;
@@ -330,9 +397,18 @@ impl ChatTrees {
             }
         }
         for (id, usage) in references {
-            let input = image_input(storage, &id)?;
+            let input = if direct && !affected_images.contains(&id) {
+                prior
+                    .as_ref()
+                    .and_then(|old| old.images.get(&id))
+                    .ok_or_else(invalid)?
+                    .clone()
+            } else {
+                image_input(storage, &id)?
+            };
             let image = if let Some(known) = prior
                 .as_ref()
+                .filter(|_| !receiving || !affected_images.contains(&id))
                 .filter(|old| old.images.get(&id) == Some(&input))
                 .and_then(|old| old.snapshot.verified.images.get(&id))
             {
@@ -376,7 +452,6 @@ impl ChatTrees {
             }
         }
         let tree = store.finish()?;
-        let git = output == Output::Git;
         let (length, digest) = if git {
             verified.fingerprint(tree, limit)?
         } else if output == Output::Digest
@@ -408,8 +483,18 @@ impl ChatTrees {
             digest,
             git,
         };
+        if cursor.as_ref().is_some_and(|c| !c.current()) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         if !identities.is_mapped() {
+            // A targeted update cannot certify membership for the next full scan.
+            let directory = if direct {
+                prior.and_then(|old| old.directory)
+            } else {
+                directory
+            };
             *slot = Some(Index {
+                cursor,
                 snapshot: snapshot.clone(),
                 worktree,
                 images,
@@ -473,11 +558,31 @@ impl ChatSnapshot {
         target: &Repository,
         prior: Option<&git2::Odb<'_>>,
     ) -> crate::content::Result<Oid> {
+        self.copy_objects(target, prior, None)
+    }
+
+    pub(crate) fn install_delta(
+        &self,
+        target: &Repository,
+        previous: Oid,
+    ) -> crate::content::Result<Oid> {
+        self.copy_objects(target, None, Some(previous))
+    }
+
+    fn copy_objects(
+        &self,
+        target: &Repository,
+        prior: Option<&git2::Odb<'_>>,
+        previous: Option<Oid>,
+    ) -> crate::content::Result<Oid> {
+        if previous == Some(self.tree) {
+            return Ok(self.tree);
+        }
         let source = self.open()?;
         let input = source.odb()?;
         let output = target.odb()?;
-        let mut pending = vec![(self.tree, ObjectType::Tree)];
-        while let Some((id, kind)) = pending.pop() {
+        let mut pending = vec![(self.tree, ObjectType::Tree, previous)];
+        while let Some((id, kind, before)) = pending.pop() {
             // Only a fully authenticated range proves the transitive closure.
             if prior.is_some_and(|db| db.exists(id)) {
                 continue;
@@ -493,8 +598,16 @@ impl ChatSnapshot {
             }
             match object.kind() {
                 ObjectType::Tree => {
+                    let old = before.map(|id| target.find_tree(id)).transpose()?;
                     for entry in source.find_tree(id)?.iter() {
-                        pending.push((entry.id(), entry.kind().ok_or_else(invalid)?));
+                        let base = old
+                            .as_ref()
+                            .and_then(|tree| tree.get_name_bytes(entry.name_bytes()))
+                            .filter(|old| old.filemode_raw() == entry.filemode_raw())
+                            .map(|old| old.id());
+                        if base != Some(entry.id()) {
+                            pending.push((entry.id(), entry.kind().ok_or_else(invalid)?, base));
+                        }
                     }
                 }
                 ObjectType::Blob => (),

@@ -40,6 +40,7 @@ mod segments;
 #[derive(Default)]
 pub(in crate::sync_account) struct CaptureBasis {
     history: situate_core::content::GitHistoryBasis,
+    pub(in crate::sync_account) recorded: bool,
     #[cfg(target_os = "macos")]
     owners: Option<cache::Cached>,
     #[cfg(target_os = "macos")]
@@ -135,7 +136,7 @@ impl ConversationExport {
         #[cfg(target_os = "macos")]
         if let Some((_, cache)) = &self.trees {
             let snapshot = if self.file.is_none() {
-                cache.git_snapshot(storage, MAX_STAGED_BYTES)?
+                cache.known_snapshot(storage, MAX_STAGED_BYTES)?
             } else {
                 cache.snapshot(storage, MAX_STAGED_BYTES)?
             };
@@ -773,9 +774,12 @@ pub(in crate::sync_account) fn capture_with_history(
         let reader = situate_core::content::GitHistoryReader::open(&source)
             .map_err(PrepareError::Content)?;
         sync_portable_inventory::validate_workspace_inventory(&source)?;
-        let git = reader
-            .select_git_history_with_basis(staging.path(), &mut basis.history)
-            .map_err(PrepareError::Content)?;
+        let git = if basis.recorded {
+            reader.select_recorded_history_with_basis(staging.path(), &mut basis.history)
+        } else {
+            reader.select_git_history_with_basis(staging.path(), &mut basis.history)
+        }
+        .map_err(PrepareError::Content)?;
         if !stamp.files.pending_paths.is_empty() {
             let drafts = situate_core::content::read_recovery_drafts(&source)
                 .map_err(PrepareError::Content)?;

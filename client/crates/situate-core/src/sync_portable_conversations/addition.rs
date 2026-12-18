@@ -80,12 +80,12 @@ impl ConversationAddition<'_> {
             .conversations_directory(false)
             .map_err(io::Error::other)?;
         if let Some(chats) = &destination_chats {
-            for entry in chats.entries()? {
-                if entry?.file_name().eq_ignore_ascii_case(&self.addition.id) {
-                    return Err(io::ErrorKind::AlreadyExists.into());
-                }
-            }
+            check_unused(chats, &self.addition.id)?;
         }
+        #[cfg(target_os = "macos")]
+        let write = destination
+            .begin_chat_write(&self.addition.id)
+            .map_err(lock_error)?;
         #[cfg(target_os = "macos")]
         if let Some(wire) = &self.previous {
             let chats = destination_chats.as_ref().ok_or_else(invalid_bundle)?;
@@ -99,6 +99,7 @@ impl ConversationAddition<'_> {
                     before_publish,
                 )
             })?;
+            drop(write);
             return verify_install(digest(destination, self.byte_limit)?, self.after);
         }
         #[cfg(target_os = "macos")]
@@ -118,8 +119,32 @@ impl ConversationAddition<'_> {
             rename_noreplace(&source, "conversations", &destination.dir, "conversations")?;
             sync_directory(&destination.dir)?;
         }
+        #[cfg(target_os = "macos")]
+        drop(write);
         verify_install(digest(destination, self.byte_limit)?, self.after)
     }
+}
+
+fn check_unused(chats: &Dir, id: &str) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // The borrowed descriptor stays open for the query. On a case-folding
+        // volume a single lookup also checks all case variants.
+        if unsafe { libc::fpathconf(chats.as_raw_fd(), libc::_PC_CASE_SENSITIVE) } == 0 {
+            return match chats.symlink_metadata(id) {
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            };
+        }
+    }
+    for entry in chats.entries()? {
+        if entry?.file_name().eq_ignore_ascii_case(id) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+    }
+    Ok(())
 }
 
 fn verify_install(actual: [u8; 32], expected: [u8; 32]) -> io::Result<()> {

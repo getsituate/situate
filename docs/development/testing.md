@@ -339,7 +339,7 @@ Both variants use an optimized development build and the authorization journey. 
 
 Compare only successful runs on the same VM and service image. The report separates initial transfer, polling, editor interaction, local readback and convergence. Input handler time is not the time until a save is durable. A single pair of runs does not establish a latency guarantee.
 
-To measure chat synchronization, run `bash services/backend/native-vm-workspace-smoke.sh --aging-chat "$LOCAL_SYNC_IMAGE_ID"`. Both clients first check a workspace with 120 existing conversations and 4,800 messages. The `aging-chat-peer-read-ms` and `aging-turn-peer-read-ms` events measure the time from the first device starting a new chat or adding a turn until the other device reads and verifies the messages and attachment. The interval includes local storage and polling.
+To measure chat synchronization, run `bash services/backend/native-vm-workspace-smoke.sh --aging-chat "$LOCAL_SYNC_IMAGE_ID"`. Both clients first check a workspace with 120 existing conversations and 4,800 messages. The `aging-chat-peer-read-ms` and `aging-turn-peer-read-ms` events measure the time from the first device starting a new chat or adding a turn until the other device reads and verifies the messages and attachment. Only the warm-up requests an explicit check. Both measured changes use automatic exchange, so the interval includes local storage and the wait for the other device to poll.
 
 For the two-client chat load test, start with the calibration profile. Both profiles use the same authorization, transfer, editing and reopening steps. Neither runs with `--all`.
 

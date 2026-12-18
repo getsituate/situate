@@ -11,6 +11,7 @@ struct Stamp {
 
 #[derive(Default)]
 struct Checkpoints {
+    requested: bool,
     pending: Option<Stamp>,
     completed: Option<Stamp>,
 }
@@ -19,6 +20,10 @@ impl Checkpoints {
     // Sample only generation counters while an editor is active. A second equal
     // sample admits one capture, regardless of the number of intervening edits.
     fn ready(&mut self, current: Stamp) -> bool {
+        if self.requested {
+            self.pending = Some(current);
+            return true;
+        }
         if self.completed.as_ref() == Some(&current) {
             self.pending = None;
             return false;
@@ -47,6 +52,15 @@ impl Checkpoints {
             return Ok(());
         }
         let root = session.sync_capture_root()?;
+        #[cfg(target_os = "macos")]
+        let snapshot = WorkspaceSnapshot::capture_known(
+            &root,
+            session.workspace_id(),
+            data,
+            session.chat_trees(),
+        )
+        .map_err(PrepareError::Content)?;
+        #[cfg(not(target_os = "macos"))]
         let snapshot = capture(session, &root, data)?;
         let operations = state.try_sync_admission(window, session, blocked)?;
         let expected = self.pending.as_ref().ok_or(PrepareError::SourceChanged)?;
@@ -65,8 +79,103 @@ impl Checkpoints {
         })?
         .map_err(PrepareError::Content)?;
         self.completed = self.pending.take();
+        #[cfg(target_os = "macos")]
+        if self.requested {
+            session.sync_change().notify_one();
+        }
+        self.requested = false;
         Ok(())
     }
+}
+
+fn active_session(
+    state: &Workspaces,
+    generation: &std::sync::Weak<Mutex<u64>>,
+) -> Option<AuthorizationSession> {
+    if state.quitting.load(Ordering::Acquire) {
+        return None;
+    }
+    let operations = generation.upgrade()?;
+    state
+        .inner
+        .lock()
+        .ok()?
+        .sessions
+        .iter()
+        .find(|s| Arc::ptr_eq(&s.operations, &operations))
+        .cloned()
+        .map(AuthorizationSession)
+}
+
+impl Workspaces {
+    pub(crate) fn observe_external(
+        &self,
+        session: &AuthorizationSession,
+        observer: &mut situate_core::content::ExternalObservation,
+        blocked: impl Fn() -> bool,
+    ) -> Result<bool, PrepareError> {
+        let window = &session.0.window;
+        let stamp = self.sync_capture_stamp(window, session, &blocked)?;
+        let root = session.sync_capture_root()?;
+        // Directory traversal owns neither the editor lock nor the operation lease.
+        let candidate = observer.prepare(&root).map_err(PrepareError::Content)?;
+        let _lease = self.try_sync_admission(window, session, blocked)?;
+        if session.sync_capture_root()? != root {
+            return Err(PrepareError::SourceChanged);
+        }
+        let changed =
+            crate::files::record_observation(&session.0.files, &root, &stamp.files, candidate)?;
+        if changed {
+            session.0.files.checkpoint.notify_one();
+        }
+        Ok(changed)
+    }
+}
+
+fn start_observer(
+    app: tauri::AppHandle,
+    generation: std::sync::Weak<Mutex<u64>>,
+    foreground: Arc<tokio::sync::Notify>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut observer = Default::default();
+        loop {
+            let app = app.clone();
+            let generation = generation.clone();
+            let task = tauri::async_runtime::spawn_blocking(move || {
+                let state = app.try_state::<Workspaces>()?;
+                let session = active_session(&state, &generation)?;
+                let result = state.observe_external(&session, &mut observer, || {
+                    crate::lifecycle::quit_pending(&app)
+                });
+                let delay = match result {
+                    Ok(_) => 60,
+                    Err(PrepareError::SourceChanged | PrepareError::SourceBusy) => 2,
+                    Err(_) => 30,
+                };
+                Some((observer, Duration::from_secs(delay)))
+            });
+            let Ok(Some((next, delay))) = task.await else {
+                return;
+            };
+            observer = next;
+            // System sleep can pause the monotonic timer. Focus only wakes a
+            // scan that is already due, not every switch between windows.
+            let started = std::time::SystemTime::now();
+            let timer = tokio::time::sleep(delay);
+            tokio::pin!(timer);
+            loop {
+                tokio::select! {
+                    _ = &mut timer => break,
+                    _ = foreground.notified() => {
+                        if started.elapsed().is_ok_and(|elapsed| elapsed >= delay) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 pub(super) fn start(app: &tauri::AppHandle, session: &Session) {
@@ -74,38 +183,41 @@ pub(super) fn start(app: &tauri::AppHandle, session: &Session) {
         return;
     }
     let generation = Arc::downgrade(&session.operations);
+    start_observer(
+        app.clone(),
+        generation.clone(),
+        session.files.foreground.clone(),
+    );
+    let wake = session.files.checkpoint.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut checkpoints = Checkpoints::default();
         let mut delay = Duration::ZERO;
         loop {
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                _ = wake.notified() => {
+                    checkpoints.requested = true;
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                _ = tokio::time::sleep(delay) => {}
+            }
             let app = app.clone();
             let generation = generation.clone();
             let task = tauri::async_runtime::spawn_blocking(move || {
                 let state = app.try_state::<Workspaces>()?;
-                if state.quitting.load(Ordering::Acquire) {
-                    return None;
-                }
-                let operations = generation.upgrade()?;
-                let session = state
-                    .inner
-                    .lock()
-                    .ok()?
-                    .sessions
-                    .iter()
-                    .find(|s| Arc::ptr_eq(&s.operations, &operations))
-                    .cloned()?;
+                let session = active_session(&state, &generation)?;
                 let data = app.path().app_local_data_dir().ok()?;
-                let result =
-                    checkpoints.poll(&state, &AuthorizationSession(session), &data, || {
-                        crate::lifecycle::quit_pending(&app)
-                    });
+                let result = checkpoints.poll(&state, &session, &data, || {
+                    crate::lifecycle::quit_pending(&app)
+                });
                 let delay = match result {
-                    Ok(()) | Err(PrepareError::SourceChanged | PrepareError::SourceBusy) => 1,
-                    Err(_) => 30,
+                    Ok(()) => Duration::from_secs(1),
+                    Err(PrepareError::SourceChanged | PrepareError::SourceBusy) => {
+                        Duration::from_millis(250)
+                    }
+                    Err(_) => Duration::from_secs(30),
                 };
-                Some((checkpoints, Duration::from_secs(delay)))
+                Some((checkpoints, delay))
             });
             let Ok(Some(next)) = task.await else { return };
             (checkpoints, delay) = next;
@@ -132,6 +244,9 @@ fn capture(
 
 pub(super) fn closing(session: &AuthorizationSession, data: &Path) -> Result<(), PrepareError> {
     session.capture_at_close(|root, _, store| {
+        store
+            .record_external_changes()
+            .map_err(PrepareError::Content)?;
         let snapshot = capture(session, root, data)?;
         store
             .record_workspace(&snapshot)
@@ -156,12 +271,15 @@ pub(super) fn detached(app: &tauri::AppHandle, session: &Session) -> Result<(), 
 fn finish(session: &AuthorizationSession, data: &Path) -> Result<(), PrepareError> {
     let root = session.sync_capture_root()?;
     let marker = root.join(".situate");
-    let store = match marker.join("history.git").symlink_metadata() {
+    let mut store = match marker.join("history.git").symlink_metadata() {
         Ok(_) => ContentStore::open_existing_history(&root, &marker),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => ContentStore::open(&root),
         Err(error) => return Err(error.into()),
     }
     .map_err(PrepareError::Content)?;
+    store
+        .record_external_changes()
+        .map_err(PrepareError::Content)?;
     let snapshot = capture(session, &root, data)?;
     if session.sync_capture_root()? != root {
         return Err(PrepareError::SourceChanged);
@@ -210,6 +328,74 @@ mod tests {
             std::fs::read(history.join("refs/situate/files")).unwrap(),
             head
         );
+    }
+
+    #[tokio::test]
+    async fn a_notified_checkpoint_records_offline_before_waking_the_exchange() {
+        let source = Source::new();
+        let session = &source.authorization;
+        let root = source.root.path().canonicalize().unwrap();
+        let _device =
+            situate_core::ai_storage::ConversationDevice::prepare(&root, source.data.path())
+                .unwrap();
+        let mut checkpoints = Checkpoints::default();
+        let tip = root.join(".situate/history.git/refs/heads/main");
+        let before = std::fs::read(&tip).unwrap();
+        let storage =
+            situate_core::ai_storage::Storage::open(&root, session.workspace_id()).unwrap();
+        storage
+            .create_conversation("offline", "Packing list")
+            .unwrap();
+        session.note_sync_change();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            session.0.files.checkpoint.notified(),
+        )
+        .await
+        .unwrap();
+        checkpoints.requested = true;
+        let poll = |queue: &mut Checkpoints| {
+            queue.poll(&source.state, session, source.data.path(), || false)
+        };
+        crate::files::with_test_editor_lock(&session.0.files, || {
+            assert!(matches!(
+                poll(&mut checkpoints),
+                Err(PrepareError::SourceBusy)
+            ));
+        });
+        assert!(checkpoints.requested);
+        assert_eq!(std::fs::read(&tip).unwrap(), before);
+        poll(&mut checkpoints).unwrap();
+        assert_ne!(std::fs::read(&tip).unwrap(), before);
+        tokio::time::timeout(Duration::from_secs(1), session.sync_change().notified())
+            .await
+            .unwrap();
+        assert!(!checkpoints.requested);
+    }
+
+    #[test]
+    fn only_a_current_session_can_publish_a_background_observation() {
+        let source = Source::new();
+        let mut observer = Default::default();
+        let mut scan = || {
+            source
+                .state
+                .observe_external(&source.authorization, &mut observer, || false)
+        };
+        assert!(!scan().unwrap());
+        let note = source.root.path().join("Garden.md");
+        std::fs::write(&note, "Water the plants").unwrap();
+        assert!(scan().unwrap());
+        assert!(!scan().unwrap());
+        let reference = source
+            .root
+            .path()
+            .join(".situate/history.git/refs/heads/main");
+        let observed = std::fs::read(&reference).unwrap();
+        let _new = source.reopen_session();
+        std::fs::write(&note, "Add fertiliser").unwrap();
+        assert!(scan().is_err());
+        assert_eq!(std::fs::read(reference).unwrap(), observed);
     }
 
     #[test]

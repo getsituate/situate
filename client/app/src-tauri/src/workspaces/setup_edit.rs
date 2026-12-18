@@ -229,8 +229,7 @@ pub async fn workspace_setup_update(
             .relocate_setup(&scope, &target.id);
         let session = &mut inner.sessions[index];
         session.location = target.clone();
-        session.operations = Default::default();
-        session.files = Default::default();
+        session.restart_storage(&app);
         drop(inner);
         #[cfg(desktop)]
         {

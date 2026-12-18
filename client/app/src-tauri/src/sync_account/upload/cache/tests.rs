@@ -30,6 +30,44 @@ fn plugin(root: &Path) -> String {
 }
 
 #[test]
+fn recorded_exchange_leaves_external_edits_for_the_observer() {
+    let source = Source::new();
+    let root = source.root.path().canonicalize().unwrap();
+    let _device =
+        situate_core::ai_storage::ConversationDevice::prepare(&root, source.data.path()).unwrap();
+    let mut basis = CaptureBasis {
+        recorded: true,
+        git_chats: true,
+        ..Default::default()
+    };
+    let first = capture(&source, &mut basis).unwrap();
+    let note = root.join("Garden.md");
+    std::fs::write(&note, "From another editor").unwrap();
+    Storage::open(&root, "writer")
+        .unwrap()
+        .create_conversation("greeting", "Hi")
+        .unwrap();
+    let latest = capture(&source, &mut basis).unwrap();
+    assert_ne!(first.conversations.digest, latest.conversations.digest);
+    assert_eq!(
+        std::fs::read_to_string(&note).unwrap(),
+        "From another editor"
+    );
+    basis.recorded = false;
+    assert!(capture(&source, &mut basis).is_err());
+    assert!(
+        source
+            .state
+            .observe_external(&source.authorization, &mut Default::default(), || false)
+            .unwrap()
+    );
+    assert_eq!(
+        capture(&source, &mut basis).unwrap().digests(),
+        latest.digests()
+    );
+}
+
+#[test]
 fn git_exchange_materializes_a_full_stream_only_for_reconciliation() {
     let source = Source::new();
     let mut basis = CaptureBasis::default();

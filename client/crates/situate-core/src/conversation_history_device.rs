@@ -39,6 +39,8 @@ impl Marker {
 struct Registration {
     root: PathBuf,
     stores: Dir,
+    #[cfg(target_os = "macos")]
+    changes: Mutex<Changes>,
     binding: Mutex<Option<(Marker, Arc<Dir>)>>,
 }
 
@@ -63,6 +65,8 @@ impl ConversationDevice {
         let registration = Arc::new(Registration {
             root,
             stores,
+            #[cfg(target_os = "macos")]
+            changes: Mutex::default(),
             binding: Mutex::new(None),
         });
         if let Some(marker) = marker {
@@ -77,16 +81,117 @@ impl ConversationDevice {
     }
 
     pub(crate) fn directory(path: &Path, dir: &Dir) -> Result<Option<Arc<Dir>>, String> {
+        Self::registration(path)?
+            .map(|registration| registration.bind(Marker::read(dir)?))
+            .transpose()
+    }
+
+    fn registration(path: &Path) -> Result<Option<Arc<Registration>>, String> {
         let root = path.canonicalize().map_err(|_| STORAGE)?;
         let registration = OPEN
             .lock()
             .map_err(|_| STORAGE)?
             .get(&root)
             .and_then(Weak::upgrade);
-        let Some(registration) = registration else {
+        Ok(registration)
+    }
+}
+
+#[cfg(target_os = "macos")]
+use std::collections::BTreeSet;
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Changes {
+    writing: bool,
+    readers: Vec<Weak<Mutex<BTreeSet<String>>>>,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct ChatWrite(Arc<Registration>);
+
+#[cfg(target_os = "macos")]
+impl Drop for ChatWrite {
+    fn drop(&mut self) {
+        self.0
+            .changes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .writing = false;
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Storage {
+    // Writers already hold the exclusive conversation lock. Only the handoff
+    // of IDs is shared with projection; never wait for Git while writing.
+    pub(crate) fn begin_chat_write(&self, id: &str) -> Result<Option<ChatWrite>, String> {
+        let Some(registration) = ConversationDevice::registration(&self.location)? else {
             return Ok(None);
         };
-        registration.bind(Marker::read(dir)?).map(Some)
+        let mut changes = registration.changes.lock().map_err(|_| STORAGE)?;
+        changes.readers.retain(|reader| {
+            let Some(ids) = reader.upgrade() else {
+                return false;
+            };
+            ids.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_owned());
+            true
+        });
+        changes.writing = true;
+        drop(changes);
+        Ok(Some(ChatWrite(registration)))
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub(crate) struct Cursor {
+    session: Weak<Registration>,
+    ids: Arc<Mutex<BTreeSet<String>>>,
+}
+
+#[cfg(target_os = "macos")]
+impl Cursor {
+    pub(crate) fn take(
+        storage: &Storage,
+        previous: &mut Option<Self>,
+    ) -> std::io::Result<Option<BTreeSet<String>>> {
+        use std::io;
+        let Some(registration) =
+            ConversationDevice::registration(&storage.location).map_err(io::Error::other)?
+        else {
+            *previous = None;
+            return Ok(None);
+        };
+        let marker = Marker::read(&storage.dir).map_err(io::Error::other)?;
+        registration.bind(marker).map_err(io::Error::other)?;
+        let session = Arc::downgrade(&registration);
+        let mut state = registration
+            .changes
+            .lock()
+            .map_err(|_| io::Error::other(STORAGE))?;
+        if state.writing {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(old) = previous
+            && old.session.ptr_eq(&session)
+        {
+            let mut ids = old.ids.lock().map_err(|_| io::Error::other(STORAGE))?;
+            return Ok(Some(std::mem::take(&mut *ids)));
+        }
+        // Each projection consumes its own hints, including when a background
+        // scan and a local checkpoint use separate Git indexes.
+        let ids = Arc::default();
+        state.readers.retain(|reader| reader.strong_count() > 0);
+        state.readers.push(Arc::downgrade(&ids));
+        *previous = Some(Self { session, ids });
+        Ok(None)
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.session.strong_count() > 0 && self.ids.lock().is_ok_and(|ids| ids.is_empty())
     }
 }
 

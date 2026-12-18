@@ -215,6 +215,7 @@ struct Poll<'a> {
     cache: &'a mut Caches,
     account_locator: Id,
     remote_only: bool,
+    manual: bool,
     pending_work: &'a (dyn Fn() + Sync),
 }
 
@@ -365,6 +366,7 @@ pub(in crate::sync_account) async fn exchange_with_poll(
             cache: &mut tick.cache,
             account_locator: tick.account_locator,
             remote_only: tick.remote_only,
+            manual: false,
             pending_work: &|| {
                 tick.pending
                     .store(true, std::sync::atomic::Ordering::Relaxed)
@@ -442,8 +444,18 @@ async fn exchange_bound(
         return Err(ExchangeError::Closed);
     }
     poll.cache.capture.git_chats = state.git_chats;
+    poll.cache.capture.recorded = !poll.manual;
     let capture = records
-        .prepare_unlocked(|| session.capture(&mut poll.cache.capture))
+        .prepare_unlocked(|| {
+            if poll.manual {
+                session.workspaces.observe_external(
+                    session.authorization,
+                    &mut Default::default(),
+                    session.quit_pending,
+                )?;
+            }
+            session.capture(&mut poll.cache.capture)
+        })
         .await?
         .map_err(apply::capture_error)?;
     let previous_cache = poll.cache.log.take();

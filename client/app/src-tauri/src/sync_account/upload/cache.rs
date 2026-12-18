@@ -78,9 +78,12 @@ impl CaptureBasis {
                 }
                 let (snapshot, file) = if self.git_chats {
                     (
-                        trees
-                            .git_snapshot(&storage, limit)
-                            .map_err(conversation_error)?,
+                        if self.recorded {
+                            trees.known_snapshot(&storage, limit)
+                        } else {
+                            trees.git_snapshot(&storage, limit)
+                        }
+                        .map_err(conversation_error)?,
                         None,
                     )
                 } else {

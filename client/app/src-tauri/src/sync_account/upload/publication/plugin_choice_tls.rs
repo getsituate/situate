@@ -79,7 +79,7 @@ enum Fork {
 }
 
 fn checkpoint_archive(device: &Source, root: &std::path::Path) {
-    let snapshot = situate_core::workspace_history::WorkspaceSnapshot::capture_with_chats(
+    let snapshot = situate_core::workspace_history::WorkspaceSnapshot::capture_known(
         root,
         device.authorization.workspace_id(),
         device.data.path(),
@@ -107,6 +107,13 @@ async fn exchange_fork(fork: Fork) {
     }
     let peer = source.copy_with_edits(|_| ());
     let other = peer.root.path().canonicalize().unwrap();
+    let _devices = matches!(fork, Fork::Chat).then(|| {
+        use situate_core::ai_storage::ConversationDevice;
+        [
+            ConversationDevice::prepare(&root, source.data.path()).unwrap(),
+            ConversationDevice::prepare(&other, peer.data.path()).unwrap(),
+        ]
+    });
     let (first, original) = capture_revision(&s, &source, None, 10, true);
     s.prefix = Some(first.clone());
 
@@ -159,6 +166,8 @@ async fn exchange_fork(fork: Fork) {
         use situate_core::conversation_history::HistoryEntry;
         let storage = Storage::open(&other, "writer").unwrap();
         let receiver = Storage::open(&root, "reader").unwrap();
+        let note = root.join("Garden.md");
+        std::fs::write(&note, "Still editing outside Situate").unwrap();
         let mut reader = TestPoll::default();
         let mut previous = first;
         let mut units = original;
@@ -211,6 +220,10 @@ async fn exchange_fork(fork: Fork) {
             let saved = receiver.read_conversation("greeting").unwrap().unwrap();
             assert_eq!(saved.messages.as_array().unwrap().len(), index + 1);
             assert_eq!(saved.messages[index]["content"], text);
+            assert_eq!(
+                std::fs::read_to_string(&note).unwrap(),
+                "Still editing outside Situate"
+            );
             eprintln!(
                 "Chat edit {index}: {wire_bytes} encrypted bytes, checkpoint after {checkpoint:?}, published after {published:?}, verified peer read after {:?}",
                 start.elapsed()

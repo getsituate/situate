@@ -1,21 +1,31 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod external;
+use external::Pending;
+pub use external::{ExternalObservation, PreparedObservation};
+
 pub(super) fn snapshot_tree(repo: &Repository, dir: &Dir) -> Result<Oid> {
-    let mut scan = Scan::new(git2::Index::new()?);
+    full_snapshot(repo, dir, None)
+}
+
+fn full_snapshot(repo: &Repository, dir: &Dir, pending: Option<&mut Pending>) -> Result<Oid> {
+    let mut scan = Scan::new(git2::Index::new()?, pending);
     scan.walk(dir, "", Some(repo))?;
     scan.write_tree(repo)
 }
 
-struct Scan {
+struct Scan<'a> {
+    pending: Option<&'a mut Pending>,
     index: git2::Index,
     directories: BTreeSet<String>,
     roots: BTreeSet<String>,
 }
 
-impl Scan {
-    fn new(index: git2::Index) -> Self {
+impl<'a> Scan<'a> {
+    fn new(index: git2::Index, pending: Option<&'a mut Pending>) -> Self {
         Self {
+            pending,
             index,
             directories: BTreeSet::new(),
             roots: BTreeSet::new(),
@@ -83,7 +93,10 @@ impl Scan {
         options.read(true).follow(FollowSymlinks::No).nonblock(true);
         let mut file = dir.open_with(name, &options)?;
         let metadata = file.metadata()?;
-        let (id, mode) = snapshot_open_blob(repo, &mut file)?;
+        let (id, mode) = match &mut self.pending {
+            Some(pending) => pending.file(repo, path, &mut file, &metadata)?,
+            None => snapshot_open_blob(repo, &mut file)?,
+        };
         if FileStamp::read(&metadata)? != FileStamp::read(&dir.symlink_metadata(name)?)? {
             return Err(ContentError::Busy);
         }
@@ -131,36 +144,76 @@ impl Scan {
 
     // Git's index omits empty directories. Preserve those legacy entries and use
     // the same non-freshening object writer as single-file edits on Windows.
-    fn write_tree(&self, repo: &Repository) -> Result<Oid> {
+    fn write_tree(&mut self, repo: &Repository) -> Result<Oid> {
         let mut trees = BTreeMap::new();
-        trees.insert(String::new(), repo.treebuilder(None)?);
-        for path in &self.directories {
-            trees.insert(path.clone(), repo.treebuilder(None)?);
-        }
-        let insert = |trees: &mut BTreeMap<String, git2::TreeBuilder<'_>>,
-                      path: &str,
-                      id,
-                      mode|
-         -> Result<()> {
-            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-            trees
-                .get_mut(parent)
-                .ok_or(ContentError::InvalidPath)?
-                .insert(name, id, mode)?;
-            Ok(())
+        let new_tree = || -> Result<_> {
+            Ok(if self.pending.is_some() {
+                ScanTree::Pending(BTreeMap::new())
+            } else {
+                ScanTree::Live(repo.treebuilder(None)?)
+            })
         };
+        trees.insert(String::new(), new_tree()?);
+        for path in &self.directories {
+            trees.insert(path.clone(), new_tree()?);
+        }
+        let insert =
+            |trees: &mut BTreeMap<String, ScanTree<'_>>, path: &str, id, mode| -> Result<()> {
+                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+                trees
+                    .get_mut(parent)
+                    .ok_or(ContentError::InvalidPath)?
+                    .insert(name, id, mode)
+            };
         for entry in self.index.iter() {
             let path = std::str::from_utf8(&entry.path).map_err(|_| ContentError::InvalidPath)?;
             insert(&mut trees, path, entry.id, entry.mode as i32)?;
         }
-        while let Some((path, mut tree)) = trees.pop_last() {
-            let id = git_storage::write_tree(repo, &mut tree)?;
+        while let Some((path, tree)) = trees.pop_last() {
+            let id = match tree {
+                ScanTree::Live(mut builder) => git_storage::write_tree(repo, &mut builder)?,
+                ScanTree::Pending(entries) => self
+                    .pending
+                    .as_mut()
+                    .ok_or(ContentError::InvalidPath)?
+                    .tree(repo, entries)?,
+            };
             if path.is_empty() {
                 return Ok(id);
             }
             insert(&mut trees, &path, id, 0o040000)?;
         }
         Err(ContentError::InvalidPath)
+    }
+}
+
+type TreeEntries = BTreeMap<String, (Oid, i32)>;
+
+enum ScanTree<'repo> {
+    Live(git2::TreeBuilder<'repo>),
+    Pending(TreeEntries),
+}
+
+impl ScanTree<'_> {
+    fn insert(&mut self, name: &str, id: Oid, mode: i32) -> Result<()> {
+        match self {
+            Self::Live(builder) => {
+                builder.insert(name, id, mode)?;
+            }
+            Self::Pending(entries) => {
+                // Git sorts a directory as if its name ended in a slash.
+                let key = if mode == 0o040000 {
+                    if entries.contains_key(name) {
+                        return Err(ContentError::Busy);
+                    }
+                    format!("{name}/")
+                } else {
+                    name.to_owned()
+                };
+                entries.insert(key, (id, mode));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -179,6 +232,15 @@ struct Worktree {
 
 impl ObservationCache {
     pub fn snapshot(&mut self, repo: &Repository, root: &Dir) -> Result<Oid> {
+        self.scan(repo, root, None)
+    }
+
+    fn scan(
+        &mut self,
+        repo: &Repository,
+        root: &Dir,
+        pending: Option<&mut Pending>,
+    ) -> Result<Oid> {
         // A failed observation can leave a partly updated index. Only reuse
         // the index and its tree together after a successful refresh.
         let previous = self.worktree.take();
@@ -193,7 +255,7 @@ impl ObservationCache {
             != same_file::Handle::from_file(root.try_clone()?.into_std_file())?
             || repo.path().join("info/attributes").try_exists()?
         {
-            return snapshot_tree(repo, root);
+            return full_snapshot(repo, root, pending);
         }
         let mut worktree = if let Some(cache) = previous {
             cache
@@ -209,9 +271,9 @@ impl ObservationCache {
                 roots: BTreeSet::new(),
             }
         };
-        let mut scan = Scan::new(worktree.status.index()?);
+        let mut scan = Scan::new(worktree.status.index()?, pending);
         if !scan.walk(root, "", None)? {
-            return snapshot_tree(repo, root);
+            return full_snapshot(repo, root, scan.pending);
         }
         let mut options = git_worktree::status_options();
         options.pathspec(WORKING_METHOD_PATH);
@@ -227,13 +289,21 @@ impl ObservationCache {
             .deltas()
             .any(|delta| delta.status() == git2::Delta::Unreadable)
         {
-            return snapshot_tree(repo, root);
+            return full_snapshot(repo, root, scan.pending);
         }
         if worktree.tree.is_zero()
             || worktree.directories != scan.directories
             || diff.deltas().len() != 0
         {
+            // An attached index requires each blob to exist in its owner's ODB.
+            // Background scans only have hashes until the writer accepts them.
+            if scan.pending.is_some() {
+                worktree.status.set_index(&mut git2::Index::new()?)?;
+            }
             scan.apply(repo, root, &diff)?;
+            if scan.pending.is_some() {
+                worktree.status.set_index(&mut scan.index)?;
+            }
             worktree.tree = scan.write_tree(repo)?;
         }
         drop(diff);

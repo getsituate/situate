@@ -305,6 +305,26 @@ fn installs_a_completed_continuation_without_removing_local_provider_details() {
     let left = reconstruct_stream(base.as_slice(), scratch.path(), STREAM_LIMIT).unwrap();
     let right = reconstruct_stream(next.as_slice(), scratch.path(), STREAM_LIMIT).unwrap();
 
+    let continuation::ConversationChange::Continuation(pending) = right
+        .plan_live_change(&left, before, after, STREAM_LIMIT)
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("Expected an append");
+    };
+    let archive = receiver.chat.join("archive.json");
+    let error = pending
+        .install_checked(&receiver.storage(), |storage, limit| {
+            let digest = stream::digest(storage, limit)?;
+            fs::write(&archive, "true")?;
+            Ok(digest)
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read(&archive).unwrap(), b"true");
+    fs::write(archive, "false").unwrap();
+    assert_eq!(snapshot(&receiver.storage()).0, base);
+
     let local_file = receiver.chat.join("keep-me");
     fs::write(&local_file, b"unclassified local data").unwrap();
     let error = right

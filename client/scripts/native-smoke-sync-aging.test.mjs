@@ -391,7 +391,7 @@ test("the editor probe waits for each saved burst, completed poll and exact hist
   assert.throws(() => measurements(lines.join("\n"), "small"));
 });
 
-test("chat timings include storage, exchange and verified peer reads after both warm-ups", async () => {
+test("chat timings use automatic exchange and verified peer reads after both warm-ups", async () => {
   const script = await readFile(
     new URL(
       "../app/src-tauri/tests/support/sync-smoke-aging.js",
@@ -429,6 +429,7 @@ test("chat timings include storage, exchange and verified peer reads after both 
   await Promise.all(
     [true, false].map((owner) => {
       let checkId = 0;
+      let integrated = 0;
       return profile.measureChat({
         owner,
         channel: {
@@ -437,13 +438,19 @@ test("chat timings include storage, exchange and verified peer reads after both 
         },
         sync: (action) => {
           assert.equal(action, "syncNow");
-          time += 10;
+          assert.equal(checkId, 0);
           return { checkId: ++checkId };
         },
         quiet: (_, accepts) => {
-          const status = { checkId, lastIntegratedAt: checkId };
+          if (integrated)
+            assert.equal(
+              accepts({ checkId, lastIntegratedAt: integrated }),
+              false,
+            );
+          time += 10;
+          const status = { checkId, lastIntegratedAt: ++integrated };
           assert.ok(accepts(status));
-          if (checkId === 1) warmed++;
+          if (integrated === 1) warmed++;
           return status;
         },
         fixture: (action) => {

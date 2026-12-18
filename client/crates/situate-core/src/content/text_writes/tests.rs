@@ -10,6 +10,136 @@ fn workspace() -> (tempfile::TempDir, ContentStore) {
 }
 
 #[test]
+fn local_writes_inherit_unrelated_entries_until_the_next_observation() {
+    let (dir, mut store) = workspace();
+    fs::write(dir.path().join("note.md"), "not yet observed").unwrap();
+    let task = "- [ ] Read <!-- situate-task-id: null -->\n";
+    let SaveOutcome::Saved { version, .. } = store.agent_write("tasks.md", None, task).unwrap()
+    else {
+        panic!()
+    };
+    let checked = version.text.replace("[ ]", "[x]");
+    let SaveOutcome::Saved { version, .. } = store
+        .agent_write("tasks.md", Some(&version.revision), &checked)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let local = version.text.replace("Read", "Read report");
+    let SaveOutcome::Saved { version, .. } = store.save("tasks.md", &version, &local).unwrap()
+    else {
+        panic!()
+    };
+    let external = local.replace("report", "book");
+    fs::write(dir.path().join("tasks.md"), &external).unwrap();
+    let editor = local.replace("report", "paper");
+    let SaveOutcome::Conflict { review_token, .. } =
+        store.save("tasks.md", &version, &editor).unwrap()
+    else {
+        panic!()
+    };
+    let SaveOutcome::Saved {
+        history_revision, ..
+    } = store.resolve(&review_token, VersionChoice::Editor).unwrap()
+    else {
+        panic!()
+    };
+    let history = store.history().unwrap();
+    assert_eq!(history[0].revision, history_revision);
+    assert_eq!(
+        store
+            .read_revision("tasks.md", &history[1].revision)
+            .unwrap(),
+        external.as_bytes()
+    );
+    for entry in history {
+        assert_eq!(
+            store.read_revision("note.md", &entry.revision).unwrap(),
+            b"base"
+        );
+    }
+    let observed = store.record_external_changes().unwrap();
+    assert_eq!(
+        store.read_revision("note.md", &observed).unwrap(),
+        b"not yet observed"
+    );
+    let tip = store
+        .repo
+        .find_commit(Oid::from_str(&observed).unwrap())
+        .unwrap();
+    assert_eq!(tip.parent_id(0).unwrap().to_string(), history_revision);
+    assert_eq!(Envelope::read(&tip).unwrap().fact, Fact::Observation);
+}
+
+#[test]
+fn creation_records_a_new_parent_before_publishing_the_file() {
+    let (dir, mut store) = workspace();
+    fs::create_dir(dir.path().join("new")).unwrap();
+    let SaveOutcome::Saved { .. } = store.create_text("new/note.md", "created").unwrap() else {
+        panic!()
+    };
+    let head = store.repo.head().unwrap().peel_to_commit().unwrap();
+    let previous = head.parent(0).unwrap();
+    assert_eq!(Envelope::read(&previous).unwrap().fact, Fact::Observation);
+    let tree = previous.tree().unwrap();
+    assert_eq!(tree.get_name("new").unwrap().filemode(), 0o040000);
+    assert!(tree.get_path(Path::new("new/note.md")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn save_records_an_external_mode_change_before_replacing_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, mut store) = workspace();
+    let base = store.read_text("note.md").unwrap();
+    fs::set_permissions(
+        dir.path().join("note.md"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let SaveOutcome::Saved { .. } = store.save("note.md", &base, "edited").unwrap() else {
+        panic!()
+    };
+    let head = store.repo.head().unwrap().peel_to_commit().unwrap();
+    let previous = head.parent(0).unwrap();
+    assert_eq!(Envelope::read(&previous).unwrap().fact, Fact::Observation);
+    for commit in [previous, head] {
+        assert_eq!(
+            commit
+                .tree()
+                .unwrap()
+                .get_name("note.md")
+                .unwrap()
+                .filemode(),
+            0o100755
+        );
+    }
+}
+
+#[test]
+fn a_task_moved_externally_is_not_inherited_at_its_old_path() {
+    let (dir, mut store) = workspace();
+    let task =
+        "- [ ] Read <!-- {\"situate-task-id\":\"11111111-1111-4111-8111-111111111111\"} -->\n";
+    store.create_text("source.md", task).unwrap();
+    fs::write(dir.path().join("source.md"), "").unwrap();
+    fs::write(dir.path().join("note.md"), task).unwrap();
+    let base = store.read_text("note.md").unwrap();
+    let SaveOutcome::Saved {
+        history_revision, ..
+    } = store
+        .save("note.md", &base, &task.replace("[ ]", "[x]"))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        store.read_revision("source.md", &history_revision).unwrap(),
+        b""
+    );
+}
+
+#[test]
 fn one_commit_per_edit_survives_reopen() {
     let (dir, mut store) = workspace();
     let reference = store.capture_reference("test", "note.md", None).unwrap();

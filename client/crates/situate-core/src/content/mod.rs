@@ -178,6 +178,7 @@ mod lineage;
 mod live_references;
 mod observation;
 use observation::snapshot_tree;
+pub use observation::{ExternalObservation, PreparedObservation};
 #[cfg(test)]
 mod operation_tests;
 mod operations;
@@ -235,6 +236,8 @@ pub struct ContentStore {
     _ownership: ContentOwnership,
     reviews: HashMap<String, Review>,
     observations: observation::ObservationCache,
+    #[cfg(target_os = "macos")]
+    installed_chats: std::cell::Cell<Option<(Oid, Oid)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -404,6 +407,8 @@ impl ContentStore {
             _ownership: ownership,
             reviews: HashMap::new(),
             observations: Default::default(),
+            #[cfg(target_os = "macos")]
+            installed_chats: Default::default(),
         };
         if observe {
             store.record_external_changes()?;
@@ -451,29 +456,37 @@ impl ContentStore {
     /// Records observed external changes independently. Hosts may call this from
     /// their watcher/poll loop; this type does not install a filesystem watcher.
     pub fn record_external_changes(&mut self) -> Result<String> {
+        let (parent, interrupted) = self.observation_parent()?;
+        if interrupted {
+            let tree = snapshot_tree(&self.repo, &self.root)?;
+            return Ok(self.seal_interruption(&parent, tree)?.to_string());
+        }
+        drop(parent);
+        self.record_snapshot("native.history.externalChanges")
+    }
+
+    fn seal_interruption(&self, parent: &git2::Commit<'_>, tree: Oid) -> Result<Oid> {
+        git_storage::commit_fact(
+            &self.repo,
+            &self.history_dir,
+            &self.repo.find_tree(tree)?,
+            &[parent],
+            "native.history.interruptedChanges",
+            history_records::Fact::Interrupted,
+        )
+    }
+
+    fn observation_parent(&self) -> Result<(git2::Commit<'_>, bool)> {
         self.admit_lineage()?;
         text_writes::recover_write(&self.repo, &self.history_dir)?;
-        {
-            let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
-            let record = history_records::Envelope::read(&parent)?;
-            lineage::completed_operation(&self.repo, &parent)?;
-            self.sync_observed_history()?;
-            if matches!(record.fact, history_records::Fact::Boundary { .. }) {
-                let tree = self
-                    .repo
-                    .find_tree(snapshot_tree(&self.repo, &self.root)?)?;
-                return Ok(git_storage::commit_fact(
-                    &self.repo,
-                    &self.history_dir,
-                    &tree,
-                    &[&parent],
-                    "native.history.interruptedChanges",
-                    history_records::Fact::Interrupted,
-                )?
-                .to_string());
-            }
-        }
-        self.record_snapshot("native.history.externalChanges")
+        let parent = git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let record = history_records::Envelope::read(&parent)?;
+        lineage::completed_operation(&self.repo, &parent)?;
+        self.sync_observed_history()?;
+        Ok((
+            parent,
+            matches!(record.fact, history_records::Fact::Boundary { .. }),
+        ))
     }
 
     /// Attaches completed owner records to the last completed file revision without
@@ -494,7 +507,13 @@ impl ContentStore {
             return Err(ContentError::Busy);
         }
         lineage::completed_operation(&self.repo, &commit)?;
-        snapshot.install(&self.repo, &self.history_dir, head)
+        snapshot.install(
+            &self.repo,
+            &self.history_dir,
+            head,
+            #[cfg(target_os = "macos")]
+            &self.installed_chats,
+        )
     }
 
     pub fn save(&mut self, path: &str, base: &TextVersion, text: &str) -> Result<SaveOutcome> {
@@ -518,27 +537,9 @@ impl ContentStore {
             text: text.into(),
         })?;
         self.reviews.retain(|_, review| review.path != path);
-        self.record_external_changes()?;
-        let (dir, name) = match self.parent(path) {
-            Ok(parent) => parent,
-            Err(ContentError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(SaveOutcome::ExternalDeleted);
-            }
-            Err(e) => return Err(e),
+        let Some((external, identity)) = self.observe_write_source(path)? else {
+            return Ok(SaveOutcome::ExternalDeleted);
         };
-        let (bytes, identity) = match read_file(&dir, &name) {
-            Ok(v) => v,
-            Err(ContentError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(SaveOutcome::ExternalDeleted);
-            }
-            Err(e) => return Err(e),
-        };
-        let external = text_version(bytes)?;
-        self.record_file(
-            path,
-            external.text.as_bytes(),
-            "native.history.externalChanges",
-        )?;
         let merged = if external.text == base.text || external.text == text {
             text.to_owned()
         } else {
@@ -584,15 +585,13 @@ impl ContentStore {
             VersionChoice::External => &review.external.text,
         };
         // The original editor draft remains recoverable if the chosen write fails.
-        let result = self.record_external_changes().and_then(|_| {
-            self.replace_checked(
-                &review.path,
-                &review.external,
-                &review.identity,
-                text,
-                &review.message,
-            )
-        });
+        let result = self.replace_observed_text(
+            &review.path,
+            &review.external,
+            &review.identity,
+            text,
+            &review.message,
+        );
         if !matches!(
             result,
             Ok(SaveOutcome::Saved { .. } | SaveOutcome::SavedDraftCleanupFailed { .. })
@@ -654,7 +653,7 @@ impl ContentStore {
         name: String,
     ) -> Result<SaveOutcome> {
         self.reviews.retain(|_, review| review.path != path);
-        self.record_external_changes()?;
+        self.prepare_text_creation(path)?;
         let temp = temporary_file(&dir, text.as_bytes())?;
         let written = version(text)?;
         let identity = text_writes::pin_stage(&dir, &temp)?;
@@ -831,6 +830,7 @@ impl ContentStore {
         self.finish_text_write(path, written, message, boundary, &staged, &dir)
     }
 
+    #[cfg(test)]
     fn record_file(&self, path: &str, bytes: &[u8], message: &str) -> Result<String> {
         let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
         let tree_id = replace_tree_entry(
@@ -898,14 +898,24 @@ impl ContentStore {
     fn record_snapshot(&mut self, message: &str) -> Result<String> {
         let parent = git_storage::file_head(&self.repo)?.peel_to_commit()?;
         let tree_id = self.observations.snapshot(&self.repo, &self.root)?;
+        self.publish_snapshot(parent, tree_id, message)
+            .map(|id| id.to_string())
+    }
+
+    fn publish_snapshot(
+        &self,
+        parent: git2::Commit<'_>,
+        tree_id: Oid,
+        message: &str,
+    ) -> Result<Oid> {
         let tree = self.repo.find_tree(tree_id)?;
         if parent.tree_id() == tree_id {
             self.sync_observed_history()?;
-            return Ok(parent.id().to_string());
+            return Ok(parent.id());
         }
         let id = git_storage::commit(&self.repo, &self.history_dir, &tree, &[&parent], message)?;
         self.observations.durable_head.set(Some(id));
-        Ok(id.to_string())
+        Ok(id)
     }
 }
 

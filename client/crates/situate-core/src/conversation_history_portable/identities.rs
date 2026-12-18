@@ -6,7 +6,19 @@ use serde_json::value::RawValue;
 use super::*;
 
 #[cfg(target_os = "macos")]
+pub(crate) fn has_aliases(root: &Dir) -> io::Result<bool> {
+    match root.symlink_metadata(ALIASES) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn for_directory(root: &Dir) -> io::Result<Identities> {
+    if !has_aliases(root)? {
+        return Ok(Identities::default());
+    }
     Identities::read(root, &stream::view_ids(Some(root))?.ok_or_else(invalid)?)
 }
 

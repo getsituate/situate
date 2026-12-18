@@ -31,6 +31,92 @@ pub(super) fn pin_stage(dir: &Dir, stage: &str) -> Result<PatchIdentity> {
 }
 
 impl ContentStore {
+    fn prepare_text_history(&mut self) -> Result<()> {
+        if self.history_dir.try_exists(INTENT)? {
+            self.record_external_changes()?;
+        }
+        self.sync_observed_history()
+    }
+
+    pub(super) fn replace_observed_text(
+        &mut self,
+        path: &str,
+        expected: &TextVersion,
+        identity: &same_file::Handle,
+        text: &str,
+        message: &str,
+    ) -> Result<SaveOutcome> {
+        match self.observe_write_source(path)? {
+            None => Ok(SaveOutcome::ExternalDeleted),
+            Some((current, handle)) if &current != expected || &handle != identity => {
+                Ok(SaveOutcome::ChangedSinceReview)
+            }
+            Some(_) => self.replace_checked(path, expected, identity, text, message),
+        }
+    }
+
+    pub(super) fn observe_write_source(
+        &mut self,
+        path: &str,
+    ) -> Result<Option<(TextVersion, same_file::Handle)>> {
+        self.prepare_text_history()?;
+        let source = self.observe_text(path).and_then(|version| {
+            let (dir, name) = self.parent(path)?;
+            let (bytes, identity) = read_file(&dir, &name)?;
+            if bytes != version.text.as_bytes() {
+                return Err(ContentError::Busy);
+            }
+            Ok((version, identity))
+        });
+        match source {
+            Ok(source) => Ok(Some(source)),
+            Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                // The missing entry may have moved, along with its task identities.
+                self.record_external_changes()?;
+                Ok(None)
+            }
+            Err(error @ ContentError::InvalidPath) => {
+                self.record_external_changes()?;
+                Err(error)
+            }
+            Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::InvalidData => {
+                self.record_external_changes()?;
+                Err(error.into())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn prepare_text_creation(&mut self, path: &str) -> Result<()> {
+        self.prepare_text_history()?;
+        self.admit_lineage()?;
+        let needs_snapshot = {
+            let head = git_storage::file_head(&self.repo)?.peel_to_commit()?;
+            lineage::completed_operation(&self.repo, &head)?;
+            let tree = head.tree()?;
+            let occupied = match tree.get_path(Path::new(path)) {
+                Ok(_) => true,
+                Err(error) if error.code() == git2::ErrorCode::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            let known_parent = match path.rsplit_once('/') {
+                None => true,
+                Some((parent, _)) => match tree.get_path(Path::new(parent)) {
+                    Ok(entry) => entry.filemode() == 0o040000,
+                    Err(error) if error.code() == git2::ErrorCode::NotFound => false,
+                    Err(error) => return Err(error.into()),
+                },
+            };
+            matches!(Envelope::read(&head)?.fact, Fact::Boundary { .. })
+                || occupied
+                || !known_parent
+        };
+        if needs_snapshot {
+            self.record_external_changes()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn recheck_text_source(
         &self,
         path: &str,
@@ -113,7 +199,7 @@ impl ContentStore {
         identity: &PatchIdentity,
         published_dir: &Dir,
     ) -> Result<SaveOutcome> {
-        let mut finish = || -> Result<String> {
+        let finish = || -> Result<String> {
             #[cfg(test)]
             interrupt(2)?;
             sync_dir(published_dir)?;
@@ -149,8 +235,7 @@ impl ContentStore {
                 ));
             }
             let revision = intent.publish(self, &parent, &tree, message)?;
-            drop((parent, tree));
-            self.record_external_changes()?;
+            self.observations.durable_head.set(Some(revision));
             #[cfg(test)]
             interrupt(4)?;
             Ok(revision.to_string())

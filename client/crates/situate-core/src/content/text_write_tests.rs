@@ -311,6 +311,8 @@ fn successful_writes_preserve_anchored_paths_and_separate_external_edits() {
             .unwrap(),
         b"original"
     );
+    assert_eq!(head(&store), history_revision);
+    assert_ne!(store.record_external_changes().unwrap(), history_revision);
     assert_eq!(
         store.read_revision("unrelated.txt", &head(&store)).unwrap(),
         b"external"

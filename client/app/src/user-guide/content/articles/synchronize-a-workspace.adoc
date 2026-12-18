@@ -49,6 +49,8 @@ If you lose the key, open the workspace on a Mac that still has sync access and 
 
 Situate syncs while the workspace is open and online. Before switching Macs, check the synchronization indicator. Wait for *Up to date* on the Mac where you made changes, then open the workspace on the other Mac and wait for it to catch up. *Changes pending* means some changes haven’t synced yet, even if *Last synced* shows a recent time. If you see *Changes need review*, open synchronization settings to see what needs attention before you continue editing on the other Mac.
 
+If you save a file in another app, the indicator may still say *Up to date*. Situate checks the open folder for these edits about once a minute. If you’re switching Macs right away, close the workspace and wait for synchronization to finish.
+
 When you close the workspace, Situate tries to finish syncing. Once sync finishes, the workspace closes without another confirmation, even if the close dialog has already appeared. Choose *Keep open* to cancel closing, or *Close now* to leave without waiting. Changes that haven’t synced stay on that Mac and can sync when you reopen the workspace.
 
 [[manage-synchronization]]

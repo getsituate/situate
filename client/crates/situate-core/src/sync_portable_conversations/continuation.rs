@@ -80,9 +80,6 @@ impl ConversationContinuation<'_> {
         let _attachments = destination
             .lock_named("attachments.lock")
             .map_err(lock_error)?;
-        if digest(destination, self.limit)? != self.before {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
         let directory = destination
             .conversations_directory(false)
             .map_err(io::Error::other)?
@@ -90,6 +87,29 @@ impl ConversationContinuation<'_> {
         let identities = identities::for_directory(&directory)?;
         let wire = self.changes.id;
         let id = identities.physical(&wire);
+        // A non-cooperating editor can save during attachment publication.
+        // Bind the checked files to the directory about to be exchanged.
+        let stamp = || {
+            let chat = directory.open_dir_nofollow(id)?;
+            let identity = |metadata: cap_std::fs::Metadata| {
+                situate_host::fs::file_change_identity(&metadata).ok_or_else(invalid_bundle)
+            };
+            let archive = match chat.symlink_metadata("archive.json") {
+                Ok(file) => Some(identity(file)?),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            io::Result::Ok((
+                identity(chat.dir_metadata()?)?,
+                identity(chat.symlink_metadata("metadata.json")?)?,
+                identity(chat.symlink_metadata("history.jsonl")?)?,
+                archive,
+            ))
+        };
+        let checked = stamp()?;
+        if digest(destination, self.limit)? != self.before {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let current = directory.open_dir_nofollow(id)?;
         let stage = open_records(self.stage, "portable-validation")?;
         let source = stage.dir.open_dir_nofollow("conversations")?;
@@ -121,13 +141,18 @@ impl ConversationContinuation<'_> {
             return Err(invalid_bundle());
         }
         sync_directory(&replacement)?;
+        let write = destination.begin_chat_write(id).map_err(lock_error)?;
         publish_attachments(&stage.dir, &destination.dir, &self.changes.attachments)?;
         // Metadata and its selected history must become visible together.
         destination.navigation_directory_change(&directory, id, || {
+            if stamp()? != checked {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             exchange_directory_names(&source, &wire, &directory, id)
         })?;
         sync_directory(&directory)?;
         sync_directory(&source)?;
+        drop(write);
         if digest(destination, self.limit)? != self.after {
             return Err(io::ErrorKind::WouldBlock.into());
         }

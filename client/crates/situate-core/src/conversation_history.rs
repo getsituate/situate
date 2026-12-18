@@ -468,6 +468,8 @@ impl Storage {
         read_archive(&dir)?;
         let bytes: &[u8] = if archived { b"true" } else { b"false" };
         self.invalidate_navigation(id);
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(id)?;
         replace_archive(&dir, bytes)
     }
 
@@ -500,6 +502,8 @@ impl Storage {
             return Err(INVALID.into());
         }
         let _lock = self.lock_conversation(true)?;
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(&value.id)?;
         let root = self.conversations_directory(true)?.ok_or(STORAGE)?;
         let dir = self
             .navigation_directory_change(&root, &value.id, || open_dir(&root, &value.id, true))?
@@ -530,6 +534,8 @@ impl Storage {
             crate::durable_storage::sync_directory(&root).map_err(|_| DURABILITY)?;
             return Ok(());
         }
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(id)?;
         let retired = format!("conversation-delete-{}", uuid::Uuid::new_v4());
         self.navigation_directory_change(&root, id, || root.rename(id, &self.dir, &retired))
             .map_err(|_| STORAGE)?;
@@ -614,6 +620,8 @@ impl Storage {
         self.validate_draft_attachments(value)?;
         saved.revision = expected_revision.checked_add(1).ok_or(CONFLICT)?;
         self.invalidate_navigation(&value.id);
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(&value.id)?;
         replace_metadata(&dir, &saved)?;
         metadata_references(&mut saved, &self.scope, false)?;
         Ok(saved)
@@ -652,6 +660,8 @@ impl Storage {
             return Err(CONFLICT.into());
         }
         let needs_device = runtime.is_none() && self.requires_runtime()?;
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(id)?;
         let original_length = index.length;
         let result = (|| {
             if index.partial_length != 0 {

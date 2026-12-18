@@ -116,6 +116,20 @@ struct Session {
     opened_at: i64,
     ai_setup: bool,
 }
+
+impl Session {
+    fn restart_storage(&mut self, _app: &tauri::AppHandle) {
+        self.files = Default::default();
+        self.operations = Default::default();
+        #[cfg(target_os = "macos")]
+        {
+            self.chat_trees = Default::default();
+        }
+        #[cfg(desktop)]
+        local_history::start(_app, self);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct AuthorizationSession(Session);
 
@@ -189,7 +203,7 @@ impl AuthorizationSession {
     #[cfg(target_os = "macos")]
     pub(crate) fn note_sync_change(&self) {
         self.0.local_changes.fetch_add(1, Ordering::Release);
-        self.sync_change().notify_one();
+        self.0.files.checkpoint.notify_one();
     }
 
     #[cfg(target_os = "macos")]
@@ -216,7 +230,7 @@ impl AuthorizationSession {
         capture: impl FnOnce(
             &Path,
             &str,
-            &situate_core::content::ContentStore,
+            &mut situate_core::content::ContentStore,
         ) -> Result<T, PrepareError>,
     ) -> Result<T, PrepareError> {
         let session = &self.0;
@@ -447,7 +461,14 @@ impl Workspaces {
             }
             current.location.clone()
         };
-        operation(&location, &mut lease)
+        #[cfg(desktop)]
+        let before = *lease;
+        let result = operation(&location, &mut lease);
+        #[cfg(desktop)]
+        if before != *lease {
+            candidate.files.checkpoint.notify_one();
+        }
+        result
     }
 
     fn authorization_session(
@@ -1205,6 +1226,10 @@ fn open_selected(
     let local_changes = existing
         .map(|index| inner.sessions[index].local_changes.clone())
         .unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    let chat_trees = existing
+        .map(|index| inner.sessions[index].chat_trees.clone())
+        .unwrap_or_default();
     let navigation = existing
         .map(|index| inner.sessions[index].navigation.clone())
         .unwrap_or_default();
@@ -1248,7 +1273,7 @@ fn open_selected(
         #[cfg(target_os = "macos")]
         local_changes,
         #[cfg(target_os = "macos")]
-        chat_trees: Default::default(),
+        chat_trees,
         files,
         operations,
         model_check,
@@ -1958,6 +1983,14 @@ fn act(
 
 pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     #[cfg(desktop)]
+    if matches!(event, tauri::WindowEvent::Focused(true))
+        && let Some(state) = window.app_handle().try_state::<Workspaces>()
+        && let Ok(inner) = state.inner.try_lock()
+        && let Some(session) = inner.sessions.iter().find(|s| s.window == window.label())
+    {
+        session.files.foreground.notify_one();
+    }
+    #[cfg(desktop)]
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         let app = window.app_handle();
         let Some(state) = app.try_state::<Workspaces>() else {
@@ -2168,10 +2201,7 @@ pub(crate) fn reopen_recovery(
     crate::plugin_host::invalidate_scope(app, scope);
     crate::plugin_disable::invalidate_scope(app, scope);
     crate::plugin_actions::invalidate_scope(app, scope);
-    session.files = Arc::new(super::files::Session::default());
-    session.operations = Arc::new(Mutex::new(0));
-    #[cfg(desktop)]
-    local_history::start(app, session);
+    session.restart_storage(app);
     session.ai_setup = onboarding;
     super::localization::initialize(app, &location);
     Ok(())

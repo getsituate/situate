@@ -1733,24 +1733,34 @@ pub async fn ai_create_conversation(
         conversations::retain_stored_conversation(&app, &window, &scope, &authorization, &id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _admission = admission;
-        crate::workspaces::with_retained_session(&app, window.label(), &authorization, |location| {
-            let storage = local_storage(&app, location)?;
-            match initial {
-                Some(initial) => storage.create_conversation_with_draft(
-                    &id,
-                    &title,
-                    initial.draft,
-                    situate_core::conversation_runtime::Runtime {
-                        draft_attachments: initial.attachments,
-                        draft_references: initial.references,
-                        ..Default::default()
-                    },
-                    initial.development,
-                    initial.development_paused,
-                ),
-                None => storage.create_conversation(&id, &title),
-            }
-        })
+        let result = crate::workspaces::with_retained_session(
+            &app,
+            window.label(),
+            &authorization,
+            |location| {
+                let storage = local_storage(&app, location)?;
+                match initial {
+                    Some(initial) => storage.create_conversation_with_draft(
+                        &id,
+                        &title,
+                        initial.draft,
+                        situate_core::conversation_runtime::Runtime {
+                            draft_attachments: initial.attachments,
+                            draft_references: initial.references,
+                            ..Default::default()
+                        },
+                        initial.development,
+                        initial.development_paused,
+                    ),
+                    None => storage.create_conversation(&id, &title),
+                }
+            },
+        );
+        #[cfg(target_os = "macos")]
+        if result.is_ok() {
+            authorization.note_sync_change();
+        }
+        result
     })
     .await
     .map_err(|_| "native.ai.conversation.storageUnavailable".to_owned())?

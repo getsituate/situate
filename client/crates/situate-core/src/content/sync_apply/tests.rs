@@ -27,6 +27,7 @@ enum DirectoryRace {
     StagedIdentity,
     PublishedIdentity,
     PublishedChildIdentity,
+    RecreateRemovedFile,
     ExtraStageFile,
     Draft,
 }
@@ -89,6 +90,9 @@ pub(super) fn before_addition(store: &mut ContentStore, stage: &str) {
 
 pub(super) fn after_addition(store: &ContentStore, name: &str) {
     match DIRECTORY_RACE.take() {
+        Some(DirectoryRace::RecreateRemovedFile) => {
+            store.root.write("original.md", b"recreated").unwrap();
+        }
         Some(DirectoryRace::PublishedIdentity) => replace_directory(&store.root, name),
         Some(DirectoryRace::PublishedChildIdentity) => {
             let path = format!("{name}/nested/entry.md");
@@ -152,6 +156,13 @@ impl Copies {
     fn local_selection(&self) -> GitHistorySelection {
         self.writer
             .select_git_history(self.local.path(), self.private.path())
+            .unwrap()
+    }
+
+    fn recorded_selection(&self) -> GitHistorySelection {
+        crate::content::GitHistoryReader::open(self.local.path())
+            .unwrap()
+            .select_recorded_history_with_basis(self.private.path(), &mut Default::default())
             .unwrap()
     }
 
@@ -1032,6 +1043,115 @@ fn retained_version(root: &Path) -> std::path::PathBuf {
     let version = entries.next().unwrap().unwrap().path().join("previous");
     assert!(entries.next().is_none());
     version
+}
+
+#[test]
+fn recorded_receive_leaves_external_siblings_out_of_the_installed_version() {
+    let mut copies = Copies::new();
+    let path = "existing/local.md";
+    let base = copies.other.read_text(path).unwrap();
+    copies.other.save(path, &base, "Incoming").unwrap();
+    copies.add_incoming_directory();
+    let (incoming, roots) = copies.stage_incoming();
+    let strict = copies.local_selection();
+    let root = copies.local.path();
+    fs::write(root.join("existing/data.bin"), b"external").unwrap();
+    fs::remove_file(root.join("original.md")).unwrap();
+    assert!(
+        prepare_copy(&strict, &incoming, &roots)
+            .unwrap()
+            .apply(&mut copies.writer)
+            .is_err()
+    );
+    let local = copies.recorded_selection();
+    prepare_copy(&local, &incoming, &roots)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    assert_eq!(copies.recorded_selection().roots(), &roots);
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"Incoming");
+    assert_eq!(
+        fs::read(root.join("project/nested/entry.md")).unwrap(),
+        b"incoming text"
+    );
+    assert_eq!(
+        fs::read(root.join("existing/data.bin")).unwrap(),
+        b"external"
+    );
+    assert!(!root.join("original.md").exists());
+    assert!(
+        copies
+            .writer
+            .select_git_history(root, copies.private.path())
+            .is_err()
+    );
+}
+
+#[test]
+fn recorded_merge_rechecks_deleted_paths_before_advancing_history() {
+    let mut copies = Copies::new();
+    copies.writer.create_text("ours.md", "local").unwrap();
+    copies.other.delete_entry("original.md").unwrap();
+    copies.other.create_text("theirs.md", "incoming").unwrap();
+    let stage = stage_pair(&copies);
+    let local = copies.recorded_selection();
+    let path = copies.local.path().join("original.md");
+    fs::write(&path, "external").unwrap();
+    let plan = prepare_fast_forward(&local, &stage).unwrap();
+    assert!(matches!(
+        plan.apply(&mut copies.writer),
+        Err(ApplyError::Stale)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"external");
+    assert!(!is_interrupted(&copies.writer.history_dir).unwrap());
+
+    fs::write(&path, "same bytes").unwrap();
+    let plan = prepare_fast_forward(&local, &stage).unwrap();
+    DIRECTORY_RACE.set(Some(DirectoryRace::RecreateRemovedFile));
+    assert!(matches!(
+        plan.apply(&mut copies.writer),
+        Err(ApplyError::Interrupted)
+    ));
+    assert_eq!(tip(&copies.writer), local.roots().active);
+    assert_eq!(fs::read(path).unwrap(), b"recreated");
+    assert_eq!(
+        fs::read(retained_version(copies.local.path())).unwrap(),
+        b"same bytes"
+    );
+    assert!(copies.writer.git_selection_is_current(&local).is_err());
+}
+
+#[test]
+fn competing_preimages_block_the_whole_receive_before_intent() {
+    let mut copies = Copies::new();
+    let path = "original.md";
+    let base = copies.other.read_text(path).unwrap();
+    copies.other.save(path, &base, "Incoming").unwrap();
+    copies.add_incoming_directory();
+    let (incoming, roots) = copies.stage_incoming();
+    let local = copies.recorded_selection();
+    let root = copies.local.path();
+    let mut reject = || {
+        let plan = prepare_copy(&local, &incoming, &roots).unwrap();
+        assert!(matches!(
+            plan.apply(&mut copies.writer),
+            Err(ApplyError::Stale)
+        ));
+        assert_eq!(tip(&copies.writer), local.roots().active);
+        assert!(!is_interrupted(&copies.writer.history_dir).unwrap());
+    };
+    fs::write(root.join(path), b"external").unwrap();
+    reject();
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"external");
+    assert!(!root.join("project").exists());
+    fs::remove_file(root.join(path)).unwrap();
+    reject();
+    assert!(!root.join(path).exists());
+    fs::write(root.join(path), b"same bytes").unwrap();
+    fs::create_dir(root.join("PROJECT")).unwrap();
+    reject();
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"same bytes");
+    assert!(root.join("PROJECT").is_dir());
 }
 
 #[test]

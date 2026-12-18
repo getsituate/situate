@@ -49,11 +49,12 @@ struct WorkingCache<'a> {
 enum FileCheck {
     LocalMigration,
     Checkout,
+    Recorded,
 }
 
 impl FileCheck {
     fn byte_budget(self) -> Option<CheckoutBudget> {
-        matches!(self, Self::Checkout).then(CheckoutBudget::default)
+        (!matches!(self, Self::LocalMigration)).then(CheckoutBudget::default)
     }
 }
 
@@ -146,6 +147,7 @@ impl ContentStore {
             workspace_root,
             private_staging,
             Arc::new(self.binding()?),
+            FileCheck::Checkout,
             None,
         )?;
         let pack = selection.export_bound_history(max_pack_bytes)?;
@@ -169,6 +171,7 @@ impl ContentStore {
             workspace,
             private_staging,
             Arc::new(binding),
+            FileCheck::Checkout,
             None,
         )?;
         selection.binding.check(workspace)?;
@@ -290,6 +293,7 @@ impl GitHistoryReader {
                 &self.workspace,
                 private_staging,
                 Arc::clone(&self.binding),
+                FileCheck::Checkout,
                 None,
             )
         })
@@ -302,12 +306,33 @@ impl GitHistoryReader {
         private_staging: &Path,
         basis: &mut GitHistoryBasis,
     ) -> Result<GitHistorySelection> {
+        self.select_with_basis(private_staging, basis, FileCheck::Checkout)
+    }
+
+    /// Selects the recorded file version for exchange in an admitted workspace.
+    /// Rechecks do not establish that external edits have been recorded. Use
+    /// `select_git_history_with_basis` when the working tree must also match.
+    pub fn select_recorded_history_with_basis(
+        &self,
+        private_staging: &Path,
+        basis: &mut GitHistoryBasis,
+    ) -> Result<GitHistorySelection> {
+        self.select_with_basis(private_staging, basis, FileCheck::Recorded)
+    }
+
+    fn select_with_basis(
+        &self,
+        private_staging: &Path,
+        basis: &mut GitHistoryBasis,
+        check: FileCheck,
+    ) -> Result<GitHistorySelection> {
         let mut pending = std::mem::take(basis);
         let selection = self.with_source(|source| {
             source.select_history(
                 &self.workspace,
                 private_staging,
                 Arc::clone(&self.binding),
+                check,
                 Some(&mut pending),
             )
         })?;
@@ -373,6 +398,7 @@ impl HistorySource<'_> {
         workspace: &Path,
         private_staging: &Path,
         binding: Arc<CaptureBinding>,
+        check: FileCheck,
         mut basis: Option<&mut GitHistoryBasis>,
     ) -> Result<GitHistorySelection> {
         super::sync_apply::require_no_interrupted_apply(self.history)?;
@@ -394,6 +420,7 @@ impl HistorySource<'_> {
             deleted: verified.deleted,
             range: verified.range,
             storage: verified.storage,
+            check,
             working: verified.working,
             plugin_objects: Arc::default(),
             staging,
@@ -438,7 +465,7 @@ impl HistorySource<'_> {
         let matches = self.matches_history(
             &selection.roots,
             &selection.deleted,
-            FileCheck::Checkout,
+            selection.check,
             WorkingCache {
                 prior: Some(&selection.working),
                 next,
@@ -449,6 +476,14 @@ impl HistorySource<'_> {
             return Ok(matches
                 && storage.matches(self.history, selection)?
                 && self.roots_match(selection)?);
+        }
+        if matches && selection.recorded_only() {
+            if selection.range.largest > NETWORK_PREFLIGHT_CAPS.object_bytes {
+                return Err(io::Error::from(io::ErrorKind::FileTooLarge).into());
+            }
+            let repo = selection.binding.open_repo(self.repo.path())?;
+            basis::verify_objects(&repo, &selection.range.ids)?;
+            return self.roots_match(selection);
         }
         Ok(matches)
     }
@@ -466,15 +501,17 @@ impl HistorySource<'_> {
         if !roots_match {
             return Ok(false);
         }
-        let tree = self.repo.find_commit(roots.active)?.tree()?;
-        check_working_tree(
-            self.root,
-            Some(&tree),
-            self.repo,
-            TreeLocation::Root(".situate"),
-            &mut check.byte_budget(),
-            &mut cache,
-        )?;
+        if !matches!(check, FileCheck::Recorded) {
+            let tree = self.repo.find_commit(roots.active)?.tree()?;
+            check_working_tree(
+                self.root,
+                Some(&tree),
+                self.repo,
+                TreeLocation::Root(".situate"),
+                &mut check.byte_budget(),
+                &mut cache,
+            )?;
+        }
         validate_retained_deletes(self.marker, deleted, check)?;
         super::sync_apply::require_no_interrupted_apply(self.history)?;
         Ok(roots == &read_roots(self.repo, self.history)?)
@@ -570,6 +607,7 @@ pub struct GitHistorySelection {
     deleted: Arc<DeletedPreimages>,
     range: Arc<ObjectRange>,
     storage: Option<Arc<basis::Storage>>,
+    check: FileCheck,
     working: Arc<WorkingStamps>,
     plugin_objects: Arc<[Oid]>,
     staging: PathBuf,
@@ -582,6 +620,10 @@ pub enum GitPackExtension {
 }
 
 impl GitHistorySelection {
+    pub(super) fn recorded_only(&self) -> bool {
+        matches!(self.check, FileCheck::Recorded)
+    }
+
     pub fn roots(&self) -> &GitHistoryRoots {
         &self.roots
     }
