@@ -653,6 +653,7 @@ test("waitlist CSP matches deployment and keeps script and form restrictions", a
       directives.get(name).includes("https://www.recaptcha.net/recaptcha/"),
       `${name} must allow the reCAPTCHA host used by EmailOctopus`,
     );
+  assert.doesNotMatch(landingContentSecurityPolicy, /posthog\.com/);
   assert.match(landingContentSecurityPolicy, /form-action 'none'/);
   assert.match(
     landingContentSecurityPolicy,

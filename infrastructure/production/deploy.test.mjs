@@ -51,7 +51,11 @@ test("production stage contains public website/download assets and repository-ow
     assert.equal(existsSync(join(directory, name)), false, name);
   const nginx = readFileSync(join(directory, "nginx.conf"), "utf8");
   assert.ok(nginx.includes(landingContentSecurityPolicy));
-  assert.doesNotMatch(nginx, /download-counter|proxy_pass[^;]*posthog/i);
+  assert.doesNotMatch(nginx, /download-counter/i);
+  assert.equal(nginx.match(/\bproxy_pass\b/g)?.length, 1);
+  assert.ok(nginx.includes("set $ingest_host eu.i.posthog.com;"));
+  assert.ok(nginx.includes("proxy_pass https://$ingest_host/e/?ip=0;"));
+  assert.ok(nginx.includes("proxy_ssl_verify on;"));
   assert.match(nginx, /current-release\/download\.json/);
   if (process.platform !== "win32") {
     assert.equal(lstatSync(join(directory, "site")).mode & 0o777, 0o755);
