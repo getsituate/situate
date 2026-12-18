@@ -23,7 +23,7 @@ const omittedOutput = {
 function textTokens(text: string): number {
   return Math.ceil(encoder.encode(text).length / 3);
 }
-function messageTokens(message: AgentMessage): number {
+export function messageTokens(message: AgentMessage): number {
   if (typeof message.content === "string")
     return 16 + textTokens(message.content);
   return (
@@ -45,7 +45,16 @@ function messageTokens(message: AgentMessage): number {
   );
 }
 function inputBudget(contextWindow: number, maxTokens: number): number {
-  return Math.max(256, contextWindow - Math.min(maxTokens, contextWindow / 4));
+  return Math.max(
+    256,
+    contextWindow - Math.min(maxTokens, Math.floor(contextWindow / 4)),
+  );
+}
+export function contextThreshold(
+  contextWindow: number,
+  maxTokens: number,
+): number {
+  return Math.floor(inputBudget(contextWindow, maxTokens) * 0.75);
 }
 export function contextNeedsCompaction(
   messages: readonly AgentMessage[],
@@ -56,7 +65,7 @@ export function contextNeedsCompaction(
   return (
     overheadTokens +
       messages.reduce((total, message) => total + messageTokens(message), 0) >
-    inputBudget(contextWindow, maxTokens) * 0.75
+    contextThreshold(contextWindow, maxTokens)
   );
 }
 

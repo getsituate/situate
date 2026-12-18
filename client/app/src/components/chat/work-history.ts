@@ -19,6 +19,7 @@ export const toolCategoryIcon = {
 } as const satisfies Record<ToolCategory, string>;
 export type HistoryEntry =
   | Exclude<TranscriptBlock, { kind: "tools" | "stopped" }>
+  | { key: string; kind: "summary"; text: string | null; messageIndex?: number }
   | { key: string; kind: "failure"; error: unknown; messageIndex?: number }
   | {
       key: string;
@@ -40,6 +41,7 @@ export interface HistoryPeriod {
   outcome?: WorkBlock["outcome"];
   durationMs?: number;
   issues?: WorkBlock["issues"];
+  summary?: string | null;
   active?: ActiveWorkBlock;
 }
 export type ConversationEntry = HistoryEntry | HistoryPeriod;
@@ -113,6 +115,7 @@ export function toolCaption(call: ToolView): string {
 }
 export function isHistoryDetail(entry: HistoryEntry): boolean {
   return (
+    entry.kind === "summary" ||
     entry.kind === "reasoning" ||
     entry.kind === "tools" ||
     entry.kind === "skills"
@@ -242,6 +245,7 @@ export function conversationHistory(
       outcome: item.outcome,
       durationMs: item.durationMs,
       issues: item.issues,
+      summary: item.summary,
       start,
       end: item.messageCount,
     });
@@ -259,6 +263,7 @@ export function conversationHistory(
       entries: [],
       start: active.startMessageCount,
       end: messages.length,
+      summary: active.summary,
       active,
     });
   const known = new Set(periods.map((period) => period.key));
@@ -318,6 +323,16 @@ export function conversationHistory(
       ),
       period,
     );
+    if (period.summary !== undefined) {
+      const first = period.entries[0];
+      const position =
+        first?.kind === "message" && first.role === "user" ? 1 : 0;
+      period.entries.splice(position, 0, {
+        kind: "summary",
+        key: `${period.key}:summary`,
+        text: period.summary,
+      });
+    }
     if (failure && period === periods.at(-1) && period.outcome === "error")
       period.entries.push({
         key: `${period.key}:failure`,

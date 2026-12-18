@@ -22,7 +22,7 @@ it("focuses the checked choice, selects it, and returns focus", async () => {
       text: "Beta",
       value: "b",
       options: [
-        { id: "a", label: "Alpha", source: "↳", detail: "Resolved Alpha" },
+        { id: "a", label: "Alpha", detail: "Resolved Alpha" },
         { id: "b", label: "Beta" },
       ],
     },

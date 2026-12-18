@@ -14,6 +14,7 @@ test("defaults enable comments and hide inline selection", () => {
     comment: null,
     generatedComments: true,
     showInlineModel: false,
+    showContextUsage: false,
   });
 });
 test("workspace scopes share their own controller but not settings", async () => {

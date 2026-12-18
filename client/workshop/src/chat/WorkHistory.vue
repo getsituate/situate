@@ -50,7 +50,8 @@ const sections = computed(() => historySections(props.events, props.phase));
 const targets = computed(() =>
   sections.value.segments
     .filter((segment) => segment.collapsible)
-    .map((segment) => `${id}-${segment.id}`),
+    .map((segment) => `${id}-${segment.id}`)
+    .concat(props.history.showContext ? [`${id}-summary`] : []),
 );
 const label = computed(() =>
   historyLabel(props.history, props.phase, props.locale),
@@ -91,6 +92,15 @@ const label = computed(() =>
         >{{ elapsed }}</span
       >
     </div>
+    <details
+      v-if="history.showContext"
+      :id="`${id}-summary`"
+      :hidden="!expanded"
+      class="summary"
+    >
+      <summary>{{ historyCopy[locale].summary }}</summary>
+      <p>{{ historyCopy[locale].summaryText }}</p>
+    </details>
     <div
       v-for="segment in sections.segments"
       :id="`${id}-${segment.id}`"
@@ -124,6 +134,19 @@ const label = computed(() =>
 </template>
 
 <style scoped>
+.summary {
+  font-size: var(--situate-text-small);
+  overflow-wrap: anywhere;
+}
+.summary summary {
+  cursor: pointer;
+  padding-block: 12px;
+  color: var(--situate-muted);
+}
+.summary p {
+  margin: 0;
+  line-height: 1.55;
+}
 .work-history {
   margin: 18px 0 26px;
   min-width: 0;

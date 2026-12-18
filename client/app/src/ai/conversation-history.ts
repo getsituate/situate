@@ -59,12 +59,24 @@ export function projectHistory(entries: readonly HistoryEntry[]) {
   const messages: PortableMessage[] = [];
   const events: RuntimeEvent[] = [];
   const runs = new Map<string, RunRecord>();
+  const summaries = new Map<string, string>();
   for (const entry of entries) {
     if (entry.type === "message") {
       if (!entry.data || typeof entry.data !== "object") throw invalid();
       messages.push(
         ...loadConversation([(entry.data as { message: unknown }).message]),
       );
+    } else if (entry.type === "compaction") {
+      const checkpoint = entry.data as {
+        runId?: unknown;
+        summary?: unknown;
+      } | null;
+      if (
+        identity(checkpoint?.runId) &&
+        typeof checkpoint?.summary === "string" &&
+        checkpoint.summary.trim()
+      )
+        summaries.set(checkpoint.runId, checkpoint.summary);
     } else if (entry.type === "event") {
       const event = entry.data as RuntimeEvent;
       if (
@@ -89,7 +101,7 @@ export function projectHistory(entries: readonly HistoryEntry[]) {
       runs.set(run.id, run);
     }
   }
-  return { messages, events, runs: [...runs.values()] };
+  return { messages, events, runs: [...runs.values()], summaries };
 }
 
 export function rebaseHistoryEvent(

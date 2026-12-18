@@ -34,6 +34,42 @@ async function singleRow(preview: Page) {
     0,
   );
 }
+for (const profile of ["mac", "windows", "ios"]) {
+  test(`context meter fits alongside model controls on ${profile}`, async ({
+    page,
+  }, info) => {
+    const preview = await open(page, "chat-work-history&profile=" + profile);
+    await fixture(page, "long");
+    await page.getByLabel("Context usage and saved summary").check();
+    const meter = preview.locator(".context-meter");
+    await expect(meter).toHaveText("");
+    await expect(meter).toHaveAccessibleName(/64%/);
+    await preview.locator(".work-history-toggle").click();
+    await preview
+      .locator("summary")
+      .filter({ hasText: "Summarized earlier messages" })
+      .click();
+    await expect(
+      preview.getByText(/Two appointments are confirmed/),
+    ).toBeVisible();
+    await selectOption(
+      page.getByLabel("Response state", { exact: true }),
+      "working",
+    );
+    await expect(preview.locator(".bend-status")).toBeVisible();
+    for (const width of profile === "ios" ? [320, 390] : [640, 1280]) {
+      await preview.setViewportSize({ width, height: 720 });
+      for (const control of [model(preview), thinking(preview), meter])
+        await expect(control).toBeInViewport({ ratio: 1 });
+      await meter.click();
+      await expect(preview.getByText(/64%.*55,296 tokens/s)).toBeVisible();
+      await preview.screenshot({
+        path: info.outputPath(`context-${width}.png`),
+      });
+      await preview.keyboard.press("Escape");
+    }
+  });
+}
 async function silentBusy(preview: Page) {
   await expect(preview.locator(".chat-choices")).toHaveAttribute(
     "aria-busy",
@@ -115,7 +151,7 @@ test("separate model and thinking menus preserve drafts and allow next-request c
       .getByRole("menuitemradio")
       .locator(":scope > .option-copy"),
   ).toHaveText([
-    /↳\s*Workspace default\s*Recommended · Medium/,
+    /^Workspace default\s*Recommended · Medium/,
     /☆\s*Recommended\s*Medium/,
     "Low",
     "Medium",
@@ -236,7 +272,7 @@ test("catalog and persistence recovery do not overwrite either confirmed choice"
       .getByRole("menuitemradio")
       .locator(":scope > .option-copy"),
   ).toHaveText([
-    /↳\s*Workspace default\s*Recommended · Low/,
+    /^Workspace default\s*Recommended · Low/,
     /☆\s*Recommended\s*Low/,
     "Low",
     "High",

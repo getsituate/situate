@@ -271,6 +271,7 @@ fn same_provider_connections_keep_independent_explicit_settings() {
         comment: None,
         generated_comments: false,
         show_inline_model: true,
+        show_context_usage: true,
     };
     write_settings(&storage, &first, &explicit).unwrap();
     let before = read_settings_bytes(&storage, &first).unwrap();

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
+import { SituateDisclosure } from "@situate/ui";
 import { localizeError, t } from "@situate/localization";
 import { ref } from "vue";
 import ErrorDialog from "../../errors/ErrorDialog.vue";
@@ -111,6 +112,16 @@ async function followLink(event: MouseEvent): Promise<void> {
         aria-hidden="true"
       />
     </article>
+    <SituateDisclosure
+      v-else-if="entry.kind === 'summary' && entry.text"
+      class="history-summary"
+      :label="t('chat.contextSummary')"
+    >
+      <div data-localization-content="external">{{ entry.text }}</div>
+    </SituateDisclosure>
+    <p v-else-if="entry.kind === 'summary'" class="history-summary">
+      {{ t("chat.contextSummary") }}
+    </p>
     <div
       v-else-if="entry.kind === 'reasoning'"
       class="history-reasoning"
@@ -150,6 +161,25 @@ async function followLink(event: MouseEvent): Promise<void> {
   />
 </template>
 <style scoped>
+.history-summary {
+  margin: 0;
+  color: var(--situate-muted);
+  font: var(--situate-text-small)/1.55 var(--situate-font-body);
+  overflow-wrap: anywhere;
+}
+.history-summary :deep(summary) {
+  font-size: var(--situate-text-caption);
+}
+.history-summary :deep(summary:hover) {
+  background: var(--situate-paper);
+}
+.history-summary div {
+  padding-inline-start: var(--situate-space-3);
+  border-inline-start: var(--situate-stroke-divider) solid var(--situate-line);
+  color: var(--situate-ink);
+  white-space: pre-wrap;
+  user-select: text;
+}
 .message {
   display: flex;
   flex-direction: column;

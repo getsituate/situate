@@ -253,6 +253,7 @@ interface FixtureOptions {
   aiRefreshError?: string;
   aiModel?: string;
   showInlineModel?: boolean;
+  showContextUsage?: boolean;
   aiModelError?: string;
   aiSelectionFailures?: number;
   aiSelectionSaveThenFail?: boolean;
@@ -383,6 +384,7 @@ export async function workspaceFixture(
               comment: null,
               generatedComments: true,
               showInlineModel: options.showInlineModel ?? false,
+              showContextUsage: options.showContextUsage ?? false,
             });
           return perConnectionSettings.get(key)!;
         }
@@ -398,6 +400,7 @@ export async function workspaceFixture(
             comment: null,
             generatedComments: true,
             showInlineModel: options.showInlineModel ?? false,
+            showContextUsage: options.showContextUsage ?? false,
           });
         }
         return aiSettings.get(scope)!;
@@ -740,6 +743,7 @@ export async function workspaceFixture(
             comment: null,
             generatedComments: true,
             showInlineModel: options.showInlineModel ?? false,
+            showContextUsage: options.showContextUsage ?? false,
           });
         }
         if (

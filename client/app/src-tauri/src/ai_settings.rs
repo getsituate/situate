@@ -26,6 +26,8 @@ pub(crate) struct WorkspaceAiSettings {
     comment: Option<ModelChoice>,
     generated_comments: bool,
     show_inline_model: bool,
+    #[serde(default)]
+    show_context_usage: bool,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -212,6 +214,7 @@ fn read_settings(
                     comment: None,
                     generated_comments: saved.settings.generated_comments,
                     show_inline_model: saved.settings.show_inline_model,
+                    show_context_usage: saved.settings.show_context_usage,
                 });
             }
             Ok(saved.settings)
@@ -233,6 +236,7 @@ fn settings(storage: &Storage, config: &Config) -> Result<WorkspaceAiSettings, S
         comment: None,
         generated_comments: true,
         show_inline_model: false,
+        show_context_usage: false,
     })
 }
 #[cfg(test)]
@@ -446,6 +450,7 @@ pub(super) fn initialize(
         }),
         generated_comments: true,
         show_inline_model: false,
+        show_context_usage: false,
     };
     write_settings_observed(storage, config, &initial, observed)
 }

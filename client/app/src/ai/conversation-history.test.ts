@@ -13,7 +13,7 @@ const entry = (
   data: unknown,
 ): HistoryEntry => ({ version: 1, id, parentId, type, data });
 
-test("history projects originals, retaining tool details without exposing compaction summaries", () => {
+test("history keeps saved summaries separate from original messages and tool details", () => {
   const original = {
     role: "toolResult",
     toolCallId: "call",
@@ -29,6 +29,7 @@ test("history projects originals, retaining tool details without exposing compac
       input: { state: "waiting" },
     }),
     entry("b", "a", "compaction", {
+      runId: "run",
       summary: "Not original history",
       firstKeptEntryId: "a",
     }),
@@ -41,6 +42,7 @@ test("history projects originals, retaining tool details without exposing compac
       data: { messageCount: 42 },
     }),
   ]);
+  expect(projected.summaries.get("run")).toBe("Not original history");
   expect(projected.messages).toEqual([
     { role: "user", content: "Request", timestamp: 1 },
     original,

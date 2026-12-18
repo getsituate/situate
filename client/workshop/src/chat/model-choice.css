@@ -30,16 +30,38 @@
 .composer-meta:has(> .bend-status) .chat-choices {
   max-width: min(45%, 260px);
 }
+.composer-meta .chat-choices:has(.context-meter) {
+  max-width: min(100%, 318px);
+}
+.chat-choices:has(.context-meter) :deep(.choice-trigger) {
+  gap: 2px;
+  padding-inline: 4px;
+}
+.chat-choices:has(.context-meter) .thinking-trigger {
+  max-width: min(39%, 116px);
+}
 .model-trigger {
   min-width: 0;
 }
 .thinking-trigger {
-  flex: 0 1 auto;
-  max-width: 45%;
+  flex: 0 0 auto;
+  max-width: min(55%, 116px);
 }
 .composer-meta > :deep(.bend-status .bend-comment) {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+@container (max-width: 560px) {
+  .composer-meta:has(> .bend-status):has(.context-meter) {
+    flex-wrap: wrap;
+    gap: 0;
+  }
+  .composer-meta:has(.context-meter) > :deep(.bend-status) {
+    flex-basis: 100%;
+  }
+  .composer-meta:has(> .bend-status) .chat-choices:has(.context-meter) {
+    max-width: min(100%, 318px);
+  }
 }
 @container (max-width: 480px) {
   .composer-meta:has(> .bend-status) {

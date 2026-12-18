@@ -136,7 +136,6 @@ const defaultDetail = computed(() => {
 const workspaceDefaultOption = computed(() => ({
   id: "",
   label: t("ai.workspaceDefault"),
-  source: "↳",
   detail: defaultDetail.value,
 }));
 const modelName = computed(
@@ -145,11 +144,9 @@ const modelName = computed(
     selected.value,
 );
 const modelSource = computed(() =>
-  inherited.value
-    ? "↳"
-    : props.status?.modelPreference === "recommended"
-      ? "☆"
-      : undefined,
+  !inherited.value && props.status?.modelPreference === "recommended"
+    ? "☆"
+    : undefined,
 );
 function sourceLabel(inherits: boolean, preference?: string | null) {
   return inherits
@@ -242,11 +239,7 @@ const thinkingName = computed(() =>
     : t("ai.choiceUnavailable"),
 );
 const thinkingSource = computed(() =>
-  !thinkingValue.value
-    ? "↳"
-    : thinkingValue.value === "recommended"
-      ? "☆"
-      : undefined,
+  thinkingValue.value === "recommended" ? "☆" : undefined,
 );
 const thinkingDetail = computed(() =>
   t("ai.thinkingChoiceDetail", {
@@ -258,7 +251,6 @@ const thinkingOptions = computed(() => [
   {
     id: "",
     label: t("ai.restoreWorkspaceDefault"),
-    source: "↳",
     detail: props.status?.inheritedThinkingLevel
       ? thinkingLabel(props.status.inheritedThinkingLevel)
       : undefined,
@@ -610,8 +602,8 @@ async function retry(): Promise<void> {
   max-width: 100%;
 }
 .thinking-choice {
-  flex: 0 1 auto;
-  max-width: 45%;
+  flex: 0 0 auto;
+  max-width: min(55%, 116px);
 }
 button:not(.situate-button),
 input {

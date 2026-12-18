@@ -2583,6 +2583,63 @@ test.each([
     expect(snapshot.error).toBe(error);
   },
 );
+test("only saved summaries appear in their own activity, never as original messages", async () => {
+  const snapshot = ensure();
+  const runtime = snapshot.record.runtime!;
+  runtime.events.push({
+    id: "start",
+    runId: "current",
+    sequence: 1,
+    type: "work_block_start",
+    data: { workId: "current", startedAt: 1, startMessageCount: 0 },
+  });
+  snapshot.taskActive = true;
+  snapshot.actionId = "current";
+  snapshot.phase = "running";
+  runtime.checkpoint = {
+    runId: "earlier",
+    sourceCount: 0,
+    summary: "Previous summary",
+  };
+  const chat = await ready();
+  expect(chat.state.activeWork?.summary).toBeUndefined();
+  runtime.checkpoint = {
+    runId: "current",
+    sourceCount: 0,
+    summary: "Keep revision 3",
+  };
+  runtime.events.push({
+    id: "summary",
+    runId: "current",
+    sequence: 2,
+    type: "context_compacted",
+    data: { sourceCount: 2 },
+  });
+  snapshot.phase = "persistenceFailed";
+  publish(snapshot);
+  expect(chat.state.activeWork?.summary).toBeUndefined();
+  snapshot.phase = "running";
+  publish(snapshot);
+  expect(chat.state.activeWork?.summary).toBe("Keep revision 3");
+  snapshot.taskActive = false;
+  snapshot.phase = "idle";
+  runtime.events.push({
+    id: "end",
+    runId: "current",
+    sequence: 3,
+    type: "work_block_end",
+    data: {
+      workId: "current",
+      startMessageCount: 0,
+      messageCount: 0,
+      durationMs: 1200,
+      outcome: "complete",
+    },
+  });
+  publish(snapshot);
+  expect(chat.state.workBlocks[0]?.summary).toBe("Keep revision 3");
+  expect(chat.state.transcript).toEqual([]);
+});
 test("summary progress follows the current run across segments and reattachment", async () => {
   const snapshot = ensure();
   snapshot.taskActive = true;

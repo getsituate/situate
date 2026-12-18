@@ -20,6 +20,38 @@ const response = (content: AssistantMessage["content"]): AssistantMessage => ({
 enableAutoUnmount(afterEach);
 afterEach(() => vi.useRealTimers());
 
+test("a summary alone makes the activity expandable and displays the saved text literally", async () => {
+  const summary = "Keep revision 3\n<img src='https://invalid.example/'>";
+  const view = mount(ChatTranscript, {
+    props: {
+      messages: [
+        { role: "user", content: "Continue", timestamp: 1 },
+        response([{ type: "text", text: "Done" }]),
+      ],
+      activity: [],
+      running: false,
+      scope: "test",
+      workBlocks: [
+        {
+          id: "work",
+          startMessageCount: 0,
+          messageCount: 2,
+          outcome: "complete",
+          summary,
+        },
+      ],
+    },
+  });
+  expect(view.get(".history-detail").attributes("hidden")).toBeDefined();
+  await view.get(".work-history-toggle").trigger("click");
+  expect(view.get(".history-detail").attributes("hidden")).toBeUndefined();
+  expect(
+    view.get("details.history-summary").attributes("open"),
+  ).toBeUndefined();
+  expect(view.get(".history-summary div").text()).toBe(summary);
+  expect(view.find(".history-summary img").exists()).toBe(false);
+  expect(view.findAll(".message")).toHaveLength(2);
+});
 test("folds reasoning and failed calls but never assistant text", async () => {
   const messages = [
     { role: "user" as const, content: "Read the notes", timestamp: 0 },

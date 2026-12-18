@@ -101,7 +101,11 @@ test("inline selection defaults hidden while comments stay enabled", async () =>
       .checked,
   ).toBe(true);
 });
-test.each(["showInlineModel", "generatedComments"] as const)(
+test.each([
+  "showInlineModel",
+  "showContextUsage",
+  "generatedComments",
+] as const)(
   "%s switch keeps the saved value when persistence fails",
   async (setting) => {
     const wrapper = mount(AiSettings, {
@@ -111,7 +115,9 @@ test.each(["showInlineModel", "generatedComments"] as const)(
     const selector =
       setting === "showInlineModel"
         ? "[id^='settings-inline-']"
-        : "[id^='settings-generated-']";
+        : setting === "showContextUsage"
+          ? "[id^='settings-context-']"
+          : "[id^='settings-generated-']";
     const control = wrapper.get<HTMLInputElement>(selector);
     expect(control.attributes("role")).toBe("switch");
     const saved = control.element.checked;

@@ -1,4 +1,5 @@
 import { effectScope, reactive, shallowReactive, watch } from "vue";
+import { estimatedContextTokens } from "./context-usage";
 import { projectHistory, rebaseHistoryEvent } from "./conversation-history";
 import { invoke } from "@tauri-apps/api/core";
 import { isRetiredSetupQuestion } from "../onboarding/questions";
@@ -86,6 +87,10 @@ export interface ChatState extends DictationDraft {
   activeWork?: ActiveWorkBlock;
   toolActivity: ToolActivity[];
   compactionPart?: number;
+  contextUsage?: () => {
+    used?: number;
+    estimate?: ConversationSnapshot["contextEstimate"];
+  };
   activityComment: string;
   activityError: unknown;
   attachmentBusy: boolean;
@@ -106,6 +111,7 @@ interface Session {
   record?: ConversationRecord;
   historyPrefix?: {
     record: ConversationRecord;
+    summaries: Map<string, string>;
     offset: number;
     tip: string;
     before: string | null;
@@ -760,6 +766,9 @@ export function workspaceChat(
             prefix.record.runtime!.events.push(
               ...missing.flatMap((page) => page.events),
             );
+            for (const page of missing)
+              for (const [run, summary] of page.summaries)
+                prefix.summaries.set(run, summary);
             prefix.tip = tip;
           }
           projectRecord(snapshot);
@@ -876,6 +885,25 @@ export function workspaceChat(
           (notice) =>
             !previousNotices.some((previous) => previous.id === notice.id),
         );
+    current.state.contextUsage = () => ({
+      used: estimatedContextTokens(snapshot),
+      estimate: snapshot.contextEstimate,
+    });
+    const summaries = new Map<string, string | null>(prefix?.summaries);
+    const checkpoint = runtime.checkpoint;
+    for (const event of events)
+      if (
+        event.type === "context_compacted" &&
+        event.runId !== checkpoint?.runId &&
+        !summaries.has(event.runId)
+      )
+        summaries.set(event.runId, null);
+    if (
+      checkpoint &&
+      snapshot.phase !== "persistenceFailed" &&
+      checkpoint.summary.trim()
+    )
+      summaries.set(checkpoint.runId, checkpoint.summary);
     const active = snapshot.taskActive
       ? [...current.runtime.events]
           .reverse()
@@ -897,6 +925,7 @@ export function workspaceChat(
       work && Number.isFinite(work.startedAt)
         ? {
             id: work.workId ?? active!.id,
+            summary: summaries.get(active!.runId),
             // Persisted starts use wall time; the live view uses a monotonic clock.
             startedAt:
               performance.now() - Math.max(0, Date.now() - work.startedAt),
@@ -906,6 +935,7 @@ export function workspaceChat(
     current.state.workBlocks = workBlocks(
       current.runtime.events.filter((event) => event !== active),
       record.messages.length,
+      summaries,
     );
     const lastWork = current.state.workBlocks.at(-1);
     const modelFailed =
@@ -1597,6 +1627,10 @@ export function workspaceChat(
         const existing = current.historyPrefix;
         const source = existing?.record ?? snapshot.record;
         current.historyPrefix = {
+          summaries: new Map([
+            ...older.summaries,
+            ...(existing?.summaries ?? []),
+          ]),
           offset: page.messageOffset,
           tip: page.metadata.selectedEntryId!,
           before: page.nextBefore,

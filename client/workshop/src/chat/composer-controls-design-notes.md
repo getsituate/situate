@@ -25,10 +25,9 @@ implemented views or usability findings.
 - Thinking: resolved level, not the repeated text “Workspace default” or
   “Recommended”. Models without declared adjustable thinking omit this control;
   stored per-model choices remain untouched.
-- **↳** means inherited workspace default, **☆** means explicit Recommended,
-  and no mark means an explicit conversation value. Expanded options pair each
-  mark with its full textual label. Marks are hidden from assistive technology;
-  accessible names contain the source in words.
+- **☆** marks an explicit Recommended choice. The checked menu option
+  distinguishes a workspace default from an explicit conversation value.
+  Accessible names describe the source in words.
 - Workspace default remains a distinct checked option even when its value is
   Recommended. Expanded default rows show the actual resolved model or level;
   a recommendation can be identified in their secondary line.

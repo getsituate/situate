@@ -103,6 +103,13 @@ for (const width of [375, 1440]) {
     await expect(chatModel).toHaveAttribute("data-value", "gpt-5.4");
     await expect(inline).not.toBeChecked();
     await expect(comments).toBeChecked();
+    const context = page.getByRole("switch", {
+      name: keyLabel("settings.ai.showContextUsage"),
+      exact: true,
+    });
+    await expect(context).not.toBeChecked();
+    await context.check();
+    await expect(context).toBeChecked();
     await chooseSelect(chatModel, "gpt-4.1");
     await expect(chatModel).toHaveAttribute("data-value", "gpt-4.1");
     await chooseSelect(commentModel, "gpt-4.1-mini");
@@ -136,6 +143,7 @@ for (const width of [375, 1440]) {
     ).toBe(true);
     await openChat(page);
     await expect(draft).toHaveValue("Keep the garden draft");
+    await expect(page.locator(".context-meter")).toBeVisible();
     const inlineModel = page.getByRole("button", {
       name: keyLabel("ai.model"),
       exact: true,
@@ -155,6 +163,7 @@ for (const width of [375, 1440]) {
     await openSettings(page);
     await expect(inline).not.toBeChecked();
     await expect(comments).toBeChecked();
+    await expect(context).not.toBeChecked();
     await expect(chatModel).toBeDisabled();
     await expect(chatModel).toHaveAttribute("data-value", "");
     await expect(commentModel).toHaveAttribute("data-value", "");
@@ -181,7 +190,7 @@ for (const width of [375, 1440]) {
     );
     expect(
       calls.filter((call) => call.command === "ai_settings_save"),
-    ).toHaveLength(4);
+    ).toHaveLength(5);
     expect(
       calls
         .filter((call) => call.command === "ai_select_conversation_model")

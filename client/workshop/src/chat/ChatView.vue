@@ -533,6 +533,7 @@ onBeforeUnmount(() => clearInterval(timer));
                 v-if="!hideModelChoice"
                 :state="state.ai"
                 :thinking="state.thinking"
+                :show-context="state.workHistory?.showContext"
                 :locale="state.composerLocale"
                 @update:state="emit('update:state', { ...state, ai: $event })"
                 @thinking="emit('update:state', chooseThinking(state, $event))"
