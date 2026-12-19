@@ -289,6 +289,7 @@ impl Chat {
         })
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn lines(&mut self) -> io::Result<Lines<&mut cap_std::fs::File>> {
         self.history.rewind()?;
         Ok(Lines::new(&mut self.history, self.length))

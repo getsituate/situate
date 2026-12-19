@@ -260,7 +260,7 @@ pub fn read_git_tree(repo: &git2::Repository, id: git2::Oid) -> io::Result<Vec<u
 #[derive(Debug)]
 pub struct StagedWorkspaceHeader {
     tree: tempfile::TempDir,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(test, target_os = "macos"))]
     marker: Dir,
 }
 
@@ -269,7 +269,7 @@ impl StagedWorkspaceHeader {
         self.tree.path()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(test, target_os = "macos"))]
     pub fn workspace_identity(&self) -> io::Result<String> {
         WorkspaceHeader::read(&self.marker)?.validate(None)
     }
@@ -295,7 +295,7 @@ fn decode_header(bytes: &[u8], recipient_app: &str) -> io::Result<(WorkspaceHead
     Ok((header, scope))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 pub fn validate_header_identity(bytes: &[u8], recipient_app: &str) -> io::Result<String> {
     decode_header(bytes, recipient_app).map(|(_, scope)| scope)
 }
@@ -346,7 +346,7 @@ pub fn stage_header(
     durable_storage::sync_directory(&root)?;
     Ok(StagedWorkspaceHeader {
         tree: stage,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(test, target_os = "macos"))]
         marker,
     })
 }

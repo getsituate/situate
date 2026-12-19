@@ -26,6 +26,7 @@ impl Client {
                 !ids.insert(row.session_id)
                     || row
                         .hostname
+                        .0
                         .as_ref()
                         .is_some_and(|name| !situate_sync_protocol::valid_hostname(name))
             })

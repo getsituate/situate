@@ -327,6 +327,10 @@ async fn request_code<M: MailDelivery + Send + 'static>(
     .await
 }
 
+// Both sign-in requests require an explicit null when the hostname is unknown.
+#[derive(Deserialize)]
+struct SessionHostname(Option<String>);
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VerifyCodeRequest {
@@ -334,8 +338,7 @@ struct VerifyCodeRequest {
     challenge_id: String,
     code: String,
     device_credential: String,
-    #[serde(deserialize_with = "Option::deserialize")]
-    hostname: Option<String>,
+    hostname: SessionHostname,
 }
 
 #[derive(Serialize)]
@@ -360,7 +363,7 @@ async fn verify_code<M: MailDelivery + Send + 'static>(
                 &request.challenge_id,
                 &request.code,
                 &request.device_credential,
-                request.hostname.as_deref(),
+                request.hostname.0.as_deref(),
             )? {
                 VerifiedCode::CreationRequired(ticket) => {
                     request_log::outcome("creation_required");
@@ -385,8 +388,7 @@ async fn verify_code<M: MailDelivery + Send + 'static>(
 struct CreationRequest {
     ticket: String,
     device_credential: String,
-    #[serde(deserialize_with = "Option::deserialize")]
-    hostname: Option<String>,
+    hostname: SessionHostname,
 }
 
 #[derive(Serialize)]
@@ -404,7 +406,7 @@ async fn confirm_creation<M: MailDelivery + Send + 'static>(
             store,
             &request.ticket,
             &request.device_credential,
-            request.hostname.as_deref(),
+            request.hostname.0.as_deref(),
         )?;
         Ok(Json(CreationResponse {
             bearer: bearer.expose().to_owned(),

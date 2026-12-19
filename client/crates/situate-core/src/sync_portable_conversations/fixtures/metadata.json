@@ -8,5 +8,9 @@
   "messageCount": 3,
   "eventCount": 0,
   "lastUserMessageAt": 9,
-  "legacyDraft": { "text": "Draft after reopening", "attachments": [], "references": [] }
+  "legacyDraft": {
+    "text": "Draft after reopening",
+    "attachments": [],
+    "references": []
+  }
 }

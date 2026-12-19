@@ -1486,7 +1486,9 @@ fn refuses_incomplete_or_unclassified_run_data_at_both_boundaries() {
         );
     }
     fs::write(chat.join("history.jsonl"), RUN_HISTORY).unwrap();
-    let metadata = RUN_METADATA.replace("\"eventCount\":6", "\"eventCount\":5");
+    let mut metadata: Value = serde_json::from_str(RUN_METADATA).unwrap();
+    metadata["eventCount"] = json!(5);
+    let metadata = metadata.to_string();
     fs::write(chat.join("metadata.json"), &metadata).unwrap();
     assert!(capture(&storage).is_err());
     let mut bad = good;

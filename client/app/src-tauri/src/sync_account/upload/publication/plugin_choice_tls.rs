@@ -187,7 +187,9 @@ async fn exchange_fork(fork: Fork) {
         let storage = Storage::open(&other, "writer").unwrap();
         let receiver = Storage::open(&root, "reader").unwrap();
         let note = root.join("Garden.md");
-        std::fs::write(&note, "Still editing outside Situate").unwrap();
+        tokio::fs::write(&note, "Still editing outside Situate")
+            .await
+            .unwrap();
         let mut reader = TestPoll::default();
         let mut previous = first;
         let mut units = original;
@@ -241,7 +243,7 @@ async fn exchange_fork(fork: Fork) {
             assert_eq!(saved.messages.as_array().unwrap().len(), index + 1);
             assert_eq!(saved.messages[index]["content"], text);
             assert_eq!(
-                std::fs::read_to_string(&note).unwrap(),
+                tokio::fs::read_to_string(&note).await.unwrap(),
                 "Still editing outside Situate"
             );
             eprintln!(

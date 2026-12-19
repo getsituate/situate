@@ -120,13 +120,16 @@ fn session_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Uuid, D::Err
         .ok_or_else(|| serde::de::Error::custom("invalid session ID"))
 }
 
+// A session must include the hostname field, even when its value is null.
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct SessionHostname(Option<String>);
+
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AccountSession {
     #[serde(deserialize_with = "session_id")]
     session_id: Uuid,
-    #[serde(deserialize_with = "Option::deserialize")]
-    hostname: Option<String>,
+    hostname: SessionHostname,
     current: bool,
 }
 

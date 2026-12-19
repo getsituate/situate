@@ -36,6 +36,7 @@ pub struct RestoredRecords {
 pub struct WorkspaceHistory {
     files: ValidatedGitHistory,
     target: Oid,
+    #[cfg(target_os = "macos")]
     publications: usize,
     #[cfg(target_os = "macos")]
     pub(crate) projection: git_snapshot::WorkspaceProjection,
@@ -433,6 +434,7 @@ fn stage_seeded(
         owners,
         verified_chats,
         target: roots.active,
+        #[cfg(target_os = "macos")]
         publications: targets.len(),
         #[cfg(target_os = "macos")]
         projection,

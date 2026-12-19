@@ -1,1 +1,10 @@
-{"version":3,"id":"completed-run","title":"Notes","revision":5,"selectedEntryId":"entry-a-1-e","messageCount":2,"eventCount":6,"lastUserMessageAt":1.0}
+{
+  "version": 3,
+  "id": "completed-run",
+  "title": "Notes",
+  "revision": 5,
+  "selectedEntryId": "entry-a-1-e",
+  "messageCount": 2,
+  "eventCount": 6,
+  "lastUserMessageAt": 1.0
+}

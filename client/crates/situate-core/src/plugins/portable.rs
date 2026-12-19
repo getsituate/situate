@@ -488,6 +488,7 @@ impl Records {
                 .eq(self.0.iter().filter(|e| e.path.starts_with(&prefix))))
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn package_contains_only_portable_entries(
         &self,
         dir: &Dir,
