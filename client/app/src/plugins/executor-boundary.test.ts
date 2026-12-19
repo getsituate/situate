@@ -467,6 +467,104 @@ it("runs a schema 3 service using the original text HTTP contract without opting
   }
 });
 
+it("passes only declared service codes across the worker boundary", async () => {
+  const page = await setup();
+  try {
+    await dispatch(
+      page,
+      load(`
+      export default ({pluginErrors}) => ({
+        ...(pluginErrors ? {errorCodes:["inboxMembershipUnconfirmed"]} : {}),
+        exports: {
+          read: (code, context) => {
+            if (code === "plain") throw new Error("private payload");
+            if (code === "protocol") throw new Error("native.plugins.smtpUncertain");
+            const error = context.errors.create(code);
+            error.message = "private message";
+            throw error;
+          }
+        }
+      });
+    `),
+    );
+    expect(await event(page, "ready")).toMatchObject({
+      errorCodes: ["inboxMembershipUnconfirmed"],
+    });
+    for (const [invocationId, code, error] of [
+      ["declared", "inboxMembershipUnconfirmed", "native.plugins.hostFailed"],
+      ["undeclared", "privateCode", "plugins.invalidContributions"],
+      ["plain", "plain", "native.plugins.hostFailed"],
+      ["protocol", "protocol", "native.plugins.smtpUncertain"],
+    ] as const) {
+      await dispatch(page, {
+        type: "invoke",
+        generation: 1,
+        invocationId,
+        kind: "export",
+        name: "read",
+        args: code,
+      });
+      expect(await event(page, "error", invocationId)).toEqual({
+        type: "error",
+        generation: 1,
+        invocationId,
+        error,
+        ...(invocationId === "declared" && {
+          pluginCode: "inboxMembershipUnconfirmed",
+        }),
+      });
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+it("identifies a rethrown host failure even after a matching rejection", async () => {
+  const page = await setup();
+  try {
+    await dispatch(
+      page,
+      load(`
+      export default () => ({exports:{read: async (_, context) => {
+        try { await context.dependencies.invoke("mail","list",{}); } catch {}
+        try { await context.dependencies.invoke("mail","read",{}); }
+        catch (error) { error.message = "private payload"; throw error; }
+      }}});
+    `),
+    );
+    await event(page, "ready");
+    const invocationId = "read";
+    await dispatch(page, {
+      type: "invoke",
+      generation: 1,
+      invocationId,
+      kind: "export",
+      name: "read",
+      args: {},
+    });
+    for (const requestId of ["1", "2"]) {
+      await event(page, "host", invocationId, requestId);
+      await dispatch(page, {
+        type: "hostReply",
+        generation: 1,
+        invocationId,
+        requestId,
+        error: "native.plugins.dependencyFailed",
+        outcome: "unknown",
+      });
+    }
+    expect(await event(page, "error", invocationId)).toEqual({
+      type: "error",
+      generation: 1,
+      invocationId,
+      error: "native.plugins.dependencyFailed",
+      failedRequestId: "2",
+    });
+  } finally {
+    await page.close();
+  }
+});
+
 it("initializes once, preserves overlapping invocation identity and rejects redispatch", async () => {
   const page = await setup();
   try {

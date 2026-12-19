@@ -19,6 +19,8 @@ import {
 } from "../recovery";
 import { gmailRequestError } from "./gmail-errors";
 import { protocolErrors } from "./check-errors";
+import type { DependencyCall } from "./executor-protocol";
+import { serviceError, type FailureOutcome } from "./protocols/errors";
 import { requiredVersionFromError } from "./version-requirement";
 import { createPluginAi } from "./host";
 import { expose, viewApi } from "./public-api";
@@ -87,6 +89,7 @@ const nativeErrors = new Set([
     "stateOutcomeUnknown",
     "disabled",
     "recoveryBlocked",
+    "dependencyFailed",
     "unavailable",
     "readFailed",
     "invalidPath",
@@ -618,8 +621,16 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
               )
                 throw new Error("native.plugins.unavailable");
               requireExecutable(id);
-              return runAction(async () => {
-                const reply = await invoke("plugin_executor", {
+              const result = await runAction(async () => {
+                const reply = await invoke<
+                  | {
+                      outcome: "dependencyFailed";
+                      error: string;
+                      effect: FailureOutcome;
+                      dependencyChain: DependencyCall[];
+                    }
+                  | { outcome: "completed" | "pendingPersistence" }
+                >("plugin_executor", {
                   scope: options.scope,
                   request: {
                     operation: "invoke",
@@ -634,8 +645,20 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                       }),
                   },
                 });
-                return persistence.unwrap(reply, id);
+                if (reply?.outcome === "dependencyFailed")
+                  return { failure: reply };
+                return { value: await persistence.unwrap(reply, id) };
               });
+              if (result.failure) {
+                const { error, effect, dependencyChain } = result.failure;
+                const failure = serviceError(
+                  safeError(error, "plugins.executionFailed"),
+                  effect,
+                );
+                recordFailure("view", failure, options.scope);
+                throw Object.assign(failure, { dependencyChain });
+              }
+              return result.value;
             };
             const requestAi = <T>(
               request:

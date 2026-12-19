@@ -473,6 +473,11 @@ fn chat_keeps_reported_defects_in_place_and_offers_handoffs_for_incidental_issue
         "Offer a separate development chat only for defects or capability gaps discovered during unrelated work"
     ));
     assert!(policy.contains("recovery steps for access issues or outages"));
+    assert!(
+        policy.contains("compare successful calls with the failed exports in `dependencyChain`")
+    );
+    assert!(policy.contains("reconnecting only with evidence of an authorization problem"));
+    assert!(policy.contains("inspect the affected plugin and its dependencies"));
     assert!(policy.contains("Change plugins only at the user's request"));
     assert!(policy.contains("wait for the user to request the original action again"));
 }

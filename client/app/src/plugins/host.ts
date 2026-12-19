@@ -36,12 +36,19 @@ export function createPluginAi(
   });
 }
 
+const declaredErrors = new WeakMap<Error, string>();
+
+export function declaredErrorCode(value: unknown) {
+  return value instanceof Error ? declaredErrors.get(value) : undefined;
+}
+
 // Each closure belongs to one admitted invocation; no mutable ambient authority.
 export function createInvocationContext(
   invocationId: string,
   signal: AbortSignal,
   request: PluginHostRequest,
   progress: (value: unknown) => void,
+  errorCodes: ReadonlySet<string> = new Set(),
 ): InvocationHost {
   const call = <T>(value: Record<string, unknown>): Promise<T> => {
     signal.throwIfAborted();
@@ -68,6 +75,15 @@ export function createInvocationContext(
     invocationId,
     signal,
     progress,
+    errors: {
+      create(code: string) {
+        if (!errorCodes.has(code))
+          throw new Error("plugins.invalidContributions");
+        const error = new Error(code);
+        declaredErrors.set(error, code);
+        return error;
+      },
+    },
     ai: createPluginAi((request) => call({ operation: "ai", request })),
     files: {
       ...files("files"),
