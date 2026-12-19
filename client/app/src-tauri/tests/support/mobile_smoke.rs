@@ -700,6 +700,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "worker-outcome"
             | "worker-idle"
             | "worker-readback"
+            | "diagnostics"
             | "verify"),
         ) => stage,
         _ => "verification",

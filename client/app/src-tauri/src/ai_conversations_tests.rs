@@ -461,14 +461,19 @@ fn ordinary_instructions_execute_in_scope_without_per_action_confirmation() {
 }
 
 #[test]
-fn ordinary_chat_offers_plugin_repair_or_extensions_without_starting_them() {
+fn chat_keeps_reported_defects_in_place_and_offers_handoffs_for_incidental_issues() {
     let instructions = run_instructions("", None, vec![], vec![], "");
     let policy = instructions[0]["content"].as_str().unwrap();
     assert!(policy.contains("plugin behind failures or conflicting results"));
-    assert!(policy.contains("separate repair chat for a likely defect"));
-    assert!(policy.contains("plugin extension for a remaining capability gap"));
+    assert!(policy.contains(
+        "Investigate reported plugin defects and develop requested extensions in this chat"
+    ));
+    assert!(policy.contains("entering development mode if needed"));
+    assert!(policy.contains(
+        "Offer a separate development chat only for defects or capability gaps discovered during unrelated work"
+    ));
     assert!(policy.contains("recovery steps for access issues or outages"));
-    assert!(policy.contains("Start development only at the user's request"));
+    assert!(policy.contains("Change plugins only at the user's request"));
     assert!(policy.contains("wait for the user to request the original action again"));
 }
 

@@ -155,8 +155,9 @@ watchPostEffect((onCleanup) => {
       container.getBoundingClientRect().width / container.offsetWidth;
     const column = text.getBoundingClientRect();
     const padding = getComputedStyle(text);
-    const left = column.left + parseFloat(padding.paddingLeft) * scale;
-    const right = column.right - parseFloat(padding.paddingRight) * scale;
+    const left = column.left + Number.parseFloat(padding.paddingLeft) * scale;
+    const right =
+      column.right - Number.parseFloat(padding.paddingRight) * scale;
     // Messages can scroll under the corner even when their initial top is clear.
     const overlaps = bars.some((bar) => {
       const box = bar.getBoundingClientRect();

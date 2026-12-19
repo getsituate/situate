@@ -1338,7 +1338,11 @@ const sidebarActions = {
         :controls="sidebarId"
       />
     </aside>
-    <section v-if="ui" class="workspace-content">
+    <section
+      v-if="ui"
+      class="workspace-content"
+      :class="{ 'mobile-workspace': mobile }"
+    >
       <slot name="setup" />
       <header
         v-if="!layout && (!wide || sidebarCollapsed)"
@@ -1696,6 +1700,16 @@ const sidebarActions = {
     --app-safe-area-bottom,
     env(safe-area-inset-bottom, 0px)
   );
+}
+.mobile-workspace {
+  /* The workspace already reserves the gesture area outside the chat. */
+  --chat-bottom-gap: max(
+    0px,
+    calc(var(--situate-space-3) - var(--workspace-bottom-inset))
+  );
+}
+[data-viewport-occluded] .mobile-workspace {
+  --chat-bottom-gap: var(--situate-space-2);
 }
 .workspace-content::after {
   content: "";

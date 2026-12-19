@@ -172,7 +172,7 @@ pub(crate) async fn diagnostics_open_log_folder(
     Err(FAILED)
 }
 
-fn directories(app: &tauri::AppHandle) -> std::io::Result<(PathBuf, PathBuf, String)> {
+pub(crate) fn directories(app: &tauri::AppHandle) -> std::io::Result<(PathBuf, PathBuf, String)> {
     #[cfg(mobile)]
     {
         let response = app

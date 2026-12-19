@@ -55,8 +55,12 @@ export type Change =
     };
 export const scheduleSnapshot = (
   scope: string,
-  request: Change | { operation: "list" } = { operation: "list" },
-) => invoke<Snapshot>("plugin_schedules", { scope, request });
+  request?: Change | { operation: "list" },
+) =>
+  invoke<Snapshot>("plugin_schedules", {
+    scope,
+    request: request ?? { operation: "list" },
+  });
 export const startScheduleRun = (scope: string, row: ScheduleRow) =>
   invoke<void>("plugin_schedule_run_now", {
     scope,

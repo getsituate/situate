@@ -181,10 +181,10 @@
       return action && !action.disabled && !action.closest("[inert]") && action;
     }, "AI setup did not offer navigation back to creation");
     back.click();
-    const edit = await wait(
-      () => document.querySelector("#workspace-name"),
-      "Workspace form did not return",
-    );
+    const edit = await wait(() => {
+      const input = document.querySelector("#workspace-name");
+      return input && !input.disabled && !input.closest("[inert]") && input;
+    }, "Workspace form did not return");
     assert(edit.value === draft, "Workspace name was not retained");
     assert(
       document.querySelector('input[type="radio"][value="' + accent + '"]')
@@ -195,13 +195,17 @@
     edit.dispatchEvent(new Event("input", { bubbles: true }));
     const next = await wait(() => {
       const action = button("Continue");
-      return action && !action.disabled && action;
+      return action && !action.disabled && !action.closest("[inert]") && action;
     }, "Workspace rename did not become available");
     next.click();
-    const current = await wait(async () => {
-      const state = await snapshot();
-      return state.current?.name === name && state.current;
-    }, "Updated workspace did not activate");
+    const current = await wait(
+      async () => {
+        const state = await snapshot();
+        return state.current?.name === name && state.current;
+      },
+      "Updated workspace did not activate",
+      { foreground: false },
+    );
     await invoke("smoke_progress", { stage: "handoff-workspace-owned" });
     await appearance(
       current.id,

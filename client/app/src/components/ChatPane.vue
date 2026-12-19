@@ -2416,6 +2416,29 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
     padding: var(--situate-space-6);
   }
 }
+.mobile-workspace .empty-chat:not(.has-history) .welcome {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 0;
+}
+.mobile-workspace .welcome > .greeting {
+  margin-block: auto;
+  overflow-y: auto;
+}
+.mobile-workspace .empty-chat:not(.has-history) .chat-footer {
+  flex: none;
+}
+.mobile-workspace .welcome:not(:has(> .greeting)) > .chat-footer {
+  margin-top: auto;
+}
+.mobile-workspace .empty-chat:not(.has-history) {
+  padding-bottom: var(--chat-bottom-gap);
+}
+.mobile-workspace .empty-chat.has-history .chat-footer {
+  padding-bottom: var(--chat-bottom-gap);
+}
 @container development (max-width: 540px) {
   .development-chat .transcript-scroll {
     padding: var(--situate-space-6) var(--situate-space-4-5);

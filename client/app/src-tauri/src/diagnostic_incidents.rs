@@ -125,7 +125,11 @@ fn log_dir(app: &tauri::AppHandle) -> io::Result<PathBuf> {
     {
         crate::diagnostics::desktop_log_dir(app)
     }
-    #[cfg(not(desktop))]
+    #[cfg(target_os = "ios")]
+    {
+        crate::diagnostics::directories(app).map(|(logs, _, _)| logs)
+    }
+    #[cfg(not(any(desktop, target_os = "ios")))]
     {
         let _ = app;
         Err(io::ErrorKind::Unsupported.into())
