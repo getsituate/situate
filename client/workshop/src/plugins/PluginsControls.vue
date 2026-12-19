@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { SituateSelect, SituateButton } from "../ui";
-import { computed } from "vue";
+import { computed, useId } from "vue";
 import { c } from "./content";
 import { finishGmailAuthorization } from "./gmail-experiment";
 import { assignmentAffectedIds } from "./assignment-model";
@@ -31,6 +31,7 @@ const emit = defineEmits<{
   "update:state": [state: PluginState];
   action: [action: "finish" | "adopt"];
 }>();
+const placementId = useId();
 const copy = c.assignment.controls;
 function update(fn: (state: PluginState) => void) {
   const state = clonePluginState(props.state);
@@ -151,9 +152,14 @@ function stressChanges() {
 </script>
 <template>
   <section class="plugin-controls">
-    <label v-if="development?.modeSwitch" class="mode-placement">
+    <label
+      v-if="development?.modeSwitch"
+      class="mode-placement"
+      :for="placementId"
+    >
       {{ c.chatMode.placement }}
       <SituateSelect
+        :id="placementId"
         :value="development.modeSwitch.placement"
         @change="placeModeSwitch"
       >

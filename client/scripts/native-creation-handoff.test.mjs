@@ -20,6 +20,8 @@ async function journey({
   handoff = "create",
 } = {}) {
   let focused = false;
+  let editingInert = false;
+  let awaitingRename = false;
   const reopened = handoff === "reopen" && initialCurrent;
   let fullscreen = reopened;
   let leavingFullscreen = false;
@@ -46,7 +48,11 @@ async function journey({
     disabled: false,
     isConnected: true,
     focus() {},
-    dispatchEvent() {},
+    closest: (selector) =>
+      selector === "[inert]" && editingInert ? element : null,
+    dispatchEvent() {
+      assert.equal(editingInert, false, "edited during the setup transition");
+    },
   };
   const element = { closest: () => null, dataset: {}, inert: false };
   const quitFeedback = {
@@ -78,8 +84,11 @@ async function journey({
   });
   const back = button("Back", () => {
     screen = "edit";
+    editingInert = true;
   });
   const next = button("Continue", () => {
+    awaitingRename = true;
+    focused = false;
     current = { id: "created", name: name.value };
     screen = "access";
   });
@@ -104,6 +113,7 @@ async function journey({
   const invoke = async (command, args) => {
     switch (command) {
       case "workspace_snapshot":
+        awaitingRename = false;
         return {
           ready: true,
           current,
@@ -118,6 +128,7 @@ async function journey({
         };
       case "smoke_window_state":
         if (args?.focus) {
+          assert.ok(!awaitingRename, "refocused while observing the rename");
           assert.ok(!leavingFullscreen, "refocused during fullscreen exit");
           assert.ok(
             handoff !== "reopen" || current,
@@ -216,6 +227,7 @@ async function journey({
           for (let attempt = 0; attempt < 5; attempt++) {
             const result = await probe();
             if (result) return result;
+            editingInert = false;
             if (waitingForChild && ++childSteps === 2) {
               childReady = true;
               waitingForChild = false;

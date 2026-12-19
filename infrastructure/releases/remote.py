@@ -194,6 +194,36 @@ def verify(directory, files):
             raise ValueError('Release bytes differ')
 
 
+def release_file_mode(name, version):
+    if name in {
+        'metadata/update.json', 'metadata/download.json',
+        'metadata/windows-update.json', 'metadata/windows-download.json',
+        f'Situate-{version}-windows-x64-setup.exe',
+        f'Situate-{version}-windows-arm64-setup.exe',
+    }:
+        return 0o644
+    if '/' not in name and name.endswith(('.dmg', '.tar.gz', '.sig')):
+        return 0o644
+    return 0o600
+
+
+def receive_release(source, staging, version, files):
+    with tarfile.open(fileobj=source, mode='r|') as archive:
+        seen = set()
+        for member in archive:
+            if member.name not in files or member.name in seen or not member.isfile() or member.size != files[member.name]['size']:
+                raise ValueError('Unexpected uploaded archive member')
+            seen.add(member.name)
+            target = staging / member.name
+            target.parent.mkdir(exist_ok=True)
+            with archive.extractfile(member) as stream, target.open('xb') as output:
+                shutil.copyfileobj(stream, output)
+                output.flush()
+                os.fchmod(output.fileno(), release_file_mode(member.name, version))
+                os.fsync(output.fileno())
+    verify(staging, files)
+
+
 def save(path, value):
     temporary = path.with_suffix('.tmp')
     handle = open_regular(temporary, os.O_WRONLY | os.O_CREAT)
@@ -298,20 +328,7 @@ def main():
                 raise ValueError('Existing incoming release requires inspection')
             shutil.rmtree(incoming)
         incoming.mkdir()
-        with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as archive:
-            seen = set()
-            for member in archive:
-                if member.name not in files or member.name in seen or not member.isfile() or member.size != files[member.name]['size']:
-                    raise ValueError('Unexpected uploaded archive member')
-                seen.add(member.name)
-                target = incoming / member.name
-                target.parent.mkdir(exist_ok=True)
-                with archive.extractfile(member) as source, target.open('xb') as output:
-                    shutil.copyfileobj(source, output)
-                    output.flush()
-                    os.fchmod(output.fileno(), 0o644)
-                    os.fsync(output.fileno())
-        verify(incoming, files)
+        receive_release(sys.stdin.buffer, incoming, version, files)
         if destination.exists():
             verify(destination, files)
             shutil.rmtree(incoming)

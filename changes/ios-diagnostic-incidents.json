@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-diagnostic-incidents",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Restores the local incident list in Settings for the internal iOS beta."
+}
