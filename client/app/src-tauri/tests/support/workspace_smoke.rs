@@ -64,7 +64,7 @@ pub async fn smoke_create_fixture(
         let location =
             native(&app, "create", Some(parent), Some(&name))?.ok_or("No fixture workspace")?;
         #[cfg(target_os = "ios")]
-        crate::agent_e2e::mobile::seed_workspace(&app, &location)?;
+        crate::agent_e2e::mobile::seed_workspace(&app, &location, &mut inner.registry)?;
         open(&mut inner, &app, location, true, None)?;
         drop(inner);
         emit(&app);
