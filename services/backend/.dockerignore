@@ -1,0 +1,9 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
+!sync-protocol/
+!sync-protocol/Cargo.toml
+!sync-protocol/src/
+!sync-protocol/src/**

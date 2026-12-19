@@ -20,6 +20,8 @@ mod theme_selection;
 
 mod conversation_projection;
 mod device_locale;
+#[cfg(desktop)]
+mod device_secret;
 mod diagnostic_incidents;
 mod diagnostics;
 mod dictation;
@@ -57,6 +59,8 @@ mod provider_platform;
 mod recovery;
 mod recovery_email;
 mod shell_host;
+mod sync_account;
+mod sync_pilot;
 mod updates;
 mod web_tools;
 #[cfg(any(target_os = "macos", windows))]
@@ -152,6 +156,26 @@ macro_rules! application_handler {
             crate::recovery::recovery_status,
             crate::recovery::recovery_ack,
             crate::recovery_email::recovery_open_email,
+            crate::sync_account::sync_account,
+            crate::sync_account::deletion_ipc::sync_account_deletion,
+            crate::sync_account::restore_ipc::sync_restore,
+            crate::sync_account::pairing_ipc::sync_pairing,
+            crate::sync_pilot::sync_pilot_preference,
+            crate::sync_account::setup_ipc::workspace_sync_setup,
+            crate::sync_account::restart_ipc::workspace_sync_restart,
+            crate::sync_account::management_ipc::workspace_sync_management,
+            crate::sync_account::chooser_management_ipc::sync_chooser_management,
+            crate::sync_account::replacement_ipc::workspace_sync_replacement,
+            #[cfg(target_os = "macos")]
+            crate::sync_account::setup::exchange::runtime::workspace_sync_runtime,
+            #[cfg(target_os = "macos")]
+            crate::sync_account::reconnect_ipc::workspace_sync_reconnect,
+            #[cfg(target_os = "macos")]
+            crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_offer,
+            #[cfg(target_os = "macos")]
+            crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_compare,
+            #[cfg(target_os = "macos")]
+            crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_choose_source,
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,
@@ -183,6 +207,8 @@ macro_rules! application_handler {
             crate::ai_conversations::ai_conversation_action,
             crate::ai_conversations::ai_conversation_delete,
             crate::ai::ai_conversation_archive,
+            crate::ai::ai_read_replies,
+            crate::ai::ai_mark_reply_read,
             crate::ai::ai_conversation_title,
             crate::ai_conversations::ai_presentation_take,
             crate::ai_conversations::ai_presentation_ack,
@@ -229,6 +255,14 @@ pub fn run() {
     let builder = builder.plugin(display_division::init());
     #[cfg(any(target_os = "macos", windows))]
     let builder = builder.manage(window_placement::LastFocused::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .manage(sync_account::setup::product::Sessions::default())
+        .manage(sync_account::management_ipc::Sessions::default())
+        .manage(sync_account::replacement_ipc::Sessions::default())
+        .manage(sync_account::setup::exchange::runtime::Sessions::default())
+        .manage(sync_account::pairing_ipc::Sessions::default())
+        .manage(sync_account::reconnect_ipc::Sessions::default());
     let builder = builder
         .manage(recovery_mode)
         .manage(keyboard_shortcuts::ShortcutPlugins::default())
@@ -258,6 +292,11 @@ pub fn run() {
             #[cfg(any(target_os = "macos", windows))]
             window_placement::window_event(window, event);
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                #[cfg(target_os = "macos")]
+                window
+                    .app_handle()
+                    .state::<sync_account::pairing_ipc::Sessions>()
+                    .close(window.label());
                 updates::window_changed(window.app_handle(), window.label());
                 recovery::window_changed(window.app_handle(), window.label());
                 window
@@ -280,8 +319,14 @@ pub fn run() {
 
     #[cfg(not(feature = "native-smoke"))]
     let builder = builder
+        .manage(sync_account::Service::capture())
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
+                #[cfg(target_os = "macos")]
+                webview
+                    .app_handle()
+                    .state::<sync_account::pairing_ipc::Sessions>()
+                    .close(webview.label());
                 updates::window_changed(webview.app_handle(), webview.label());
                 recovery::window_changed(webview.app_handle(), webview.label());
                 webview
@@ -309,6 +354,8 @@ pub fn run() {
                 document_thumbnails::setup(app.handle());
                 dictation::setup(app.handle());
                 ai::setup_model_metadata(app.handle());
+                #[cfg(desktop)]
+                sync_account::resume_sign_outs(app.handle());
                 workspaces::setup(app.handle())?;
                 plugin_scheduling::start(app.handle().clone());
                 updates::setup(app.handle());
@@ -323,6 +370,9 @@ pub fn run() {
 
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    native_smoke::sync::prepare_context(&mut context)
+        .expect("configure isolated synchronization smoke");
     #[cfg(target_os = "macos")]
     for window in &mut context.config_mut().app.windows {
         if window.label == "main" {
@@ -331,21 +381,21 @@ pub fn run() {
         }
     }
 
-    builder
-        .build(context)
-        .expect("could not run Situate")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { ref api, .. } = event {
-                lifecycle::exit_requested(app, api);
-            }
-            if matches!(event, tauri::RunEvent::Exit) {
-                diagnostics::shutdown(app);
-                #[cfg(desktop)]
-                app.state::<document_original::Copies>().clear();
-            }
-            #[cfg(feature = "native-smoke")]
-            if matches!(event, tauri::RunEvent::Exit) {
-                agent_e2e::cleanup_on_exit();
-            }
-        });
+    let app = builder.build(context).expect("could not run Situate");
+    #[cfg(target_os = "macos")]
+    let _wake = sync_account::setup::exchange::runtime::observe_wake(app.handle());
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { ref api, .. } = event {
+            lifecycle::exit_requested(app, api);
+        }
+        if matches!(event, tauri::RunEvent::Exit) {
+            diagnostics::shutdown(app);
+            #[cfg(desktop)]
+            app.state::<document_original::Copies>().clear();
+        }
+        #[cfg(feature = "native-smoke")]
+        if matches!(event, tauri::RunEvent::Exit) {
+            agent_e2e::cleanup_on_exit();
+        }
+    });
 }

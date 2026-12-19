@@ -1,0 +1,27 @@
+[[adr-0033]]
+= ADR-0033: Use HPKE for synchronization device grants
+:lang: en
+
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+Date:: 2026-11-25
+
+== Context
+
+Under link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013], account login alone does not decrypt workspace content. An authorized device can grant access to one workspace, and a user-held recovery key can recover that workspace independently. The service must not be able to substitute a device key and obtain usable content keys.
+
+== Decision
+
+Use the authenticated mode of https://www.rfc-editor.org/rfc/rfc9180.html[RFC 9180 HPKE] for device grants, with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305. Use a maintained implementation with published test vectors. The devices verify the pairing keys through a channel independent of the service. The receiving device authenticates the sender against the verified key, not a key supplied solely by the service. Bind the grant to the workspace, key generation, intended devices and pairing attempt. Workspace authorization and replay handling remain separate from HPKE.
+
+Generate a random content key and an independent high-entropy recovery secret on the client for each workspace. Derive a dedicated recovery wrapping key with https://www.rfc-editor.org/rfc/rfc5869.html[HKDF] and use authenticated encryption for the workspace content key, bound to the workspace and recovery generation. The service stores only the encrypted record. The recovery secret is not a user-chosen password and does not share any key with device grants or data encryption. Replacing recovery protection changes the current record, not the existing Git ciphertext. It does not revoke old copies or replace content-key rotation after device compromise.
+
+== Alternatives
+
+A https://noiseprotocol.org/noise.html[Noise] handshake supports interactive pairing and secure sessions. A one-message encrypted grant fits this design better: the service can deliver the grant after approval without maintaining a live session between devices. Raw X25519 plus a custom construction would leave Situate responsible for details HPKE already specifies. HPKE Base mode with recipient verification alone encrypts for the intended device but does not authenticate the granting device.
+
+== Verification and limits
+
+The choice of cryptographic building blocks is not a complete enrollment or recovery protocol. Specify and verify the pairing evidence, grant authorization, key storage and rotation, canonical bindings, replay handling and state transitions before production use. A new device without a trusted checkpoint cannot infer freshness from a valid ciphertext alone. Review those trust assumptions and have the full protocol independently reviewed before pilot use. See <<authorizing-a-synchronization-device>> and the <<synchronization-key-protocol-v1,proposed v1 protocol>>.

@@ -209,12 +209,15 @@ On macOS and Linux, run from the repository root:
 
 This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`, with `cargo run --locked --manifest-path Cargo.toml` from that directory so its pinned **Rust 1.98.1** toolchain applies. Install rustup first. The launcher resolves the checkout from its own location, so `node /path/to/checkout/tools/dev.mjs` also works from subdirectories. The binary can locate the checkout from a working directory inside it.
 
-- `c`: desktop client; `d`: [design workshop](design-workshop.md).
+- `C`: build and open a desktop client. Press it again to open another. `d`: [design workshop](design-workshop.md).
 - `t`: tests menu (`1`: changed unit tests, `2`: quick checks, `3`: selected suites with confirmation).
 - `a`: render and open architecture documentation.
 - `w`: build the website, serve the generated files locally and open the browser.
 - `r`: build the requirements viewer, serve the generated files locally and open the browser.
 - `v`: [review screenshot changes](#review-screenshot-changes) in the browser.
+- `S` (Shift+s): build and start the backend with this worktree's database.
+- `D` (Shift+d): open this worktree’s PostgreSQL database in DbGate once the backend is ready.
+- `B` (Shift+b): confirm deletion of that database, then build and start the backend with an empty replacement.
 - `R` (Shift+r): workflow menu (`1`: create a macOS GitHub Release, `2`: publish an exact GitHub Release, `3`: verify source, `4`: read-only retained artifacts and drafts).
 - `Tab`: switch focus; arrows or `j`/`k`: select or scroll.
 - `s`: stop; `Ctrl+r`: rerun; `e`: open results or process logs; `End`: follow output.
@@ -223,6 +226,19 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 - `q`: quit; confirm when tasks are still running.
 
 Click an action to run it, a run to inspect it, or the visible buttons to stop, rerun, switch results/logs, and confirm dialogs. The mouse wheel scrolls the pane under the pointer; scrolling logs pauses following until **Follow** is clicked. Process and application logs wrap to the pane width. Use the left and right arrow keys to scroll results horizontally. On narrow terminals, use **Actions** and **Output** to switch views. Dialog text scrolls with the wheel or Page Up/Down. On macOS, drag within the visible logs to select text, then click **Copy** to copy only the selection. The log view stays still during selection while tasks and log recording continue. **Esc**, a click, or scrolling clears the selection; changing views or resizing also clears it. **Cmd-C** copies if the terminal forwards it to the console. Most terminals also allow their native text selection with Shift held while dragging.
+
+Development and packaged clients ignore the synchronization pilot setting and local endpoint. To test the service with two clients, use the [native synchronization tests](testing.md#native-synchronization-journeys). To run the backend separately, start Docker with the Compose plugin, select a local Docker context and press `S`. This starts the sync API, PostgreSQL and Mailpit.
+
+[DbGate Community](https://github.com/dbgate/dbgate/tree/v7.3.7) opens the running database in your browser. Double-click a table to see its rows. For the full schema, choose **Add New → ER Diagram → Add all tables**. To see one table and its neighbors, right-click it and choose **Show diagram**. The connection defaults to read-only. The browser interface is available without a login on a random loopback port, so use it only on a trusted machine. Stop the DbGate run with `s` to close access without stopping the backend. Stopping the backend also removes DbGate.
+
+Select the backend run to see its live JSON logs, including debug events, in **Output**. Press `End` to follow the latest lines after scrolling back. See [listener events](../../services/backend/README.md#notification-stream) for notification stream diagnostics.
+
+Press `s` on the selected backend run to stop it. Both start actions build from the current checkout using Docker's build cache. They share one PostgreSQL volume per worktree on the selected Docker engine.
+
+- **Situate Backend** (`S`) keeps the database. If the schema is incompatible, startup stops without migrating or replacing it.
+- **Reset backend DB** (`B`) asks for confirmation, including on rerun. After a successful build, it permanently deletes the database, including all test accounts and synced copies, and starts with an empty database. The next `S` uses that new database.
+
+Stopping the backend or quitting the console removes its containers and network, not the database. Neither action deletes local workspace folders or desktop profiles. If shutdown was interrupted, the next start can remove stopped containers and their unused network from one verified run of this worktree. If startup still fails, [check the project in Docker](../../services/backend/README.md#local-development) before retrying. The stack uses Docker configuration from `HOME`; it does not load the checkout's `.env` or inherit shell credentials.
 
 Press `f` in the development console to open **Fixtures**. **New workspace → Full Workspace** creates a real workspace with completed onboarding, nested notes and tasks, three conversations, and enabled sample plugins. Open the long **Spring open day** conversation to test scrolling, or open **Garden board** to try a plugin view that reads from a sample calendar connection and document source. The samples run offline and need no accounts. The console prints the new workspace path without building or starting the desktop client. Start the client separately and open that folder in Situate.
 
@@ -239,13 +255,19 @@ Full Workspace also creates a sibling folder named `<workspace name> Documents`.
 
 **Existing workspace → Add chat draft** adds a new conversation with an unsent draft. Confirm the full path before writing. Close the workspace in every client first. If the workspace needs migration or has never been opened, open and close it normally before applying the fixture; the fixture runner does not migrate existing workspaces. Set `SITUATE_TEST_WORKSPACES_DIR` in the checkout’s private `.env` and restart the console to change the default from `~/Documents`. An exported value takes precedence; an empty value keeps the default. **Enter path** accepts a workspace outside that folder.
 
-Desktop development uses persistent, worktree-local app data under `client/.desktop-dev-data/`, separate from the installed application's data. Restarting the same checkout reuses it; another checkout starts with its own registry and settings. The development client does not copy workspaces, settings or recordings from the installed app. It can reuse [dictation model files](#local-dictation-models). Stop the checkout's desktop processes before deliberately removing this directory to reset development state. Development ports remain automatically assigned. On macOS, the running client appears in the Dock as `Situate - <branch>`, separate from the installed app. The local app bundle is under `client/target/desktop-dev/`. The desktop wrapper rejects custom Tauri `-c`/`--config` arguments so they cannot override the isolated data directory.
+The console uses the lowest free client number for each launch. Each client has its own persistent app data and sign-in under `client/.desktop-sync-dev-data/` (`primary`, `secondary`, then `client-3`, and so on). Closing one client leaves the others running. On macOS, the title and Dock show `Situate - <branch> (<number>)`, and the bundles live under `client/target/desktop-dev/`. A direct `cd client && npm run dev:client` launch keeps using `client/.desktop-dev-data/`. Both launchers can reuse [dictation model files](#local-dictation-models) without copying workspaces, settings or recordings from the installed app. Neither accepts custom Tauri `-c`/`--config` overrides.
 
 Application diagnostics come from the desktop client's existing JSONL files, discovered through a private per-launch manifest. Workshop runs have no native collector. Missing discovery does not confirm recording; unavailable storage/writer, malformed or unsupported records, and viewer-buffer evictions are shown separately. The viewer retains at most 3,000 records and 2 MiB of source record bytes, limits individual lines to 32 KiB, and never changes the diagnostic files. Pausing or filtering does not change native recording; files may rotate away while the view is paused.
 
 The console uses the Situate brand colors. Run `NO_COLOR=1 ./dev.sh` for a monochrome interface; keyboard and mouse controls remain available.
 
 Client actions use the [client setup prerequisites](../../client/README.md). If npm dependencies or the Tauri/Vite commands are missing, the console asks before running `npm ci --include=dev`, shows installation output, and starts the selected client only after successful setup. Setup cannot overlap a test run; SDKs and native toolchains still need to be installed separately. Tests use the [test suite prerequisites](testing.md#prerequisites). Documentation rendering requires Asciidoctor, plus `open` on macOS or `xdg-open` on Linux to open the result. Missing tools are reported in the selected run's output. Test profiles may install missing npm dependencies through the existing test runner.
+
+### Stable macOS development signatures
+
+To keep Keychain approvals across rebuilds, set `SITUATE_MACOS_DEV_SIGNING_IDENTITY` in the worktree’s private `.env` to the 40-character fingerprint of an installed **Apple Development** certificate. List the available identities with `security find-identity -v -p codesigning`. Both `C` and `npm run dev:client` use this setting at the next launch. An exported value overrides `.env`; an empty value keeps ad hoc signing. Do not use a distribution certificate for development builds.
+
+This keeps each client’s existing bundle ID and profile. macOS may still ask for access to an existing Keychain entry when it first sees the new signing identity. An unavailable certificate or a failed signature check stops the launch. The setting does not affect release builds.
 
 ### Review screenshot changes
 
@@ -308,7 +330,7 @@ The console keeps recent logs in memory, prevents conflicting client and test ru
 
 ### Local dictation models
 
-On macOS, desktop development (`c` in the console or `cd client && npm run dev:client`) looks for the pinned model revision in `~/Library/Application Support/com.getsituate.app/dictation` when you start the launcher. If any required file is missing or has the wrong size, the launcher uses `~/Library/Caches/Situate/Dictation` instead. Each worktree copies only the model files into its own app data and verifies their size and SHA-256 hashes. Recordings remain worktree-local. Verified files remain usable even if the source becomes unavailable.
+On macOS, desktop development (`C` in the console or `cd client && npm run dev:client`) looks for the pinned model revision in `~/Library/Application Support/com.getsituate.app/dictation` when you start the launcher. If any required file is missing or has the wrong size, the launcher uses `~/Library/Caches/Situate/Dictation` instead. Each worktree copies only the model files into its own app data and verifies their size and SHA-256 hashes. Recordings remain worktree-local. Verified files remain usable even if the source becomes unavailable.
 
 If the installed app does not have the model, you can populate the shared cache from a completed download in another checkout. Stop that checkout's client first, replace the example checkout path below, and copy only the revision directory, not recordings or other app data:
 

@@ -19,8 +19,11 @@ pub const LOG_LIMIT: usize = 3000;
 const RUN_LIMIT: usize = 24;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
+    Starting,
+    Ready,
     Running,
     Stopping,
+    Stopped,
     Passed,
     Failed,
     Cancelled,
@@ -29,6 +32,9 @@ pub enum Status {
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Starting => text::STARTING,
+            Self::Ready => text::READY,
+            Self::Stopped => text::STOPPED,
             Self::Running => text::RUNNING,
             Self::Stopping => text::STOPPING,
             Self::Passed => text::PASSED,
@@ -38,12 +44,16 @@ impl Status {
         }
     }
     pub fn active(self) -> bool {
-        matches!(self, Self::Running | Self::Stopping)
+        matches!(
+            self,
+            Self::Starting | Self::Ready | Self::Running | Self::Stopping
+        )
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dialog {
     Install(Task),
+    ResetDatabase,
     Tests,
     Fixtures,
     Releases,
@@ -59,6 +69,7 @@ pub struct Run {
     pub id: usize,
     pub task: Task,
     pub status: Status,
+    pub sync_endpoints: Option<crate::sync_service::Endpoints>,
     pub started: Instant,
     pub duration: Option<std::time::Duration>,
     pub code: Option<i32>,
@@ -89,11 +100,13 @@ impl Run {
     fn stop(&mut self) {
         if self.status.active() {
             self.status = Status::Stopping;
+            self.sync_endpoints = None;
             let _ = self.stop.send(true);
         }
     }
     pub(crate) fn finish(&mut self, outcome: Outcome) {
         self.preparing = false;
+        self.sync_endpoints = None;
         self.duration = Some(self.started.elapsed());
         self.code = outcome.code;
         let mut failed = !outcome.success();
@@ -109,8 +122,14 @@ impl Run {
                 }
             }
         }
+        let shutdown_unconfirmed = outcome.sync_shutdown_confirmed == Some(false);
+        let has_error = outcome.error.is_some() || shutdown_unconfirmed;
         if let Some(error) = outcome.error {
             self.log(error);
+        }
+        if shutdown_unconfirmed {
+            self.log(text::SYNC_SHUTDOWN_UNCONFIRMED.into());
+            failed = true;
         }
         if matches!(self.task, Task::Workflow(action) if action.writes())
             && (failed || outcome.cancelled)
@@ -120,7 +139,13 @@ impl Run {
             }
         }
         self.raw_report = outcome.report;
-        self.status = if outcome.cancelled {
+        self.status = if self.task.is_sync_service() && outcome.cancelled {
+            if has_error {
+                Status::Failed
+            } else {
+                Status::Stopped
+            }
+        } else if outcome.cancelled {
             Status::Cancelled
         } else if failed {
             Status::Failed
@@ -153,6 +178,7 @@ pub struct App {
     pub fixtures: crate::fixtures::Menu,
     pub historical_artifacts: String,
     pub quitting: bool,
+    sync_shutdown_unconfirmed: bool,
     inspect_run_id: Option<usize>,
     next_id: usize,
     tx: mpsc::Sender<Event>,
@@ -181,6 +207,7 @@ impl App {
             fixtures: crate::fixtures::Menu::default(),
             historical_artifacts: String::new(),
             quitting: false,
+            sync_shutdown_unconfirmed: false,
             inspect_run_id: None,
             next_id: 0,
         }
@@ -201,10 +228,20 @@ impl App {
     pub fn active(&self) -> bool {
         self.runs.iter().any(|r| r.status.active())
     }
+    pub fn sync_shutdown_unconfirmed(&self) -> bool {
+        self.sync_shutdown_unconfirmed
+            || self
+                .runs
+                .iter()
+                .any(|run| run.task.is_sync_service() && run.status.active())
+    }
     pub fn conflict(&self, task: Task) -> Option<&'static str> {
         for run in self.runs.iter().filter(|r| r.status.active()) {
-            if run.task == task {
+            if run.task == task && task != Task::Desktop {
                 return Some(text::DUPLICATE);
+            }
+            if run.task.is_sync_service() && task.is_sync_service() {
+                return Some(text::SYNC_ALREADY_RUNNING);
             }
             if (run.task.is_release() && (task.is_client() || task.is_test() || task.is_release()))
                 || (task.is_release() && (run.task.is_client() || run.task.is_test()))
@@ -243,12 +280,18 @@ impl App {
             self.notice = "Select a workflow and review its plan first.".into();
             return;
         }
-        if task.needs_client_dependencies() && !client_dependencies_ready(&self.root) {
+        let needs_install =
+            task.needs_client_dependencies() && !client_dependencies_ready(&self.root);
+        if task == Task::FreshSyncService || needs_install {
             self.notice.clear();
             if let Some(reason) = self.conflict(task) {
                 self.notice = reason.into();
             } else {
-                self.dialog = Some(Dialog::Install(task));
+                self.dialog = Some(if needs_install {
+                    Dialog::Install(task)
+                } else {
+                    Dialog::ResetDatabase
+                });
             }
             return;
         }
@@ -260,24 +303,55 @@ impl App {
             self.notice = reason.into();
             return;
         }
-        let mut spec = if install {
+        let mut spec = if task.is_sync_service() {
+            match crate::sync_service::prepare(&self.root, task == Task::FreshSyncService) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    self.notice = format!("{}: {error}", text::SYNC_PREPARE_FAILED);
+                    return;
+                }
+            }
+        } else if install {
             prepare_client(&self.root)
         } else {
             task.command(&self.root)
         };
+        if task == Task::DbGate {
+            let Some(endpoints) = self
+                .runs
+                .iter()
+                .filter(|run| run.task.is_sync_service() && run.status == Status::Ready)
+                .find_map(|run| run.sync_endpoints.as_ref())
+            else {
+                self.notice = text::DBGATE_NEEDS_BACKEND.into();
+                return;
+            };
+            spec.dbgate_target = Some(endpoints.dbgate_target.clone());
+        }
         let mut after_success = if install {
             Some(task.command(&self.root))
         } else {
             (task == Task::Docs).then(|| browser(&self.root))
         };
         let application_logs = if task == Task::Desktop {
+            let desktop = after_success.as_mut().unwrap_or(&mut spec);
+            match crate::desktop::Instance::reserve(&self.root) {
+                Ok(instance) => desktop.desktop = Some(instance.into()),
+                Err(error) => {
+                    self.notice = format!("{}: {error}", text::DESKTOP_PREPARE_FAILED);
+                    return;
+                }
+            }
+            desktop.desktop_sync = self.runs.iter().find_map(|run| {
+                if !run.task.is_sync_service() || run.status != Status::Ready {
+                    return None;
+                }
+                let endpoints = run.sync_endpoints.as_ref()?;
+                Some((endpoints.api.clone(), run.stop.subscribe()))
+            });
             match ApplicationLogs::new() {
                 Ok(logs) => {
-                    if let Some(next) = &mut after_success {
-                        next.diagnostics_manifest = Some(logs.manifest_path());
-                    } else {
-                        spec.diagnostics_manifest = Some(logs.manifest_path());
-                    }
+                    desktop.diagnostics_manifest = Some(logs.manifest_path());
                     Some(logs)
                 }
                 Err(_) => {
@@ -328,14 +402,26 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let (stop, stopped) = watch::channel(false);
-        let commands = std::iter::once(spec.clone())
-            .chain(after_success.iter().cloned())
+        let commands = std::iter::once(&spec)
+            .chain(after_success.iter())
+            .map(|command| {
+                let mut recorded = command.clone();
+                recorded.sync_service = None;
+                recorded.dbgate_target = None;
+                recorded.desktop = None;
+                recorded
+            })
             .collect();
         let worker = process::start(id, spec, after_success, self.tx.clone(), stopped);
         self.runs.push(Run {
             id,
             task,
-            status: Status::Running,
+            status: if task.is_sync_service() {
+                Status::Starting
+            } else {
+                Status::Running
+            },
+            sync_endpoints: None,
             started: Instant::now(),
             duration: None,
             code: None,
@@ -410,8 +496,27 @@ impl App {
                     self.log_view.discard(1);
                 }
             }
+            Event::SyncReady(id, endpoints) => {
+                if let Some(run) = self.runs.iter_mut().find(|r| r.id == id)
+                    && run.status == Status::Starting
+                {
+                    run.status = Status::Ready;
+                    run.sync_endpoints = Some(endpoints);
+                }
+            }
+            Event::SyncEnding(id) => {
+                if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
+                    run.status = Status::Stopping;
+                    run.sync_endpoints = None;
+                    run.stop.send_replace(true);
+                }
+            }
             Event::Finished(id, outcome) => {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
+                    if run.task.is_sync_service() && outcome.sync_shutdown_confirmed == Some(false)
+                    {
+                        self.sync_shutdown_unconfirmed = true;
+                    }
                     let action = match run.task {
                         Task::Workflow(action) => Some(action),
                         _ => None,
@@ -513,6 +618,10 @@ impl App {
                     self.dialog = None;
                     self.stop_all();
                 }
+                KeyCode::Char('y') if dialog == Dialog::ResetDatabase => {
+                    self.dialog = None;
+                    self.launch_with_setup(Task::FreshSyncService, false);
+                }
                 KeyCode::Char('y') if dialog == Dialog::Full => {
                     self.dialog = None;
                     self.launch(Task::Full);
@@ -585,7 +694,7 @@ impl App {
             }
             KeyCode::Char('i') => self.request_inspection(self.viewed_run().map(|run| run.id)),
             KeyCode::Char('q') => self.request_quit(),
-            KeyCode::Char('c') => self.launch(Task::Desktop),
+            KeyCode::Char('c' | 'C') => self.launch(Task::Desktop),
             KeyCode::Char('d') => self.launch(Task::Design),
             KeyCode::Char('w') => self.launch(Task::Website),
             KeyCode::Char('v') => self.launch(Task::ScreenshotReview),
@@ -598,6 +707,9 @@ impl App {
             }
             KeyCode::Char('t') => self.dialog = Some(Dialog::Tests),
             KeyCode::Char('f') => self.open_fixtures(),
+            KeyCode::Char('S') => self.launch(Task::SyncService),
+            KeyCode::Char('B') => self.launch(Task::FreshSyncService),
+            KeyCode::Char('D') => self.launch(Task::DbGate),
             KeyCode::Char('a') => self.launch(Task::Docs),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Tab => self.output_focus = !self.output_focus,
@@ -611,6 +723,9 @@ impl App {
                     5 => self.launch(Task::Requirements),
                     7 => self.open_fixtures(),
                     8 => self.launch(Task::ScreenshotReview),
+                    9 => self.launch(Task::SyncService),
+                    10 => self.launch(Task::FreshSyncService),
+                    11 => self.launch(Task::DbGate),
                     _ => {
                         self.notice.clear();
                         self.dialog = Some(Dialog::Releases);
@@ -718,6 +833,7 @@ pub(crate) mod tests {
             id: 0,
             task,
             status: Status::Running,
+            sync_endpoints: None,
             started: Instant::now(),
             duration: None,
             code: None,
@@ -736,12 +852,14 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn action_shortcuts_and_menu_entries_select_the_same_tasks() {
         for (index, shortcut, task) in [
-            (0, 'c', Task::Desktop),
             (2, 'a', Task::Docs),
             (3, 'd', Task::Design),
             (4, 'w', Task::Website),
             (5, 'r', Task::Requirements),
             (8, 'v', Task::ScreenshotReview),
+            (9, 'S', Task::SyncService),
+            (10, 'B', Task::FreshSyncService),
+            (11, 'D', Task::DbGate),
         ] {
             let mut app = app();
             app.runs.push(fake_run(task));
@@ -755,6 +873,17 @@ pub(crate) mod tests {
             assert_eq!(app.notice, text::DUPLICATE, "action {index}");
             assert_eq!(app.runs.len(), 1);
         }
+    }
+    #[tokio::test]
+    async fn dbgate_requires_a_ready_backend() {
+        let mut app = app();
+        app.key(key('D'));
+        assert_eq!(app.notice, text::DBGATE_NEEDS_BACKEND);
+        assert!(app.runs.is_empty());
+        app.runs.push(fake_run(Task::SyncService));
+        app.key(key('D'));
+        assert_eq!(app.notice, text::DBGATE_NEEDS_BACKEND);
+        assert_eq!(app.runs.len(), 1);
     }
     #[test]
     fn release_shortcut_uses_shift_and_retired_bindings_do_not_start_tasks() {
@@ -858,6 +987,7 @@ pub(crate) mod tests {
             std::fs::write(path, "fixture").unwrap();
         }
         app.runs.push(fake_run(Task::Desktop));
+        assert!(app.conflict(Task::Desktop).is_none());
         assert!(app.conflict(Task::Design).is_none());
         app.runs[0].preparing = true;
         assert_eq!(
@@ -885,10 +1015,10 @@ pub(crate) mod tests {
         assert!(app.follow);
     }
     #[tokio::test]
-    async fn prevents_duplicate_clients_tests_and_full_suite_resource_conflicts() {
+    async fn prevents_duplicate_workshops_and_test_resource_conflicts() {
         let mut app = app();
-        app.runs.push(fake_run(Task::Desktop));
-        assert_eq!(app.conflict(Task::Desktop), Some(text::DUPLICATE));
+        app.runs.push(fake_run(Task::Design));
+        assert_eq!(app.conflict(Task::Design), Some(text::DUPLICATE));
         assert_eq!(app.conflict(Task::Full), Some(text::FULL_CLIENT_CONFLICT));
         assert!(app.conflict(Task::Unit).is_none());
         app.runs[0].task = Task::Quick;
@@ -918,6 +1048,50 @@ pub(crate) mod tests {
             },
         ));
         assert_eq!(app.runs[0].status, Status::Cancelled);
+    }
+    #[tokio::test]
+    async fn sync_cleanup_warning_survives_other_runs() {
+        let mut app = app();
+        app.runs.push(fake_run(Task::SyncService));
+        app.event(Event::Finished(
+            0,
+            Outcome {
+                sync_shutdown_confirmed: Some(false),
+                ..Outcome::default()
+            },
+        ));
+        app.runs.clear();
+        assert!(app.sync_shutdown_unconfirmed());
+
+        app.runs.push(fake_run(Task::SyncService));
+        app.event(Event::Finished(
+            0,
+            Outcome {
+                error: Some("launcher could not start".into()),
+                ..Outcome::default()
+            },
+        ));
+        assert!(app.sync_shutdown_unconfirmed());
+        assert!(
+            !app.runs[0]
+                .logs
+                .iter()
+                .any(|line| line == text::SYNC_SHUTDOWN_UNCONFIRMED)
+        );
+
+        app.runs.push(fake_run(Task::SyncService));
+        app.runs[1].id = 1;
+        app.event(Event::Finished(
+            1,
+            Outcome {
+                code: Some(0),
+                cancelled: true,
+                sync_shutdown_confirmed: Some(true),
+                ..Outcome::default()
+            },
+        ));
+        assert!(app.sync_shutdown_unconfirmed());
+        assert_eq!(app.runs[1].status, Status::Stopped);
     }
     #[tokio::test]
     async fn bounded_logs_discard_old_lines() {

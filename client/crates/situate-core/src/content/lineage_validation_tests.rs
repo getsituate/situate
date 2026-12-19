@@ -196,7 +196,7 @@ fn missing_anchor_merge_and_oversized_envelope_never_return_a_path() {
     assert!(store.resolve_reference_path(&reference).is_err());
 }
 
-// A single pack preserves the full traversal boundary without thousands of
+// A single pack creates a long history without thousands of
 // individual object and reference flushes. Stored DEFLATE blocks need no codec.
 fn append_observation_pack(repo: &git2::Repository, count: usize) {
     let head = repo.head().unwrap();
@@ -256,6 +256,42 @@ fn append_observation_pack(repo: &git2::Repository, count: usize) {
 }
 
 #[test]
+fn conflict_planning_stops_at_the_common_revision_in_a_long_history() {
+    use crate::content::sync_conflicts::apply::retention::{addition, transitions};
+    use crate::sync_git_snapshot::ACTIVE_REF;
+    let dir = workspace();
+    let mut store = ContentStore::open(dir.path()).unwrap();
+    append_observation_pack(&store.repo, 100_095);
+    let common = store.repo.refname_to_id(ACTIVE_REF).unwrap();
+    let original = store.read_text("a.txt").unwrap();
+    store.save("a.txt", &original, "edited").unwrap();
+    let incoming = store.repo.refname_to_id(ACTIVE_REF).unwrap();
+
+    store
+        .repo
+        .reference(ACTIVE_REF, common, true, "branch")
+        .unwrap();
+    fs::write(dir.path().join("a.txt"), "original").unwrap();
+    store.create_text("ours.txt", "local").unwrap();
+    append_observation_pack(&store.repo, 10_005);
+    let local = store.repo.refname_to_id(ACTIVE_REF).unwrap();
+    for (a, b) in [(local, incoming), (incoming, local)] {
+        let plan =
+            crate::content::sync_conflicts::plan_conflicts(&store.repo, a, &store.repo, b).unwrap();
+        assert_eq!(plan.revisions.base, common);
+        assert_eq!(plan.entries.len(), 2);
+        assert!(!plan.requires_review());
+    }
+    store.save("a.txt", &original, "edited").unwrap();
+    let projected = store.repo.head().unwrap().peel_to_commit().unwrap();
+    let plan = transitions::plan(&store.repo, local, incoming).unwrap();
+    let (copies, writes) =
+        addition::replay(&store.repo, &plan, projected.tree_id(), "Copy", &[]).unwrap();
+    assert!(copies.is_empty());
+    assert_eq!(writes, ["a.txt"]);
+}
+
+#[test]
 fn packed_observations_preserve_valid_move_history() {
     let temp = workspace();
     let mut store = ContentStore::open(temp.path()).unwrap();
@@ -271,14 +307,38 @@ fn packed_observations_preserve_valid_move_history() {
 }
 
 #[test]
-fn traversal_limit_does_not_skip_a_decisive_move() {
+fn long_history_preserves_moves_deletions_and_exact_historical_references() {
     let temp = workspace();
     let mut store = ContentStore::open(temp.path()).unwrap();
+    fs::write(temp.path().join("removed.txt"), "removed").unwrap();
     let reference = store.capture_reference("test", "a.txt", None).unwrap();
+    let revision = store.repo.head().unwrap().target().unwrap().to_string();
+    store.delete_entry("removed.txt").unwrap();
+    let historical = ContentReference::Historical {
+        workspace_id: "test".into(),
+        path: "a.txt".into(),
+        revision: revision.clone(),
+    };
     store.move_entry("a.txt", "b.txt").unwrap();
-    append_observation_pack(&store.repo, MAX_COMMITS);
-    assert!(store.resolve_reference_path(&reference).is_err());
-    assert!(store.history().is_err());
+    fs::write(temp.path().join("a.txt"), "replacement").unwrap();
+    store.record_external_changes().unwrap();
+    let before = store.history().unwrap().len();
+    append_observation_pack(&store.repo, MAX_COMMITS + 1);
+    assert_eq!(store.history().unwrap().len(), before + MAX_COMMITS + 1);
+    assert_eq!(
+        store.resolved_revision_path("b.txt", &revision).unwrap(),
+        "a.txt"
+    );
+    let deleted = store.deleted_files().unwrap();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].path, "removed.txt");
+    assert_eq!(deleted[0].revision, revision);
+    assert_eq!(
+        store.resolve_reference_path(&reference).unwrap().as_deref(),
+        Some("b.txt")
+    );
+    store.delete_entry("b.txt").unwrap();
+    fs::write(temp.path().join("b.txt"), "reused").unwrap();
     store.record_external_changes().unwrap();
     assert!(matches!(
         store.create_text("later.txt", "later").unwrap(),
@@ -287,6 +347,134 @@ fn traversal_limit_does_not_skip_a_decisive_move() {
     drop(store);
     let store = ContentStore::open(temp.path()).unwrap();
     assert_eq!(store.read_text("later.txt").unwrap().text, "later");
+    assert_eq!(store.resolve_reference_path(&reference).unwrap(), None);
+    let deleted = store.deleted_files().unwrap();
+    assert_eq!(deleted.len(), 2);
+    assert_eq!(deleted[1].path, "removed.txt");
+    assert_eq!(deleted[0].path, "b.txt");
+    assert_eq!(
+        store.read_revision("b.txt", &deleted[0].revision).unwrap(),
+        b"original"
+    );
+    let (selected, path, version) = store.resolve_reference(&historical).unwrap().unwrap();
+    assert_eq!(selected, historical);
+    assert_eq!(path, "a.txt");
+    assert_eq!(version.revision, revision);
+    assert_eq!(version.text, "original");
+}
+
+#[test]
+fn single_reference_crosses_long_history_without_rebinding_a_deleted_neighbor() {
+    let temp = workspace();
+    fs::write(temp.path().join("neighbor.txt"), "original").unwrap();
+    let mut store = ContentStore::open(temp.path()).unwrap();
+    let live = store.capture_reference("test", "a.txt", None).unwrap();
+    let neighbor = store
+        .capture_reference("test", "neighbor.txt", None)
+        .unwrap();
+    store.delete_entry("neighbor.txt").unwrap();
+    fs::write(temp.path().join("neighbor.txt"), "original").unwrap();
+    store.record_external_changes().unwrap();
+    store.move_entry("a.txt", "moved.txt").unwrap();
+    // Put the move boundary and its completion in separate replay intervals.
+    let before = store.history().unwrap().len();
+    let revision = store.repo.head().unwrap().target().unwrap().to_string();
+    append_observation_pack(&store.repo, 100_095);
+    assert_eq!(store.history().unwrap().len(), before + 100_095);
+    assert_eq!(
+        store
+            .resolved_revision_path("moved.txt", &revision)
+            .unwrap(),
+        "moved.txt"
+    );
+    assert!(
+        store
+            .deleted_files()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.path == "neighbor.txt")
+    );
+    assert_eq!(
+        store.resolve_reference_path(&live).unwrap().as_deref(),
+        Some("moved.txt")
+    );
+    assert_eq!(store.resolve_reference_path(&neighbor).unwrap(), None);
+}
+
+#[test]
+fn reversing_a_directory_move_traces_all_children_across_long_history() {
+    let temp = workspace();
+    let folder = temp.path().join("folder");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("first.md"), "one").unwrap();
+    fs::write(folder.join("second.md"), "two").unwrap();
+    let mut store = ContentStore::open(temp.path()).unwrap();
+    store.move_entry("folder", "renamed").unwrap();
+    let revision = store.repo.head().unwrap().target().unwrap().to_string();
+    store.copy_entry("renamed", "copy").unwrap();
+    let copied = store.repo.head().unwrap().target().unwrap().to_string();
+    store.delete_entry("copy/second.md").unwrap();
+    store.move_entry("renamed/first.md", "aside.md").unwrap();
+    append_observation_pack(&store.repo, 100_095);
+    fs::write(temp.path().join("copy/second.md"), "two").unwrap();
+    store.record_external_changes().unwrap();
+    assert!(matches!(
+        store.reverse_entry_change("copy", &copied),
+        Err(ContentError::InvalidReview)
+    ));
+    assert_eq!(
+        fs::read(temp.path().join("copy/second.md")).unwrap(),
+        b"two"
+    );
+    store.move_entry("aside.md", "renamed/first.md").unwrap();
+    store.reverse_entry_change("renamed", &revision).unwrap();
+    assert_eq!(fs::read(folder.join("first.md")).unwrap(), b"one");
+    assert_eq!(fs::read(folder.join("second.md")).unwrap(), b"two");
+    assert!(!temp.path().join("renamed").exists());
+}
+
+#[test]
+fn invalid_move_evidence_behind_many_observations_is_not_skipped() {
+    let temp = workspace();
+    let mut store = ContentStore::open(temp.path()).unwrap();
+    let reference = store.capture_reference("test", "a.txt", None).unwrap();
+    store.move_entry("a.txt", "b.txt").unwrap();
+    rewrite_head(&store, |message| {
+        let boundary = store
+            .repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .parent_id(0)
+            .unwrap();
+        message.replace(&boundary.to_string(), &"a".repeat(40))
+    });
+    append_observation_pack(&store.repo, 2_049);
+    assert!(store.resolve_reference_path(&reference).is_err());
+}
+
+#[test]
+fn traversal_budgets_fail_closed_before_a_decisive_move() {
+    let temp = workspace();
+    let mut store = ContentStore::open(temp.path()).unwrap();
+    append_observation_pack(&store.repo, 3);
+    assert!(store.validated_history_with_budget(&mut 2).is_err());
+    let revision = store.record_external_changes().unwrap();
+    store.move_entry("a.txt", "b.txt").unwrap();
+    append_observation_pack(&store.repo, 3);
+    for (mut work, mut metadata) in [(2, usize::MAX), (usize::MAX, 1)] {
+        assert!(store.resolve_entry_path_with_budget(
+            "a.txt", &revision, false, &mut work, &mut metadata,
+        ).is_err());
+    }
+    assert_eq!(
+        store
+            .resolve_entry_path("a.txt", &revision, false)
+            .unwrap()
+            .as_deref(),
+        Some("b.txt")
+    );
 }
 
 #[test]

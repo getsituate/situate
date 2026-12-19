@@ -59,6 +59,8 @@ export interface ConversationSnapshot {
   position: number;
   record: ConversationRecord;
   messageEntryIds?: string[];
+  retainedRunId?: string | null;
+  replyEntryId?: string | null;
   selectedEntryId?: string | null;
   historyBefore?: string | null;
   messageOffset?: number;
@@ -137,7 +139,12 @@ export function readSnapshot(
       (offset) =>
         offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0),
     ) ||
-    [snapshot.selectedEntryId, snapshot.historyBefore].some(
+    [
+      snapshot.selectedEntryId,
+      snapshot.historyBefore,
+      snapshot.retainedRunId,
+      snapshot.replyEntryId,
+    ].some(
       (id) => id != null && (typeof id !== "string" || !id || id.length > 256),
     ) ||
     (snapshot.messageEntryIds !== undefined &&

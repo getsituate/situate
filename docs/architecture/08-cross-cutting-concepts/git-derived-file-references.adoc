@@ -12,6 +12,8 @@ A <<glossary-live-reference,live file reference>> selects current content throug
 Confirmed Situate-managed moves determine the file's current path; the anchor does not freeze its bytes.
 Markdown and other files use this same model, without embedded file UUIDs. Task UUIDs remain separate.
 
+<<adr-0031>> permits a simpler representation of future writes. Git rename detection alone cannot prove identity: removing a file and creating an unrelated file with the same bytes produces the same tree as moving it. Existing operation records remain authoritative for existing anchors.
+
 .Example of a live path reference
 [source,text]
 ----
@@ -126,12 +128,14 @@ Restoration creates a new file lineage and does not reactivate old live referenc
 
 Reconstruction must handle history order explicitly, not by timestamp order or an arbitrary walk through a Git DAG.
 Missing anchors, incomplete/shallow history, replaced ancestry, unsupported merges, ambiguous records and applicable continuity gaps yield an unresolved/unsupported result rather than a guessed path.
-The supported traversal is linear. Merge commits, shallow repositories, replacement refs and grafts are rejected rather than selecting an arbitrary parent; synchronization transport cannot pick a semantic winner.
+The first parent orders local operations. If a file anchor is reachable only through the second parent, the reader reconstructs moves, deletions and conflict copies relative to that parent. It checks the resolution against both inputs. For example, after a merge of A and B, a further offline edit based on B shares B with the merge, even when A is the first parent. If there are several incomparable best common ancestors, the reader refuses to choose one by timestamp or traversal order. A commit in the shared database is not necessarily a file revision: it must be reachable from a file history root. Arbitrary merges, shallow repositories, replacement refs and grafts are invalid.
 Even a historically resolved path still requires current workspace authorization, path checks and availability validation before reading or opening its contents.
 
 The defining invariant is that, for the same retained history and reference, cached and cache-free resolution agree.
 A fresh process receiving only a closed workspace's authoritative data can reproduce the result without another device's cache or filesystem inode numbers.
-Requests are bounded by 10,000 commits, 16 MiB of commit metadata and 100,000 changed-node work units.
+A live file history walks backwards from the current revision and stops at creation. A historical selection also follows later changes up to deletion. Neither query can infer continuity across an interrupted move.
+When resolving one anchored path, the reader keeps a bounded set of intermediate commit IDs, then follows changes in chronological order one group at a time. A group boundary cannot break a move or restart a deleted lineage.
+To reverse a directory change, the reader follows all original entries together through the same range. After 16 MiB of commit metadata or 100,000 work units, it yields and continues with the same paths and pending operation evidence. Each individual operation proof must fit within one step. If a single child was deleted and recreated, the reader refuses to reverse the directory change even when its bytes match.
 The work counter does not include every unchanged sibling entry inspected or hashed; it is not an aggregate entry-scan or execution-time guarantee.
 Each envelope is limited to 64 KiB; tree expansion and individual tree objects have separate depth, entry and byte limits.
 Exceeding a limit fails explicitly, never returning a partially resolved target.
@@ -140,7 +144,9 @@ These limits are safety bounds, not performance acceptance measurements.
 Workspace opening and <<glossary-operation-admission,Operation Admission>> for writes validate the current published Git state rather than replaying the entire history.
 Operation Admission accepts a validated request for execution; it is not a completion or durability acknowledgement.
 
-==== Normal write flow
+==== Structural changes and text edits
+
+A structural operation such as moving a folder uses two commits:
 
 . Validate the request and current source/destination state under the existing workspace ownership and operation-serialization boundary.
 . Durably retain the relevant pre-operation content and publish a same-tree boundary with the exact expected result before file publication exposes changed destination bytes. Failure before that synchronization leaves the mutation unstarted.
@@ -148,7 +154,9 @@ Operation Admission accepts a validated request for execution; it is not a compl
 . Validate filesystem postconditions and publish the matching result tree as the immediate completed child of the boundary. Separable external changes receive a subsequent independent observation. Acknowledgement follows the existing durability boundary, not merely commit-object creation.
 . Report completion. A failed acknowledgement does not turn a durably committed operation into an instruction to run the mutation again; reads reconstruct from Git.
 
-Text-file publication pins the staged file identity and rechecks replacement sources after flushing the boundary commit.
+An ordinary text edit uses one result commit instead of a boundary and a completion. Before replacing the file, the writer durably records the parent, expected tree and path in a local intent. The Git commit carries a `situate-write` header alongside the version 1 change record. The reader checks the path against the exact tree change.
+
+Text-file publication pins the staged file identity and rechecks replacement sources after flushing the boundary or intent.
 It verifies the published bytes, identity and mode through the current root-relative path.
 Creation and draft restoration retain no-clobber file publication. Failure after file publication retains the draft and reports the history/partial outcome.
 An unchanged save first settles prior pending evidence, verifies its retained Git association and current file identity, and synchronizes the file, parent directory and history before draft cleanup. It neither renames the file nor creates an empty action; cleanup failure remains distinct from history durability failure.
@@ -176,7 +184,9 @@ This does not require rewriting every conversation for each move, changing its c
 An absent completion record does not prove that the filesystem was untouched.
 A path can disappear and later be reused after an interrupted operation; uncertainty must survive subsequent history recording rather than silently rebinding an old reference.
 Any durable continuity boundary affecting future resolution belongs in Git and must survive cache deletion, copying and restart.
-The Git boundary itself detects unfinished work; there is no sidecar intent signal. Affected references crossing an unmatched boundary report uncertainty, not a confirmed deletion. This includes an unmatched `write` at the selected path, even with equal bytes or failure before file publication: a detected replacement cannot safely be forgotten after restart. A validated immediate write completion preserves ordinary live continuity. Before a new capture or mutation, the writer durably seals an unmatched head boundary with an interrupted observation. Resolution alone never performs this write.
+A single-commit edit leaves its intent until the result is durable. On restart only the exact matching first child of the recorded parent can confirm completion. Otherwise the writer preserves subsequent commits and records the interruption in Git before allowing another capture. It never replays the file replacement.
+
+For paired operations the Git boundary itself detects unfinished work. Affected references crossing an unmatched boundary report uncertainty, not a confirmed deletion. This includes an unmatched `write` at the selected path, even with equal bytes or failure before file publication: a detected replacement cannot safely be forgotten after restart. A validated immediate write completion preserves ordinary live continuity. Before a new capture or mutation, the writer durably seals an unmatched head boundary with an interrupted observation. Resolution alone never performs this write.
 If that observation cannot be recorded durably, capture and mutation remain unavailable. The original boundary continues to protect earlier references. An explicit new selection after sealing can capture a new anchor, but cannot repair older references implicitly.
 
 Newly observed changes may be preserved in history without guessing their origin.

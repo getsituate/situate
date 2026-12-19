@@ -254,9 +254,26 @@ impl RunKey {
     }
 }
 
+type ActiveRuns = std::sync::Arc<Mutex<HashMap<RunKey, Active>>>;
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(crate) struct TurnActivity(ActiveRuns);
+
+#[cfg(target_os = "macos")]
+impl TurnActivity {
+    pub(crate) fn idle(&self, scope: &str) -> bool {
+        self.0.try_lock().is_ok_and(|active| {
+            !active.iter().any(|(key, run)| {
+                key.scope == scope && !key.title && !key.conversation.is_empty() && !run.transient
+            })
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Ai {
-    active: Mutex<HashMap<RunKey, Active>>,
+    active: ActiveRuns,
     closing: Mutex<HashSet<String>>,
     rejected: Mutex<HashSet<(String, String)>>,
     credential_epochs: Mutex<HashMap<(String, String), u64>>,
@@ -267,6 +284,11 @@ pub struct Ai {
 }
 
 impl Ai {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn turn_activity(&self) -> TurnActivity {
+        TurnActivity(self.active.clone())
+    }
+
     // Queue this host's preparations; the filesystem lock still arbitrates other processes.
     async fn credential_guard(
         &self,
@@ -684,10 +706,15 @@ pub async fn ai_attachment_read(
     id: String,
 ) -> Result<AttachmentData, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::workspaces::with_open_storage(&app, window.label(), &scope, |location| {
-            let (reference, bytes) = local_storage(&app, location)?.read_attachment(&id)?;
-            Ok(AttachmentData { reference, bytes })
-        })
+        crate::workspaces::with_open_storage_without_sync_write(
+            &app,
+            window.label(),
+            &scope,
+            |location| {
+                let (reference, bytes) = local_storage(&app, location)?.read_attachment(&id)?;
+                Ok(AttachmentData { reference, bytes })
+            },
+        )
     })
     .await
     .map_err(|_| NETWORK_ERROR.to_owned())?
@@ -1575,7 +1602,7 @@ async fn conversation_storage_command<T: Send + 'static>(
     operation: impl FnOnce(&Storage) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::workspaces::with_open_storage(&app, window.label(), &scope, |location| {
+        let access = |location: &situate_core::workspaces::Location| {
             observed_conversation_storage(
                 &app,
                 window.label(),
@@ -1587,7 +1614,17 @@ async fn conversation_storage_command<T: Send + 'static>(
                 None,
                 operation,
             )
-        })
+        };
+        if save {
+            crate::workspaces::with_open_storage(&app, window.label(), &scope, access)
+        } else {
+            crate::workspaces::with_open_storage_without_sync_write(
+                &app,
+                window.label(),
+                &scope,
+                access,
+            )
+        }
     })
     .await
     .map_err(|_| "native.ai.conversation.storageUnavailable".to_owned())?
@@ -1601,11 +1638,33 @@ pub async fn ai_conversations(
     archived: Option<bool>,
     after: Option<situate_core::conversation_store::ConversationCursor>,
 ) -> Result<Vec<ConversationSummary>, String> {
-    conversation_storage_command(app, window, scope, false, move |storage| match archived {
-        Some(archived) => storage.list_conversation_navigation_page(archived, after),
-        None => storage.list_conversations_for_navigation(),
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspaces::with_navigation_storage(
+            &app,
+            window.label(),
+            &scope,
+            |location, cache| {
+                observed_conversation_storage(
+                    &app,
+                    window.label(),
+                    location,
+                    crate::diagnostics::OperationKind::Conversation {
+                        save: false,
+                        initiator: "user",
+                    },
+                    Some(cache),
+                    |storage| match archived {
+                        Some(archived) => {
+                            storage.list_conversation_navigation_page(archived, after)
+                        }
+                        None => storage.list_conversations_for_navigation(),
+                    },
+                )
+            },
+        )
     })
     .await
+    .map_err(|_| situate_core::ai_storage::CONVERSATION_STORAGE_UNAVAILABLE.to_owned())?
 }
 
 #[tauri::command]
@@ -1619,6 +1678,33 @@ pub async fn ai_conversation_title(
         Ok(storage
             .read_conversation_metadata(&conversation)?
             .map(|metadata| metadata.title))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_read_replies(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    entries: Vec<String>,
+) -> Result<Vec<String>, String> {
+    conversation_storage_command(app, window, scope, false, move |storage| {
+        storage.read_replies(entries)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_mark_reply_read(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    conversation: String,
+    entry: String,
+) -> Result<(), String> {
+    conversation_storage_command(app, window, scope, true, move |storage| {
+        storage.mark_reply_read(&conversation, &entry)
     })
     .await
 }
@@ -1696,24 +1782,34 @@ pub async fn ai_create_conversation(
         conversations::retain_stored_conversation(&app, &window, &scope, &authorization, &id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _admission = admission;
-        crate::workspaces::with_retained_session(&app, window.label(), &authorization, |location| {
-            let storage = local_storage(&app, location)?;
-            match initial {
-                Some(initial) => storage.create_conversation_with_draft(
-                    &id,
-                    &title,
-                    initial.draft,
-                    situate_core::conversation_runtime::Runtime {
-                        draft_attachments: initial.attachments,
-                        draft_references: initial.references,
-                        ..Default::default()
-                    },
-                    initial.development,
-                    initial.development_paused,
-                ),
-                None => storage.create_conversation(&id, &title),
-            }
-        })
+        let result = crate::workspaces::with_retained_session(
+            &app,
+            window.label(),
+            &authorization,
+            |location| {
+                let storage = local_storage(&app, location)?;
+                match initial {
+                    Some(initial) => storage.create_conversation_with_draft(
+                        &id,
+                        &title,
+                        initial.draft,
+                        situate_core::conversation_runtime::Runtime {
+                            draft_attachments: initial.attachments,
+                            draft_references: initial.references,
+                            ..Default::default()
+                        },
+                        initial.development,
+                        initial.development_paused,
+                    ),
+                    None => storage.create_conversation(&id, &title),
+                }
+            },
+        );
+        #[cfg(target_os = "macos")]
+        if result.is_ok() {
+            authorization.note_sync_change();
+        }
+        result
     })
     .await
     .map_err(|_| "native.ai.conversation.storageUnavailable".to_owned())?
@@ -2016,6 +2112,13 @@ mod transport_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn retain_turn(ai: &Ai, scope: &str, chat: &str) -> impl FnOnce() {
+        let key = RunKey::new(scope, chat);
+        ai.reserve(key.clone(), "run-1".into()).unwrap();
+        move || ai.end(&key, "run-1").unwrap()
+    }
 
     pub(crate) struct UpdateActivity<R: tauri::Runtime> {
         app: tauri::AppHandle<R>,

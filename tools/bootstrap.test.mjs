@@ -73,6 +73,29 @@ function checkWorkflowBootstrap(name, workflow) {
       continue;
     }
     assert.ok(steps, context);
+    if (name === "publish-backend-image.yml") {
+      assert.doesNotMatch(steps, /\b(?:node|npm|volta)\b/, context);
+      if (id === "verify") {
+        assert.match(
+          steps,
+          /name: Validate source[\s\S]*name: Validate publication environment[\s\S]*uses: actions\/checkout@[a-f0-9]{40}\n[\s\S]*persist-credentials: false[\s\S]*cargo test --locked/,
+          context,
+        );
+      } else {
+        assert.equal(id, "publish", context);
+        assert.doesNotMatch(
+          steps,
+          /actions\/checkout|docker (?:buildx )?build\b|^\s+cargo /m,
+          context,
+        );
+        assert.match(
+          steps,
+          /uses: actions\/download-artifact@[a-f0-9]{40}\n/,
+          context,
+        );
+      }
+      continue;
+    }
     if (name === "deploy-architecture.yml" && id === "deploy") {
       assert.match(steps, /^ {8}uses: actions\/deploy-pages@[a-f0-9]{40}$/m);
       assert.doesNotMatch(steps, /run:|actions\/checkout/);

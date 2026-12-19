@@ -163,7 +163,11 @@ fn migration_rewrites_the_active_revision_without_activating_editable_code() {
     .unwrap();
 
     let prepare = || {
-        situate_migrations::prepare_with_plugin_history(root, sources::migrate_manifest_revision)
+        situate_migrations::prepare_with_history(
+            root,
+            sources::migrate_manifest_revision,
+            crate::workspace_history::migrate,
+        )
     };
     let original_state = fs::read(&marker).unwrap();
     let error =
@@ -355,6 +359,339 @@ fn reads_never_initialize_and_dropped_sources_are_disabled() {
     );
     assert!(!root.path().join(".situate/plugin-state.json").exists());
     assert!(!root.path().join(".situate/plugin-state.lock").exists());
+}
+
+#[test]
+fn inspection_leaves_legacy_preparation_to_the_writer_and_shares_pinned_history_reads() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let package = root.join(".situate/plugins/sample");
+    assert!(inspect(root).unwrap().is_none());
+    assert!(!package.join(".runtime").exists());
+
+    set_enabled(
+        root,
+        "sample",
+        true,
+        list(root).unwrap().revision.as_deref(),
+    )
+    .unwrap();
+    let state = package.join(".runtime/runtime-state.json");
+    let legacy = fs::read(&state).unwrap();
+    assert!(inspect(root).unwrap().is_none());
+    assert_eq!(fs::read(&state).unwrap(), legacy);
+    assert!(!package.join(".situate/history.git").exists());
+
+    let listing =
+        prepare_with_write_marker(root, || assert_eq!(fs::read(&state).unwrap(), legacy)).unwrap();
+    let revision = listing.plugins[0].revision.as_deref().unwrap();
+    let state_bytes = fs::read(&state).unwrap();
+    let history =
+        crate::content::RevisionReader::open(&package.join("code"), &package.join(".situate"))
+            .unwrap();
+    let observed = inspect(root).unwrap().unwrap();
+    assert!(observed.plugins[0].enabled);
+    assert_eq!(observed.plugins[0].revision.as_deref(), Some(revision));
+    assert_eq!(
+        history.read("skill.md", revision, 128).unwrap(),
+        b"# Sample skill"
+    );
+    assert_eq!(fs::read(&state).unwrap(), state_bytes);
+    prepare_with_write_marker(root, || panic!("a prepared inventory marked a write")).unwrap();
+    drop(history);
+    let writer = crate::content::ContentStore::open_existing_history(
+        &package.join("code"),
+        &package.join(".situate"),
+    )
+    .unwrap();
+    assert_eq!(inspect(root).unwrap_err(), "native.plugins.stateBusy");
+    drop(writer);
+    assert!(inspect(root).unwrap().unwrap().plugins[0].enabled);
+}
+
+// Version 1 package state and publication receipt as written by v2026.12.25.
+fn released_activation(root: &Path) -> (String, Vec<u8>, Vec<u8>) {
+    let checked = sources::snapshot(root, "sample").unwrap();
+    let marker = root.join(".situate/plugins/sample/.runtime");
+    let attempt = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let state = json!({
+        "version": 1,
+        "generation": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "plugins": [{
+            "id": "sample", "enabled": true, "incarnation": checked.incarnation,
+            "revision": checked.revision,
+        }],
+        "publication": attempt,
+    })
+    .to_string()
+    .into_bytes();
+    let receipt = json!({"attempt":attempt,"status":"published"})
+        .to_string()
+        .into_bytes();
+    fs::write(marker.join(folder::STATE), &state).unwrap();
+    fs::write(
+        marker.join(format!("plugin-publication-{attempt}.json")),
+        &receipt,
+    )
+    .unwrap();
+    (attempt.into(), state, receipt)
+}
+
+#[test]
+fn device_activation_resumes_migration_without_copying_execution_to_another_profile() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let first = temporary();
+    let second = temporary();
+    let (attempt, state, receipt) = released_activation(root);
+    let source = root.join(".situate/plugins/sample/.runtime");
+    let portable = crate::sync_portable_plugins::capture_portable(root).unwrap();
+
+    publication::inject_failure("activation-before-retire");
+    assert_eq!(
+        device_activation::DeviceActivation::prepare_upgrade(root, first.path())
+            .err()
+            .unwrap(),
+        "native.plugins.stateOutcomeUnknown"
+    );
+    assert!(device_activation::DeviceActivation::prepare(root, first.path()).is_err());
+    assert_eq!(fs::read(source.join(folder::STATE)).unwrap(), state);
+    assert_eq!(
+        fs::read(source.join(format!("plugin-publication-{attempt}.json"))).unwrap(),
+        receipt
+    );
+
+    let activation =
+        device_activation::DeviceActivation::prepare_upgrade(root, first.path()).unwrap();
+    assert!(check_enabled(root, "sample").is_ok());
+    assert_eq!(
+        publication::status(root, &attempt).unwrap().status,
+        publication::PublicationStatus::Published
+    );
+    assert!(!source.join(folder::STATE).exists());
+    assert!(
+        !source
+            .join(format!("plugin-publication-{attempt}.json"))
+            .exists()
+    );
+    assert_eq!(
+        crate::sync_portable_plugins::capture(root).unwrap(),
+        portable
+    );
+    drop(activation);
+
+    let other = device_activation::DeviceActivation::prepare(root, second.path()).unwrap();
+    assert_eq!(
+        check_enabled(root, "sample").unwrap_err(),
+        "native.plugins.disabled"
+    );
+    assert!(publication::current(root).unwrap().is_none());
+    drop(other);
+
+    let _reopened = device_activation::DeviceActivation::prepare(root, first.path()).unwrap();
+    assert!(check_enabled(root, "sample").is_ok());
+    let listing = list(root).unwrap();
+    set_enabled(root, "sample", false, listing.revision.as_deref()).unwrap();
+    assert_eq!(
+        check_enabled(root, "sample").unwrap_err(),
+        "native.plugins.disabled"
+    );
+    assert_eq!(
+        crate::sync_portable_plugins::capture_portable(root).unwrap(),
+        portable
+    );
+}
+
+fn copy_directory(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let destination = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &destination);
+        } else {
+            fs::copy(entry.path(), destination).unwrap();
+        }
+    }
+}
+
+#[test]
+fn copying_before_or_after_upgrade_never_authorizes_a_plugin_in_the_same_profile() {
+    use device_activation::DeviceActivation;
+    let original = fixture();
+    let profile = temporary();
+    let root = original.path();
+    let (attempt, _, _) = released_activation(root);
+    let metadata = root.join(".situate/plugins/sample/.runtime");
+    fs::write(metadata.join("credential-migration"), "pending").unwrap();
+    fs::write(metadata.join("credentials.json"), "sealed").unwrap();
+    let legacy_copy = temporary();
+    copy_directory(root, legacy_copy.path());
+
+    let guard = DeviceActivation::prepare_upgrade(root, profile.path()).unwrap();
+    assert!(check_enabled(root, "sample").is_ok());
+    assert_eq!(credentials::pending_migration(root).unwrap(), ["sample"]);
+    assert!(!metadata.join("credential-migration").exists());
+    assert!(!metadata.join("credentials.json").exists());
+    credentials::finish_migration(root, "sample").unwrap();
+    assert!(!metadata.join("credential-migration").exists());
+    drop(guard);
+
+    let upgraded_copy = temporary();
+    copy_directory(root, upgraded_copy.path());
+    for copy in [legacy_copy, upgraded_copy] {
+        for _ in 0..2 {
+            let _guard = DeviceActivation::prepare(copy.path(), profile.path()).unwrap();
+            assert_eq!(
+                check_enabled(copy.path(), "sample").unwrap_err(),
+                "native.plugins.disabled"
+            );
+            assert!(publication::status(copy.path(), &attempt).is_err());
+            assert!(
+                credentials::pending_migration(copy.path())
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                !copy
+                    .path()
+                    .join(".situate/plugins/sample/.runtime/runtime-state.json")
+                    .exists()
+            );
+        }
+    }
+    let _guard = DeviceActivation::prepare(root, profile.path()).unwrap();
+    assert!(check_enabled(root, "sample").is_ok());
+    assert!(credentials::pending_migration(root).unwrap().is_empty());
+}
+
+#[test]
+fn scheduling_upgrade_retains_local_names_and_defaults_but_only_copies_assignments_and_history() {
+    use device_activation::DeviceActivation;
+    use scheduling::store::*;
+    use uuid::Uuid;
+
+    let original = fixture();
+    let root = original.path();
+    let profile = temporary();
+    let revision = sources::snapshot(root, "sample").unwrap().revision;
+    let device = Device {
+        id: Uuid::from_u128(1),
+        name: "Desktop".into(),
+        fields: [("future".into(), json!(true))].into(),
+    };
+    let origin = ActivationOrigin {
+        device: device.id,
+        time_zone: Some("Europe/Berlin".into()),
+    };
+    register_device(root, &device).unwrap();
+    remember_activation(root, "sample", &revision, &origin).unwrap();
+    let rule = scheduling::Rule::Once { at: 2000 };
+    let schedule = Schedule {
+        definition: scheduling::Definition {
+            id: "daily".into(),
+            title: "Report".into(),
+            description: String::new(),
+            rule: rule.clone(),
+            catch_up: scheduling::CatchUp::Skip,
+            allow_multiple_devices: false,
+            action: scheduling::Action::Agent {
+                prompt: "Write a report".into(),
+            },
+        },
+        rule,
+        paused: false,
+        withdrawn: false,
+        selected: [(device.id, 1000)].into(),
+        epoch: Uuid::new_v4(),
+    };
+    let stream = Stream::manual(Uuid::from_u128(2));
+    let mut history = Progress::default();
+    history.advance(
+        schedule.epoch,
+        Run {
+            due: 1200,
+            status: Status::Completed,
+            conversation: None,
+        },
+    );
+    let definitions = [("daily".into(), schedule)].into();
+    save_schedules(root, "sample", &definitions).unwrap();
+    save_progress(root, "sample", "daily", stream, &history).unwrap();
+
+    let roster = root.join(".situate/schedule-devices");
+    let origins = root.join(".situate/plugins/sample/.runtime/schedule-origins");
+    publication::inject_failure("activation-before-retire");
+    assert!(DeviceActivation::prepare_upgrade(root, profile.path()).is_err());
+    assert!(roster.join(format!("{}.json", device.id)).is_file());
+    assert!(origins.join(format!("{revision}.json")).is_file());
+    let guard = DeviceActivation::prepare_upgrade(root, profile.path()).unwrap();
+    assert!(!roster.exists());
+    assert!(!origins.exists());
+    let mut renamed = device.clone();
+    renamed.name = "Studio".into();
+    renamed.fields.clear();
+    register_device(root, &renamed).unwrap();
+    renamed.fields = device.fields;
+    remember_activation(root, "sample", &"f".repeat(40), &origin).unwrap();
+    assert!(!roster.exists());
+    assert!(!origins.exists());
+    drop(guard);
+
+    let copy = temporary();
+    copy_directory(root, copy.path());
+    let _copy_guard = DeviceActivation::prepare(copy.path(), profile.path()).unwrap();
+    assert!(
+        activation_origin(copy.path(), "sample", &revision)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(schedules(copy.path(), "sample").unwrap(), definitions);
+    assert_eq!(
+        progress(copy.path(), "sample", "daily", stream).unwrap(),
+        history
+    );
+    let known = devices(copy.path()).unwrap();
+    assert_eq!(
+        known.iter().map(|d| d.id).collect::<Vec<_>>(),
+        [device.id, stream.device]
+    );
+    assert!(
+        known
+            .iter()
+            .all(|d| d.name == d.id.to_string() && d.fields.is_empty())
+    );
+
+    let _guard = DeviceActivation::prepare(root, profile.path()).unwrap();
+    assert_eq!(
+        activation_origin(root, "sample", &revision).unwrap(),
+        Some(origin)
+    );
+    assert!(devices(root).unwrap().contains(&renamed));
+}
+
+#[test]
+fn migration_preserves_both_versions_if_legacy_bytes_changed_after_copy() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let data = temporary();
+    let (_, state, _) = released_activation(root);
+    publication::inject_failure("activation-before-retire");
+    assert!(device_activation::DeviceActivation::prepare_upgrade(root, data.path()).is_err());
+    let path = root
+        .join(".situate/plugins/sample/.runtime")
+        .join(folder::STATE);
+    let mut changed: serde_json::Value = serde_json::from_slice(&state).unwrap();
+    changed["plugins"][0]["enabled"] = json!(false);
+    let changed = changed.to_string().into_bytes();
+    fs::write(&path, &changed).unwrap();
+    assert_eq!(
+        device_activation::DeviceActivation::prepare_upgrade(root, data.path())
+            .err()
+            .unwrap(),
+        CONFLICT
+    );
+    assert_eq!(fs::read(path).unwrap(), changed);
 }
 
 #[test]

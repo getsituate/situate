@@ -9,9 +9,8 @@ ifndef::architecture-docs-root[]
 :architecture-docs-root: ..
 endif::[]
 
-Status:: proposed
+Status:: accepted; separate export inventory and linear active history superseded by link:{architecture-docs-root}/09-architecture-decisions/ADR-0031-one-git-history-per-workspace.adoc[ADR-0031]
 Date:: 2026-11-12
-Implementation:: Not implemented; cryptographic construction, cross-device reconciliation and native feasibility remain unverified
 
 == Context
 
@@ -21,17 +20,18 @@ Device-local AI settings and provider credentials are excluded from transfer.
 
 An ordinary Git smart server needs access to repository objects to construct fetch packs. A service unable to inspect plaintext cannot perform that negotiation and pack construction in the ordinary way.
 Repeated complete snapshots can retransmit unchanged content and history, while copying live mutable internals does not itself produce a consistent snapshot.
-Implementation and operational complexity must fit one developer and operator. The transport is not available in the macOS or Windows apps or the iOS beta.
+Implementation and operational complexity must fit one developer and operator. The desktop design must support cross-platform synchronization under link:{architecture-repository-root}/requirements/data/requirements/REQ-0012-platform-availability.md[REQ-0012]; mobile synchronization qualification remains deferred.
 
-== Proposed decision
+== Decision
 
-Use client-built incremental Git packs and encrypted indexes for the official transport.
-Clients construct and compress packs before encrypting them. Encrypted indexes identify the contained objects and required dependencies for authorized receiving clients.
-The service stores ciphertext and manages authorization and publication without traversing the plaintext Git graph or merging content.
+Use client-built incremental Git packs and encrypted revision manifests for the official transport.
+Clients construct and compress packs before encrypting them. Use ordinary Git packfiles for the object payload. An encrypted, versioned manifest names the revision's required payloads, repository roots, and dependencies, including both the active linear history and separately retained merge refs. The receiver builds local Git pack indexes; transfer indexes or object inventories are added only if needed for selecting missing objects.
+For initial replication, prefer several independently importable packs to one large pack. For updates, omit objects the receiver is known to have. Start with packs that do not require external delta bases; omitting known objects is distinct from delta-compressing against them. Consider thin packs later if the bandwidth saved justifies negotiating and verifying external bases.
+Authenticate each resumable transfer unit in its workspace and revision context. Do not activate a revision until all required units and the reconstructed history have passed validation. The service stores ciphertext and manages authorization and publication without traversing the plaintext Git graph or merging content.
 The Application Core retains validation, reconciliation and recovery responsibilities through the replaceable Sync Transport interface.
 
 The rationale is to reuse Git's existing histories, object representation, compression and deltas while avoiding complete workspace uploads for every change.
-The trade-off is ownership of encrypted indexes, dependency handling and a secure publication and key protocol rather than reliance on an ordinary Git server.
+The trade-off is ownership of encrypted manifests, dependency handling and a secure publication and key protocol rather than reliance on an ordinary Git server.
 
 == Alternatives
 
@@ -42,36 +42,38 @@ The trade-off is ownership of encrypted indexes, dependency handling and a secur
 |Existing object negotiation and reference-update protocols.
 |Violates the official service's operator-decryption prohibition. TLS and server-disk encryption do not remove operator access.
 |Encrypted complete snapshots
-|Simpler transfer representation and useful as a prototype baseline.
+|Simpler transfer representation; no incremental pack inventory.
 |Repeated snapshots can retransmit unchanged content and history. Copying live mutable internals does not itself produce a consistent snapshot.
-|Client-encrypted incremental Git packs (proposed)
+|Client-encrypted incremental Git packs (selected)
 |Reuse Git objects, compression and deltas while retaining local merge ownership.
-|Requires encrypted indexes, bounded dependency handling, durable publication and a reviewed key protocol.
+|Requires encrypted manifests, bounded dependency handling, durable publication and a reviewed key protocol.
 |Existing encrypted Git platform
 |May reduce custom protocol work.
-|Mobile embedding, workspace-scoped grants, account-wide recovery and operational complexity still need evaluation; an existing platform is not evidence of fit or security for Situate.
+|Mobile embedding, workspace-scoped grants, workspace-scoped recovery and operational complexity still need evaluation; an existing platform is not evidence of fit or security for Situate.
 |===
 
 == Consequences and limits
 
 * Returning devices could retrieve missing packs rather than complete workspace snapshots. A new device still needs the required content and retained history; incremental does not mean byte-minimal for every device.
 * Clients must validate dependency closure and imported history. The server cannot independently verify encrypted Git completeness or a client's claimed uncompressed content size.
-* Pack, index and dependency growth require measurements on macOS; iOS measurements are deferred. Thin packs and later pack compaction are optional optimizations, not prerequisites for this direction.
-* The current core's merge and file-reference limitations remain unresolved. This proposal does not select merge semantics or permit guessed continuity or automatic replay of interrupted file mutations under ADR-0010 and ADR-0012.
+* Pack sizing trades transfer efficiency against memory, temporary storage and retry volume. Measure limits on macOS and Windows, including a single object larger than the target pack size. A target pack size is not a hard bound on accepted objects. <<synchronization-key-protocol-v1,The proposed v1 protocol>> specifies encrypted framing. Native resource limits and the treatment of oversized objects still need qualification.
+* The current core's merge and file-reference limitations remain unresolved. This decision does not select merge semantics or permit guessed continuity or automatic replay of interrupted file mutations under ADR-0010 and ADR-0012.
 * Published data formats remain subject to REQ-0069 and REQ-0070, including supported compatibility, tested migrations and any explicitly approved format-specific exception. Choosing a transport does not waive those policies.
 
 The decision scope is transport representation only, not a finalized cryptographic suite, key hierarchy, enrollment/recovery protocol, conversation reconciliation rule, hosting stack or network encoding.
-It does not establish service API compatibility, pricing, capacity, availability or recovery-time commitments, and does not imply ordinary Git remote-helper compatibility.
-The proposed conversation-tree model remains a separate open design question.
+It does not establish service API compatibility, pricing, capacity, availability or recovery-time commitments, and does not imply ordinary Git remote-helper compatibility. See <<adr-0032>> for the selected hosting environment and <<adr-0033>> for the separate selection of cryptographic building blocks.
+Conversation reconciliation is defined separately in the encrypted synchronization concept.
 
 == Related design and verification
 
-The link:{architecture-docs-root}/index.adoc#encrypted-git-synchronization[encrypted synchronization concept] describes candidate publication boundaries, protection rules, conversation branching and the unresolved evidence needed for integration, account recovery, resource control and deletion-safe restoration.
-Before a detailed implementation commitment, resolve merge-aware operation/reference semantics, component export ancestry and reconciliation, and account recovery across partial workspace grants.
+The link:{architecture-docs-root}/index.adoc#encrypted-git-synchronization[encrypted synchronization concept] describes publication, protection rules, conversation branching and the checks required for integration, recovery and resource control.
+Before exchanging user workspaces, specify merge-aware reference handling, export ancestry and reconciliation, and workspace-scoped enrollment, recovery and revocation.
 Cryptographic review, native resource measurements, interruption tests and restoration tests are still needed after a design is chosen.
-Acceptance of this transport proposal would not establish successful implementation or security verification.
 
 == Technical references
 
 * https://git-scm.com/docs/gitprotocol-pack[Git pack transfer protocol]
-* https://git-scm.com/docs/pack-format[Git pack format]
+* https://git-scm.com/docs/pack-format[Git pack format and external delta bases]
+* https://git-scm.com/docs/git-pack-objects[Git pack sizing and pack construction]
+* https://git-scm.com/docs/gitformat-bundle[Git bundle format and prerequisites]
+* https://git-scm.com/docs/git-index-pack[Git pack indexing and validation]

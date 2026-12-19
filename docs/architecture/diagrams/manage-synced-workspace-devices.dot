@@ -1,0 +1,21 @@
+digraph ManageSyncedWorkspaceDevices {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  account [label="Choose a Situate account\nOpen Signed-in devices"];
+  select [label="Select another sign-in"];
+  review [label="Pause sync for all workspaces\nof this account on that device?", shape=diamond];
+  cancel [label="Keep the session"];
+  end [label="End only the reviewed session"];
+  ended [label="Session ended\nLocal files stay on the device", fillcolor="#eee7f9", color="#6232bc"];
+  changed [label="Refresh the list\nKeep any newer sign-in"];
+  check [label="Check the original session\nbefore reporting the result"];
+
+  account -> select -> review;
+  review -> cancel [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Cancel</TD></TR></TABLE>>];
+  review -> end [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Confirm</TD></TR></TABLE>>];
+  end -> ended [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Confirmed</TD></TR></TABLE>>];
+  end -> changed [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>No longer matches</TD></TR></TABLE>>];
+  end -> check [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Reply lost</TD></TR></TABLE>>];
+}

@@ -1,0 +1,15 @@
+digraph ReviewSyncConflicts {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  retained [label="Both versions saved"];
+  notice [label="Show the two filenames"];
+  sync [label="Continue synchronization", fillcolor="#eee7f9", color="#6232bc"];
+  compare [label="Compare files later"];
+  reconcile [label="Reconcile if needed"];
+
+  retained -> notice -> compare -> reconcile;
+  retained -> sync;
+  { rank=same; notice; sync; }
+}

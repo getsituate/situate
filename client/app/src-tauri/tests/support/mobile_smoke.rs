@@ -469,8 +469,8 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
         .join(".situate/native-conversation-compatibility.json")
         .exists()
         || regular(&root.join(".situate/opaque-state.json"), 4096)? != RELEASE_OPAQUE
-        || marker(&root.join(".situate/migrations.json"))?["lastAppliedMigration"] != 3
-        || marker(&root.join(".situate/migrations.json"))?["minimumReaderEpoch"] != 3
+        || marker(&root.join(".situate/migrations.json"))?["lastAppliedMigration"] != 4
+        || marker(&root.join(".situate/migrations.json"))?["minimumReaderEpoch"] != 4
         || !context.entries.iter().any(|entry| {
             entry.kind == "legacy"
                 && entry.data["field"] == "nativeFixtureOpaque"

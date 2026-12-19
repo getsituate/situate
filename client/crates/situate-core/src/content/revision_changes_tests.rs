@@ -133,6 +133,15 @@ fn internal_metadata_is_not_exposed_as_user_file_changes() {
         .repo
         .commit(None, &author, &author, &message, &tree, &[&parent])
         .unwrap();
+    assert!(
+        store
+            .changes_between_revisions(&parent.id().to_string(), &after.to_string())
+            .is_err()
+    );
+    store
+        .repo
+        .reference_matching("refs/heads/main", after, true, parent.id(), "Observe files")
+        .unwrap();
     assert_eq!(
         store
             .changes_between_revisions(&parent.id().to_string(), &after.to_string())

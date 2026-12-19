@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-close-checkpoint",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "The close check applies only to the experimental synchronization pilot."
+}

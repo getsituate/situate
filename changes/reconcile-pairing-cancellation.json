@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "reconcile-pairing-cancellation",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Resolve interrupted native pairing attempts without resending admission after the comparison."
+}

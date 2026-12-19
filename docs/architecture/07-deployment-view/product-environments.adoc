@@ -30,9 +30,9 @@ Optional service rows describe required boundaries, not an operational service i
 |A local process, self-hosted system or remote provider selected for that workspace on that device.
 |The endpoint remains outside Situate's product boundary, even on the same device. Native adapters communicate with it; the frontend does not take custody of provider credentials.
 
-|Situate Synchronization Service (optional)
-|Situate-operated EU-hosted infrastructure; concrete topology remains unspecified.
-|Exchanges end-to-end encrypted workspace data between the user's devices. Neither service nor operator may decrypt content. Versioning, merging and recovery remain client responsibilities.
+|Situate Backend (planned hosted placement)
+|One Rust application packaged as a Docker image. The hosted design places it in a separate container in the existing Situate-operated EU Hetzner environment; see <<synchronization-service-deployment>>.
+|Synchronization exchanges end-to-end encrypted workspace data. Neither service nor operator may decrypt it. The deferred plugin marketplace shares the planned deployment, not synchronization's data or authorization.
 
 |Situate AI Router (optional)
 |Situate-operated EU-hosted infrastructure; concrete topology remains unspecified.
@@ -46,7 +46,6 @@ Optional service rows describe required boundaries, not an operational service i
 The native conversation owner requests model work through link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-model-access[Model Access], an internal host capability.
 Native adapters perform link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-provider-transport[Provider Transport]: authentication, requests and streamed responses to the selected endpoint.
 See link:{architecture-repository-root}/requirements/data/requirements/REQ-0015-connect-user-provided-models.md[REQ-0015], link:{architecture-repository-root}/requirements/data/requirements/REQ-0016-managed-ai-access.md[REQ-0016] and link:{architecture-repository-root}/requirements/data/foundations.md#hosting-and-data-processing[hosting and processing constraints].
-Synchronization placement follows link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013]; no service topology is selected here.
 
 ==== Storage and configuration boundaries
 
@@ -62,6 +61,10 @@ Synchronization placement follows link:{architecture-repository-root}/requiremen
 |`.situate/conversations/<id>/history.jsonl` and `metadata.json` inside the owning workspace.
 |Portable saved history, branch ancestry and selected entry; no separate pending-state file. Execution handles and unsaved drafts remain in memory. Closed-workspace copying includes conversation directories and existing attachment storage; it does not restore a running agent. See <<conversation-format-safety>>.
 
+|Installation-specific state
+|The local application profile, outside the workspace.
+|Plugin activation, scheduling device registrations, private conversation details, layout, sync bindings and verification records do not travel with a folder copy. The destination can rebuild its own navigation index. See <<adr-0034>>.
+
 |Operational AI settings and credentials
 |Outside the portable workspace, scoped to workspace and device; provider secrets use OS secure storage.
 |No synchronization mode, workspace copy or restoration transfers these settings. A local association with the authorized workspace location, the link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-device-local-workspace-namespace[Device-local Workspace Namespace], is not a portable credential grant.
@@ -75,5 +78,5 @@ A portable link:{architecture-repository-root}/docs/architecture/index.adoc#glos
 The native host separately associates requests with an authorized local session through a link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-runtime-workspace-binding[Runtime Workspace Binding].
 See link:{architecture-repository-root}/requirements/data/foundations.md#workspace-storage-and-history[storage and history], link:{architecture-repository-root}/requirements/data/foundations.md#initial-file-editor-delivery[write scope] and link:{architecture-repository-root}/docs/architecture/index.adoc#client-diagnostics[client diagnostics].
 
-Service deployment topology, cryptographic protocols, supported OS versions and safe live-backup procedures remain unresolved.
-The deferred marketplace has no selected hosting topology; it is not a prerequisite for local plugin management.
+See <<synchronization-service-deployment>> for the planned hosted database and <<synchronization-key-protocol-v1>> for device authorization and recovery. The AI Router topology and safe live-backup procedures remain open design topics.
+The deferred marketplace is planned for Situate Backend. Its storage and authorization design remain open; it is not a prerequisite for local plugin management.

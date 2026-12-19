@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-pack-local-input",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Clarifies the internal pack import contract and tests local staging limits without changing runtime behavior."
+}

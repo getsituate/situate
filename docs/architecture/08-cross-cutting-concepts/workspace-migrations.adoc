@@ -35,7 +35,7 @@ The workspace records its migration position and minimum reader epoch in `.situa
 
 The app owns one central, ordered registry of migration IDs and implementations.
 Append new migrations after all published entries. Do not reuse an ID or insert a step before a published entry.
-Corrections normally require a new migration. The only exception is the validation-only correction to `m0002_conversation_history`: it leaves unrelated siblings untouched, still rejects corrupt conversation records and valid-ID symlinks, and does not change conversion or the data format.
+Corrections to published migrations normally require a new migration. The only exception is the validation-only correction to `m0002_conversation_history`: it leaves unrelated siblings untouched, still rejects corrupt conversation records and valid-ID symlinks, and does not change conversion or the data format.
 Release verification accepts only the exact original-to-corrected implementation bytes at that path.
 
 .Compatibility gate for valid metadata, with no recovery or cleanup pending.
@@ -44,6 +44,10 @@ image::{architecture-diagrams-root}/workspace-compatibility.svg["An app first ch
 An unsupported epoch keeps the workspace closed and prompts for an update. Malformed or conflicting metadata keeps it closed without resetting it. When a compatible app encounters a later migration position, it leaves the position and unknown fields untouched. Other workspaces remain usable.
 
 For metadata without an epoch, the reader checks the legacy guard against the migration position. The recorded guards are `0.0.0` before migration 2, `0.1.6` for migration 2, and `2026.11.27` for migration 3. Development builds before the first release of migration 3 could record `0.1.6` at position 3. An unrecognized guard is not evidence of compatibility. Opening an already-current workspace does not rewrite its metadata.
+
+Migration 4 introduces <<adr-0031,workspace Git history>>. It requires both reader epoch 4 and the legacy guard `2026.12.42`. A position of 4 without an epoch is invalid. Only the earlier development record with position and epoch 4 and guard `2026.12.39` needs the revised conversion at the same position. See <<adr-0034>>. The exception covers versions through 2026.12.41, not future format changes.
+
+Migration 4 compares working files with their Git objects by streaming the file contents. It imports plugin objects individually, checks each package’s revision selectors and verifies the shared copies before removing the originals. Neither step requires the history to fit in a synchronization export. A successful local upgrade does not imply that another device can download and check out that state.
 
 Legacy guards must increase at each incompatible boundary while published readers still rely on them. Verify refusal in those older releases before publishing another incompatible format. Historical release metadata retains the guard assigned when migration 3 first shipped.
 
@@ -65,13 +69,14 @@ image::{architecture-diagrams-root}/workspace-migration-lifecycle.svg["A compati
 Backup, restoration or cleanup failure also leaves the workspace closed.
 The backup state determines recovery after an interruption.
 
-All migration writes stay inside `.situate`, which contains Situate-managed state, not user-authored working files.
-Back up the complete managed state that can be changed, including compatibility metadata, conversations, pending work, plugin state and histories; exclude the backup and temporary migration artifacts themselves.
-Do not modify or restore user files outside `.situate`, device-local app settings, credentials or external services.
+Within the workspace, migrations write only under `.situate`. Back up all managed state that can change, including compatibility metadata, conversations, pending work, plugin state and histories. Exclude the backup and temporary migration files themselves. Leave user files and external services untouched.
+
+Migration 4 also moves private records to the <<adr-0034,local device profile>>. The workspace backup does not cover that profile. Preserve private records there before removing their workspace copies. Restoring the workspace does not roll back the profile: a retry must verify any existing copies rather than overwrite conflicting data.
+Only a known local installation can carry forward plugin activation during upgrade. A newly discovered folder cannot activate plugins or select a provider through imported records. Archiving legacy connection files does not replace the device's current connections.
 Migration must not execute plugins, resume conversations or replay tools.
 
 For a chain `M001 -> M002 -> M003`, failure in the final step restores the state before `M002`, including its original migration position, rather than retaining a partially upgraded workspace.
-After successful validation, persist the migration position, reader epoch and legacy guard together before completing the attempt.
+Persist the migration position, reader epoch and legacy guard together. Migration 4 needs these bytes in its first workspace commit, so the runner writes the new metadata under the exclusive lock before creating that commit. The backup remains recoverable until the runner has checked the result and rechecked the metadata. Failure restores the old metadata and histories together.
 Delete the backup before normal opening.
 
 .Backup states and recovery. Solid arrows change state; dashed arrows show the action on the next open.
@@ -92,7 +97,7 @@ Each backup is one uncompressed TAR archive containing `payload/` entries and a 
 The manifest records file sizes, normal permission bits and SHA-256 content digests.
 Validate the complete archive against its manifest before publication and before destructive restoration, without comparing it with a second scan of the live directory tree.
 Only the named archive files participate in recovery and cleanup; unrelated entries in the control directory are left untouched.
-The runner rejects oversized manifests, unsafe paths, duplicate entries and unsupported entry types.
+The runner streams manifest entries in directory traversal order. It checks the final size and digest against those derived from the payload, so a large number of loose Git objects does not require the entire manifest in memory. It also accepts the earlier ordering by full path within the old 16 MiB limit. It rejects unsafe paths, duplicate entries and unsupported entry types.
 
 Archives use private file permissions (`0600` on POSIX); restoration makes the managed directory private (`0700`) before extracting files.
 Restore normal permission bits, but create files under the current user without restoring owner/group identities, ACLs or extended attributes.
@@ -107,7 +112,7 @@ Native session and in-flight authorization lifetimes retain shared workspace own
 Synchronization starts only after local migration completes.
 Another device may still edit its older copy during this time; the local backup is not a distributed lock or a rollback of remote changes.
 Synchronization must check incoming compatibility metadata and data before applying them, converting supported older writes or retaining incompatible input without unsafe processing.
-The synchronization protocol, conflict handling and compatibility changes received while open remain to be designed; transport alone does not own these rules.
+The <<synchronizing-an-open-workspace,open workspace exchange>> checks the authenticated revision against the installed state. It cannot run an exclusive format conversion in an open session.
 Recovery backups and temporary migration artifacts must not be synchronized as ordinary workspace state.
 
 Existing readers do not gain a minimum-version check retroactively.
@@ -116,5 +121,5 @@ Existing per-record versions and protections remain in place until their support
 
 Qualify with synthetic released-format fixtures: skipped releases, old/new write round trips, retained unknown fields, newer migration IDs on compatible older apps, and refusal below the minimum.
 Interrupt backup creation, restoration, every migration step, completion, retirement and deletion; also cover disk-full and flush failures.
-Verify exact original-state recovery, unchanged files outside `.situate`, no repeated external effects and independence of other workspaces.
+Verify exact recovery of managed workspace files, unchanged user files and safe retry with already migrated device records. Check that recovery does not repeat external effects or change other workspaces.
 Migration-path retention beyond the support window remains a release-policy decision, not an indefinite commitment.

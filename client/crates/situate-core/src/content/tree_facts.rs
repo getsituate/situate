@@ -170,6 +170,10 @@ fn rewritten_tree_id(
             ),
         );
     }
+    hash_tree_entries(entries)
+}
+
+pub(super) fn hash_tree_entries(entries: BTreeMap<String, (Oid, i32)>) -> Result<Oid> {
     let mut sorted = Vec::with_capacity(entries.len());
     for (name, (id, mode)) in entries {
         let mut order = name.as_bytes().to_vec();

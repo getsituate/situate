@@ -110,6 +110,8 @@ impl Context {
         )
     }
     pub(crate) fn conversations_changed(&self) {
+        #[cfg(target_os = "macos")]
+        self.authorization.note_sync_change();
         let _ = self
             .app
             .emit_to(&self.window, "ai-conversations-changed", &self.scope);
@@ -186,7 +188,11 @@ impl Context {
     {
         let context = self.clone();
         self.blocking(move || {
-            context.with_location(|location| {
+            let reading = matches!(
+                kind,
+                crate::diagnostics::OperationKind::Conversation { save: false, .. }
+            );
+            let access = |location: &situate_core::workspaces::Location| {
                 observed_conversation_storage(
                     &context.app,
                     &context.window,
@@ -195,7 +201,19 @@ impl Context {
                     cache,
                     operation,
                 )
-            })
+            };
+            if reading {
+                return context
+                    .app
+                    .state::<crate::workspaces::Workspaces>()
+                    .with_retained_storage_read(&context.window, &context.authorization, access);
+            }
+            let result = context.with_location(access);
+            #[cfg(target_os = "macos")]
+            if result.is_ok() {
+                context.authorization.note_sync_change();
+            }
+            result
         })
         .await
     }
@@ -521,6 +539,20 @@ impl Host for NativeHost {
             storage
                 .read_conversation_context(&conversation)?
                 .ok_or_else(|| "native.ai.conversation.invalidId".into())
+        })
+        .await
+    }
+    async fn load_after(&self, revision: u64) -> Result<Option<ConversationContext>, String> {
+        let conversation = self.conversation.clone();
+        self.with_storage(false, move |storage| {
+            if storage
+                .read_conversation_metadata(&conversation)?
+                .is_some_and(|metadata| metadata.revision > revision)
+            {
+                storage.read_conversation_context(&conversation)
+            } else {
+                Ok(None)
+            }
         })
         .await
     }
@@ -2237,6 +2269,29 @@ impl Conversations {
             .map_err(|_| NETWORK_ERROR)?
             .get(&key)
             .map(|entry| entry.host.cache.clone()))
+    }
+
+    pub(crate) fn retained_histories_changed(
+        &self,
+        authorization: &crate::workspaces::AuthorizationSession,
+    ) {
+        let entries = match self.entries.lock() {
+            Ok(entries) => entries
+                .iter()
+                .filter(|(key, _)| key.session == authorization.identity())
+                .map(|(_, entry)| entry.clone())
+                .collect::<Vec<_>>(),
+            Err(_) => return,
+        };
+        if !entries.is_empty() {
+            tauri::async_runtime::spawn(async move {
+                for entry in entries {
+                    if let Ok(owner) = entry.owner().await {
+                        let _ = owner.refresh_retained().await;
+                    }
+                }
+            });
+        }
     }
 
     pub(crate) fn abort(&self, scope: Option<&str>) {

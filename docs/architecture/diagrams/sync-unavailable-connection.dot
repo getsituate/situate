@@ -1,0 +1,19 @@
+digraph UnavailableSyncConnection {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  unavailable [label="Previous synchronization unavailable"];
+  confirm [label="Keep working locally?", shape=diamond];
+  retained [label="Keep the folder and local changes\nStop using the previous connection", fillcolor="#eee7f9", color="#6232bc"];
+  unchanged [label="Leave the connection unchanged"];
+  again [label="Set up synchronization again"];
+  key [label="Review the account and folder\nSave a new recovery key"];
+  upload [label="Upload a new synced copy"];
+
+  unavailable -> confirm;
+  confirm -> unchanged [label=" Cancel "];
+  confirm -> retained [label=" Confirm "];
+  retained -> again [label=" Optional "];
+  again -> key -> upload;
+}

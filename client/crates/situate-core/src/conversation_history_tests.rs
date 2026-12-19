@@ -129,6 +129,24 @@ fn conversation_lock_timeout_and_non_retryable_io_do_not_mutate_history() {
 }
 
 #[test]
+fn portable_reconstruction_discards_stage_when_metadata_flush_fails() {
+    use crate::sync_portable_conversations::{capture, reconstruct};
+
+    let (_source, storage) = workspace();
+    storage
+        .append_conversation_entries("one", 0, &[message("m", None)], Some("m"))
+        .unwrap();
+    let bytes = capture(&storage).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    FAULT.set(Some(Fault::MetadataSync));
+    assert!(reconstruct(&bytes, parent.path()).is_err());
+    assert!(FAULT.get().is_none());
+    assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+    assert_eq!(capture(&storage).unwrap(), bytes);
+    assert!(reconstruct(&bytes, parent.path()).is_ok());
+}
+
+#[test]
 fn archive_and_restore_leave_released_conversation_files_readable_and_unchanged() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().canonicalize().unwrap();
@@ -405,6 +423,38 @@ fn short_writes_are_completed_and_disk_full_keeps_partial_bytes_recoverable() {
         1
     );
 }
+#[cfg(target_os = "macos")]
+#[test]
+fn checkpoint_rechecks_a_failed_write_even_without_a_successful_retry() {
+    use crate::{ai_storage::ConversationDevice, sync_portable_conversations::ChatTrees};
+    let (root, storage) = workspace();
+    let profile = tempfile::tempdir().unwrap();
+    let _device = ConversationDevice::prepare(root.path(), profile.path()).unwrap();
+    let trees = ChatTrees::default();
+    let known = || trees.known_snapshot(&storage, 65536);
+    let original = known().unwrap();
+    let writer = storage.begin_chat_write("one").unwrap();
+    assert_eq!(
+        known().err().unwrap().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(writer);
+    assert_eq!(known().unwrap().tree, original.tree);
+    let mut metadata = storage.read_conversation_metadata("one").unwrap().unwrap();
+    metadata.title = "Changed".into();
+    FAULT.set(Some(Fault::DirectorySync));
+    assert!(storage.update_conversation_metadata(&metadata, 0).is_err());
+    let changed = known().unwrap();
+    assert_ne!(changed.tree, original.tree);
+    assert_eq!(
+        changed.tree,
+        ChatTrees::default()
+            .git_snapshot(&storage, 65536)
+            .unwrap()
+            .tree
+    );
+}
+
 #[test]
 fn failed_sync_and_metadata_publication_preserve_originals_and_retry_identity() {
     for fault in [

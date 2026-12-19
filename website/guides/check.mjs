@@ -40,10 +40,9 @@ await test("the default website build and source preview expose the same workspa
     const index = await fetch(`${origin}/guides/`);
     assert.equal(index.status, 200);
     assert.equal(index.headers.get("x-robots-tag"), "noindex, nofollow");
-    assert.match(
-      await index.text(),
-      /href="\/guides\/create-a-workspace.html"/,
-    );
+    const contents = await index.text();
+    assert.match(contents, /href="\/guides\/create-a-workspace.html"/);
+    assert.doesNotMatch(contents, /synchronize-a-workspace/);
     const page = await fetch(origin + article);
     assert.equal(page.status, 200);
     const html = await page.text();
@@ -66,11 +65,15 @@ await test("the default website build and source preview expose the same workspa
     );
     const sitemap = await fetch(`${origin}/guides/sitemap.xml`);
     assert.match(sitemap.headers.get("content-type"), /application\/xml/);
+    const urls = await sitemap.text();
+    assert.doesNotMatch(urls, /synchronize-a-workspace/);
     assert.match(
-      await sitemap.text(),
+      urls,
       /<loc>https:\/\/getsituate\.com\/guides\/create-a-workspace.html<\/loc>/,
     );
     for (const path of [
+      "/guides/synchronize-a-workspace.html",
+      "/guides/assets/sync-overview-en.webp",
       "/guides/old-guide.html",
       "/guides/find-missing-images.html",
       "/guides/create-a-workspace.adoc",

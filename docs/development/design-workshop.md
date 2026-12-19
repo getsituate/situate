@@ -12,7 +12,7 @@ npm ci
 npm run design
 ```
 
-This opens two desktop windows and starts Vite on port 1421. Close both windows, or stop the command, to exit. The workshop has its own npm package, entry point, build configuration and debug-only desktop Tauri crate, with the application identifier `dev.situate.design-workshop`. Its native host does not initialize workspace storage or register workspace/file-operation commands. Normal app builds do not load the workshop frontend.
+This opens two desktop windows and starts Vite on port 1421. Close both windows, or stop the command, to exit. The workshop has its own npm package, entry point, build configuration and debug-only desktop Tauri crate, with the application identifier `dev.situate.design-workshop`. Its native host does not initialize workspace storage or register commands that operate on workspace files. Normal app builds do not load the workshop frontend.
 
 For browser-only work:
 

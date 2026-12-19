@@ -1,0 +1,31 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../diagrams
+endif::[]
+
+[[synchronization-service-deployment]]
+=== Situate Backend deployment
+
+Development and packaged clients do not offer synchronization or connect to a backend, even with a saved opt-in. The native macOS synchronization tests use a separate service configuration and isolated profiles. Local workspace migration and Git checkpoints run independently of the service.
+
+.Local synchronization test topology (default mail delivery)
+image::{architecture-diagrams-root}/local-synchronization-stack.svg["Situate connects to the Rust service over loopback HTTPS. Inside the Compose project, the service uses PostgreSQL on a named volume and sends codes to Mailpit. A browser opens the Mailpit inbox over loopback. PostgreSQL has no published host port."]
+
+DevTUI builds the backend from the current worktree on every start. Both actions use the same PostgreSQL volume per worktree and Docker engine. `S` keeps the volume. After confirmation and a successful build, `B` deletes it and creates an empty replacement that subsequent starts use.
+
+The link:{architecture-repository-root}/services/backend/src/schema.sql[PostgreSQL schema] separates account authentication (`account`) from workspace synchronization (`sync`). The `public` schema holds the store format, service state and retired identifiers. The service checks all three schemas against `public.store_format` before serving requests.
+
+A reservation identifies the creator of a server copy. Reading published content also requires an active workspace grant. The service verifies the signed history in `sync.workspace_log` and checks the <<account-session-transition,account session>> and copy status separately. A recovery key change appends a signed descriptor to the log and replaces the encrypted recovery attachment on the workspace in the same transaction.
+
+The default stack captures email codes locally without sending them to real inboxes. An optional local SMTP configuration sends codes to allowlisted addresses over verified TLS; it does not turn the local stack into a public service. See the link:{architecture-repository-root}/services/backend/compose.yaml[Compose topology] and link:{architecture-repository-root}/services/backend/src/mail.rs[mail delivery modes].
+
+*Hosted design.* <<adr-0032>> places Situate Backend in one Rust container in the existing EU Hetzner environment. Synchronization runs in this deployment unit today; the deferred plugin marketplace is planned for the same unit. Keep the PostgreSQL data outside the service container: it holds accounts, grants, the signed publication catalog, outcomes and ciphertext. Replacing the container must not rewind the database or restore revoked access. The server-copy store and its rollout are separate from website and app-release publication. The pilot design does not include server-copy backups.
+
+The <<adr-0035,notification stream>> uses the same HTTPS origin and backend process as the records API. Open streams hold neither a database connection nor a transfer slot. Restarting the process discards listeners, not publications. Clients check the signed log again on reconnect. A second active backend would need a way to share notifications as well as a change to the single-writer deployment.
+
+The link:{architecture-repository-root}/infrastructure/backend/README.md[backend preflight guide] covers readiness, image provenance and PostgreSQL format checks under a deployment fence. A planned image rollback does not roll back database state. Hosted admission belongs at the service boundary, not in the desktop experimental-feature preference.
+
+*Qualification limits.* The implemented macOS path uses the local HTTPS service. Windows synchronization, a deployed external service or pilot, and qualification of a clean release build are not established. Local SMTP delivery and a locally qualified exchange do not establish hosted readiness.

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-close-check-unavailable",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Keep workspace closure available when the unreleased synchronization pilot cannot check its state."
+}

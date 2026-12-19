@@ -3,16 +3,20 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import {
   materializeUpgradeWorkspace,
+  upgradeActivationPath,
+  upgradeTranscripts,
   upgradeNote,
   upgradeNoteBefore,
   upgradeNoteAfter,
@@ -166,6 +170,74 @@ test("the retained document source returns bounded synthetic data for its own re
     ).status,
     "error",
   );
+});
+
+test("device activation must match this installation, package and enabled revision", (t) => {
+  const { parent, root } = materialized(t);
+  const verify = (profile = parent) =>
+    verifyUpgradeWorkspace(root, upgradeNoteBefore, { profile });
+  verifyUpgradeWorkspace(root, upgradeNoteBefore, {
+    profile: parent,
+    predecessor: true,
+  });
+  assert.throws(() => verify(), /Expected values|ENOENT/);
+  const marker = join(root, ".situate");
+  const history = join(marker, "history.git");
+  const packages = join(
+    marker,
+    "plugins/upgrade-fixture/.situate/history.git/objects",
+  );
+  writeFileSync(
+    join(marker, "migrations.json"),
+    JSON.stringify({
+      minimumReaderEpoch: 4,
+      minimumAppVersion: "2026.12.42",
+      lastAppliedMigration: 4,
+    }),
+  );
+  mkdirSync(join(history, "refs/situate"), { recursive: true });
+  writeFileSync(join(history, "refs/situate/files"), "f".repeat(40) + "\n");
+  for (const path of readdirSync(packages, { recursive: true }).filter((name) =>
+    /^[a-f0-9]{2}\/[a-f0-9]{38}$/.test(name.replaceAll("\\", "/")),
+  )) {
+    const target = join(history, "objects", path);
+    mkdirSync(dirname(target), { recursive: true });
+    renameSync(join(packages, path), target);
+  }
+  assert.throws(() => verify(), /Portable transcript/);
+  const transcripts = upgradeTranscripts(root, parent);
+  for (const { relative, expected, directory, records } of transcripts) {
+    writeFileSync(join(root, relative), expected);
+    mkdirSync(directory, { recursive: true });
+    for (const record of records)
+      writeFileSync(join(directory, record.name), record.bytes);
+  }
+  const {
+    directory,
+    records: [first],
+  } = transcripts[0];
+  const privateFile = join(directory, first.name);
+  writeFileSync(privateFile, "wrong record");
+  assert.throws(() => verify(), /Local conversation details/);
+  writeFileSync(privateFile, first.bytes);
+  assert.throws(() => verify(), /remained in the portable workspace/);
+  const runtime = join(root, ".situate/plugins/upgrade-fixture/.runtime");
+  const file = upgradeActivationPath(root, parent);
+  mkdirSync(dirname(file), { recursive: true });
+  renameSync(join(runtime, "runtime-state.json"), file);
+  verify();
+  const other = join(parent, "other");
+  mkdirSync(other);
+  assert.throws(() => verify(other), { code: "ENOENT" });
+  const state = JSON.parse(readFileSync(file));
+  state.plugins[0].enabled = false;
+  writeFileSync(file, JSON.stringify(state));
+  assert.throws(() => verify(), /lost the enabled source revision/);
+  writeFileSync(
+    join(runtime, "identity"),
+    "11111111-1111-4111-8111-111111111111",
+  );
+  assert.throws(() => verify(), /plugin identity changed/);
 });
 
 test("opening an upgrade fixture accepts only the expected manifest migration and matching revision", async (t) => {

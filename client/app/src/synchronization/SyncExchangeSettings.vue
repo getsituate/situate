@@ -1,0 +1,422 @@
+<script setup lang="ts">
+import {
+  computed,
+  onBeforeUnmount,
+  ref,
+  useId,
+  useTemplateRef,
+  watch,
+} from "vue";
+import { t } from "@situate/localization";
+import {
+  SituateButton,
+  SituateDialog,
+  SituateIcon,
+  SituateIconButton,
+} from "@situate/ui";
+import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncConflictReview from "./SyncConflictReview.vue";
+import { choosePluginSource, type SourceChoice } from "./conflict-review";
+import SyncSignIn from "./SyncSignIn.vue";
+import SyncReconnect from "./SyncReconnect.vue";
+import SyncLinkedAccount from "./SyncLinkedAccount.vue";
+import SyncLocalOnly from "./SyncLocalOnly.vue";
+import type { PreviousConnection } from "./setup";
+import { previousConnectionDescription } from "./previous-connection";
+import {
+  exchangeLabel,
+  exchangeNeedsAttention,
+  isStorageBlocked,
+  workspaceExchange,
+  type ExchangeStatus,
+  type StorageBlockedPhase,
+} from "./exchange-status";
+
+const props = defineProps<{
+  scope: string;
+  workspaceName: string;
+  workspaceDisplay?: string;
+  exchange: ExchangeStatus;
+  linkedEmail?: string;
+}>();
+const emit = defineEmits<{
+  local: [previous: PreviousConnection];
+  account: [];
+}>();
+const canKeepLocal = computed(
+  () => !!props.exchange.reason && props.exchange.phase === "unavailable",
+);
+const id = useId();
+const heading = useTemplateRef<HTMLElement>("heading");
+const dismissedNotice = ref<string>();
+const signIn = ref(false);
+const confirmStop = ref(false);
+const busy = ref(false);
+const error = ref<
+  | "pause"
+  | "continue"
+  | "dismiss"
+  | "choice"
+  | "accessUnknown"
+  | StorageBlockedPhase
+>();
+const errorMessage = computed(() => {
+  switch (error.value) {
+    case "choice":
+      return t("syncConflict.choiceFailed");
+    case "dismiss":
+      return t("syncExchange.dismissConflictNoticeFailed");
+    case "pause":
+      return t("syncExchange.stopFailed");
+    case "continue":
+      return t("syncExchange.actionFailed");
+    case "accessUnknown":
+      return t("syncConnection.accessUnknown");
+    case "serviceStorageFull":
+      return t("syncExchange.serviceStorageFull");
+    case "localStorageFull":
+      return t("syncExchange.localStorageFull");
+    case "snapshotTooLarge":
+      return t("syncExchange.snapshotTooLarge");
+    default:
+      return "";
+  }
+});
+async function chooseSource(choice: SourceChoice) {
+  if (busy.value) return;
+  const { scope } = props;
+  const { bindingId } = props.exchange;
+  busy.value = true;
+  try {
+    await choosePluginSource(scope, choice);
+  } catch {
+    if (props.scope === scope && props.exchange.bindingId === bindingId)
+      error.value = "choice";
+  } finally {
+    if (props.scope === scope && props.exchange.bindingId === bindingId)
+      busy.value = false;
+  }
+}
+let operation = 0;
+let check:
+  | {
+      ticket?: number;
+      observedId: number;
+      outcome?: Pick<ExchangeStatus, "phase" | "reason">;
+      checkingAccess: boolean;
+    }
+  | undefined;
+
+function finishCheck() {
+  if (!check || check.ticket === undefined) return;
+  if (check.observedId > check.ticket) {
+    check = undefined;
+  } else if (check.observedId === check.ticket && check.outcome) {
+    const { phase, reason } = check.outcome;
+    if (isStorageBlocked(phase)) error.value = phase;
+    else if (check.checkingAccess && phase === "unavailable") {
+      error.value = reason === "accessUnknown" ? "accessUnknown" : "continue";
+    }
+    check = undefined;
+  }
+}
+
+watch([() => props.scope, () => props.exchange.bindingId], () => {
+  operation++;
+  check = undefined;
+  error.value = undefined;
+  busy.value = false;
+});
+watch(
+  () => props.exchange,
+  ({ checkId, phase, reason }) => {
+    if (!check) return;
+    if (phase === "paused") {
+      check = undefined;
+      return;
+    }
+    if (checkId === null || checkId < check.observedId) return;
+    if (checkId > check.observedId) {
+      check.observedId = checkId;
+      check.outcome = undefined;
+    }
+    // Status can arrive before IPC returns the ticket, and retries can reuse it.
+    if (phase !== "checking") check.outcome ??= { phase, reason };
+    finishCheck();
+  },
+);
+onBeforeUnmount(() => {
+  operation++;
+});
+
+async function dismissConflictNotice(event: MouseEvent) {
+  const id = props.exchange.conflictNoticeId;
+  if (!id) return;
+  if (event.currentTarget === document.activeElement)
+    heading.value?.focus({ preventScroll: true });
+  dismissedNotice.value = id;
+  const request = operation;
+  try {
+    const reply = await workspaceExchange(props.scope, {
+      action: "dismissConflictNotice",
+      id,
+    });
+    if (!reply.status || reply.status.conflictNoticeId === id)
+      throw new Error();
+  } catch {
+    if (dismissedNotice.value === id) dismissedNotice.value = undefined;
+    if (operation === request && props.exchange.conflictNoticeId === id)
+      error.value = "dismiss";
+  }
+}
+
+async function run(action: "resume" | "syncNow" | "pause", email?: string) {
+  if (busy.value) return;
+  const request = ++operation;
+  const { scope } = props;
+  const { bindingId, checkId, reason } = props.exchange;
+  const current = () =>
+    operation === request &&
+    props.scope === scope &&
+    props.exchange.bindingId === bindingId;
+  check =
+    action === "syncNow"
+      ? { observedId: checkId ?? 0, checkingAccess: reason === "accessUnknown" }
+      : undefined;
+  busy.value = true;
+  signIn.value = false;
+  confirmStop.value = false;
+  try {
+    const reply = await workspaceExchange(
+      scope,
+      action === "resume" ? { action, email } : { action },
+    );
+    if (!current()) return;
+    if (
+      reply.scope !== scope ||
+      (reply.status && reply.status.bindingId !== bindingId)
+    ) {
+      check = undefined;
+      return;
+    }
+    if (
+      !reply.status ||
+      (action === "pause" && reply.status.phase !== "paused")
+    )
+      throw new Error();
+    if (check) {
+      const ticket = reply.status.checkId;
+      if (ticket === null || ticket <= (checkId ?? 0)) check = undefined;
+      else {
+        check.ticket = ticket;
+        finishCheck();
+      }
+    }
+  } catch {
+    if (current()) {
+      check = undefined;
+      error.value = action === "pause" ? "pause" : "continue";
+    }
+  } finally {
+    if (current()) busy.value = false;
+  }
+}
+</script>
+
+<template>
+  <section class="settings-group" :aria-labelledby="`${id}-status`">
+    <header class="exchange-status">
+      <h3 :id="`${id}-status`" ref="heading" tabindex="-1">
+        <SituateIcon
+          :name="
+            exchangeNeedsAttention(exchange)
+              ? 'sync-attention'
+              : exchange.phase === 'checking'
+                ? 'sync-transfer'
+                : 'sync-cloud'
+          "
+        />
+        {{ exchangeLabel(exchange) }}
+      </h3>
+      <slot name="help" />
+    </header>
+    <SyncLinkedAccount
+      v-if="!exchange.reason"
+      :email="linkedEmail"
+      :exchange="exchange"
+    />
+    <div
+      v-if="
+        exchange.preservedFiles?.length &&
+        exchange.conflictNoticeId !== dismissedNotice
+      "
+      class="conflict-notice"
+    >
+      <div role="status">
+        <p>{{ t("syncExchange.versionsKept") }}</p>
+        <ul>
+          <li v-for="entry in exchange.preservedFiles" :key="entry.copy">
+            {{ t("syncExchange.preservedPair", entry) }}
+          </li>
+        </ul>
+      </div>
+      <SituateIconButton
+        icon="close"
+        :label="t('syncExchange.dismissConflictNotice')"
+        @click="dismissConflictNotice"
+      />
+    </div>
+    <p v-if="exchange.phase === 'reconciliationRequired'">
+      {{ t("syncExchange.reconciliationHelp") }}
+    </p>
+    <p v-else-if="exchange.reason">
+      {{ previousConnectionDescription(exchange.reason, workspaceName) }}
+    </p>
+    <p v-else-if="exchange.phase === 'unavailable'">
+      {{ t("syncExchange.unavailableHelp") }}
+    </p>
+    <SyncConflictReview
+      v-if="exchange.phase === 'reconciliationRequired'"
+      :key="exchange.bindingId"
+      :scope="scope"
+      :binding-id="exchange.bindingId"
+      :check-id="exchange.checkId"
+      @choose="chooseSource"
+    />
+    <div class="exchange-actions">
+      <SyncLocalOnly
+        :hide-action="!canKeepLocal"
+        :primary="!!exchange.reason"
+        :key="exchange.bindingId"
+        :scope="scope"
+        :name="workspaceName"
+        :folder="workspaceDisplay"
+        :binding-id="exchange.bindingId"
+        :reason="exchange.reason"
+        @local="emit('local', $event)"
+      />
+      <SituateButton
+        v-if="exchange.phase === 'signInRequired'"
+        size="small"
+        :disabled="busy"
+        @click="signIn = true"
+      >
+        {{ t("syncPilot.signIn") }}
+      </SituateButton>
+      <SyncReconnect
+        v-else-if="exchange.phase === 'paused'"
+        :scope="scope"
+        :workspace-name="workspaceName"
+      />
+      <SituateButton
+        v-else-if="
+          (exchange.phase === 'unavailable' && !exchange.reason) ||
+          exchange.reason === 'accessUnknown' ||
+          isStorageBlocked(exchange.phase)
+        "
+        :variant="exchange.reason ? 'secondary' : 'primary'"
+        size="small"
+        :disabled="busy || exchange.phase === 'checking'"
+        @click="run('syncNow')"
+      >
+        {{
+          t(
+            exchange.reason
+              ? "syncConnection.checkAccess"
+              : "syncExchange.checkAgain",
+          )
+        }}
+      </SituateButton>
+      <SituateButton
+        v-else-if="exchange.reason"
+        variant="secondary"
+        size="small"
+        @click="emit('account')"
+      >
+        {{ t("syncPilot.account") }}
+      </SituateButton>
+      <SituateButton
+        v-if="!exchange.reason && exchange.phase !== 'paused'"
+        variant="ghost"
+        size="small"
+        :disabled="busy"
+        @click="confirmStop = true"
+      >
+        {{ t("syncExchange.stop") }}
+      </SituateButton>
+    </div>
+  </section>
+  <SituateDialog
+    :open="confirmStop"
+    :aria-labelledby="`${id}-stop`"
+    :aria-describedby="`${id}-stop-effect`"
+    @cancel.prevent="confirmStop = false"
+  >
+    <template #header>
+      <h2 :id="`${id}-stop`">{{ t("syncExchange.stopTitle") }}</h2>
+    </template>
+    <div :id="`${id}-stop-effect`">
+      <p>
+        <strong>{{ workspaceName }}</strong>
+      </p>
+      <p>{{ t("syncExchange.stopEffect") }}</p>
+      <p v-if="exchange.knownPending">{{ t("syncExchange.stopPending") }}</p>
+    </div>
+    <template #actions>
+      <SituateButton variant="secondary" autofocus @click="confirmStop = false">
+        {{ t("navigation.cancel") }}
+      </SituateButton>
+      <SituateButton @click="run('pause')">
+        {{ t("syncExchange.stopConfirm") }}
+      </SituateButton>
+    </template>
+  </SituateDialog>
+  <SyncSignIn
+    v-if="signIn"
+    setup
+    :scope="scope"
+    @close="signIn = false"
+    @continue="run('resume', $event)"
+  />
+  <ErrorDialog
+    :open="!!error"
+    :message="errorMessage"
+    @dismiss="error = undefined"
+  />
+</template>
+
+<style scoped>
+.exchange-status,
+.exchange-status h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--situate-space-2);
+}
+.conflict-notice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  justify-self: stretch;
+  align-items: start;
+  gap: var(--situate-space-2);
+  overflow-wrap: anywhere;
+}
+.conflict-notice p,
+.conflict-notice ul {
+  margin: 0;
+}
+.conflict-notice ul {
+  padding-inline-start: var(--situate-space-5);
+}
+.exchange-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--situate-space-2);
+}
+.exchange-actions:empty {
+  display: none;
+}
+.exchange-status .situate-icon {
+  color: var(--situate-muted);
+}
+</style>

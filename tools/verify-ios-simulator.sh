@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The desktop lanes finish before the two simulator builds share this disk.
+if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+      ${GITHUB_WORKSPACE:-} -ef . && ! -L client && ! -L client/target ]]; then
+  rm -rf -- client/target/debug client/target/native-smoke
+fi
+
 printf '%s\n' 'Preparing iOS build tools and locating simulators.'
 source "$(dirname "$0")/ios-build-tools.sh"
 

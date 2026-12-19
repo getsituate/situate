@@ -25,6 +25,8 @@ pub trait Migration {
     const VERSION: MigrationId;
     const MINIMUM_APP_VERSION: Option<&'static str>;
     const RELEASE_ASSIGNED_MINIMUM: bool = false;
+    /// Run after the final compatibility record is durable, while rollback is still possible.
+    const AFTER_METADATA: bool = false;
     fn apply(workspace: &MigrationWorkspace<'_>) -> Result<()>;
     fn validate(workspace: &MigrationWorkspace<'_>) -> Result<()>;
 }
@@ -34,6 +36,7 @@ pub struct MigrationDescriptor {
     pub version: MigrationId,
     pub minimum_app_version: Option<&'static str>,
     pub(crate) release_assigned_minimum: bool,
+    pub(crate) after_metadata: bool,
     pub(crate) apply: fn(&MigrationWorkspace<'_>) -> Result<()>,
     pub(crate) validate: fn(&MigrationWorkspace<'_>) -> Result<()>,
 }
@@ -43,12 +46,16 @@ impl MigrationDescriptor {
             version: M::VERSION,
             minimum_app_version: M::MINIMUM_APP_VERSION,
             release_assigned_minimum: M::RELEASE_ASSIGNED_MINIMUM,
+            after_metadata: M::AFTER_METADATA,
             apply: M::apply,
             validate: M::validate,
         }
     }
 }
 
+/// Converts managed history under the exclusive migration lease. The adapter
+/// must leave user files and the migration control directory untouched.
+pub type WorkspaceHistoryMigration<'a> = dyn Fn(&Path) -> Result<()> + 'a;
 pub type ManifestConversion = fn(&[u8]) -> Result<Option<Vec<u8>>>;
 pub type PluginHistoryMigration = fn(&Path, &str, &str, ManifestConversion) -> Result<String>;
 
@@ -57,6 +64,7 @@ pub struct MigrationWorkspace<'a> {
     pub(crate) managed: &'a Dir,
     pub(crate) root: &'a Path,
     pub(crate) plugin_history: Option<PluginHistoryMigration>,
+    pub(crate) workspace_history: Option<&'a WorkspaceHistoryMigration<'a>>,
 }
 impl MigrationWorkspace<'_> {
     #[cfg(test)]
@@ -65,6 +73,7 @@ impl MigrationWorkspace<'_> {
             managed,
             root: Path::new(""),
             plugin_history: None,
+            workspace_history: None,
         }
     }
     fn parent(&self, path: &Path) -> Result<(Dir, String)> {

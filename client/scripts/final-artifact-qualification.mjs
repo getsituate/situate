@@ -969,6 +969,7 @@ function createNativeQualificationHost(
       );
       let upgrade;
       let predecessorStartedAt;
+      let predecessorActive = true;
       await qualifyPredecessorUpdate({
         install: async () => {
           deviceStateIsolationPending = true;
@@ -992,6 +993,17 @@ function createNativeQualificationHost(
             const root = materializeUpgradeWorkspace(
               join(stateRoot, "workspace"),
             );
+            const profile = join(
+              configuration.account.home,
+              "Library",
+              "Application Support",
+              identifier,
+            );
+            const verify = (expected) =>
+              verifyUpgradeWorkspace(root, expected, {
+                profile,
+                predecessor: predecessorActive,
+              });
             upgrade = upgradeWorkspaceJourney({
               // v2026.11.38 starts idle updates directly and offers force after failed preparation.
               legacyRestartFlow:
@@ -1005,7 +1017,7 @@ function createNativeQualificationHost(
                   { execute, options },
                 ),
               progress: (code) => reporter.emit("update", code, "upgrade_step"),
-              verify: (expected) => verifyUpgradeWorkspace(root, expected),
+              verify,
               verifyCancellation: async (expectedDraft) => {
                 assert(
                   pid &&
@@ -1015,7 +1027,7 @@ function createNativeQualificationHost(
                       previous.manifest.artifacts[0].bundleSha256,
                   "Cancelled update did not leave the predecessor installed and running",
                 );
-                verifyUpgradeWorkspace(root, upgradeNoteAfter);
+                verify(upgradeNoteAfter);
                 verifyUpgradeDraft(root, expectedDraft);
               },
               writable: (enabled) => chmodSync(root, enabled ? 0o700 : 0o500),
@@ -1081,6 +1093,7 @@ function createNativeQualificationHost(
         },
         reopen: async (report) => {
           if (!upgrade) return reopenState(report);
+          predecessorActive = false;
           await upgrade.reopen();
           verifyNoProviderReplay(report);
         },

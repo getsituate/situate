@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "pairing-attempt-ownership",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Scope native pairing commands to a single live attempt without exposing a pairing action in the app."
+}

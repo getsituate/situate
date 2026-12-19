@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-conflict-review",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Synchronization conflict review is unavailable in the client."
+}

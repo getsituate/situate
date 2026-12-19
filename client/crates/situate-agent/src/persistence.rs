@@ -491,6 +491,7 @@ impl<H: Host> Owner<H> {
         state.snapshot.selected_entry_id = state.metadata.selected_entry_id.clone();
         state.snapshot.has_history = state.metadata.message_count > 0;
         state.older.commit();
+        state.snapshot.reply_entry_id = state.metadata.reply_entry_id().map(str::to_owned);
         state.snapshot.message_entry_ids = batch.message_ids;
         for (run_id, event_id, entry_id) in batch.result_refs {
             if let Some(event) = next.runtime.as_mut().and_then(|runtime| {

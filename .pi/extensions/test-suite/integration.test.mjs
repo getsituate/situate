@@ -92,6 +92,7 @@ async function sessionFixture(
     "test-budget.mjs",
     "quick-source.mjs",
     "test-inputs.mjs",
+    "ci-image.mjs",
     "suite-cache.mjs",
     "suite-cache-config.mjs",
     "suite-cache-policy/ui-boundary.mjs",

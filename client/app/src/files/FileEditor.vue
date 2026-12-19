@@ -32,6 +32,7 @@ import {
 } from "@situate/ui";
 import FileDialog from "./FileDialog.vue";
 import FileActionMenu from "./FileActionMenu.vue";
+import ReceivedDrafts from "./ReceivedDrafts.vue";
 import {
   actionRequest,
   creationFolder,
@@ -1072,6 +1073,14 @@ function incompleteAction(reply: FilesReply): unknown[] {
       : []),
   ];
 }
+async function openRecoveredDraft(path: string) {
+  const workspace = session.value;
+  const current = generation;
+  await loadWorkspace(workspace);
+  if (current === generation && session.value === workspace)
+    await select(path, true);
+}
+
 async function runAction(): Promise<void> {
   if (!action.value || !writable.value || busy.value) return;
   busy.value = true;
@@ -1614,6 +1623,13 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
             />
           </div>
         </div>
+        <ReceivedDrafts
+          v-if="!pluginId && session.snapshot?.hasReceivedDrafts"
+          :key="workspaceId"
+          :workspace-id="workspaceId"
+          :writable="writable"
+          @saved="openRecoveredDraft"
+        />
         <footer class="browser-footer">
           <span>{{
             fileCount === 1

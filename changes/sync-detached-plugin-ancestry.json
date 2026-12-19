@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-detached-plugin-ancestry",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Detached plugin ancestry checks have no effect on synchronization, plugin activation, or the interface."
+}

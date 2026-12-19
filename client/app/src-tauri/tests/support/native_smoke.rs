@@ -8,6 +8,9 @@ use std::{
 
 #[path = "plugin_runtime_smoke.rs"]
 pub(crate) mod plugin_runtime;
+#[cfg(target_os = "macos")]
+#[path = "sync_smoke.rs"]
+pub(crate) mod sync;
 
 fn smoke_application_window(label: &str) -> bool {
     label == "main" || label.starts_with("workspace-")
@@ -98,6 +101,21 @@ fn verify_smoke_text(app: tauri::AppHandle, text: String) -> Result<(), String> 
         return Err("Stored bytes do not match the submitted text".into());
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn smoke_sync(
+    window: tauri::WebviewWindow,
+    action: String,
+    key: Option<String>,
+) -> Result<String, &'static str> {
+    #[cfg(target_os = "macos")]
+    return sync::invoke(window, &action, key).await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, action, key);
+        Err("Synchronization smoke requires macOS")
+    }
 }
 
 #[tauri::command]
@@ -398,6 +416,7 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             smoke_window_state,
             crate::ai::login::smoke::smoke_login_ownership,
             smoke_progress,
+            smoke_sync,
             smoke_phase,
             smoke_checkpoint,
             super::workspaces::smoke::smoke_parent,
@@ -449,15 +468,31 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             if report.exists() {
                 fs::remove_file(report)?;
             }
+            #[cfg(target_os = "macos")]
+            let sync_reuses_profile = sync::reuses_profile();
+            #[cfg(all(desktop, not(target_os = "macos")))]
+            let sync_reuses_profile = false;
             #[cfg(desktop)]
-            if std::env::var("SITUATE_UPGRADE_SMOKE_PHASE").as_deref() == Ok("open")
-                || (std::env::var("SITUATE_UPGRADE_SMOKE_PHASE").as_deref() != Ok("reopen")
-                    && !directory.join("smoke-restart.json").exists())
+            if !sync_reuses_profile
+                && std::env::var_os("SITUATE_UPGRADE_SMOKE_PHASE").is_none()
+                && !directory.join("smoke-restart.json").exists()
             {
                 let registry = directory.join("workspaces-v1.json");
                 if registry.exists() {
                     fs::remove_file(registry)?;
                 }
+            }
+            #[cfg(target_os = "macos")]
+            let sync_active = sync::active();
+            #[cfg(not(target_os = "macos"))]
+            let sync_active = false;
+            if !sync_active {
+                app.manage(crate::sync_account::Service::capture());
+            }
+            #[cfg(target_os = "macos")]
+            if sync_active {
+                let service = sync::service(app.handle(), &directory)?;
+                app.manage(service);
             }
             progress("", "setup", serde_json::Value::Null);
             if crate::agent_e2e::enabled() {
@@ -473,6 +508,8 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             if directory.join("smoke-dictation.pcm16").is_file() {
                 crate::dictation::setup(app.handle());
             }
+            #[cfg(desktop)]
+            crate::sync_account::resume_sign_outs(app.handle());
             super::workspaces::setup(app.handle())?;
             crate::plugin_scheduling::start(app.handle().clone());
             crate::updates::setup(app.handle());
@@ -481,6 +518,10 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             if std::env::var_os("SITUATE_UPGRADE_SMOKE_PHASE").is_some() {
                 return Ok(());
             }
+            #[cfg(target_os = "macos")]
+            let sync_timeout = sync_active.then(sync::watchdog_seconds);
+            #[cfg(not(target_os = "macos"))]
+            let sync_timeout = None;
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let interactive = handle
@@ -496,13 +537,15 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                         std::env::var("SITUATE_PUBLIC_REPOSITORY_ONLY").as_deref() == Ok("1");
                     let process_connection_only =
                         std::env::var("SITUATE_PROCESS_CONNECTION_ONLY").as_deref() == Ok("1");
-                    let seconds = watchdog_seconds(
-                        interactive,
-                        std::env::var_os("SITUATE_DIAGNOSTICS_PROFILE").is_some(),
-                        public_repository_only,
-                        process_connection_only,
-                        std::env::var("SITUATE_PLUGIN_CHECKS_PHASE").as_deref() == Ok("block"),
-                    );
+                    let seconds = sync_timeout.unwrap_or_else(|| {
+                        watchdog_seconds(
+                            interactive,
+                            std::env::var_os("SITUATE_DIAGNOSTICS_PROFILE").is_some(),
+                            public_repository_only,
+                            process_connection_only,
+                            std::env::var("SITUATE_PLUGIN_CHECKS_PHASE").as_deref() == Ok("block"),
+                        )
+                    });
                     progress(
                         "",
                         "watchdog-configured",
@@ -568,6 +611,11 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                 webview
                     .eval(include_str!("native-wait.js"))
                     .expect("load native test wait");
+                #[cfg(target_os = "macos")]
+                if sync::active() {
+                    sync::inject(webview).expect("load synchronization smoke");
+                    return;
+                }
                 #[cfg(target_os = "ios")]
                 {
                     webview

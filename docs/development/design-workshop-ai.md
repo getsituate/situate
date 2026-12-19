@@ -28,7 +28,7 @@ Connections are identified by stable local IDs, not provider names or labels. Ne
 
 ### Implementation and qualification boundaries
 
-All operational configuration, model defaults, overrides, catalog state, credentials and endpoint consent belong to the workspace on this device. The approved requirements and this design do not adopt portable credential-transfer or configuration-transfer behavior from older production or architecture drafts. Reconcile those drafts before implementing storage; content synchronization and account recovery must remain distinct from AI access.
+All operational configuration, model defaults, overrides, catalog state, credentials and endpoint consent belong to the workspace on this device. The approved requirements and this design do not adopt portable credential-transfer or configuration-transfer behavior from older production or architecture drafts. Reconcile those drafts before implementing storage; content synchronization and workspace recovery must remain distinct from AI access.
 
 Persist HTTP acknowledgement for the exact approved destination with the local connection. Address changes require another decision before transmission. Do not infer permission for redirects, a TLS bypass or credential forwarding. The browser/device screens require correlated native results and confirmed local saving; returning to the app is not success. A provider limitation cannot be resolved by quietly substituting API billing for subscription access.
 

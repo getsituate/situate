@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from "vue";
-import { SituateButton, SituateIcon, SituateIconButton } from "../ui";
+import { SituateButton, SituateIcon } from "../ui";
+import WorkspaceNavigationButton from "../components/WorkspaceNavigationButton.vue";
 import SituateSelect from "../ui/SituateSelect.vue";
 import EditorDialog from "../editor/EditorDialog.vue";
 import { c } from "./content";
@@ -315,9 +316,8 @@ function value(e: Event) {
     />
     <main v-else class="plugin-main">
       <div v-if="state.screen === 'list'" class="plugin-return-navigation">
-        <SituateIconButton
+        <WorkspaceNavigationButton
           v-if="showNavigation"
-          icon="menu"
           :label="c.openNavigation"
           :aria-controls="navigationId"
           :aria-expanded="navigationOpen"
@@ -382,9 +382,8 @@ function value(e: Event) {
         <div class="plugin-title-row">
           <div>
             <div class="plugin-title-context">
-              <SituateIconButton
+              <WorkspaceNavigationButton
                 v-if="showNavigation && state.screen !== 'list'"
-                icon="menu"
                 :label="c.openNavigation"
                 :aria-controls="navigationId"
                 :aria-expanded="navigationOpen"

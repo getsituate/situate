@@ -1,3 +1,4 @@
+import { isImageInput } from "./ci-image.mjs";
 import { windowsNativeSuites } from "./test-scope.mjs";
 
 const shared =
@@ -61,6 +62,24 @@ const capabilityCatalog =
 const rust =
   /^client\/(crates|src-tauri|native|contracts)\/|^client\/app\/src-tauri\//;
 const tools = /^tools\/(?!dev-tui\/)/;
+const backend = (file) => file.startsWith("services/backend/");
+const syncProtocol = (file) =>
+  file.startsWith("services/backend/sync-protocol/");
+const syncProtocolSource =
+  /^services\/backend\/sync-protocol\/(?:src\/|Cargo\.toml$)/;
+const syncNativeFixture =
+  /^services\/backend\/sync-protocol\/tests\/vectors\/(?:log|manifest|recovery_wire|recovery_admission)_v1\.txt$/;
+const backendSource = (file) =>
+  backend(file) && (!syncProtocol(file) || syncProtocolSource.test(file));
+const backendPreflight = (file) => file.startsWith("infrastructure/backend/");
+const backendRustSuites = ["backend-format", "backend-clippy", "backend-test"];
+const syncRunnerInput =
+  /^(?:\.github\/workflows\/verify\.yml|tools\/(?:test(?:-inputs|-scope)?|actions-adapter|pipeline-(?:plan|setup|state))\.mjs)$/;
+const ciRuntime = (file) =>
+  isImageInput(file) ||
+  /^tools\/(?:ci-image\.(?:lock\.json|mjs)|pipeline-container(?:-entry)?\.(?:mjs|py)|pipeline-environment\.mjs)$/.test(
+    file,
+  );
 const design = /^(design|website|infrastructure\/website)\//;
 const productionInfrastructure = /^infrastructure\/(production|releases)\//;
 const catalog =
@@ -82,6 +101,7 @@ const nativeHarness =
 const native = (file) =>
   product(file) ||
   guideAppScript(file) ||
+  syncProtocolSource.test(file) ||
   /^client\/app\//.test(file) ||
   nativeHarness.test(file) ||
   /^client\/scripts\/(?:qualification-accessibility\.mjs|qualification-ax-text\.swift|upgrade-workspace-(?:fixture|journey)\.mjs|fixtures\/upgrade-016\/workspace\.mjs)$/.test(
@@ -91,6 +111,7 @@ const windowsNative = (file) =>
   !isPlainDocumentation(file) &&
   (product(file) ||
     guideAppScript(file) ||
+    syncProtocolSource.test(file) ||
     /^client\/app\//.test(file) ||
     /^client\/scripts\/(?:ai-catalog|localization-check|ui-boundary)\.mjs$/.test(
       file,
@@ -152,6 +173,8 @@ const callbackAssets = (file) =>
   );
 const core = (file) =>
   rust.test(file) ||
+  syncProtocolSource.test(file) ||
+  syncNativeFixture.test(file) ||
   callbackAssets(file) ||
   /^client\/packages\/localization\//.test(file) ||
   /^client\/app\/src\/ai\/.*\.json$/.test(file);
@@ -271,7 +294,16 @@ const rules = {
   "client-plugins-e2e": native,
   "client-dictation-swift": (file) => rust.test(file),
   "client-workspace-access-swift": (file) => rust.test(file),
-  "client-docker-context": (file) => /^client\/docker\//.test(file),
+  "client-docker-context": (file) =>
+    /^client\/docker\//.test(file) ||
+    file === "client/scripts/test-docker-context.mjs",
+  ...Object.fromEntries(backendRustSuites.map((id) => [id, backendSource])),
+  "sync-protocol": (file) =>
+    syncProtocol(file) || file === "services/backend/rust-toolchain.toml",
+  "backend-docker": backendSource,
+  "backend-preflight": (file) =>
+    backendPreflight(file) ||
+    file === ".github/workflows/publish-backend-image.yml",
   "dev-tui-unit": dev,
   "dev-tui-macos": dev,
   "dev-tui-format": (file) => file.startsWith("tools/dev-tui/"),
@@ -353,6 +385,8 @@ function knownInput(file) {
     productionInfrastructure.test(file) ||
     releaseInputs(file) ||
     tools.test(file) ||
+    backend(file) ||
+    backendPreflight(file) ||
     clientConfig.test(file) ||
     appConfig.test(file) ||
     declarations.test(file) ||
@@ -393,6 +427,21 @@ export function suiteAffectedFiles(suite, files) {
         ].includes(id) ||
         (id === "root-lint" && rule(file))
       );
+    if (
+      (backendRustSuites.includes(id) ||
+        id === "backend-preflight" ||
+        id === "sync-protocol") &&
+      ciRuntime(file)
+    )
+      return true;
+    if (
+      (id === "backend-docker" ||
+        id === "backend-preflight" ||
+        id === "sync-protocol" ||
+        backendRustSuites.includes(id)) &&
+      syncRunnerInput.test(file)
+    )
+      return true;
     if (windowsNativeSuites.includes(id))
       return (
         requiresFullSelection(file) || clientConfig.test(file) || rule(file)
@@ -495,6 +544,7 @@ export function requiresChangelog(file) {
     rust.test(file) ||
     ui.test(file) ||
     clientConfig.test(file) ||
+    syncProtocolSource.test(file) ||
     bundledBrand.test(file) ||
     clientBuildScript.test(file)
   );
@@ -514,6 +564,7 @@ export function appAffected(file) {
   if (requiresFullSelection(file)) return true;
   return (
     product(file) ||
+    syncProtocolSource.test(file) ||
     clientConfig.test(file) ||
     appConfig.test(file) ||
     nativeHarness.test(file) ||

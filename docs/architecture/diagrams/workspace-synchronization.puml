@@ -1,0 +1,46 @@
+@startuml
+hide footbox
+skinparam shadowing false
+skinparam backgroundColor #fffefa
+skinparam defaultFontName Helvetica
+skinparam defaultFontSize 14
+skinparam defaultFontColor #30203e
+skinparam roundcorner 12
+skinparam sequenceMessageAlign left
+skinparam sequence {
+  ArrowColor #6a5c70
+  ArrowFontColor #30203e
+  LifeLineBorderColor #8c7a97
+  ParticipantBorderColor #6a5c70
+  ParticipantBackgroundColor #eee7f9
+  GroupBorderColor #6a5c70
+  GroupBackgroundColor #f6f3ee
+}
+
+participant "Publishing device" as Sender
+participant "Synchronization API\nand PostgreSQL" as Service
+participant "Receiving device" as Receiver
+
+Sender -> Sender: Record local changes in Git
+Sender -> Sender: Reconcile with verified tip
+Sender -> Sender: Capture roots and owner states; seal revision
+Sender -> Sender: Save offer, signed request and ciphertext spool
+Sender -> Service: Stage ciphertext
+Sender -> Service: Publish against signed tip
+Service -> Service: Check grant, tip and units; commit head and receipt
+Service -->> Receiver: Optional change hint (SSE)
+Service --> Sender: Publication receipt
+Sender -> Service: Read signed log
+Service --> Sender: Committed entry
+Sender -> Sender: Verify entry; save pin and exact capture
+
+Receiver -> Service: Check signed log on hint or timer
+Service --> Receiver: Signed entries
+Receiver -> Service: Request missing ciphertext
+Service --> Receiver: Encrypted manifest and units
+Receiver -> Receiver: Verify chain, decrypt, validate and stage
+Receiver -> Receiver: Reconcile with current workspace
+Receiver -> Receiver: Apply changes and retain Git history
+Receiver -> Receiver: Save integration cursor
+note right of Receiver: Acknowledgement is local
+@enduml

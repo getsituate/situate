@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-ordinary-file-conflicts",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Automatic file conflict copies are available only with the local experimental synchronization service."
+}

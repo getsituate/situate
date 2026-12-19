@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-add-only-apply",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The content owner can apply compatible incoming file additions; no application action invokes it yet."
+}

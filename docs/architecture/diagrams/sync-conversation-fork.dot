@@ -1,0 +1,18 @@
+digraph ConversationFork {
+  graph [rankdir=LR, bgcolor="transparent", fontname="Arial", pad=0.16, nodesep=0.38, ranksep=0.6];
+  node [shape=box, style="rounded,filled", fillcolor="#f4f7fb", color="#4a5e76", margin="0.16,0.10", fontname="Arial"];
+  edge [color="#4a5e76", fontname="Arial", fontsize=10];
+
+  shared [label="Shared history\nPlan a trip"];
+  trains [label="Device A continues\nCompare trains"];
+  hotels [label="Device B continues\nCompare hotels"];
+  first [label="Conversation on both devices\nPlan a trip → Compare trains"];
+  second [label="Conversation on both devices\nPlan a trip → Compare hotels"];
+
+  { rank=same; trains; hotels; }
+  { rank=same; first; second; }
+  shared -> trains;
+  shared -> hotels;
+  trains -> first [label="keep continuation"];
+  hotels -> second [label="keep continuation"];
+}

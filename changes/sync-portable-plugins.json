@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-portable-plugins",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Plugin reconstruction is not available in the app."
+}

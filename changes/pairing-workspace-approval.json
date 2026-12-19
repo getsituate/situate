@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "pairing-workspace-approval",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Prepare device approval for a selected open workspace in the synchronization pilot."
+}

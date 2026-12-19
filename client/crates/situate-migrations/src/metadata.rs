@@ -6,7 +6,48 @@ use semver::Version;
 use serde_json::{Value, json};
 
 pub const FILE: &str = "migrations.json";
-pub(crate) const LIMIT: u64 = 64 * 1024;
+pub const LIMIT: u64 = 64 * 1024;
+
+/// Validates the closed v1 bootstrap inventory, not arbitrary migration metadata.
+pub fn validate_portable_bootstrap(bytes: &[u8], recipient: Option<&str>) -> Result<()> {
+    let value = decode(bytes)?;
+    let metadata = parse(&value)?;
+    let release_floor = match metadata.position {
+        2 => "0.1.6",
+        3 => "2026.11.27",
+        4 if metadata.is_development_four() => "2026.12.39",
+        4 => "2026.12.42",
+        _ => return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata)),
+    };
+    let expected_fields = 2 + usize::from(metadata.reader_epoch.is_some());
+    if value
+        .as_object()
+        .is_none_or(|fields| fields.len() != expected_fields)
+        || metadata.legacy_floor != release_floor
+    {
+        return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
+    }
+    require_reader(&value, registry::MIGRATIONS)?;
+    if let Some(recipient) = recipient {
+        let app = Version::parse(recipient)
+            .map_err(|_| MigrationError::new(MigrationErrorKind::InvalidMetadata))?;
+        let minimum = Version::parse(release_floor)
+            .map_err(|_| MigrationError::new(MigrationErrorKind::InvalidRegistry))?;
+        if app.cmp_precedence(&minimum).is_lt() {
+            return Err(MigrationError::update(release_floor));
+        }
+    }
+    Ok(())
+}
+
+/// Writes unchanged bytes into a caller-owned unpublished marker, never a live workspace.
+pub fn restore_portable_bootstrap(managed: &Dir, bytes: &[u8], recipient: &str) -> Result<()> {
+    validate_portable_bootstrap(bytes, Some(recipient))?;
+    if filesystem::exists(managed, FILE)? || filesystem::exists(managed, filesystem::CONTROL)? {
+        return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
+    }
+    filesystem::replace(managed, FILE, bytes)
+}
 
 pub(crate) fn initial() -> Value {
     json!({"minimumAppVersion":"0.0.0","lastAppliedMigration":0})
@@ -44,6 +85,12 @@ pub(crate) fn parse(value: &Value) -> Result<Metadata<'_>> {
     })
 }
 
+impl Metadata<'_> {
+    pub(crate) fn is_development_four(&self) -> bool {
+        self.position == 4 && self.reader_epoch == Some(4) && self.legacy_floor == "2026.12.39"
+    }
+}
+
 pub(crate) fn require_reader(value: &Value, migrations: &[MigrationDescriptor]) -> Result<u64> {
     let metadata = parse(value)?;
     let expected = registry::reader_at(migrations, metadata.position);
@@ -54,9 +101,15 @@ pub(crate) fn require_reader(value: &Value, migrations: &[MigrationDescriptor]) 
                 MigrationErrorKind::ReaderUpdateRequired,
             ));
         }
+        // The unreleased epoch 4 completed only the first three canonical steps.
+        if metadata.is_development_four() && expected.legacy_floor == "2026.12.42" {
+            return Ok(3);
+        }
         if epoch != expected.epoch || metadata.legacy_floor != expected.legacy_floor {
             return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
         }
+    } else if expected.epoch >= 4 {
+        return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
     } else if metadata.legacy_floor != expected.legacy_floor
         // Before sealed releases, development builds recorded the package version for migration 3.
         && !(expected.epoch == 3 && metadata.position == 3 && metadata.legacy_floor == "0.1.6")

@@ -7,10 +7,11 @@ use std::{
     path::Path,
 };
 
-const FILE: &str = "localization.json";
+pub(crate) const FILE: &str = "localization.json";
+pub(crate) const LOCK: &str = "localization.lock";
+pub(crate) const LIMIT: u64 = 65_536;
 const STORAGE: &str = "native.localization.storage";
 const INVALID: &str = "native.localization.invalid";
-const LIMIT: u64 = 65_536;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -133,7 +134,7 @@ impl Storage {
         situate_host::fs::nonblocking_file_options(&mut options);
         let file = self
             .dir
-            .open_with("localization.lock", &options)
+            .open_with(LOCK, &options)
             .map_err(|_| STORAGE)?
             .into_std();
         if !file.metadata().map_err(|_| STORAGE)?.is_file() {

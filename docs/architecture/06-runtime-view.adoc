@@ -1,7 +1,7 @@
 [[runtime-view]]
 == Runtime View
 
-The plugin and synchronization scenarios describe the selected design, not evidence that every path is implemented or verified.
+The plugin scenarios describe target behavior. The synchronization scenarios distinguish the pilot interaction design from implemented device admission and exchange.
 Sections explicitly marked as current client behavior describe the implemented file and AI lifecycle.
 Conversation input and reopening follow <<adr-0016>>.
 Source descriptions do not establish native platform qualification.
@@ -13,6 +13,12 @@ Participants and interface names correspond to the <<building-block-view>>.
 include::06-runtime-view/plugin-tool-with-user-confirmation.adoc[]
 
 include::06-runtime-view/grouped-plugin-activation-during-ongoing-work.adoc[]
+
+include::06-runtime-view/synchronization-user-flows.adoc[]
+
+include::06-runtime-view/synchronizing-an-open-workspace.adoc[]
+
+include::06-runtime-view/authorizing-a-synchronization-device.adoc[]
 
 include::06-runtime-view/closing-a-workspace-with-active-work.adoc[]
 

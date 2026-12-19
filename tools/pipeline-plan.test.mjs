@@ -4,7 +4,13 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createPlan, planPaths } from "./pipeline-plan.mjs";
+import {
+  createPlan,
+  planPaths,
+  validateLaneInventory,
+} from "./pipeline-plan.mjs";
+import { imageInputs } from "./ci-image.mjs";
+import { suiteAffectedFiles } from "./test-inputs.mjs";
 import {
   createPlan as testPlan,
   parseOptions,
@@ -15,6 +21,8 @@ import {
 } from "./test.mjs";
 
 const suites = (plan) => plan.lanes.flatMap((lane) => lane.suites);
+const isBackendSuite = (id) =>
+  id.startsWith("backend-") || id === "sync-protocol";
 
 test("developer-only inputs and required declarations do not activate app lanes", () => {
   for (const path of [
@@ -123,6 +131,242 @@ test("Verify selects the iOS Simulator for shared and iOS build inputs only", ()
   ]) {
     assert.equal(planPaths([path]).iosSimulator, false, path);
   }
+});
+
+test("sync input selects only service suites and shared policy", () => {
+  for (const path of [
+    "services/backend/src/main.rs",
+    "services/backend/Cargo.toml",
+    "services/backend/Cargo.lock",
+    "services/backend/rust-toolchain.toml",
+    "services/backend/Dockerfile",
+    "services/backend/.dockerignore",
+    "services/backend/docker-smoke.sh",
+    "services/backend/compose.yaml",
+    "services/backend/local-stack.sh",
+    "services/backend/stack-common.sh",
+    "services/backend/docker-command.py",
+  ]) {
+    const plan = planPaths([path]);
+    assert.equal(plan.appImpact, false, path);
+    assert.deepEqual(plan.reasons, [], path);
+    assert.deepEqual(
+      plan.lanes.map(({ id }) => id),
+      ["policy", "tooling", "docker-integration"],
+      path,
+    );
+    assert.deepEqual(plan.lanes[1].suites, [
+      "backend-format",
+      "backend-clippy",
+      "backend-test",
+      ...(path.endsWith("/rust-toolchain.toml") ? ["sync-protocol"] : []),
+    ]);
+    assert.deepEqual(plan.lanes[2].suites, ["backend-docker"]);
+    assert.equal(plan.lanes[2].execution, "host-docker");
+    const release = planPaths([path], { mode: "release" });
+    assert.equal(release.appImpact, false, path);
+    assert.ok(!suites(release).some(isBackendSuite));
+  }
+});
+
+test("sync wire code is a shared service and native client build input", () => {
+  const path = "services/backend/sync-protocol/src/unit.rs";
+  const code = planPaths([path]);
+  assert.equal(code.appImpact, true);
+  for (const id of [
+    "backend-format",
+    "backend-clippy",
+    "backend-test",
+    "sync-protocol",
+    "backend-docker",
+    "client-host",
+    "client-native",
+    "client-windows-build",
+  ]) {
+    assert.ok(suites(code).includes(id), id);
+    assert.deepEqual(suiteAffectedFiles(id, [path]), [path]);
+  }
+  assert.equal(planPaths([path], { mode: "release" }).appImpact, true);
+
+  const vectors = planPaths([
+    "services/backend/sync-protocol/tests/vectors/v1.txt",
+  ]);
+  assert.equal(vectors.appImpact, false);
+  assert.deepEqual(
+    vectors.lanes.map(({ id }) => id),
+    ["policy", "tooling"],
+  );
+  assert.deepEqual(vectors.lanes[1].suites, ["sync-protocol"]);
+
+  for (const name of [
+    "log",
+    "manifest",
+    "recovery_wire",
+    "recovery_admission",
+  ]) {
+    const embedded = `services/backend/sync-protocol/tests/vectors/${name}_v1.txt`;
+    const fixture = planPaths([embedded]);
+    assert.equal(fixture.appImpact, false);
+    assert.deepEqual(suiteAffectedFiles("client-host", [embedded]), [embedded]);
+    assert.ok(suites(fixture).includes("client-host"));
+    assert.ok(suites(fixture).includes("sync-protocol"));
+    assert.ok(!suites(fixture).includes("backend-docker"));
+  }
+});
+
+test("sync preflight changes verify rollout evidence without building or releasing the app", () => {
+  const path = "infrastructure/backend/preflight.py";
+  const plan = planPaths([path]);
+  assert.equal(plan.appImpact, false);
+  assert.deepEqual(
+    plan.lanes.map(({ id }) => id),
+    ["policy", "tooling"],
+  );
+  assert.deepEqual(plan.lanes[1].suites, ["backend-preflight"]);
+  assert.ok(
+    !suites(planPaths([path], { mode: "release" })).includes(
+      "backend-preflight",
+    ),
+  );
+  assert.ok(
+    suites(planPaths([".github/workflows/publish-backend-image.yml"])).includes(
+      "backend-preflight",
+    ),
+  );
+});
+
+test("tool image and container runtime inputs verify portable sync tools, not the service image", () => {
+  const inputs = [
+    ...imageInputs(root),
+    "tools/ci-image.lock.json",
+    "tools/ci-image.mjs",
+    "tools/pipeline-container.mjs",
+    "tools/pipeline-container.py",
+    "tools/pipeline-container-entry.mjs",
+    "tools/pipeline-environment.mjs",
+  ];
+  for (const id of [
+    "backend-format",
+    "backend-clippy",
+    "backend-test",
+    "sync-protocol",
+    "backend-preflight",
+  ])
+    assert.deepEqual(suiteAffectedFiles(id, inputs), inputs);
+  assert.deepEqual(suiteAffectedFiles("backend-docker", inputs), [
+    "package.json",
+  ]);
+  const plan = planPaths(["tools/ci-image.lock.json"]);
+  assert.equal(plan.appImpact, false);
+  assert.deepEqual(suites(plan).filter(isBackendSuite), [
+    "backend-format",
+    "backend-clippy",
+    "backend-test",
+    "sync-protocol",
+    "backend-preflight",
+  ]);
+});
+
+test("Verify reruns sync suites when their runner or workflow changes", () => {
+  for (const path of [
+    "tools/test.mjs",
+    "tools/test-inputs.mjs",
+    "tools/test-scope.mjs",
+    "tools/pipeline-plan.mjs",
+    "tools/pipeline-setup.mjs",
+    "tools/actions-adapter.mjs",
+    "tools/pipeline-state.mjs",
+    ".github/workflows/verify.yml",
+  ]) {
+    const plan = planPaths([path]);
+    assert.deepEqual(
+      suites(plan).filter(isBackendSuite),
+      [
+        "backend-format",
+        "backend-clippy",
+        "backend-test",
+        "sync-protocol",
+        "backend-preflight",
+        "backend-docker",
+      ],
+      path,
+    );
+  }
+});
+
+test("lane validation fails if a declared sync suite is absent or not supported", () => {
+  const inventory = suiteInventory(sourceFiles(root), "darwin");
+  for (const id of [
+    "backend-format",
+    "backend-clippy",
+    "backend-test",
+    "sync-protocol",
+    "backend-preflight",
+    "backend-docker",
+  ]) {
+    assert.throws(
+      () => validateLaneInventory(inventory.filter((suite) => suite.id !== id)),
+      new RegExp(`Expected supported suite missing from inventory: ${id}`),
+    );
+  }
+  assert.throws(
+    () =>
+      validateLaneInventory(
+        inventory.map((suite) =>
+          suite.id === "backend-test" ? { ...suite, kind: "coverage" } : suite,
+        ),
+      ),
+    /Expected supported suite missing from inventory: backend-test/,
+  );
+  assert.throws(
+    () =>
+      validateLaneInventory([
+        ...inventory,
+        { id: "runner-fast", kind: "unit" },
+      ]),
+    /Missing lane assignment: runner-fast/,
+  );
+});
+
+test("mixed sync and client changes preserve client verification and release selection", () => {
+  const client = "client/app/src-tauri/src/lib.rs";
+  const sync = "services/backend/src/main.rs";
+  for (const mode of ["verify", "release"]) {
+    const mixed = planPaths([sync, client], { mode });
+    const standalone = planPaths([client], { mode });
+    assert.equal(mixed.appImpact, true);
+    assert.deepEqual(
+      suites(mixed).filter((id) => !isBackendSuite(id)),
+      suites(standalone),
+    );
+    assert.equal(suites(mixed).includes("backend-docker"), mode === "verify");
+  }
+});
+
+test("large mixed changes bound path explanations without hiding affected suites", () => {
+  const sources = Array.from(
+    { length: 1_100 },
+    (_, index) => `client/crates/situate-core/src/module_${index}.rs`,
+  );
+  const other = Array.from(
+    { length: 1_100 },
+    (_, index) => `unclassified/input_${index}.bin`,
+  );
+  const late = "website/styles.css";
+  const plan = planPaths([...sources, ...other, late]);
+  const small = planPaths([sources[0], other[0], late]);
+  assert.deepEqual(suites(plan), suites(small));
+  assert.equal(plan.appImpact, true);
+  assert.equal(plan.iosSimulator, small.iosSimulator);
+  assert.ok(
+    plan.reasons.some((reason) => reason.includes("more unclassified inputs")),
+  );
+  const rust = plan.lanes.find(({ id }) => id === "rust");
+  assert.ok(rust.reasons.includes(`Input changed: ${sources[0]}`));
+  assert.ok(
+    rust.reasons.some((reason) => reason.includes("more changed inputs")),
+  );
+  assert.ok(Buffer.byteLength(JSON.stringify(plan)) < 128 * 1024);
 });
 
 test("large visual updates keep the Actions plan small without changing suite selection", () => {
@@ -605,8 +849,10 @@ function repository(t) {
   git("config", "user.name", "Fixture");
   git("config", "user.email", "fixture@example.invalid");
   // The registry checks test discovery without reading test contents.
-  for (const path of sourceFiles(root).filter((path) =>
-    /\.(test|spec)\.[cm]?[jt]sx?$/.test(path),
+  for (const path of sourceFiles(root).filter(
+    (path) =>
+      /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) ||
+      path === "tools/screenshot-review/review.browser.mjs",
   )) {
     mkdirSync(dirname(join(directory, path)), { recursive: true });
     writeFileSync(join(directory, path), "");
@@ -657,6 +903,18 @@ test("exact source planning includes rename/deletion and ignores dirty checkout 
     createPlan({ root: repo.directory, source, base, changedPaths: [] }),
     /do not match/,
   );
+});
+
+test("deleting the sync crate does not skip its required lane checks", async (t) => {
+  const repo = repository(t);
+  repo.write("services/backend/Cargo.toml");
+  const base = repo.commit();
+  repo.git("rm", "services/backend/Cargo.toml");
+  const source = repo.commit();
+  const plan = await createPlan({ root: repo.directory, source, base });
+  assert.equal(plan.appImpact, false);
+  assert.ok(suites(plan).includes("backend-test"));
+  assert.ok(suites(plan).includes("backend-docker"));
 });
 
 test("release impact accumulates undelivered changes across tool-only commits", async (t) => {

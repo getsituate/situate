@@ -1,0 +1,22 @@
+digraph OpenSyncedWorkspace {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  entry [label="Bring a workspace from sync"];
+  sign_in [label="Sign in if needed"];
+  select [label="Select the workspace"];
+  method [label="Workspace\naccess?", shape=diamond, margin="0.1,0.06"];
+  approve [label="Approve on an\nauthorized device"];
+  key [label="Enter the workspace\nrecovery key"];
+  location [label="Choose the local folder"];
+  download [label="Choose Download and open"];
+  open [label="Open the workspace", fillcolor="#eee7f9", color="#6232bc"];
+
+  entry -> sign_in -> select -> method;
+  method -> approve -> location;
+  method -> location [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Already verified</TD></TR></TABLE>>, minlen=2];
+  method -> key -> location;
+  location -> download;
+  download -> open [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Local copy ready</TD></TR></TABLE>>];
+}

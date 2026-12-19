@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "resume-device-approval",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Device approval requires the unavailable synchronization pilot."
+}

@@ -50,7 +50,7 @@ fn a_newer_reader_requirement_prevents_cleanup_of_a_retired_backup() {
     fs::write(&archive, b"retired contents").unwrap();
     let path = managed.join("migrations.json");
     let metadata =
-        br#"{"minimumAppVersion":"2026.12.1","lastAppliedMigration":4,"minimumReaderEpoch":4}"#;
+        br#"{"minimumAppVersion":"2027.1.1","lastAppliedMigration":5,"minimumReaderEpoch":5}"#;
     fs::write(&path, metadata).unwrap();
 
     let error = prepare(root.path()).unwrap_err();

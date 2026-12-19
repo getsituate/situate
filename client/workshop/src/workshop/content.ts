@@ -62,6 +62,8 @@ export const scenarioBrowser = {
     dictationDownload: dictationCopy.settingsScenario,
     queue: "Pending chat messages",
     workspaces: "Choose a workspace",
+    synchronization: "Synchronization settings",
+    syncWorking: "Work with synchronization",
     createWorkspace: "Create a workspace",
     removeWorkspace: "Remove a workspace listing",
     startup: "Start the app",

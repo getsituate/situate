@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-account-actions",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Account settings are available only in the experimental synchronization pilot."
+}

@@ -1,3 +1,5 @@
+#[cfg(desktop)]
+mod local_history;
 #[cfg(test)]
 use situate_fixtures::FixtureConversations;
 #[cfg(feature = "native-smoke")]
@@ -9,6 +11,10 @@ pub mod smoke;
 
 pub mod setup_edit;
 
+#[cfg(desktop)]
+use crate::sync_account::upload::PrepareError;
+#[cfg(target_os = "macos")]
+use crate::sync_account::upload::{self, PreparedRevision, SealContext};
 use serde::Serialize;
 use situate_core::{workspace_registry::Registry, workspaces::Location};
 use std::path::Path;
@@ -99,22 +105,74 @@ struct Session {
     diagnostic_identity: Option<String>,
     window: String,
     files: Arc<super::files::Session>,
-    operations: Arc<Mutex<()>>,
+    operations: Arc<Mutex<u64>>,
+    #[cfg(target_os = "macos")]
+    local_changes: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(target_os = "macos")]
+    chat_trees: situate_core::sync_portable_conversations::ChatTrees,
     model_check: Arc<Mutex<Option<String>>>,
+    navigation: Arc<situate_core::ai_storage::ConversationCache>,
     preparation: Option<Arc<crate::workspace_preparation::PreparedWorkspace>>,
     opened_at: i64,
     ai_setup: bool,
 }
+
+impl Session {
+    fn restart_storage(&mut self, _app: &tauri::AppHandle) {
+        self.files = Default::default();
+        self.operations = Default::default();
+        #[cfg(target_os = "macos")]
+        {
+            self.chat_trees = Default::default();
+        }
+        #[cfg(desktop)]
+        local_history::start(_app, self);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct AuthorizationSession(Session);
 
+#[cfg(desktop)]
+#[derive(PartialEq, Eq)]
+pub(crate) struct SyncCaptureStamp {
+    operations: u64,
+    pub(crate) files: super::files::FileCaptureStamp,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub(crate) struct SessionGeneration(std::sync::Weak<Mutex<u64>>);
+
+#[cfg(target_os = "macos")]
+impl PartialEq for SessionGeneration {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 impl AuthorizationSession {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn chat_trees(&self) -> &situate_core::sync_portable_conversations::ChatTrees {
+        &self.0.chat_trees
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn generation(&self) -> SessionGeneration {
+        SessionGeneration(Arc::downgrade(&self.0.operations))
+    }
+
     pub(crate) fn identity(&self) -> usize {
         Arc::as_ptr(&self.0.operations) as usize
     }
 
     pub(crate) fn workspace_id(&self) -> &str {
         &self.0.location.id
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn workspace_name(&self) -> &str {
+        &self.0.location.name
     }
 
     pub(crate) fn opened_at(&self) -> i64 {
@@ -141,6 +199,69 @@ impl AuthorizationSession {
     pub(crate) fn file_context(&self) -> (Location, Arc<super::files::Session>) {
         (self.0.location.clone(), self.0.files.clone())
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn note_sync_change(&self) {
+        self.0.local_changes.fetch_add(1, Ordering::Release);
+        self.0.files.checkpoint.notify_one();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sync_change(&self) -> &tokio::sync::Notify {
+        &self.0.files.sync_dirty
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn sync_capture_root(&self) -> Result<PathBuf, PrepareError> {
+        let session = &self.0;
+        session
+            .preparation
+            .as_ref()
+            .filter(|_| session.location.kind == "path")
+            .ok_or_else(|| PrepareError::Session("native.workspace.migration.unavailable".into()))?
+            .validate_for_capture()
+            .map_err(PrepareError::Migration)?;
+        Ok(Path::new(&session.location.handle).canonicalize()?)
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn capture_at_close<T>(
+        &self,
+        capture: impl FnOnce(
+            &Path,
+            &str,
+            &mut situate_core::content::ContentStore,
+        ) -> Result<T, PrepareError>,
+    ) -> Result<T, PrepareError> {
+        let session = &self.0;
+        let preparation = session
+            .preparation
+            .as_ref()
+            .filter(|_| session.location.kind == "path")
+            .ok_or_else(|| {
+                PrepareError::Session("native.workspace.migration.unavailable".into())
+            })?;
+        let root = Path::new(&session.location.handle).canonicalize()?;
+        super::files::with_close_capture(&session.files, &root, |store| {
+            preparation
+                .validate_for_capture()
+                .map_err(PrepareError::Migration)?;
+            let captured = capture(&root, &session.location.id, store)?;
+            preparation
+                .validate_for_capture()
+                .map_err(PrepareError::Migration)?;
+            Ok(captured)
+        })
+        .map_err(PrepareError::Session)?
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn check_sync_capture_open(&self) -> Result<(), String> {
+        if self.0.files.close_ready.load(Ordering::Acquire) {
+            return Err("native.files.workspace.closing".into());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -157,8 +278,13 @@ impl AuthorizationSession {
             diagnostic_identity: None,
             window: "main".into(),
             files: Arc::new(super::files::Session::default()),
-            operations: Arc::new(Mutex::new(())),
+            operations: Arc::new(Mutex::new(0)),
+            #[cfg(target_os = "macos")]
+            local_changes: Default::default(),
+            #[cfg(target_os = "macos")]
+            chat_trees: Default::default(),
             model_check: Default::default(),
+            navigation: Default::default(),
             preparation: None,
             opened_at: 0,
             ai_setup: false,
@@ -178,6 +304,8 @@ struct Inner {
     next: u64,
 }
 pub struct Workspaces {
+    #[cfg(target_os = "macos")]
+    turns: crate::ai::TurnActivity,
     inner: Mutex<Inner>,
     quitting: AtomicBool,
 }
@@ -231,7 +359,17 @@ impl Workspaces {
         operation: impl FnOnce(&Location) -> Result<T, String>,
     ) -> Result<T, String> {
         let candidate = self.current_session(window, expected, mobile)?;
-        self.with_operation_candidate(window, expected, mobile, candidate, quit_pending, operation)
+        self.with_operation_candidate(
+            window,
+            expected,
+            mobile,
+            candidate,
+            quit_pending,
+            |location, revision| {
+                *revision = revision.wrapping_add(1);
+                operation(location)
+            },
+        )
     }
 
     fn with_operation_candidate<T>(
@@ -241,11 +379,11 @@ impl Workspaces {
         mobile: bool,
         candidate: Session,
         quit_pending: impl FnOnce() -> bool,
-        operation: impl FnOnce(&Location) -> Result<T, String>,
+        operation: impl FnOnce(&Location, &mut u64) -> Result<T, String>,
     ) -> Result<T, String> {
         // Never wait for a workspace lease while holding the registry. Revalidate after waiting:
         // the same workspace ID may now belong to a newly opened session.
-        let _lease = candidate
+        let mut lease = candidate
             .operations
             .lock()
             .map_err(|_| "native.workspace.operations.unavailable")?;
@@ -261,7 +399,7 @@ impl Workspaces {
             }
             current.location.clone()
         };
-        operation(&location)
+        operation(&location, &mut lease)
     }
 
     fn with_open_storage_operation<T>(
@@ -271,14 +409,34 @@ impl Workspaces {
         mobile: bool,
         operation: impl FnOnce(&Location) -> Result<T, String>,
     ) -> Result<T, String> {
-        let candidate = {
-            let inner = self
-                .inner
-                .lock()
-                .map_err(|_| "native.workspace.state.unavailable")?;
-            storage_session(&inner.sessions, window, expected, mobile)?.clone()
-        };
+        self.with_open_storage_access(window, expected, mobile, |location, revision| {
+            *revision = revision.wrapping_add(1);
+            operation(location)
+        })
+    }
+
+    fn with_open_storage_access<T>(
+        &self,
+        window: &str,
+        expected: &str,
+        mobile: bool,
+        operation: impl FnOnce(&Location, &mut u64) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let candidate = self.storage_candidate(window, expected, mobile)?;
         self.with_storage_candidate(window, expected, mobile, candidate, operation)
+    }
+
+    fn storage_candidate(
+        &self,
+        window: &str,
+        expected: &str,
+        mobile: bool,
+    ) -> Result<Session, String> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "native.workspace.state.unavailable")?;
+        storage_session(&inner.sessions, window, expected, mobile).cloned()
     }
 
     fn with_storage_candidate<T>(
@@ -287,9 +445,9 @@ impl Workspaces {
         expected: &str,
         mobile: bool,
         candidate: Session,
-        operation: impl FnOnce(&Location) -> Result<T, String>,
+        operation: impl FnOnce(&Location, &mut u64) -> Result<T, String>,
     ) -> Result<T, String> {
-        let _lease = candidate
+        let mut lease = candidate
             .operations
             .lock()
             .map_err(|_| "native.workspace.operations.unavailable")?;
@@ -305,7 +463,14 @@ impl Workspaces {
             }
             current.location.clone()
         };
-        operation(&location)
+        #[cfg(desktop)]
+        let before = *lease;
+        let result = operation(&location, &mut lease);
+        #[cfg(desktop)]
+        if before != *lease {
+            candidate.files.checkpoint.notify_one();
+        }
+        result
     }
 
     fn authorization_session(
@@ -336,25 +501,67 @@ impl Workspaces {
             mobile,
             candidate.clone(),
             quit_pending,
-            |_| Ok(AuthorizationSession(candidate)),
+            |_, _| Ok(AuthorizationSession(candidate)),
         )
     }
 
-    fn with_authorization_session<T>(
+    pub(crate) fn with_authorization_session<T>(
         &self,
         window: &str,
         authorization: &AuthorizationSession,
         quit_pending: impl FnOnce() -> bool,
         operation: impl FnOnce(&Location) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.with_authorization_lease(
+            window,
+            authorization,
+            quit_pending,
+            true,
+            |location, revision| {
+                *revision = revision.wrapping_add(1);
+                operation(location)
+            },
+        )
+    }
+
+    pub(crate) fn with_retained_storage_read<T>(
+        &self,
+        window: &str,
+        session: &AuthorizationSession,
+        operation: impl FnOnce(&Location) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_authorization_lease(
+            window,
+            session,
+            || false,
+            true,
+            |location, _| operation(location),
+        )
+    }
+
+    fn with_authorization_lease<T>(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+        wait: bool,
+        operation: impl FnOnce(&Location, &mut u64) -> Result<T, String>,
+    ) -> Result<T, String> {
         let candidate = &authorization.0;
         if candidate.window != window {
             return Err("native.workspace.session.inactive".into());
         }
-        let _lease = candidate
-            .operations
-            .lock()
-            .map_err(|_| "native.workspace.operations.unavailable")?;
+        let mut lease = if wait {
+            candidate
+                .operations
+                .lock()
+                .map_err(|_| "native.workspace.operations.unavailable")?
+        } else {
+            candidate
+                .operations
+                .try_lock()
+                .map_err(|_| "native.workspace.operations.unavailable")?
+        };
         let location = {
             let inner = self
                 .inner
@@ -373,7 +580,124 @@ impl Workspaces {
             }
             current.location.clone()
         };
-        operation(&location)
+        operation(&location, &mut lease)
+    }
+
+    #[cfg(desktop)]
+    fn try_sync_admission<'a>(
+        &self,
+        window: &str,
+        authorization: &'a AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+    ) -> Result<std::sync::MutexGuard<'a, u64>, PrepareError> {
+        let lease = authorization
+            .0
+            .operations
+            .try_lock()
+            .map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => PrepareError::SourceBusy,
+                std::sync::TryLockError::Poisoned(_) => {
+                    PrepareError::Session("native.workspace.operations.unavailable".into())
+                }
+            })?;
+        self.with_authorized_control(window, authorization, quit_pending, || {
+            authorization.check_sync_capture_open()
+        })
+        .map_err(PrepareError::Session)?;
+        Ok(lease)
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn checkpoint_stamp(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+    ) -> Result<SyncCaptureStamp, PrepareError> {
+        let stamp = self.sync_capture_stamp(window, authorization, quit_pending)?;
+        // A running turn saves several recoverable journal prefixes. A peer
+        // opening one would treat it as an interrupted local execution.
+        #[cfg(target_os = "macos")]
+        if !self.turns.idle(authorization.workspace_id()) {
+            return Err(PrepareError::SourceBusy);
+        }
+        Ok(stamp)
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn sync_capture_stamp(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+    ) -> Result<SyncCaptureStamp, PrepareError> {
+        let lease = self.try_sync_admission(window, authorization, quit_pending)?;
+        Ok(SyncCaptureStamp {
+            operations: *lease,
+            files: super::files::sync_capture_stamp(&authorization.0.files)?,
+        })
+    }
+
+    #[cfg(desktop)]
+    #[cfg_attr(
+        all(not(test), not(target_os = "macos")),
+        expect(dead_code, reason = "Open-workspace setup is currently macOS-only.")
+    )]
+    pub(crate) fn with_sync_capture<T>(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+        capture: impl FnOnce(
+            &Path,
+            &str,
+            &situate_core::content::ContentStore,
+        ) -> Result<T, PrepareError>,
+    ) -> Result<T, PrepareError> {
+        let session = &authorization.0;
+        self.with_authorization_session(window, authorization, quit_pending, |location| {
+            let preparation = session
+                .preparation
+                .as_ref()
+                .filter(|_| location.kind == "path")
+                .ok_or("native.workspace.migration.unavailable")?;
+            if let Err(error) = preparation.validate_for_capture() {
+                return Ok(Err(PrepareError::Migration(error)));
+            }
+            let root = match Path::new(&location.handle).canonicalize() {
+                Ok(root) => root,
+                Err(error) => return Ok(Err(error.into())),
+            };
+            let captured = super::files::with_capture_store(&session.files, &root, |store| {
+                let captured = capture(&root, &location.id, store)?;
+                preparation
+                    .validate_for_capture()
+                    .map_err(PrepareError::Migration)?;
+                Ok(captured)
+            });
+            Ok(captured.flatten())
+        })
+        .map_err(PrepareError::Session)?
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_sync_writer<T>(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+        expected: &SyncCaptureStamp,
+        apply: impl FnOnce(&Path, &str, &mut situate_core::content::ContentStore) -> T,
+    ) -> Result<T, PrepareError> {
+        let mut operations = self.try_sync_admission(window, authorization, quit_pending)?;
+        if *operations != expected.operations {
+            return Err(PrepareError::SourceChanged);
+        }
+        let root = authorization.sync_capture_root()?;
+        super::files::with_sync_writer(&authorization.0.files, &root, &expected.files, |store| {
+            *operations = operations.wrapping_add(1);
+            apply(&root, authorization.workspace_id(), store)
+        })
     }
 
     fn with_authorized_read<P, T>(
@@ -384,11 +708,30 @@ impl Workspaces {
         prepare: impl FnOnce(&Location) -> Result<P, String>,
         read: impl FnOnce(&P) -> Result<T, String>,
     ) -> Result<T, String> {
-        // Long reads must not block Stop; retain prepared guards through the final generation check.
+        // Some callers can still prepare legacy state while opening a reader.
         let prepared =
             self.with_authorization_session(window, authorization, &quit_pending, prepare)?;
         let result = read(&prepared);
         self.with_authorization_session(window, authorization, quit_pending, |_| result)
+    }
+
+    fn with_workspace_inspection<P, T>(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl Fn() -> bool,
+        prepare: impl FnOnce(&Location) -> Result<P, String>,
+        read: impl FnOnce(&P) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let prepared = self.with_authorization_lease(
+            window,
+            authorization,
+            &quit_pending,
+            true,
+            |location, _| prepare(location),
+        )?;
+        let result = read(&prepared);
+        self.with_authorization_lease(window, authorization, quit_pending, true, |_, _| result)
     }
 
     fn with_close_session<T>(
@@ -433,7 +776,7 @@ impl Workspaces {
         operation(candidate.as_ref())
     }
 
-    fn authorization_expired(
+    pub(crate) fn authorization_expired(
         &self,
         window: &str,
         authorization: &AuthorizationSession,
@@ -449,7 +792,7 @@ impl Workspaces {
         Ok(candidate.window != window || require_generation(current, Some(candidate)).is_err())
     }
 
-    fn with_authorized_control<T>(
+    pub(crate) fn with_authorized_control<T>(
         &self,
         window: &str,
         authorization: &AuthorizationSession,
@@ -692,6 +1035,14 @@ fn is_entry_window(inner: &Inner, window: &str) -> bool {
             .iter()
             .any(|session| session.window == window)
 }
+#[cfg(target_os = "macos")]
+pub(crate) fn is_sync_chooser(app: &tauri::AppHandle, window: &str) -> bool {
+    app.state::<Workspaces>()
+        .inner
+        .lock()
+        .is_ok_and(|inner| inner.error.is_none() && is_entry_window(&inner, window))
+}
+
 #[cfg(mobile)]
 fn entry_window(_inner: &mut Inner, app: &tauri::AppHandle) -> Result<(), String> {
     let main = app
@@ -743,6 +1094,43 @@ fn open_with_accent(
     creation_window: Option<&str>,
     accent: Option<situate_core::appearance::Accent>,
 ) -> Result<(), String> {
+    open_selected(
+        inner,
+        app,
+        location,
+        remember,
+        OpenMode::Local {
+            creation_window,
+            accent,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum OpenMode<'a> {
+    Local {
+        creation_window: Option<&'a str>,
+        accent: Option<situate_core::appearance::Accent>,
+    },
+    #[cfg(target_os = "macos")]
+    Restored(&'a situate_core::sync_portable_inventory::InstalledAdmission<'a>),
+}
+
+fn open_selected(
+    inner: &mut Inner,
+    app: &tauri::AppHandle,
+    location: Location,
+    remember: bool,
+    mode: OpenMode<'_>,
+) -> Result<(), String> {
+    let (creation_window, accent) = match mode {
+        OpenMode::Local {
+            creation_window,
+            accent,
+        } => (creation_window, accent),
+        #[cfg(target_os = "macos")]
+        OpenMode::Restored(_) => (None, None),
+    };
     if crate::lifecycle::quit_pending(app)
         || crate::recovery::admission_held(app, Some(&location.id))
     {
@@ -752,9 +1140,37 @@ fn open_with_accent(
         .sessions
         .iter()
         .position(|s| s.location.id == location.id);
-    let preparation = prepare_session(&inner.sessions, &location, || {
-        crate::workspace_preparation::prepare(app, &location).map(Arc::new)
+    let preparation = prepare_session(&inner.sessions, &location, || match mode {
+        OpenMode::Local { .. } => {
+            let known_local = inner
+                .registry
+                .known
+                .iter()
+                .chain(&inner.registry.restore)
+                .any(|old| {
+                    old.id == location.id
+                        && old.kind == location.kind
+                        && old.handle == location.handle
+                });
+            crate::workspace_preparation::prepare(app, &location, known_local).map(Arc::new)
+        }
+        #[cfg(target_os = "macos")]
+        OpenMode::Restored(installed) => crate::workspace_preparation::prepare_installation(
+            &crate::workspace_preparation::device_profile(app)?,
+            installed,
+        )?
+        .with_device_activation(app, installed.path())
+        .map(Arc::new),
     })?;
+    #[cfg(target_os = "macos")]
+    let restored_identity = match mode {
+        OpenMode::Restored(installed) => Some(
+            installed
+                .workspace_identity()
+                .map_err(|_| "syncRestore.destinationChanged")?,
+        ),
+        OpenMode::Local { .. } => None,
+    };
     if let Some(accent) = accent {
         let root = super::files::local_root(app, &location)?.ok_or("native.appearance.readOnly")?;
         situate_core::appearance::Storage::open(&root)?.update(accent, None)?;
@@ -798,7 +1214,20 @@ fn open_with_accent(
     };
     let mut next = inner.registry.clone();
     next.opened(location.clone(), remember);
-    if let Err(e) = persist(inner, next) {
+    let register = || -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if let OpenMode::Restored(installed) = mode {
+            preparation
+                .as_ref()
+                .ok_or("syncRestore.destinationChanged")?
+                .matches_installation(installed)?;
+            installed
+                .verify()
+                .map_err(|_| "syncRestore.destinationChanged")?;
+        }
+        persist(inner, next)
+    };
+    if let Err(e) = register() {
         #[cfg(desktop)]
         if existing.is_none() && creation_window.is_none() {
             let _ = window.destroy();
@@ -812,6 +1241,17 @@ fn open_with_accent(
     window
         .set_title(&title)
         .map_err(|_| "native.workspace.window.presentFailed")?;
+    #[cfg(target_os = "macos")]
+    let local_changes = existing
+        .map(|index| inner.sessions[index].local_changes.clone())
+        .unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    let chat_trees = existing
+        .map(|index| inner.sessions[index].chat_trees.clone())
+        .unwrap_or_default();
+    let navigation = existing
+        .map(|index| inner.sessions[index].navigation.clone())
+        .unwrap_or_default();
     let (files, operations, model_check, diagnostic_identity, opened_at) =
         if let Some(index) = existing {
             let session = inner.sessions.remove(index);
@@ -825,19 +1265,23 @@ fn open_with_accent(
         } else {
             (
                 Arc::new(super::files::Session::default()),
-                Arc::new(Mutex::new(())),
+                Arc::new(Mutex::new(0)),
                 Default::default(),
-                {
-                    #[cfg(target_os = "ios")]
-                    if location.kind == "ios-bookmark" {
-                        preparation
-                            .as_ref()
-                            .and_then(|p| p.provider_identity.get().cloned())
-                    } else {
+                match mode {
+                    OpenMode::Local { .. } => {
+                        #[cfg(target_os = "ios")]
+                        if location.kind == "ios-bookmark" {
+                            preparation
+                                .as_ref()
+                                .and_then(|p| p.provider_identity.get().cloned())
+                        } else {
+                            admit_diagnostic_identity(app, &location)
+                        }
+                        #[cfg(not(target_os = "ios"))]
                         admit_diagnostic_identity(app, &location)
                     }
-                    #[cfg(not(target_os = "ios"))]
-                    admit_diagnostic_identity(app, &location)
+                    #[cfg(target_os = "macos")]
+                    OpenMode::Restored(_) => restored_identity,
                 },
                 crate::plugin_scheduling::now(),
             )
@@ -845,9 +1289,14 @@ fn open_with_accent(
     super::localization::initialize(app, &location);
     inner.sessions.push(Session {
         diagnostic_identity,
+        #[cfg(target_os = "macos")]
+        local_changes,
+        #[cfg(target_os = "macos")]
+        chat_trees,
         files,
         operations,
         model_check,
+        navigation,
         preparation,
         location,
         opened_at,
@@ -879,6 +1328,10 @@ fn open_with_accent(
         }
     }
     if existing.is_none() {
+        #[cfg(desktop)]
+        if let Some(session) = inner.sessions.last() {
+            local_history::start(app, session);
+        }
         crate::diagnostics::workspace_event(
             app,
             inner
@@ -888,9 +1341,26 @@ fn open_with_accent(
             true,
         );
     }
+    #[cfg(target_os = "macos")]
+    if let Some(session) = inner.sessions.last() {
+        crate::sync_account::setup::exchange::runtime::start(
+            app,
+            &session.window,
+            &session.location.id,
+        );
+    }
     Ok(())
 }
 fn close_session(app: &tauri::AppHandle, window: &str, id: &str) -> Result<bool, String> {
+    close_session_with_sync(app, window, id, false)
+}
+
+fn close_session_with_sync(
+    app: &tauri::AppHandle,
+    window: &str,
+    id: &str,
+    close_with_pending_sync: bool,
+) -> Result<bool, String> {
     let state = app.state::<Workspaces>();
     let process_window = {
         let inner = state
@@ -934,12 +1404,41 @@ fn close_session(app: &tauri::AppHandle, window: &str, id: &str) -> Result<bool,
         );
         return Ok(false);
     }
+    use crate::lifecycle::CloseOutcome;
+    #[cfg(target_os = "macos")]
+    use crate::sync_account::setup::exchange::runtime::close as sync_close;
+    #[cfg(target_os = "macos")]
+    let mut blocked = None;
     let result = state.with_close_session(window, id, cfg!(mobile), |participant| {
+        if close_with_pending_sync && !participant.is_some_and(|session| session.window == window) {
+            return Err("native.workspace.close.other".into());
+        }
         let outcome = crate::lifecycle::close_workspace(
             app,
             id,
             participant.map(|session| (session.window.as_str(), session.files.as_ref())),
             || {
+                #[cfg(target_os = "macos")]
+                if !close_with_pending_sync
+                    && let Some(session) = participant
+                    && let Some(reason) = sync_close::check(
+                        app,
+                        id,
+                        &session.window,
+                        &AuthorizationSession(session.clone()),
+                    )
+                {
+                    blocked = Some((session.window.clone(), reason));
+                    return Ok(CloseOutcome::AwaitingSync);
+                }
+                // The entry window may reopen the workspace as soon as the
+                // session disappears. Finish using its store before that point.
+                #[cfg(desktop)]
+                if let Some(session) = participant
+                    && let Ok(data) = app.path().app_local_data_dir()
+                {
+                    let _ = local_history::closing(&AuthorizationSession(session.clone()), &data);
+                }
                 let mut inner = state
                     .inner
                     .lock()
@@ -948,14 +1447,21 @@ fn close_session(app: &tauri::AppHandle, window: &str, id: &str) -> Result<bool,
                     inner.sessions.iter().find(|s| s.location.id == id),
                     participant,
                 )?;
-                if crate::lifecycle::quit_pending(app) {
+                if crate::lifecycle::quit_pending(app)
+                    || crate::recovery::admission_held(app, Some(id))
+                {
                     return Err("native.workspace.close.quitting".into());
                 }
-                commit_close(&mut inner, app, id)
+                commit_close(&mut inner, app, id)?;
+                Ok(CloseOutcome::Closed)
             },
         )?;
-        Ok(outcome == crate::lifecycle::CloseOutcome::Closed && participant.is_some())
+        Ok(outcome == CloseOutcome::Closed && participant.is_some())
     });
+    #[cfg(target_os = "macos")]
+    if let Some((window, reason)) = blocked {
+        reason.report(app, &window, id)?;
+    }
     if result.is_err() {
         crate::ai::cancel_close(app, id);
     }
@@ -972,6 +1478,16 @@ fn commit_close(inner: &mut Inner, app: &tauri::AppHandle, id: &str) -> Result<(
         entry_window(inner, app)?;
     }
     if let Some(session) = close_record(inner, id)? {
+        #[cfg(target_os = "macos")]
+        if let Some(setup) = app.try_state::<crate::sync_account::setup::product::Sessions>() {
+            setup.close(id);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(sync) =
+            app.try_state::<crate::sync_account::setup::exchange::runtime::Sessions>()
+        {
+            sync.close(id);
+        }
         app.state::<crate::ai_conversations::Conversations>()
             .invalidate_scope(id);
         crate::plugin_changes::invalidate_scope(app, id);
@@ -1017,6 +1533,8 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     };
     app.manage(crate::lifecycle::Quit::default());
     app.manage(Workspaces {
+        #[cfg(target_os = "macos")]
+        turns: app.state::<crate::ai::Ai>().turn_activity(),
         inner: Mutex::new(Inner {
             registry,
             path,
@@ -1184,6 +1702,10 @@ pub async fn workspace_parent(app: tauri::AppHandle, pick: bool) -> Result<Optio
     if !pick && std::env::var_os("SITUATE_ONBOARDING_HANDOFF_PHASE").is_some() {
         return smoke::smoke_parent(app).await.map(Some);
     }
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    if crate::native_smoke::sync::active() {
+        return smoke::smoke_parent(app).await.map(Some);
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let operation = match (pick, cfg!(target_os = "ios")) {
             (false, _) => "default",
@@ -1204,6 +1726,53 @@ pub async fn workspace_parent(app: tauri::AppHandle, pick: bool) -> Result<Optio
     })
     .await
     .map_err(|_| "native.workspace.picker.unavailable".to_owned())?
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_restore_parent(
+    app: &tauri::AppHandle,
+    id: &str,
+) -> Result<std::path::PathBuf, String> {
+    let state = app.state::<Workspaces>();
+    let inner = state
+        .inner
+        .lock()
+        .map_err(|_| "native.workspace.state.unavailable")?;
+    inner
+        .parents
+        .get(id)
+        .filter(|location| location.kind == "path")
+        .map(|location| std::path::PathBuf::from(&location.handle))
+        .ok_or_else(|| "native.workspace.parent.chooseAgain".into())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn open_sync_restore(
+    app: &tauri::AppHandle,
+    installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
+) -> Result<(), String> {
+    installed
+        .verify()
+        .map_err(|_| "syncRestore.destinationChanged")?;
+    let location = installed.location()?;
+    let state = app.state::<Workspaces>();
+    let mut inner = state
+        .inner
+        .lock()
+        .map_err(|_| "native.workspace.state.unavailable")?;
+    if let Some(error) = &inner.error {
+        return Err(error.clone());
+    }
+    open_selected(
+        &mut inner,
+        app,
+        location,
+        true,
+        OpenMode::Restored(installed),
+    )?;
+    drop(inner);
+    emit(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1260,6 +1829,7 @@ pub async fn workspace_action(
     id: Option<String>,
     name: Option<String>,
     accent: Option<situate_core::appearance::Accent>,
+    close_with_pending_sync: Option<bool>,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if action == "quit" {
@@ -1279,10 +1849,11 @@ pub async fn workspace_action(
             return Ok(true);
         }
         if action == "close" {
-            let result = close_session(
+            let result = close_session_with_sync(
                 &app,
                 window.label(),
                 id.as_deref().ok_or("native.workspace.choose")?,
+                close_with_pending_sync.unwrap_or(false),
             );
             emit(&app);
             return result;
@@ -1433,6 +2004,14 @@ fn act(
 
 pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     #[cfg(desktop)]
+    if matches!(event, tauri::WindowEvent::Focused(true))
+        && let Some(state) = window.app_handle().try_state::<Workspaces>()
+        && let Ok(inner) = state.inner.try_lock()
+        && let Some(session) = inner.sessions.iter().find(|s| s.window == window.label())
+    {
+        session.files.foreground.notify_one();
+    }
+    #[cfg(desktop)]
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         let app = window.app_handle();
         let Some(state) = app.try_state::<Workspaces>() else {
@@ -1502,8 +2081,8 @@ pub(crate) fn authorization_expired(
 }
 
 // Control callbacks must not acquire operation leases or perform file I/O.
-pub(crate) fn with_authorized_control<T>(
-    app: &tauri::AppHandle,
+pub(crate) fn with_authorized_control<R: tauri::Runtime, T>(
+    app: &tauri::AppHandle<R>,
     window: &str,
     authorization: &AuthorizationSession,
     control: impl FnOnce() -> Result<T, String>,
@@ -1513,6 +2092,29 @@ pub(crate) fn with_authorized_control<T>(
         authorization,
         || crate::lifecycle::quit_pending(app),
         control,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn authorize_sync_setup<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    authorization: &AuthorizationSession,
+) -> Result<(), String> {
+    let session = &authorization.0;
+    app.state::<Workspaces>().with_authorized_control(
+        window,
+        authorization,
+        || {
+            crate::lifecycle::quit_pending(app)
+                || crate::recovery::admission_held(app, Some(&session.location.id))
+        },
+        || {
+            if session.files.close_ready.load(Ordering::Acquire) {
+                return Err("syncSetup.workspaceBusy".into());
+            }
+            Ok(())
+        },
     )
 }
 
@@ -1620,8 +2222,7 @@ pub(crate) fn reopen_recovery(
     crate::plugin_host::invalidate_scope(app, scope);
     crate::plugin_disable::invalidate_scope(app, scope);
     crate::plugin_actions::invalidate_scope(app, scope);
-    session.files = Arc::new(super::files::Session::default());
-    session.operations = Arc::new(Mutex::new(()));
+    session.restart_storage(app);
     session.ai_setup = onboarding;
     super::localization::initialize(app, &location);
     Ok(())
@@ -1748,6 +2349,51 @@ pub(crate) fn with_open_storage_root<T>(
     })
 }
 
+pub(crate) fn with_open_storage_without_sync_write<T>(
+    app: &tauri::AppHandle,
+    window: &str,
+    workspace_id: &str,
+    operation: impl FnOnce(&Location) -> Result<T, String>,
+) -> Result<T, String> {
+    app.state::<Workspaces>().with_open_storage_access(
+        window,
+        workspace_id,
+        cfg!(mobile),
+        |location, _| operation(location),
+    )
+}
+
+pub(crate) fn with_navigation_storage<T>(
+    app: &tauri::AppHandle,
+    window: &str,
+    scope: &str,
+    operation: impl FnOnce(&Location, situate_core::ai_storage::ConversationCache) -> Result<T, String>,
+) -> Result<T, String> {
+    let state = app.state::<Workspaces>();
+    let candidate = state.storage_candidate(window, scope, cfg!(mobile))?;
+    let mut cache = (*candidate.navigation).clone();
+    state.with_storage_candidate(window, scope, cfg!(mobile), candidate, |location, _| {
+        if let Ok(base) = app.path().app_cache_dir() {
+            cache = cache.with_navigation_directory(base);
+        }
+        operation(location, cache)
+    })
+}
+
+pub(crate) fn with_open_storage_root_without_sync_write<T>(
+    app: &tauri::AppHandle,
+    window: &str,
+    workspace_id: &str,
+    operation: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    with_open_storage_without_sync_write(app, window, workspace_id, |location| {
+        let _access = crate::files::CoordinatedAccess::begin(app, location)?;
+        let root =
+            crate::files::local_root(app, location)?.ok_or("native.files.documents.unavailable")?;
+        operation(&root)
+    })
+}
+
 fn storage_session<'a>(
     sessions: &'a [Session],
     window: &str,
@@ -1785,17 +2431,11 @@ pub(crate) fn storage_authorization_session<R: tauri::Runtime>(
     scope: &str,
 ) -> Result<AuthorizationSession, String> {
     let state = app.state::<Workspaces>();
-    let candidate = {
-        let inner = state
-            .inner
-            .lock()
-            .map_err(|_| "native.workspace.state.unavailable")?;
-        storage_session(&inner.sessions, window, scope, cfg!(mobile))?.clone()
-    };
+    let candidate = state.storage_candidate(window, scope, cfg!(mobile))?;
     if candidate.window != window {
         return Err("native.workspace.session.inactive".into());
     }
-    state.with_storage_candidate(window, scope, cfg!(mobile), candidate.clone(), |_| {
+    state.with_storage_candidate(window, scope, cfg!(mobile), candidate.clone(), |_, _| {
         Ok(AuthorizationSession(candidate))
     })
 }
@@ -1853,10 +2493,57 @@ pub(crate) async fn authorization_session_async<R: tauri::Runtime>(
     .map_err(|_| "native.workspace.operations.unavailable".to_owned())?
 }
 
+/// Blocking preparation only. Call off the UI thread with an already authorized
+/// session and a private application-data directory outside all workspaces.
+#[cfg(desktop)]
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_sync_revision<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    authorization: &AuthorizationSession,
+    context: SealContext<'_>,
+    data: &Path,
+    available_ciphertext_bytes: u64,
+) -> Result<PreparedRevision, PrepareError> {
+    upload::prepare_open_workspace(
+        &app.state::<Workspaces>(),
+        window,
+        authorization,
+        || {
+            crate::lifecycle::quit_pending(app)
+                || crate::recovery::admission_held(app, Some(&authorization.0.location.id))
+        },
+        context,
+        data,
+        available_ciphertext_bytes,
+    )
+}
+
+/// Call the write marker before changing portable state, including writes that may fail partway.
+pub(crate) fn with_workspace_activity<R: tauri::Runtime, T>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    session: &AuthorizationSession,
+    admit: bool,
+    operation: impl FnOnce(&Location, &mut dyn FnMut()) -> Result<T, String>,
+) -> Result<T, String> {
+    app.state::<Workspaces>().with_authorization_lease(
+        window,
+        session,
+        || {
+            admit
+                && (crate::lifecycle::quit_pending(app)
+                    || crate::recovery::admission_held(app, Some(session.workspace_id())))
+        },
+        true,
+        |location, revision| operation(location, &mut || *revision = revision.wrapping_add(1)),
+    )
+}
+
 /// Continues native-held authorization after a workspace switch, but never after its session closes.
 /// The callback holds the originating operation lease and must not acquire another session lease.
-pub(crate) fn with_authorization_session<T>(
-    app: &tauri::AppHandle,
+pub(crate) fn with_authorization_session<R: tauri::Runtime, T>(
+    app: &tauri::AppHandle<R>,
     window: &str,
     session: &AuthorizationSession,
     f: impl FnOnce(&Location) -> Result<T, String>,
@@ -1910,6 +2597,28 @@ pub(crate) fn with_authorized_read<P, T>(
     )
 }
 
+pub(super) fn inspect_workspace_plugins<T>(
+    app: &tauri::AppHandle,
+    window: &str,
+    authorization: &AuthorizationSession,
+    admit: bool,
+    inspect: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    app.state::<Workspaces>().with_workspace_inspection(
+        window,
+        authorization,
+        || {
+            admit
+                && (crate::lifecycle::quit_pending(app)
+                    || crate::recovery::admission_held(app, Some(authorization.workspace_id())))
+        },
+        |location| {
+            crate::files::local_root(app, location)?.ok_or("native.plugins.unavailable".into())
+        },
+        |root| inspect(root),
+    )
+}
+
 pub(crate) fn with_retained_read<P, T>(
     app: &tauri::AppHandle,
     window: &str,
@@ -1940,7 +2649,20 @@ fn scoped_session<'a>(
 pub fn exiting(app: &tauri::AppHandle) {
     crate::ai::abort_all(app);
     if let Some(state) = app.try_state::<Workspaces>() {
-        state.quitting.store(true, Ordering::SeqCst);
+        if state.quitting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(desktop)]
+        if crate::lifecycle::ordinary_quit_pending(app) {
+            let sessions = state
+                .inner
+                .lock()
+                .map(|inner| inner.sessions.clone())
+                .unwrap_or_default();
+            for session in &sessions {
+                let _ = local_history::detached(app, session);
+            }
+        }
     }
 }
 
@@ -1959,6 +2681,8 @@ pub(crate) fn with_test_storage_root<T>(
 #[cfg(test)]
 pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
     Workspaces {
+        #[cfg(target_os = "macos")]
+        turns: Default::default(),
         inner: Mutex::new(Inner {
             registry: Registry::default(),
             path: PathBuf::new(),
@@ -1969,8 +2693,13 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
                     diagnostic_identity: None,
                     window: (*window).to_owned(),
                     files: Arc::new(crate::files::Session::default()),
-                    operations: Arc::new(Mutex::new(())),
+                    operations: Arc::new(Mutex::new(0)),
+                    #[cfg(target_os = "macos")]
+                    local_changes: Default::default(),
+                    #[cfg(target_os = "macos")]
+                    chat_trees: Default::default(),
                     model_check: Default::default(),
+                    navigation: Default::default(),
                     preparation: None,
                     opened_at: 0,
                     ai_setup: false,
@@ -2013,7 +2742,7 @@ pub(crate) fn with_test_authorized_root<T>(
                 .retain(|session| session.location.id != scope);
             if matches!(change, TestSessionChange::Reopen) {
                 let mut reopened = session.unwrap().clone();
-                reopened.operations = Arc::new(Mutex::new(()));
+                reopened.operations = Arc::new(Mutex::new(0));
                 reopened.files = Arc::new(crate::files::Session::default());
                 inner.sessions.push(reopened);
             }
@@ -2037,6 +2766,9 @@ pub(crate) fn with_test_authorized_root<T>(
         )
     }
 }
+
+#[cfg(all(test, unix, desktop))]
+pub(crate) mod sync_capture_tests;
 
 #[cfg(test)]
 mod scope_tests {
@@ -2216,8 +2948,13 @@ mod scope_tests {
             ai_setup: false,
             opened_at: 0,
             files: Arc::new(crate::files::Session::default()),
-            operations: Arc::new(Mutex::new(())),
+            #[cfg(target_os = "macos")]
+            local_changes: Default::default(),
+            #[cfg(target_os = "macos")]
+            chat_trees: Default::default(),
+            operations: Arc::new(Mutex::new(0)),
             model_check: Default::default(),
+            navigation: Default::default(),
             preparation: None,
         }
     }
@@ -2374,6 +3111,16 @@ mod scope_tests {
         thread.join().unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn generation_identifies_only_the_original_open_session() {
+        let first = AuthorizationSession(session("one", "main"));
+        let generation = first.generation();
+        assert!(first.clone().generation() == generation);
+        drop(first);
+        assert!(AuthorizationSession(session("one", "main")).generation() != generation);
+    }
+
     #[test]
     fn retained_controls_do_not_wait_for_running_io_but_reject_foreign_closed_and_reopened_sessions()
      {
@@ -2430,7 +3177,7 @@ mod scope_tests {
                 .is_err()
         );
         let mut reopened = original;
-        reopened.operations = Arc::new(Mutex::new(()));
+        reopened.operations = Arc::new(Mutex::new(0));
         state.inner.lock().unwrap().sessions.insert(0, reopened);
         assert!(
             state
@@ -2492,7 +3239,7 @@ mod scope_tests {
                 .authorization_expired("workspace-1", &authorization)
                 .unwrap()
         );
-        closed.operations = Arc::new(Mutex::new(()));
+        closed.operations = Arc::new(Mutex::new(0));
         state.inner.lock().unwrap().sessions.insert(0, closed);
         assert!(
             state
@@ -2522,6 +3269,8 @@ mod scope_tests {
         let path = root.path().join("registry.json");
         registry.save(&path).unwrap();
         let state = Workspaces {
+            #[cfg(target_os = "macos")]
+            turns: Default::default(),
             inner: Mutex::new(Inner {
                 registry,
                 path,
@@ -2597,7 +3346,7 @@ mod scope_tests {
                                     .unwrap();
                                 let mut closed = inner.sessions.remove(index);
                                 if outcome == "reopen" {
-                                    closed.operations = Arc::new(Mutex::new(()));
+                                    closed.operations = Arc::new(Mutex::new(0));
                                     closed.files = Arc::new(crate::files::Session::default());
                                     inner.sessions.push(closed);
                                 }
@@ -2893,9 +3642,13 @@ mod scope_tests {
         state.inner.lock().unwrap().sessions.push(reopened);
         assert!(
             state
-                .with_storage_candidate("main", "one", true, original, |_| -> Result<(), String> {
-                    panic!("stale continuation ran")
-                })
+                .with_storage_candidate(
+                    "main",
+                    "one",
+                    true,
+                    original,
+                    |_, _| -> Result<(), String> { panic!("stale continuation ran") }
+                )
                 .is_err()
         );
     }
@@ -2920,10 +3673,10 @@ mod scope_tests {
             session.window = "main".into();
         }
         let stale = state.inner.lock().unwrap().sessions[0].clone();
-        state.inner.lock().unwrap().sessions[0].operations = Arc::new(Mutex::new(()));
+        state.inner.lock().unwrap().sessions[0].operations = Arc::new(Mutex::new(0));
         assert!(
             state
-                .with_storage_candidate("main", "one", true, stale, |_| -> Result<(), String> {
+                .with_storage_candidate("main", "one", true, stale, |_, _| -> Result<(), String> {
                     panic!("stale operation ran")
                 })
                 .is_err()
@@ -3091,7 +3844,7 @@ mod scope_tests {
             _ = std::future::ready(()) => {}
         }
         control_authorization_session(app.handle(), "workspace-1", "one").unwrap();
-        state.inner.lock().unwrap().sessions[0].operations = Arc::new(Mutex::new(()));
+        state.inner.lock().unwrap().sessions[0].operations = Arc::new(Mutex::new(0));
         release.send(()).unwrap();
         worker.join().unwrap();
         assert!(admission.await.is_err());
@@ -3111,7 +3864,7 @@ mod scope_tests {
             })
             .unwrap();
         let mut reopened = candidate.clone();
-        reopened.operations = Arc::new(Mutex::new(()));
+        reopened.operations = Arc::new(Mutex::new(0));
         state.inner.lock().unwrap().sessions.push(reopened);
         let stale = state.with_operation_candidate(
             "workspace-1",
@@ -3119,7 +3872,7 @@ mod scope_tests {
             false,
             candidate,
             || false,
-            |location| {
+            |location, _| {
                 save_messages(&storage(location)?, serde_json::json!([{"role":"user","content":"stale conversation","timestamp":1}]))
             },
         );
@@ -3159,7 +3912,7 @@ mod scope_tests {
                 false,
                 candidate,
                 || false,
-                |location| {
+                |location, _| {
                     save_messages(&storage(location)?, serde_json::json!([{"role":"user","content":"saved after cancellation","timestamp":1}]))
                 },
             )
@@ -3243,7 +3996,7 @@ mod scope_tests {
                     true,
                     candidate,
                     || false,
-                    |location| save_messages(&storage(location)?, serde_json::json!([{"role":"user","content":"stale mobile write","timestamp":1}]))
+                    |location, _| save_messages(&storage(location)?, serde_json::json!([{"role":"user","content":"stale mobile write","timestamp":1}]))
                 )
                 .is_err()
         );
@@ -3373,7 +4126,7 @@ mod scope_tests {
                 }));
                 waiting.recv_timeout(Duration::from_secs(5)).unwrap();
                 let mut reopened = current.clone();
-                reopened.operations = Arc::new(Mutex::new(()));
+                reopened.operations = Arc::new(Mutex::new(0));
                 let mut inner = state.inner.lock().unwrap();
                 close_record(&mut inner, "one")?;
                 inner.sessions.push(reopened);

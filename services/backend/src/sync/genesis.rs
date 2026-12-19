@@ -1,0 +1,450 @@
+use postgres::{Row, Transaction};
+use sha2::{Digest as _, Sha256};
+use situate_sync_protocol::{
+    GenesisAttachment, LogPin, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, Scope,
+    SignedEntry, Transition, UuidV4, VerifiedLog,
+};
+use uuid::Uuid;
+
+use crate::{
+    Digest, Error, Result, Session, Store, read_digest,
+    sync::publication::committed_entry,
+    sync::reservations::{V1AccountScope, authorize, observe_time},
+    sync::restart::{current_tip, require_active_copy},
+};
+
+const MAX_STALE_GENESIS_RECEIPTS_PER_COPY: i64 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum V1GenesisOutcome {
+    Committed(Digest),
+    RejectedStaleState,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct V1ProvisionalGenesis {
+    pub entry: SignedEntry,
+    pub record: RecoveryRecord,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct V1CreatorLog {
+    pub tip: LogPin,
+    pub genesis: V1ProvisionalGenesis,
+    pub first_publication: Option<SignedEntry>,
+}
+
+impl Store {
+    /// Reads the creator's verified signed log and public recovery descriptor. Published
+    /// metadata remains available to that creator after the original reservation expires.
+    pub fn read_v1_creator_log(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+    ) -> Result<Option<V1CreatorLog>> {
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
+        let record = reservation.committed(&mut tx)?;
+        let published = reservation.is_published(&mut tx)?;
+        if !published {
+            let now = observe_time(&mut tx)?;
+            if !reservation.live(&mut tx, now)? {
+                tx.commit()?;
+                return Err(Error::Denied);
+            }
+        }
+        let Some(mut record) = record else {
+            return Ok(None);
+        };
+        let first_publication = if published {
+            Some(committed_entry(
+                &mut tx,
+                &reservation,
+                &mut record.verified,
+            )?)
+        } else {
+            None
+        };
+        let (counter, hash) = record.verified.tip();
+        tx.commit()?;
+        Ok(Some(V1CreatorLog {
+            tip: LogPin { counter, hash },
+            genesis: record.log,
+            first_publication,
+        }))
+    }
+
+    /// Installs ordinary genesis, without granting access or making a copy available.
+    /// An exact retry returns the recorded outcome even after reservation expiry.
+    /// A valid but stale submission binds its outcome unless receipt capacity is exhausted.
+    pub fn install_v1_genesis(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        entry: &SignedEntry,
+        attachment: GenesisAttachment<'_>,
+    ) -> Result<V1GenesisOutcome> {
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
+        if reservation.creator != entry.body().actor {
+            return Err(Error::Denied);
+        }
+        if !matches!(entry.body().transition, Transition::Genesis { .. }) {
+            return Err(Error::Invalid("v1 genesis entry"));
+        }
+        let operation = entry.body().operation;
+        let committed = reservation.committed(&mut tx)?;
+        if let Some(record) = &committed
+            && let Some((digest, reason)) = super::journal::receipt(
+                &mut tx,
+                &reservation.copy,
+                &session.device,
+                "genesis",
+                operation,
+            )?
+        {
+            if reason.is_none() {
+                record.require_exact(entry, attachment)?;
+                return Ok(V1GenesisOutcome::Committed(record.hash));
+            }
+            if digest != reservation.input_digest(&entry.encode(), &attachment.encode()) {
+                return Err(Error::Conflict);
+            }
+            return Ok(V1GenesisOutcome::RejectedStaleState);
+        }
+        let now = observe_time(&mut tx)?;
+        if !reservation.live(&mut tx, now)? {
+            tx.commit()?;
+            return Err(Error::Denied);
+        }
+        attachment
+            .verify_ciphertext(&scope)
+            .map_err(|_| Error::Invalid("v1 genesis attachment"))?;
+        let hash = verify_genesis(
+            scope,
+            reservation.creator,
+            reservation.restart,
+            entry,
+            attachment.record,
+        )?
+        .tip()
+        .1;
+        let outcome = if committed.is_some() {
+            let count =
+                super::journal::recent_rejections(&mut tx, &reservation.copy, "genesis", None)?;
+            if count >= MAX_STALE_GENESIS_RECEIPTS_PER_COPY {
+                tx.commit()?;
+                return Err(Error::Capacity("v1 genesis receipts"));
+            }
+            let input_digest = reservation.input_digest(&entry.encode(), &attachment.encode());
+            super::journal::save_receipt(
+                &mut tx,
+                &reservation.copy,
+                &session.device,
+                "genesis",
+                operation,
+                input_digest,
+                Some(0),
+            )?;
+            V1GenesisOutcome::RejectedStaleState
+        } else {
+            super::journal::append(
+                &mut tx,
+                &reservation.copy,
+                entry,
+                hash,
+                &entry.encode(),
+                Some(&attachment.record.encode()),
+            )?;
+            if tx.execute(
+                "UPDATE workspaces SET recovery_attachment = $2 WHERE copy_id = $1 AND recovery_attachment IS NULL AND NOT deleted",
+                &[&reservation.copy, &attachment.encode()],
+            )? != 1 {
+                return Err(Error::CorruptData);
+            }
+            V1GenesisOutcome::Committed(hash)
+        };
+        tx.commit()?;
+        Ok(outcome)
+    }
+
+    /// Only the authenticated reservation creator may look up recorded outcomes.
+    /// A receipt is not a grant and never includes recovery material.
+    pub fn v1_genesis_receipt(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        operation: Digest,
+    ) -> Result<Option<V1GenesisOutcome>> {
+        let namespace = self.namespace;
+        let mut tx = self.read()?;
+        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
+        if reservation.committed(&mut tx)?.is_none() {
+            return Ok(None);
+        }
+        Ok(super::journal::receipt(
+            &mut tx,
+            &reservation.copy,
+            &session.device,
+            "genesis",
+            operation,
+        )?
+        .map(|(digest, reason)| match reason {
+            None => V1GenesisOutcome::Committed(digest),
+            Some(_) => V1GenesisOutcome::RejectedStaleState,
+        }))
+    }
+
+    /// Reads public log metadata only for the creator of a live ordinary reservation.
+    pub fn read_v1_provisional_genesis(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+    ) -> Result<Option<V1ProvisionalGenesis>> {
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
+        let now = observe_time(&mut tx)?;
+        if !reservation.live(&mut tx, now)? || reservation.is_published(&mut tx)? {
+            tx.commit()?;
+            return Err(Error::Denied);
+        }
+        let record = reservation.committed(&mut tx)?;
+        tx.commit()?;
+        Ok(record.map(|record| record.log))
+    }
+}
+
+pub(crate) struct OrdinaryReservation {
+    pub(crate) scope: Scope,
+    pub(crate) copy: String,
+    pub(crate) creator: UuidV4,
+    pub(crate) expires_at: i64,
+    pub(crate) restart: Option<RestartBinding>,
+    cancelled: bool,
+}
+
+impl OrdinaryReservation {
+    pub(crate) fn load(
+        tx: &mut Transaction<'_>,
+        session: &Session,
+        scope: Scope,
+        namespace: Digest,
+    ) -> Result<Self> {
+        let copy = Self::load_scoped(tx, session, scope, namespace)?;
+        if copy.creator != session.device.parse().map_err(|_| Error::CorruptData)? {
+            return Err(Error::Denied);
+        }
+        Ok(copy)
+    }
+
+    pub(crate) fn load_scoped(
+        tx: &mut Transaction<'_>,
+        session: &Session,
+        scope: Scope,
+        namespace: Digest,
+    ) -> Result<Self> {
+        authorize(
+            tx,
+            session,
+            V1AccountScope {
+                service: scope.service,
+                account: *scope.account.as_bytes(),
+            },
+            namespace,
+        )?;
+        let copy = Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
+        require_active_copy(tx, &copy)?;
+        let row = tx
+            .query_opt(
+                "SELECT r.creator_id, r.reservation_expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled
+                 FROM workspaces r JOIN service_state d ON d.id = 1
+                 LEFT JOIN restarts s ON s.successor_id = r.copy_id
+                 WHERE r.copy_id = $1 AND r.account_id = $2 AND d.namespace = $3",
+                &[&copy, &session.account, &scope.service.as_slice()],
+            )?
+            .ok_or(Error::Denied)?;
+        Self::from_row(scope, copy, &row)
+    }
+
+    fn from_row(scope: Scope, copy: String, row: &Row) -> Result<Self> {
+        let restart = row
+            .try_get::<_, Option<&str>>(2)?
+            .map(|old_copy| {
+                Ok::<_, Error>(RestartBinding {
+                    old_copy: old_copy.parse().map_err(|_| Error::CorruptData)?,
+                    old_tip: read_digest(row, 3)?,
+                    cutover_operation: read_digest(row, 4)?,
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            scope,
+            copy,
+            creator: row
+                .try_get::<_, &str>(0)?
+                .parse()
+                .map_err(|_| Error::CorruptData)?,
+            expires_at: row.try_get(1)?,
+            restart,
+            cancelled: row.try_get::<_, Option<bool>>(5)?.unwrap_or(false),
+        })
+    }
+
+    pub(crate) fn live(&self, tx: &mut Transaction<'_>, now: i64) -> Result<bool> {
+        if self.cancelled || self.expires_at <= now {
+            return Ok(false);
+        }
+        if let Some(restart) = self.restart {
+            return current_tip(
+                tx,
+                Scope {
+                    copy: restart.old_copy,
+                    ..self.scope
+                },
+                restart.old_tip,
+            );
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn published_for_cleanup(
+        tx: &mut Transaction<'_>,
+        namespace: Digest,
+        copy: &str,
+    ) -> Result<std::sync::Arc<crate::sync::recovery::member::Index>> {
+        require_active_copy(tx, copy)?;
+        let row = tx.query_opt(
+            "SELECT r.creator_id, r.reservation_expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled, r.account_id
+              FROM workspaces r LEFT JOIN restarts s ON s.successor_id = r.copy_id
+             WHERE r.copy_id = $1", &[&copy],
+        )?.ok_or(Error::CorruptData)?;
+        let scope = Scope {
+            service: namespace,
+            account: row
+                .try_get::<_, &str>(6)?
+                .parse()
+                .map_err(|_| Error::CorruptData)?,
+            copy: copy.parse().map_err(|_| Error::CorruptData)?,
+        };
+        let reservation = Self::from_row(scope, copy.to_owned(), &row)?;
+        crate::sync::recovery::member::current(tx, &reservation)
+    }
+
+    pub(crate) fn verified_genesis(&self, tx: &mut Transaction<'_>) -> Result<VerifiedLog> {
+        let genesis = self.committed(tx)?.ok_or(Error::Denied)?;
+        if genesis.current_record != genesis.log.record {
+            return Err(Error::CorruptData);
+        }
+        Ok(genesis.verified)
+    }
+
+    pub(crate) fn is_published(&self, tx: &mut Transaction<'_>) -> Result<bool> {
+        Ok(tx
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM workspace_log WHERE copy_id = $1 AND counter = 1)",
+                &[&self.copy],
+            )?
+            .try_get(0)?)
+    }
+
+    pub(crate) fn committed(&self, tx: &mut Transaction<'_>) -> Result<Option<RecordedGenesis>> {
+        tx.query_opt(
+            "SELECT operation, entry_hash, entry, recovery_attachment, record, device_id
+             FROM workspace_log JOIN workspaces USING (copy_id) WHERE copy_id = $1 AND counter = 0",
+            &[&self.copy],
+        )?
+        .map(|row| RecordedGenesis::verify(&row, self))
+        .transpose()
+    }
+
+    fn input_digest(&self, entry: &[u8], attachment: &[u8]) -> Digest {
+        let mut hash = Sha256::new();
+        hash.update(b"situate-sync genesis rejection v1\0");
+        hash.update(self.scope.encode());
+        hash.update(self.creator.as_bytes());
+        hash.update((entry.len() as u32).to_be_bytes());
+        hash.update(entry);
+        hash.update(attachment);
+        hash.finalize().into()
+    }
+}
+
+pub(crate) struct RecordedGenesis {
+    hash: Digest,
+    pub(crate) log: V1ProvisionalGenesis,
+    pub(crate) current_record: RecoveryRecord,
+    pub(crate) ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
+    pub(crate) verified: VerifiedLog,
+}
+
+impl RecordedGenesis {
+    fn verify(row: &Row, reservation: &OrdinaryReservation) -> Result<Self> {
+        let entry = SignedEntry::decode(row.try_get(2)?).map_err(|_| Error::CorruptData)?;
+        let bytes = row
+            .try_get::<_, Option<&[u8]>>(3)?
+            .ok_or(Error::CorruptData)?;
+        let attachment = GenesisAttachment::decode(bytes).map_err(|_| Error::CorruptData)?;
+        attachment
+            .verify_ciphertext(&reservation.scope)
+            .map_err(|_| Error::CorruptData)?;
+        let record = RecoveryRecord::decode(row.try_get(4)?).map_err(|_| Error::CorruptData)?;
+        let verified = verify_genesis(
+            reservation.scope,
+            reservation.creator,
+            reservation.restart,
+            &entry,
+            record,
+        )
+        .map_err(|_| Error::CorruptData)?;
+        let hash = verified.tip().1;
+        if entry.body().operation != read_digest(row, 0)?
+            || hash != read_digest(row, 1)?
+            || super::restart::copy_text(entry.body().actor) != row.try_get::<_, &str>(5)?
+        {
+            return Err(Error::CorruptData);
+        }
+        Ok(Self {
+            hash,
+            log: V1ProvisionalGenesis { entry, record },
+            current_record: attachment.record,
+            ciphertext: *attachment.ciphertext,
+            verified,
+        })
+    }
+
+    fn require_exact(&self, entry: &SignedEntry, attachment: GenesisAttachment<'_>) -> Result<()> {
+        if self.log.entry != *entry
+            || self.log.record != attachment.record
+            || attachment.verify_ciphertext(self.verified.scope()).is_err()
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+}
+
+fn verify_genesis(
+    scope: Scope,
+    caller: UuidV4,
+    restart: Option<RestartBinding>,
+    entry: &SignedEntry,
+    record: RecoveryRecord,
+) -> Result<VerifiedLog> {
+    let Transition::Genesis {
+        creator,
+        restart: signed_restart,
+        ..
+    } = &entry.body().transition
+    else {
+        return Err(Error::Invalid("v1 genesis entry"));
+    };
+    if caller != entry.body().actor || restart != *signed_restart {
+        return Err(Error::Invalid("v1 genesis reservation binding"));
+    }
+    // The authenticated reservation authorizes its creator to introduce the first key.
+    VerifiedLog::from_genesis(scope, creator.signing_key, entry, record)
+        .map_err(|_| Error::Invalid("v1 genesis"))
+}

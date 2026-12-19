@@ -1,5 +1,8 @@
 use crate::text;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Task {
@@ -15,6 +18,9 @@ pub enum Task {
     Website,
     Requirements,
     ScreenshotReview,
+    SyncService,
+    FreshSyncService,
+    DbGate,
 }
 
 #[derive(Clone, Debug)]
@@ -25,9 +31,16 @@ pub struct CommandSpec {
     pub report: bool,
     pub handoff: bool,
     pub diagnostics_manifest: Option<PathBuf>,
+    pub desktop: Option<Arc<crate::desktop::Instance>>,
+    pub desktop_sync: Option<(
+        crate::sync_service::DesktopApi,
+        tokio::sync::watch::Receiver<bool>,
+    )>,
     pub open_browser: bool,
+    pub dbgate_target: Option<PathBuf>,
     pub events: bool,
     pub interactive: bool,
+    pub sync_service: Option<crate::sync_service::Launch>,
 }
 
 impl CommandSpec {
@@ -39,9 +52,13 @@ impl CommandSpec {
             report: false,
             handoff: false,
             diagnostics_manifest: None,
+            desktop: None,
+            desktop_sync: None,
             open_browser: false,
+            dbgate_target: None,
             events: false,
             interactive: false,
+            sync_service: None,
         }
     }
     pub fn display(&self) -> String {
@@ -67,7 +84,13 @@ impl Task {
             Self::Website => text::TASK_NAMES[6],
             Self::Requirements => text::REQUIREMENTS,
             Self::ScreenshotReview => text::SCREENSHOT_REVIEW,
+            Self::SyncService => text::SYNC_SERVICE,
+            Self::FreshSyncService => text::FRESH_SYNC_SERVICE,
+            Self::DbGate => "DbGate",
         }
+    }
+    pub fn is_sync_service(self) -> bool {
+        matches!(self, Self::SyncService | Self::FreshSyncService)
     }
     pub fn is_test(self) -> bool {
         matches!(self, Self::Unit | Self::Quick | Self::Full)
@@ -84,13 +107,26 @@ impl Task {
     pub fn command(self, root: &Path) -> CommandSpec {
         match self {
             Self::Workflow(action) => crate::release::command(root, action, &[]),
-            Self::Desktop => CommandSpec::new("npm", &["run", "dev:client"], &root.join("client")),
+            Self::SyncService | Self::FreshSyncService => {
+                unreachable!("synchronization requires per-run preparation")
+            }
+            Self::Desktop => CommandSpec::new(
+                "npm",
+                // The run's CA is a launch argument, not console or npm log output.
+                &["--silent", "--logs-max=0", "run", "dev:client"],
+                &root.join("client"),
+            ),
             Self::FixtureCreate | Self::FixtureApply => CommandSpec::new(
                 "cargo",
                 &["run", "--locked", "-p", "situate-fixtures", "--"],
                 &root.join("client"),
             ),
             Self::Design => CommandSpec::new("npm", &["run", "design"], &root.join("client")),
+            Self::DbGate => {
+                let mut spec = CommandSpec::new("python3", &["tools/dbgate/launch.py"], root);
+                spec.open_browser = true;
+                spec
+            }
             Self::Website => {
                 let mut spec =
                     CommandSpec::new("node", &["website/site.mjs", "--build", "--serve"], root);

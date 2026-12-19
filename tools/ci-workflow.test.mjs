@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -131,20 +132,29 @@ node() {
     simulatorId: "duo",
     runtime: "iOS 27.2.iPhone19.4",
   };
-  function run(simulators, status = 0, shutdown = 0) {
+  function run(simulators, status = 0, shutdown = 0, runner = "github-hosted") {
     return spawnSync("bash", [script], {
       cwd: dir,
       encoding: "utf8",
       env: {
         PATH: process.env.PATH,
+        GITHUB_ACTIONS: "true",
+        RUNNER_ENVIRONMENT: runner,
+        GITHUB_WORKSPACE: dir,
         INVENTORY: JSON.stringify({ didError: false, data: { simulators } }),
         DUO_STATUS: String(status),
         SHUTDOWN_STATUS: String(shutdown),
       },
     });
   }
+  const target = join(dir, "client", "target");
+  const desktop = ["debug", "native-smoke"].map((name) => join(target, name));
+  const ios = join(target, "ios-xcode");
+  for (const path of [...desktop, ios]) mkdirSync(path, { recursive: true });
   const verify = run([ipad, duo]);
   assert.equal(verify.status, 0, verify.stderr);
+  for (const path of desktop) assert.equal(existsSync(path), false);
+  assert.ok(existsSync(ios));
   const calls = () =>
     readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
   assert.equal(calls().length, 3);
@@ -154,7 +164,9 @@ node() {
   );
   assert.equal(calls()[1], "simctl shutdown ipad");
   assert.match(calls()[2], /--simulator-id duo --duo/);
-  assert.equal(run([ipad, duo], 0, 9).status, 9);
+  for (const path of desktop) mkdirSync(path);
+  assert.equal(run([ipad, duo], 0, 9, "self-hosted").status, 9);
+  for (const path of desktop) assert.ok(existsSync(path));
   assert.equal(calls().at(-1), "simctl shutdown ipad");
   assert.equal(run([ipad, duo], 7).status, 7);
   for (const inventory of [[ipad], [duo, duo], [{ ...duo, state: "Booted" }]]) {
@@ -254,7 +266,12 @@ test("workflow Action updates retain the allowlist and require full commit SHAs"
 test("workflows use the shared CLI and pinned actions", () => {
   assert.deepEqual(
     readdirSync(new URL("../.github/workflows/", import.meta.url)).sort(),
-    [...pipelineWorkflows, "notify-slack", "slack-notify"]
+    [
+      ...pipelineWorkflows,
+      "notify-slack",
+      "slack-notify",
+      "publish-backend-image",
+    ]
       .map((name) => `${name}.yml`)
       .sort(),
   );

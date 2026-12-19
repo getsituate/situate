@@ -7,8 +7,8 @@ use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 #[cfg(test)]
 mod tests;
 
-const FILE: &str = "keyboard-shortcuts.json";
-const LOCK: &str = "keyboard-shortcuts.lock";
+pub(crate) const FILE: &str = "keyboard-shortcuts.json";
+pub(crate) const LOCK: &str = "keyboard-shortcuts.lock";
 const INVALID: &str = "native.shortcuts.invalid";
 const CHANGED: &str = "native.shortcuts.changed";
 static DEFAULTS: LazyLock<BTreeMap<String, BTreeMap<String, String>>> = LazyLock::new(|| {
@@ -205,6 +205,13 @@ fn decode(bytes: Option<&[u8]>) -> Result<(Value, Snapshot), String> {
         },
     ))
 }
+pub(crate) fn validate_portable_record(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > crate::appearance::LIMIT {
+        return Err(INVALID.into());
+    }
+    decode(Some(bytes)).map(|_| ())
+}
+
 pub fn snapshot(root: &Path) -> Result<Snapshot, String> {
     let storage = Storage::open(root).map_err(mapped)?;
     decode(storage.read_named(FILE).map_err(mapped)?.as_deref()).map(|(_, snapshot)| snapshot)

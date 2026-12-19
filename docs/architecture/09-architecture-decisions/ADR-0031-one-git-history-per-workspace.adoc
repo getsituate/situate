@@ -1,0 +1,87 @@
+[[adr-0031]]
+= ADR-0031: Publish one Git history per workspace
+:lang: en
+
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+ifndef::architecture-docs-root[]
+:architecture-docs-root: ..
+endif::[]
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../diagrams
+endif::[]
+
+Status:: accepted
+Date:: 2026-12-16
+Scope:: Workspace storage, file identity, conflict handling and official synchronization
+
+== Context
+
+A small edit should cost roughly the same after years of use as it does today.
+The pilot computes differences between two complete Git object inventories, exports other stores separately and replays signed history even for many reads.
+Counting unchanged paths once per historic tree can exhaust a cumulative validation budget while the working set barely changes.
+A short encrypted update can also exhaust the publication log long before the account runs out of storage.
+
+Git already represents the complete state of a tree, preserves earlier versions and identifies the objects missing from a known base.
+The service cannot perform ordinary Git negotiation because it must not see the objects.
+A local workspace must remain usable without a service, and a fresh device must be able to recover the published content and history without another online client.
+
+== Decision
+
+Use one repository per workspace. A commit names the complete portable state, not just the visible notes.
+The core owns the worktree and Git index. Use Git status, revision walks, pack construction, history queries and three-way merge rather than a second authoritative change database.
+Index updates and filesystem notifications accelerate discovery; neither authorizes overwriting intervening edits.
+
+image::{architecture-diagrams-root}/git-workspace-publications.svg["Clients keep both branches in merge M. The service records one sequence of published heads C, E, M and stores encrypted packs, not the private intermediate commits as routing metadata."]
+
+=== Storage boundary
+
+* The worktree contains user files and portable workspace records: settings, working instructions, conversations, attachments, recoverable drafts and queued input, adopted plugin source, portable plugin configuration, data and retained development work.
+* Keep layout, activation decisions, credentials, AI connections and model choices, machine paths, runtime locks, local sync keys, pins, pending receipts, caches and disposable builds outside the portable tree. Keep secrets in the OS vault. Use the local installation binding, not a portable workspace ID alone.
+* Git administration is not content. Do not recursively commit a repository, follow external paths or stage an existing mixed-use directory wholesale. A store publishes only completed changes. Received content cannot execute hooks, plugins, schedules or conversation actions.
+* Use the workspace history for plugin revisions. A shareable package is a selected snapshot without private state or repository history. Restoring plugin source is a new change to that package, not a workspace reset or activation.
+
+=== History and identity
+
+Keep a linear sequence of published heads, not a linear restriction on Git parents.
+If two devices publish from C, only the first can advance that publication. The other fetches its successor E and merges its local branch into a descendant M of E.
+Preserve existing commit identities, both histories and referenced revisions. Do not rebase a published or referenced commit.
+Use Git for ordinary conflicts; when a merge is unsafe, preserve both file versions as specified in <<strategy-sync-conflicts>>.
+Conversation continuations and divergent plugin source still require their own reconciliation rules.
+
+Prefer separate commits for managed moves and query history on demand. Git infers renames; even an exact match cannot distinguish a move from a deletion and independent creation.
+Use minimal evidence for intentional moves where identity matters. Leave ambiguous references unresolved and never silently redirect an agent to a replacement file.
+Do not require a separate preparatory commit for every edit in the target format. Preserve evidence of interruption and retain the meaning of existing anchors and operation records.
+
+=== Migration to reader epoch 4 (2026-12-17)
+
+Earlier clients interpret `main` as a linear file history. They cannot safely write a repository whose main branch contains complete workspace commits and whose file revisions can have two parents.
+Keeping both representations writable would require translating every merge and reconstructing package repositories for earlier clients.
+Use the format-specific exception in link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069]. See <<adr-0034>> for the final migration guard and the handling of development workspaces.
+
+Run the conversion under the <<workspace-migrations,workspace opening gate>>. Preserve the existing commits and their IDs as ancestors. Move plugin objects into the workspace object database and retain package-specific revision selectors. Neither conversion nor recovery activates plugin code. The public plugin interfaces are unchanged.
+
+=== Transport and trust
+
+. A returning device asks for the current authorized publication. A matching head does not establish that local files are clean, that installation finished or that membership and recovery state are unchanged.
+. From the last verified base, Git constructs the missing object range. Compress before encryption. Split large transfers into resumable authenticated units. A fresh replica can start from complete packs and continue with later ranges.
+. The only Git object IDs exposed for routing are published commit IDs, including the base. This permits correlation of a known commit. Keep commit bodies, messages, paths, trees, blobs and private intermediate IDs encrypted. Do not log routing IDs.
+. Bind the exact predecessor publication, base and target commit IDs, encrypted pack digests, scope, key epoch and operation identity to an authorized signature. The service checks the session and membership, availability and quota, then atomically advances that copy and records the outcome. A stale base cannot overwrite a concurrent publication. Resolve an uncertain reply by its original operation.
+. The service indexes the current state and ordered publications. A read observes authorization and data in one snapshot. It cannot prove Git ancestry. Clients check the signed extension of their durable pin, authenticate and quarantine incoming packs, verify the target and required ancestry with Git, then install against the exact reviewed local state. Keep verified and integrated positions distinct.
+
+Bound work per request, page, import step and scheduling interval, not per lifetime. Continue large legitimate work with verified progress.
+Repacking changes the transfer representation, not the Git history. Reclaim a superseded representation only after proving restore coverage and protecting downloads, offline bases and outstanding evidence.
+A server assertion cannot replace a client's trusted checkpoint.
+
+== Alternatives and consequences
+
+Separate domain exports and plugin repositories isolate writers but require a second inventory and reconciliation protocol.
+An ordinary Git server would see plaintext. Rebasing unpublished work can change IDs already used by local references. A single portable tree instead requires consistent capture across writers and careful treatment of concurrent edits.
+
+This decision refines link:{architecture-docs-root}/09-architecture-decisions/ADR-0010-git-authoritative-file-history.adoc[ADR-0010] on operation evidence and supersedes the separate export inventory and linear active history of link:{architecture-docs-root}/09-architecture-decisions/ADR-0015-client-encrypted-git-pack-transport.adoc[ADR-0015].
+It retains client-built encrypted packs, file-reference safety, recovery and account-scoped authorization.
+The <<synchronization-key-protocol-v1,pilot records profile>> describes the existing wire format, not a license to reinterpret its fields.
+
+Existing workspaces must retain old commits, selectors, plugin revisions and unpublished data through interrupted and skipped upgrades under link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069].
+Check every supported writer before changing a persisted format. Test cold restore, offline divergence, retry after lost replies, corrupt input and deletion races. Compare typing, saving, polling, publication and catch-up on new and five-year intensive-use workspaces. A cold restore is not a steady-state latency measurement.

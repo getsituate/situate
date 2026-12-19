@@ -20,6 +20,15 @@ pub enum WireRequest {
         )]
         include_deleted: Option<bool>,
     },
+    ReceivedDrafts {
+        workspace_id: String,
+    },
+    RecoverDraftCopy {
+        workspace_id: String,
+        path: String,
+        expected_revision: String,
+        destination: String,
+    },
     Read {
         workspace_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,17 +211,22 @@ pub enum Choice {
     External,
 }
 
+fn is_blob_revision(revision: &str) -> bool {
+    revision.len() == 40
+        && revision
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 impl WireRequest {
     fn valid(&self) -> bool {
         match self {
             Self::CaptureReference {
                 expected_revision, ..
-            } => expected_revision.as_ref().is_none_or(|revision| {
-                revision.len() == 40
-                    && revision
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            }),
+            } => expected_revision.as_deref().is_none_or(is_blob_revision),
+            Self::RecoverDraftCopy {
+                expected_revision, ..
+            } => is_blob_revision(expected_revision),
             Self::ResolveReference {
                 workspace_id,
                 reference,

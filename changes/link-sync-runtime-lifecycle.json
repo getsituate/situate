@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "link-sync-runtime-lifecycle",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Connect completed setup and workspace closure to the development sync runtime."
+}

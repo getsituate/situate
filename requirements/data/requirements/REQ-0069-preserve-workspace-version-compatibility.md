@@ -26,6 +26,12 @@ These rules govern synchronizable workspace data compatibility, including change
 
 Changes to published workspace formats must preserve supported data through compatible evolution or a tested migration. Migration failure or interruption must retain recoverable data and must not turn unreadable records into empty state. A migration must preserve the required mixed-version reading and writing behavior; successful opening in the new app alone is insufficient. Pre-release exceptions apply only to formats verified never to have shipped publicly.
 
+### Exception: unified Git history and portable workspace records (reader epoch 4)
+
+The first release with reader epoch 4 requires a one-time migration when opening an existing workspace. The minimum app version is 2026.12.42; a build must also support epoch 4. All earlier versions, including 2026.12.41 and earlier desktop and TestFlight builds, must refuse the migrated workspace before writing and request an update. This applies with or without synchronization.
+
+Keeping the earlier readers writable would require a parallel linear representation of merges and duplicate plugin history storage. Earlier writers could also reintroduce device-only data into portable conversation records. The migration must preserve original Git revisions, references, conversation content, plugin data and activation on the upgrading device. Provider-specific runtime details must remain available only on the originating installation. An interruption must leave a recoverable workspace. This exception does not change the default window for subsequent formats or the public plugin API.
+
 ## Rationale
 
 Users may delay updates for months or receive releases at different times across distribution channels. Their personal system must remain usable across devices without data loss caused by routine mixed-version use.

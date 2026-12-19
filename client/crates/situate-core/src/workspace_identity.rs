@@ -10,8 +10,8 @@ use std::{
 };
 use uuid::{Uuid, Variant, Version};
 
-const FILE: &str = "workspace.json";
-const MAX_BYTES: u64 = 1024;
+pub(crate) const FILE: &str = "workspace.json";
+pub(crate) const MAX_BYTES: u64 = 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +50,8 @@ fn root(path: &Path) -> io::Result<Dir> {
     Ok(Dir::from_std_file(file))
 }
 
-pub(crate) fn read_marker(marker: &Dir) -> io::Result<Option<String>> {
+/// Read validated identity metadata from an already opened workspace marker.
+pub fn read_marker(marker: &Dir) -> io::Result<Option<String>> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     situate_host::fs::nonblocking_file_options(&mut options);
@@ -105,7 +106,21 @@ fn admit_marker(marker: &Dir) -> io::Result<Option<String>> {
     if marker.dir_metadata()?.permissions().readonly() {
         return Ok(None);
     }
-    let id = Uuid::new_v4().to_string();
+    let id = Uuid::new_v4();
+    let document = format!("{{\"version\":1,\"id\":\"{id}\"}}\n");
+    publish_marker(marker, document.as_bytes())?;
+    read_marker(marker)
+}
+
+pub(crate) fn restore_marker(marker: &Dir, bytes: &[u8]) -> io::Result<()> {
+    validate(bytes).ok_or(io::ErrorKind::InvalidData)?;
+    if !publish_marker(marker, bytes)? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(())
+}
+
+fn publish_marker(marker: &Dir, bytes: &[u8]) -> io::Result<bool> {
     let temporary = format!(".workspace-{}.tmp", Uuid::new_v4());
     let mut options = OpenOptions::new();
     options
@@ -114,15 +129,17 @@ fn admit_marker(marker: &Dir) -> io::Result<Option<String>> {
         .follow(FollowSymlinks::No);
     let mut file = marker.open_with(&temporary, &options)?;
     let result = (|| {
-        writeln!(file, "{{\"version\":1,\"id\":\"{id}\"}}")?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         // Publish the complete document exclusively; concurrent admissions read the winner.
         match marker.hard_link(&temporary, marker, FILE) {
-            Ok(()) => crate::durable_storage::sync_directory(marker)?,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+            Ok(()) => {
+                crate::durable_storage::sync_directory(marker)?;
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
         }
-        read_marker(marker)
     })();
     drop(file);
     let _ = marker.remove_file(&temporary);

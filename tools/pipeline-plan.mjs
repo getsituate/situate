@@ -59,13 +59,18 @@ const families = [
       "dev-tui-unit",
       "dev-tui-format",
       "dev-tui-clippy",
+      "backend-format",
+      "backend-clippy",
+      "backend-test",
+      "sync-protocol",
+      "backend-preflight",
     ],
   ],
   ["tooling-macos", "macos", ["dev-tui-macos"]],
   [
     "docker-integration",
     "linux",
-    ["client-docker-context", "design-website-hosting"],
+    ["client-docker-context", "design-website-hosting", "backend-docker"],
     "host-docker",
   ],
   [
@@ -136,6 +141,16 @@ function validateMode(mode) {
     throw new Error(`Unknown planning mode: ${mode}`);
 }
 
+// Only summarize explanations after every input has participated in suite selection.
+function summarizeInputs(reasons, label) {
+  const sampleSize = 24;
+  if (reasons.length <= sampleSize) return reasons;
+  return [
+    ...reasons.slice(0, sampleSize),
+    `${reasons.length - sampleSize} more ${label}`,
+  ];
+}
+
 function laneReasons(suites) {
   const reasons = new Set(suites.flatMap((suite) => suite.reasons));
   const baselines = new Map();
@@ -158,33 +173,64 @@ function laneReasons(suites) {
       `Inputs changed: ${entries.length} visual baselines in ${directory}/`,
     );
   }
-  return [...reasons];
+  const paths = [];
+  const other = [];
+  for (const reason of reasons) {
+    if (reason.startsWith("Input changed: ")) paths.push(reason);
+    else other.push(reason);
+  }
+  return [...summarizeInputs(paths, "changed inputs"), ...other];
+}
+
+export function validateLaneInventory(inventory) {
+  const mandatory = new Map();
+  for (const suite of inventory.filter(
+    (suite) => supportedSuiteEnabled(suite) || suite.id === "client-visual",
+  )) {
+    if (mandatory.has(suite.id))
+      throw new Error(`Duplicate supported suite: ${suite.id}`);
+    if (!hasSuiteInputRule(suite))
+      throw new Error(`Missing input rule: ${suite.id}`);
+    mandatory.set(suite.id, suite);
+  }
+  const assigned = new Set();
+  for (const [lane, host, ids, execution] of families) {
+    for (const id of ids) {
+      const suite = mandatory.get(id);
+      if (!suite)
+        throw new Error(
+          `Expected supported suite missing from inventory: ${id} (${lane})`,
+        );
+      if (assigned.has(id)) throw new Error(`Ambiguous lane assignment: ${id}`);
+      if (host !== suiteHost(suite))
+        throw new Error(`Inconsistent suite host assignment: ${id}`);
+      if (
+        (execution ?? (host === "macos" ? "native" : "container")) !==
+        suiteExecution(suite)
+      )
+        throw new Error(`Inconsistent suite execution assignment: ${id}`);
+      assigned.add(id);
+    }
+  }
+  for (const id of mandatory.keys()) {
+    if (!assigned.has(id)) throw new Error(`Missing lane assignment: ${id}`);
+  }
+  return [...mandatory.values()];
 }
 
 function select(paths, { mode, inventory, appImpact }) {
   validateMode(mode);
-  const mandatory = inventory.filter(
-    (suite) =>
-      supportedSuiteEnabled(suite) ||
-      (mode === "verify" && suite.id === "client-visual"),
-  );
-  for (const suite of mandatory) {
-    if (!hasSuiteInputRule(suite))
-      throw new Error(`Missing input rule: ${suite.id}`);
-    const assignments = families.filter(([, , ids]) => ids.includes(suite.id));
-    if (assignments.length !== 1)
-      throw new Error(`Missing or ambiguous lane assignment: ${suite.id}`);
-    if (assignments[0][1] !== suiteHost(suite))
-      throw new Error(`Inconsistent suite host assignment: ${suite.id}`);
-    const execution =
-      assignments[0][3] ??
-      (assignments[0][1] === "macos" ? "native" : "container");
-    if (execution !== suiteExecution(suite))
-      throw new Error(`Inconsistent suite execution assignment: ${suite.id}`);
-  }
+  const mandatory = validateLaneInventory(inventory);
   const full = mode === "release" && appImpact;
   const selected = mandatory.flatMap((suite) => {
-    if (mode === "release" && suiteHost(suite) === "windows") return [];
+    // macOS release verification does not qualify the sync service.
+    if (
+      mode === "release" &&
+      (suiteHost(suite) === "windows" ||
+        suite.project === "backend" ||
+        suite.id === "client-visual")
+    )
+      return [];
     const reasons = suiteSelectionReasons(suite, paths);
     const family = families.find(([, , ids]) => ids.includes(suite.id))[0];
     if (
@@ -247,12 +293,15 @@ function select(paths, { mode, inventory, appImpact }) {
       : {}),
     lanes,
     reasons: [
-      ...paths
-        .filter(requiresFullSelection)
-        .map(
-          (path) =>
-            `Conservative supported selection for unclassified input: ${path}`,
-        ),
+      ...summarizeInputs(
+        paths
+          .filter(requiresFullSelection)
+          .map(
+            (path) =>
+              `Conservative supported selection for unclassified input: ${path}`,
+          ),
+        "unclassified inputs",
+      ),
       ...(full
         ? ["Cumulative app changes require complete macOS source verification."]
         : []),

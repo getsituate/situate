@@ -245,6 +245,12 @@ fn source_structure_operations_are_advertised_only_in_development() {
             .find(|tool| tool["name"] == "inspect_plugin")
             .unwrap();
         let variants = inspect["parameters"]["anyOf"].as_array().unwrap();
+        assert_eq!(
+            variants
+                .iter()
+                .any(|variant| variant["properties"]["operation"]["const"] == "restoreSource"),
+            expected && cfg!(target_os = "macos")
+        );
         for operation in ["create", "mkdir", "remove", "rename", "capture"] {
             assert_eq!(
                 variants

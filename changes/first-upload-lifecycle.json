@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "first-upload-lifecycle",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "First-upload status and close decisions are limited to the local synchronization pilot."
+}

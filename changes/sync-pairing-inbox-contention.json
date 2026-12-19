@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-pairing-inbox-contention",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Keep the current device approval available when another sync action temporarily blocks it in the unreleased synchronization pilot."
+}

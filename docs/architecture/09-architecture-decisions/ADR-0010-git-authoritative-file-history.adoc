@@ -1,3 +1,4 @@
+[[adr-0010]]
 = ADR-0010: Derive file references from Git-owned change history
 :lang: en
 
@@ -9,6 +10,7 @@ ifndef::architecture-docs-root[]
 endif::[]
 
 Status:: accepted; Markdown file-UUID scope superseded by link:{architecture-docs-root}/09-architecture-decisions/ADR-0012-unify-git-anchored-file-references.adoc[ADR-0012]
+Refinement:: link:{architecture-docs-root}/09-architecture-decisions/ADR-0031-one-git-history-per-workspace.adoc[ADR-0031] separates the requirement for move evidence from the use of preparatory commits for ordinary edits.
 Date:: 2026-10-11
 Implementation:: Git facts, reference anchors and workspace-local stored selectors implemented; target-platform qualification remains separate
 

@@ -1,0 +1,19 @@
+digraph ReconnectLocalWorkspace {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  entry [label="Select the local workspace\non the Synchronization page"];
+  reconnect [label="Start reconnection"];
+  select [label="Select the synced workspace"];
+  access [label="Get access if needed"];
+  match [label="Match\nverified?", shape=diamond, margin="0.1,0.06"];
+  local [label="Keep using the\nlocal copy"];
+  confirm [label="Confirm reconnection"];
+  reconcile [label="Reconcile local and\nsynced changes", fillcolor="#eee7f9", color="#6232bc"];
+
+  entry -> reconnect -> select -> access -> match;
+  match -> confirm [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
+  match -> local [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
+  confirm -> reconcile;
+}

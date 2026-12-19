@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "local-committed-pack-import",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Adds internal validation and temporary staging of Git packs without changing workspace data or application behavior."
+}

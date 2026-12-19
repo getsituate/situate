@@ -49,6 +49,7 @@ export const projects = [
   "design",
   "pi",
   "dev-tui",
+  "backend",
 ];
 
 function git(directory, args) {
@@ -104,6 +105,13 @@ export function affectedProjects(files) {
   for (const file of files) {
     if (file.startsWith("tools/dev-tui/")) {
       affected.add("dev-tui");
+      continue;
+    }
+    if (
+      file.startsWith("services/backend/") ||
+      file.startsWith("infrastructure/backend/")
+    ) {
+      affected.add("backend");
       continue;
     }
     if (file.startsWith("tools/")) return [...projects];
@@ -292,6 +300,46 @@ export function suiteInventory(files, host = process.platform) {
       "warnings",
     ]);
   }
+  const backendCargo = (id, kind, args) =>
+    add(id, "backend", kind, "services/backend", "cargo", args);
+  const backendTarget = ["--target-dir", "../../test-results/sync-target"];
+  backendCargo("backend-format", "check", ["fmt", "--all", "--", "--check"]);
+  backendCargo("backend-clippy", "check", [
+    "clippy",
+    "--all-targets",
+    "--locked",
+    ...backendTarget,
+    "--",
+    "-D",
+    "warnings",
+  ]);
+  backendCargo("backend-test", "unit", ["test", "--locked", ...backendTarget]);
+  add(
+    "sync-protocol",
+    "backend",
+    "unit",
+    "services/backend/sync-protocol",
+    "cargo",
+    [
+      "test",
+      "--locked",
+      "--features",
+      "client",
+      "--target-dir",
+      "../../../test-results/sync-protocol-target",
+    ],
+  );
+  add("backend-docker", "backend", "integration", "services/backend", "bash", [
+    "docker-smoke.sh",
+  ]);
+  add(
+    "backend-preflight",
+    "backend",
+    "unit",
+    "infrastructure/backend",
+    "python3",
+    ["-B", "-m", "unittest", "test_preflight"],
+  );
   const npm = (script) =>
     host === "win32"
       ? ["cmd.exe", ["/d", "/s", "/c", `npm run ${script}`]]
@@ -1048,6 +1096,8 @@ export function suiteEnvironment(
     ...(cacheRust ? compilerCacheEnvironment(cargo) : cargo),
     CI: "true",
   };
+  if (suite.project === "backend" && suite.command === "cargo")
+    env.RUSTUP_TOOLCHAIN = "1.98.1";
   if (suite.id === "client-native-compatibility") {
     env.SITUATE_ONBOARDING_HANDOFF_ONLY = "1";
     delete env.SITUATE_PROCESS_CONNECTION_ONLY;

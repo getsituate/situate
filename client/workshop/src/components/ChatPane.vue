@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref, useTemplateRef } from "vue";
-import { SituateIconButton } from "../ui";
 import ChatModeSurface from "../chat/ChatModeSurface.vue";
 import ChatTranscript from "../chat/ChatTranscript.vue";
+import WorkspaceNavigationButton from "./WorkspaceNavigationButton.vue";
 import bend from "../brand/bend/svg/wave-welcome.svg";
 import ChatComposer from "./ChatComposer.vue";
 
@@ -26,9 +26,8 @@ defineExpose({ focusTitle: () => surface.value?.focus() });
       @draft="draft = $event"
     >
       <template #navigation>
-        <SituateIconButton
+        <WorkspaceNavigationButton
           class="open-navigation"
-          icon="menu"
           label="Open navigation"
           aria-haspopup="dialog"
           :aria-controls="navigationId"

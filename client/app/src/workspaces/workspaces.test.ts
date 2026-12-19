@@ -624,49 +624,23 @@ describe("entry and actions", () => {
     expect(run).toHaveBeenCalledWith("open", "garden");
   });
   it.each([false, true])(
-    "explains unavailable sync without running an action (mobile: %s)",
-    async (mobile) => {
-      const run = vi.fn();
+    "only offers local workspace actions before opt-in (mobile: %s)",
+    (mobile) => {
       const wrapper = mount(WorkspaceEntry, {
-        attachTo: document.body,
-        props: { state: { ...state(), mobile }, run, busy: false, error: "" },
+        props: {
+          state: { ...state(), mobile },
+          run: vi.fn(),
+          busy: false,
+          error: "",
+        },
       });
-      const trigger = wrapper.get<HTMLButtonElement>(".sync-choice");
-      expect(trigger.element.disabled).toBe(false);
-      expect(trigger.attributes("aria-haspopup")).toBe("dialog");
-      expect(trigger.attributes("aria-description")).toBe(
-        "⟦workspace.syncIsUnavailable⟧",
-      );
-      expect(wrapper.find(".sync-help").exists()).toBe(false);
-      expect(wrapper.find(".entry-titlebar-actions > span").exists()).toBe(
-        false,
-      );
-      const dialog = wrapper.get<HTMLDialogElement>(
-        `dialog[id="${trigger.attributes("aria-controls")}"]`,
-      );
-      expect(dialog.element.open).toBe(false);
-      await trigger.trigger("click");
-      expect(dialog.element.open).toBe(true);
-      const titleId = dialog.attributes("aria-labelledby");
-      expect(dialog.get(`[id="${titleId}"]`).text()).toBe(
-        "⟦workspace.syncIsUnavailable⟧",
-      );
-      expect(dialog.get("button").attributes("autofocus")).toBeDefined();
-      await button(wrapper, "⟦workspace.close⟧").trigger("click");
-      expect(dialog.element.open).toBe(false);
-      expect(document.activeElement).toBe(trigger.element);
-      await trigger.trigger("click");
-      await dialog.trigger("cancel");
-      expect(dialog.element.open).toBe(false);
-      expect(document.activeElement).toBe(trigger.element);
-      await trigger.trigger("click");
-      expect(wrapper.vm.back()).toBe(true);
-      await flushPromises();
-      expect(dialog.element.open).toBe(false);
-      expect(document.activeElement).toBe(trigger.element);
-      expect(wrapper.emitted("back")).toBeUndefined();
-      expect(wrapper.emitted("opened")).toBeUndefined();
-      expect(run).not.toHaveBeenCalled();
+      expect(
+        wrapper.findAll(".entry-action").map((action) => action.text()),
+      ).toEqual([
+        expect.stringContaining("⟦workspace.createAWorkspace⟧"),
+        expect.stringContaining("⟦workspace.openAWorkspace⟧"),
+      ]);
+      expect(wrapper.find(".entry-app-menu").exists()).toBe(!mobile);
     },
   );
   it("confirms list removal separately from closure", async () => {

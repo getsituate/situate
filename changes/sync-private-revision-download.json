@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-private-revision-download",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Downloaded synchronization revisions cannot yet be opened as workspaces."
+}

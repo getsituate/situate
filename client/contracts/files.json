@@ -228,6 +228,42 @@
       }
     },
     {
+      "name": "review received drafts without opening a working file",
+      "request": { "workspaceId": "workspace", "operation": "receivedDrafts" },
+      "reply": {
+        "status": "ok",
+        "receivedDrafts": [
+          {
+            "path": "Note.md",
+            "text": "Retained text",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      }
+    },
+    {
+      "name": "save the reviewed draft as a copy",
+      "request": {
+        "workspaceId": "workspace",
+        "operation": "recoverDraftCopy",
+        "path": "Note.md",
+        "expectedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "destination": "Recovered.md"
+      },
+      "reply": {
+        "status": "saved",
+        "document": {
+          "path": "Recovered.md",
+          "version": {
+            "text": "Retained text",
+            "revision": "new-file-revision"
+          },
+          "html": "<p>Retained text</p>",
+          "issues": []
+        }
+      }
+    },
+    {
       "name": "snapshot with deleted files",
       "request": {
         "workspaceId": "workspace",
@@ -792,6 +828,15 @@
     }
   ],
   "invalidRequests": [
+    {
+      "name": "draft copy requires the revision the user reviewed",
+      "request": {
+        "workspaceId": "workspace",
+        "operation": "recoverDraftCopy",
+        "path": "Note.md",
+        "destination": "Recovered.md"
+      }
+    },
     {
       "name": "plugin scope forbidden for stage",
       "request": {

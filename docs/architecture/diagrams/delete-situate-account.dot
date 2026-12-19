@@ -1,0 +1,18 @@
+digraph DeleteSituateAccount {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  start [label="Choose Delete account"];
+  review [label="Review affected workspaces\nand what stays local"];
+  verify [label="Verify with a fresh email code"];
+  confirm [label="Delete the\naccount?", shape=diamond, margin="0.1,0.06"];
+  cancel [label="Keep the account"];
+  request [label="Send deletion request"];
+  deleted [label="Account access and sync end\nLocal workspaces remain", fillcolor="#eee7f9", color="#6232bc"];
+
+  start -> review -> verify -> confirm;
+  confirm -> cancel [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Cancel</TD></TR></TABLE>>];
+  confirm -> request [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Confirm</TD></TR></TABLE>>];
+  request -> deleted [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Service confirms</TD></TR></TABLE>>];
+}
