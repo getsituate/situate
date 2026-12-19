@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useTemplateRef } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useTemplateRef,
+} from "vue";
 import { t } from "@situate/localization";
 import { SituateButton, SituateIconButton } from "@situate/ui";
 import { compareConflictText } from "./conflict-comparison";
@@ -13,6 +20,23 @@ const expanded = ref(new Set<number>());
 const current = ref(0);
 const view = useTemplateRef<HTMLElement>("view");
 const header = useTemplateRef<HTMLElement>("header");
+const table = useTemplateRef<HTMLElement>("table");
+const scrollable = ref(false);
+let resize: ResizeObserver | undefined;
+
+onMounted(() => {
+  const scroll = view.value;
+  if (!scroll || !table.value) return;
+  resize = new ResizeObserver(() => {
+    scrollable.value =
+      scroll.scrollHeight > scroll.clientHeight ||
+      scroll.scrollWidth > scroll.clientWidth;
+  });
+  resize.observe(scroll);
+  resize.observe(table.value);
+});
+onBeforeUnmount(() => resize?.disconnect());
+
 const sides = ["local", "incoming"] as const;
 let jumpedTo: number | undefined;
 
@@ -108,12 +132,13 @@ defineExpose({ preservePosition });
   <div
     ref="view"
     class="comparison-scroll"
-    tabindex="0"
+    :tabindex="scrollable ? 0 : undefined"
     role="region"
     :aria-label="t('syncConflict.compare')"
     @scroll="trackChange"
   >
     <table
+      ref="table"
       class="comparison-table"
       data-dialog-document
       :aria-label="t('syncConflict.compare')"

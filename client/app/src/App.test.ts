@@ -913,6 +913,119 @@ describe("onboarding handoff", () => {
   );
 });
 
+describe("synchronization during workspace closure", () => {
+  const scope = "garden";
+  const request = "workspace-sync-runtime-close-requested";
+  const changed = "workspace-sync-runtime-changed";
+
+  async function desktop() {
+    const current = await snapshot();
+    vi.mocked(snapshot).mockResolvedValue({ ...current, mobile: false });
+    vi.mocked(action).mockResolvedValue(true);
+    const wrapper = mount(App, { attachTo: document.body });
+    await settleViews();
+    return wrapper;
+  }
+
+  async function notify(event: string, payload: unknown) {
+    const handlers = vi
+      .mocked(listen)
+      .mock.calls.filter(([key]) => key === event);
+    expect(handlers.length).toBeGreaterThan(0);
+    for (const [, handler] of handlers) handler({ event, id: 1, payload });
+    await settleViews();
+  }
+
+  it("keeps unavailable status local to its window and skips the check only on explicit close", async () => {
+    const wrapper = await desktop();
+    await notify(request, { scope: "another", status: null });
+    expect(wrapper.text()).not.toContain("⟦syncClose.checkUnavailable⟧");
+    await notify(request, { scope, status: null });
+    expect(wrapper.text()).toContain("⟦syncClose.checkUnavailable⟧");
+    const choose = (key: string) =>
+      wrapper
+        .findAll("button")
+        .find((button) => button.text() === `⟦syncClose.${key}⟧`)!
+        .trigger("click");
+    await choose("keepOpen");
+    await settleViews();
+    expect(action).not.toHaveBeenCalled();
+    await notify(request, { scope, status: null });
+    await choose("closeNow");
+    await settleViews();
+    expect(action).toHaveBeenCalledExactlyOnceWith(
+      "close",
+      scope,
+      undefined,
+      undefined,
+      true,
+    );
+  });
+
+  it("waits for the requested exchange rather than an older successful check", async () => {
+    const wrapper = await desktop();
+    const status = {
+      bindingId: "copy",
+      phase: "pending",
+      checkId: 3,
+      knownPending: true,
+      lastIntegratedAt: null,
+    };
+    const original = vi.mocked(invoke).getMockImplementation()!;
+    let current: import("./synchronization/exchange-status").ExchangeStatus = {
+      ...status,
+      phase: "checking",
+      checkId: 4,
+    };
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "workspace_sync_setup")
+        return { kind: "status", status: "linked" };
+      if (command === "workspace_sync_runtime")
+        return { scope, status: current };
+      return original(command, args);
+    });
+    try {
+      await notify(request, { scope, status });
+      expect(invoke).toHaveBeenCalledWith("workspace_sync_runtime", {
+        scope,
+        request: { action: "syncNow" },
+      });
+      const done = {
+        ...status,
+        phase: "quiet",
+        knownPending: false,
+        lastIntegratedAt: 1234,
+      };
+      await notify(changed, { scope, status: done });
+      expect(wrapper.text()).toContain("⟦syncClose.checking⟧");
+      expect(action).not.toHaveBeenCalled();
+      current = { ...done, phase: "quiet", checkId: 4 };
+      await notify(changed, { scope, status: current });
+      expect(action).toHaveBeenCalledExactlyOnceWith("close", scope, undefined);
+    } finally {
+      vi.mocked(invoke).mockImplementation(original);
+    }
+  });
+
+  it("updates an initial upload and closes only after publication of this workspace", async () => {
+    const wrapper = await desktop();
+    await notify("workspace-sync-close-requested", {
+      scope,
+      transfer: { state: "working", progress: null },
+    });
+    expect(wrapper.text()).toContain("⟦syncClose.uploading⟧");
+    await notify("workspace-sync-transfer", {
+      scope,
+      transfer: { state: "attention", progress: null, capacity: true },
+    });
+    expect(wrapper.text()).toContain("⟦syncClose.capacity⟧");
+    await notify("workspace-sync-published", "another");
+    expect(action).not.toHaveBeenCalled();
+    await notify("workspace-sync-published", scope);
+    expect(action).toHaveBeenCalledExactlyOnceWith("close", scope, undefined);
+  });
+});
+
 describe("workspace navigation", () => {
   it("opens files in an external iOS workspace without loading chat or setup data", async () => {
     const folder = { id: "ios:/Garden", name: "Garden", display: "/Garden" };

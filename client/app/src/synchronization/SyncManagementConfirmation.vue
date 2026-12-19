@@ -7,6 +7,7 @@ import {
   SituateField,
   SituateInput,
 } from "@situate/ui";
+import { emailCodeAttrs } from "./SyncSignIn.vue";
 import type { ManagementDraft } from "./management";
 
 const props = defineProps<{
@@ -28,17 +29,13 @@ const code = ref("");
 const heading = useTemplateRef<HTMLElement>("heading");
 const field = useTemplateRef<InstanceType<typeof SituateInput>>("field");
 const labels = computed(() => {
-  switch (props.draft.kind) {
-    case "startDeletion":
-      return [
-        t("syncManagement.deleteTitle"),
-        t("syncManagement.continueToCode"),
-      ];
-    case "code":
-      return [t("syncManagement.verifyTitle"), t("syncPilot.verify")];
-    case "delete":
-      return [t("syncManagement.deleteTitle"), t("syncManagement.delete")];
-  }
+  const title = t("syncManagement.deleteTitle");
+  const actions = {
+    startDeletion: [title, t("syncManagement.continueToCode")],
+    code: [t("syncManagement.verifyTitle"), t("syncPilot.verify")],
+    delete: [title, t("syncManagement.delete")],
+  };
+  return actions[props.draft.kind];
 });
 watch(
   () => props.draft.kind,
@@ -87,13 +84,10 @@ watch(
         v-slot="{ controlAttrs }"
       >
         <SituateInput
-          v-bind="controlAttrs"
+          v-bind="{ ...controlAttrs, ...emailCodeAttrs }"
           ref="field"
           v-model="code"
           required
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          pattern="[0-9]{6}"
           :readonly="busy"
           @update:model-value="emit('editCode')"
         />

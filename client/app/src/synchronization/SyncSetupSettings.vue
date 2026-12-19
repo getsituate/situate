@@ -264,7 +264,7 @@ defineExpose({ focusStatus: () => heading.value?.focus() });
     @cancel.prevent="close"
   >
     <template #header>
-      <h2 :id="`${id}-title`" tabindex="-1" autofocus>
+      <h2 :id="`${id}-title`" tabindex="-1">
         {{ t(step === "key" ? "syncSetup.saveKey" : "syncSetup.resume") }}
       </h2>
     </template>

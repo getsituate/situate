@@ -128,14 +128,139 @@ it("opens an exact text comparison and expands unchanged text without mutation c
   const fold = dialog
     .findAll("button")
     .find((button) => button.text() === "Show unchanged lines (4)");
-  await fold?.trigger("click");
+  await fold!.trigger("click");
   expect(dialog.text()).toContain("One");
+  await fold!.trigger("click");
+  expect(dialog.text()).not.toContain("One");
   expect(dialog.text()).not.toMatch(/Keep both|Apply|Activate/);
   expect(invoke).toHaveBeenNthCalledWith(2, "workspace_sync_conflict_compare", {
     scope: "workspace",
     token: offer.token,
     itemId: "text-1",
   });
+  wrapper.unmount();
+});
+
+it("navigates uneven edits and keeps the visible row in place when resizing", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(offer);
+  reply(
+    "text-1",
+    { kind: "text", path: "Notes.md", text: "Draft\nExtra\nShared\nOld\n" },
+    { kind: "text", path: "Notes.md", text: "Final\nShared\nNew\nAdded\n" },
+  );
+  const wrapper = view();
+  await flushPromises();
+  await wrapper
+    .get('button[aria-label="Compare versions of Notes.md"]')
+    .trigger("click");
+  await flushPromises();
+  const dialog = wrapper.get("dialog[open]");
+  expect(dialog.get("[data-dialog-help]").text()).toBe("Notes.md");
+  expect(
+    dialog
+      .findAll("tbody tr")
+      .map((row) => row.findAll("td").map((cell) => cell.text())),
+  ).toEqual([
+    ["1Draft", "1Final"],
+    ["2Extra", ""],
+    ["3Shared", "2Shared"],
+    ["4Old", "3New"],
+    ["", "4Added"],
+  ]);
+  const scroll = dialog.get('[role="region"]');
+  const rows = dialog.findAll("tbody tr");
+  Object.defineProperties(scroll.element, {
+    clientHeight: { value: 40 },
+    scrollHeight: { value: 100 },
+  });
+  vi.spyOn(scroll.element, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 100, 40),
+  );
+  rows.forEach((row, index) => {
+    vi.spyOn(row.element, "getBoundingClientRect").mockImplementation(() => {
+      const firstHeight = dialog.classes().includes("wide-dialog") ? 10 : 20;
+      const top = index === 0 ? 0 : firstHeight + (index - 1) * 20;
+      return new DOMRect(
+        0,
+        top - scroll.element.scrollTop,
+        100,
+        index === 0 ? firstHeight : 20,
+      );
+    });
+  });
+  const previous = dialog.get('[aria-label="Previous change"]');
+  const next = dialog.get('[aria-label="Next change"]');
+  expect(previous.attributes("disabled")).toBeDefined();
+  await next.trigger("click");
+  expect(scroll.element.scrollTop).toBe(60);
+  await scroll.trigger("scroll");
+  expect(dialog.get('[role="status"]').text()).toBe("Change 2 of 2");
+  expect(next.attributes("disabled")).toBeDefined();
+  await previous.trigger("click");
+  expect(scroll.element.scrollTop).toBe(0);
+  scroll.element.scrollTop = 60;
+  await scroll.trigger("scroll");
+  expect(dialog.get('[role="status"]').text()).toBe("Change 2 of 2");
+  scroll.element.scrollTop = 25;
+  await scroll.trigger("scroll");
+  expect(dialog.get('[role="status"]').text()).toBe("Change 1 of 2");
+  await dialog.get('[aria-label="Enlarge comparison"]').trigger("click");
+  expect(scroll.element.scrollTop).toBe(15);
+  await dialog.get('[aria-label="Restore comparison size"]').trigger("click");
+  expect(scroll.element.scrollTop).toBe(25);
+  wrapper.unmount();
+});
+
+it.each([
+  ["absent", "Not present in this version"],
+  ["unproven", "couldn’t tell whether these are versions of the same file"],
+] as const)(
+  "keeps readable local text alongside an %s incoming version",
+  async (kind, message) => {
+    vi.mocked(invoke).mockResolvedValueOnce(offer);
+    reply(
+      "text-1",
+      { kind: "text", path: "Notes.md", text: "Keep me" },
+      { kind },
+    );
+    const wrapper = view();
+    await flushPromises();
+    await wrapper
+      .get('button[aria-label="Compare versions of Notes.md"]')
+      .trigger("click");
+    await flushPromises();
+    const dialog = wrapper.get("dialog[open]");
+    expect(dialog.get('[aria-label="This device"] pre').text()).toBe("Keep me");
+    expect(dialog.get('[aria-label="From sync"]').text()).toContain(message);
+    expect(dialog.find("table").exists()).toBe(false);
+    wrapper.unmount();
+  },
+);
+
+it("distinguishes unavailable previews from missing files and scales each size independently", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(offer);
+  reply(
+    "binary-1",
+    {
+      kind: "binary",
+      path: "Sketch.png",
+      byteLength: 12560,
+      revision: "original",
+    },
+    { kind: "previewUnavailable", path: "Sketch.png", byteLength: 1540000 },
+  );
+  const wrapper = view();
+  await flushPromises();
+  await wrapper
+    .get('button[aria-label="Compare versions of Sketch.png"]')
+    .trigger("click");
+  await flushPromises();
+  const dialog = wrapper.get("dialog[open]");
+  expect(dialog.get('[aria-label="This device"]').text()).toContain("12.6 kB");
+  const incoming = dialog.get('[aria-label="From sync"]');
+  expect(incoming.text()).toContain("1.5 MB");
+  expect(incoming.text()).toContain("Preview unavailable");
+  expect(incoming.find("details").exists()).toBe(false);
   wrapper.unmount();
 });
 
@@ -253,6 +378,58 @@ it("does not display a comparison that answers with a different token", async ()
     "These versions could not be compared",
   );
   expect(wrapper.find(".conflict-dialog").exists()).toBe(false);
+  wrapper.unmount();
+});
+
+it("rejects an in-flight comparison superseded by a new offer and allows a fresh comparison", async () => {
+  let finish!: () => void;
+  const local = { kind: "text", path: "Notes.md", text: "Draft" };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(offer)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () =>
+          resolve({
+            bindingId: offer.bindingId,
+            token: offer.token,
+            itemId: "text-1",
+            local,
+            incoming: { ...local, text: "Outdated" },
+          });
+      }),
+    )
+    .mockResolvedValueOnce({ ...offer, token: "second" });
+  const wrapper = view();
+  await flushPromises();
+  const compare = wrapper.get(
+    'button[aria-label="Compare versions of Notes.md"]',
+  );
+  await compare.trigger("click");
+  expect(compare.attributes("disabled")).toBeDefined();
+  offerChanged("workspace");
+  await flushPromises();
+  finish();
+  await flushPromises();
+  expect(wrapper.text()).not.toContain("Outdated");
+  expect(wrapper.get('[role="alert"]').text()).toContain(
+    "could not be compared",
+  );
+  await wrapper.get("dialog[open] button").trigger("click");
+  vi.mocked(invoke).mockResolvedValueOnce({
+    bindingId: offer.bindingId,
+    token: "second",
+    itemId: "text-1",
+    local,
+    incoming: { ...local, text: "Current" },
+  });
+  await compare.trigger("click");
+  await flushPromises();
+  expect(wrapper.get("dialog[open]").text()).toContain("Current");
+  expect(invoke).toHaveBeenLastCalledWith("workspace_sync_conflict_compare", {
+    scope: "workspace",
+    token: "second",
+    itemId: "text-1",
+  });
   wrapper.unmount();
 });
 

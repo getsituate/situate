@@ -163,8 +163,9 @@ function select(side: SyncConflictSide) {
               scope="col"
               :class="{ 'selected-version': choice === side.id }"
             >
-              <label>
+              <label :for="`${group}-${side.id}`">
                 <SituateRadio
+                  :id="`${group}-${side.id}`"
                   v-model="choice"
                   :name="group"
                   :value="side.id"
@@ -272,7 +273,7 @@ function select(side: SyncConflictSide) {
 }
 .comparison-scroll:focus-visible {
   outline: var(--situate-stroke-focus) solid var(--situate-cobalt);
-  outline-offset: -2px;
+  outline-offset: var(--situate-focus-offset);
 }
 .comparison-table {
   inline-size: 100%;

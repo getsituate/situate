@@ -1,3 +1,14 @@
+<script lang="ts">
+import type { InputHTMLAttributes } from "vue";
+
+export const emailCodeAttrs = {
+  type: "text",
+  inputmode: "numeric",
+  autocomplete: "one-time-code",
+  pattern: "[0-9]{6}",
+} satisfies InputHTMLAttributes;
+</script>
+
 <script setup lang="ts">
 import {
   computed,
@@ -323,13 +334,10 @@ async function submit() {
         v-slot="{ controlAttrs }"
       >
         <SituateInput
-          v-bind="controlAttrs"
+          v-bind="{ ...controlAttrs, ...emailCodeAttrs }"
           ref="field"
           v-model="code"
           required
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          pattern="[0-9]{6}"
           :readonly="busy"
           @update:model-value="fieldError = undefined"
         />

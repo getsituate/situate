@@ -139,12 +139,7 @@ function dismiss() {
     @cancel.prevent="dismiss"
   >
     <template #header>
-      <h2
-        :id="titleId"
-        ref="title"
-        tabindex="-1"
-        :autofocus="step !== 'sign-in'"
-      >
+      <h2 :id="titleId" ref="title" tabindex="-1">
         {{ heading }}
       </h2>
       <SituateIconButton

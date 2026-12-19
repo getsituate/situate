@@ -169,7 +169,7 @@ async function dismissError() {
     @cancel.prevent="selectedId = undefined"
   >
     <template #header>
-      <h2 :id="reviewId" ref="title" tabindex="-1" autofocus>
+      <h2 :id="reviewId" ref="title" tabindex="-1">
         {{ review.name }}
       </h2>
       <SituateIconButton
@@ -209,8 +209,12 @@ async function dismissError() {
               :aria-label="side.label"
               @click="choice = side.id"
             >
-              <label class="sync-conflict-version-choice">
+              <label
+                :for="`${reviewId}-${side.id}`"
+                class="sync-conflict-version-choice"
+              >
                 <SituateRadio
+                  :id="`${reviewId}-${side.id}`"
                   v-model="choice"
                   :name="`${reviewId}-choice`"
                   :value="side.id"
@@ -224,9 +228,11 @@ async function dismissError() {
           </div>
           <label
             v-if="review.kind === 'binary'"
+            :for="`${reviewId}-both`"
             class="sync-conflict-both-choice"
           >
             <SituateRadio
+              :id="`${reviewId}-both`"
               v-model="choice"
               :name="`${reviewId}-choice`"
               value="both"

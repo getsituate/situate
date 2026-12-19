@@ -258,7 +258,7 @@ function dismissError() {
     @cancel.prevent="close"
   >
     <template #header>
-      <h2 :id="`${id}-title`" tabindex="-1" autofocus>
+      <h2 :id="`${id}-title`" tabindex="-1">
         {{ t("syncReplacement.saveTitle") }}
       </h2>
     </template>

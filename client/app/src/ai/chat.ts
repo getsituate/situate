@@ -1631,7 +1631,7 @@ export function workspaceChat(
   return {
     state: current.state,
     get unreadReply() {
-      if (!current.state.hydrated) return;
+      if (!current.state.hydrated) return undefined;
       const token = owner.unread.replies.get(conversation);
       if (!token?.startsWith("entry:")) return token;
       const target = current.state.replyTarget;

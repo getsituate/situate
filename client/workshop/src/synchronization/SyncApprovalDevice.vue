@@ -102,7 +102,7 @@ function act(action: TabsAction) {
       @cancel.prevent="decline"
     >
       <template #header>
-        <h2 :id="title" ref="heading" tabindex="-1" autofocus>
+        <h2 :id="title" ref="heading" tabindex="-1">
           {{ copy.approvalTitle }}
         </h2>
       </template>

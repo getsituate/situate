@@ -15,6 +15,7 @@ import {
   SituateField,
   SituateInput,
 } from "@situate/ui";
+import { emailCodeAttrs } from "./SyncSignIn.vue";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import { syncAccountDeletion as requestDeletion } from "./account-deletion";
 import type { RestoreAccount } from "./restore";
@@ -221,13 +222,10 @@ async function confirm() {
         v-slot="{ controlAttrs }"
       >
         <SituateInput
-          v-bind="controlAttrs"
+          v-bind="{ ...controlAttrs, ...emailCodeAttrs }"
           ref="field"
           v-model="code"
           required
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          pattern="[0-9]{6}"
           :readonly="busy"
           @update:model-value="rejected = false"
         />

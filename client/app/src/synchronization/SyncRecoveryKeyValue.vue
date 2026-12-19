@@ -1,15 +1,26 @@
 <script setup lang="ts">
+import { t } from "@situate/localization";
 import { SituateIcon } from "@situate/ui";
 
 defineProps<{ value: string }>();
+
+function selectKey(event: FocusEvent) {
+  window.getSelection()?.selectAllChildren(event.currentTarget as HTMLElement);
+}
 </script>
 
 <template>
   <div class="recovery-key">
     <SituateIcon name="key" />
-    <code tabindex="0" dir="ltr" data-localization-content="user">{{
-      value
-    }}</code>
+    <span
+      role="textbox"
+      aria-readonly="true"
+      :aria-label="t('syncRestore.key')"
+      tabindex="0"
+      dir="ltr"
+      @focus="selectKey"
+      ><code data-localization-content="user">{{ value }}</code></span
+    >
   </div>
 </template>
 

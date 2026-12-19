@@ -230,7 +230,7 @@ function dismissError() {
     @cancel.prevent="close"
   >
     <template #header>
-      <h2 :id="title" tabindex="-1" autofocus>{{ review.item.name }}</h2>
+      <h2 :id="title" tabindex="-1">{{ review.item.name }}</h2>
       <SituateIconButton
         v-if="text"
         :icon="wide ? 'restore' : 'expand'"

@@ -17,7 +17,7 @@ import {
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncRecoveryKeyValue from "./SyncRecoveryKeyValue.vue";
-import SyncSignIn from "./SyncSignIn.vue";
+import SyncSignIn, { emailCodeAttrs } from "./SyncSignIn.vue";
 import {
   workspaceSyncRestart,
   type RestartPreview,
@@ -400,7 +400,7 @@ function replace() {
     @cancel.prevent="close"
   >
     <template #header>
-      <h2 :id="`${id}-title`" ref="dialogHeading" tabindex="-1" autofocus>
+      <h2 :id="`${id}-title`" ref="dialogHeading" tabindex="-1">
         {{ title }}
       </h2>
     </template>
@@ -432,11 +432,8 @@ function replace() {
         v-slot="{ controlAttrs }"
       >
         <SituateInput
-          v-bind="controlAttrs"
+          v-bind="{ ...controlAttrs, ...emailCodeAttrs }"
           v-model="code"
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          pattern="[0-9]{6}"
           :readonly="busy"
           required
         />

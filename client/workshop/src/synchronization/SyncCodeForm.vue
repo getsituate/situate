@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, useId } from "vue";
+import { nextTick, onMounted, ref, useId, type InputHTMLAttributes } from "vue";
 import { SituateInput } from "../ui";
 import copy from "../localization/en.synchronization.json";
 import { emailCode } from "./model";
@@ -14,6 +14,11 @@ const props = withDefaults(
   { expectedCode: emailCode },
 );
 const emit = defineEmits<{ attempt: [code: string]; verify: [code: string] }>();
+const codeAttrs = {
+  type: "text",
+  inputmode: "numeric",
+  autocomplete: "one-time-code",
+} satisfies InputHTMLAttributes;
 const field = useId();
 const hint = useId();
 const error = useId();
@@ -48,8 +53,7 @@ async function verify() {
       ref="input"
       v-model="code"
       required
-      inputmode="numeric"
-      autocomplete="one-time-code"
+      v-bind="codeAttrs"
       :aria-invalid="rejected || undefined"
       :aria-describedby="rejected ? `${hint} ${error}` : hint"
     />

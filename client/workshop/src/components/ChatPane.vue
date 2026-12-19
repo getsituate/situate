@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, useTemplateRef } from "vue";
-import { SituateIconButton } from "../ui";
 import ChatModeSurface from "../chat/ChatModeSurface.vue";
 import ChatTranscript from "../chat/ChatTranscript.vue";
 import WorkspaceNavigationButton from "./WorkspaceNavigationButton.vue";

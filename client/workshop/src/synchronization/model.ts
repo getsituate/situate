@@ -21,6 +21,12 @@ const firstPairingCode = 846291;
 const requestingDevice = "Studio laptop";
 export const exampleFolder = "/Example/Workspaces";
 
+export function downloadLocation(folder: string, name: string) {
+  let end = folder.length;
+  while (end > 0 && folder[end - 1] === "/") end--;
+  return `${folder.slice(0, end)}/${name}`;
+}
+
 export const synchronizationScenarios = [
   { id: "sync-settings-signed-out", label: "Settings, signed out" },
   { id: "sync-settings-signed-in", label: "Settings, signed in, sync off" },
@@ -985,7 +991,7 @@ export function applySyncAction(
         !action.folder.trim()
       )
         break;
-      const location = `${action.folder.trim().replace(/\/+$/, "")}/${selected.name}`;
+      const location = downloadLocation(action.folder.trim(), selected.name);
       if (known.some((workspace) => workspace.display === location)) {
         page.problem = "folder-exists";
         break;

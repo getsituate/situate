@@ -17,6 +17,7 @@ import SyncPairingCode from "./SyncPairingCode.vue";
 import SyncRecoveryKey from "./SyncRecoveryKey.vue";
 import copy from "../localization/en.synchronization.json";
 import {
+  downloadLocation,
   exampleFolder,
   recoveryKey,
   type SyncAction,
@@ -63,8 +64,8 @@ const existingPath = computed(() => props.local?.display ?? "");
 const existingParent = computed(
   () => existingPath.value.slice(0, existingPath.value.lastIndexOf("/")) || "/",
 );
-const downloadPath = computed(
-  () => `${folder.value.replace(/\/+$/, "")}/${props.remote.name}`,
+const downloadPath = computed(() =>
+  downloadLocation(folder.value, props.remote.name),
 );
 const problem = computed(() => {
   switch (props.page.problem) {
