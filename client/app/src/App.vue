@@ -1427,7 +1427,7 @@ onBeforeUnmount(() => {
         aria-atomic="true"
       >
         <SituateLoading
-          role="none"
+          role="presentation"
           :label="workspaceProgress"
           :pending="!!workspaceProgress"
           :immediate="closingWorkspace"
