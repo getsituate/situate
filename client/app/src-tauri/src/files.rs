@@ -971,13 +971,8 @@ fn execute(
     match request.operation {
         Operation::Snapshot => {
             if let Some(store) = &mut session.store {
-                // Deleted entries come from history. Ordinary listings already read
-                // the live directory and do not need a second worktree walk.
-                if request.include_deleted || cfg!(mobile) {
-                    store.record_external_changes().map_err(err)?;
-                }
                 let entries: Vec<_> = store
-                    .list()
+                    .observe_listing(request.include_deleted || cfg!(mobile))
                     .map_err(err)?
                     .into_iter()
                     .map(|e| json!({"path":e.path,"isDirectory":e.is_directory}))

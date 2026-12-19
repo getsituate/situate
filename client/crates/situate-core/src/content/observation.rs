@@ -355,6 +355,29 @@ impl ContentStore {
         Ok(())
     }
 
+    pub fn observe_listing(&mut self, full: bool) -> Result<Vec<ContentEntry>> {
+        let entries = self.list()?;
+        if full || self.listing_omits_recorded_entry(&entries)? {
+            self.record_external_changes()?;
+            if self.listing_omits_recorded_entry(&entries)? {
+                return Err(ContentError::Busy);
+            }
+        } else {
+            self.sync_observed_history()?;
+        }
+        Ok(entries)
+    }
+
+    fn listing_omits_recorded_entry(&self, entries: &[ContentEntry]) -> Result<bool> {
+        let head = git_storage::file_head(&self.repo)?.peel_to_commit()?.id();
+        Ok(self.list_revision(&head.to_string())?.iter().any(|entry| {
+            entry.path != ".situate"
+                && entries
+                    .binary_search_by(|listed| listed.path.cmp(&entry.path))
+                    .map_or(true, |index| entries[index] != *entry)
+        }))
+    }
+
     /// Retains the exact displayed bytes; identity changes require a full workspace observation.
     pub fn observe_text(&mut self, path: &str) -> Result<TextVersion> {
         self.prepare_observation()?;
@@ -472,15 +495,7 @@ impl ContentStore {
     }
 
     fn prepare_observation(&mut self) -> Result<()> {
-        self.admit_lineage()?;
-        let interrupted = {
-            let head = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
-            lineage::completed_operation(&self.repo, &head)?;
-            matches!(
-                history_records::Envelope::read(&head)?.fact,
-                history_records::Fact::Boundary { .. }
-            )
-        };
+        let (_, interrupted) = self.observation_parent()?;
         if interrupted {
             self.record_external_changes()?;
         }
@@ -636,6 +651,58 @@ mod tests {
         std::fs::write(&path, "restored").unwrap();
         let restored = store.record_external_changes().unwrap();
         assert_eq!(store.read_revision("item", &restored).unwrap(), b"restored");
+    }
+
+    #[test]
+    fn listing_unchanged_paths_does_not_record_unrelated_edits() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".situate")).unwrap();
+        std::fs::write(root.path().join(WORKING_METHOD_PATH), "method").unwrap();
+        let path = root.path().join("note.md");
+        std::fs::write(&path, "original").unwrap();
+        let mut store = ContentStore::open(root.path()).unwrap();
+        let before = store.repo.head().unwrap().target();
+        std::fs::write(path, "edited").unwrap();
+
+        assert_eq!(store.observe_listing(false).unwrap().len(), 2);
+        assert_eq!(store.repo.head().unwrap().target(), before);
+        store.observe_listing(true).unwrap();
+        assert_ne!(store.repo.head().unwrap().target(), before);
+    }
+
+    #[test]
+    fn listing_retries_failed_deletion_publication_before_returning() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".situate")).unwrap();
+        let path = root.path().join("note.md");
+        std::fs::write(&path, "original").unwrap();
+        let mut store = ContentStore::open(root.path()).unwrap();
+        std::fs::remove_file(path).unwrap();
+
+        git_storage::FAIL_REF_SYNC.set(Some(0));
+        assert!(store.observe_listing(false).is_err());
+        let head = store.repo.head().unwrap().target();
+        assert_ne!(store.observations.durable_head.get(), head);
+        assert!(store.observe_listing(false).unwrap().is_empty());
+        assert_eq!(store.observations.durable_head.get(), head);
+    }
+
+    #[test]
+    fn listing_a_deletion_ends_the_reference_even_if_identical_bytes_return() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".situate")).unwrap();
+        let path = root.path().join("note.md");
+        std::fs::write(&path, "original").unwrap();
+        let mut store = ContentStore::open(root.path()).unwrap();
+        let reference = store.capture_reference("test", "note.md", None).unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(store.observe_listing(false).unwrap().is_empty());
+        std::fs::write(&path, "original").unwrap();
+        drop(store);
+
+        let store = ContentStore::open(root.path()).unwrap();
+        assert!(store.resolve_reference(&reference).unwrap().is_none());
     }
 
     #[test]

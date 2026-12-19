@@ -204,6 +204,27 @@ fn forged_write_header_cannot_claim_an_unrelated_path_or_multiple_writes() {
 }
 
 #[test]
+fn observing_a_replaced_file_seals_the_interrupted_save_before_reopen() {
+    let (_dir, mut store) = workspace();
+    let anchor = store.capture_reference("test", "note.md", None).unwrap();
+    let base = store.read_text("note.md").unwrap();
+    INTERRUPT.set(2);
+    assert!(matches!(
+        store.save("note.md", &base, "new").unwrap(),
+        SaveOutcome::SavedHistoryFailed { .. }
+    ));
+
+    assert_eq!(store.observe_text("note.md").unwrap().text, "new");
+    let head = store.repo.head().unwrap().peel_to_commit().unwrap();
+    assert_eq!(Envelope::read(&head).unwrap().fact, Fact::Interrupted);
+    assert!(matches!(
+        Envelope::read(&head.parent(0).unwrap()).unwrap().fact,
+        Fact::Boundary { .. }
+    ));
+    assert!(store.resolve_reference_path(&anchor).is_err());
+}
+
+#[test]
 fn failed_write_never_replays_even_after_an_observation() {
     for phase in [1, 2, 3, 4, 9] {
         let (dir, mut store) = workspace();
