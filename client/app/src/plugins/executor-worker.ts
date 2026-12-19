@@ -1,11 +1,24 @@
 import { createPluginModule } from "./module-source";
 import { createInvocationContext, declaredErrorCode } from "./host";
 import { serviceError } from "./protocols/errors";
+import { checkDiagnosticCodes } from "./executor-error-codes";
 import { validateToolDescriptors } from "./contributions";
 import { runCheckScript } from "./executor-check-script";
 import type { ExecutorCommand, ExecutorEvent } from "./executor-protocol";
 import type { PluginServiceContributions, PluginToolDescriptor } from "./types";
 import type { CheckBindings } from "./public-api";
+
+const publicErrors = new Set<string>(checkDiagnosticCodes);
+
+function publicError(value: unknown, fallback: string) {
+  const message =
+    value instanceof Error
+      ? Object.getOwnPropertyDescriptor(value, "message")?.value
+      : value;
+  return typeof message === "string" && publicErrors.has(message)
+    ? message
+    : fallback;
+}
 
 export function startExecutorWorker(port: {
   send(event: ExecutorEvent): void;
@@ -26,8 +39,6 @@ export function startExecutorWorker(port: {
     }
   >();
   const send = (event: ExecutorEvent) => port.send(event);
-  const error = (value: unknown) =>
-    value instanceof Error ? value.message : String(value);
   function descriptors(): PluginToolDescriptor[] {
     return (definitions?.tools ?? []).map(
       ({ name, description, parameters }) => ({
@@ -41,6 +52,10 @@ export function startExecutorWorker(port: {
     const { invocationId } = command;
     if (!definitions || invocations.has(invocationId)) return;
     const controller = new AbortController();
+    const hostFailures = new WeakMap<
+      Error,
+      { requestId: string; error: string }
+    >();
     let pending = 0;
     invocations.set(invocationId, controller);
     const context = createInvocationContext(
@@ -54,7 +69,14 @@ export function startExecutorWorker(port: {
         pending++;
         const requestId = String(++sequence);
         return new Promise<unknown>((resolve, reject) => {
-          replies.set(requestId, { invocationId, resolve, reject });
+          replies.set(requestId, {
+            invocationId,
+            resolve,
+            reject(failure) {
+              hostFailures.set(failure, { requestId, error: failure.message });
+              reject(failure);
+            },
+          });
           send({
             type: "host",
             generation: command.generation,
@@ -125,14 +147,19 @@ export function startExecutorWorker(port: {
         result,
       });
     } catch (cause) {
+      const hostFailure =
+        cause instanceof Error ? hostFailures.get(cause) : undefined;
       const pluginCode = declaredErrorCode(cause);
       send({
         type: "error",
         generation: command.generation,
         invocationId,
-        ...(pluginCode
-          ? { error: "native.plugins.hostFailed", pluginCode }
-          : { error: error(cause) }),
+        error: pluginCode
+          ? "native.plugins.hostFailed"
+          : (hostFailure?.error ??
+            publicError(cause, "native.plugins.hostFailed")),
+        ...(hostFailure && { failedRequestId: hostFailure.requestId }),
+        ...(pluginCode && { pluginCode }),
       });
     } finally {
       invocations.delete(invocationId);
@@ -185,7 +212,7 @@ export function startExecutorWorker(port: {
           send({
             type: "error",
             generation: command.generation,
-            error: error(cause),
+            error: publicError(cause, "plugins.checkFailed"),
           });
         }
       })();

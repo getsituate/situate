@@ -216,6 +216,69 @@ fn nested_mail_failure_preserves_the_declaring_export_but_not_its_payload() {
 }
 
 #[test]
+fn the_propagated_request_selects_the_cause_not_the_first_matching_error() {
+    let mut state = InvocationState::default();
+    for (id, name) in [("1", "list"), ("2", "read")] {
+        let mut receipt = dependency_receipt(
+            "mail",
+            name,
+            ToolOutcome::Completed(InvocationState::default().failed_result(UNAVAILABLE)),
+        );
+        receipt["requestId"] = json!(id);
+        state.observe(receipt);
+    }
+    for (id, expected) in [
+        (Some(2), Some("read")),
+        (Some(1), Some("list")),
+        (None, None),
+        (Some(3), None),
+    ] {
+        state.failed_request_id = id;
+        let result = state.failed_result(&state.observed_failure().unwrap());
+        let outer = dependency_receipt("digest", "prepare", ToolOutcome::Completed(result));
+        assert_eq!(outer["dependencyChain"][1]["exportName"].as_str(), expected);
+    }
+}
+
+#[test]
+fn gmail_authorization_after_a_write_reports_the_unknown_effect_to_the_model() {
+    let error = "native.gmail.permissionsRequired";
+    let mut service = InvocationState::default();
+    service.observe(observation(
+        "write",
+        &json!({"operation":"write"}),
+        &Ok(json!({"revision":"saved"})),
+    ));
+    service.observe(observation(
+        "gmail",
+        &json!({"operation":"gmailInvoke"}),
+        &Err(error.into()),
+    ));
+    let mut caller = InvocationState::default();
+    caller.observe(dependency_receipt(
+        "mail",
+        "prepare",
+        ToolOutcome::Completed(service.failed_result(error)),
+    ));
+    let result = caller.failed_result(&caller.observed_failure().unwrap());
+    let api = "openai-responses";
+    let request = crate::ai_protocol::build_request(api, &json!({"api":api,"id":"synthetic","provider":"openai"}), "off", &[
+        json!({"role":"assistant","content":[{"type":"toolCall","id":"call","name":"digest","arguments":{}}]}),
+        json!({"role":"toolResult","toolCallId":"call","toolName":"digest","content":result.content,"isError":true})
+    ], &[], None).unwrap();
+    let output: Value =
+        serde_json::from_str(request.body["input"][1]["output"].as_str().unwrap()).unwrap();
+    assert_eq!(output["error"], error);
+    let receipt = &output["observations"][0];
+    assert_eq!(receipt["outcome"], "unknown");
+    assert_eq!(receipt["uncertain"], true);
+    assert_eq!(
+        receipt["dependencyChain"],
+        json!([{"pluginId":"mail","exportName":"prepare"}])
+    );
+}
+
+#[test]
 fn a_rejection_requires_host_evidence_and_cannot_hide_a_previous_write() {
     let code = "native.plugins.smtpFailed";
     let request = json!({"operation":"dependenciesInvoke","pluginId":"mail","exportName":"send"});

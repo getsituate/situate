@@ -58,11 +58,7 @@ impl HostFailure {
                 let receipts = details["observations"]
                     .as_array()
                     .map_or(&[][..], Vec::as_slice);
-                let nested = receipts
-                    .iter()
-                    .filter(|r| r["error"] == details["error"] && r["dependencyChain"].is_array())
-                    .min_by_key(|r| r["uncertain"] != true);
-                if let Some(inner) = nested.and_then(|r| r["dependencyChain"].as_array()) {
+                if let Some(inner) = nested_chain(details, receipts) {
                     chain.extend(inner.iter().take(MAX_CHAIN - 1).cloned());
                     if inner.len() >= MAX_CHAIN {
                         chain[MAX_CHAIN - 1] = inner[inner.len() - 1].clone();
@@ -92,6 +88,26 @@ impl HostFailure {
             dependency: Some(DependencyFailure { outcome, chain }),
         }
     }
+}
+
+fn nested_chain<'a>(details: &Value, receipts: &'a [Value]) -> Option<&'a [Value]> {
+    let mut matching = receipts.iter().filter(|r| r["error"] == details["error"]);
+    let receipt = if let Some(id) = details["failedRequestId"].as_str() {
+        matching.find(|r| r["requestId"] == id)?
+    } else {
+        // A caught or wrapped exception has no identity. Only infer a unique cause
+        // when the entire history is available.
+        let first = matching.next()?;
+        if matching.next().is_some()
+            || receipts
+                .iter()
+                .any(|r| r["operation"] == "earlierObservationsOmitted")
+        {
+            return None;
+        }
+        first
+    };
+    receipt["dependencyChain"].as_array().map(Vec::as_slice)
 }
 
 fn dependency_outcome(request: &Value, code: &str, receipts: &[Value]) -> FailureOutcome {

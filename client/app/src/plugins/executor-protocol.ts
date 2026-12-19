@@ -61,6 +61,7 @@ export type ExecutorEvent =
       invocationId?: string;
       error: string;
       pluginCode?: string;
+      failedRequestId?: string;
     }
   | {
       type: "host";

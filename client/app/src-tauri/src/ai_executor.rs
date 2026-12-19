@@ -216,6 +216,7 @@ impl Drop for PendingDispatch {
 struct InvocationState {
     terminal: Option<Terminal>,
     plugin_code: Option<String>,
+    failed_request_id: Option<u64>,
     requests: BTreeSet<u64>,
     retired_through: u64,
     pending: usize,
@@ -353,8 +354,16 @@ impl InvocationState {
         if let Some(code) = &self.plugin_code {
             details["pluginCode"] = json!(code);
         }
+        if let Some(id) = self.failed_request_id {
+            details["failedRequestId"] = json!(id.to_string());
+        }
         let mut result = ToolResult::json(details);
-        if gmail_error(&json!(error)).is_some() {
+        if gmail_error(&json!(error)).is_some()
+            && !self
+                .observations
+                .iter()
+                .any(|r| r["dependencyChain"].is_array())
+        {
             result.content = vec![json!({"type":"text","text":error})];
         }
         result
@@ -956,6 +965,11 @@ impl Workspace {
                     })
                 })?;
                 state.plugin_code = plugin_code;
+                if kind == "error" {
+                    state.failed_request_id = message["failedRequestId"]
+                        .as_str()
+                        .and_then(|id| id.parse().ok());
+                }
                 invocation.stop_transports(&mut state);
                 invocation.changed.notify_waiters();
             }
