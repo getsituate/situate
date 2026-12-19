@@ -116,6 +116,7 @@ impl ConversationAddition<'_> {
             })?;
             sync_directory(&chats)?;
         } else {
+            drop(source_chats);
             rename_noreplace(&source, "conversations", &destination.dir, "conversations")?;
             sync_directory(&destination.dir)?;
         }

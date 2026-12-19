@@ -340,6 +340,7 @@ fn binds_a_new_marker_once_and_refuses_its_replacement() {
         .create_conversation_metadata(&ConversationMetadata::new("chat", "Garden"))
         .unwrap();
     append(&storage, call()).unwrap();
+    drop(storage);
     fs::rename(&marker, root.path().join("old")).unwrap();
     fs::create_dir_all(root.path().join(CHAT)).unwrap();
     for name in ["history.jsonl", "metadata.json"] {

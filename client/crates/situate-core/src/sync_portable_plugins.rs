@@ -368,6 +368,7 @@ impl PluginChange<'_> {
                 crate::plugins::portable::shared::import_staged_package(
                     root, &marker, &packages, &self.id,
                 )?;
+                drop(packages);
                 install_new_package(&marker, &source, &self.id)?;
             }
             #[cfg(target_os = "macos")]
