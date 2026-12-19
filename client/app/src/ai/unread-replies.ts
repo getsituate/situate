@@ -20,6 +20,7 @@ export function unreadReplies(scope: string) {
   const replies = shallowReactive(new Map<string, string>());
   const latest = new Map<string, { entry: string; revision: number }>();
   const seen = new Set<string>();
+  const saving = shallowReactive(new Set<string>());
   const pending = new Set<string>();
   let key: string | undefined;
 
@@ -118,16 +119,24 @@ export function unreadReplies(scope: string) {
 
   function markRead(id: string, token: string) {
     if (replies.get(id) !== token) return;
-    update(id);
-    if (!token.startsWith("entry:")) return;
+    if (!token.startsWith("entry:")) return update(id);
+    if (saving.has(token)) return;
     const entry = token.slice(6);
-    seen.add(entry);
-    void invoke("ai_mark_reply_read", { scope, conversation: id, entry }).catch(
-      (error) => {
-        seen.delete(entry);
+    saving.add(token);
+    void invoke("ai_mark_reply_read", { scope, conversation: id, entry })
+      .then(() => {
+        seen.add(entry);
+        if (replies.get(id) === token) update(id);
+      })
+      .catch((error) => {
         captureIncident("conversation", error, scope, true);
-      },
-    );
+      })
+      .finally(() => saving.delete(token));
+  }
+
+  function has(id: string) {
+    const token = replies.get(id);
+    return token !== undefined && !saving.has(token);
   }
 
   function forget(id: string) {
@@ -135,5 +144,5 @@ export function unreadReplies(scope: string) {
     update(id);
   }
 
-  return { replies, update, ready, observe, markRead, forget };
+  return { replies, has, update, ready, observe, markRead, forget };
 }
