@@ -5,6 +5,64 @@ import {
   type NativeConversationFixture,
 } from "./workspace-fixture";
 
+test("mobile chat anchors the input above the gesture area or keyboard during a reply", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  await workspaceFixture(
+    page,
+    { ...shellState, mobile: true },
+    {
+      aiConnection: { provider: "openai", endpoint: null },
+      aiHoldResponse: true,
+      showInlineModel: false,
+      showContextUsage: false,
+    },
+  );
+  await page.goto("/");
+  const field = page.locator(".chat-composer textarea");
+  const input = page.locator(".chat-composer .input-line");
+  const bottomGap = () =>
+    input.evaluate((el) => {
+      const viewport = window.visualViewport!;
+      return Math.round(
+        viewport.offsetTop +
+          viewport.height -
+          el.getBoundingClientRect().bottom,
+      );
+    });
+  await expect.poll(bottomGap).toBe(12);
+  await page.addStyleTag({
+    content: ":root { --app-safe-area-bottom: 34px; }",
+  });
+  await expect.poll(bottomGap).toBe(34);
+  await field.fill("Check revisions");
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", {
+      configurable: true,
+      value: 478,
+    });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect.poll(bottomGap).toBe(8);
+  await field.press("Enter");
+  const activity = page.locator(".chat-activity");
+  await expect(activity).toBeVisible();
+  await expect.poll(bottomGap).toBe(8);
+  await field.fill("Keep this\nmultiline draft");
+  await expect.poll(bottomGap).toBe(8);
+  const status = (await activity.boundingBox())!;
+  expect((await input.boundingBox())!.y - status.y - status.height).toBe(4);
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, "height");
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect.poll(bottomGap).toBe(34);
+  await expect(field).toHaveValue("Keep this\nmultiline draft");
+});
+
 test("long manual model IDs stay bounded without inventing thinking support", async ({
   page,
 }) => {

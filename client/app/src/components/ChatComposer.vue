@@ -333,6 +333,20 @@ function keydown(event: KeyboardEvent): void {
 .chat-composer {
   container-type: inline-size;
 }
+.mobile-workspace .chat-composer {
+  display: flex;
+  flex-direction: column;
+}
+.mobile-workspace .input-line {
+  order: 1;
+}
+.mobile-workspace .composer-bottom {
+  margin-block: 0 var(--situate-space-1);
+}
+.mobile-workspace
+  .composer-bottom:not(:has(.chat-activity, .composer-selectors > *)) {
+  display: none;
+}
 .recording .input-line {
   border-color: var(--situate-accent-strong);
 }

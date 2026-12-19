@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-chat-spacing",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The chat input layout changes only in the iOS beta."
+}
