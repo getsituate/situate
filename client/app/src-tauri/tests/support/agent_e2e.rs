@@ -466,7 +466,13 @@ pub(crate) fn bootstrap(app: &tauri::AppHandle) -> Result<(), String> {
             if name == "Alpha" {
                 bootstrap_step("bootstrap-seed-write");
                 if env.config.journey == "plugins" {
-                    seed_plugin_capabilities(Path::new(&location.handle), &location.id)?;
+                    use situate_core::plugins::device_activation::DeviceActivation;
+                    let workspace = Path::new(&location.handle);
+                    let _activation = DeviceActivation::prepare(
+                        workspace,
+                        &crate::workspace_preparation::device_profile(app)?,
+                    )?;
+                    seed_plugin_capabilities(workspace, &location.id)?;
                 }
                 if env.config.journey == "onboarding" {
                     let sources = root.join("sources");

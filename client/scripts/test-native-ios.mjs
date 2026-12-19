@@ -1211,7 +1211,7 @@ async function backgroundShell(
           "--git-dir",
           join(root, ".situate", "history.git"),
           "show",
-          "HEAD:ios-shell-timeout.txt",
+          "refs/situate/files:ios-shell-timeout.txt",
         ],
         { capture: true, signal: waitSignal },
       );
