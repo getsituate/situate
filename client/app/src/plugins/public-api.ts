@@ -158,7 +158,8 @@ export const viewApi = {
   dependencies: {
     summary: "Call or render public contributions from declared dependencies.",
     members: {
-      invoke: "Invoke a required plugin's declared service export.",
+      invoke:
+        "Invoke a required plugin's declared service export. On failure, inspect error.dependencyChain for the called exports and their declared codes. Never repeat a write if error.outcome is unknown or missing.",
       component:
         "Get a required plugin's declared Vue component in the view realm.",
     },
@@ -169,6 +170,13 @@ export const viewApi = {
 >;
 
 export const invocationApi = {
+  errors: {
+    summary: "Report a fixed, public reason for a service failure.",
+    members: {
+      create:
+        "Throw the returned error. Declare the code in the service factory's errorCodes array (up to 64 unique codes, each matching [A-Za-z][A-Za-z0-9_-]{0,63}). Never include user data. Only the code crosses plugin boundaries, not the exception message. On older hosts without the pluginErrors factory flag, omit errorCodes and throw a regular error.",
+    },
+  },
   invocationId: "Identifier for the current host invocation.",
   signal:
     "AbortSignal for the current invocation. Do not retain it or its host for later work.",
@@ -252,7 +260,8 @@ export const invocationApi = {
   dependencies: {
     summary: "Call required plugin services.",
     members: {
-      invoke: "Invoke an explicitly declared export of a required plugin.",
+      invoke:
+        "Invoke an explicitly declared export of a required plugin. A rejected call may include error.dependencyChain, up to eight entries from caller to origin with pluginId, exportName and optional declared code. The last entry marks skipped calls with intermediateCallsOmitted. The host sets error.outcome for the call, not your earlier actions. Never retry a write with unknown or missing outcome.",
     },
   },
   gmail: {

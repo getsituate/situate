@@ -4,6 +4,13 @@ import type {
   PluginToolDescriptor,
 } from "./types";
 
+export interface DependencyCall {
+  pluginId: string;
+  exportName: string;
+  code?: string;
+  intermediateCallsOmitted?: boolean;
+}
+
 export type ExecutorCommand =
   | {
       type: "load";
@@ -28,6 +35,7 @@ export type ExecutorCommand =
       generation: number;
       invocationId: string;
       requestId: string;
+      dependencyChain?: DependencyCall[] | null;
       outcome?: import("./protocols/errors").FailureOutcome | null;
       result?: unknown;
       error?: string;
@@ -38,6 +46,7 @@ export type ExecutorEvent =
       generation: number;
       tools: PluginToolDescriptor[];
       exports: string[];
+      errorCodes?: string[];
       schedules?: PluginScheduleDefinition[];
     }
   | {
@@ -46,7 +55,13 @@ export type ExecutorEvent =
       invocationId: string;
       result: unknown;
     }
-  | { type: "error"; generation: number; invocationId?: string; error: string }
+  | {
+      type: "error";
+      generation: number;
+      invocationId?: string;
+      error: string;
+      pluginCode?: string;
+    }
   | {
       type: "host";
       generation: number;

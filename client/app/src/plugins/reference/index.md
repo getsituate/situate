@@ -21,6 +21,7 @@ Use `agent-tools` for the native tools offered in the current chat, or `read_plu
 
 ## Plugin service SDK (`sdk-service`)
 
+- `context.errors`: `context.errors.create`
 - `context.invocationId`
 - `context.signal`
 - `context.progress`

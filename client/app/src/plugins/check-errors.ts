@@ -23,6 +23,7 @@ const codes = [
   "plugins.executionCancelled",
   "plugins.workspaceUnavailable",
   "native.plugins.recoveryBlocked",
+  "native.plugins.dependencyFailed",
   "native.plugins.dependencyUnavailable",
   "native.plugins.invalidManifest",
   "native.plugins.checkInvalid",

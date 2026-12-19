@@ -42,6 +42,40 @@ function worker() {
   return { receive, check, send };
 }
 
+it("exposes the native dependency chain separately from the effect outcome", async () => {
+  const { receive, check, send } = worker();
+  check(
+    "digest",
+    `
+    let failure;
+    try { await host.dependencies.invoke("mail", "read", {}); }
+    catch (error) { failure = [error.message, error.outcome, error.dependencyChain]; }
+    assert.equal(failure, ["native.plugins.dependencyFailed", "unknown", [
+      {pluginId:"mail", exportName:"read", code:"incompleteThread"}
+    ]]);
+  `,
+  );
+  receive({
+    type: "hostReply",
+    generation: 1,
+    invocationId: "digest",
+    requestId: "1",
+    error: "native.plugins.dependencyFailed",
+    outcome: "unknown",
+    dependencyChain: [
+      { pluginId: "mail", exportName: "read", code: "incompleteThread" },
+    ],
+  });
+  await vi.waitFor(() =>
+    expect(send).toHaveBeenLastCalledWith({
+      type: "result",
+      generation: 1,
+      invocationId: "digest",
+      result: { passed: true, assertions: 1 },
+    }),
+  );
+});
+
 it("reuses pending slots after replies without capping sequential work", async () => {
   const { receive, check, send } = worker();
   const invocationId = "stream";

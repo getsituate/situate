@@ -1079,6 +1079,33 @@ describe("plugin UI runtime", () => {
     expect(runtime.state.plugins).toHaveLength(1);
   });
 
+  it("returns the failed dependency to a view without exposing a raw error", async () => {
+    definitions = [definition("demo", ["provider"]), definition("provider")];
+    const { runtime } = setup();
+    await runtime.ready;
+    const chain = [
+      { pluginId: "provider", exportName: "run", code: "incompleteThread" },
+    ];
+    for (const [error, message] of [
+      ["native.plugins.dependencyFailed", "native.plugins.dependencyFailed"],
+      ["private detail", "plugins.executionFailed"],
+    ]) {
+      mocks.invoke.mockResolvedValueOnce({
+        outcome: "dependencyFailed",
+        error,
+        effect: "unknown",
+        dependencyChain: chain,
+      });
+      await expect(
+        hosts.get("demo")!.dependencies.invoke("provider", "run", {}),
+      ).rejects.toMatchObject({
+        message,
+        outcome: "unknown",
+        dependencyChain: chain,
+      });
+    }
+  });
+
   it("provides only declared dependency service and component exports", async () => {
     definitions = [definition("demo", ["provider"]), definition("provider")];
     const { runtime } = setup();

@@ -1,5 +1,5 @@
 import { createPluginModule } from "./module-source";
-import { createInvocationContext } from "./host";
+import { createInvocationContext, declaredErrorCode } from "./host";
 import { serviceError } from "./protocols/errors";
 import { validateToolDescriptors } from "./contributions";
 import { runCheckScript } from "./executor-check-script";
@@ -13,6 +13,7 @@ export function startExecutorWorker(port: {
 }): void {
   let generation: number | undefined;
   let definitions: PluginServiceContributions | undefined;
+  const errorCodes = new Set<string>();
   let sequence = 0;
   let skills: readonly Readonly<{ path: string; text: string }>[] = [];
   const invocations = new Map<string, AbortController>();
@@ -75,6 +76,7 @@ export function startExecutorWorker(port: {
             value,
           });
       },
+      errorCodes,
     );
     const invokeTool = async (name: string, args: unknown) => {
       const tool = definitions!.tools?.find((tool) => tool.name === name);
@@ -123,11 +125,14 @@ export function startExecutorWorker(port: {
         result,
       });
     } catch (cause) {
+      const pluginCode = declaredErrorCode(cause);
       send({
         type: "error",
         generation: command.generation,
         invocationId,
-        error: error(cause),
+        ...(pluginCode
+          ? { error: "native.plugins.hostFailed", pluginCode }
+          : { error: error(cause) }),
       });
     } finally {
       invocations.delete(invocationId);
@@ -160,15 +165,18 @@ export function startExecutorWorker(port: {
               Object.freeze({
                 pluginId: command.pluginId,
                 scheduling: command.scheduling === true,
+                pluginErrors: true,
               }),
             );
           }
           validateService(definitions);
+          for (const code of definitions.errorCodes ?? []) errorCodes.add(code);
           send({
             type: "ready",
             generation: command.generation,
             tools: descriptors(),
             exports: Object.keys(definitions!.exports ?? {}),
+            ...(errorCodes.size ? { errorCodes: [...errorCodes] } : {}),
             ...(definitions?.schedules
               ? { schedules: definitions.schedules }
               : {}),
@@ -191,13 +199,14 @@ export function startExecutorWorker(port: {
       const pending = replies.get(command.requestId);
       if (!pending || pending.invocationId !== command.invocationId) return;
       replies.delete(command.requestId);
-      if (command.error !== undefined)
-        pending.reject(
-          !command.outcome
-            ? new Error(command.error)
-            : serviceError(command.error, command.outcome),
-        );
-      else pending.resolve(command.result);
+      if (command.error !== undefined) {
+        const failure = command.outcome
+          ? serviceError(command.error, command.outcome)
+          : new Error(command.error);
+        if (command.dependencyChain)
+          Object.assign(failure, { dependencyChain: command.dependencyChain });
+        pending.reject(failure);
+      } else pending.resolve(command.result);
     }
   });
 }
@@ -210,9 +219,22 @@ function validateService(
   const service = value as PluginServiceContributions;
   if (
     Object.keys(value).some(
-      (key) => !["tools", "exports", "schedules"].includes(key),
+      (key) => !["tools", "exports", "schedules", "errorCodes"].includes(key),
     ) ||
     (service.schedules !== undefined && !Array.isArray(service.schedules))
+  )
+    throw new Error("plugins.invalidContributions");
+  const codes = service.errorCodes;
+  if (
+    codes !== undefined &&
+    (!Array.isArray(codes) ||
+      codes.length > 64 ||
+      new Set(codes).size !== codes.length ||
+      codes.some(
+        (code) =>
+          typeof code !== "string" ||
+          !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(code),
+      ))
   )
     throw new Error("plugins.invalidContributions");
   const names = new Set<string>();

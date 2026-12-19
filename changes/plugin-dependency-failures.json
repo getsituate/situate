@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-dependency-failures",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-dependency-failures",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "More precise errors when plugins call each other",
+          "paragraphs": [
+            "When a plugin calls another plugin and the operation fails, Situate can identify the failed call instead of reporting that the plugin is unavailable. Plugins can also provide a reason, such as an incomplete message thread."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-dependency-failures",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Genauere Fehlermeldungen bei Aufrufen zwischen Plugins",
+          "paragraphs": [
+            "Wenn ein Plugin ein anderes aufruft und der Vorgang fehlschlägt, kann Situate den fehlgeschlagenen Aufruf benennen, statt das Plugin als nicht verfügbar zu melden. Plugins können auch einen Grund angeben, etwa einen unvollständigen Nachrichtenverlauf."
+          ]
+        }
+      ]
+    }
+  }
+}

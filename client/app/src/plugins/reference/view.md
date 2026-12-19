@@ -233,7 +233,7 @@ Call or render public contributions from declared dependencies.
   (pluginId: string, exportName: string, args: unknown) => Promise<unknown>
   ```
 
-  Invoke a required plugin's declared service export.
+  Invoke a required plugin's declared service export. On failure, inspect error.dependencyChain for the called exports and their declared codes. Never repeat a write if error.outcome is unknown or missing.
 
 - `host.dependencies.component`
 

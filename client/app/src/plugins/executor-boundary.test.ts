@@ -467,6 +467,56 @@ it("runs a schema 3 service using the original text HTTP contract without opting
   }
 });
 
+it("passes only declared service codes across the worker boundary", async () => {
+  const page = await setup();
+  try {
+    await dispatch(
+      page,
+      load(`
+      export default ({pluginErrors}) => ({
+        ...(pluginErrors ? {errorCodes:["inboxMembershipUnconfirmed"]} : {}),
+        exports: {
+          read: (code, context) => {
+            const error = context.errors.create(code);
+            error.message = "private message";
+            throw error;
+          }
+        }
+      });
+    `),
+    );
+    expect(await event(page, "ready")).toMatchObject({
+      errorCodes: ["inboxMembershipUnconfirmed"],
+    });
+    for (const [invocationId, code] of [
+      ["declared", "inboxMembershipUnconfirmed"],
+      ["undeclared", "privateCode"],
+    ] as const) {
+      await dispatch(page, {
+        type: "invoke",
+        generation: 1,
+        invocationId,
+        kind: "export",
+        name: "read",
+        args: code,
+      });
+      expect(await event(page, "error", invocationId)).toEqual({
+        type: "error",
+        generation: 1,
+        invocationId,
+        ...(invocationId === "declared"
+          ? {
+              error: "native.plugins.hostFailed",
+              pluginCode: "inboxMembershipUnconfirmed",
+            }
+          : { error: "plugins.invalidContributions" }),
+      });
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 it("initializes once, preserves overlapping invocation identity and rejects redispatch", async () => {
   const page = await setup();
   try {

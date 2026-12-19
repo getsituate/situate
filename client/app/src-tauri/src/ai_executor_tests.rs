@@ -135,6 +135,178 @@ fn disconnected_checks_retain_a_bounded_tail_of_observations() {
     assert_eq!(result["assertionsKnown"], false);
 }
 
+fn dependency_receipt(plugin: &str, export: &str, outcome: ToolOutcome) -> Value {
+    let request = json!({"operation":"dependenciesInvoke","pluginId":plugin,"exportName":export,"args":{"secret":"private payload"}});
+    let failure = HostFailure::dependency(&request, outcome);
+    let mut receipt = observation("1", &request, &Err(failure.error));
+    failure.dependency.unwrap().record(&mut receipt);
+    receipt
+}
+
+#[test]
+fn the_host_accepts_only_declared_public_error_codes() {
+    for codes in [
+        json!(["bad code"]),
+        json!(["a", "a"]),
+        json!([""]),
+        json!(["a".repeat(65)]),
+        json!(["native.plugins.smtpFailed"]),
+        json!((0..65).map(|i| format!("code{i}")).collect::<Vec<_>>()),
+    ] {
+        let service: Definitions =
+            serde_json::from_value(json!({"tools": [], "exports": [], "errorCodes": codes}))
+                .unwrap();
+        assert!(validate_definitions(&service).is_err());
+    }
+    let service = Definitions::default();
+    assert_eq!(
+        service.declared_error(&json!({"pluginCode":"privateValue"})),
+        None
+    );
+}
+
+#[test]
+fn nested_mail_failure_preserves_the_declaring_export_but_not_its_payload() {
+    let service: Definitions = serde_json::from_value(json!({
+        "tools":[],"exports":["replyThread"],"errorCodes":["inboxMembershipUnconfirmed"]
+    }))
+    .unwrap();
+    validate_definitions(&service).unwrap();
+    let mut mail = InvocationState {
+        plugin_code: service.declared_error(&json!({"pluginCode":"inboxMembershipUnconfirmed"})),
+        ..Default::default()
+    };
+    mail.observe(observation(
+        "get",
+        &json!({"operation":"dependenciesInvoke","pluginId":"transport"}),
+        &Ok(json!({"body":"private message"})),
+    ));
+    let mut receipt = dependency_receipt(
+        "mail",
+        "replyThread",
+        ToolOutcome::Completed(mail.failed_result("native.plugins.hostFailed")),
+    );
+    for i in 0..10 {
+        let mut caller = InvocationState::default();
+        caller.observe(receipt);
+        let error = caller.observed_failure().unwrap();
+        receipt = dependency_receipt(
+            &format!("consumer{i}"),
+            "read",
+            ToolOutcome::Completed(caller.failed_result(&error)),
+        );
+        assert_eq!(receipt["error"], DEPENDENCY_FAILED);
+        assert_eq!(receipt["outcome"], "unknown");
+        assert!(!receipt.to_string().contains("private"));
+        if i == 0 {
+            assert_eq!(
+                receipt["dependencyChain"],
+                json!([
+                    {"pluginId":"consumer0","exportName":"read"},
+                    {"pluginId":"mail","exportName":"replyThread","code":"inboxMembershipUnconfirmed"}
+                ])
+            );
+        }
+    }
+    let chain = receipt["dependencyChain"].as_array().unwrap();
+    assert_eq!(chain.len(), 8);
+    assert_eq!(chain[0]["pluginId"], "consumer9");
+    assert_eq!(chain[7]["code"], "inboxMembershipUnconfirmed");
+    assert_eq!(chain[7]["intermediateCallsOmitted"], true);
+}
+
+#[test]
+fn a_rejection_requires_host_evidence_and_cannot_hide_a_previous_write() {
+    let code = "native.plugins.smtpFailed";
+    let request = json!({"operation":"dependenciesInvoke","pluginId":"mail","exportName":"send"});
+    let reply = |state: &InvocationState| {
+        HostFailure::dependency(&request, ToolOutcome::Completed(state.failed_result(code)))
+            .view_reply()
+            .unwrap()
+    };
+    let mut state = InvocationState::default();
+    assert_eq!(reply(&state)["effect"], "unknown");
+    let send = json!({"operation":"protocol","protocol":"outbox","request":{"action":"command"}});
+    state.observe(observation("send", &send, &Err(code.to_owned())));
+    assert_eq!(
+        reply(&state),
+        json!({
+            "outcome":"dependencyFailed","effect":"failed","error":code,
+            "dependencyChain":[{"pluginId":"mail","exportName":"send"}]
+        })
+    );
+    state.observe(observation(
+        "write",
+        &json!({"operation":"write"}),
+        &Err(UNAVAILABLE.into()),
+    ));
+    assert_eq!(reply(&state)["effect"], "unknown");
+}
+
+#[test]
+fn a_failed_export_is_not_an_outage_or_a_disclosed_exception() {
+    let state = InvocationState::default();
+    let error = worker_error(&json!("private exception"));
+    let receipt = dependency_receipt(
+        "mail",
+        "replyThread",
+        ToolOutcome::Completed(state.failed_result(&error)),
+    );
+    assert_eq!(receipt["error"], DEPENDENCY_FAILED);
+    assert_eq!(receipt["outcome"], "none");
+    assert_eq!(receipt["uncertain"], false);
+    assert_eq!(
+        receipt["dependencyChain"],
+        json!([{"pluginId":"mail","exportName":"replyThread"}])
+    );
+    let mut caller = InvocationState::default();
+    caller.observe(receipt);
+    let surfaced = caller.host_error_preventing_result(None).unwrap();
+    assert_eq!(surfaced, DEPENDENCY_FAILED);
+    let failed = caller.failed_result(&surfaced);
+    assert!(
+        !failed.content[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("private")
+    );
+    assert_eq!(
+        invocation_error(ToolOutcome::Completed(failed)),
+        DEPENDENCY_FAILED
+    );
+    for failure in [unavailable_before_dispatch(), disconnected(1, vec![])] {
+        let receipt = dependency_receipt("mail", "replyThread", failure);
+        assert_eq!(receipt["error"], UNAVAILABLE);
+        assert_eq!(receipt["uncertain"], true);
+    }
+}
+
+#[test]
+fn an_export_failure_never_erases_an_earlier_effect() {
+    for previous in [Ok(json!({"revision":"saved"})), Err(UNAVAILABLE.to_owned())] {
+        let mut state = InvocationState::default();
+        state.observe(observation(
+            "write",
+            &json!({"operation":"write"}),
+            &previous,
+        ));
+        for _ in 0..150 {
+            state.observe(observation(
+                "read",
+                &json!({"operation":"read"}),
+                &Ok(Value::Null),
+            ));
+        }
+        let receipt = dependency_receipt(
+            "mail",
+            "prepare",
+            ToolOutcome::Completed(state.failed_result(UNAVAILABLE)),
+        );
+        assert_eq!(receipt["outcome"], "unknown");
+        assert_eq!(receipt["uncertain"], true);
+    }
+}
+
 #[test]
 fn a_gmail_response_failure_survives_nested_invocation_without_losing_uncertainty() {
     let request = json!({"operation":"dependenciesInvoke","pluginId":"situate-gmail"});
