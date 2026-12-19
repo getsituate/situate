@@ -75,8 +75,13 @@ fn interrupted_delete_keeps_its_preimage_and_uncertain_reference() {
 }
 
 #[test]
-fn root_git_directory_is_left_outside_the_migrated_history() {
+fn git_directories_are_left_outside_the_migrated_history() {
     let (root, mut store) = fixture(&[("note.md", "original")]);
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("notes.md"), b"tracked").unwrap();
+    store.record_external_changes().unwrap();
+    fs::write(project.join(".git"), b"gitdir: elsewhere").unwrap();
     let reference = store.capture_reference("sender", "note.md", None).unwrap();
     let git = root.path().join(".git");
     fs::create_dir(&git).unwrap();
@@ -85,6 +90,12 @@ fn root_git_directory_is_left_outside_the_migrated_history() {
     assert_eq!(fs::read(git.join("config")).unwrap(), b"unmanaged");
     let tree = store.repo.head().unwrap().peel_to_tree().unwrap();
     assert!(tree.get_name(".git").is_none());
+    assert!(tree.get_path(Path::new("project/.git")).is_err());
+    assert!(tree.get_path(Path::new("project/notes.md")).is_ok());
+    assert_eq!(
+        fs::read(project.join(".git")).unwrap(),
+        b"gitdir: elsewhere"
+    );
     assert_eq!(
         store.resolve_reference(&reference).unwrap().unwrap().2.text,
         "original"

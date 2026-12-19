@@ -109,20 +109,15 @@ impl ContentStore {
         super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
         let roots = read_roots(&repo, &self.history_dir)?;
         let mut deleted = DeletedPreimages::new();
-        let mut state = ValidationState {
-            local_migration: true,
-            ..Default::default()
-        };
-        validate_indexed(
+        validate_closure_with(
             &repo,
             &roots,
             Some(&mut deleted),
-            &mut ObjectRange::default(),
-            &mut state,
-            None,
-        )?
-        .ok_or_else(invalid)?;
-        drop(state);
+            ValidationState {
+                local_migration: true,
+                ..Default::default()
+            },
+        )?;
         let files = MigrationFiles {
             binding,
             roots,
@@ -1130,7 +1125,15 @@ pub(super) fn validate_closure(
     roots: &GitHistoryRoots,
     deleted: Option<&mut DeletedPreimages>,
 ) -> Result<(HashMap<Oid, ObjectType>, ResolvedAdditions)> {
-    let mut state = ValidationState::default();
+    validate_closure_with(repo, roots, deleted, ValidationState::default())
+}
+
+fn validate_closure_with(
+    repo: &Repository,
+    roots: &GitHistoryRoots,
+    deleted: Option<&mut DeletedPreimages>,
+    mut state: ValidationState,
+) -> Result<(HashMap<Oid, ObjectType>, ResolvedAdditions)> {
     let additions = validate_indexed(
         repo,
         roots,
@@ -1248,6 +1251,15 @@ fn validate_indexed(
                     } = &record.fact
                     {
                         validate_operation_paths(operation, patches)?;
+                        if state.local_migration
+                            && primary
+                            && let Some(deleted) = deleted.as_deref_mut()
+                            && let Operation::Delete { source } = operation
+                        {
+                            // A boundary proves the retained bytes, not that the delete completed.
+                            let entry = commit.tree()?.get_path(Path::new(source))?;
+                            deleted.insert((entry.id(), entry.filemode_raw()));
+                        }
                         boundaries.insert(id);
                     }
                     if needs_boundary != boundaries.contains(&id)
@@ -1320,17 +1332,6 @@ fn validate_indexed(
                         } else {
                             range.side_tips.insert(id);
                         }
-                    } else if state.local_migration
-                        && primary
-                        && let Some(deleted) = deleted.as_deref_mut()
-                        && let Fact::Boundary {
-                            operation: Operation::Delete { source },
-                            ..
-                        } = Envelope::read(&repo.find_commit(id)?)?.fact
-                    {
-                        // A boundary proves the retained bytes, not that the delete completed.
-                        let entry = repo.find_tree(tree)?.get_path(Path::new(&source))?;
-                        deleted.insert((entry.id(), entry.filemode_raw()));
                     }
                     if operation {
                         let commit = repo.find_commit(id)?;
@@ -1769,7 +1770,7 @@ fn check_working_tree(
             return Err(invalid());
         }
         if matches!(check, FileCheck::LocalMigration) {
-            if matches!(location, TreeLocation::Root(_)) && name.eq_ignore_ascii_case(".git") {
+            if name.eq_ignore_ascii_case(".git") {
                 let kind = entry.file_type()?;
                 if kind.is_dir() || kind.is_file() {
                     continue;
