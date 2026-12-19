@@ -1041,6 +1041,7 @@ export function nativeFailureStage(stage) {
     "worker-outcome",
     "worker-idle",
     "worker-readback",
+    "diagnostics",
     "verify",
     "verification",
     "cleanup",

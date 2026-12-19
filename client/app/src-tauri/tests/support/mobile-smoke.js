@@ -914,6 +914,23 @@
       insetProbe.remove();
       await progress("duo-verified");
     }
+    await progress("diagnostics");
+    const scriptIncident = async () => {
+      const { incidents } = await invoke("diagnostic_incidents_snapshot");
+      return incidents.find(({ source }) => source === "script");
+    };
+    if (info.phase === "exercise") {
+      const previous = (await scriptIncident())?.latestOccurrenceId;
+      window.dispatchEvent(
+        new ErrorEvent("error", { error: new Error("Synthetic failure") }),
+      );
+      await wait(async () => {
+        const incident = await scriptIncident();
+        return incident && incident.latestOccurrenceId !== previous;
+      }, "recorded-script-incident");
+    } else {
+      assert(await scriptIncident(), "retained-script-incident");
+    }
     await progress("verify");
     window.nativeIOSCloseTrace?.stop();
     await invoke("mobile_smoke_finish", {
