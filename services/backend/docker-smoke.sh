@@ -231,8 +231,7 @@ recreate_postgres() {
 }
 
 postgres_tests() {
-  local builder postgres proxy runtime_proxy_env=()
-  for proxy in "${proxy_names[@]}"; do runtime_proxy_env+=(--env "$proxy="); done
+  local builder postgres
   builder="$(awk '/^FROM .* AS build$/ {print $2}' "$stack_dir/Dockerfile")"
   [[ "$builder" =~ @sha256:[0-9a-f]{64}$ ]] || die 'Missing pinned backend build image.'
   (( disposable )) || die 'PostgreSQL tests require a disposable smoke store.'
@@ -245,12 +244,7 @@ postgres_tests() {
     -c 'CREATE TABLE public.situate_sync_test_runner (id integer)' >/dev/null
   # Share the database network namespace so tests use numeric loopback without a host port.
   SITUATE_SYNC_TEST_DATABASE_URL="postgres://situate:$db_password@127.0.0.1:5432/situate_test" \
-    stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
-    --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
-    --volume "$stack_dir:/src:ro" --workdir /src "${runtime_proxy_env[@]}" \
-    --env SITUATE_SYNC_TEST_DATABASE_URL \
-    --volume "$work_dir/records:/records" --env CARGO_TARGET_DIR=/tmp/sync-target \
-    "$builder" sh -ec 'cargo test --locked --features postgres-tests && cargo run --locked --example smoke_records -- /records'
+    stack_run docker --host "$endpoint" postgres-tests "$postgres" "$project" "$SYNC_STACK_RUN" "$work_dir" "$builder"
 }
 
 require_untrusted() {
