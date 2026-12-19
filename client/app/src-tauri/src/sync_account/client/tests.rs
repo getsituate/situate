@@ -1209,7 +1209,7 @@ async fn delayed_device_sign_out_cannot_revoke_or_clear_a_replacement_session() 
     result.unwrap();
     assert_eq!(
         client.saved_accounts(data, &vault, None).unwrap(),
-        [email.clone()]
+        std::slice::from_ref(&email)
     );
     assert_eq!(vault.read(&key).unwrap(), Some([0xb1; 32]));
     assert_eq!(

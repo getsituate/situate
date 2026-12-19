@@ -328,7 +328,7 @@ fn inserting_bytes_near_the_start_of_an_export_reuses_later_ciphertext() {
 fn synthetic_binary(size: usize) -> Vec<u8> {
     let mut output = vec![0; size];
     let mut state = 0xae1c_bdf5_904d_701f_u64;
-    for bytes in output.chunks_exact_mut(8) {
+    for bytes in output.as_chunks_mut::<8>().0 {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;

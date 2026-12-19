@@ -354,7 +354,7 @@ impl WorkspaceRecords {
     }
 
     fn capture(source: &Path, workspace_id: &str, staging: &Path) -> Result<Self, PrepareError> {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         open_workspace_tests::before_records();
         let storage = Storage::open(source, workspace_id).map_err(io::Error::other)?;
         Ok(Self {
