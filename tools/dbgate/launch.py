@@ -10,32 +10,18 @@ import subprocess
 import sys
 import time
 from http.client import HTTPConnection, HTTPException
-from pathlib import Path
 
 IMAGE = 'dbgate/dbgate:7.3.7@sha256:098af65d331385ccb4df54b328284a12f0b8083c2594e3dd041a6b27b699875f'
 PROJECT = 'com.docker.compose.project'
 RUN = 'org.getsituate.sync.run'
 
 
-def read_target(target):
-    directory = target.parent
-    if (not target.is_absolute() or '..' in target.parts or target.name != 'postgres'
-            or not re.fullmatch(r'situate-sync-[a-zA-Z0-9]{6,}', directory.name)):
-        raise ValueError('Invalid backend target path')
-    parent = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(parent)
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError('Expected a private backend directory')
-        fd = os.open('postgres', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        with os.fdopen(fd, 'rb') as receipt:
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077 or info.st_size > 4096):
-                raise ValueError('Expected a private backend target')
-            endpoint, postgres = receipt.read(4097).decode().splitlines()
-    finally:
-        os.close(parent)
+def read_target(receipt):
+    info = os.fstat(receipt.fileno())
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or info.st_size > 4096):
+        raise ValueError('Expected a private backend target')
+    endpoint, postgres = receipt.read(4097).decode().splitlines()
     if (not re.fullmatch(r'unix:///[^\x00-\x1f\x7f]+', endpoint)
             or not re.fullmatch('[a-f0-9]{64}', postgres)):
         raise ValueError('Invalid local PostgreSQL target')
@@ -116,7 +102,9 @@ def launch(target):
 if __name__ == '__main__':
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        launch(Path(sys.argv[1]))
+        if len(sys.argv) != 1:
+            sys.exit('Expected the backend target on standard input.')
+        launch(sys.stdin.buffer)
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:

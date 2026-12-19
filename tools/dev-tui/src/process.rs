@@ -189,7 +189,16 @@ pub async fn execute(
         .kill_on_drop(true)
         .process_group(0);
     if let Some(target) = &spec.dbgate_target {
-        command.env_clear().arg(target);
+        let receipt = match sync_service::open_dbgate_target(target) {
+            Ok(file) => file,
+            Err(error) => {
+                return Outcome {
+                    error: Some(format!("{}: {error}", text::SYNC_READY_FAILED)),
+                    ..Outcome::default()
+                };
+            }
+        };
+        command.env_clear().stdin(receipt);
         for name in ["PATH", "HOME"] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);

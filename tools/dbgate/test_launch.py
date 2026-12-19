@@ -21,20 +21,14 @@ class DbGateTests(unittest.TestCase):
 
     def test_rejects_untrusted_receipts_before_calling_docker(self):
         with patch.object(launch.subprocess, 'check_output') as docker:
-            with self.assertRaises(ValueError):
-                launch.launch(self.target.parent / '..' / self.target.parent.name / 'postgres')
             self.target.chmod(0o644)
-            with self.assertRaises(ValueError):
-                launch.launch(self.target)
+            with self.target.open('rb') as receipt, self.assertRaises(ValueError):
+                launch.launch(receipt)
             self.target.chmod(0o600)
             for contents in [f'tcp://example.test\n{self.postgres}', f'{self.endpoint}\n--help']:
                 self.target.write_text(contents)
-                with self.assertRaises(ValueError):
-                    launch.launch(self.target)
-            self.target.rename(self.target.with_name('other'))
-            self.target.symlink_to('other')
-            with self.assertRaises(OSError):
-                launch.launch(self.target)
+                with self.target.open('rb') as receipt, self.assertRaises(ValueError):
+                    launch.launch(receipt)
             docker.assert_not_called()
 
     def test_only_the_viewer_receives_the_password_and_only_by_environment(self):
@@ -47,7 +41,8 @@ class DbGateTests(unittest.TestCase):
         ]))
         with patch.object(launch.subprocess, 'check_output', side_effect=[inspection, '0']) as output, \
                 patch.object(launch.subprocess, 'run') as run, patch.object(launch, 'wait_for_browser'):
-            launch.launch(self.target)
+            with self.target.open('rb') as receipt:
+                launch.launch(receipt)
         start, cleanup = run.call_args_list
         self.assertEqual(start.kwargs['env']['PASSWORD_local'], password)
         self.assertIn(network, start.args[0])

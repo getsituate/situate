@@ -1114,7 +1114,8 @@ fn dbgate_opens_the_ready_backends_private_target() {
         r#"set -eu
 [ "$1" = tools/dbgate/launch.py ]
 [ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}" ]
-cp "$2" dbgate.project
+[ "$#" = 1 ]
+cat > dbgate.project
 echo 'DbGate: http://127.0.0.1:41234/'
 sleep 60"#,
     );

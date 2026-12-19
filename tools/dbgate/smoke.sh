@@ -34,7 +34,7 @@ docker_local() { docker --host "$endpoint" "$@"; }
 
 open_viewer() {
   : > "$tmp/output"
-  env -i HOME="$HOME" PATH="$PATH" python3 tools/dbgate/launch.py "$tmp/postgres" > "$tmp/output" &
+  env -i HOME="$HOME" PATH="$PATH" python3 tools/dbgate/launch.py < "$tmp/postgres" > "$tmp/output" &
   viewer=$!
   for ((i=0; i<600; i++)); do
     if grep -q '^DbGate: ' "$tmp/output"; then return; fi
