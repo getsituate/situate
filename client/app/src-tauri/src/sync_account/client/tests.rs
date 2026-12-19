@@ -1082,8 +1082,7 @@ async fn device_sign_out_blocks_access_offline_and_resumes_only_the_original_rev
     let data = dir.path();
     let credentials = tempfile::tempdir().unwrap();
     let vault = Arc::new(TestVault(credentials.path().to_owned()));
-    let (client, offline) = setup(b"profile").await;
-    drop(offline);
+    let (client, listener) = setup(b"profile").await;
     let first = "first@example.test";
     let second = "second@example.test";
     let scope = client.account_scope(first);
@@ -1131,10 +1130,11 @@ async fn device_sign_out_blocks_access_offline_and_resumes_only_the_original_rev
             .await,
         Err(Reason::SessionExpired.into())
     );
-    assert_eq!(
-        client.retry_sign_outs(data, &*vault).await,
-        Err(Reason::RequestFailed)
-    );
+    assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());
+    let (result, ()) = tokio::join!(client.retry_sign_outs(data, &*vault), async {
+        drop(Call::receive(&listener, "sign-out").await);
+    });
+    assert_eq!(result, Err(Reason::RequestFailed));
 
     let (other, _) = setup(b"another-profile").await;
     other.retry_sign_outs(data, &*vault).await.unwrap();

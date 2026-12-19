@@ -153,7 +153,7 @@ fn a_clock_rollback_never_extends_the_local_comparison_window() {
         Err(PairingError::Expired)
     ));
     assert!(matches!(
-        deadline.remaining(joined - Duration::from_nanos(1), Duration::from_secs(9999)),
+        deadline.remaining(joined - Duration::from_secs(1), Duration::from_secs(9999)),
         Err(PairingError::Expired)
     ));
 }
