@@ -227,7 +227,7 @@ async function readPublicFile(base, file, root = base) {
 }
 
 async function buildGuides() {
-  const manual = await compileUserGuide();
+  const manual = await compileUserGuide({ includeSync: false });
   const catalog = await readPublicFile(website, "messages.en.json");
   if (!catalog) throw new Error("Missing website catalog for the guides.");
   return renderGuides(manual, JSON.parse(catalog));
