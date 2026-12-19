@@ -16,7 +16,7 @@ require() { command -v "$1" >/dev/null || die "Missing command: $1"; }
 
 docker_local() { docker --host "$endpoint" "$@"; }
 compose() {
-  SYNC_STACK_CODE_KEY="$code_key" "${compose_command[@]}" "$@"
+  SYNC_STACK_CODE_KEY="$code_key" SYNC_STACK_DB_PASSWORD="$db_password" "${compose_command[@]}" "$@"
 }
 
 select_local_docker() {
@@ -54,7 +54,9 @@ stack_run() {
   return "$status"
 }
 
-stack_compose() { SYNC_STACK_CODE_KEY="$code_key" stack_run "${compose_command[@]}" "$@"; }
+stack_compose() {
+  SYNC_STACK_CODE_KEY="$code_key" SYNC_STACK_DB_PASSWORD="$db_password" stack_run "${compose_command[@]}" "$@"
+}
 
 before_deadline() { python3 "$stack_dir/docker-command.py" "$@"; }
 
@@ -227,7 +229,7 @@ prepare_stack() {
     trap 'exit 143' TERM
   fi
   trap 'exit 1' HUP
-  unset code_key SYNC_STACK_CODE_KEY SITUATE_SYNC_CODE_KEY SITUATE_SYNC_DATABASE_URL \
+  unset db_password SYNC_STACK_DB_PASSWORD code_key SYNC_STACK_CODE_KEY SITUATE_SYNC_CODE_KEY SITUATE_SYNC_DATABASE_URL \
     SITUATE_SYNC_LOCAL_MAIL SITUATE_SYNC_TEST_DATABASE_URL
   select_local_docker
   lock="/tmp/situate-sync-$project.lock"
@@ -235,6 +237,7 @@ prepare_stack() {
   lock_dir="$lock"
   SYNC_STACK_RUN="$(openssl rand -hex 16)"
   code_key="$(openssl rand -hex 32)"
+  db_password="$(openssl rand -hex 32)"
   if (( disposable )); then
     SYNC_STACK_VOLUME_OWNER="$SYNC_STACK_RUN"
   else
@@ -339,7 +342,8 @@ prepare_image() {
 probe_compose() {
   local deadline
   deadline="$(python3 -c 'import time; print(time.monotonic() + 1.5)')"
-  SYNC_STACK_CODE_KEY="$code_key" before_deadline "$deadline" "${compose_command[@]}" "$@"
+  SYNC_STACK_CODE_KEY="$code_key" SYNC_STACK_DB_PASSWORD="$db_password" \
+    before_deadline "$deadline" "${compose_command[@]}" "$@"
 }
 
 service_stopped() {
@@ -382,11 +386,12 @@ wait_ready() {
   api_url="$(loopback_address backend 8080)"
   api_url="https://$api_url"
   mail_url="$(loopback_address mailpit 8025)"
-  mail_url="http://$mail_url"
+  mail_url="http://127.0.0.1:${mail_url##*:}"
   for (( attempt=0; attempt<60; attempt++ )); do
     assert_running
     api_status="$(api --max-time 1.5 --output /dev/null --write-out '%{http_code}' "$api_url/readyz" 2>/dev/null)" || api_status=
-    mail_status="$(http --max-time 1.5 --output /dev/null --write-out '%{http_code}' "$mail_url/readyz" 2>/dev/null)" || mail_status=
+    mail_status="$(http --proto '=http' --max-time 1.5 --output /dev/null --write-out '%{http_code}' \
+      "$mail_url/readyz" 2>/dev/null)" || mail_status=
     if [[ "$api_status" == 200 && "$mail_status" == 200 ]]; then return; fi
     sleep 0.5
   done
@@ -396,6 +401,11 @@ wait_ready() {
 start_dependencies() {
   owned=1
   stack_compose up --detach --no-build --wait --wait-timeout 60 postgres mailpit
+  # POSTGRES_PASSWORD only initializes new volumes. Rotate over the local socket on reuse.
+  if [[ -n "$project_volume_owner" ]]; then
+    printf '%s\n' "$db_password" "$db_password" | probe_compose exec -T postgres \
+      psql -X -U situate -d situate -v ON_ERROR_STOP=1 -c '\password situate' >/dev/null
+  fi
 }
 
 start_backend() {

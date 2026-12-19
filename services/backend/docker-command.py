@@ -1,8 +1,33 @@
 import os
+import re
 import signal
 import subprocess
 import sys
 import time
+
+
+ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "../.."))
+
+
+def stack_command(argv):
+    if (len(argv) >= 4 and argv[:2] == ["docker", "--host"]
+            and re.fullmatch(r"unix:///[^\x00-\x1f\x7f]+", argv[2])
+            and argv[3] in {"build", "compose", "exec", "image", "logs", "network",
+                            "ps", "rm", "run", "stop", "volume"}):
+        return ["docker", "--host", *argv[2:]]
+    if (len(argv) == 4 and argv[:2] == ["node", "client/scripts/test-native.mjs"]
+            and re.fullmatch(r"--sync-workspace(?:-[a-z]+)*", argv[2])
+            and os.path.isabs(argv[3]) and os.path.basename(argv[3]) == "native-vm-handoff.json"):
+        return ["node", os.path.join(ROOT, "client/scripts/test-native.mjs"), argv[2], argv[3]]
+    native_test = [
+        "node", os.path.join(ROOT, "tools/run-coordinated.mjs"), "--", "cargo", "test",
+        "--locked", "-p", "situate-client", "--lib",
+        "sync_account::client::tests::workspace_smoke::two_native_sessions_publish_and_restore_a_workspace",
+        "--", "--ignored", "--exact",
+    ]
+    if argv == native_test:
+        return native_test
+    sys.exit("Unsupported stack command")
 
 
 def run(deadline, argv):
@@ -30,7 +55,7 @@ def run(deadline, argv):
 
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, stop)
-    child = subprocess.Popen(argv, start_new_session=True)
+    child = subprocess.Popen(stack_command(argv), start_new_session=True)
     if interrupted:
         send(interrupted)
 

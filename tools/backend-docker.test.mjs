@@ -53,6 +53,11 @@ test("the backend image uses pinned bases and an allowlisted build context", () 
 test("Compose runs the read-only backend with one retained store and only loopback HTTP ports", () => {
   const compose = read("compose.yaml");
   assert.match(compose, /^ {4}read_only: true$/m);
+  const password = "${SYNC_STACK_DB_PASSWORD:?Start with local-stack.sh}";
+  assert.ok(compose.includes(`POSTGRES_PASSWORD: ${password}`));
+  assert.ok(
+    compose.includes(`postgres://situate:${password}@postgres:5432/situate`),
+  );
   assert.match(
     compose,
     /^ {4}command: "--listen 0\.0\.0\.0:8080 \$\{SYNC_STACK_INITIALIZE:-\}"$/m,
@@ -95,7 +100,9 @@ if [[ "$1" == context ]]; then
 fi
 [[ "$1 $2" == '--host unix:///test/docker.sock' ]]
 shift 2
-if [[ "$1" != compose || "$2" == version ]]; then [[ -z "\${SYNC_STACK_CODE_KEY:-}" ]]; fi
+if [[ "$1" != compose || "$2" == version ]]; then
+  [[ -z "\${SYNC_STACK_CODE_KEY:-}" && -z "\${SYNC_STACK_DB_PASSWORD:-}" ]]
+fi
 case "$1" in
   version) echo "$ENGINE_VERSION" ;;
   build)
@@ -220,6 +227,8 @@ case "$1" in
     echo "$2" > "$TMPDIR/project"
     shift 2
     [[ "$SYNC_STACK_CODE_KEY" =~ ^[0-9a-f]{64}$ && "$SYNC_STACK_CODE_KEY" != "$AMBIENT_KEY" ]]
+    [[ "$SYNC_STACK_DB_PASSWORD" =~ ^[0-9a-f]{64}$ && "$SYNC_STACK_DB_PASSWORD" != "$AMBIENT_KEY" &&
+       "$SYNC_STACK_DB_PASSWORD" != "$SYNC_STACK_CODE_KEY" && "$*" != *"$SYNC_STACK_DB_PASSWORD"* ]]
     [[ -z "\${SITUATE_SYNC_LOCAL_SMTP_FILE:-}" ]]
     if [[ "$1" == --file ]]; then
       [[ "$2" == */compose.smtp.yaml && "$SYNC_STACK_SMTP_FILE" == "$(cd "$TMPDIR" && pwd -P)"/situate-sync.*/smtp.json ]]
@@ -242,7 +251,13 @@ case "$1" in
           fi
         fi ;;
       exec)
-        if [[ "$MODEL_STORE" != yes ]]; then echo "$INITIALIZED"
+        if [[ "\${@: -1}" == '\\password situate' ]]; then
+          [[ "$*" == "exec -T postgres psql -X -U situate -d situate -v ON_ERROR_STOP=1 -c "* ]]
+          read -r first
+          read -r second
+          [[ "$first" == "$SYNC_STACK_DB_PASSWORD" && "$second" == "$first" ]]
+          echo rotated >> "$TRACE"
+        elif [[ "$MODEL_STORE" != yes ]]; then echo "$INITIALIZED"
         elif [[ "$(wc -l < "$TMPDIR/\${PROJECT}_pgdata")" -ge 2 ]]; then echo t
         else echo f; fi ;;
       port) if [[ "$2" == backend ]]; then echo "$API_ADDRESS"; else echo 127.0.0.1:43211; fi ;;
@@ -333,6 +348,7 @@ if [[ "$url" == *:43211/readyz && ! -e "$TMPDIR/mail-ready" ]]; then echo 503; e
       COMPOSE_PROJECT_NAME: "foreign",
       AMBIENT_KEY: "b".repeat(64),
       SYNC_STACK_CODE_KEY: "b".repeat(64),
+      SYNC_STACK_DB_PASSWORD: "b".repeat(64),
       SITUATE_SYNC_CODE_KEY: "c".repeat(64),
       SITUATE_SYNC_LOCAL_SMTP_FILE: "",
       IMAGE_ID: image,
@@ -490,6 +506,7 @@ test("every launch builds the checkout and only a reset replaces the retained wo
   assert.equal(existsSync(join(root, "network")), false);
 
   const commands = readFileSync(trace, "utf8");
+  assert.equal(commands.match(/^rotated$/gm)?.length, 2);
   assert.doesNotMatch(commands, /^initialize=--initialize$/m);
   assert.equal(commands.match(/ build /g)?.length, 2);
   assert.doesNotMatch(commands, /situate-backend-dev:| image tag /);
@@ -768,6 +785,25 @@ for (const cleanup of ["fail", "hang"]) {
     },
   );
 }
+
+test("the stack supervisor rejects unrelated commands and remote Docker hosts", (t) => {
+  const { env, trace } = fixture(t);
+  const runner = fileURLToPath(new URL("docker-command.py", service));
+  for (const command of [
+    ["bash", "-c", "exit 0"],
+    ["node", "--version"],
+    ["docker", "--host", "tcp://example.test", "ps"],
+    ["docker", "--host", env.ENDPOINT, "--config", "."],
+  ]) {
+    const result = spawnSync("python3", [runner, "0", ...command], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Unsupported stack command/);
+  }
+  assert.equal(existsSync(trace), false);
+});
 
 test("invalid project names and remote Docker endpoints fail without mutating Docker", (t) => {
   const { args, env, trace } = fixture(t);

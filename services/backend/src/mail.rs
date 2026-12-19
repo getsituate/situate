@@ -223,7 +223,7 @@ mod tests {
             "caDerHex": hex::encode(ca.der()),
             "sender": "sync@example.test",
             "username": "synthetic",
-            "password": "synthetic",
+            "password": uuid::Uuid::new_v4().to_string(),
             "recipients": ["Owner@SIGNUP.EXAMPLE.TEST"],
         });
         let save = |value: &serde_json::Value| {

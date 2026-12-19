@@ -19,7 +19,7 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       <<: *no-client-proxy
-      SITUATE_SYNC_DATABASE_URL: postgres://situate:local-only@postgres:5432/situate
+      SITUATE_SYNC_DATABASE_URL: postgres://situate:${SYNC_STACK_DB_PASSWORD:?Start with local-stack.sh}@postgres:5432/situate
       SITUATE_SYNC_LOCAL_MAIL: "1"
       SITUATE_SYNC_LOCAL_TLS_CERT_FILE: /run/situate-backend/tls.crt
       SITUATE_SYNC_LOCAL_TLS_KEY_FILE: /run/situate-backend/tls.key
@@ -61,7 +61,7 @@ services:
     environment:
       <<: *no-client-proxy
       POSTGRES_USER: situate
-      POSTGRES_PASSWORD: local-only
+      POSTGRES_PASSWORD: ${SYNC_STACK_DB_PASSWORD:?Start with local-stack.sh}
       POSTGRES_DB: situate
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:

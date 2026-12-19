@@ -244,7 +244,7 @@ postgres_tests() {
   compose exec -T postgres psql -X -U situate -d situate_test -v ON_ERROR_STOP=1 \
     -c 'CREATE TABLE public.situate_sync_test_runner (id integer)' >/dev/null
   # Share the database network namespace so tests use numeric loopback without a host port.
-  SITUATE_SYNC_TEST_DATABASE_URL=postgres://situate:local-only@127.0.0.1:5432/situate_test \
+  SITUATE_SYNC_TEST_DATABASE_URL="postgres://situate:$db_password@127.0.0.1:5432/situate_test" \
     stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
     --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
     --volume "$stack_dir:/src:ro" --workdir /src "${runtime_proxy_env[@]}" \

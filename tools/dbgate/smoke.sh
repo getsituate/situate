@@ -2,7 +2,7 @@
 # Run from the repository root with Docker and the client's Playwright Chromium installed.
 set -euo pipefail
 
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/situate-sync-XXXXXXXX")
 project="situate-dbgate-test-$$"
 backend='' viewer=''
 cleanup() {
@@ -16,7 +16,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-env -i HOME="$HOME" PATH="$PATH" SITUATE_DEV_DBGATE_TARGET="$tmp/target" \
+env -i HOME="$HOME" PATH="$PATH" SITUATE_DEV_DBGATE_TARGET="$tmp/postgres" \
   bash services/backend/local-stack.sh --disposable --project "$project" --ready-file "$tmp/ready" &
 backend=$!
 for ((i=0; i<600; i++)); do
@@ -28,13 +28,13 @@ done
 {
   read -r endpoint
   read -r postgres
-} < "$tmp/target"
+} < "$tmp/postgres"
 docker_local() { docker --host "$endpoint" "$@"; }
 [[ -z "$(docker_local port "$postgres")" ]]
 
 open_viewer() {
   : > "$tmp/output"
-  env -i HOME="$HOME" PATH="$PATH" python3 tools/dbgate/launch.py "$tmp/target" > "$tmp/output" &
+  env -i HOME="$HOME" PATH="$PATH" python3 tools/dbgate/launch.py "$tmp/postgres" > "$tmp/output" &
   viewer=$!
   for ((i=0; i<600; i++)); do
     if grep -q '^DbGate: ' "$tmp/output"; then return; fi
