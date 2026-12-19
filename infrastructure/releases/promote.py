@@ -87,20 +87,7 @@ def promote(request, source):
                 releases.chmod(0o755)
             staging.mkdir(mode=0o700)
             try:
-                with tarfile.open(fileobj=source, mode='r|') as archive:
-                    seen = set()
-                    for member in archive:
-                        if member.name not in files or member.name in seen or not member.isfile() or member.size != files[member.name]['size']:
-                            raise ValueError('Unexpected uploaded archive member')
-                        seen.add(member.name)
-                        target = staging / member.name
-                        target.parent.mkdir(exist_ok=True)
-                        with archive.extractfile(member) as stream, target.open('xb') as output:
-                            shutil.copyfileobj(stream, output)
-                            output.flush()
-                            os.fchmod(output.fileno(), 0o644)
-                            os.fsync(output.fileno())
-                verify(staging, files)
+                receive_release(source, staging, version, files)
                 if WINDOWS_FEED in files:
                     verify_windows_version(staging / WINDOWS_FEED, version)
                 (staging / 'metadata').chmod(0o755)

@@ -203,6 +203,14 @@ it.each([1, 5, 4096])(
   },
 );
 
+it("only ignores spaces and tabs after a multipart delimiter", async () => {
+  const body = "--a=b--\v\r\n--a=b" + " ".repeat(990) + "x";
+  const raw = mixed + "--a=b\r\n\r\n" + body + "\r\n--a=b-- \t";
+  expect((await collect(chunks(encode(raw), 64))).bytes).toEqual([
+    ...encode(body),
+  ]);
+});
+
 const quoted = "Content-Transfer-Encoding: quoted-printable\r\n\r\n";
 
 it("decodes fragmented quoted-printable escapes, soft wraps and hard breaks", async () => {
