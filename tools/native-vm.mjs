@@ -15,7 +15,10 @@ import {
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { isIP } from "node:net";
-import { syncSocketPaths } from "../client/scripts/native-smoke-sync-handoff.mjs";
+import {
+  compareCodeUnits,
+  syncSocketPaths,
+} from "../client/scripts/native-smoke-sync-handoff.mjs";
 
 export function nativeVmConfiguration(environment = process.env) {
   const executor = environment.SITUATE_NATIVE_EXECUTOR;
@@ -41,9 +44,8 @@ export function nativeVmConfiguration(environment = process.env) {
   if (
     !config ||
     config.version !== 1 ||
-    Object.keys(config)
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-      .join(",") !== "identityFile,knownHostsFile,node,user,version,vm" ||
+    Object.keys(config).sort(compareCodeUnits).join(",") !==
+      "identityFile,knownHostsFile,node,user,version,vm" ||
     typeof config.vm !== "string" ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(config.vm) ||
     typeof config.user !== "string" ||
@@ -142,7 +144,7 @@ function command(
 export function syncForwardArguments(root, ports) {
   if (
     !ports ||
-    Object.keys(ports).sort().join(",") !== "api,mail" ||
+    Object.keys(ports).sort(compareCodeUnits).join(",") !== "api,mail" ||
     ![ports.api, ports.mail].every(
       (port) => Number.isInteger(port) && port > 0 && port <= 65535,
     ) ||

@@ -2,7 +2,10 @@
   const profile = window.syncSmokeAging;
   const { invoke, wait } = window.nativeSmokeWait;
   const now = () => performance.now();
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const sleep = (ms) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
   const initial = "# Garden\n";
   const burst = "spring days\n";
   profile.expected = initial + burst.repeat(6);

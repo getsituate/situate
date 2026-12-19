@@ -22,6 +22,7 @@ import {
 } from "./native-smoke-sync-aging.mjs";
 import { runSmokePhase } from "./native-smoke-runtime.mjs";
 import {
+  compareCodeUnits,
   syncSocketPaths,
   validateSyncHandoff,
 } from "./native-smoke-sync-handoff.mjs";
@@ -72,7 +73,7 @@ export async function verifyPairResolution(source, installed) {
         .filter((name) =>
           /^(gate|schedule|garden-plan|review-plan)/u.test(name),
         )
-        .sort(),
+        .sort(compareCodeUnits),
       expectedPaths,
     );
     assert.deepEqual(
@@ -558,8 +559,11 @@ function reconnectObservations(root) {
     );
     return await Promise.all(
       parents
-        .sort()
-        .map(async (name) => [name, (await readdir(join(root, name))).sort()]),
+        .sort(compareCodeUnits)
+        .map(async (name) => [
+          name,
+          (await readdir(join(root, name))).sort(compareCodeUnits),
+        ]),
     );
   };
   const pin = async (role, copy, binding) => {

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { mkdir, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -78,7 +78,8 @@ export function scaleResults(messages) {
 
 export const fiveYearEdits = 5 * 365 * 100;
 const editsPerPack = 7300;
-const sha1 = (bytes) => createHash("sha1").update(bytes).digest();
+// Git format 0 requires 20-byte SHA-1 IDs and pack checksums for this synthetic history.
+const gitDigest = (bytes) => hash("sha1", bytes, "buffer");
 const write = (path, data) =>
   writeFile(path, data, { mode: 0o600, flag: "wx" });
 
@@ -92,10 +93,9 @@ function pack() {
   let offset = header.length;
   function add(type, content) {
     const bytes = Buffer.from(content);
-    const id = createHash("sha1")
-      .update(`${type} ${bytes.length}\0`)
-      .update(bytes)
-      .digest();
+    const id = gitDigest(
+      Buffer.concat([Buffer.from(`${type} ${bytes.length}\0`), bytes]),
+    );
     const code = { commit: 1, tree: 2, blob: 3 }[type];
     // All fixture objects fit in two size octets (4 + 7 bits).
     if (!code || bytes.length >= 2048)
@@ -116,7 +116,7 @@ function pack() {
     const count = entries.length;
     header.writeUInt32BE(count, 8);
     const body = Buffer.concat(buffers);
-    const checksum = sha1(body);
+    const checksum = gitDigest(body);
     const name = join(directory, `pack-${checksum.toString("hex")}`);
     await write(`${name}.pack`, Buffer.concat([body, checksum]));
     entries.sort((a, b) => a.id.compare(b.id));
@@ -134,7 +134,7 @@ function pack() {
       table.writeUInt32BE(offset, 1032 + 24 * count + 4 * i);
     });
     const index = Buffer.concat([table, checksum]);
-    await write(`${name}.idx`, Buffer.concat([index, sha1(index)]));
+    await write(`${name}.idx`, Buffer.concat([index, gitDigest(index)]));
   }
   return { add, flush };
 }

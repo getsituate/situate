@@ -3,6 +3,11 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+export function compareCodeUnits(a, b) {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 export function syncSocketPaths(root) {
   const parent = join(dirname(root), ".native-vm-owners", basename(root));
   const paths = {
@@ -19,7 +24,8 @@ export function validateSyncHandoff(value) {
     new Error("Invalid disposable synchronization handoff.");
   if (
     !value ||
-    Object.keys(value).sort().join(",") !== "apiPort,ca,mailPort,namespace" ||
+    Object.keys(value).sort(compareCodeUnits).join(",") !==
+      "apiPort,ca,mailPort,namespace" ||
     ![value.apiPort, value.mailPort].every(
       (port) => Number.isInteger(port) && port > 0 && port <= 65535,
     ) ||

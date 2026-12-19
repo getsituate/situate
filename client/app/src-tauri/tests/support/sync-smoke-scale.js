@@ -6,7 +6,10 @@
   const clock = () =>
     Math.round((performance.timeOrigin + performance.now()) * 1000);
   const elapsed = (start) => Math.round((performance.now() - start) * 1000);
-  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  const frame = () =>
+    new Promise((resolve) => {
+      requestAnimationFrame(resolve);
+    });
   const check = (ok) => {
     if (!ok) throw new Error("Load fixture mismatch");
   };

@@ -16,6 +16,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import {
+  compareCodeUnits,
   syncSocketPaths,
   validateSyncHandoff,
 } from "./native-smoke-sync-handoff.mjs";
@@ -241,7 +242,7 @@ async function quotaProfileState(root, workspace) {
   const mutations = await Promise.all(
     names
       .filter((name) => /\.(?:pending|publication)$/u.test(name))
-      .sort()
+      .sort(compareCodeUnits)
       .map(async (name) => [
         name,
         createHash("sha256")
@@ -392,7 +393,7 @@ export async function runSyncWorkspaceSmoke(
         await readFile(join(workingTree, "HEAD"), "utf8"),
         outerHead,
       );
-      assert.deepEqual((await readdir(workingTree)).sort(), [
+      assert.deepEqual((await readdir(workingTree)).sort(compareCodeUnits), [
         "HEAD",
         "objects",
         "refs",
@@ -459,7 +460,10 @@ export async function runSyncWorkspaceSmoke(
         { length: 85 },
         (_, index) => `garden-${String(index).padStart(2, "0")}`,
       );
-      assert.deepEqual((await readdir(join(installed, records))).sort(), names);
+      assert.deepEqual(
+        (await readdir(join(installed, records))).sort(compareCodeUnits),
+        names,
+      );
       let historyBytes = 0;
       for (const name of names) {
         for (const record of ["metadata.json", "history.jsonl"]) {
