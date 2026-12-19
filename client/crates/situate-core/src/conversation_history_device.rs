@@ -327,11 +327,16 @@ impl Runtime {
 
 /// Run under the migration lease and backup, before opening the workspace to writers.
 pub fn migrate_conversations(root: &Path) -> Result<(), String> {
+    migrate_for_installation(root, true)
+}
+
+pub(crate) fn migrate_for_installation(root: &Path, known_local: bool) -> Result<(), String> {
     let root = root.canonicalize().map_err(|_| STORAGE)?;
     let storage = Storage::open(&root, "migration")?;
     let Some(chats) = storage.conversations_directory(false)? else {
         return Ok(());
     };
+    let mut detached: Option<Arc<Dir>> = None;
     for entry in chats.entries().map_err(|_| STORAGE)? {
         let entry = entry.map_err(|_| STORAGE)?;
         if entry.file_type().map_err(|_| STORAGE)?.is_file() {
@@ -342,7 +347,15 @@ pub fn migrate_conversations(root: &Path) -> Result<(), String> {
             continue;
         };
         let dir = open_dir(&chats, id, false)?.ok_or(STORAGE)?;
-        let runtime = storage.runtime(id)?.ok_or(STORAGE)?;
+        let mut runtime = storage.runtime(id)?.ok_or(STORAGE)?;
+        if let Some(archive) = &detached {
+            runtime.dir = archive.clone();
+        } else if !known_local {
+            let archive = open_dir(&runtime.dir, "detached", true)?.ok_or(STORAGE)?;
+            sync_directory(&runtime.dir).map_err(|_| DURABILITY)?;
+            runtime.dir = Arc::new(archive);
+            detached = Some(runtime.dir.clone());
+        }
         migrate_chat(&dir, runtime)?;
     }
     Ok(())

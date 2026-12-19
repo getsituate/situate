@@ -368,17 +368,17 @@ pub fn migrate_local(
     crate::layout_storage::LayoutStorage::open_device(&root, &scope, layout)
         .and_then(|storage| storage.migrate())
         .map_err(io::Error::other)?;
-    migrate(&root)
+    migrate_checked(&root, known_local).map_err(|error| io::Error::other(error.to_string()).into())
 }
 
 /// Runs only under the migration runner's exclusive lease and backup.
 /// The portable header already names the new epoch; returning an error
 /// restores both that header and the original repositories.
 pub fn migrate(root: &Path) -> situate_migrations::Result<()> {
-    migrate_checked(root).map_err(|error| io::Error::other(error.to_string()).into())
+    migrate_checked(root, true).map_err(|error| io::Error::other(error.to_string()).into())
 }
 
-fn migrate_checked(root: &Path) -> Result<()> {
+fn migrate_checked(root: &Path, known_local: bool) -> Result<()> {
     let root = root.canonicalize()?;
     crate::workspace_identity::admit(&root).ok_or_else(invalid)?;
     let scope = crate::workspaces::location_at(&root)
@@ -390,7 +390,8 @@ fn migrate_checked(root: &Path) -> Result<()> {
     Storage::open(&root, &scope)
         .and_then(|storage| storage.retire_workspace_credentials())
         .map_err(io::Error::other)?;
-    crate::ai_storage::migrate_conversations(&root).map_err(io::Error::other)?;
+    crate::conversation_history::device::migrate_for_installation(&root, known_local)
+        .map_err(io::Error::other)?;
     crate::plugins::migrate_workspace_history(&root)?;
     let snapshot = WorkspaceSnapshot::capture(&root, &scope, private.path())?;
     let id = store.record_workspace(&snapshot)?;

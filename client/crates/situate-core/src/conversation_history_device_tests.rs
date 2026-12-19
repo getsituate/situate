@@ -241,6 +241,66 @@ fn interrupted_append_accepts_only_the_same_private_payload() {
 }
 
 #[test]
+fn upgrading_an_unregistered_copy_archives_private_entries_without_restoring_them() {
+    let (source, original) = workspace();
+    append(&original, call()).unwrap();
+    let (copy, storage) = workspace();
+    drop(storage);
+    copy_chat(&source, &copy);
+    let root = copy.path().canonicalize().unwrap();
+    let marker = root.join(".situate");
+    fs::write(
+        marker.join("migrations.json"),
+        include_bytes!("sync_portable_inventory/fixtures/migrations-2026.11.27.fixture"),
+    )
+    .unwrap();
+    let profile = tempdir().unwrap();
+    let data = profile.path().canonicalize().unwrap();
+    let prepare = |interrupt: bool| {
+        situate_migrations::prepare_with_history(
+            &root,
+            crate::plugins::sources::migrate_manifest_revision,
+            |path| {
+                crate::workspace_history::migrate_local(path, &data, &data, false)?;
+                if interrupt {
+                    return Err(std::io::Error::other("interrupted upgrade").into());
+                }
+                Ok(())
+            },
+        )
+    };
+    let before = fs::read(root.join(HISTORY)).unwrap();
+    {
+        let _device = ConversationDevice::prepare(&root, &data).unwrap();
+        assert!(prepare(true).is_err());
+        assert_eq!(fs::read(root.join(HISTORY)).unwrap(), before);
+    }
+    for _ in 0..2 {
+        let _device = ConversationDevice::prepare(&root, &data).unwrap();
+        let _lease = prepare(false).unwrap();
+        let storage = open(&copy);
+        let message = read(&storage);
+        assert!(message.data["message"].get("responseId").is_none());
+        assert_eq!(
+            message.data["message"]["content"][1]["arguments"],
+            json!({})
+        );
+        assert_eq!(
+            message.data["message"]["content"][0]["text"],
+            "Check garden"
+        );
+        let active = storage.runtime("chat").unwrap().unwrap();
+        let archive = Runtime {
+            dir: Arc::new(open_dir(&active.dir, "detached", false).unwrap().unwrap()),
+            chat: "chat".into(),
+        };
+        let portable = fs::read(root.join(HISTORY)).unwrap();
+        assert_eq!(archive.load(&portable).unwrap().unwrap(), before);
+    }
+    assert_eq!(read(&original), call());
+}
+
+#[test]
 fn migration_preserves_opaque_legacy_payloads_and_partial_backups_on_retry() {
     let (root, storage) = workspace();
     let path = root.path().canonicalize().unwrap();
