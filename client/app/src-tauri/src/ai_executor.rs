@@ -1,5 +1,8 @@
 #[path = "ai_executor_connections.rs"]
 mod connections;
+#[path = "ai_executor_failures.rs"]
+mod failures;
+use failures::{DEPENDENCY_FAILED, HostFailure};
 #[path = "protocols/mod.rs"]
 mod protocols;
 
@@ -126,6 +129,8 @@ struct Generation {
 struct Definitions {
     tools: Vec<Value>,
     exports: Vec<String>,
+    #[serde(default, rename = "errorCodes")]
+    error_codes: Vec<String>,
     #[serde(default)]
     schedules: Vec<situate_core::plugins::scheduling::Definition>,
 }
@@ -210,6 +215,8 @@ impl Drop for PendingDispatch {
 #[derive(Default)]
 struct InvocationState {
     terminal: Option<Terminal>,
+    plugin_code: Option<String>,
+    failed_request_id: Option<u64>,
     requests: BTreeSet<u64>,
     retired_through: u64,
     pending: usize,
@@ -269,6 +276,7 @@ impl InvocationState {
                                 && gmail_error(error).is_some(),
                             matches!(op, Some("protocol" | "dependenciesInvoke"))
                                 && protocol_error(error).is_some(),
+                            error == DEPENDENCY_FAILED,
                         )))
                 {
                     prefix.push(item);
@@ -301,6 +309,7 @@ impl InvocationState {
                 uncertain.get_or_insert_with(|| {
                     protocol_error(error)
                         .or_else(|| gmail_error(error))
+                        .or_else(|| failures::dependency_error(receipt))
                         .unwrap_or_else(|| UNAVAILABLE.into())
                 });
             } else if fallback.is_none()
@@ -315,6 +324,11 @@ impl InvocationState {
         uncertain
             .or_else(|| self.observed_gmail_error())
             .or(fallback)
+            .or_else(|| {
+                self.observations
+                    .iter()
+                    .find_map(failures::dependency_error)
+            })
     }
     fn successful_result(&self) -> bool {
         matches!(&self.terminal, Some(Terminal::Result(value)) if value["isError"] != true)
@@ -336,10 +350,20 @@ impl InvocationState {
         )
     }
     fn failed_result(&self, error: &str) -> ToolResult {
-        let mut result = ToolResult::json(
-            json!({"error":error,"observations":self.observations,"isError":true}),
-        );
-        if gmail_error(&json!(error)).is_some() {
+        let mut details = json!({"error":error,"observations":self.observations,"isError":true});
+        if let Some(code) = &self.plugin_code {
+            details["pluginCode"] = json!(code);
+        }
+        if let Some(id) = self.failed_request_id {
+            details["failedRequestId"] = json!(id.to_string());
+        }
+        let mut result = ToolResult::json(details);
+        if gmail_error(&json!(error)).is_some()
+            && !self
+                .observations
+                .iter()
+                .any(|r| r["dependencyChain"].is_array())
+        {
             result.content = vec![json!({"type":"text","text":error})];
         }
         result
@@ -922,6 +946,14 @@ impl Workspace {
             .ok_or(UNAVAILABLE)?;
         match kind {
             "result" | "error" => {
+                let plugin_code = if kind == "error" && message["pluginCode"].is_string() {
+                    lock(&generation.ready)?
+                        .as_ref()
+                        .and_then(|ready| ready.as_ref().ok())
+                        .and_then(|definitions| definitions.declared_error(&message))
+                } else {
+                    None
+                };
                 let mut state = lock(&invocation.state)?;
                 state.complete(if kind == "result" {
                     Terminal::Result(message["result"].clone())
@@ -932,6 +964,12 @@ impl Workspace {
                         worker_error(&message["error"])
                     })
                 })?;
+                state.plugin_code = plugin_code;
+                if kind == "error" {
+                    state.failed_request_id = message["failedRequestId"]
+                        .as_str()
+                        .and_then(|id| id.parse().ok());
+                }
                 invocation.stop_transports(&mut state);
                 invocation.changed.notify_waiters();
             }
@@ -959,7 +997,7 @@ impl Workspace {
                     let request = message["request"].clone();
                     let _operation_gate = invocation.operation_permit(&request).await;
                     use futures_util::FutureExt;
-                    let mut outcome = std::panic::AssertUnwindSafe(workspace.host_request(
+                    let response = std::panic::AssertUnwindSafe(workspace.host_request(
                         &generation,
                         &invocation,
                         request.clone(),
@@ -970,22 +1008,39 @@ impl Workspace {
                         workspace.revoke(&generation);
                         Err(UNAVAILABLE.into())
                     });
-                    outcome = normalize_host_outcome(&request, outcome);
-                    let receipt = ledger_receipt(&request, &outcome);
+                    let (result, mut dependency) = match response {
+                        Ok(value) => (Ok(value), None),
+                        Err(failure) => (Err(failure.error), failure.dependency),
+                    };
+                    let mut outcome = normalize_host_outcome(&request, result);
+                    let mut receipt = ledger_receipt(&request, &outcome);
+                    if let Some(failure) = &dependency {
+                        receipt["uncertain"] = json!(failure.uncertain());
+                    }
                     if let Err(error) =
                         save_manual(&invocation, move |record| record.observe_host(receipt)).await
                     {
                         workspace.revoke(&generation);
                         outcome = Err(error);
+                        dependency = None;
+                    }
+                    let mut observed = observation(&request_id, &request, &outcome);
+                    let mut reply_outcome = outcome
+                        .as_ref()
+                        .err()
+                        .and_then(|error| service_failure(&request, error));
+                    if let Some(failure) = &dependency {
+                        failure.record(&mut observed);
+                        reply_outcome = Some(failure.outcome);
                     }
                     if let Ok(mut state) = invocation.state.lock() {
-                        state.observe(observation(&request_id, &request, &outcome));
+                        state.observe(observed);
                         state.pending -= 1;
                     }
                     invocation.changed.notify_waiters();
                     let _ = workspace.send(match outcome {
                         Ok(result) => json!({"type":"hostReply","generation":generation.id,"invocationId":invocation.id,"requestId":request_id,"result":result}),
-                        Err(error) => json!({"type":"hostReply","generation":generation.id,"invocationId":invocation.id,"requestId":request_id,"error":error,"outcome":service_failure(&request,&error)}),
+                        Err(error) => json!({"type":"hostReply","generation":generation.id,"invocationId":invocation.id,"requestId":request_id,"error":error,"outcome":reply_outcome,"dependencyChain":dependency.map(|d| d.chain)}),
                     }).await;
                 });
             }
@@ -1008,7 +1063,7 @@ impl Workspace {
         generation: &Arc<Generation>,
         invocation: &Arc<Invocation>,
         request: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostFailure> {
         if generation.revoked.load(Ordering::Acquire) || invocation.cancel.is_cancelled() {
             return Err(CANCELLED.into());
         }
@@ -1060,8 +1115,19 @@ impl Workspace {
                 &invocation.check_owner,
             ))
             .await
-            .map_err(invocation_error);
+            .map_err(|outcome| HostFailure::dependency(&request, outcome));
         }
+        self.host_operation(generation, invocation, request)
+            .await
+            .map_err(Into::into)
+    }
+    async fn host_operation(
+        self: &Arc<Self>,
+        generation: &Arc<Generation>,
+        invocation: &Arc<Invocation>,
+        request: Value,
+    ) -> Result<Value, String> {
+        let operation = request["operation"].as_str().ok_or(INVALID)?;
         if operation == "gmailInvoke" {
             use crate::gmail::{Connection, google_error};
             let connection = Connection::for_plugin(&generation.plugin_id).ok_or(INVALID)?;
@@ -1271,6 +1337,9 @@ fn invocation_error(outcome: ToolOutcome) -> String {
         ToolOutcome::Failed(error) => error,
         ToolOutcome::Completed(result) if result.is_error => gmail_error(&result.details["error"])
             .or_else(|| protocol_error(&result.details["error"]))
+            .or_else(|| {
+                (result.details["error"] == DEPENDENCY_FAILED).then(|| DEPENDENCY_FAILED.to_owned())
+            })
             .unwrap_or_else(|| UNAVAILABLE.into()),
         _ => UNAVAILABLE.into(),
     }
@@ -1773,7 +1842,30 @@ fn validate_provider_tools(
     Ok(())
 }
 
+impl Definitions {
+    fn declared_error(&self, message: &Value) -> Option<String> {
+        let code = message["pluginCode"].as_str()?;
+        self.error_codes
+            .iter()
+            .find(|c| c.as_str() == code)
+            .cloned()
+    }
+}
+
 fn validate_definitions(definitions: &Definitions) -> Result<(), String> {
+    let mut codes = HashSet::new();
+    if definitions.error_codes.len() > 64
+        || definitions.error_codes.iter().any(|code| {
+            code.len() > 64
+                || !code.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                || !code
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                || !codes.insert(code)
+        })
+    {
+        return Err(INVALID.into());
+    }
     let mut schedule_ids = HashSet::new();
     if definitions.schedules.len() > 128
         || definitions.schedules.iter().any(|schedule| {
@@ -3322,6 +3414,10 @@ pub async fn plugin_executor(
                             json!({"outcome":"pendingPersistence","invocationId":invocation.id,"error":error}),
                         );
                     }
+                    if let Some(target) = dependency {
+                        let request = json!({"operation":"dependenciesInvoke","pluginId":target,"exportName":export_name});
+                        return HostFailure::dependency(&request, outcome).view_reply();
+                    }
                     Err(invocation_error(outcome))
                 }
             }
@@ -3780,7 +3876,10 @@ pub(crate) async fn preview_service(
             }
             let request = json!({"operation":"dependenciesInvoke","pluginId":plugin_id,"exportName":export_name,"args":args});
             if plugin_id != origin.plugin_id {
-                return workspace.host_request(&origin, &invocation, request).await;
+                return workspace
+                    .host_request(&origin, &invocation, request)
+                    .await
+                    .map_err(|failure| failure.error);
             }
             let definitions = lock(&origin.ready)?.clone().ok_or(UNAVAILABLE)??;
             if !definitions.exports.iter().any(|name| name == export_name) {

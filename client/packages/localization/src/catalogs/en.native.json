@@ -552,6 +552,7 @@
   "native.plugins.checkLimit": "The plugin check limit has been reached.",
   "native.plugins.draftChanged": "The plugin draft has changed since it was checked. Check it again before activation.",
   "native.plugins.captureUnavailable": "The plugin preview could not be captured.",
+  "native.plugins.dependencyFailed": "A call to another plugin failed.",
   "native.plugins.hostFailed": "The plugin operation failed.",
   "native.plugins.aiPreviewUnavailable": "AI requests are unavailable in plugin previews and checks.",
   "native.plugins.hostCancelled": "The plugin operation was stopped.",
