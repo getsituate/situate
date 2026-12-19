@@ -360,9 +360,13 @@ pub enum PatchIdentity {
 impl PatchIdentity {
     pub fn new(identity: same_file::Handle, inside_moved_directory: bool) -> io::Result<Self> {
         if inside_moved_directory {
-            return detached_patch_identity(identity);
+            return detached_patch_identity(identity, false);
         }
         Ok(Self::Ordinary(identity))
+    }
+
+    pub fn directory(identity: same_file::Handle) -> io::Result<Self> {
+        detached_patch_identity(identity, true)
     }
 
     pub fn matches(&self, candidate: &same_file::Handle) -> io::Result<bool> {
@@ -404,7 +408,10 @@ fn same_windows_file_ids(
         && left.FileId.Identifier == right.FileId.Identifier
 }
 
-fn detached_patch_identity(identity: same_file::Handle) -> io::Result<PatchIdentity> {
+fn detached_patch_identity(
+    identity: same_file::Handle,
+    directory: bool,
+) -> io::Result<PatchIdentity> {
     use std::os::windows::{
         fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle},
@@ -412,9 +419,10 @@ fn detached_patch_identity(identity: same_file::Handle) -> io::Result<PatchIdent
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
         Storage::FileSystem::{
-            ExtendedFileIdType, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, OpenFileById,
+            ExtendedFileIdType, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OpenFileById,
         },
     };
     let id = windows_file_id(&identity)?;
@@ -434,7 +442,12 @@ fn detached_patch_identity(identity: same_file::Handle) -> io::Result<PatchIdent
             FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
-            FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_FLAG_OPEN_REPARSE_POINT
+                | if directory {
+                    FILE_FLAG_BACKUP_SEMANTICS
+                } else {
+                    0
+                },
         )
     };
     if handle == INVALID_HANDLE_VALUE {
@@ -442,7 +455,12 @@ fn detached_patch_identity(identity: same_file::Handle) -> io::Result<PatchIdent
     }
     let pin = unsafe { File::from_raw_handle(handle) };
     let metadata = pin.metadata()?;
-    if !metadata.is_file()
+    let expected_kind = if directory {
+        metadata.is_dir()
+    } else {
+        metadata.is_file()
+    };
+    if !expected_kind
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || !same_windows_file_ids(&id, &windows_file_id(&pin)?)
     {

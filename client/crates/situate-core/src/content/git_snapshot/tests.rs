@@ -300,13 +300,20 @@ fn independent_reader_and_roots_check_reject_interrupted_apply() {
 }
 
 #[test]
-fn independent_reader_rejects_replaced_drafts_directory_with_unchanged_refs() {
+fn independent_reader_protects_the_drafts_binding_even_with_unchanged_refs() {
     let (workspace, store) = fixture(&[]);
     let staging = tempfile::tempdir().unwrap();
     let reader = GitHistoryReader::open(workspace.path()).unwrap();
     let selection = reader.select_git_history(staging.path()).unwrap();
     let drafts = workspace.path().join(".situate/drafts");
-    fs::rename(&drafts, drafts.with_file_name("original-drafts")).unwrap();
+    let replacement = fs::rename(&drafts, drafts.with_file_name("original-drafts"));
+    if cfg!(windows) {
+        assert_eq!(replacement.unwrap_err().raw_os_error(), Some(32));
+        assert!(reader.git_selection_is_current(&selection).unwrap());
+        assert!(store.git_selection_roots_match(&selection).unwrap());
+        return;
+    }
+    replacement.unwrap();
     fs::create_dir(&drafts).unwrap();
 
     assert!(reader.select_git_history(staging.path()).is_err());

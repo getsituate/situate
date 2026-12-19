@@ -59,7 +59,13 @@ pub(super) fn before_rename(root: &Dir, name: &str) {
         }
         Some(DirectoryRace::ReplaceParent) => {
             DIRECTORY_RACE.take();
-            root.rename("existing", root, "former").unwrap();
+            let replacement = root.rename("existing", root, "former");
+            if cfg!(windows) {
+                assert_eq!(replacement.unwrap_err().raw_os_error(), Some(32));
+                root.write(name, b"external work").unwrap();
+                return;
+            }
+            replacement.unwrap();
             root.create_dir("existing").unwrap();
             root.write("existing/local.md", b"racing edit").unwrap();
         }
@@ -469,7 +475,7 @@ fn a_late_parent_replacement_or_name_collision_keeps_existing_files_and_does_not
         ));
         assert_eq!(tip(&copies.writer), local.roots().active);
         let root = copies.local.path();
-        if replace_parent {
+        if replace_parent && !cfg!(windows) {
             assert_eq!(
                 fs::read(root.join("existing/local.md")).unwrap(),
                 b"racing edit"
@@ -481,6 +487,7 @@ fn a_late_parent_replacement_or_name_collision_keeps_existing_files_and_does_not
             assert!(!root.join(path).exists());
             assert!(!root.join("former/next.md").exists());
         } else {
+            assert!(!root.join("former").exists());
             assert_eq!(fs::read(root.join(path)).unwrap(), b"external work");
             assert_eq!(
                 fs::read(root.join("existing/local.md")).unwrap(),

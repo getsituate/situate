@@ -8,7 +8,7 @@ use super::{
     history_records::{Envelope, Fact, Operation, below, invalid},
     lineage::{completed_with_budget, tree_image},
     paths::{sync_name_key, technical},
-    read_file_bounded, sync_dir, sync_tree, temporary_file_with_permissions,
+    read_file_bounded, sync_dir, temporary_file_with_permissions,
 };
 #[cfg(test)]
 use crate::sync_git_snapshot::ACTIVE_REF;
@@ -19,6 +19,7 @@ use crate::{
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use git2::{Oid, Repository, Tree};
+use situate_host::fs::PatchIdentity;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
@@ -587,10 +588,8 @@ impl FileIntegration<'_> {
                 }
             }
         }
-        // Flush both histories before recording intent, including objects left by a failed import.
-        sync_tree(&child_dir(&store.history_dir, "objects")?)?;
-        sync_dir(&store.history_dir)?;
-        Ok(())
+        // Include fan-out directories left by an interrupted import before recording intent.
+        git_storage::sync_objects(&store.history_dir)
     }
 
     fn publish<'a>(
@@ -907,8 +906,8 @@ fn require_exact_name(root: &Dir, name: &str, present: bool) -> Result<()> {
 }
 
 enum PinnedEntry {
-    File(same_file::Handle),
-    Directory(same_file::Handle, BTreeMap<String, PinnedEntry>),
+    File(PatchIdentity),
+    Directory(PatchIdentity, BTreeMap<String, PinnedEntry>),
 }
 
 fn stage_directory(parent: &Dir, repo: &Repository, oid: Oid) -> Result<(String, PinnedEntry)> {
@@ -930,7 +929,7 @@ fn write_new_tree(
     builder: &DirBuilder,
     batch: &mut SyncBatch,
 ) -> Result<PinnedEntry> {
-    let identity = directory_identity(dir)?;
+    let identity = PatchIdentity::directory(directory_identity(dir)?)?;
     let mut children = BTreeMap::new();
     for entry in tree.iter() {
         let name = entry.name()?;
@@ -955,7 +954,10 @@ fn write_new_tree(
                 let mut file = dir.open_with(name, &options)?.into_std();
                 file.write_all(repo.find_blob(entry.id())?.content())?;
                 batch.sync_file(file.try_clone()?)?;
-                PinnedEntry::File(same_file::Handle::from_file(file)?)
+                PinnedEntry::File(PatchIdentity::new(
+                    same_file::Handle::from_file(file)?,
+                    true,
+                )?)
             }
             _ => return Err(invalid()),
         };
@@ -978,7 +980,7 @@ fn check_addition(
         }
         (PinnedEntry::Directory(identity, children), Addition::Directory(oid)) => {
             let dir = child_dir(parent, name)?;
-            if &directory_identity(&dir)? != identity {
+            if !identity.matches(&directory_identity(&dir)?)? {
                 return Err(invalid());
             }
             match_new_tree(&dir, repo, &repo.find_tree(oid)?, children)?;
@@ -990,12 +992,12 @@ fn check_addition(
 
 fn require_identity(parent: &Dir, name: &str, pinned: &PinnedEntry) -> Result<()> {
     let (actual, expected) = match pinned {
-        PinnedEntry::File(identity) => (file_identity(parent, name)?, identity),
+        PinnedEntry::File(identity) => (open_identity(parent, name)?, identity),
         PinnedEntry::Directory(identity, _) => {
             (directory_identity(&child_dir(parent, name)?)?, identity)
         }
     };
-    if &actual != expected {
+    if !expected.matches(&actual)? {
         return Err(invalid());
     }
     Ok(())
@@ -1041,13 +1043,17 @@ fn match_new_tree(
     Ok(())
 }
 
+fn file_identity(dir: &Dir, name: &str) -> Result<PatchIdentity> {
+    Ok(PatchIdentity::new(open_identity(dir, name)?, false)?)
+}
+
 fn directory_identity(dir: &Dir) -> Result<same_file::Handle> {
     Ok(same_file::Handle::from_file(
         dir.try_clone()?.into_std_file(),
     )?)
 }
 
-fn file_identity(dir: &Dir, name: &str) -> Result<same_file::Handle> {
+fn open_identity(dir: &Dir, name: &str) -> Result<same_file::Handle> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     situate_host::fs::nonblocking_file_options(&mut options);

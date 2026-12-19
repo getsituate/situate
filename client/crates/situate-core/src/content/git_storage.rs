@@ -235,7 +235,7 @@ pub(crate) fn sync_loose_objects(directory: &Dir) -> Result<()> {
     Ok(())
 }
 
-fn sync_objects(directory: &Dir) -> Result<()> {
+pub(super) fn sync_objects(directory: &Dir) -> Result<()> {
     let mut batch = crate::durable_storage::SyncBatch::default();
     sync_object_directories(&child_dir(directory, "objects")?, &mut batch)?;
     batch.sync_directory(directory)?;

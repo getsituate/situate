@@ -70,16 +70,22 @@ fn restricted_token_retains_identity_across_ancestor_move_and_replacement() {
     fs::create_dir_all(temp.path().join("source/sub")).unwrap();
     fs::write(temp.path().join("source/sub/note.md"), b"original").unwrap();
     let root = Dir::open_ambient_dir(temp.path(), ambient_authority()).unwrap();
-    let identity = {
+    let (directory, identity) = {
         let source = open_dir(&root, "source").unwrap();
         let sub = open_dir(&source, "sub").unwrap();
         let (_, identity) = open_note(&sub).unwrap();
-        PatchIdentity::new(identity, true).unwrap()
+        let directory = same_file::Handle::from_file(sub.into_std_file()).unwrap();
+        (
+            PatchIdentity::directory(directory).unwrap(),
+            PatchIdentity::new(identity, true).unwrap(),
+        )
     };
     rename_noreplace(&root, "source", &root, "moved").unwrap();
     assert!(!temp.path().join("source").exists());
     let moved = open_dir(&root, "moved").unwrap();
     let sub = open_dir(&moved, "sub").unwrap();
+    let candidate = same_file::Handle::from_file(sub.try_clone().unwrap().into_std_file()).unwrap();
+    assert!(directory.matches(&candidate).unwrap());
     let (bytes, candidate) = open_note(&sub).unwrap();
     assert_eq!(bytes, b"original");
     assert!(identity.matches(&candidate).unwrap());
