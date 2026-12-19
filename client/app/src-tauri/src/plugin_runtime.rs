@@ -76,12 +76,23 @@ pub enum Reply {
     },
 }
 
-fn retry_inventory_admission<T>(
+fn retry_inventory_admission<T>(prepare: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    retry_lock_admission("native.plugins.stateBusy", prepare)
+}
+
+pub(super) fn read_pinned_source(
+    read: impl FnMut() -> Result<Sources, String>,
+) -> Result<Sources, String> {
+    retry_lock_admission("native.content.store.busy", read)
+}
+
+fn retry_lock_admission<T>(
+    busy: &str,
     mut prepare: impl FnMut() -> Result<T, String>,
 ) -> Result<T, String> {
     let mut result = prepare();
     for _ in 0..99 {
-        if !matches!(&result, Err(error) if error == "native.plugins.stateBusy") {
+        if !matches!(&result, Err(error) if error == busy) {
             break;
         }
         // Retry only contention reported before a change to retained state.
@@ -122,18 +133,16 @@ pub(super) fn dispatch(
                 {
                     return Err("native.plugins.stateConflict".into());
                 }
-                situate_core::plugins::sources::at_revision(
-                    root,
-                    &situate_core::plugins::sources::PackageRevision {
-                        incarnation: None,
-                        plugin_id,
-                        revision,
-                    },
-                )
-                .and_then(|source| {
-                    source.manifest.require_compatible_app()?;
-                    Ok(Reply::Load(Box::new(source)))
-                })
+                let package = situate_core::plugins::sources::PackageRevision {
+                    incarnation: None,
+                    plugin_id,
+                    revision,
+                };
+                let source = read_pinned_source(|| {
+                    situate_core::plugins::sources::at_revision(root, &package)
+                })?;
+                source.manifest.require_compatible_app()?;
+                Ok(Reply::Load(Box::new(source)))
             } else {
                 runtime::check_enabled(root, &plugin_id)?;
                 let listing = runtime::prepare(root)?;
@@ -434,6 +443,38 @@ mod tests {
     }
 
     #[test]
+    fn pinned_source_read_survives_a_writer_without_switching_revisions() {
+        use situate_core::plugins::sources;
+
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let package = root.path().join(".situate/plugins/sample");
+        let code = package.join("code");
+        std::fs::create_dir_all(&code).unwrap();
+        std::fs::write(code.join("plugin.json"), json!({"schemaVersion":3,"id":"sample","name":"Sample","description":"Synthetic plugin","serviceEntry":"entry.js"}).to_string()).unwrap();
+        std::fs::write(code.join("entry.js"), "export default {};").unwrap();
+        let pinned = sources::snapshot(root.path(), "sample").unwrap();
+        let mut writer = Some(
+            situate_core::content::ContentStore::open_existing_history(
+                &code,
+                &package.join(".situate"),
+            )
+            .unwrap(),
+        );
+        let source = read_pinned_source(|| {
+            let result = sources::at_revision(root.path(), &pinned);
+            if let Some(writer) = writer.take() {
+                assert_eq!(result.as_ref().err().unwrap(), "native.content.store.busy");
+                drop(writer);
+                std::fs::write(code.join("entry.js"), "export default { changed: true };").unwrap();
+                sources::snapshot(root.path(), "sample").unwrap();
+            }
+            result
+        })
+        .unwrap();
+        assert_eq!(source.service_entry.as_deref(), Some("export default {};"));
+    }
+
+    #[test]
     fn listing_preparation_retries_only_refused_lock_admission() {
         let mut attempts = 0;
         let listing = retry_inventory_admission(|| {
@@ -452,6 +493,7 @@ mod tests {
         assert_eq!(attempts, 2);
         for error in [
             "native.plugins.stateInvalid",
+            "native.content.store.busy",
             "native.plugins.stateConflict",
             "native.plugins.stateOutcomeUnknown",
             "native.workspace.session.inactive",

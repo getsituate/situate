@@ -2622,14 +2622,13 @@ fn capture_catalog(
                 .cloned()
                 .flatten()
                 .ok_or(UNAVAILABLE)?;
-            let source = sources::at_revision(
-                root,
-                &sources::PackageRevision {
-                    plugin_id: plugin.id.clone(),
-                    revision: revision.clone(),
-                    incarnation: Some(incarnation.clone()),
-                },
-            )?;
+            let package = sources::PackageRevision {
+                plugin_id: plugin.id.clone(),
+                revision: revision.clone(),
+                incarnation: Some(incarnation.clone()),
+            };
+            let source =
+                crate::plugin_runtime::read_pinned_source(|| sources::at_revision(root, &package))?;
             source.manifest.require_compatible_app()?;
             let platform_supported = supports_current_platform(&source.manifest, false);
             let source = serde_json::to_value(source).map_err(|_| UNAVAILABLE)?;
