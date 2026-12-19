@@ -61,6 +61,8 @@ fn reconstructs_selected_revisions_and_ancestors_without_changing_source() {
     assert!(
         target
             .path()
+            .canonicalize()
+            .unwrap()
             .starts_with(staging.path().canonicalize().unwrap())
     );
 
@@ -174,12 +176,15 @@ fn import_stops_reading_at_the_byte_limit_plus_one() {
     let pack = export_commits(&repo, workspace.path(), &[root], staging.path(), u64::MAX).unwrap();
     let limit = pack.0.metadata().unwrap().len() / 2;
     let mut pack = Chunked(pack);
+    // On Windows the export file remains visible until the last handle closes.
+    let imports = tempdir().unwrap();
     assert_eq!(
-        import_error(&mut pack, &[root], staging.path(), limit).kind(),
+        import_error(&mut pack, &[root], imports.path(), limit).kind(),
         io::ErrorKind::FileTooLarge
     );
     assert_eq!(pack.0.stream_position().unwrap(), limit + 1);
-    let imported = import_commits(pack.0, &[root], staging.path(), u64::MAX).unwrap();
+    let imported = import_commits(pack.0, &[root], imports.path(), u64::MAX).unwrap();
+    assert!(staging.path().read_dir().unwrap().next().is_none());
     assert_eq!(imported.repository().find_commit(root).unwrap().id(), root);
 }
 
