@@ -191,6 +191,15 @@ export async function checkAnalytics(browser, origin, proofs) {
       grant,
       decline,
       releaseSdk,
+      async close() {
+        releaseSdk();
+        try {
+          await context.setOffline(true);
+          await context.unrouteAll({ behavior: "wait" });
+        } finally {
+          await context.close();
+        }
+      },
     };
   }
 
@@ -483,7 +492,7 @@ export async function checkAnalytics(browser, origin, proofs) {
       assert.deepEqual(f.errors, []);
       assert.deepEqual(f.unexpected, []);
     } finally {
-      await f.context.close();
+      await f.close();
     }
   }
 
@@ -531,7 +540,7 @@ export async function checkAnalytics(browser, origin, proofs) {
       assert.deepEqual(f.ingestion, []);
       assert.deepEqual(f.unexpected, []);
     } finally {
-      await f.context.close();
+      await f.close();
     }
   }
 
@@ -588,8 +597,7 @@ export async function checkAnalytics(browser, origin, proofs) {
       );
       assert.deepEqual(f.errors, []);
     } finally {
-      await f.context.unrouteAll({ behavior: "wait" });
-      await f.context.close();
+      await f.close();
     }
   }
 
@@ -610,7 +618,7 @@ export async function checkAnalytics(browser, origin, proofs) {
         await f.page.locator('[data-platform="macos"][href]').isVisible(),
       );
     } finally {
-      await f.context.close();
+      await f.close();
     }
   }
 
@@ -633,8 +641,7 @@ export async function checkAnalytics(browser, origin, proofs) {
         /ph_situate_website_v1/,
       );
     } finally {
-      f.releaseSdk();
-      await f.context.close();
+      await f.close();
     }
   }
 
@@ -678,7 +685,7 @@ export async function checkAnalytics(browser, origin, proofs) {
         f.events[0].properties.distinct_id,
       );
     } finally {
-      await f.context.close();
+      await f.close();
     }
   }
 
@@ -708,7 +715,7 @@ export async function checkAnalytics(browser, origin, proofs) {
       assert.deepEqual(f.ingestion, []);
       assert.doesNotMatch(JSON.stringify(await f.storage()), /expired-id/);
     } finally {
-      await f.context.close();
+      await f.close();
     }
   }
 }
