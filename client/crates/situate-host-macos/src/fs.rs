@@ -3,6 +3,21 @@ pub use situate_host_posix::fs::*;
 use std::{collections::BTreeMap, fs::File, io, os::unix::fs::MetadataExt};
 
 #[cfg(target_os = "ios")]
+pub fn documents_directory() -> io::Result<std::path::PathBuf> {
+    use objc2_foundation::{
+        NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains,
+    };
+
+    let paths = NSSearchPathForDirectoriesInDomains(
+        NSSearchPathDirectory::DocumentDirectory,
+        NSSearchPathDomainMask::UserDomainMask,
+        true,
+    );
+    let path = paths.firstObject().ok_or(io::ErrorKind::NotFound)?;
+    std::path::PathBuf::from(path.to_string()).canonicalize()
+}
+
+#[cfg(target_os = "ios")]
 pub fn storage_root(
     path: &std::path::Path,
 ) -> io::Result<(std::path::PathBuf, std::path::Components<'_>)> {

@@ -1,5 +1,7 @@
 use super::*;
-use crate::durable_storage::{open_storage_dir, open_workspace_marker, sync_directory};
+use crate::durable_storage::{
+    device_store_location, open_storage_dir, open_workspace_marker, sync_directory,
+};
 use cap_fs_ext::MetadataExt;
 use ring::digest::{Context, SHA256};
 use std::{
@@ -204,8 +206,9 @@ impl Registration {
             }
             return Ok(directory.clone());
         }
+        let location = device_store_location(&self.root).map_err(|_| STORAGE)?;
         let id = key(&[
-            self.root.as_os_str().as_encoded_bytes(),
+            location.as_os_str().as_encoded_bytes(),
             &current.inode.to_be_bytes(),
             &current.created.as_nanos().to_be_bytes(),
         ]);

@@ -1,5 +1,7 @@
 use super::*;
-use crate::durable_storage::{open_storage_dir, open_workspace_marker, sync_directory};
+use crate::durable_storage::{
+    device_store_location, open_storage_dir, open_workspace_marker, sync_directory,
+};
 use cap_fs_ext::MetadataExt;
 use ring::digest::{Context, SHA256, digest};
 use std::{
@@ -81,7 +83,8 @@ impl DeviceActivation {
         hash.update(&identity.inode.to_be_bytes());
         hash.update(&identity.created.as_secs().to_be_bytes());
         hash.update(&identity.created.subsec_nanos().to_be_bytes());
-        hash.update(root.as_os_str().as_encoded_bytes());
+        let location = device_store_location(&root).map_err(|_| INVALID)?;
+        hash.update(location.as_os_str().as_encoded_bytes());
         let id = hash
             .finish()
             .as_ref()

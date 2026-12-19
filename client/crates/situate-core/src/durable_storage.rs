@@ -17,6 +17,21 @@ pub(crate) fn open_storage_dir(path: &Path) -> io::Result<Dir> {
     open_beneath_storage_anchor(&anchor, tail)
 }
 
+pub(crate) fn device_store_location(root: &Path) -> io::Result<&Path> {
+    #[cfg(target_os = "ios")]
+    let root = ios_device_store_location(root, &situate_host::fs::documents_directory()?);
+    Ok(root)
+}
+
+#[cfg(any(target_os = "ios", all(test, unix)))]
+fn ios_device_store_location<'a>(root: &'a Path, documents: &Path) -> &'a Path {
+    use situate_host_api::fs::ios_path_components;
+
+    ios_path_components(root)
+        .strip_prefix(ios_path_components(documents))
+        .unwrap_or(root)
+}
+
 pub(crate) fn open_workspace_marker(path: &Path) -> io::Result<Dir> {
     open_storage_dir(path)?.open_dir_nofollow(".situate")
 }
@@ -121,6 +136,29 @@ pub(crate) fn open_sync_storage_parent(path: &Path) -> io::Result<Dir> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(unix)]
+    #[test]
+    fn ios_device_store_location_survives_container_moves_without_adopting_copies() {
+        let old = Path::new("/var/mobile/old/Documents");
+        let current = Path::new("/private/var/mobile/new/Documents");
+        let original = Path::new("/private/var/mobile/old/Documents/Projects/Notes");
+        let moved = Path::new("/var/mobile/new/Documents/Projects/Notes");
+        let sibling = Path::new("/var/mobile/new/Documents/Other/Notes");
+        let location = ios_device_store_location(original, old);
+        assert_eq!(location, Path::new("Projects/Notes"));
+        assert_eq!(ios_device_store_location(moved, current), location);
+        assert_ne!(ios_device_store_location(sibling, current), location);
+        for external in [
+            original,
+            Path::new("/var/mobile/new/Documents-copy/Projects/Notes"),
+            Path::new("/provider/Documents/Projects/Notes"),
+        ] {
+            assert_eq!(ios_device_store_location(external, current), external);
+        }
+        #[cfg(not(target_os = "ios"))]
+        assert_eq!(device_store_location(moved).unwrap(), moved);
+    }
 
     #[cfg(unix)]
     #[test]
