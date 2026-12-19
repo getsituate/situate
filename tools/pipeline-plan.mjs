@@ -141,6 +141,16 @@ function validateMode(mode) {
     throw new Error(`Unknown planning mode: ${mode}`);
 }
 
+// Only summarize explanations after every input has participated in suite selection.
+function summarizeInputs(reasons, label) {
+  const sampleSize = 24;
+  if (reasons.length <= sampleSize) return reasons;
+  return [
+    ...reasons.slice(0, sampleSize),
+    `${reasons.length - sampleSize} more ${label}`,
+  ];
+}
+
 function laneReasons(suites) {
   const reasons = new Set(suites.flatMap((suite) => suite.reasons));
   const baselines = new Map();
@@ -163,7 +173,13 @@ function laneReasons(suites) {
       `Inputs changed: ${entries.length} visual baselines in ${directory}/`,
     );
   }
-  return [...reasons];
+  const paths = [];
+  const other = [];
+  for (const reason of reasons) {
+    if (reason.startsWith("Input changed: ")) paths.push(reason);
+    else other.push(reason);
+  }
+  return [...summarizeInputs(paths, "changed inputs"), ...other];
 }
 
 export function validateLaneInventory(inventory) {
@@ -277,12 +293,15 @@ function select(paths, { mode, inventory, appImpact }) {
       : {}),
     lanes,
     reasons: [
-      ...paths
-        .filter(requiresFullSelection)
-        .map(
-          (path) =>
-            `Conservative supported selection for unclassified input: ${path}`,
-        ),
+      ...summarizeInputs(
+        paths
+          .filter(requiresFullSelection)
+          .map(
+            (path) =>
+              `Conservative supported selection for unclassified input: ${path}`,
+          ),
+        "unclassified inputs",
+      ),
       ...(full
         ? ["Cumulative app changes require complete macOS source verification."]
         : []),

@@ -343,6 +343,32 @@ test("mixed sync and client changes preserve client verification and release sel
   }
 });
 
+test("large mixed changes bound path explanations without hiding affected suites", () => {
+  const sources = Array.from(
+    { length: 1_100 },
+    (_, index) => `client/crates/situate-core/src/module_${index}.rs`,
+  );
+  const other = Array.from(
+    { length: 1_100 },
+    (_, index) => `unclassified/input_${index}.bin`,
+  );
+  const late = "website/styles.css";
+  const plan = planPaths([...sources, ...other, late]);
+  const small = planPaths([sources[0], other[0], late]);
+  assert.deepEqual(suites(plan), suites(small));
+  assert.equal(plan.appImpact, true);
+  assert.equal(plan.iosSimulator, small.iosSimulator);
+  assert.ok(
+    plan.reasons.some((reason) => reason.includes("more unclassified inputs")),
+  );
+  const rust = plan.lanes.find(({ id }) => id === "rust");
+  assert.ok(rust.reasons.includes(`Input changed: ${sources[0]}`));
+  assert.ok(
+    rust.reasons.some((reason) => reason.includes("more changed inputs")),
+  );
+  assert.ok(Buffer.byteLength(JSON.stringify(plan)) < 128 * 1024);
+});
+
 test("large visual updates keep the Actions plan small without changing suite selection", () => {
   const snapshots = Array.from(
     { length: 1_000 },
