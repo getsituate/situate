@@ -47,15 +47,20 @@ test("a transcript image uses the current workspace and keeps its name when the 
   );
 });
 
-test("a copied image in a saved message still renders from its stored bytes", async () => {
-  invoke.mockResolvedValueOnce({
+test("transcript updates keep a copied image loading or visible without rereading its bytes", async () => {
+  invoke.mockResolvedValue({
     reference: { mimeType: "image/png" },
     bytes: [97, 98, 99],
   });
+  const copied = { ...image, data: "attachment:copied" };
   const wrapper = mount(ChatImage, {
-    props: { scope: "scope", image: { ...image, data: "attachment:copied" } },
+    props: { scope: "scope", image: copied },
   });
+  await wrapper.setProps({ image: { ...copied } });
   await flushPromises();
+  const rendered = wrapper.get("img").element;
+  await wrapper.setProps({ image: { ...copied } });
+  expect(wrapper.get("img").element).toBe(rendered);
 
   expect(invoke).toHaveBeenCalledExactlyOnceWith("ai_attachment_read", {
     scope: "scope",
