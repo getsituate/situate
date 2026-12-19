@@ -7,13 +7,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 follow_sync_logs() {
   local container deadline
   deadline="$(python3 -c 'import time; print(time.monotonic() + 1.5)')"
-  if ! container="$(before_deadline "$deadline" docker --host "$endpoint" ps --quiet --no-trunc \
-    --filter "label=com.docker.compose.project=$project" --filter "label=$run_label=$SYNC_STACK_RUN" \
-    --filter 'label=com.docker.compose.service=backend')" || [[ ! "$container" =~ ^[0-9a-f]{64}$ ]]; then
+  if ! container="$(before_deadline "$deadline" backend-id)" || [[ ! "$container" =~ ^[0-9a-f]{64}$ ]]; then
     printf '%s\n' 'Could not find the backend container to follow its logs.' >&2
     return
   fi
-  python3 "$stack_dir/docker-command.py" 0 docker --host "$endpoint" logs --follow "$container" &
+  STACK_ENDPOINT="$endpoint" STACK_PROJECT="$project" STACK_WORK="$work_dir" STACK_CONTAINER="$container" \
+    python3 "$stack_dir/docker-command.py" 0 follow &
   log_child=$!
 }
 
@@ -21,9 +20,7 @@ check_services() {
   local deadline states service state seen='' stopped=''
   deadline="$(python3 -c 'import time; print(time.monotonic() + 1.5)')" || return 1
   # Only an explicit exit in this run warrants cleanup. A failed query can still print rows.
-  states="$(before_deadline "$deadline" docker --host "$endpoint" ps --all \
-    --filter "label=com.docker.compose.project=$project" --filter "label=$run_label=$SYNC_STACK_RUN" \
-    --format '{{.Label "com.docker.compose.service"}} {{.State}}' 2>/dev/null)" || return 1
+  states="$(before_deadline "$deadline" states 2>/dev/null)" || return 1
   while read -r service state; do
     [[ "$service" =~ ^(backend|postgres|mailpit)$ && "$seen" != *"/$service/"* ]] || return 1
     seen+="/$service/"

@@ -8,8 +8,6 @@ readonly run_label=org.getsituate.sync.run
 readonly volume_label=org.getsituate.sync.volume-owner
 project='' lock_dir='' work_dir='' ready_tmp='' child='' log_child='' endpoint='' image_tag=''
 owned=0 disposable=0 stop_requested=0
-readonly proxy_names=(HTTP_PROXY http_proxy HTTPS_PROXY https_proxy FTP_PROXY ftp_proxy
-  NO_PROXY no_proxy ALL_PROXY all_proxy)
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 require() { command -v "$1" >/dev/null || die "Missing command: $1"; }
@@ -46,7 +44,8 @@ select_local_docker() {
 }
 
 stack_run() {
-  python3 "$stack_dir/docker-command.py" 0 "$@" &
+  STACK_ENDPOINT="$endpoint" STACK_PROJECT="$project" STACK_WORK="$work_dir" \
+    python3 "$stack_dir/docker-command.py" 0 "$@" &
   child=$!
   local status=0
   wait "$child" || status=$?
@@ -55,12 +54,15 @@ stack_run() {
 }
 
 stack_compose() {
-  SYNC_STACK_CODE_KEY="$code_key" SYNC_STACK_DB_PASSWORD="$db_password" stack_run "${compose_command[@]}" "$@"
+  SYNC_STACK_CODE_KEY="$code_key" SYNC_STACK_DB_PASSWORD="$db_password" stack_run "$@"
 }
 
-before_deadline() { python3 "$stack_dir/docker-command.py" "$@"; }
+before_deadline() {
+  STACK_ENDPOINT="$endpoint" STACK_PROJECT="$project" STACK_WORK="$work_dir" \
+    python3 "$stack_dir/docker-command.py" "$@"
+}
 
-cleanup_docker() { before_deadline "$cleanup_deadline" docker --host "$endpoint" "$@"; }
+cleanup_docker() { before_deadline "$cleanup_deadline" "$@"; }
 
 stack_cleanup() {
   local status=$? ids id volume_owner attempt pid child_status cleanup_deadline cleanup_seconds=3
@@ -82,31 +84,27 @@ stack_cleanup() {
   done
   if (( stop_requested && ! owned )); then status=1; fi
   if (( owned )); then
-    if ids="$(cleanup_docker ps -aq --filter "label=com.docker.compose.project=$project" \
-      --filter "label=$run_label=$SYNC_STACK_RUN")"; then
+    if ids="$(cleanup_docker containers)"; then
       if [[ -n "$ids" ]]; then
-        local containers=()
-        while IFS= read -r id; do containers+=("$id"); done <<< "$ids"
-        cleanup_docker stop --time 1 "${containers[@]}" >/dev/null || status=1
-        cleanup_docker rm -f "${containers[@]}" >/dev/null || status=1
+        STACK_IDS="$ids" cleanup_docker stop-containers >/dev/null || status=1
+        STACK_IDS="$ids" cleanup_docker remove-containers >/dev/null || status=1
       fi
     else
       status=1
     fi
-    if ids="$(cleanup_docker network ls -q --filter "label=com.docker.compose.project=$project" \
-      --filter "label=$run_label=$SYNC_STACK_RUN")"; then
+    if ids="$(cleanup_docker networks)"; then
       while IFS= read -r id; do
-        [[ -z "$id" ]] || cleanup_docker network rm "$id" >/dev/null || status=1
+        [[ -z "$id" ]] || STACK_NETWORK="$id" cleanup_docker remove-network >/dev/null || status=1
       done <<< "$ids"
     else
       status=1
     fi
     if (( disposable )); then
-      if volume_owner="$(existing_volume_owner cleanup_docker)"; then
+      if volume_owner="$(cleanup_docker volume-owner)"; then
         case "$volume_owner" in
           '') ;;
           "$project/$SYNC_STACK_VOLUME_OWNER")
-            cleanup_docker volume rm "${project}_pgdata" >/dev/null || status=1 ;;
+            cleanup_docker remove-volume >/dev/null || status=1 ;;
           *) status=1 ;;
         esac
       else
@@ -115,8 +113,8 @@ stack_cleanup() {
     fi
   fi
   if [[ -n "$image_tag" ]]; then
-    if ids="$(cleanup_docker image ls --quiet --filter "reference=$image_tag")"; then
-      [[ -z "$ids" ]] || cleanup_docker image rm "$image_tag" >/dev/null || status=1
+    if ids="$(cleanup_docker list-image)"; then
+      [[ -z "$ids" ]] || cleanup_docker remove-image >/dev/null || status=1
     else
       status=1
     fi
@@ -230,7 +228,7 @@ prepare_stack() {
   fi
   trap 'exit 1' HUP
   unset db_password SYNC_STACK_DB_PASSWORD code_key SYNC_STACK_CODE_KEY SITUATE_SYNC_CODE_KEY SITUATE_SYNC_DATABASE_URL \
-    SITUATE_SYNC_LOCAL_MAIL SITUATE_SYNC_TEST_DATABASE_URL
+    SITUATE_SYNC_LOCAL_MAIL SITUATE_SYNC_TEST_DATABASE_URL SYNC_STACK_SMTP_FILE
   select_local_docker
   lock="/tmp/situate-sync-$project.lock"
   mkdir "$lock" || die "Cannot acquire the synchronization project lock: $lock"
@@ -317,8 +315,7 @@ EOF
 }
 
 prepare_image() {
-  local supplied="$1" verify_round_trip="${2:-0}" image_id proxy build_args=()
-  for proxy in "${proxy_names[@]}"; do build_args+=(--build-arg "$proxy="); done
+  local supplied="$1" verify_round_trip="${2:-0}" image_id
   if [[ -n "$supplied" ]]; then
     image_id="$(docker_local image inspect --format '{{.Id}}' "$supplied")"
     [[ "$image_id" == "$supplied" ]] || die 'The requested local image is not available.'
@@ -326,13 +323,12 @@ prepare_image() {
     return
   fi
   image_tag="situate-backend-stack:$SYNC_STACK_RUN"
-  stack_run docker --host "$endpoint" build --provenance=false --sbom=false \
-    "${build_args[@]}" --tag "$image_tag" "$stack_dir"
+  stack_run build
   if (( verify_round_trip )); then
     image_id="$(docker_local image inspect --format '{{.Id}}' "$image_tag")"
-    stack_run docker --host "$endpoint" image save --output "$work_dir/image.tar" "$image_tag"
+    stack_run save-image
     docker_local image rm "$image_tag" >/dev/null
-    stack_run docker --host "$endpoint" image load --input "$work_dir/image.tar"
+    stack_run load-image
     [[ "$(docker_local image inspect --format '{{.Id}}' "$image_tag")" == "$image_id" ]] ||
       die 'The reloaded image does not match the built image.'
   fi
@@ -343,12 +339,12 @@ probe_compose() {
   local deadline
   deadline="$(python3 -c 'import time; print(time.monotonic() + 1.5)')"
   SYNC_STACK_CODE_KEY="$code_key" SYNC_STACK_DB_PASSWORD="$db_password" \
-    before_deadline "$deadline" "${compose_command[@]}" "$@"
+    before_deadline "$deadline" "$@"
 }
 
 service_stopped() {
   local service="$1" logs
-  logs="$(probe_compose logs --no-color --tail 20 "$service" 2>&1)" || true
+  logs="$(probe_compose "logs-$service" 2>&1)" || true
   printf '%s\n' "$logs" >&2
   if [[ "$service" == backend && "$logs" == *store_incompatible* ]]; then
     die 'Incompatible backend database. Use a matching backend to keep the data, or reset the database to discard it.'
@@ -358,7 +354,7 @@ service_stopped() {
 
 assert_running() {
   local services service
-  services="$(probe_compose ps --status running --services)"
+  services="$(probe_compose services)"
   for service in backend postgres mailpit; do
     grep -Fxq -- "$service" <<< "$services" || service_stopped "$service"
   done
@@ -366,7 +362,7 @@ assert_running() {
 
 loopback_address() {
   local address
-  if ! address="$(probe_compose port "$@")"; then
+  if ! address="$(probe_compose "$1-port")"; then
     assert_running
     die 'Could not read the loopback port.'
   fi
@@ -383,9 +379,9 @@ api() {
 
 wait_ready() {
   local attempt api_status mail_status
-  api_url="$(loopback_address backend 8080)"
+  api_url="$(loopback_address backend)"
   api_url="https://$api_url"
-  mail_url="$(loopback_address mailpit 8025)"
+  mail_url="$(loopback_address mailpit)"
   mail_url="http://127.0.0.1:${mail_url##*:}"
   for (( attempt=0; attempt<60; attempt++ )); do
     assert_running
@@ -400,39 +396,33 @@ wait_ready() {
 
 start_dependencies() {
   owned=1
-  stack_compose up --detach --no-build --wait --wait-timeout 60 postgres mailpit
+  stack_compose dependencies
   # POSTGRES_PASSWORD only initializes new volumes. Rotate over the local socket on reuse.
   if [[ -n "$project_volume_owner" ]]; then
-    printf '%s\n' "$db_password" "$db_password" | probe_compose exec -T postgres \
-      psql -X -U situate -d situate -v ON_ERROR_STOP=1 -c '\password situate' >/dev/null
+    printf '%s\n' "$db_password" "$db_password" | probe_compose rotate-password >/dev/null
   fi
 }
 
 start_backend() {
   local initialized
-  initialized="$(probe_compose exec -T postgres psql -X -U situate -d situate -Atqc \
-    "SELECT to_regclass('public.store_format') IS NOT NULL")"
+  initialized="$(probe_compose initialized)"
   case "$initialized" in
     f) export SYNC_STACK_INITIALIZE=--initialize ;;
     t) export SYNC_STACK_INITIALIZE='' ;;
     *) die 'Could not determine whether the synchronization store exists.' ;;
   esac
   # Only the backend can decide whether an empty or existing store is safe to open.
-  stack_compose up --detach --no-build --no-deps --force-recreate --timeout 1 backend
+  stack_compose restart-backend
   wait_ready
 }
 
 read_store_namespace() {
   local deadline postgres namespace
   deadline="$(python3 -c 'import time; print(time.monotonic() + 1.5)')"
-  postgres="$(before_deadline "$deadline" docker --host "$endpoint" ps --quiet --no-trunc \
-    --filter "label=com.docker.compose.project=$project" --filter "label=$run_label=$SYNC_STACK_RUN" \
-    --filter 'label=com.docker.compose.service=postgres' --filter "volume=${project}_pgdata")" &&
+  postgres="$(before_deadline "$deadline" postgres-id)" &&
     [[ "$postgres" =~ ^[0-9a-f]{64}$ ]] ||
     die 'Could not identify the running PostgreSQL container for this synchronization stack.'
-  namespace="$(before_deadline "$deadline" docker --host "$endpoint" exec "$postgres" \
-    psql -X -U situate -d situate -Atq -v ON_ERROR_STOP=1 -c \
-    "SELECT pg_catalog.encode(namespace, 'hex') FROM public.service_state WHERE id = 1")" &&
+  namespace="$(STACK_CONTAINER="$postgres" before_deadline "$deadline" namespace)" &&
     [[ "$namespace" =~ ^[0123456789abcdef]{64}$ ]] ||
     die 'Could not read the v1 namespace from the synchronization store.'
   if [[ -n "${1:-}" ]]; then

@@ -28,8 +28,7 @@ main() {
     SITUATE_SYNC_WORKSPACE_SMOKE_MAIL="$mail_url" \
     SITUATE_RELEASE_VERSION=2026.12.42 \
     SITUATE_MIGRATION_MINIMUM_VERSIONS='{"3":"2026.11.27"}' \
-    stack_run node "$root/tools/run-coordinated.mjs" -- cargo test --locked -p situate-client --lib \
-    sync_account::client::tests::workspace_smoke::two_native_sessions_publish_and_restore_a_workspace -- --ignored --exact
+    stack_run native-test
 }
 
 main "$@"

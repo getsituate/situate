@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 
 require_store_refusal() {
   local container attempt state logs
-  stack_compose up --detach --no-build --no-deps backend
+  stack_compose start-backend
   container="$(compose ps --all --quiet backend)"
   [[ "$container" =~ ^[0-9a-f]{12,64}$ ]] || die 'Missing backend test container.'
   for (( attempt=0; attempt<30; attempt++ )); do
@@ -222,9 +222,8 @@ recreate_postgres() {
   local before after
   before="$(postgres_id)"
   require_postgres_volume "$before"
-  stack_compose stop --timeout 1 backend
-  stack_compose up --detach --no-build --no-deps --force-recreate --timeout 1 \
-    --wait --wait-timeout 60 postgres
+  stack_compose stop-backend
+  stack_compose restart-postgres
   after="$(postgres_id)"
   [[ "$before" != "$after" ]] || die 'PostgreSQL container was not replaced.'
   require_postgres_volume "$after"
@@ -244,7 +243,7 @@ postgres_tests() {
     -c 'CREATE TABLE public.situate_sync_test_runner (id integer)' >/dev/null
   # Share the database network namespace so tests use numeric loopback without a host port.
   SITUATE_SYNC_TEST_DATABASE_URL="postgres://situate:$db_password@127.0.0.1:5432/situate_test" \
-    stack_run docker --host "$endpoint" postgres-tests "$postgres" "$project" "$SYNC_STACK_RUN" "$work_dir" "$builder"
+    STACK_CONTAINER="$postgres" STACK_BUILDER="$builder" stack_run postgres-tests
 }
 
 require_untrusted() {

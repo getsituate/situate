@@ -12,8 +12,7 @@ require_owned_store() {
 verify_store() {
   local journey=$1 namespace=$2 observed
   require_owned_store "$namespace"
-  observed="$(probe_compose exec -T postgres psql -X -U situate -d situate -Atq \
-    -v ON_ERROR_STOP=1 -v expected_namespace="$namespace" -v journey="$journey" <<'SQL'
+  observed="$(STACK_NAMESPACE="$namespace" STACK_JOURNEY="$journey" probe_compose verify-store <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '1s';
 SELECT (SELECT pg_catalog.encode(namespace, 'hex') = :'expected_namespace' FROM public.service_state WHERE id = 1)
@@ -108,8 +107,7 @@ SQL
 authorization_state() {
   local checkpoint=$1 namespace=$2
   require_owned_store "$namespace"
-  probe_compose exec -T postgres psql -X -U situate -d situate -Atq \
-    -v ON_ERROR_STOP=1 -v expected_namespace="$namespace" -v checkpoint="$checkpoint" <<'SQL'
+  STACK_NAMESPACE="$namespace" STACK_CHECKPOINT="$checkpoint" probe_compose verify-access <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '1s';
 SELECT (SELECT pg_catalog.encode(namespace, 'hex') = :'expected_namespace' FROM public.service_state WHERE id = 1)
@@ -233,7 +231,7 @@ main() {
   prepare_image "$1"
   make_tls_authority "$SYNC_STACK_TLS_DIR"
   owned=1
-  stack_compose up --detach --no-build --pull never --wait --wait-timeout 60 postgres mailpit
+  stack_compose vm-dependencies
   start_backend
   namespace="$(read_store_namespace '')"
   ca_der="$(openssl x509 -in "$SYNC_STACK_TLS_DIR/ca.crt" -outform DER | openssl base64 -A)"
@@ -246,7 +244,7 @@ main() {
     observe_authorization "$namespace" &
     observer=$!
   fi
-  SITUATE_NATIVE_EXECUTOR=vm stack_run node client/scripts/test-native.mjs "$journey" "$handoff" || native_status=$?
+  SITUATE_NATIVE_EXECUTOR=vm STACK_JOURNEY="$journey" stack_run native-vm || native_status=$?
   if [[ -n "$observer" ]]; then
     : > "$work_dir/authorization-stop"
     wait "$observer" || true

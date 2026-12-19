@@ -787,60 +787,34 @@ for (const cleanup of ["fail", "hang"]) {
 }
 
 test("the stack supervisor rejects unrelated commands and remote Docker hosts", (t) => {
-  const { env, trace } = fixture(t);
+  const { root, project, env, trace } = fixture(t);
   const runner = fileURLToPath(new URL("docker-command.py", service));
-  for (const command of [
-    ["bash", "-c", "exit 0"],
-    ["node", "--version"],
-    ["docker", "--host", "tcp://example.test", "ps"],
-    ["docker", "--host", "unix:///test/docker.sock", "--config", "."],
+  const settings = {
+    ...env,
+    STACK_WORK: join(realpathSync(root), "situate-sync.ABC12345"),
+    STACK_PROJECT: project,
+    STACK_ENDPOINT: env.ENDPOINT,
+    SYNC_STACK_RUN: "ab".repeat(16),
+  };
+  for (const [command, overrides = {}] of [
+    [["bash", "-c", "exit 0"]],
+    [["docker", "--host", env.ENDPOINT, "run", "--privileged", "image"]],
+    [["build", "--context", "remote"]],
+    [["exec"]],
+    [["build"], { STACK_ENDPOINT: "tcp://example.test" }],
+    [["build"], { STACK_PROJECT: "--help" }],
+    [["remove-network"], { STACK_NETWORK: "--help" }],
+    [["stop-containers"], { STACK_IDS: "owned-1\n--help" }],
+    [["namespace"], { STACK_CONTAINER: "--context" }],
+    [["follow"], { STACK_CONTAINER: "--host=tcp://example.test" }],
     [
-      "docker",
-      "--host",
-      "unix:///test/docker.sock",
-      "ps",
-      "--context",
-      "remote",
+      ["postgres-tests"],
+      { STACK_CONTAINER: env.POSTGRES_ID, STACK_BUILDER: "--privileged" },
     ],
-    [
-      "docker",
-      "--host",
-      "unix:///test/docker.sock",
-      "logs",
-      "--host=tcp://example.test",
-    ],
-    [
-      "docker",
-      "--host",
-      "unix:///test/docker.sock",
-      "run",
-      "--privileged",
-      "image",
-    ],
-    ["docker", "--host", "unix:///test/docker.sock", "exec", "container", "sh"],
-    [
-      "docker",
-      "--host",
-      "unix:///test/docker.sock",
-      "compose",
-      "exec",
-      "postgres",
-      "sh",
-    ],
-    ["docker", "--host", "unix:///test/docker.sock", "volume", "prune"],
-    [
-      "docker",
-      "--host",
-      "unix:///test/docker.sock",
-      "exec",
-      "a".repeat(64),
-      "psql",
-      "-c",
-      "SELECT 1",
-    ],
+    [["native-vm"], { STACK_JOURNEY: "--version" }],
   ]) {
     const result = spawnSync("python3", [runner, "0", ...command], {
-      env,
+      env: { ...settings, ...overrides },
       encoding: "utf8",
     });
     assert.equal(result.status, 1);
