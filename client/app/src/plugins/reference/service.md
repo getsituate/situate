@@ -1,5 +1,17 @@
 # Plugin service SDK
 
+## `context.errors`
+
+Report a fixed, public reason for a service failure.
+
+- `context.errors.create`
+
+  ```text
+  (code: string) => Error
+  ```
+
+  Throw the returned error. Declare the code in the service factory's errorCodes array (up to 64 unique codes, each matching [A-Za-z][A-Za-z0-9_-]{0,63}). Never include user data. Only the code crosses plugin boundaries, not the exception message. On older hosts without the pluginErrors factory flag, omit errorCodes and throw a regular error.
+
 - `context.invocationId`
 
   ```text
@@ -528,7 +540,7 @@ Call required plugin services.
   (pluginId: string, exportName: string, args: unknown) => Promise<unknown>
   ```
 
-  Invoke an explicitly declared export of a required plugin.
+  Invoke an explicitly declared export of a required plugin. A rejected call may include error.dependencyChain, up to eight entries from caller to origin with pluginId, exportName and optional declared code. The last entry marks skipped calls with intermediateCallsOmitted. The host sets error.outcome for the call, not your earlier actions. Never retry a write with unknown or missing outcome.
 
 ## `context.gmail`
 

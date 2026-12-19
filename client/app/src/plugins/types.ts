@@ -232,11 +232,13 @@ export interface PluginScheduleDefinition {
     | { kind: "agent"; prompt: string };
 }
 export interface PluginServiceContributions {
+  errorCodes?: string[];
   schedules?: PluginScheduleDefinition[];
   tools?: (PluginToolDescriptor & { execute: PluginExport })[];
   exports?: Record<string, PluginExport>;
 }
 export interface PluginInvocationContext extends PluginHostServices {
+  readonly errors: { create(code: string): Error };
   readonly invocationId: string;
   readonly signal: AbortSignal;
   progress(value: unknown): void;
