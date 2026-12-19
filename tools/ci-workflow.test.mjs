@@ -254,7 +254,12 @@ test("workflow Action updates retain the allowlist and require full commit SHAs"
 test("workflows use the shared CLI and pinned actions", () => {
   assert.deepEqual(
     readdirSync(new URL("../.github/workflows/", import.meta.url)).sort(),
-    [...pipelineWorkflows, "notify-slack", "slack-notify"]
+    [
+      ...pipelineWorkflows,
+      "notify-slack",
+      "slack-notify",
+      "publish-backend-image",
+    ]
       .map((name) => `${name}.yml`)
       .sort(),
   );
