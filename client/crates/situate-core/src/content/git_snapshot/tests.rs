@@ -36,6 +36,7 @@ fn reader(staged: &StagedPack, files: &[(&str, &str)]) -> (tempfile::TempDir, Co
 
 #[cfg(target_os = "macos")]
 mod authenticated;
+mod migration;
 #[cfg(unix)]
 mod reuse;
 

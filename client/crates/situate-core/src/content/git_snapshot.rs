@@ -109,7 +109,20 @@ impl ContentStore {
         super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
         let roots = read_roots(&repo, &self.history_dir)?;
         let mut deleted = DeletedPreimages::new();
-        validate_closure(&repo, &roots, Some(&mut deleted))?;
+        let mut state = ValidationState {
+            local_migration: true,
+            ..Default::default()
+        };
+        validate_indexed(
+            &repo,
+            &roots,
+            Some(&mut deleted),
+            &mut ObjectRange::default(),
+            &mut state,
+            None,
+        )?
+        .ok_or_else(invalid)?;
+        drop(state);
         let files = MigrationFiles {
             binding,
             roots,
@@ -508,6 +521,7 @@ impl HistorySource<'_> {
                 Some(&tree),
                 self.repo,
                 TreeLocation::Root(".situate"),
+                check,
                 &mut check.byte_budget(),
                 &mut cache,
             )?;
@@ -1131,6 +1145,7 @@ pub(super) fn validate_closure(
 
 #[derive(Default)]
 struct ValidationState {
+    local_migration: bool,
     objects: HashMap<Oid, ObjectType>,
     trees: HashSet<Oid>,
     budget: TreeBudget,
@@ -1288,6 +1303,7 @@ fn validate_indexed(
                         state.budget.scanned_bytes = 0;
                         state.budget.scanned_entries = 0;
                         TreeCheck {
+                            local_migration: state.local_migration,
                             repo,
                             database: &database,
                             objects: &mut state.objects,
@@ -1304,6 +1320,17 @@ fn validate_indexed(
                         } else {
                             range.side_tips.insert(id);
                         }
+                    } else if state.local_migration
+                        && primary
+                        && let Some(deleted) = deleted.as_deref_mut()
+                        && let Fact::Boundary {
+                            operation: Operation::Delete { source },
+                            ..
+                        } = Envelope::read(&repo.find_commit(id)?)?.fact
+                    {
+                        // A boundary proves the retained bytes, not that the delete completed.
+                        let entry = repo.find_tree(tree)?.get_path(Path::new(&source))?;
+                        deleted.insert((entry.id(), entry.filemode_raw()));
                     }
                     if operation {
                         let commit = repo.find_commit(id)?;
@@ -1434,6 +1461,7 @@ struct TreeBudget {
 }
 
 struct TreeCheck<'a, 'repo> {
+    local_migration: bool,
     repo: &'repo Repository,
     database: &'a Odb<'repo>,
     objects: &'a mut HashMap<Oid, ObjectType>,
@@ -1508,9 +1536,15 @@ impl TreeCheck<'_, '_> {
                 paths::validate_tree_path(&path, mode == 0o040000)?;
                 let mut key = name.as_bytes().to_vec();
                 key.push(if mode == 0o040000 { b'/' } else { 0 });
+                // Only the installed tree needs alias checks during an in-place upgrade.
+                let name_key = if self.local_migration {
+                    name.to_owned()
+                } else {
+                    sync_name_key(name)
+                };
                 if path.len() > 4096
                     || depth == 64
-                    || !names.insert(sync_name_key(name))
+                    || !names.insert(name_key)
                     || previous_key.as_ref().is_some_and(|prior| prior >= &key)
                 {
                     return Err(invalid());
@@ -1701,6 +1735,7 @@ pub(super) fn match_working_tree(
         tree,
         repo,
         location,
+        FileCheck::Checkout,
         &mut FileCheck::Checkout.byte_budget(),
         &mut WorkingCache {
             prior: selection.map(|s| s.working.as_ref()),
@@ -1714,10 +1749,12 @@ fn check_working_tree(
     tree: Option<&Tree<'_>>,
     repo: &Repository,
     location: TreeLocation<'_>,
+    check: FileCheck,
     remaining: &mut Option<CheckoutBudget>,
     cache: &mut WorkingCache<'_>,
 ) -> Result<()> {
     let mut matched = 0;
+    let mut names = HashSet::new();
     for entry in dir.entries()? {
         let entry = entry?;
         let name = entry.file_name().into_string().map_err(|_| invalid())?;
@@ -1731,6 +1768,18 @@ fn check_working_tree(
             }
             return Err(invalid());
         }
+        if matches!(check, FileCheck::LocalMigration) {
+            if matches!(location, TreeLocation::Root(_)) && name.eq_ignore_ascii_case(".git") {
+                let kind = entry.file_type()?;
+                if kind.is_dir() || kind.is_file() {
+                    continue;
+                }
+                return Err(invalid());
+            }
+            if !names.insert(sync_name_key(&name)) {
+                return Err(invalid());
+            }
+        }
         if matches!(location, TreeLocation::Root(marker) if name == marker) {
             let expected = tree.and_then(|tree| tree.get_name(".situate"));
             let marker = child_dir(dir, &name)?;
@@ -1743,6 +1792,7 @@ fn check_working_tree(
                 marker_tree.as_ref(),
                 repo,
                 TreeLocation::Marker,
+                check,
                 remaining,
                 cache,
             )?;
@@ -1761,6 +1811,7 @@ fn check_working_tree(
                 Some(&repo.find_tree(expected.id())?),
                 repo,
                 TreeLocation::Content,
+                check,
                 remaining,
                 cache,
             )?,
