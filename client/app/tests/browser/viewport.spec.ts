@@ -18,7 +18,7 @@ test(
     await page.goto("/");
     await expect(page.locator(".topic-window")).toBeVisible();
     const viewport =
-      "width=device-width, initial-scale=1.0, viewport-fit=cover";
+      "width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover";
     await expect(page.locator('meta[name="viewport"]')).toHaveAttribute(
       "content",
       browserName === "chromium"
@@ -36,7 +36,7 @@ test.describe("touch viewport", () => {
     viewport: { width: 390, height: 844 },
   });
 
-  test("pinching can magnify the onboarding text", async ({
+  test("pinching keeps onboarding at its initial scale", async ({
     page,
     browserName,
   }) => {
@@ -65,9 +65,7 @@ test.describe("touch viewport", () => {
       type: "touchEnd",
       touchPoints: [],
     });
-    await expect
-      .poll(() => page.evaluate(() => window.visualViewport?.scale ?? 0))
-      .toBeGreaterThan(1.5);
+    expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
     expect(
       await page.evaluate(() =>
         document.documentElement.style.getPropertyValue(

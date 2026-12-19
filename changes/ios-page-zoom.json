@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-page-zoom",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Restores the fixed page scale in the internal iOS beta. Desktop behavior is unchanged."
+}
