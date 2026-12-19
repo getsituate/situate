@@ -392,8 +392,10 @@ fn chat(root: &Dir, id: &str) -> Result<Option<Dir>> {
 
 fn summary(dir: Option<&Dir>, id: &str) -> Result<Option<ConversationSummary>> {
     let Some(dir) = dir else { return Ok(None) };
-    let Ok(Some(value)) = metadata(dir, id) else {
-        return Ok(None);
+    let value = match metadata(dir, id) {
+        Ok(Some(value)) => value,
+        Err(error) if error == STORAGE => return Err(Failure::Source(error)),
+        Ok(None) | Err(_) => return Ok(None),
     };
     Ok(ConversationSummary::from_metadata(
         value,
@@ -478,7 +480,9 @@ fn inspect(dir: &Dir, id: &str, cached: Option<&Key>) -> Result<Option<Key>> {
         bytes.extend_from_slice(&(if key == 0.0 { 0.0 } else { key }).to_le_bytes());
         digest(&SHA256, &bytes)
     };
+    // Older indexes also stamped transient read failures as hidden chats.
     if let Some(key) = cached
+        && matches!(key.archived, 0 | 1)
         && key.stamp == proof(key.archived, key.rank).as_ref()
     {
         return Ok(None);

@@ -39,6 +39,64 @@ fn seed(workspace: &TempDir, count: usize) {
 }
 
 #[test]
+fn metadata_storage_errors_fail_the_page_but_invalid_records_are_skipped() {
+    let root = workspace();
+    seed(&root, 2);
+    let storage = open(&root, &ConversationCache::default());
+    let path = root
+        .path()
+        .join(".situate/conversations/chat-00000/metadata.json");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        storage
+            .list_conversation_navigation_page(false, None)
+            .unwrap_err(),
+        STORAGE
+    );
+    fs::remove_dir(&path).unwrap();
+    fs::write(path, b"broken").unwrap();
+    let rows = page(&storage, false);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "chat-00001");
+}
+
+#[test]
+fn reopening_rechecks_a_negative_entry_even_with_a_matching_stamp() {
+    let root = workspace();
+    seed(&root, 1);
+    let device = tempfile::tempdir().unwrap();
+    let reopen = || {
+        open(
+            &root,
+            &ConversationCache::default().with_navigation_directory(device.path().into()),
+        )
+    };
+    let storage = reopen();
+    let id = "chat-00000";
+    assert_eq!(page(&storage, false)[0].id, id);
+    let chats = storage.conversations_directory(false).unwrap().unwrap();
+    let dir = chats.open_dir_nofollow(id).unwrap();
+    let mut bytes = stamp(&dir).unwrap();
+    bytes.extend_from_slice(id.as_bytes());
+    bytes.extend_from_slice(&2_i32.to_le_bytes());
+    bytes.extend_from_slice(&0_f64.to_le_bytes());
+    let path = cache_path(device.path(), &identity(&storage)).unwrap();
+    drop(storage);
+    let db = Connection::open(path).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE chats SET archived=2, rank=0, stamp=?1 WHERE id=?2",
+            params![digest(&SHA256, &bytes).as_ref(), id],
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    assert_eq!(page(&reopen(), false)[0].id, id);
+}
+
+#[test]
 fn a_fresh_writer_promotes_off_page_chats_and_updates_both_partitions() {
     let root = workspace();
     seed(&root, 256);
