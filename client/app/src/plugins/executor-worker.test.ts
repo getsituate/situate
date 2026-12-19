@@ -3,9 +3,18 @@ import { startExecutorWorker } from "./executor-worker";
 import type { ExecutorCommand, ExecutorEvent } from "./executor-protocol";
 
 beforeEach(() => vi.stubGlobal("document", undefined));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
-function worker() {
+function worker(serviceEntry: string | null = null) {
+  if (serviceEntry !== null) {
+    // Node's module loader cannot import the browser worker's blob URL.
+    vi.spyOn(URL, "createObjectURL").mockReturnValueOnce(
+      `data:text/javascript,${encodeURIComponent(serviceEntry)}`,
+    );
+  }
   let receive!: (command: ExecutorCommand) => void;
   const send = vi.fn<(event: ExecutorEvent) => void>();
   startExecutorWorker({ send, receive: (handler) => (receive = handler) });
@@ -19,15 +28,16 @@ function worker() {
         id: "archive",
         name: "Archive",
         description: "Test source",
+        ...(serviceEntry !== null && { serviceEntry: "service.js" }),
         skills: [],
       },
-      serviceEntry: null,
+      serviceEntry,
       uiEntry: null,
       modules: {},
       skills: [],
     },
   });
-  send.mockClear();
+  if (serviceEntry === null) send.mockClear();
   function check(invocationId: string, script: string) {
     receive({
       type: "invoke",
@@ -41,6 +51,78 @@ function worker() {
   }
   return { receive, check, send };
 }
+
+it.each([
+  ["duplicate", ["missing", "missing"]],
+  ["reserved namespace", ["native.plugins.smtpFailed"]],
+  ["non-string", [42]],
+  ["too many codes", Array.from({ length: 65 }, (_, i) => "reason" + i)],
+  ["not an array", "unavailable"],
+])(
+  "rejects an invalid error declaration before publishing exports: %s",
+  async (_, codes) => {
+    const { send } = worker(
+      `export default () => ({errorCodes:${JSON.stringify(codes)}, exports:{read(){}}});`,
+    );
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        type: "error",
+        generation: 1,
+        error: "plugins.invalidContributions",
+      }),
+    );
+  },
+);
+
+it("keeps the original error declarations when a service changes its array", async () => {
+  const { receive, send } = worker(`
+    export default ({pluginErrors}) => {
+      const errorCodes = ["missing"];
+      return {
+        ...(pluginErrors && {errorCodes}),
+        exports: {
+          read: (code, context) => {
+            errorCodes[0] = "later";
+            if (!code) throw {message:"private detail"};
+            throw context.errors.create(code);
+          }
+        }
+      };
+    };
+  `);
+  await vi.waitFor(() =>
+    expect(send).toHaveBeenCalledWith({
+      type: "ready",
+      generation: 1,
+      tools: [],
+      exports: ["read"],
+      errorCodes: ["missing"],
+    }),
+  );
+  for (const [code, expected] of [
+    ["missing", { error: "native.plugins.hostFailed", pluginCode: "missing" }],
+    ["later", { error: "plugins.invalidContributions" }],
+    [null, { error: "native.plugins.hostFailed" }],
+  ] as const) {
+    const invocationId = code ?? "unknown";
+    receive({
+      type: "invoke",
+      generation: 1,
+      invocationId,
+      kind: "export",
+      name: "read",
+      args: code,
+    });
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenLastCalledWith({
+        type: "error",
+        generation: 1,
+        invocationId,
+        ...expected,
+      }),
+    );
+  }
+});
 
 it("exposes the native dependency chain separately from the effect outcome", async () => {
   const { receive, check, send } = worker();
