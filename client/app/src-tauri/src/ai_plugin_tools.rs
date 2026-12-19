@@ -327,7 +327,7 @@ fn registrations(
         if Development::supports_conversation_id(conversation) {
             tools.push(definition(
                 AuthoringTool::Enter,
-                "Switch this chat to persistent development mode for an explicit request to build or change a plugin, function or reusable workflow. Keep one-time tasks, discussion and personal working instructions in ordinary chat. For a requested separate assignment use start_plugin_development.",
+                "Switch this chat to persistent development mode to investigate a reported plugin defect or fulfill an explicit request to build or change a plugin, function or reusable workflow. Keep one-time tasks, discussion and personal working instructions in ordinary chat. For a requested separate assignment use start_plugin_development.",
                 object(json!({}), &[]),
             ));
         }
