@@ -636,6 +636,31 @@ fn cancellation_before_admission_never_starts_work_and_tracking_is_bounded() {
     assert!(host.cancelled.is_cancelled());
     assert_eq!(begin_request(&host, "late").unwrap_err(), CANCELLED);
 }
+#[tokio::test(start_paused = true)]
+async fn a_protocol_timeout_drains_only_its_own_request() {
+    let host = make_host("scope");
+    let other = begin_request(&host, "other").unwrap();
+    let timeout = CancellationToken::new();
+    let result = run_request(
+        host.clone(),
+        "credential".into(),
+        timeout.clone(),
+        |cleanup, token| async move {
+            timeout.cancel();
+            tokio::time::timeout(std::time::Duration::from_secs(1), token.cancelled())
+                .await
+                .unwrap();
+            drop(cleanup);
+            Err(CANCELLED.into())
+        },
+    )
+    .await;
+    assert_eq!(result, Err(CANCELLED.into()));
+    assert!(!host.requests.lock().unwrap().contains_key("credential"));
+    assert!(!other.is_cancelled());
+    assert!(!begin_request(&host, "next").unwrap().is_cancelled());
+}
+
 #[tokio::test]
 async fn dropped_frontend_wait_does_not_release_native_request_tracking_early() {
     let host = make_host("scope");

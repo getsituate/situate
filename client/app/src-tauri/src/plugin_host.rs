@@ -367,15 +367,32 @@ pub(crate) async fn request_native(
 ) -> Result<Value, String> {
     identifier(&request_id)?;
     let host = owned(&app, window, host_id)?;
+    run_request(host, request_id, cancel, |cleanup, token| {
+        execute_request(app, cleanup, token, request, original)
+    })
+    .await
+}
+
+async fn run_request<F: Future<Output = Result<Value, String>>>(
+    host: Arc<Host>,
+    request_id: String,
+    cancel: CancellationToken,
+    start: impl FnOnce(RequestCleanup, CancellationToken) -> F,
+) -> Result<Value, String> {
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
     }
-    let operation = execute_request(app, host.clone(), request_id, request, original);
+    let token = begin_request(&host, &request_id)?;
+    let cleanup = RequestCleanup {
+        host,
+        id: request_id,
+    };
+    let operation = start(cleanup, token.clone());
     tokio::pin!(operation);
     tokio::select! {
         result = &mut operation => result,
         _ = cancel.cancelled() => {
-            host.cancelled.cancel();
+            token.cancel();
             operation.await
         }
     }
@@ -570,16 +587,12 @@ fn begin_request(host: &Host, request_id: &str) -> Result<CancellationToken, Str
 }
 async fn execute_request(
     app: tauri::AppHandle,
-    host: Arc<Host>,
-    request_id: String,
+    cleanup: RequestCleanup,
+    token: CancellationToken,
     request: Request,
     original: Option<Arc<OriginalSlot>>,
 ) -> Result<Value, String> {
-    let token = begin_request(&host, &request_id)?;
-    let cleanup = RequestCleanup {
-        host: host.clone(),
-        id: request_id,
-    };
+    let host = cleanup.host.clone();
     if let Request::Ai { request } = request {
         let _cleanup = cleanup;
         return execute_ai(app, host, token, request).await;
