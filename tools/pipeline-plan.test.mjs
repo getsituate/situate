@@ -187,16 +187,16 @@ test("PRs compare sync emails on renderer, preview, baseline and browser input c
     "services/backend/src/mail.rs",
     "services/backend/src/hosted_accounts/smtp.rs",
     "services/backend/examples/preview_emails.rs",
-    "services/backend/visual/render.py",
-    "services/backend/visual/emails.spec.mjs",
-    "services/backend/visual/baselines/restart-320x800-dark.png",
+    "services/backend/tests/visual/render.py",
+    "services/backend/tests/visual/emails.spec.mjs",
+    "services/backend/tests/visual/baselines/restart-320x800-dark.png",
     "client/package-lock.json",
     "tools/ci-image.lock.json",
   ]) {
     const plan = planPaths([path]);
     const browser = plan.lanes.find(({ id }) => id === "browser");
     assert.ok(browser?.suites.includes("backend-email-visual"), path);
-    if (path.startsWith("services/backend/visual/"))
+    if (path.startsWith("services/backend/tests/visual/"))
       assert.deepEqual(
         suites(plan).filter(isBackendSuite),
         ["backend-email-visual"],

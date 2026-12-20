@@ -22,7 +22,7 @@ if __name__ == "__main__":
     messages = subprocess.check_output(
         ["cargo", "run", "--locked", "--target-dir", "../../test-results/sync-target",
          "--example", "preview_emails", "--", "--json"],
-        cwd=Path(__file__).resolve().parents[1],
+        cwd=Path(__file__).resolve().parents[2],
         text=True,
     )
     items = map(json.loads, messages.splitlines())

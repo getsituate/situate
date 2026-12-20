@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { readImageLock, root } from "../../../tools/ci-image.mjs";
+import { readImageLock, root } from "../../../../tools/ci-image.mjs";
 
 const { defineConfig } = createRequire(join(root, "client/package.json"))(
   "@playwright/test",

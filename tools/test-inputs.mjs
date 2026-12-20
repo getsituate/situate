@@ -69,7 +69,7 @@ const syncProtocolSource =
   /^services\/backend\/sync-protocol\/(?:src\/|Cargo\.toml$)/;
 const syncNativeFixture =
   /^services\/backend\/sync-protocol\/tests\/vectors\/(?:log|manifest|recovery_wire|recovery_admission)_v1\.txt$/;
-const emailVisual = (file) => file.startsWith("services/backend/visual/");
+const emailVisual = (file) => file.startsWith("services/backend/tests/visual/");
 const backendSource = (file) =>
   backend(file) &&
   !emailVisual(file) &&

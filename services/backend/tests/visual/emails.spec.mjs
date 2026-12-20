@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 
 const { expect, test } = createRequire(
-  new URL("../../../client/package.json", import.meta.url),
+  new URL("../../../../client/package.json", import.meta.url),
 )("@playwright/test");
 
 const purposes = ["sign-in", "restart", "delete-copy", "delete-account"];

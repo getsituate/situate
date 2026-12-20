@@ -337,9 +337,9 @@ export function suiteInventory(files, host = process.platform) {
       "client/node_modules/@playwright/test/cli.js",
       "test",
       "--config",
-      "services/backend/visual/playwright.config.mjs",
+      "services/backend/tests/visual/playwright.config.mjs",
     ],
-    ["services/backend/visual/emails.spec.mjs"],
+    ["services/backend/tests/visual/emails.spec.mjs"],
   );
   add("backend-docker", "backend", "integration", "services/backend", "bash", [
     "docker-smoke.sh",
