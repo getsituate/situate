@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "workspace-migration-progress",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "workspace-migration-progress",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "See when Situate is updating your workspace",
+          "paragraphs": [
+            "If a workspace needs an update before it can open, Situate now shows a loading animation and a message. Previously, the app could start without a visible window for several minutes."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "workspace-migration-progress",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Sieh, wann Situate deinen Arbeitsbereich aktualisiert",
+          "paragraphs": [
+            "Wenn Situate deinen Arbeitsbereich vor dem Öffnen aktualisieren muss, siehst du jetzt eine Ladeanimation und einen Hinweis. Bisher konnte es beim Start mehrere Minuten dauern, bis ein Fenster erschien."
+          ]
+        }
+      ]
+    }
+  }
+}

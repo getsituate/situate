@@ -475,8 +475,12 @@ fn reconstruct_example(
             fs::rename(replacement.join(".situate"), restored.join(".situate")).unwrap();
             assert!(attach_restored(admission).is_err());
             assert!(
-                crate::workspace_preparation::prepare_installation(receiver.path(), admission)
-                    .is_err()
+                crate::workspace_preparation::prepare_installation(
+                    receiver.path(),
+                    admission,
+                    None
+                )
+                .is_err()
             );
             assert!(!receiver.path().join("sync-bindings-v1").exists());
             fs::rename(restored.join(".situate"), replacement.join(".situate")).unwrap();

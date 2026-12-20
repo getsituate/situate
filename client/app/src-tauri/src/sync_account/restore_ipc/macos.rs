@@ -47,7 +47,11 @@ const SIGN_IN_AGAIN: &str = "syncRestore.signInAgain";
 const APPROVAL_CHECK_FAILED: &str = "syncRestore.approvalCheckFailed";
 const PAGE_SIZE: u8 = 32;
 
-pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Reply, String> {
+pub(super) async fn restore(
+    app: tauri::AppHandle,
+    window: String,
+    request: Action,
+) -> Result<Reply, String> {
     let state = app.state::<Service>();
     let client = state
         .client
@@ -274,7 +278,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                         copy,
                         baseline,
                         || remember_account(&opening_app, &data, &email, copy.scope, copy.device),
-                        |admission| open_sync_restore(&opening_app, admission),
+                        |admission| open_sync_restore(&opening_app, &window, admission),
                     )
                 })
                 .await

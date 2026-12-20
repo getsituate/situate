@@ -281,7 +281,13 @@ fn relocate(
             reconcile(app, inner, pending)?;
         }
         let actual = if committed { &target } else { &source };
-        crate::workspace_preparation::prepare(app, actual, true).map(Arc::new)
+        crate::workspace_preparation::prepare(
+            app,
+            actual,
+            true,
+            Some(&inner.sessions[index].window),
+        )
+        .map(Arc::new)
     })();
     match finish {
         Ok(prepared) => inner.sessions[index].preparation = Some(prepared),

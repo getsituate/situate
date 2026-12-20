@@ -249,6 +249,75 @@ function holdWorkspaceAction() {
   return { finish, fail };
 }
 
+it("shows an ongoing migration before the startup snapshot can resolve", async () => {
+  const initial = await snapshot();
+  let finish!: (state: typeof initial) => void;
+  vi.mocked(snapshot).mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const native = vi.mocked(invoke);
+  const original = native.getMockImplementation()!;
+  native.mockImplementation((command, args) =>
+    command === "workspace_migrating"
+      ? Promise.resolve(true)
+      : original(command, args),
+  );
+  try {
+    const wrapper = mount(App, { attachTo: document.body });
+    await settleViews();
+    const status = wrapper.get('.workspace-progress [aria-live="polite"]');
+    expect(status.attributes("aria-atomic")).toBe("true");
+    expect(status.get(".situate-loading").text()).toBe(
+      "⟦workspace.updatingWorkspace⟧",
+    );
+    expect(status.text()).toContain("⟦workspace.updateDuration⟧");
+    expect(wrapper.findAll(".loading-symbol")).toHaveLength(1);
+    expect(wrapper.find(".startup [role='status']").exists()).toBe(false);
+    expect(wrapper.find("#startup-title").isVisible()).toBe(false);
+    migrationEvent(false);
+    finish({ ...initial, current: null });
+    await settleViews();
+    expect(wrapper.find(".workspace-entry").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("⟦workspace.updatingWorkspace⟧");
+  } finally {
+    native.mockImplementation(original);
+  }
+});
+
+function migrationEvent(active: boolean) {
+  const listener = [...vi.mocked(listen).mock.calls]
+    .reverse()
+    .find(([event]) => event === "workspace-migration")![1];
+  listener({ event: "workspace-migration", id: 1, payload: active });
+}
+
+it("replaces opening feedback during migration and clears it on failure", async () => {
+  vi.mocked(snapshot).mockResolvedValue({
+    ...(await snapshot()),
+    current: null,
+  });
+  const wrapper = mount(App, { attachTo: document.body });
+  await settleViews();
+  const { fail } = holdWorkspaceAction();
+  await wrapper.findAll(".entry-action")[1]!.trigger("click");
+  await vi.advanceTimersByTimeAsync(200);
+  const progress = wrapper.get(".workspace-progress");
+  expect(progress.text()).toBe("⟦workspace.openingWorkspace⟧");
+  migrationEvent(true);
+  await flushPromises();
+  expect(progress.get(".situate-loading").text()).toBe(
+    "⟦workspace.updatingWorkspace⟧",
+  );
+  expect(progress.text()).toContain("⟦workspace.updateDuration⟧");
+  migrationEvent(false);
+  fail(new Error("native.workspace.migration.failed"));
+  await settleViews();
+  expect(progress.text()).toBe("");
+  expect(wrapper.text()).toContain("⟦native.workspace.migration.failed⟧");
+});
+
 it("delays workspace entry feedback and clears it on picker cancellation", async () => {
   vi.mocked(snapshot).mockResolvedValue({
     ...(await snapshot()),

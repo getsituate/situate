@@ -177,6 +177,7 @@ macro_rules! application_handler {
             #[cfg(target_os = "macos")]
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_choose_source,
             crate::workspaces::workspace_snapshot,
+            crate::workspace_preparation::workspace_migrating,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,
             crate::workspaces::setup_edit::workspace_setup_details,
@@ -269,6 +270,7 @@ pub fn run() {
         .manage(experimental::Preferences::default())
         .manage(gmail::Attempts::default())
         .manage(recovery::Recovery::default())
+        .manage(workspace_preparation::Migrations::default())
         .manage(plugin_changes::Changes::default())
         .manage(plugin_actions::Actions::default())
         .manage(plugin_disable::Disables::default())
