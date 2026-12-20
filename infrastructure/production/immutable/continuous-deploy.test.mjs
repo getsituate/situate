@@ -27,11 +27,13 @@ test("boot data contains only separate public keys and the per-host enrollment c
 });
 
 const suspension = "d".repeat(64);
+const scope = `sha256:${"e".repeat(64)}`;
 const backend = "sudo -n /usr/local/lib/situate/backend-host.py";
 
 function replacement({
   enabled = true,
   token = suspension,
+  candidateScope = scope,
   fail,
   staleReceipt = false,
 } = {}) {
@@ -77,7 +79,8 @@ function replacement({
         record(`${target} start website`);
       if (command.startsWith(backend)) {
         record(`${target} ${command}`);
-        if (command.includes(" suspend ")) return token;
+        if (command === `${backend} scope`) return candidateScope;
+        if (command.includes(" fence ")) return token;
       }
       if (command.startsWith("curl ")) return "204";
       return "";
@@ -136,7 +139,8 @@ test("suspension precedes detach and the restored backend passes checks before r
   await run();
   const check = `new ${backend} check 22`;
   assert.deepEqual(calls, [
-    `old ${backend} suspend 22`,
+    `new ${backend} scope`,
+    `old ${backend} fence 22 ${scope}`,
     "detach",
     "attach",
     "new start website",
@@ -172,6 +176,14 @@ test("a stale receipt or lost backend health blocks predecessor deletion", async
   }
 });
 
+test("invalid candidate configuration evidence stops before touching the old host", async () => {
+  for (const candidateScope of ["", suspension, scope + " extra"]) {
+    const { run, calls } = replacement({ candidateScope });
+    await assert.rejects(run(), /stopped at fence/);
+    assert.deepEqual(calls, [`new ${backend} scope`]);
+  }
+});
+
 test("an invalid suspension result or failed backend operation leaves the deployment open", async () => {
   for (const token of ["", suspension.toUpperCase(), `${suspension} extra`]) {
     const { run, calls } = replacement({ token });
@@ -179,7 +191,7 @@ test("an invalid suspension result or failed backend operation leaves the deploy
     assert.ok(!calls.includes("detach"));
   }
   for (const fail of [
-    `old ${backend} suspend 22`,
+    `old ${backend} fence 22 ${scope}`,
     `new ${backend} resume 22 ${suspension}`,
     `new ${backend} check 22`,
   ]) {

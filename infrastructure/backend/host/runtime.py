@@ -72,6 +72,10 @@ def mount(volume):
     mounted(volume)
 
 
+def ingress_scope():
+    return sha256((HERE / "Caddyfile").read_bytes() + (HERE / "compose.yaml").read_bytes())
+
+
 def binding(volume):
     mounted(volume)
     host_key = Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().split()
@@ -83,7 +87,7 @@ def binding(volume):
                 server_id=server_id, volume_id=volume, storage_mount=str(ROOT),
                 platform="linux/amd64", host_key_sha256=sha256(base64.b64decode(host_key[1], validate=True)),
                 compose_project=PROJECT, compose_service="backend",
-                ingress_scope_sha256=sha256((HERE / "Caddyfile").read_bytes() + (HERE / "compose.yaml").read_bytes()))
+                ingress_scope_sha256=ingress_scope())
 
 
 def site():
@@ -118,9 +122,21 @@ def cache_image(ref, image_id):
     run("docker", "tag", ref, "situate-backend-verified:" + image_id[7:])
     tag = checked_image(image_id)
     archive = ROOT / "candidate.tar"
-    run("docker", "image", "save", "-o", archive, tag, timeout=300)
-    run("sync", "-f", archive)
-    os.replace(archive, ROOT / "backend.tar")
+    try:
+        run("docker", "image", "save", "-o", archive, tag, timeout=300)
+        run("sync", "-f", archive)
+    except Refusal:
+        archive.unlink(missing_ok=True)
+        raise
+    return archive
+
+
+def stopped_store():
+    for service in ("backend", "gateway"):
+        require(not run("docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={PROJECT}",
+                        "--filter", f"label=com.docker.compose.service={service}"),
+                "A stopped service is still running.")
+    return store(container("postgres"))
 
 
 def container(service):
@@ -197,8 +213,7 @@ class Stack:
         run("docker", "compose", "--env-file", "/dev/null", "-f", HERE / "compose.yaml", *args,
             env={**self.env, "INITIALIZE": "--initialize" if initialize else ""}, timeout=180)
 
-    def start(self, initialize=False):
-        checked_image(self.image_id)
+    def start_database(self, initialize=False):
         if not initialize:
             require((ROOT / "postgres/PG_VERSION").read_text().strip() == "17",
                     "Missing PostgreSQL 17 store; initialization refused.")
@@ -208,6 +223,10 @@ class Stack:
                         "SELECT count(*) FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' "
                         "AND nspname NOT IN ('information_schema','public')") == "0",
                     "Initialization requires an empty database.")
+
+    def start(self, initialize=False):
+        checked_image(self.image_id)
+        self.start_database(initialize)
         self.compose("up", "--wait", "--no-deps", "--force-recreate", "--pull", "never",
                      "--no-build", "backend", "gateway", initialize=initialize)
         self.ready()

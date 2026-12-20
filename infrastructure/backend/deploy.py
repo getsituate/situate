@@ -127,7 +127,14 @@ def plan(env, status):
     action = env["BACKEND_ACTION"]
     if action == "rollback":
         pf.require(status["previous"], "No previous publication available.")
-    needed = action != "rollout" or image_inputs(status["revision"]) != image_inputs(env["GITHUB_SHA"])
+    if status.get("paused") is True:
+        pf.require(action == "rollout", "Expected an active installation.")
+        print("Backend delivery is paused while the service is stopped.")
+        needed = False
+    else:
+        needed = action != "rollout" or image_inputs(status["revision"]) != image_inputs(env["GITHUB_SHA"])
+        if not needed:
+            print("The installed backend already covers the current image inputs.")
     return dict(needed=str(needed).lower(), image=status.get("image", ""),
                 server=hashlib.sha256(status["target"]["server_id"].encode()).hexdigest(),
                 state=pf.predecessor_hash(status))
@@ -186,8 +193,6 @@ def main(args, env):
         with open(env["GITHUB_OUTPUT"], "a") as out:
             for name, value in outputs.items():
                 print(f"{name}={value}", file=out)
-        if outputs["needed"] == "false":
-            print("The installed backend already covers the current image inputs.")
     else:
         deploy(env, status)
 

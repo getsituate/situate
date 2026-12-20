@@ -7,7 +7,7 @@ OnFailure=situate-backup-alert.service
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/situate/backup.env
-ExecStart=/usr/bin/python3 -I /usr/local/lib/situate/backup.py
+ExecStart=/usr/bin/flock -n /var/lib/situate-backup/transfer.lock /usr/bin/python3 -I /usr/local/lib/situate/backup.py
 StateDirectory=situate-backup
 ExecStartPost=/usr/bin/touch /var/lib/situate-backup/last-success
 TimeoutStartSec=2h

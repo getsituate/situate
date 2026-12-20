@@ -35,33 +35,33 @@ def main(args):
                 print(json.dumps(rollout.inspect(volume, request["inspect"])))
             else:
                 rollout.deploy(request, volume)
+        elif args == ["scope"]:
+            print(rt.ingress_scope())
+        elif len(args) == 3 and args[0] == "fence" and args[1] == rollout.VOLUME.read_text():
+            rollout.fence(args[1], args[2])
         elif len(args) == 2 and args[0] == "prepare":
             rollout.prepare(args[1])
         elif len(args) == 3 and args[0] == "resume":
             rollout.resume(args[1], args[2])
         elif len(args) == 2 and args[1] == rollout.VOLUME.read_text():
             action, volume = args
-            if action == "suspend":
-                rollout.suspend(volume)
-            elif action == "check":
-                rollout.live(rollout.read("settled"), rt.binding(volume))
-                pf.require(rollout.OPEN.is_file(), "Backend admission is closed.")
-                for timer in (rollout.TIMER, rollout.MONITOR):
-                    rt.run("systemctl", "is-active", timer)
+            if action == "check":
+                rollout.check(volume)
             elif action == "stop":
                 rt.mounted(volume)
-                rollout.close()
                 state = rollout.read("settled")
-                rollout.save(state, "stopped")
-                rt.run("systemctl", "disable", "--now", rollout.MONITOR)
+                rollout.save(state, "stopping")
+                rollout.close()
                 rt.Stack(state["current"]["image_id"]).compose("stop", "gateway", "backend")
+                rollout.check_stopped(state, rt.binding(volume))
+                rollout.save(state, "stopped")
             elif action == "boot":
                 rt.mount(volume)
                 rt.GATE.mkdir(mode=0o700, exist_ok=True)
-                rollout.reopen(rollout.read("settled"), volume)
+                rollout.reopen(rollout.read("settled", "stopped"), volume)
             elif action == "start":
                 rt.mounted(volume)
-                rollout.reopen(rollout.read("stopped"), volume)
+                rollout.reopen(rollout.read("stopped"), volume, activate=True)
             elif action == "target":
                 rt.mounted(volume)
                 print(json.dumps(rollout.read("settled")["current"]["target"]))

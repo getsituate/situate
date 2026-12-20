@@ -1,6 +1,7 @@
 """Fenced transitions. An interrupted write always needs operator reconciliation."""
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -32,9 +33,9 @@ def save(state, operation):
     rt.write(JOURNAL, json.dumps(state, sort_keys=True).encode())
 
 
-def read(operation):
+def read(*operations):
     state = json.loads(JOURNAL.read_bytes(), object_pairs_hook=pf.unique_fields)
-    pf.require(state["operation"] == operation, "Unexpected journal state; inspect before proceeding.")
+    pf.require(state["operation"] in operations, "Unexpected journal state; inspect before proceeding.")
     return state
 
 
@@ -70,9 +71,12 @@ def configure_backup(namespace):
 def monitor():
     volume = VOLUME.read_text()
     rt.mounted(volume)
-    state = read("settled")
-    pf.require(OPEN.is_file(), "Backend admission is closed.")
-    rt.Stack(state["current"]["image_id"]).ready()
+    state = read("settled", "stopped")
+    if state["operation"] == "stopped":
+        check_stopped(state, rt.binding(volume))
+    else:
+        pf.require(OPEN.is_file(), "Backend admission is closed.")
+        rt.Stack(state["current"]["image_id"]).ready()
     pf.require(shutil.disk_usage(rt.ROOT).free >= 2_000_000_000, "Database storage reserve is low.")
     usage = rt.sql(rt.container("postgres")["Id"], """
         SELECT ciphertext_bytes < 0.9 * 8589934592 AND NOT EXISTS (
@@ -125,6 +129,29 @@ def live(state, target):
     return cid, db, bound
 
 
+def check_stopped(state, target):
+    pf.require(not OPEN.exists(), "Stopped backend admission must be closed.")
+    db = rt.stopped_store()
+    current = state["current"]
+    bound = {**target, **take(db, DB_IDS)}
+    pf.require(db["namespace"] == state["namespace"] and pf.sha256(rt.CA.read_bytes()) == state["ca_sha256"]
+               and pf.observed_format(db, "stopped store") == pf.deployment(current, "current", bound),
+               "Stopped backend differs from the journal.")
+
+
+def check(volume):
+    state = read("settled", "stopped")
+    target = rt.binding(volume)
+    if state["operation"] == "stopped":
+        check_stopped(state, target)
+    else:
+        pf.require(OPEN.is_file(), "Backend admission is closed.")
+        live(state, target)
+    for timer in (TIMER, MONITOR):
+        rt.run("systemctl", "is-active", timer)
+    return state
+
+
 def description(state):
     if state["operation"] == "prepared":
         return {"target": state["target"]}
@@ -138,7 +165,14 @@ def description(state):
 def inspect(volume, action):
     pf.require(action in ("bootstrap", "rollout", "rollback"), "Unknown deployment action.")
     target = rt.binding(volume)
-    state = read("prepared" if action == "bootstrap" else "settled")
+    if action == "rollout":
+        state = read("settled", "stopped")
+        if state["operation"] == "stopped":
+            check_stopped(state, target)
+            current = state["current"]
+            return dict(target=current["target"], image=current["image_ref"], paused=True)
+    else:
+        state = read("prepared" if action == "bootstrap" else "settled")
     info = description(state)
     pf.require(target.items() <= info["target"].items(), "Target changed since the last deployment.")
     return info
@@ -186,17 +220,23 @@ def deploy(request, volume):
     state = read("prepared" if bootstrap else "settled")
     target = rt.binding(volume)
     qualified = precheck(request, state, target)
-    before = rt.site()
     pf.require(shutil.disk_usage(rt.ROOT).free >= 2_000_000_000, "Insufficient backend storage reserve.")
+    archive = rt.cache_image(qualified["image_ref"], qualified["image_id"])
+    try:
+        pf.require(shutil.disk_usage(rt.ROOT).free >= 2_000_000_000, "Insufficient storage after image staging.")
+        pf.require(rt.binding(volume) == target, "Target changed while staging the image.")
+        before = rt.site()
+    except Exception:
+        archive.unlink(missing_ok=True)
+        raise
     state["candidate"] = qualified["image_ref"]
     save(state, "pending")
     close()
     stack = rt.Stack(qualified["image_id"])
-    if not bootstrap:
-        stack.compose("stop", "gateway", "backend")
-    rt.cache_image(qualified["image_ref"], qualified["image_id"])
     if bootstrap:
         stack.start(initialize=True)
+    else:
+        stack.compose("stop", "gateway", "backend")
     stack.start()
     cid, db = stack.observe()
     ca = pf.sha256(rt.CA.read_bytes())
@@ -217,6 +257,7 @@ def deploy(request, volume):
     del state["candidate"]
     if bootstrap:
         configure_backup(db["namespace"])
+    os.replace(archive, rt.ROOT / "backend.tar")
     publish(state)
 
 
@@ -229,17 +270,28 @@ def suspended_token():
     return digest.hexdigest()
 
 
-def suspend(volume):
-    state = read("settled")
-    live(state, rt.binding(volume))
-    pf.require(OPEN.is_file(), "Cannot move a closed backend.")
+def fence(volume, scope):
+    pf.require(scope == rt.ingress_scope(), "Replacement backend configuration differs.")
+    state = check(volume)
+    with SUCCESS.with_name("transfer.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise pf.Refusal("A backup is in progress.") from None
+        pf.require(rt.run("systemctl", "show", "-p", "ActiveState", "--value", "situate-backup.service")
+                   == "inactive", "Inspect the running or failed backup before moving storage.")
+        rt.run("/usr/local/lib/situate/state.sh", "freeze")
+        suspend(state)
+
+
+def suspend(state):
+    state["stay_stopped"] = state["operation"] == "stopped"
     save(state, "suspending")
     close()
     rt.run("systemctl", "disable", "--now", MONITOR, TIMER)
-    pf.require(rt.run("systemctl", "show", "-p", "ActiveState", "--value", "situate-backup.service")
-               == "inactive", "Inspect the running or failed backup before moving storage.")
     stack = rt.Stack(state["current"]["image_id"])
-    stack.compose("stop", "gateway", "backend")
+    if not state["stay_stopped"]:
+        stack.compose("stop", "gateway", "backend")
     pg = rt.container("postgres")
     state["heads"] = heads(pg)
     stack.compose("down", "--timeout", "60")
@@ -264,7 +316,9 @@ def resume(volume, token):
     reopen(state, volume, handoff=True)
 
 
-def reopen(state, volume, handoff=False):
+def reopen(state, volume, handoff=False, activate=False):
+    stopped = state.pop("stay_stopped") if handoff else state["operation"] == "stopped" and not activate
+    pf.require(type(stopped) is bool, "Invalid backend activation state.")
     target = rt.binding(volume)
     current = state["current"]
     allowed = {"server_id", "host_key_sha256"} if handoff else set()
@@ -276,8 +330,13 @@ def reopen(state, volume, handoff=False):
         install_access(volume)
         rt.run("docker", "image", "load", "-i", rt.ROOT / "backend.tar", timeout=300)
     stack = rt.Stack(current["image_id"])
-    stack.start()
-    cid, db = stack.observe()
+    if stopped:
+        stack.start_database()
+        db = rt.stopped_store()
+    else:
+        stack.start()
+        cid, db = stack.observe()
+        current["container_id"] = cid
     pf.require(take(db, DB_IDS) == take(current["target"], DB_IDS)
                and db["namespace"] == state["namespace"] and pf.sha256(rt.CA.read_bytes()) == state["ca_sha256"]
                and pf.observed_format(db, "resumed store") == pf.deployment(current, "current", current["target"])
@@ -286,7 +345,10 @@ def reopen(state, volume, handoff=False):
     for record in (current, state["previous"]):
         if record:
             record["target"].update(target)
-    current.update(container_id=cid, journal_generation=secrets.token_hex(16))
+    current["journal_generation"] = secrets.token_hex(16)
     state.pop("heads", None)
     configure_backup(state["namespace"])
-    publish(state)
+    if stopped:
+        save(state, "stopped")
+    else:
+        publish(state)

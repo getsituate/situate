@@ -46,7 +46,12 @@ class RolloutTest(unittest.TestCase):
         self.enterContext(patch.object(rt, "binding", return_value=self.target))
         self.enterContext(patch.object(rollout.shutil, "disk_usage", return_value=Mock(free=3_000_000_000)))
         self.site = self.enterContext(patch.object(rt, "site", return_value=["download", "update"]))
-        self.cache = self.enterContext(patch.object(rt, "cache_image"))
+        self.archive = self.root / "backend.tar"
+        self.archive.write_bytes(b"installed")
+        self.staged = self.root / "candidate.tar"
+        self.staged.write_bytes(b"candidate")
+        self.cache = self.enterContext(patch.object(rt, "cache_image", return_value=self.staged))
+        self.enterContext(patch.object(rollout, "SUCCESS", self.root / "last-success"))
         self.backup = self.enterContext(patch.object(rollout, "configure_backup"))
         rollout.publish(self.state)
         self.req.update(expected=rollout.inspect(self.volume, "rollout"), revision=self.req["review"]["source_sha"])
@@ -67,7 +72,7 @@ class RolloutTest(unittest.TestCase):
         receiver.LOCK = self.root / "lock"
         with receiver.LOCK.open("a") as owner, patch.object(os, "geteuid", return_value=0), patch.object(os, "umask"):
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            for args in (["deploy"], ["suspend", self.volume], ["resume", self.volume, "a" * 64]):
+            for args in (["deploy"], ["fence", self.volume, rt.ingress_scope()], ["resume", self.volume, "a" * 64]):
                 with self.assertRaisesRegex(Refusal, "lock"):
                     receiver.main(args)
         self.stack.start.assert_not_called()
@@ -102,13 +107,34 @@ class RolloutTest(unittest.TestCase):
             rollout.deploy(self.req, self.volume)
         self.cache.assert_not_called()
 
-    def test_rollout_closes_admission_before_pull_and_records_predecessor(self):
-        def pull(*args):
+    def test_failed_image_staging_does_not_interrupt_the_running_service(self):
+        self.cache.side_effect = Refusal("registry")
+        with self.assertRaisesRegex(Refusal, "registry"):
+            rollout.deploy(self.req, self.volume)
+        self.stack.compose.assert_not_called()
+        self.assertEqual(rollout.read("settled"), self.state)
+        self.assertEqual(self.archive.read_bytes(), b"installed")
+        self.assertTrue(rollout.OPEN.exists())
+
+    def test_staged_image_cannot_consume_the_store_reserve(self):
+        with patch.object(rollout.shutil, "disk_usage", side_effect=[Mock(free=3_000_000_000), Mock(free=1)]):
+            with self.assertRaisesRegex(Refusal, "storage"):
+                rollout.deploy(self.req, self.volume)
+        self.assertFalse(self.staged.exists())
+        self.stack.compose.assert_not_called()
+        self.assertTrue(rollout.OPEN.exists())
+        self.assertEqual(self.archive.read_bytes(), b"installed")
+
+    def test_rollout_stages_before_closing_and_records_predecessor(self):
+        def stop(*args):
+            self.cache.assert_called_once()
+            self.assertEqual(self.archive.read_bytes(), b"installed")
             self.assertFalse(rollout.OPEN.exists())
             self.assertEqual(rollout.read("pending")["candidate"], self.req["review"]["image_ref"])
-            self.stack.compose.assert_called_once_with("stop", "gateway", "backend")
-        self.cache.side_effect = pull
+        self.stack.compose.side_effect = stop
         rollout.deploy(self.req, self.volume)
+        self.stack.compose.assert_called_once_with("stop", "gateway", "backend")
+        self.assertEqual(self.archive.read_bytes(), b"candidate")
         result = rollout.read("settled")
         self.assertTrue(rollout.OPEN.exists())
         self.assertEqual(result["current"]["container_id"], self.new_cid)
@@ -147,13 +173,14 @@ class RolloutTest(unittest.TestCase):
             with self.assertRaises(Refusal):
                 rollout.deploy(self.req, self.volume)
             self.assertFalse(rollout.OPEN.exists())
+            self.assertEqual(self.archive.read_bytes(), b"installed")
             with self.assertRaisesRegex(Refusal, "journal"):
                 rollout.deploy(self.req, self.volume)
         self.assertEqual(self.cache.call_count, 2)
 
     def test_handoff_preserves_ledger_but_rebinds_host_and_running_container(self):
         self.target.update(server_id="5001", host_key_sha256=digest("1"))
-        self.state["heads"] = "heads"
+        self.state.update(heads="heads", stay_stopped=False)
         self.stack.observe.side_effect = [(self.new_cid, self.db)]
         with patch.object(rollout, "install_access"), patch.object(rt, "run"), \
                 patch.object(rt, "container"), patch.object(rollout, "heads", return_value="heads"):
@@ -163,6 +190,62 @@ class RolloutTest(unittest.TestCase):
         self.assertEqual(result["previous"]["target"], result["current"]["target"])
         self.assertEqual(result["current"]["container_id"], self.new_cid)
         self.assertEqual(result["namespace"], self.db["namespace"])
+
+    def test_configuration_or_backup_conflict_precedes_freeze_and_shutdown(self):
+        with patch.object(rt, "run") as run:
+            with self.assertRaisesRegex(Refusal, "configuration"):
+                rollout.fence(self.volume, digest("f"))
+            run.assert_not_called()
+            for status in ("activating", "failed", "busy"):
+                self.stack.observe.side_effect = [(self.state["current"]["container_id"], self.db)]
+                run.return_value = status
+                with (self.root / "transfer.lock").open("a") as owner:
+                    if status == "busy":
+                        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with self.assertRaisesRegex(Refusal, "backup"):
+                        rollout.fence(self.volume, rt.ingress_scope())
+                self.assertEqual(rollout.read("settled"), self.state)
+                self.assertTrue(rollout.OPEN.exists())
+                self.assertTrue(all(call.args[1] in ("show", "is-active") for call in run.call_args_list))
+            self.stack.compose.assert_not_called()
+
+    def test_transfer_lock_covers_publication_freeze_and_suspension(self):
+        def assert_locked(*args):
+            with (self.root / "transfer.lock").open("a") as backup, self.assertRaises(BlockingIOError):
+                fcntl.flock(backup, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def run(*args):
+            if args[-1] == "freeze":
+                assert_locked()
+            return "inactive"
+
+        with patch.object(rt, "run", side_effect=run) as commands, \
+                patch.object(rollout, "suspend", side_effect=assert_locked) as suspend:
+            rollout.fence(self.volume, rt.ingress_scope())
+            commands.assert_called_with("/usr/local/lib/situate/state.sh", "freeze")
+            suspend.assert_called_once_with(self.state)
+
+    def test_stopped_store_survives_boot_and_handoff_until_explicit_start(self):
+        rollout.close()
+        rollout.save(self.state, "stopped")
+        with patch.object(rt, "stopped_store", return_value=self.db), patch.object(rt, "run"), \
+                patch.object(rt, "container"), patch.object(rollout, "heads", return_value="heads"), \
+                patch.object(rollout, "install_access"), patch.object(rollout, "suspended_token", return_value="token"), \
+                patch("builtins.print"):
+            rollout.reopen(rollout.read("stopped"), self.volume)
+            self.assertTrue(rollout.inspect(self.volume, "rollout")["paused"])
+            rollout.suspend(rollout.check(self.volume))
+            self.target.update(server_id="5001", host_key_sha256=digest("1"))
+            rollout.reopen(rollout.read("suspended"), self.volume, handoff=True)
+            self.assertEqual(rollout.check(self.volume)["operation"], "stopped")
+            self.assertEqual(self.stack.start_database.call_count, 2)
+            self.assertEqual(self.backup.call_count, 2)
+            self.stack.start.assert_not_called()
+            self.assertFalse(rollout.OPEN.exists())
+            self.stack.observe.side_effect = [(self.new_cid, self.db)]
+            rollout.reopen(rollout.read("stopped"), self.volume, activate=True)
+            self.stack.start.assert_called_once_with()
+            self.assertTrue(rollout.OPEN.is_file())
 
     def test_monitor_reports_capacity_and_missed_backups(self):
         volume = self.root / "volume-id"
@@ -295,6 +378,10 @@ class DeliveryTest(unittest.TestCase):
                                      {"target": self.status["target"]})["needed"], "true")
         with self.assertRaises(Refusal):
             deploy.plan(dict(self.env, BACKEND_ACTION="rollback"), dict(self.status, previous=None))
+
+    def test_paused_service_cannot_trigger_an_image_build(self):
+        self.assertEqual(deploy.plan(self.env, dict(self.status, paused=True))["needed"], "false")
+        self.execute.assert_not_called()
 
     def test_same_run_evidence_and_selected_store_are_required_before_writing(self):
         self.execute.side_effect = [base64.b64decode(self.req["manifest"]), self.env["GITHUB_SHA"].encode()]

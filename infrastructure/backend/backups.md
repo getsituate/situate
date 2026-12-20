@@ -39,7 +39,7 @@ Check the new object with independent read access and rehearse a restore. In an 
 
 A failed run triggers the [Slack alert](situate-backup-alert.service). If the host, timer or network is down, no alert may arrive. Check the newest verified object's age independently each day. Investigate missing backups before the last good copy expires. Check both unit journals and reconcile the bucket before repeating an interrupted upload.
 
-Schedule a host handoff outside the backup window. Suspension disables the timers and refuses to move the store during an active or failed backup. Verify the same store and repeat the first-run checks on the replacement. Never run both timers against the same store.
+Schedule a host handoff outside the backup window. The backup service and host transfer take the same exclusive lock. An active or failed backup blocks the handoff before publication freezes or the backend shuts down. Reconcile any failed upload first. Verify the same store and repeat the first-run checks on the replacement. Never run both timers against the same store.
 
 ## Rehearse recovery
 

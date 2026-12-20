@@ -136,8 +136,9 @@ class BackupTest(unittest.TestCase):
         timer = (HERE / "situate-backup.timer").read_text()
         self.assertIn("OnCalendar=*-*-* 02:15:00 UTC", timer)
         self.assertIn("Persistent=true", timer)
-        self.assertIn("OnFailure=situate-backup-alert.service",
-                      (HERE / "situate-backup.service").read_text())
+        service = (HERE / "situate-backup.service").read_text()
+        self.assertIn("OnFailure=situate-backup-alert.service", service)
+        self.assertIn("ExecStart=/usr/bin/flock -n /var/lib/situate-backup/transfer.lock ", service)
         self.assertIn("backup.py notify", (HERE / "situate-backup-alert.service").read_text())
         rule, = json.loads((HERE / "backup-lifecycle.json").read_text())["Rules"]
         self.assertEqual(rule["Status"], "Enabled")
