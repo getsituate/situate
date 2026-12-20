@@ -1247,6 +1247,9 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
         fullInventory &&
         state.status === "ready" &&
         state.actionError === null &&
+        // Bundle verification can recover without a change to the inventory revision.
+        inventory?.bundledGmailAvailable !== null &&
+        inventory?.bundledGoogleAvailable !== null &&
         inventory?.plugins.every((plugin) => plugin.revision && !plugin.error)
           ? inventory.revision
           : null;

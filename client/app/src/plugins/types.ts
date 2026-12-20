@@ -40,8 +40,8 @@ export interface InstalledPlugin {
 }
 export interface PluginList {
   platform?: "macos" | "ios" | "windows";
-  bundledGmailAvailable?: boolean;
-  bundledGoogleAvailable?: boolean;
+  bundledGmailAvailable?: boolean | null;
+  bundledGoogleAvailable?: boolean | null;
   plugins: InstalledPlugin[];
   revision: string | null;
 }

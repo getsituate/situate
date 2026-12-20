@@ -2619,6 +2619,7 @@ fn capture_catalog(
     let verified = |id: &str| {
         crate::gmail::Connection::for_plugin(id).is_some_and(|connection| {
             crate::gmail::installation::bundled_platform_override(connection, root, &listing)
+                == Some(true)
         })
     };
     let supported = supported_plugins(&listing, verified);

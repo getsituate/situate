@@ -66,9 +66,9 @@ pub enum Reply {
         listing: Listing,
         platform: &'static str,
         #[serde(rename = "bundledGmailAvailable")]
-        bundled_gmail_available: bool,
+        bundled_gmail_available: Option<bool>,
         #[serde(rename = "bundledGoogleAvailable")]
-        bundled_google_available: bool,
+        bundled_google_available: Option<bool>,
     },
     Load(Box<Sources>),
     Check {

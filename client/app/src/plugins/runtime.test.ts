@@ -945,6 +945,43 @@ describe("plugin UI runtime", () => {
     );
   });
 
+  it.each([
+    ["windows", "situate-gmail", "bundledGmailAvailable"],
+    ["ios", "situate-google", "bundledGoogleAvailable"],
+  ])(
+    "retries an unreadable %s bundle without a revision change",
+    async (platform, id, flag) => {
+      definitions = [definition(id, [], ["macos"])];
+      const native = mocks.invoke.getMockImplementation()!;
+      let available: boolean | null = null;
+      mocks.invoke.mockImplementation(async (command, args) => {
+        if (command !== "plugin_runtime" || args.request.operation !== "list")
+          return native(command, args);
+        if (args.request.knownRevision) return { unchanged: true };
+        return {
+          ...(await native(command, args)),
+          platform,
+          [flag]: available,
+        };
+      });
+      const { runtime } = setup();
+      await runtime.ready;
+      expect(hosts.has(id)).toBe(false);
+
+      available = true;
+      await runtime.synchronizeInventory();
+      expect(hosts.has(id)).toBe(true);
+      mocks.invoke.mockClear();
+      await runtime.synchronizeInventory();
+      expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith(
+        "plugin_runtime",
+        expect.objectContaining({
+          request: { operation: "list", knownRevision: "inventory" },
+        }),
+      );
+    },
+  );
+
   it("keeps unchanged inventory cheap and reuses a changed poll for refresh", async () => {
     const { runtime } = setup();
     await runtime.ready;
