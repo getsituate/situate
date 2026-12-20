@@ -1,23 +1,24 @@
-//! Send synthetic verification emails to a local Mailpit SMTP port.
+//! Send synthetic messages to local Mailpit or export their MIME source.
 use std::{env, time::Duration};
 
 use lettre::{SmtpTransport, Transport};
 use situate_backend::account::CodeEmail;
 
 fn main() {
-    let port = env::args()
+    let target = env::args()
         .nth(1)
-        .and_then(|port| port.parse().ok())
-        .expect("usage: cargo run --example preview_emails -- <local SMTP port>");
-    let mailpit = SmtpTransport::builder_dangerous("127.0.0.1")
-        .port(port)
-        .timeout(Some(Duration::from_secs(3)))
-        .build();
-    for (purpose, code) in [
-        (CodeEmail::DeleteAccount, "619204"),
-        (CodeEmail::DeleteCopy, "758139"),
-        (CodeEmail::Restart, "372581"),
-        (CodeEmail::SignIn, "012345"),
+        .expect("expected a local SMTP port or --json");
+    let mailpit = (target != "--json").then(|| {
+        SmtpTransport::builder_dangerous("127.0.0.1")
+            .port(target.parse().expect("invalid local SMTP port"))
+            .timeout(Some(Duration::from_secs(3)))
+            .build()
+    });
+    for (name, purpose, code) in [
+        ("delete-account", CodeEmail::DeleteAccount, "619204"),
+        ("delete-copy", CodeEmail::DeleteCopy, "758139"),
+        ("restart", CodeEmail::Restart, "372581"),
+        ("sign-in", CodeEmail::SignIn, "012345"),
     ] {
         let Ok(message) = purpose.message(
             "sync@example.test".parse().unwrap(),
@@ -26,6 +27,16 @@ fn main() {
         ) else {
             panic!("invalid preview message");
         };
-        mailpit.send(&message).expect("local SMTP delivery failed");
+        if let Some(transport) = &mailpit {
+            transport
+                .send(&message)
+                .expect("local SMTP delivery failed");
+        } else {
+            let source = String::from_utf8(message.formatted()).expect("UTF-8 email");
+            println!(
+                "{}",
+                serde_json::json!({ "name": name, "code": code, "source": source })
+            );
+        }
     }
 }

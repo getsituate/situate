@@ -542,8 +542,12 @@ test("verification jobs depend on planning and aggregate every selected receipt"
   }
 });
 
-test("failed PR browser checks publish the app screenshot comparison report", () => {
+test("failed PR browser checks publish app and email screenshot comparisons", () => {
   const browser = job(read("verify"), "browser");
+  assert.match(
+    browser,
+    /if: failure\(\)\n\s+uses: actions\/upload-artifact@[^\n]+\n\s+with:\n\s+name: email-visual-report\n\s+path: test-results\/email-visual\//,
+  );
   assert.match(
     browser,
     /if: failure\(\)\n\s+uses: actions\/upload-artifact@[^\n]+\n\s+with:\n\s+name: app-visual-report\n\s+path: client\/test-results\/visual-report\//,

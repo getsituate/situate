@@ -55,7 +55,9 @@ export function prerequisites(
         .map((entry) =>
           selectImagePlatform(lock, {
             arch,
-            visual: entry.id === "client-visual",
+            visual: ["client-visual", "backend-email-visual"].includes(
+              entry.id,
+            ),
           }),
         ),
     );

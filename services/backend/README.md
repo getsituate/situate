@@ -71,6 +71,12 @@ With a standalone Mailpit SMTP listener on `127.0.0.1:1025`, run `cargo run --lo
 
 Open each message in Mailpit and compare the HTML, text and HTML Check results against [the email client support tiers](../../docs/architecture/09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc). The default score includes clients outside those tiers.
 
+### Compare verification email screenshots
+
+From the repository root, run `node tools/test.mjs --suite backend-email-visual`. The locked Linux/amd64 container renders all four synthetic messages in Chromium at 320 and 800 pixels, in light and dark mode. The test reads the HTML and inline images from the generated MIME messages without sending mail. It does not need a running Mailpit instance.
+
+Open `test-results/email-visual/html/index.html` to compare expected and actual images. On a failed PR check, download the `email-visual-report` artifact. For an intentional change, run `python3 tools/pipeline-container.py email update` locally, review the changed PNGs in `services/backend/visual/baselines/`, and rerun the comparison before committing them.
+
 ### Deliver codes to a real inbox
 
 For an intentional delivery test, set `SITUATE_SYNC_LOCAL_SMTP_FILE` to the absolute path of a private JSON file when launching `./dev.sh` or `local-stack.sh`. Keep the file outside the repository with mode `0600`. It must contain these fields:

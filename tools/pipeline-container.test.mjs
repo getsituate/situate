@@ -99,6 +99,33 @@ print(json.dumps(platforms))`);
   ]);
 });
 
+test("email comparisons pin AMD64 and CI cannot replace their references", (t) => {
+  const request = join(fixture(t), "suites.json");
+  writeFileSync(
+    request,
+    JSON.stringify({ suiteIds: ["backend-email-visual"] }),
+  );
+  const result = python(`platforms=[]
+class SelectedPlatform(Exception): pass
+def capture(lock, arch=None):
+    platforms.append(arch)
+    raise SelectedPlatform
+try:
+    m.main(['email', 'update'], {'CI': 'true'})
+except ValueError as error:
+    assert 'Update email baselines locally' in str(error)
+else:
+    raise AssertionError('CI accepted a baseline update')
+m.image_platform = capture
+for args in (['email', 'update'], ['email', 'check'], ['suites', ${JSON.stringify(request)}, 'result.json']):
+    try:
+        m.main(args, {})
+    except SelectedPlatform:
+        pass
+print(json.dumps(platforms))`);
+  assert.deepEqual(result, ["x86_64", "x86_64", "x86_64"]);
+});
+
 test("tool containers isolate dependencies and credentials and retain their owner identity", (t) => {
   const root = fixture(t);
   writeFileSync(join(root, ".env"), "PRIVATE_SYNTHETIC_INPUT=fixture");

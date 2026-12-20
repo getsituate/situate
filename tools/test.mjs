@@ -329,6 +329,18 @@ export function suiteInventory(files, host = process.platform) {
       "../../../test-results/sync-protocol-target",
     ],
   );
+  node(
+    "backend-email-visual",
+    "backend",
+    "browser",
+    [
+      "client/node_modules/@playwright/test/cli.js",
+      "test",
+      "--config",
+      "services/backend/visual/playwright.config.mjs",
+    ],
+    ["services/backend/visual/emails.spec.mjs"],
+  );
   add("backend-docker", "backend", "integration", "services/backend", "bash", [
     "docker-smoke.sh",
   ]);
@@ -851,6 +863,7 @@ export function suiteInventory(files, host = process.platform) {
         "client-browser-webkit-smoke",
         "client-browser-msedge",
         "client-visual",
+        "backend-email-visual",
         "client-visual-fixture",
         "client-native",
         "client-native-compatibility",
@@ -875,6 +888,7 @@ export function suiteInventory(files, host = process.platform) {
       [
         "client-executor-integration",
         "client-visual",
+        "backend-email-visual",
         "requirements-browser",
       ].includes(suite.id)
     )

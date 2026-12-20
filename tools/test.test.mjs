@@ -139,6 +139,7 @@ test("supported selection separates diagnostics from unavailable native hosts", 
     "client-workshop-clippy",
     "client-browser-webkit",
     "client-visual",
+    "backend-email-visual",
     "client-visual-fixture",
     "workshop-chromium",
     "workshop-webkit",
@@ -1282,6 +1283,13 @@ test("container requests preserve scoped formatting, generated coverage and expl
       createPlan({ suite: ["client-visual"], platform: "linux" }, directory),
       "client-visual",
     ],
+    [
+      createPlan(
+        { suite: ["backend-email-visual"], platform: "linux" },
+        directory,
+      ),
+      "backend-email-visual",
+    ],
   ]) {
     const selected = plan.suites.find((suite) => suite.id === id);
     const report = await runContainerPlan(
@@ -1298,7 +1306,7 @@ test("container requests preserve scoped formatting, generated coverage and expl
               request.profile === profile,
             ]),
           );
-          const reconstructed = createPlan(
+          const inventory = createPlan(
             {
               ...flags,
               extended: request.scope === "extended",
@@ -1307,7 +1315,10 @@ test("container requests preserve scoped formatting, generated coverage and expl
               platform: "linux",
             },
             directory,
-          ).suites.filter((entry) => request.suiteIds.includes(entry.id));
+          );
+          const reconstructed = inventory.suites.filter((entry) =>
+            request.suiteIds.includes(entry.id),
+          );
           assert.equal(reconstructed.length, 1);
           assert.deepEqual(reconstructed[0].args, selected.args);
           assert.equal(Object.hasOwn(request, "args"), false);
@@ -1321,7 +1332,7 @@ test("container requests preserve scoped formatting, generated coverage and expl
           writeFileSync(
             suite.args[3],
             JSON.stringify({
-              profile: request.profile,
+              profile: inventory.profile,
               status: "passed",
               results: [{ id, status: "passed", exitCode: 0, durationMs: 1 }],
             }),
