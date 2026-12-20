@@ -106,6 +106,7 @@ struct Session {
     window: String,
     files: Arc<super::files::Session>,
     operations: Arc<Mutex<u64>>,
+    plugin_catalog: Arc<Mutex<situate_core::plugins::runtime::Catalog>>,
     #[cfg(target_os = "macos")]
     local_changes: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(target_os = "macos")]
@@ -121,6 +122,7 @@ impl Session {
     fn restart_storage(&mut self, _app: &tauri::AppHandle) {
         self.files = Default::default();
         self.operations = Default::default();
+        self.plugin_catalog = Default::default();
         #[cfg(target_os = "macos")]
         {
             self.chat_trees = Default::default();
@@ -160,6 +162,15 @@ impl AuthorizationSession {
     #[cfg(target_os = "macos")]
     pub(crate) fn generation(&self) -> SessionGeneration {
         SessionGeneration(Arc::downgrade(&self.0.operations))
+    }
+
+    pub(crate) fn plugin_catalog(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, situate_core::plugins::runtime::Catalog>, String> {
+        self.0
+            .plugin_catalog
+            .lock()
+            .map_err(|_| "native.plugins.unavailable".into())
     }
 
     pub(crate) fn identity(&self) -> usize {
@@ -279,6 +290,7 @@ impl AuthorizationSession {
             window: "main".into(),
             files: Arc::new(super::files::Session::default()),
             operations: Arc::new(Mutex::new(0)),
+            plugin_catalog: Default::default(),
             #[cfg(target_os = "macos")]
             local_changes: Default::default(),
             #[cfg(target_os = "macos")]
@@ -1296,6 +1308,7 @@ fn open_selected(
         files,
         operations,
         model_check,
+        plugin_catalog: Default::default(),
         navigation,
         preparation,
         location,
@@ -2693,6 +2706,7 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
                     diagnostic_identity: None,
                     window: (*window).to_owned(),
                     files: Arc::new(crate::files::Session::default()),
+                    plugin_catalog: Default::default(),
                     operations: Arc::new(Mutex::new(0)),
                     #[cfg(target_os = "macos")]
                     local_changes: Default::default(),
@@ -2954,6 +2968,7 @@ mod scope_tests {
             chat_trees: Default::default(),
             operations: Arc::new(Mutex::new(0)),
             model_check: Default::default(),
+            plugin_catalog: Default::default(),
             navigation: Default::default(),
             preparation: None,
         }

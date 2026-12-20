@@ -217,8 +217,15 @@ pub(super) struct Reader {
     _projection: Option<tempfile::TempDir>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HISTORY_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Reader {
     pub fn open(root: &Path, id: &str, revision: &str) -> Result<Self, String> {
+        #[cfg(test)]
+        HISTORY_OPENS.set(HISTORY_OPENS.get() + 1);
         let package = history_path(root, id)?;
         let store = RevisionReader::open(&package.join("code"), &package.join(".situate"))
             .map_err(|e| e.to_string())?;

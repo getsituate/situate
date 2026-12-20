@@ -64,14 +64,10 @@ pub(crate) fn admit(
     }
     crate::workspaces::with_retained_session(app, window, authorization, |location| {
         let root = crate::files::local_root(app, location)?.ok_or(super::ERROR)?;
-        super::authorize_plugin(
-            &root,
-            plugin,
-            crate::plugin_recovery::blocked(app, scope, plugin),
-        )?;
+
         let lease = crate::plugin_actions::lease_request(
             app,
-            scope,
+            authorization,
             &root,
             plugin,
             revisions,

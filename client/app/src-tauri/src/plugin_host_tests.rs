@@ -681,13 +681,17 @@ fn closed_scopes_release_handles_and_cancel_requests_without_exhausting_capacity
 #[test]
 fn recovery_and_disabled_plugins_are_denied_before_operations() {
     let root = temp();
-    assert_eq!(
-        authorize_plugin(root.path(), "demo", true).unwrap_err(),
-        "native.plugins.recoveryBlocked"
-    );
     std::fs::create_dir(root.path().join(".situate")).unwrap();
     assert_eq!(
-        authorize_plugin(root.path(), "demo", false).unwrap_err(),
+        situate_core::plugins::runtime::Catalog::default()
+            .active_revisions(root.path(), "demo", |_| true)
+            .unwrap_err(),
+        "native.plugins.recoveryBlocked"
+    );
+    assert_eq!(
+        situate_core::plugins::runtime::Catalog::default()
+            .active_revisions(root.path(), "demo", |_| false)
+            .unwrap_err(),
         "native.plugins.disabled"
     );
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
@@ -823,6 +827,25 @@ fn file_queries_recheck_session_lifecycle_and_cancellation_after_work() {
         .unwrap_err(),
         CANCELLED
     );
+}
+
+#[test]
+fn exact_edits_require_a_workspace_path_and_an_explicit_revision() {
+    let valid = json!({"operation":"edit","path":"notes.md","expectedRevision":"rev",
+        "edits":[{"oldText":"old","newText":"new"}]});
+    assert!(matches!(
+        serde_json::from_value::<Request>(valid.clone()),
+        Ok(Request::Edit { .. })
+    ));
+    for (field, value) in [
+        ("expectedRevision", Value::Null),
+        ("area", json!("config")),
+        ("edits", json!([{"oldText":"a"}])),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[field] = value;
+        assert!(serde_json::from_value::<Request>(invalid).is_err());
+    }
 }
 
 #[test]

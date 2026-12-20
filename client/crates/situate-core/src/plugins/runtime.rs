@@ -1,6 +1,7 @@
 use super::*;
 use crate::ai_storage::Storage;
 use sha1collisiondetection::Sha1CD;
+use std::{collections::HashMap, sync::Arc};
 
 pub(super) const FILE: &str = "plugin-state.json";
 const MAX_STATE: u64 = 64 * 1024;
@@ -150,6 +151,14 @@ fn read_local(
         .map(|dir| folder::read(&dir, folder::STATE))
         .transpose()?
         .flatten();
+    decode_local(id, incarnation, bytes)
+}
+
+fn decode_local(
+    id: &str,
+    incarnation: String,
+    bytes: Option<Vec<u8>>,
+) -> Result<LocalState, String> {
     let (state, _) = decode(bytes.as_deref())?;
     if bytes.is_some()
         && (state.plugins.len() != 1
@@ -429,9 +438,11 @@ pub(super) fn retained(root: &Path) -> Result<(State, Option<String>), String> {
         .transpose()?
         .flatten();
     let (state, revision) = decode(bytes.as_deref())?;
+    let mut checked = HashSet::new();
     for id in folder::owners(root)? {
         let local = local_state(root, &id)?;
         if let Some(attempt) = local.state.publication
+            && checked.insert(attempt.clone())
             && publication::status(root, &attempt)?.status
                 != publication::PublicationStatus::Published
         {
@@ -441,16 +452,45 @@ pub(super) fn retained(root: &Path) -> Result<(State, Option<String>), String> {
     Ok((state, revision))
 }
 
-fn has_pending_publication(root: &Path, snapshot: &Snapshot) -> bool {
-    snapshot
-        .plugins
-        .values()
-        .filter_map(|local| local.as_ref().ok())
-        .filter_map(|local| local.state.publication.as_ref())
-        .any(|attempt| {
-            publication::status(root, attempt)
-                .is_ok_and(|record| record.status != publication::PublicationStatus::Published)
-        })
+// A group publication writes the same attempt to every owner. Reading its
+// evidence already checks all owners, so do it once per snapshot, never across snapshots.
+#[derive(Default)]
+struct Publications<'a> {
+    pending: bool,
+    errors: HashMap<&'a str, Option<String>>,
+}
+
+impl<'a> Publications<'a> {
+    fn inspect(root: &Path, snapshot: &'a Snapshot) -> Self {
+        let mut checks = Self::default();
+        for local in snapshot.plugins.values().flatten() {
+            if let Some(attempt) = local.state.publication.as_deref() {
+                checks.errors.entry(attempt).or_insert_with(|| {
+                    match publication::status(root, attempt) {
+                        Ok(record) => {
+                            checks.pending |=
+                                record.status != publication::PublicationStatus::Published;
+                            None
+                        }
+                        Err(error) => Some(error),
+                    }
+                });
+            }
+        }
+        checks
+    }
+
+    fn check(&self, local: &LocalState) -> Result<(), String> {
+        if self.pending {
+            return Err("native.plugins.stateOutcomeUnknown".into());
+        }
+        if let Some(id) = local.state.publication.as_deref()
+            && let Some(error) = &self.errors[id]
+        {
+            return Err(error.clone());
+        }
+        Ok(())
+    }
 }
 
 pub fn list(root: &Path) -> Result<Listing, String> {
@@ -465,25 +505,129 @@ pub fn list(root: &Path) -> Result<Listing, String> {
 /// Inspects the inventory without initializing or migrating plugin state.
 /// `None` means the caller must prepare legacy state under its write admission.
 pub fn inspect(root: &Path) -> Result<Option<Listing>, String> {
-    let packages = super::list(root).map_err(|error| error.to_string())?;
-    let snapshot = match storage(root) {
-        Ok(Some(store)) => match read_installed_snapshot(root, &store) {
-            Ok(Some(snapshot)) => Ok(snapshot),
-            Ok(None) => return Ok(None),
-            Err(error) => Err(error),
-        },
-        Ok(None) => assemble_snapshot(Default::default()),
-        Err(error) => Err(error),
-    };
-    let listing = list_snapshot(root, packages, snapshot.as_ref())?;
-    if listing
-        .plugins
-        .iter()
-        .any(|entry| entry.error.as_deref() == Some("native.content.store.busy"))
-    {
-        return Err("native.plugins.stateBusy".into());
+    Catalog::default().inspect(root)
+}
+
+/// One session's immutable source revisions. Activation, publication and
+/// installation identity are read afresh, never inferred from cached code.
+#[derive(Default)]
+pub struct Catalog {
+    pinned: HashMap<String, (sources::PackageRevision, Arc<Sources>)>,
+}
+
+impl Catalog {
+    pub fn source(&self, package: &sources::PackageRevision) -> Option<Arc<Sources>> {
+        self.pinned
+            .get(&package.plugin_id)
+            .filter(|(key, _)| key == package)
+            .map(|(_, source)| source.clone())
     }
-    Ok((!has_unpinned_sources(&listing)).then_some(listing))
+
+    /// A matching state digest alone cannot vouch for unpinned sources or
+    /// publication evidence, which can change without rewriting that state.
+    pub fn unchanged(&self, root: &Path, revision: &str) -> Result<bool, String> {
+        let Some(store) = storage(root)? else {
+            return Ok(false);
+        };
+        let Some(snapshot) = read_installed_snapshot(root, &store)? else {
+            return Ok(false);
+        };
+        if decode(snapshot.bytes.as_deref())?.1.as_deref() != Some(revision) {
+            return Ok(false);
+        }
+        let publications = Publications::inspect(root, &snapshot);
+        Ok(snapshot.plugins.iter().all(|(id, local)| {
+            let Ok(local) = local else { return false };
+            publications.check(local).is_ok()
+                && self.pinned.get(id).is_some_and(|(key, _)| {
+                    key.incarnation.as_ref() == Some(&local.incarnation)
+                        && local
+                            .state
+                            .plugins
+                            .first()
+                            .and_then(|entry| entry.revision.as_ref())
+                            == Some(&key.revision)
+                })
+        }))
+    }
+
+    pub fn inspect(&mut self, root: &Path) -> Result<Option<Listing>, String> {
+        let snapshot = match storage(root) {
+            Ok(Some(store)) => match read_installed_snapshot(root, &store) {
+                Ok(Some(snapshot)) => Ok(snapshot),
+                Ok(None) => return Ok(None),
+                Err(error) => Err(error),
+            },
+            Ok(None) => assemble_snapshot(Default::default()),
+            Err(error) => Err(error),
+        };
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                return list_snapshot(
+                    root,
+                    super::list(root).map_err(|e| e.to_string())?,
+                    Err(&error),
+                )
+                .map(Some);
+            }
+        };
+        let packages = snapshot
+            .plugins
+            .iter()
+            .map(|(id, local)| {
+                let pinned = local.as_ref().is_ok_and(|s| {
+                    s.state
+                        .plugins
+                        .first()
+                        .is_some_and(|p| p.revision.is_some())
+                });
+                let mut summary = PluginSummary {
+                    id: id.clone(),
+                    manifest: None,
+                    error: None,
+                    revision: None,
+                };
+                if !pinned {
+                    match super::validate(root, id) {
+                        Ok(manifest) => summary.manifest = Some(manifest),
+                        Err(error) => summary.error = Some(error.to_string()),
+                    }
+                }
+                summary
+            })
+            .collect();
+        let mut retained = HashMap::new();
+        let mut budget = 32 * 1024 * 1024usize;
+        let listing = list_with(root, packages, Ok(&snapshot), |package| {
+            let source = match self.source(package) {
+                Some(source) => source,
+                None => Arc::new(sources::at_revision(root, package)?),
+            };
+            let size = source
+                .service_entry
+                .iter()
+                .chain(&source.ui_entry)
+                .chain(source.modules.values())
+                .map(String::len)
+                .sum::<usize>()
+                + source.skills.iter().map(|s| s.text.len()).sum::<usize>();
+            if let Some(left) = budget.checked_sub(size) {
+                budget = left;
+                retained.insert(package.plugin_id.clone(), (package.clone(), source.clone()));
+            }
+            Ok(source.manifest.clone())
+        })?;
+        self.pinned = retained;
+        if listing
+            .plugins
+            .iter()
+            .any(|entry| entry.error.as_deref() == Some("native.content.store.busy"))
+        {
+            return Err("native.plugins.stateBusy".into());
+        }
+        Ok((!has_unpinned_sources(&listing)).then_some(listing))
+    }
 }
 
 pub fn inspect_revision(root: &Path) -> Result<Option<String>, String> {
@@ -499,9 +643,16 @@ fn read_installed_snapshot(root: &Path, store: &Storage) -> Result<Option<Snapsh
         return Ok(None);
     }
     let mut plugins = std::collections::BTreeMap::new();
-    for id in folder::owners(root)? {
+    let Some(inventory) = inventory(root).map_err(|e| e.to_string())? else {
+        return assemble_snapshot(plugins).map(Some);
+    };
+    let activation = device_activation::local_root(root)?;
+    for id in package_ids(&inventory).map_err(|e| e.to_string())? {
         let local = (|| {
-            let plugin = folder::plugin(root, &id)?;
+            if !valid_id(&id) {
+                return Err(PluginError::InvalidPath.to_string());
+            }
+            let plugin = child(&inventory, &id).map_err(|e| e.to_string())?;
             let Some(marker) =
                 optional_child(&plugin, ".runtime").map_err(|error| error.to_string())?
             else {
@@ -513,7 +664,14 @@ fn read_installed_snapshot(root: &Path, store: &Storage) -> Result<Option<Snapsh
                 }
                 return Ok(None);
             };
-            read_local(root, &id, &marker, identity).map(Some)
+            let bytes = match activation.as_ref() {
+                Some(dir) => device_activation::owner(dir, &id, &identity, false)?
+                    .map(|dir| folder::read(&dir, folder::STATE))
+                    .transpose()?
+                    .flatten(),
+                None => folder::read(&marker, folder::STATE)?,
+            };
+            decode_local(&id, identity, bytes).map(Some)
         })();
         plugins.insert(
             id,
@@ -532,14 +690,26 @@ fn list_snapshot(
     packages: Vec<PluginSummary>,
     snapshot: Result<&Snapshot, &String>,
 ) -> Result<Listing, String> {
+    list_with(root, packages, snapshot, |package| {
+        sources::at_revision(root, package).map(|s| s.manifest)
+    })
+}
+
+fn list_with(
+    root: &Path,
+    packages: Vec<PluginSummary>,
+    snapshot: Result<&Snapshot, &String>,
+    mut pinned_manifest: impl FnMut(&sources::PackageRevision) -> Result<PluginManifest, String>,
+) -> Result<Listing, String> {
     let revision = snapshot
         .ok()
         .map(|snapshot| decode(snapshot.bytes.as_deref()))
         .transpose()?
         .and_then(|(_, revision)| revision);
-    let pending_publication = snapshot
+    let publications = snapshot
         .ok()
-        .is_some_and(|snapshot| has_pending_publication(root, snapshot));
+        .map(|snapshot| Publications::inspect(root, snapshot))
+        .unwrap_or_default();
     let plugins = packages
         .into_iter()
         .map(|package| {
@@ -553,17 +723,7 @@ fn list_snapshot(
             });
             let (incarnation, retained, state_error) = match local {
                 Ok(local) => {
-                    let error = local.state.publication.as_ref().and_then(|attempt| {
-                        match publication::status(root, attempt) {
-                            Ok(record)
-                                if record.status == publication::PublicationStatus::Published =>
-                            {
-                                None
-                            }
-                            Ok(_) => Some("native.plugins.stateOutcomeUnknown".into()),
-                            Err(error) => Some(error),
-                        }
-                    });
+                    let error = publications.check(local).err();
                     (
                         Some(local.incarnation.clone()),
                         local.state.plugins.first(),
@@ -574,22 +734,19 @@ fn list_snapshot(
             };
             let pinned = retained.and_then(|entry| entry.revision.clone());
             let (manifest, mut error) = if let Some(revision) = &pinned {
-                match sources::at_revision(
-                    root,
-                    &sources::PackageRevision {
-                        incarnation: incarnation.clone(),
-                        plugin_id: package.id.clone(),
-                        revision: revision.clone(),
-                    },
-                ) {
-                    Ok(source) => (Some(source.manifest), None),
+                match pinned_manifest(&sources::PackageRevision {
+                    incarnation: incarnation.clone(),
+                    plugin_id: package.id.clone(),
+                    revision: revision.clone(),
+                }) {
+                    Ok(manifest) => (Some(manifest), None),
                     Err(error) => (None, Some(error)),
                 }
             } else {
                 (package.manifest, package.error)
             };
             error = state_error.or(error);
-            if pending_publication {
+            if publications.pending {
                 error = Some("native.plugins.stateOutcomeUnknown".into());
             }
             let required_app_version = manifest
@@ -801,25 +958,66 @@ pub fn check_enabled(root: &Path, id: &str) -> Result<(), String> {
     .require_compatible_app()
 }
 
+impl Catalog {
+    /// Resolve only the pinned manifests reachable from this action. The installation
+    /// snapshot still covers all owners: an unfinished group publication blocks admission.
+    pub fn active_revisions(
+        &self,
+        root: &Path,
+        plugin: &str,
+        blocked: impl Fn(&str) -> bool,
+    ) -> Result<HashMap<String, Option<String>>, String> {
+        let store = storage(root)?.ok_or("native.plugins.disabled")?;
+        let snapshot = read_installed_snapshot(root, &store)?.ok_or(CONFLICT)?;
+        let publications = Publications::inspect(root, &snapshot);
+        let mut active = HashMap::new();
+        let mut pending = vec![plugin.to_owned()];
+        while let Some(id) = pending.pop() {
+            if active.contains_key(&id) {
+                continue;
+            }
+            if blocked(&id) {
+                return Err("native.plugins.recoveryBlocked".into());
+            }
+            let state = selected(&publications, &snapshot, &id)?;
+            let revision = state.revision.ok_or(CONFLICT)?;
+            let package = sources::PackageRevision {
+                plugin_id: id.clone(),
+                revision: revision.clone(),
+                incarnation: state.incarnation,
+            };
+            let manifest = match self.source(&package) {
+                Some(source) => source.manifest.clone(),
+                None => sources::at_revision(root, &package)?.manifest,
+            };
+            manifest.require_compatible_app()?;
+            pending.extend(manifest.dependencies.unwrap_or_default());
+            active.insert(id, Some(revision));
+        }
+        Ok(active)
+    }
+}
+
 fn enabled_state(root: &Path, id: &str) -> Result<EnabledState, String> {
     let Some(store) = storage(root)? else {
         return Err("native.plugins.disabled".into());
     };
     let snapshot = read_snapshot(root, &store)?;
-    if has_pending_publication(root, &snapshot) {
-        return Err("native.plugins.stateOutcomeUnknown".into());
-    }
+    selected(&Publications::inspect(root, &snapshot), &snapshot, id)
+}
+
+fn selected(
+    publications: &Publications<'_>,
+    snapshot: &Snapshot,
+    id: &str,
+) -> Result<EnabledState, String> {
     let local = snapshot
         .plugins
         .get(id)
         .ok_or("native.plugins.disabled")?
         .as_ref()
         .map_err(Clone::clone)?;
-    if let Some(attempt) = &local.state.publication
-        && publication::status(root, attempt)?.status != publication::PublicationStatus::Published
-    {
-        return Err("native.plugins.stateOutcomeUnknown".into());
-    }
+    publications.check(local)?;
     local
         .state
         .plugins
@@ -1111,6 +1309,10 @@ fn save_result(result: Result<bool, String>) -> Result<(), String> {
         Err(_) => Err("native.plugins.stateSaveFailed".into()),
     }
 }
+
+#[cfg(test)]
+#[path = "runtime_performance.rs"]
+mod performance;
 
 #[cfg(test)]
 #[path = "runtime_tests.rs"]

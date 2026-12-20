@@ -20,6 +20,50 @@ it("exposes only the registered view and check members, including nested groups"
   expect(service).not.toHaveProperty("chat");
 });
 
+it("returns the saved workspace version without a follow-up read and scopes edits to files", async () => {
+  const saved = {
+    isError: true,
+    change: {
+      path: "notes.md",
+      before: "a",
+      after: "b",
+      beforeRevision: "r1",
+      afterRevision: "r2",
+    },
+    generatedTaskIds: [],
+    historyRevision: null,
+    warning: "history",
+  };
+  const request = vi.fn().mockResolvedValue(saved);
+  const host = createInvocationContext(
+    "view",
+    new AbortController().signal,
+    request,
+    vi.fn(),
+  );
+  const edit = {
+    path: "notes.md",
+    expectedRevision: "r1",
+    edits: [{ oldText: "a", newText: "b" }],
+  };
+  expect(await host.files.edit(edit)).toEqual(saved);
+  expect(request).toHaveBeenCalledExactlyOnceWith({
+    operation: "edit",
+    ...edit,
+  });
+  expect(host.config).not.toHaveProperty("edit");
+  expect(host.data).not.toHaveProperty("edit");
+  request.mockClear();
+  expect(await host.files.write("notes.md", "b", "r1")).toEqual(saved);
+  expect(request).toHaveBeenCalledExactlyOnceWith({
+    operation: "write",
+    area: "files",
+    path: "notes.md",
+    text: "b",
+    expectedRevision: "r1",
+  });
+});
+
 it("streams a slow OAuth download through MIME into a single SMTP submission", async () => {
   vi.useFakeTimers();
   try {

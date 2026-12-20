@@ -6,7 +6,7 @@ Before writing or changing plugin code, read `read_plugin_development` with `res
 
 For external access, reuse or create a connection. Put chat tools, skills and views in a separate plugin using its declared exports. Build and check both packages here if needed.
 
-When changing a view or its text, read `read_plugin_design` resources `visual-direction` and `voice`; use `components` for shared controls. Prioritize the user's content and next action. When asked to create a theme or change Situate's own appearance, read `read_plugin_design` with `resource: "themes"`. Return the theme from the UI entry for Settings → Appearance → Theme. Leave selection to the user.
+When changing a view or its text, read `read_plugin_design` resources `visual-direction` and `voice`; use `components` for shared controls. Prioritize the user's content and next action. Follow the responsive view guidance in `package` for loading and saving. Show feedback immediately, but confirm success only after the operation succeeds. When asked to create a theme or change Situate's own appearance, read `read_plugin_design` with `resource: "themes"`. Return the theme from the UI entry for Settings → Appearance → Theme. Leave selection to the user.
 
 Read `read_plugin_development` with `resource: "checks"` before checking or activating. Test changes and affected consumers with synthetic data. For UI changes, capture and inspect the main flow and relevant alternate states, including narrow layouts. Fix issues and rerun affected checks. Activate the exact passed check and report changes, verification limits and activation status.
 

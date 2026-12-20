@@ -4,6 +4,8 @@ import type {
   PluginChatStart,
   PluginHttpRequest,
   PluginProcessRequest,
+  PluginWriteResult,
+  PluginWorkspaceFiles,
 } from "./types";
 import { binaryNetwork } from "./network";
 import { managedConnections } from "./managed-connections";
@@ -54,7 +56,7 @@ export function createInvocationContext(
     signal.throwIfAborted();
     return request(value) as Promise<T>;
   };
-  const files = (area: string) =>
+  const files = <T = unknown>(area: string) =>
     Object.freeze({
       read: (path: string) =>
         call<{ text: string; revision: string }>({
@@ -63,7 +65,7 @@ export function createInvocationContext(
           path,
         }),
       write: (path: string, text: string, expectedRevision: string | null) =>
-        call<string>({
+        call<T>({
           operation: "write",
           area,
           path,
@@ -86,7 +88,18 @@ export function createInvocationContext(
     },
     ai: createPluginAi((request) => call({ operation: "ai", request })),
     files: {
-      ...files("files"),
+      ...files<PluginWriteResult>("files"),
+      edit: ({
+        path,
+        expectedRevision,
+        edits,
+      }: Parameters<PluginWorkspaceFiles["edit"]>[0]) =>
+        call<PluginWriteResult>({
+          operation: "edit",
+          path,
+          expectedRevision,
+          edits,
+        }),
       list: (query = {}) => call({ operation: "filesList", query }),
       search: (query: unknown) => call({ operation: "filesSearch", query }),
       readMany: (paths: string[]) =>

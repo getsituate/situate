@@ -767,6 +767,33 @@ fn generation() -> Generation {
 }
 
 #[test]
+fn view_generations_require_the_captured_dependency_versions_and_installations() {
+    let mut origin = generation();
+    let mut dependency = generation();
+    dependency.plugin_id = "provider".into();
+    origin
+        .revisions
+        .insert("provider".into(), dependency.revision.clone());
+    origin
+        .incarnations
+        .insert("provider".into(), dependency.incarnation.clone());
+    assert!(ready_generation(&dependency, &origin));
+    dependency.test_id = Some("trial".into());
+    assert!(!ready_generation(&dependency, &origin));
+    dependency.test_id = None;
+    dependency
+        .revisions
+        .insert("transitive".into(), Some("old".into()));
+    assert!(!ready_generation(&dependency, &origin));
+    dependency.revisions.clear();
+    dependency.incarnation = "replacement".into();
+    assert!(!ready_generation(&dependency, &origin));
+    dependency.incarnation = "captured-incarnation".into();
+    dependency.revoked.store(true, Ordering::Release);
+    assert!(!ready_generation(&dependency, &origin));
+}
+
+#[test]
 fn factory_failure_retains_its_sanitized_cause_before_generic_revocation() {
     let generation = generation();
     generation
@@ -1039,6 +1066,7 @@ pub(super) fn invocation() -> Invocation {
         check_owner: "demo".into(),
         protocols: protocols::Protocols::new(false),
         network: network::Network::default(),
+        host: Default::default(),
         operation_gate: tokio::sync::Mutex::new(()),
         ledger: tokio::sync::Mutex::new(None),
         action: Mutex::new(None),
@@ -1204,6 +1232,7 @@ fn manual_invocation() -> (tempfile::TempDir, Invocation) {
         check_owner: "demo".into(),
         protocols: protocols::Protocols::new(false),
         network: network::Network::default(),
+        host: Default::default(),
         operation_gate: tokio::sync::Mutex::new(()),
         ledger: tokio::sync::Mutex::new(Some(ManualLedger {
             store,
@@ -1219,6 +1248,51 @@ fn manual_invocation() -> (tempfile::TempDir, Invocation) {
     };
     (directory, invocation)
 }
+#[test]
+fn local_reads_share_the_next_receipt_but_failures_and_effects_are_durable_before_reply() {
+    tauri::async_runtime::block_on(async {
+        let (_directory, invocation) = manual_invocation();
+        let store = invocation
+            .ledger
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .store
+            .clone();
+        let read = json!({"operation":"read","area":"files"});
+        let success = json!({"success":true,"uncertain":false});
+        for _ in 0..8 {
+            observe_manual(&invocation, &read, success.clone())
+                .await
+                .unwrap();
+        }
+        assert_eq!(store.load(&invocation.id).unwrap().revision(), 0);
+        observe_manual(&invocation, &json!({"operation":"edit"}), success.clone())
+            .await
+            .unwrap();
+        let saved = store.load(&invocation.id).unwrap();
+        assert_eq!(saved.revision(), 1);
+        assert_eq!(saved.observations().len(), 9);
+        observe_manual(
+            &invocation,
+            &read,
+            json!({"success":false,"uncertain":false}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(store.load(&invocation.id).unwrap().revision(), 2);
+        observe_manual(&invocation, &read, success).await.unwrap();
+        invocation.state.lock().unwrap().terminal =
+            Some(Terminal::Result(json!({"isError":false})));
+        finalize_manual(&invocation).await.unwrap();
+        let completed = store.load(&invocation.id).unwrap();
+        assert_eq!(completed.status(), ActionStatus::Completed);
+        assert_eq!(completed.revision(), 3);
+        assert_eq!(completed.observations().len(), 11);
+    });
+}
+
 #[test]
 fn concurrent_manual_finalizers_commit_one_terminal_revision() {
     tauri::async_runtime::block_on(async {

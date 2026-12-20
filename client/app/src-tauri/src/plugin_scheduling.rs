@@ -16,7 +16,7 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Listener, Manager};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -26,6 +26,7 @@ const INVALID: &str = "native.scheduling.invalidSelection";
 const ALREADY_RUNNING: &str = "native.scheduling.alreadyRunning";
 const CHANGED: &str = "native.scheduling.changed";
 const EVENT: &str = "plug-in-schedules-changed";
+const RECONCILE_MS: i64 = 30_000;
 pub(crate) const SUPPORTED: bool = cfg!(any(desktop, target_os = "ios"));
 type Result<T> = std::result::Result<T, String>;
 
@@ -399,8 +400,10 @@ fn claim(
     device: &Device,
     opened: &AtomicI64,
     available_through: Option<i64>,
-) -> Result<()> {
+) -> Result<i64> {
     let state = context.app.state::<Scheduling>();
+    // Reconcile changes made outside this process even when no work is due.
+    let mut next_scan = now().saturating_add(RECONCILE_MS);
     let mut known = KnownSchedules::new();
     let mut updated = false;
     let stream = Stream::scheduled(device.id);
@@ -473,6 +476,9 @@ fn claim(
                     continue;
                 };
                 let cursor = cursor(&schedule, &progress, since);
+                if let Some(next) = schedule.rule.next(cursor) {
+                    next_scan = next_scan.min(next);
+                }
                 let Some(due) = scheduling::due(
                     &schedule.rule,
                     &schedule.definition.catch_up,
@@ -529,7 +535,7 @@ fn claim(
     if updated {
         changed(context);
     }
-    Ok(())
+    Ok(next_scan)
 }
 
 fn assigned_since(schedule: &Schedule, id: Uuid) -> Option<i64> {
@@ -607,7 +613,7 @@ pub(crate) fn stop_affected(
     }
 }
 
-async fn scan(context: Context, opened: Arc<AtomicI64>) -> Result<()> {
+async fn scan(context: Context, opened: Arc<AtomicI64>) -> Result<i64> {
     #[cfg(target_os = "ios")]
     let before = tauri_plugin_executor_platform::scheduling_window(&context.app)
         .await
@@ -645,34 +651,61 @@ async fn scan(context: Context, opened: Arc<AtomicI64>) -> Result<()> {
 
 struct SessionScan {
     identity: usize,
+    next: Arc<AtomicI64>,
+    observed: i64,
     opened: Arc<AtomicI64>,
     task: Option<tauri::async_runtime::JoinHandle<()>>,
+}
+
+impl SessionScan {
+    fn due(&mut self, now: i64, changes: i64) -> bool {
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|task| !task.inner().is_finished())
+            || (self.observed == changes && now < self.next.load(Ordering::Acquire))
+        {
+            return false;
+        }
+        self.observed = changes;
+        true
+    }
 }
 
 pub(crate) fn start(app: tauri::AppHandle) {
     if !SUPPORTED {
         return;
     }
+    let changes = Arc::new(AtomicI64::default());
+    for event in [EVENT, "plugin-executor-updated", "plugin-recovery-changed"] {
+        let changes = changes.clone();
+        app.listen_any(event, move |_| {
+            changes.fetch_add(1, Ordering::Relaxed);
+        });
+    }
     tauri::async_runtime::spawn(async move {
         let mut sessions = HashMap::new();
-        #[cfg(not(target_os = "ios"))]
         let mut last_tick = now();
         loop {
             let open = crate::workspaces::scheduling_sessions(&app);
             sessions.retain(|scope, _: &mut SessionScan| {
                 open.iter().any(|(current, _, _)| current == scope)
             });
-            #[cfg(not(target_os = "ios"))]
             let resumed = {
                 let at = now();
-                let resumed = (at - last_tick > 5_000).then_some(at);
+                let resumed = (at - last_tick > 5_000 || at < last_tick).then_some(at);
                 last_tick = at;
                 resumed
             };
+            if resumed.is_some() {
+                changes.fetch_add(1, Ordering::Relaxed);
+            }
             for (scope, window, authorization) in open {
                 let identity = authorization.identity();
                 let new_scan = || SessionScan {
                     identity,
+                    next: Arc::default(),
+                    observed: 0,
                     opened: Arc::new(AtomicI64::new(authorization.opened_at())),
                     task: None,
                 };
@@ -684,13 +717,10 @@ pub(crate) fn start(app: tauri::AppHandle) {
                 if let Some(at) = resumed {
                     session.opened.store(at, Ordering::Relaxed);
                 }
-                if session
-                    .task
-                    .as_ref()
-                    .is_some_and(|task| !task.inner().is_finished())
-                {
+                if !session.due(last_tick, changes.load(Ordering::Relaxed)) {
                     continue;
                 }
+                let next = session.next.clone();
                 let opened = session.opened.clone();
                 let context = Context {
                     app: app.clone(),
@@ -699,8 +729,12 @@ pub(crate) fn start(app: tauri::AppHandle) {
                     authorization,
                 };
                 let task = tauri::async_runtime::spawn(async move {
-                    if scan(context.clone(), opened).await.is_err()
-                        && let Ok(mut known) = context.app.state::<Scheduling>().known.lock()
+                    if let Ok(deadline) = scan(context.clone(), opened).await {
+                        next.store(deadline, Ordering::Release);
+                        return;
+                    }
+                    next.store(0, Ordering::Release);
+                    if let Ok(mut known) = context.app.state::<Scheduling>().known.lock()
                         && known.remove(&context.scope).is_some()
                     {
                         changed(&context);
@@ -1003,6 +1037,27 @@ pub(crate) async fn plugin_schedules(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_ticks_do_not_rescan_before_a_deadline_or_change() {
+        let mut session = SessionScan {
+            identity: 1,
+            next: Arc::default(),
+            observed: 0,
+            opened: Arc::default(),
+            task: None,
+        };
+        assert!(session.due(0, 0));
+        session.next.store(RECONCILE_MS, Ordering::Release);
+        for tick in (1_000..RECONCILE_MS).step_by(1_000) {
+            assert!(!session.due(tick, 0));
+        }
+        assert!(session.due(RECONCILE_MS, 0));
+        session.next.store(RECONCILE_MS + 8_000, Ordering::Release);
+        assert!(session.due(RECONCILE_MS + 1_000, 1));
+        assert!(!session.due(RECONCILE_MS + 2_000, 1));
+        assert!(session.due(RECONCILE_MS + 8_000, 1));
+    }
 
     fn definition() -> Definition {
         serde_json::from_value(serde_json::json!({

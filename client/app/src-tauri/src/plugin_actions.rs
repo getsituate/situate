@@ -145,31 +145,6 @@ fn validate_incarnations(
     Ok(())
 }
 
-fn current_revisions(required: &HashSet<String>, listing: Value) -> Result<Revisions, String> {
-    #[derive(Deserialize)]
-    struct Listing {
-        plugins: Vec<Summary>,
-    }
-    #[derive(Deserialize)]
-    struct Summary {
-        id: String,
-        enabled: bool,
-        #[serde(default)]
-        revision: Option<String>,
-    }
-    let listing: Listing = serde_json::from_value(listing).map_err(|_| UNAVAILABLE)?;
-    let active: HashMap<_, _> = listing
-        .plugins
-        .into_iter()
-        .filter(|plugin| plugin.enabled && required.contains(&plugin.id))
-        .map(|plugin| (plugin.id, plugin.revision))
-        .collect();
-    if active.len() != required.len() {
-        return Err("native.plugins.stateConflict".into());
-    }
-    Ok(active)
-}
-
 fn validate_captured(revisions: Option<&Revisions>, active: &Revisions) -> Result<(), String> {
     if match revisions {
         Some(revisions) => revisions != active,
@@ -178,50 +153,6 @@ fn validate_captured(revisions: Option<&Revisions>, active: &Revisions) -> Resul
         return Err("native.plugins.stateConflict".into());
     }
     Ok(())
-}
-
-#[cfg(test)]
-fn validate_revisions(
-    required: &HashSet<String>,
-    revisions: Option<&Revisions>,
-    listing: Value,
-) -> Result<(), String> {
-    validate_captured(revisions, &current_revisions(required, listing)?)
-}
-
-fn active_revisions(
-    root: &std::path::Path,
-    plugin: &str,
-    blocked: impl Fn(&str) -> bool,
-) -> Result<Revisions, String> {
-    let required = required_closure(plugin, |id| {
-        if blocked(id) {
-            return Err("native.plugins.recoveryBlocked".into());
-        }
-        let sources = situate_core::plugins::runtime::load(root, id)?;
-        serde_json::to_value(sources.manifest).map_err(|_| UNAVAILABLE.into())
-    })?;
-    let listing = situate_core::plugins::runtime::list(root)?;
-    current_revisions(
-        &required,
-        serde_json::to_value(listing).map_err(|_| UNAVAILABLE)?,
-    )
-}
-
-pub(crate) fn capture_host(
-    app: &tauri::AppHandle,
-    scope: &str,
-    root: &std::path::Path,
-    plugin: &str,
-    revisions: Option<&Revisions>,
-    incarnations: Option<&Incarnations>,
-) -> Result<Revisions, String> {
-    let captured = active_revisions(root, plugin, |id| {
-        crate::plugin_recovery::blocked(app, scope, id)
-    })?;
-    validate_captured(revisions, &captured)?;
-    validate_incarnations(incarnations, &current_incarnations(root, &captured)?)?;
-    Ok(captured)
 }
 
 pub(crate) fn capture_revisions(
@@ -302,9 +233,11 @@ pub(crate) fn begin_native_at_root(
     let scope = authorization.workspace_id();
     let state = app.state::<Actions>().scope(scope)?;
     let id = state.begin(plugin, window, authorization.clone(), || {
-        let current = active_revisions(root, plugin, |id| {
-            crate::plugin_recovery::blocked(app, scope, id)
-        })?;
+        let current = authorization
+            .plugin_catalog()?
+            .active_revisions(root, plugin, |id| {
+                crate::plugin_recovery::blocked(app, scope, id)
+            })?;
         validate_captured(Some(revisions), &current)?;
         validate_incarnations(Some(incarnations), &current_incarnations(root, &current)?)?;
         Ok(current.into_keys().collect())
@@ -332,16 +265,19 @@ impl Drop for RequestLease {
 
 pub(crate) fn lease_request(
     app: &tauri::AppHandle,
-    scope: &str,
+    authorization: &crate::workspaces::AuthorizationSession,
     root: &std::path::Path,
     plugin: &str,
     captured: &Revisions,
     incarnations: &Incarnations,
 ) -> Result<RequestLease, String> {
+    let scope = authorization.workspace_id();
     app.state::<Actions>().scope(scope)?.request(|| {
-        let current = active_revisions(root, plugin, |id| {
-            crate::plugin_recovery::blocked(app, scope, id)
-        })?;
+        let current = authorization
+            .plugin_catalog()?
+            .active_revisions(root, plugin, |id| {
+                crate::plugin_recovery::blocked(app, scope, id)
+            })?;
         validate_captured(Some(captured), &current)?;
         validate_incarnations(Some(incarnations), &current_incarnations(root, &current)?)?;
         Ok(current.into_keys().collect())

@@ -747,7 +747,14 @@ mod tests {
         let Reply::List {
             bundled_gmail_available,
             ..
-        } = dispatch(root, false, Request::List {}).unwrap()
+        } = dispatch(
+            root,
+            false,
+            Request::List {
+                known_revision: None,
+            },
+        )
+        .unwrap()
         else {
             panic!("expected plugin runtime inventory");
         };

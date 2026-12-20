@@ -268,17 +268,11 @@ fn active_manifest_errors_never_admit_partial_dependency_closure() {
 
 #[test]
 fn revisions_must_match_exact_active_closure_including_provider() {
-    let required = ids(&["consumer", "connection"]);
-    let listing = json!({"plugins": [
-        {"id":"consumer", "enabled":true, "revision":"root-same"},
-        {"id":"connection", "enabled":true, "revision":"provider-new"},
-        {"id":"unrelated", "enabled":true, "revision":"ignored"}
-    ]});
     let current = HashMap::from([
         ("consumer".into(), Some("root-same".into())),
         ("connection".into(), Some("provider-new".into())),
     ]);
-    validate_revisions(&required, Some(&current), listing.clone()).unwrap();
+    validate_captured(Some(&current), &current).unwrap();
     let mut stale = current.clone();
     stale.insert("connection".into(), Some("provider-old".into()));
     let mut missing = current.clone();
@@ -287,7 +281,7 @@ fn revisions_must_match_exact_active_closure_including_provider() {
     extra.insert("unrelated".into(), Some("ignored".into()));
     for revisions in [None, Some(stale), Some(missing), Some(extra)] {
         assert_eq!(
-            validate_revisions(&required, revisions.as_ref(), listing.clone()),
+            validate_captured(revisions.as_ref(), &current),
             Err("native.plugins.stateConflict".into())
         );
     }
@@ -295,21 +289,13 @@ fn revisions_must_match_exact_active_closure_including_provider() {
 
 #[test]
 fn omitted_revisions_are_allowed_only_for_entirely_legacy_closure() {
-    let required = ids(&["consumer", "connection"]);
-    let legacy = json!({"plugins": [
-        {"id":"consumer", "enabled":true},
-        {"id":"connection", "enabled":true, "revision":null}
-    ]});
-    validate_revisions(&required, None, legacy.clone()).unwrap();
-    let explicit = HashMap::from([("consumer".into(), None), ("connection".into(), None)]);
-    validate_revisions(&required, Some(&explicit), legacy.clone()).unwrap();
+    let legacy = HashMap::from([("consumer".into(), None), ("connection".into(), None)]);
+    validate_captured(None, &legacy).unwrap();
+    validate_captured(Some(&legacy), &legacy).unwrap();
     let mut mixed = legacy.clone();
-    mixed["plugins"][1]["revision"] = json!("published");
-    assert!(validate_revisions(&required, None, mixed.clone()).is_err());
-    assert!(validate_revisions(&required, Some(&explicit), mixed).is_err());
-    let mut disabled = legacy;
-    disabled["plugins"][1]["enabled"] = json!(false);
-    assert!(validate_revisions(&required, None, disabled).is_err());
+    mixed.insert("connection".into(), Some("published".into()));
+    assert!(validate_captured(None, &mixed).is_err());
+    assert!(validate_captured(Some(&legacy), &mixed).is_err());
 }
 
 #[tokio::test]
@@ -320,15 +306,11 @@ async fn revision_conflict_does_not_leave_an_inflight_action() {
         "first",
         crate::workspaces::AuthorizationSession::for_test(),
         || {
-            let required = ids(&["consumer"]);
-            validate_revisions(
-                &required,
+            validate_captured(
                 None,
-                json!({"plugins":[
-                    {"id":"consumer", "enabled":true, "revision":"published"}
-                ]}),
+                &HashMap::from([("consumer".into(), Some("published".into()))]),
             )?;
-            Ok(required)
+            Ok(ids(&["consumer"]))
         },
     );
     assert_eq!(result, Err("native.plugins.stateConflict".into()));
@@ -730,7 +712,9 @@ fn captured_actions_and_hosts_reject_an_identical_code_reinstallation() {
     std::fs::create_dir(root.join(".situate")).unwrap();
     install(root, "sample", &[]);
     runtime::prepare(root).unwrap();
-    let captured = active_revisions(root, "sample", |_| false).unwrap();
+    let mut catalog = runtime::Catalog::default();
+    catalog.inspect(root).unwrap().unwrap();
+    let captured = catalog.active_revisions(root, "sample", |_| false).unwrap();
     let incarnations = current_incarnations(root, &captured).unwrap();
     let history = root.join(".situate/plugins/sample/.situate/history.git");
     let saved_history = root.join("saved-history.git");
@@ -740,7 +724,7 @@ fn captured_actions_and_hosts_reject_an_identical_code_reinstallation() {
     std::fs::remove_dir_all(&history).unwrap();
     std::fs::rename(&saved_history, &history).unwrap();
     runtime::prepare(root).unwrap();
-    let current = active_revisions(root, "sample", |_| false).unwrap();
+    let current = catalog.active_revisions(root, "sample", |_| false).unwrap();
     let identities = current_incarnations(root, &current).unwrap();
     assert_eq!(captured, current);
     assert_ne!(incarnations, identities);
@@ -776,7 +760,11 @@ async fn publication_admits_only_current_host_closure_and_blocks_service_roots()
     install(root, "consumer", &["connection"]);
     situate_core::plugins::runtime::prepare(root).unwrap();
     let scope = Arc::new(Scope::default());
-    let captured = active_revisions(root, "consumer", |_| false).unwrap();
+    let mut catalog = situate_core::plugins::runtime::Catalog::default();
+    catalog.inspect(root).unwrap().unwrap();
+    let captured = catalog
+        .active_revisions(root, "consumer", |_| false)
+        .unwrap();
     assert!(captured.values().all(Option::is_some));
     validate_captured(Some(&captured), &captured).unwrap();
     let provider = sources::read(root, "connection", "entry.js").unwrap();
@@ -795,7 +783,9 @@ async fn publication_admits_only_current_host_closure_and_blocks_service_roots()
     let outcome = publication::publish(root, &selected, &checked, &[]).unwrap();
     assert_eq!(outcome.status, publication::PublicationStatus::Published);
     held.published().unwrap();
-    let current = active_revisions(root, "consumer", |_| false).unwrap();
+    let current = catalog
+        .active_revisions(root, "consumer", |_| false)
+        .unwrap();
     assert!(validate_captured(None, &current).is_err());
     assert!(
         scope
@@ -834,11 +824,11 @@ async fn publication_admits_only_current_host_closure_and_blocks_service_roots()
     );
     assert_eq!(staged, Err(BUSY.into()));
     assert_eq!(
-        active_revisions(root, "consumer", |id| id == "connection"),
+        catalog.active_revisions(root, "consumer", |id| id == "connection"),
         Err("native.plugins.recoveryBlocked".into())
     );
     assert_eq!(
-        active_revisions(root, "consumer", |_| true),
+        catalog.active_revisions(root, "consumer", |_| true),
         Err("native.plugins.recoveryBlocked".into())
     );
     drop(held);

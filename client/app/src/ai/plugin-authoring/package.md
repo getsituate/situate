@@ -39,6 +39,16 @@ uiEntry default-exports function defineUI({vue,ui,navigation,service:{invoke},de
 
 Views are {id,title:()=>string,icon,component,reveal?}; settings is one such definition, not an array. Prefix IDs with the pluginId and a colon. Set icon to a supported Situate icon name, such as folder, calendar, tasks, notes, chat or settings. component is a Vue component, not a path. Use supplied vue.defineComponent/h/ref/reactive/computed/watch/lifecycle hooks or templates and ui.Situate* components. Components receive workspaceId/workspaceName/embedded/target/presentation and emit presentation/navigate. reveal(contentId,revision?) returns serializable presentation state. Restoring presentation must not perform actions. navigation.open takes a semantic target such as {kind:"view",viewId:pluginId+":main"}; navigation.reveal resolves content. Dispose owned presentation resources. Ordinary Vue views retain their hang/restart limitation; a stoppable service Worker does not make Vue rendering independently stoppable.
 
+### Responsive views
+
+Keep registration cheap. Load the first useful page when the view opens and defer optional details until requested. Filter in the service and return only the fields needed to render or update the view. Preserve relationships to hidden records when filtering. Keep existing content usable during refresh and ignore stale responses.
+
+For many files, scope `context.files.list` to the relevant folders and extensions. Reuse unchanged results in a bounded service cache keyed by path and change token. Invalidate deleted entries and dependent results. Batch cache misses with `readMany`. A token is only a freshness hint; use the file revision for writes.
+
+For reversible changes, show the desired state immediately and mark it pending. Keep confirmed state and newer intent separate. Serialize writes to the same file using the latest confirmed revision; leave unrelated items usable. Track pending work outside the mounted component. Use stable IDs, not row positions. For irreversible actions, show progress and wait for confirmation. Never merge or replay independent actions such as sends.
+
+For a small, unambiguous text change, use `context.files.edit` if available. After a workspace file save, update affected records from `change.after` and `change.afterRevision` instead of reloading the collection. Report a save warning without repeating the write. On definite failure, restore confirmed state without discarding newer input. If the result is uncertain, read back the authoritative state before deciding what remains to do. Surface unresolved errors and keep recovery available.
+
 ## Minimal entries
 
 `service.js` (declare `greeting` in the manifest's `exports`):

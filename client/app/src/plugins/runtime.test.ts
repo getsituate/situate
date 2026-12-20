@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   listen: vi.fn(),
   unlisten: vi.fn(),
   importModule: vi.fn(),
+  loadHostModules: vi.fn(async () => ({ vue: { h: "synthetic-vue" }, ui: {} })),
   link: vi.fn(),
   disposeModule: vi.fn(),
   recovery: false,
@@ -29,7 +30,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 vi.mock("./module", () => ({
   importPluginModule: mocks.importModule,
-  loadHostModules: async () => ({ vue: { h: "synthetic-vue" }, ui: {} }),
+  loadHostModules: mocks.loadHostModules,
 }));
 vi.mock("./module-source", () => ({ createPluginModule: mocks.link }));
 vi.mock("./manual-persistence", () => ({
@@ -921,6 +922,49 @@ describe("plugin UI runtime", () => {
     expect(runtime.getToolDescriptors()).toEqual([descriptor]);
   });
 
+  it("shares host modules across views and invokes a loaded service without refreshing", async () => {
+    definitions = Array.from({ length: 16 }, (_, i) =>
+      definition(`sample-${i}`),
+    );
+    const { runtime } = setup();
+    await runtime.ready;
+    expect(hosts.size).toBe(16);
+    expect(mocks.loadHostModules).toHaveBeenCalledOnce();
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    mocks.invoke.mockClear();
+    const result = await hosts.get("sample-0")!.service.invoke("run", {});
+    expect(result).toEqual({ done: {} });
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith(
+      "plugin_executor",
+      expect.objectContaining({
+        request: expect.objectContaining({
+          operation: "invoke",
+          generation: 7,
+        }),
+      }),
+    );
+  });
+
+  it("keeps unchanged inventory cheap and reuses a changed poll for refresh", async () => {
+    const { runtime } = setup();
+    await runtime.ready;
+    mocks.invoke.mockClear();
+    mocks.invoke.mockResolvedValueOnce({ unchanged: true });
+    await runtime.synchronizeInventory();
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith(
+      "plugin_runtime",
+      expect.objectContaining({
+        request: { operation: "list", knownRevision: "inventory" },
+      }),
+    );
+    expect(hosts.get("demo")).toBeDefined();
+    mocks.invoke.mockClear();
+    definitions = [];
+    await runtime.synchronizeInventory();
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    expect(runtime.state.plugins).toEqual([]);
+  });
+
   it("does not invalidate loaded plugins while a source writer holds the history", async () => {
     const { runtime } = setup();
     await runtime.ready;
@@ -1257,6 +1301,26 @@ describe("plugin UI runtime", () => {
     const stopped = mocks.invoke.mock.calls.length;
     callback({ payload: { scope: "scope", pluginIds: ["demo"] } });
     expect(mocks.invoke).toHaveBeenCalledTimes(stopped);
+  });
+
+  it("reconciles an unrelated revision observed during a group refresh", async () => {
+    definitions = [definition(), definition("other")];
+    const { runtime } = setup();
+    await runtime.ready;
+    definitions[1].revision = "r2";
+    definitions[1].generation = 8;
+    await runtime.refreshGroup(["demo"]);
+    mocks.invoke.mockClear();
+    await runtime.synchronizeInventory();
+    expect(mocks.invoke).toHaveBeenNthCalledWith(
+      1,
+      "plugin_runtime",
+      expect.objectContaining({ request: { operation: "list" } }),
+    );
+    expect(
+      runtime.state.plugins.find((plugin) => plugin.id === "other")?.revision,
+    ).toBe("r2");
+    runtime.dispose();
   });
 
   it("keeps failed publication local and retries the unconfirmed inventory on reconciliation", async () => {

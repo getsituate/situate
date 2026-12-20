@@ -1,6 +1,8 @@
 import { expect, test } from "vitest";
 import { pluginDevelopmentInstructions } from "./plugin-development-instructions";
 import template from "./plugin-development-instructions.md?raw";
+import authoring from "./plugin-authoring/package.md?raw";
+import checks from "./plugin-authoring/checks.md?raw";
 
 test("the shared prompt has one starting-context substitution", () => {
   expect(template.match(/\{\{starting_context\}\}/g)).toHaveLength(1);
@@ -14,6 +16,15 @@ test("the shared prompt has one starting-context substitution", () => {
   expect(selected).toContain("Starting context: sample.");
   expect(selected).not.toContain("No starting plugin is selected.");
   expect(selected).not.toContain("{{starting_context}}");
+});
+
+test("view authoring connects immediate feedback to revision-safe saves and checks", () => {
+  const prompt = pluginDevelopmentInstructions({ version: 2 });
+  expect(prompt).toContain("responsive view guidance in `package`");
+  expect(authoring).toContain("### Responsive views");
+  expect(authoring).toContain("Serialize writes to the same file");
+  expect(authoring).toContain("ignore stale responses");
+  expect(checks).toContain("Verify the stored result");
 });
 
 test("authoring defers technical contracts to the matching task", () => {

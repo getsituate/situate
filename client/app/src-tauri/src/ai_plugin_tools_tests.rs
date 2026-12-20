@@ -321,6 +321,7 @@ fn sdk_index_lists_topics_and_exact_lookup_returns_their_contract() {
     for (resource, topic) in [
         ("sdk-view", "host.chat.openDraft"),
         ("sdk-service", "context.files.readMany"),
+        ("sdk-service", "context.files.edit"),
         ("sdk-service", "context.network.request"),
         ("sdk-service", "context.connections.resume"),
         ("sdk-service", "context.http.request"),
