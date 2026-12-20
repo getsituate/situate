@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstat, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { lstat, readFile, rename } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -13,6 +13,7 @@ import {
   materializeUpgradeWorkspace,
   upgradeNoteAfter,
   verifyUpgradeWorkspace,
+  writeUpgradeRegistry,
 } from "./upgrade-workspace-fixture.mjs";
 import { upgradeWorkspaceJourney } from "./upgrade-workspace-journey.mjs";
 
@@ -32,27 +33,8 @@ export async function runUpgradeSmoke(executable, { signal, timeout }) {
   )
     throw new Error("Legacy workspace smoke ownership mismatch.");
   const workspace = materializeUpgradeWorkspace(root);
-  // A folder without the predecessor's local registration is a copy, not
-  // evidence that the user enabled its plugin on this installation.
-  const handle = await realpath(workspace);
   const registry = join(root, "upgrade-registry.tmp");
-  await writeFile(
-    registry,
-    JSON.stringify({
-      version: 1,
-      known: [
-        {
-          id: `path:${handle}`,
-          name: "Upgrade workspace",
-          handle,
-          display: handle,
-          kind: "path",
-        },
-      ],
-      restore: [],
-    }),
-    { flag: "wx", mode: 0o600 },
-  );
+  writeUpgradeRegistry(registry, workspace);
   // Earlier journeys can leave their own registry in the isolated profile.
   await rename(registry, join(root, "workspaces-v1.json"));
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
