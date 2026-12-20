@@ -86,6 +86,42 @@ fn publish(storage: &Storage, name: &str, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 impl Storage {
+    // Standalone envelopes predate the profile's connection manifest. Keep them
+    // recoverable without selecting a provider from an imported directory.
+    pub(crate) fn retire_workspace_credentials(&self) -> Result<(), String> {
+        for (name, limit) in [
+            (FILE, 262_144),
+            (KEY_TRANSITION, 262_144),
+            ("ai-settings.json", 65_536),
+            ("chat-model.json", 4096),
+        ] {
+            let Some(bytes) = self.read_named(name, limit)? else {
+                continue;
+            };
+            let directory =
+                ConversationDevice::directory(&self.location, &self.dir)?.ok_or(ERROR)?;
+            let archived = format!("legacy-{name}");
+            match Self::read_in(&directory, &archived, limit)? {
+                Some(existing) if existing != bytes => return Err(INVALID.into()),
+                Some(_) => crate::durable_storage::sync_directory(&directory).map_err(|_| ERROR)?,
+                None => {
+                    let temporary = format!("{}.tmp", uuid::Uuid::new_v4());
+                    if !Self::replace_in(&directory, &archived, &temporary, &bytes)? {
+                        return Err(ERROR.into());
+                    }
+                }
+            }
+            if Self::read_in(&directory, &archived, limit)?.as_ref() != Some(&bytes)
+                || self.read_named(name, limit)?.as_ref() != Some(&bytes)
+            {
+                return Err(INVALID.into());
+            }
+            self.dir.remove_file(name).map_err(|_| ERROR)?;
+            crate::durable_storage::sync_directory(&self.dir).map_err(|_| ERROR)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn lock_device_credentials(&self) -> Result<StorageLock, String> {
         let manifest = match self.connection_manifest()? {
             Some(manifest) => manifest,

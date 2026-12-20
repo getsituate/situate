@@ -15,7 +15,7 @@ Use the preferred terms below consistently. Keep code identifiers, UI labels and
 |An individual step performed by an agent or plugin, such as a tool invocation. An action is distinct from a stored <<glossary-task,task>> and from the <<glossary-user-request,user request>> it serves. Exact execution granularity and tracking of nested actions remain open.
 
 |[[glossary-active-revision-map]]Active Revision Map
-|The workspace record selecting the immutable code revision used for each active plugin. Grouped activation replaces the affected selections together; editable source and a successful <<glossary-check-receipt,check receipt>> do not themselves change active revisions.
+|The device-local record selecting the immutable code revision used for each active plugin in a workspace. Grouped activation replaces the affected selections together; editable source and a successful <<glossary-check-receipt,check receipt>> do not themselves change active revisions.
 
 |[[glossary-agent]]Agent
 |The execution logic that uses a <<glossary-model,model>> and <<glossary-tool,tools>> to handle work. Rig supplies the native agent library; the model itself is not the agent, and Situate's Agent Integration supplies workspace-scoped tools, persistence and model access.
@@ -147,10 +147,10 @@ Use the preferred terms below consistently. Keep code identifiers, UI labels and
 |A workspace-owned extension using JavaScript and supported host interfaces, optionally contributing views, tools, exports and triggers. Integration and workflow are roles, not mutually exclusive plugin types. Installed plugins are trusted code, not isolated adversaries.
 
 |[[glossary-plugin-change-set]]Plugin Change Set
-|Related changes across one or more plugins that are checked, activated and rolled back together, even across separate code repositories. <<glossary-stage-activate,Activation>> waits for affected running actions to finish; <<glossary-rollback,rollback>> preserves later independent edits and exposes conflicts.
+|Related changes across one or more plugins that are checked, activated and rolled back together, even across independent plugin histories. <<glossary-stage-activate,Activation>> waits for affected running actions to finish; <<glossary-rollback,rollback>> preserves later independent edits and exposes conflicts.
 
 |[[glossary-plugin-code-history]]Plugin Code History
-|The separate Git-backed history of one plugin's code. Plugin configuration, data and plugin-specific histories remain inside the owning plugin directory; the workspace's general content history is not their storage authority. Directory ownership and history membership are distinct; see link:{architecture-repository-root}/requirements/data/foundations.md#workspace-storage-and-history[workspace storage and history].
+|The Git revisions selected by a plugin's own references. The package directory owns these references. The <<adr-0031,workspace object database>> stores the objects, and a workspace checkpoint retains the selected revisions. For directory ownership, see link:{architecture-repository-root}/requirements/data/foundations.md#workspace-storage-and-history[workspace storage and history].
 
 |[[glossary-plugin-dependency]]Plugin Dependency
 |A declared required relationship to a concrete plugin or a shared provider interface. Dependencies determine installation prerequisites and affected consumers; they do not automatically cross workspace boundaries.
@@ -177,7 +177,7 @@ Use the preferred terms below consistently. Keep code identifiers, UI labels and
 |Restoring a usable state after failure. Plugin repair through <<glossary-recovery-mode,recovery mode>>, handling of <<glossary-repository-corruption,repository corruption>> and investigation of uncertain external outcomes have different responsibilities. Recovery does not necessarily mean <<glossary-rollback,rollback>> or guarantee restoration.
 
 |[[glossary-recovery-key]]Recovery Key
-|A user-held means of authorizing access to encrypted synchronized content when provisioning a device. Account login alone does not unlock that content. The exact cryptographic construction remains open; this is not a key held by the synchronization operator to recover user data.
+|A user-held secret that unlocks one officially synchronized workspace when provisioning a device. Account login alone does not unlock that content. Situate can issue a replacement but cannot reveal an existing key. The operator does not hold the key.
 
 |[[glossary-recovery-mode]]Recovery Mode
 |Application startup with installed plugins temporarily suspended across restored and subsequently opened workspaces. Built-in management and agent development remain available; inspection and source edits alone do not resume plugins. Explicit resumption or successful checked activation can resume selected targets while unrelated plugins remain suspended; see link:{architecture-repository-root}/requirements/data/requirements/REQ-0032-manage-plugin-status-and-disabling.md#plugin-management-and-recovery[REQ-0032]. This is neither a sandbox nor automatic rollback.

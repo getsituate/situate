@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "bind-restored-workspace-admission",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Verify a local pilot restore against its original installation before linking or opening it."
+}

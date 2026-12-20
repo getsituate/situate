@@ -370,7 +370,7 @@ impl ContentStore {
 
     pub fn reverse_entry_change(&mut self, path: &str, revision: &str) -> Result<ReversalOutcome> {
         validate_path(path)?;
-        self.validated_history()?;
+        self.visit_local_history(|_, _| Ok(()))?;
         let (parent_revision, before, after) = {
             let commit = self.validated_revision(revision)?;
             if matches!(Envelope::read(&commit)?.fact, Fact::Boundary { .. }) {
@@ -424,35 +424,29 @@ impl ContentStore {
                 .restore_deleted(path, &parent_revision, path)
                 .map(ReversalOutcome::Structure),
             (Some(_), Some(_)) => self
-                .reverse_change(path, revision)
+                .reverse_validated_change(path, revision)
                 .map(ReversalOutcome::Content),
             (None, None) => Err(unsupported("native.content.history.pathUnchanged")),
         }
     }
 
     fn ensure_reversal_continuity(&self, root: &str, revision: &str, image: &Image) -> Result<()> {
-        let mut remaining = 100_000;
-        let mut metadata_remaining = 16 * 1024 * 1024;
-        for (relative, bytes) in &image.entries {
-            let path = joined(root, relative);
-            let resolved = self.resolve_entry_path_with_budget(
-                &path,
-                revision,
-                bytes.is_none(),
-                &mut remaining,
-                &mut metadata_remaining,
-            )?;
-            if resolved.as_deref() != Some(&path) {
-                return Err(ContentError::InvalidReview);
-            }
-        }
-        Ok(())
+        let paths = image
+            .entries
+            .iter()
+            .map(|(relative, bytes)| (joined(root, relative), bytes.is_none()))
+            .collect();
+        self.verify_reversal_paths(revision, paths)
     }
 
     /// Reverse this commit's text delta, not the whole file's later history.
     /// Structural and binary changes require a separate reviewed operation.
     pub fn reverse_change(&mut self, path: &str, revision: &str) -> Result<SaveOutcome> {
-        self.validated_history()?;
+        self.visit_local_history(|_, _| Ok(()))?;
+        self.reverse_validated_change(path, revision)
+    }
+
+    fn reverse_validated_change(&mut self, path: &str, revision: &str) -> Result<SaveOutcome> {
         let before_revision = {
             let commit = self.validated_revision(revision)?;
             if matches!(Envelope::read(&commit)?.fact, Fact::Boundary { .. }) {
@@ -722,7 +716,7 @@ impl ContentStore {
         patches: &[ReferencePatch],
         created: Option<(&Image, &str)>,
     ) -> Result<Oid> {
-        let parent = self.repo.head()?.peel_to_commit()?;
+        let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
         let before = super::lineage::tree_image(&self.repo, parent.tree_id())?;
         if let Some((image, root)) = source {
             let selected: Vec<_> = before
@@ -797,7 +791,7 @@ impl ContentStore {
     ) -> OperationOutcome {
         let finish = || -> Result<String> {
             durability?;
-            let parent = self.repo.head()?.peel_to_commit()?;
+            let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
             if parent.id() != boundary {
                 return Err(changed());
             }
@@ -919,11 +913,15 @@ fn capture_entry(
         let dir = child_dir(parent, name)?;
         let mut names = Vec::new();
         for entry in dir.entries()? {
+            let entry = entry?;
+            if crate::ignored_files::local_artifact(&entry)? {
+                continue;
+            }
             if image.entries.len() + names.len() >= MAX_OPERATION_ENTRIES {
                 return Err(size_limit());
             }
             names.push(
-                entry?
+                entry
                     .file_name()
                     .into_string()
                     .map_err(|_| ContentError::InvalidPath)?,

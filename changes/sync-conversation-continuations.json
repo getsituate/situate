@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-conversation-continuations",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Live conversation exchange is limited to the experimental synchronization pilot."
+}

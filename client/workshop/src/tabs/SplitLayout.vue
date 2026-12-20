@@ -21,12 +21,16 @@ const props = defineProps<{
   dragging: string | null;
   optionsId?: string;
   optionsPaneId?: string;
+  settingsAvailable?: boolean;
 }>();
-defineSlots<{ pane?(props: { pane: Pane; active: boolean }): unknown }>();
 const emit = defineEmits<{
   action: [action: TabsAction];
   options: [id: string, event: MouseEvent | KeyboardEvent];
   drag: [id: string | null];
+}>();
+defineSlots<{
+  pane?(props: { pane: Pane; active: boolean }): unknown;
+  settings?(props: { pane: Pane; active: boolean }): unknown;
 }>();
 const root = ref<HTMLElement>();
 const live = ref<number | null>(null);
@@ -157,6 +161,7 @@ function key(event: KeyboardEvent) {
     :compact="compact"
     :options-id="optionsId"
     :options-open="optionsPaneId === node.id"
+    :settings-available="settingsAvailable"
     @action="emit('action', $event)"
     @options="(id, event) => emit('options', id, event)"
     @drag="emit('drag', $event)"
@@ -164,6 +169,9 @@ function key(event: KeyboardEvent) {
     <template v-if="$slots.pane" #pane="slotProps">
       <slot name="pane" v-bind="slotProps" />
     </template>
+    <template #settings="scope"
+      ><slot name="settings" v-bind="scope"
+    /></template>
   </PaneTile>
   <div
     v-else
@@ -181,6 +189,7 @@ function key(event: KeyboardEvent) {
       :dragging="dragging"
       :options-id="optionsId"
       :options-pane-id="optionsPaneId"
+      :settings-available="settingsAvailable"
       @action="emit('action', $event)"
       @options="(id, event) => emit('options', id, event)"
       @drag="emit('drag', $event)"
@@ -188,6 +197,9 @@ function key(event: KeyboardEvent) {
       <template v-if="$slots.pane" #pane="slotProps">
         <slot name="pane" v-bind="slotProps" />
       </template>
+      <template #settings="scope"
+        ><slot name="settings" v-bind="scope"
+      /></template>
     </SplitLayout>
     <div v-if="divider && !compact" aria-hidden="true" />
     <div
@@ -216,6 +228,7 @@ function key(event: KeyboardEvent) {
       :dragging="dragging"
       :options-id="optionsId"
       :options-pane-id="optionsPaneId"
+      :settings-available="settingsAvailable"
       @action="emit('action', $event)"
       @options="(id, event) => emit('options', id, event)"
       @drag="emit('drag', $event)"
@@ -223,6 +236,9 @@ function key(event: KeyboardEvent) {
       <template v-if="$slots.pane" #pane="slotProps">
         <slot name="pane" v-bind="slotProps" />
       </template>
+      <template #settings="scope"
+        ><slot name="settings" v-bind="scope"
+      /></template>
     </SplitLayout>
   </div>
 </template>

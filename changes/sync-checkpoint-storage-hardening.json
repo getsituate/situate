@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-checkpoint-storage-hardening",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Updates device-local synchronization storage and Windows path checks without changing the user interface."
+}

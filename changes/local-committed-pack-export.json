@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "local-committed-pack-export",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Adds an internal export of selected Git commits without changing workspace data or application behavior."
+}

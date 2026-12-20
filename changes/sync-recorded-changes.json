@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-recorded-changes",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Background exchange of recorded revisions is limited to synchronization tests."
+}

@@ -1,0 +1,49 @@
+[[adr-0030]]
+= ADR-0030: Manage signed-in devices by account
+:lang: en
+
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+Date:: 2026-12-15
+Status:: Accepted.
+
+== Context
+
+A person can use separate accounts for work and personal workspaces on the same computer. If they lose that computer, they need to end an account session without opening each workspace or possessing its key. If they recover it, they should be able to sign in again and use the keys they still hold.
+
+A per-workspace block survives sign-in. The account can still list the workspace, but the blocked installation cannot read its history, pair again or use recovery for that copy. Signing out everywhere does not clear the block. Keeping this model would require a separate way to review and reverse each block.
+
+== Decision
+
+Manage signed-in devices under *Situate account*. Replace remote removal from one workspace with <<manage-synced-workspace-devices,sign-out of one session>>. Keep *Stop syncing on this device* for a user working in a specific local copy.
+
+[cols="1,3",options="header"]
+|===
+|Owner |Scope and lifetime
+
+|App installation
+|Can hold independent sign-ins for several accounts. A device is an account-specific registration in an app profile, not a hostname, physical computer or diagnostic identifier.
+
+|Account
+|Can own multiple online workspaces. Each registration has at most one current session. Workspaces share that session, which survives closing the app. A new sign-in on the same registration replaces it.
+
+|Sync connection
+|Links one local copy to one service, account and online copy. The connection survives sign-out. Neither opening a folder nor choosing an account for a download changes an existing connection. Local-only workspaces need no account.
+
+|Encrypted workspace
+|Exactly one account owns each online copy. The signed history identifies admitted devices. Each workspace has its own content and recovery keys. Different local downloads keep independent checkpoints, pending operations and integration state even when they share a session.
+|===
+
+Access to published content still requires a current account session and membership in the selected copy's verified history. The client must also have the right key and verify continuity. There is no additional administrative allow or deny list per workspace. A device list for pairing answers a different question from the account session list: which devices can approve this particular workspace?
+
+== Alternatives and consequences
+
+One account per installation would force a user to switch accounts to keep work and personal workspaces current. One session per workspace would split a single sign-in across several independent lifetimes. Neither is necessary for the workspace isolation required by link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013].
+
+Remote sign-out pauses synchronization for every workspace of that account on the selected installation. It cannot selectively block just one of them. It does not erase files, invalidate keys or protect an already compromised endpoint. Someone who still controls both the sign-in inbox and the installation with its saved keys can sign in and resume. A person who loses a device must also secure the inbox. An email code alone on a fresh installation cannot decrypt a workspace. Keep <<adr-0033>> and the existing per-workspace pairing and recovery proofs.
+
+Account management works without a workspace key. Anyone controlling a current account session could therefore interrupt synchronization on another installation, but could not gain its workspace keys by ending that session.
+
+A session change never rewrites signed history. A signed-out device can remain a member; a signed-in device can lack membership. Do not treat sign-out as key rotation or use the session list to choose recipients for a future rotation. See <<account-session-transition>> for storage, concurrency and transition constraints.

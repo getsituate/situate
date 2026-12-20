@@ -12,10 +12,11 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-const FILE: &str = "appearance.json";
+pub(crate) const FILE: &str = "appearance.json";
+pub(crate) const LOCK: &str = "appearance.lock";
 const STORAGE: &str = "native.appearance.storage";
 const INVALID: &str = "native.appearance.invalid";
-const LIMIT: u64 = 65_536;
+pub(crate) const LIMIT: u64 = 65_536;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -83,7 +84,7 @@ impl Storage {
         Ok(Some(bytes))
     }
     fn lock(&self) -> Result<StorageLock, String> {
-        self.lock_named("appearance.lock")
+        self.lock_named(LOCK)
     }
     pub(crate) fn lock_named(&self, name: &str) -> Result<StorageLock, String> {
         let mut options = OpenOptions::new();
@@ -106,11 +107,14 @@ impl Storage {
         Ok(StorageLock(file))
     }
     pub fn writable(&self) -> bool {
+        self.writable_named(FILE)
+    }
+    pub(crate) fn writable_named(&self, name: &str) -> bool {
         let directory = self
             .dir
             .dir_metadata()
             .is_ok_and(|m| !m.permissions().readonly());
-        let file = match self.dir.symlink_metadata(FILE) {
+        let file = match self.dir.symlink_metadata(name) {
             Ok(m) => m.is_file() && !m.permissions().readonly(),
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
         };

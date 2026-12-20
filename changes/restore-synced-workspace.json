@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "restore-synced-workspace",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "New-folder recovery is available only in the local synchronization pilot."
+}

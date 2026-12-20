@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { SituateDialog } from "../ui";
 import {
+  computed,
   nextTick,
   onBeforeUnmount,
   onMounted,
+  provide,
   ref,
   useId,
   useTemplateRef,
@@ -11,9 +13,17 @@ import {
 import AppSidebar from "./AppSidebar.vue";
 import ChatPane from "./ChatPane.vue";
 import type { Workspace } from "../workspaces/api";
+import SyncIndicator from "../synchronization/SyncIndicator.vue";
+import {
+  indicatorLabel,
+  needsSyncAttention,
+  type SyncIndicatorState,
+} from "../synchronization/indicator";
+import { workspaceNavigationNotice } from "./workspace-navigation";
 
-defineProps<{
+const props = defineProps<{
   workspaceName?: string;
+  syncStatus?: SyncIndicatorState;
   openWorkspaces?: Workspace[];
   currentWorkspaceId?: string;
   mobile?: boolean;
@@ -26,10 +36,22 @@ const collapsed = defineModel<boolean>("collapsed", { default: false });
 const emit = defineEmits<{
   workspaces: [];
   closeWorkspace: [];
+  syncSettings: [];
   openWorkspace: [id: string];
   settings: [];
   plugins: [];
 }>();
+const syncNotice = computed(() =>
+  props.syncStatus && needsSyncAttention(props.syncStatus.status)
+    ? indicatorLabel(props.syncStatus.status)
+    : undefined,
+);
+provide(workspaceNavigationNotice, syncNotice);
+
+function reviewSync(): void {
+  closeNavigation();
+  emit("syncSettings");
+}
 function showWorkspaces(): void {
   closeNavigation();
   emit("workspaces");
@@ -112,7 +134,7 @@ onBeforeUnmount(() => {
     :class="{
       wide,
       'sidebar-collapsed': collapsed,
-      'has-footer': $slots.footer,
+      'has-footer': $slots.footer || $slots['sync-actions'],
     }"
   >
     <aside v-if="!collapsed" class="desktop-sidebar">
@@ -141,6 +163,9 @@ onBeforeUnmount(() => {
         <template v-if="$slots['sidebar-content']" #content
           ><slot name="sidebar-content" :close-navigation="closeNavigation"
         /></template>
+        <template v-if="syncStatus" #status>
+          <SyncIndicator v-bind="syncStatus" @review="reviewSync" />
+        </template>
       </AppSidebar>
     </aside>
     <slot
@@ -156,7 +181,15 @@ onBeforeUnmount(() => {
         @open-navigation="openNavigation"
       />
     </slot>
-    <div v-if="$slots.footer" class="shell-footer"><slot name="footer" /></div>
+    <div v-if="$slots.footer || $slots['sync-actions']" class="shell-footer">
+      <slot name="footer" />
+      <footer v-if="$slots['sync-actions']" class="workspace-sync-actions">
+        <slot name="sync-actions" />
+      </footer>
+    </div>
+    <span v-if="syncStatus" class="sr-only" role="status">{{
+      syncNotice
+    }}</span>
     <SituateDialog
       appearance="plain"
       :id="navigationId"
@@ -193,6 +226,9 @@ onBeforeUnmount(() => {
         <template v-if="$slots['sidebar-content']" #content
           ><slot name="sidebar-content" :close-navigation="closeNavigation"
         /></template>
+        <template v-if="syncStatus" #status>
+          <SyncIndicator v-bind="syncStatus" @review="reviewSync" />
+        </template>
       </AppSidebar>
     </SituateDialog>
   </div>
@@ -214,6 +250,16 @@ onBeforeUnmount(() => {
 .shell-footer {
   grid-column: 1 / -1;
   min-width: 0;
+}
+.workspace-sync-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: var(--situate-space-2);
+  border-block-start: 1px solid var(--situate-line);
+  padding-inline: var(--situate-space-3);
 }
 .desktop-sidebar {
   display: none;

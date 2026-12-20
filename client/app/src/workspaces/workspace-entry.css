@@ -283,14 +283,18 @@
 .primary-choice .action-icon {
   color: var(--situate-on-plum-muted);
 }
-.workspace-entry .sync-choice,
-.workspace-entry .sync-choice:hover:not(:disabled) {
-  background: var(--situate-paper);
+.workspace-entry .form-actions .entry-primary {
+  min-height: 44px;
+  padding: var(--situate-space-2-5) var(--situate-space-5);
+  font: inherit;
+  font-weight: 600;
+  border-width: 1px;
 }
-.workspace-entry
-  .sync-choice
-  :is(.action-icon, strong, small, span:last-child) {
+.workspace-entry .entry-primary:disabled {
+  background: var(--situate-paper);
   color: var(--situate-muted);
+  border-color: var(--situate-line);
+  cursor: not-allowed;
 }
 .workspace-entry.setup-create {
   height: auto;

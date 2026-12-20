@@ -3,78 +3,139 @@ ifndef::architecture-repository-root[]
 endif::[]
 
 [[encrypted-git-synchronization]]
-=== Encrypted Git synchronization proposal
+=== Encrypted Git synchronization
 
-Status: proposed mechanisms supporting <<adr-0015,ADR-0015>>, which proposes client-encrypted incremental Git packs. Neither the transport nor this concept is an implemented service or finalized protocol. Cryptographic construction, data reconciliation and native macOS feasibility remain unverified; iOS investigation is deferred.
+In the <<adr-0031,Git profile>>, each published workspace state names one portable Git commit. Git parents can branch, but each accepted publication advances a single service head. The device keeps its local worktree, last verified publication and last durable integration distinct. A lost reply or an interrupted installation can leave all three different.
 
-The governing requirements are link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013] and link:{architecture-repository-root}/requirements/data/requirements/REQ-0008-local-content-availability.md[REQ-0008].
-They require operator-independent content encryption, local availability and initial replication of workspace content and retained history. Connected external document originals need not be copied into the workspace.
-This proposal does not establish pricing, storage packages, service levels or a deployment provider.
+==== Published workspace tree
 
-==== Transport direction
+For a new macOS copy the client builds a workspace commit in private staging. It starts with the reviewed file tree, preserves the working method and adds four directories under `.situate`: `settings`, `conversations`, `plugins` and `drafts`. Empty stores have explicit representations. The client does not recursively stage the local `.situate` directory.
 
-<<adr-0015,ADR-0015>> records the proposed transport choice, rationale, alternatives and decision limits.
-Clients would exchange Git packs encrypted after compression and encrypted indexes for object lookup and dependencies; the service would manage ciphertext, authorization and publication without interpreting plaintext Git history.
-The Application Core continues to own validation, merging and recovery for every transport through <<building-block-interfaces,Sync Transport>>.
-The following mechanisms remain proposals rather than consequences already settled by that transport choice.
+After the first publication, the first parent must be the exact preceding signed target. The last parent is always the selected file revision. The receiver checks the chain against the signed targets, compares ordinary files, modes and the working method with the file parents, and verifies that the file history still contains each earlier checkpoint's file revision. The owning stores validate the portable records before installation.
 
-==== Proposed transfer model and protection boundaries
+The local repository records completed workspace states even when synchronization is off. After the first checkpoint, `refs/heads/main` names the last complete workspace. The file writer advances `refs/situate/files` as edits finish, so a save need not wait for the other stores. The next checkpoint incorporates that revision as its last parent. A local checkpoint is not a publication receipt.
 
-An encrypted manifest would bind the required repository roots and supported state exports into one _synchronization revision_. This is a transfer-consistent selection, not one global Git commit or proof that all component states are semantically consistent.
-The _synchronization head_ would identify the service's currently published revision, not a device's working files or its currently displayed conversation branch.
+Under <<adr-0034>>, the conversation writer stores provider continuations and private tool data outside the workspace before appending the portable line. Git pages preserve those lines byte for byte. The migration moves opaque runtime fields to the local installation and leaves unknown legacy entries in their original positions as inert markers. The sender and receiver check each distinct owner tree in the history, not just the latest state. Only unpublished ancestors may contain migration markers: a legacy entry with exactly `{"scope":"local"}` or a custom event with empty data. Both require a canonical migration ID and a valid position in the journal. This lets a later state publish after the chat is deleted. Every signed target must pass the stricter restoration checks, even if the same tree already passed as an ancestor.
 
-A candidate publication model is to finalize immutable ciphertext durably before conditionally advancing that head. The update would check the expected prior head and workspace authorization state, and retain a publication identifier to reconcile a lost reply without creating a second publication.
-A rejected update would leave local edits intact and require another reconciliation. Downloads would be authenticated, decrypted and validated on the receiving device before integration.
-Exact record formats, transaction boundaries, transfer resumption and cleanup ordering are not settled.
+File merges have two Git parents. The receiver checks the result against both branches, including the evidence for moves, deletions and conflict copies. The signed publication sequence remains linear.
+
+The workspace binds plugin source revisions to a particular installation of a package. Package selectors identify their own revisions in the shared object database. Transferring a revision preserves its Git ID, not the compression or file layout of an earlier repository.
+
+==== Detecting local changes
+
+A text save checks the target and records its previous contents before publishing the replacement. It updates that path in the previous Git tree. An unrelated edit in another program stays on disk until the next observation. If a file disappeared, its identity moved or a write was interrupted, the core can require a full observation before proceeding.
+
+The desktop client checks ordinary files on opening and periodically in a separate worker. The worker compares the working directory with a private in-memory Git index. A copy or a reopened store builds its own index; an index file in the workspace cannot supply trusted paths or object IDs. Git reports candidates, including ignored and untracked files. The owner applies Situate's path rules and reads the bytes to commit without following links.
+
+The link:{architecture-repository-root}/client/crates/situate-core/src/ignored_files.rs[shared file rules] recognize specific system and editor artifacts such as `.DS_Store` and swap files. In managed directories, a matching name cannot hide a directory, link or special file. In Git storage these rules never hide locks, packs or indexes. A `.tmp` or `.bak` suffix alone does not exclude a user file.
+
+For ordinary files the core also checks the directory layout. Git's index omits empty directories, but workspace history preserves them. Where Git traversal could skip files or transform their contents, for example in a nested repository or under custom attributes, the core reads the admitted files directly.
+
+The worker walks directories and hashes files without holding the editor lock. Under the writer guard, it rechecks the session, workspace binding, file generation and Git parent. It reads new blobs again before storing them. A stale result cannot advance the file reference. The next attempt rebuilds any index whose result the writer did not accept.
+
+On macOS, each conversation writer marks the affected chat for the open session's Git index. A checkpoint validates those chats and their attachment dependencies. The index tracks a physical journal as one file even when the commit splits it into several pages. The hints live only in memory. After a restart or loss of the index, the first capture checks the chat directories again, including changes saved before an interrupted checkpoint.
+
+Routine exchange selects recorded file revisions and the session's verified conversation trees. It does not certify that every file on disk matches Git. A new publication still requires the source checks and authenticated history described below. Before applying a file change, the receiver checks the affected paths, including their parent directories, spelling, prior contents and any destinations that must be free. A chat addition or continuation checks the destination and its attachments again during installation.
+
+==== Transfer and protection boundaries
+
+Both the Git profile and the earlier <<adr-0015,export profile>> use client-encrypted Git packs and encrypted revision manifests. An update can reference ciphertext already published in the same workspace and key epoch. Its manifest still lists everything needed to restore the current workspace and retained history without contacting another device.
+
+The <<synchronization-service-building-blocks,building blocks>> show ownership. The <<synchronizing-an-open-workspace,runtime scenarios>> show when capture, publication and adoption become authoritative.
+
+image::{architecture-diagrams-root}/sync-incremental-revision.svg["After a note edit, the next revision references the same existing ciphertext and adds a pack containing only new Git objects.",width=680]
+
+An encrypted manifest binds the repository roots and packs to a _synchronization revision_. The Git profile requires its active root to match the signed workspace commit. The earlier profile binds a file tip and four separate exports instead. Neither format alone proves that the captured records are semantically consistent. Reused units keep their original encryption context. The client verifies each reference and its origin against the signed predecessor chain; the service checks availability and retains new ciphertext with the publication receipt. The upload journal needs only the new units and the exact signed request.
+
+A Git update adds an ordinary pack without external delta bases when the predecessor's object closure is a subset of the new closure. Both clients check that the active and retained roots reach exactly the objects in the combined packs. To check a new range, they can reuse the object types and tree sizes from a verified base if every previous root remains reachable. The publisher can replace a long pack sequence with a new set of complete ranges. The service sees the published base and target commit IDs, but not the identities of individual trees, blobs or intermediate commits.
+
+A device can receive new history without any change to the current files. For example, a user can select the already published plugin source while retaining a different local revision. The other device imports the new ancestry before acknowledging the publication, so it can still read either revision offline.
+
+The link:{architecture-repository-root}/client/crates/situate-core/src/content/git_snapshot/workspace_install.rs[history installer] rechecks objects in the current tree even when it can stop walking earlier commits at an installed checkpoint. For file objects already verified and installed separately, it checks that each object is present. For large batches of small objects, up to four independent readers compare local types and bytes with the verified source. Large objects are compared one at a time. Only missing objects are imported; a corrupt local object blocks installation. The workspace writer flushes the objects before advancing the reference and makes that update durable before the integration cursor can advance. If the incoming ancestry omits an unpublished local checkpoint, the writer keeps it reachable through an additional local commit without modifying the signed target.
+
+The sender can read selected file objects through a temporary Git alternate. It never uses the contents of the entire object database as the export list. On macOS the receiver decodes the incoming bytes in private staging and checks the object graph before writing its own pack and index. Before extending that repository, it checks both files against locally recorded SHA-256 digests and rejects unexpected files that could change how Git resolves an object.
+
+The Git profile stores chat histories as JSONL pages split at record boundaries. Identical pages and attachments can reuse existing Git objects for transfer. The writer still validates the changed journal. For one added or extended chat, the receiver compares the verified Git trees and checks out only that chat and its referenced attachments. It checks the affected local records and attachments before and after installation. Ambiguous changes still need full reconciliation.
+
+A settled device can switch its local comparison from the SHA-256 digest of the complete conversation stream to a fingerprint of the Git tree ID and ordered SHA-256 record digests. The switch requires a matching verified publication. An unfinished receive, publication or conflict resolution keeps its original comparison. The fingerprint is not a network credential or a replacement for the signed Git closure.
+
+In the earlier profile, unchanged owner exports keep their existing units. A changed conversation export can reuse identical segments even when bytes earlier in the stream were inserted. New segments are compressed before encryption when compression saves bytes. The receiver limits expansion to the declared segment size and checks the full portable export digest before opening it. On macOS a bounded, device-local ciphertext cache can avoid downloading reused units again. A cache miss or damaged entry does not prevent a restore from the service.
+
+Replacing a pack set can make old payload bytes eligible for collection. The new pack set must still reconstruct the exact current workspace and its retained history. Signed manifests stay available for ancestry and installation verification. See the <<synchronization-service-contract,service retention contract>> for downloads that still depend on superseded ciphertext.
+
+Each workspace store exports only records it recognizes. Files in `.situate` that belong to no store are left on the source device; their presence does not stop capture. A malformed record at a managed path, pending migration recovery, or an unsupported managed format can still prevent capture. The workspace header carries appearance and per-platform keyboard overrides into a newly restored copy, alongside the workspace identity, compatibility, onboarding and regional preferences. Layout, locks and device-local records stay on the device. Live settings adoption uses the settings writers and does not replace the identity, compatibility or onboarding records.
+
+The optional `replyEntryId` in conversation metadata identifies the latest completed text reply on the selected path. Older conversations without this field do not acquire an unread mark on upgrade. Reading a reply does not change the conversation revision. The settings tree carries `read-replies-v1`, a sorted set of fingerprints of read message IDs (the first 128 bits of SHA-256, each encoded as 22 unpadded base64url characters). The integration cursor compares this set separately from other settings. The receiver takes the union under the conversation lock, then compares a fresh capture before acknowledging the incoming revision. Repeating an interrupted union cannot undo a later read.
+The _synchronization head_ identifies the service's currently published revision, not a device's working files or its currently displayed conversation branch.
+
+Publication selects an encrypted revision, not an integrated workspace. Only the client can authenticate the encrypted inventory and check Git dependencies and format compatibility. The service cannot independently verify a client's declared uncompressed size. See <<synchronization-service-contract>> and <<synchronization-key-protocol-v1>>.
 
 The following boundaries constrain that design:
 
 * Content keys and plaintext stay on authorized devices, separate from the Situate AI Router's authorized model-processing flow. Encryption does not hide account relationships, transfer sizes or timing, and does not protect plaintext from a compromised endpoint or malicious trusted plugin.
-* Device grants apply to individual workspaces; account recovery covers the account's officially synchronized workspaces. Account login alone must not unlock content. Enrollment, revocation and recovery replacement must preserve this separation without operator key substitution.
+* Device grants and recovery keys apply to individual workspaces. Account login alone must not unlock content. Enrollment, revocation and recovery-key replacement must preserve this separation without operator key substitution.
 * <<glossary-device-local-ai-settings,Device-local AI Settings>>, provider credentials, diagnostic logs and device/session diagnostic identifiers are not portable content. The portable Diagnostic Workspace Identifier is for correlation, not service authorization or a Runtime Workspace Binding.
 * Git-owned operation facts and stored reference anchors must survive transfer under <<git-derived-file-references>>, ADR-0010 and ADR-0012. Resuming data transfer must not replay, finish or roll back interrupted working-file mutations.
 * Receiving plugin code does not activate it. Same-version source divergence, data migration and checked activation retain the boundaries in link:{architecture-repository-root}/requirements/data/requirements/REQ-0033-stage-and-activate-plugin-changes.md[REQ-0033].
 
-Synchronization operates only while the workspace is open, subject to platform limits. Durable service acceptance would not mean that every device has received or integrated the revision, or that a separate backup has completed.
-The service cannot verify encrypted Git dependency closure or a client's claimed uncompressed content size independently; signatures identify a declaration's author, not its truth.
+==== Workspace state to reconstruct
 
-==== Conversation-tree reconciliation candidate
+The Application Core selects portable state by its owning format, not by walking the workspace directory and treating every file as portable. Capturing a revision records the source roots and portable records at a defined boundary. If a reader cannot establish that the roots and records match, it must retry capture or refuse the revision rather than publish an incomplete snapshot.
 
-A candidate model for independently continued conversations is to retain both continuations as branches of one conversation tree, rather than overwrite one or invent a sequential order between them.
-The same representation could support deliberate branching from an earlier conversation point under link:{architecture-repository-root}/requirements/data/requirements/REQ-0022-explain-note-changes.md[REQ-0022].
-
-For example, two devices might continue a shared travel-planning conversation by independently comparing trains and hotels. Both paths would retain their common prefix and their own subsequent messages and recorded actions.
-Choosing a conversation branch would select conversational context, not restore a separate workspace snapshot. File changes remain shared workspace changes, and already performed external effects cannot be deduplicated or undone merely by combining conversation records.
-
-This is not yet a selected reconciliation algorithm or a completed UI decision. Stable branch ancestry, divergence detection, draft and queued-input handling, active-run ownership, branch presentation and interaction with the workspace-wide conflict pause remain open.
-Local numeric record revisions alone do not establish shared ancestry. The current requirement to continue on another device at a completed turn does not require live run migration or simultaneous processing of one conversation under link:{architecture-repository-root}/requirements/data/requirements/REQ-0011-work-on-topics-in-parallel.md[REQ-0011].
-
-==== Design risks and required evidence
-
-The main uncertainty is local integration and recovery, not ciphertext storage alone. Reusing Git's representation does not establish correct cross-device reconciliation, secure key provisioning or production readiness.
+Finder metadata in the loose Git reference directories is not a history root. Synchronization carries the original UTF-8 paths, including names with platform-specific characters, and rejects ambiguous sibling names after case and Unicode comparison. The receiver checks the active tree against the destination's file-name rules before installation or live integration. A name the destination cannot represent blocks integration; a versioned rename on the source can make the current tree usable without rewriting old Git objects or changing their reference anchors.
 
 [cols="2,3,3",options="header"]
 |===
-|Concern |Concrete gap or failure case |Evidence needed before relying on the design
-|Merge-aware history and file references
-|The current link:{architecture-repository-root}/client/crates/situate-core/src/content/git_storage.rs[commit writer] and link:{architecture-repository-root}/client/crates/situate-core/src/content/history_records.rs[history validator] reject multiple parents. A managed move on one device and an edit on another need more than a text merge to preserve anchored references.
-|A core prototype covering both parents' confirmed operation facts, divergent moves, deletion/path reuse and interrupted integration. Neither arbitrary parent selection nor guessed continuity is acceptable; safe refusal alone does not satisfy supported cross-device reference continuity.
-|Conversations, settings and plugin state
-|The link:{architecture-repository-root}/client/crates/situate-core/src/conversation_store.rs[conversation store] uses local compare-and-swap revisions. Two devices can reach the same counter with different content. A stable export also does not prove that plugin code and data are compatible.
-|An export inventory with owner, ancestry/base, dependencies, reconciliation rule and import checkpoint. Demonstrate completed-conversation continuation, settings and plugin code/data consistency without a universal semantic-conflict engine.
-|Account recovery and device grants
-|A device connected only to workspace A cannot use A's grant to rewrap workspace B's keys. Concurrent workspace creation or key rotation can invalidate an earlier inventory during recovery-key replacement.
-|A reviewed enrollment/recovery/revocation state model, completeness checks against a defined account state, replay and race tests, and independent cryptographic review. New-device freshness without a trusted checkpoint needs an explicit threat-model limit.
-|Mobile pack and index growth
-|Small edits can accumulate many packs, large indexes and external delta dependencies. Full initial replication includes earlier attachments.
-|Compare bounded self-contained incremental packs with thin packs using synthetic histories on macOS; mobile measurements are deferred. Measure memory, temporary disk use, transferred bytes, index growth and interruption recovery before fixing limits. Thin packs and later pack compaction are optimizations, not prerequisites.
-|Resource abuse and service economics
-|Encrypted logical-size declarations cannot bound physical storage, abandoned uploads or transfer costs, including with modified clients.
-|An abuse model, bounded reservations and server-observable safeguards, with cost estimates including staging, backups and mediated transfers. Any customer-visible limits or service commitments require a product decision rather than silently redefining an allowance.
-|Publication, deletion and backup restoration
-|A cleanup job could delete staged data while publication references it; restoring older metadata could reactivate a deleted server copy.
-|Fault-injection tests for payload finalization, conditional publication, lost replies and cleanup races. Define deletion records that survive database rollback and verify restoration before enabling access. Backup retention, acceptable data loss and restoration time remain undecided.
+|Owner |Required state |Receive boundary
+
+|File content and history
+|The active Git root, its history and all retained inputs needed by operation facts and live file references. Unsaved note drafts have their own records; a Git root alone does not capture them.
+|Keep original commits and reference anchors. Check identity and ancestry before reconciling local paths. Never replay a Git-owned operation against a path that has since been reused.
+
+|File editor drafts
+|Draft text and its recorded file revision, when available. The destination path is a recovery hint, not proof of identity.
+|Keep received drafts separate from active editor drafts. Replacing a received draft requires the exact prior draft, the same recorded file revision and no active draft at that path. Users can save the received text under an unused name without removing the retained draft.
+
+|Conversations and attachments
+|Stable conversation IDs, archive state, saved history including interrupted turns, retained drafts and queued inputs, and referenced attachment bytes and portable selectors. Preserve tool names, outcomes, and the text and images displayed in the conversation. Exclude provider attribution, continuation data, opaque tool arguments and result metadata, selected access, and local execution ownership.
+|Validate history and attachment dependencies before exposing a conversation. Read history one record at a time and keep only the index needed to check links within each branch. Bound individual records, the index, and the complete export independently. A reader needs the complete verified export before opening the workspace. Read saved tool calls and results without requiring the original tool or plugin. Do not start a run, dispatch a queued input or repeat an external action as a side effect of receipt. Preserve unknown portable fields through supported mixed-version writes.
+
+|Workspace metadata and settings
+|Workspace identity, compatibility marker, working method and portable settings that their owners define as part of the workspace. A local path or the diagnostic identifier is not an account or service binding.
+|Run the existing compatibility and opening gate before installing records. During live exchange, apply supported changes to appearance, regional formats and shortcuts one record at a time through the settings writers. Do not replace identity, compatibility or onboarding records in an open workspace.
+
+|Plugins
+|Code, portable configuration and data with their separate histories, retained versions and drafts. Exclude OS credentials, runtime processes, activation choices and receipts, and device-local resolution of plugin dependencies. Activation is scoped to the local workspace installation and package identity. Scheduling device registrations stay in the local application profile, outside the workspace. Saved schedules, assignment IDs, and supported run records travel with the plugin. Restoring those records does not assign a new device or activate the plugin. Historical exports containing activation records are verified as written; only the portable records participate in comparison.
+|Live exchange can add an inactive package, adopt a verified successor of an inactive package's committed text sources, or update supported schedule controls. It retains a displaced source directory locally so an editor with an open handle can still save to it. Receiving code does not activate a plugin, run its schedules or perform migrations for an active plugin.
 |===
+
+Device-local window layout, workspace registry, provider and plugin credentials, sync pins and pending receipts, diagnostic records, locks, recovery PDFs and incomplete writes are outside the reconstruction inventory. External document references do not imply that their original files are stored in the workspace. Producers must prove both inclusion of required portable state and exclusion of device-local state for each supported format. Unclassified or unsupported required records block installation; they do not justify rewriting a workspace from a partial projection.
+
+==== Independent conversation continuations
+
+image::{architecture-diagrams-root}/sync-conversation-fork.svg["Two devices continue a shared trip-planning conversation in different ways. Both devices retain separate conversations for planning trains and hotels.",width=730]
+
+Prove the shared prefix using retained entries and their parent links, not local record revisions or timestamps. When one ordinary conversation has two distinct linear continuations, preserve both as separate conversations. Each keeps the common history; neither includes the other's continuation. A conversation remains a view of its history, not a separate snapshot of the workspace or a way to undo external effects.
+
+The published continuation retains its synchronization ID. The other gets a stable synchronization ID derived from the original ID and the first divergent entry. The receiving copy keeps its existing local conversation ID, so open panes, saved drafts and running work retain their original target. A local identity record maps the two installed IDs to the published IDs. This record survives local deletion and is not part of the transfer format; a newly restored copy opens both conversations directly under the published IDs.
+
+The split requires verifiable histories and unchanged unrelated conversation records. Cases such as concurrent changes to several conversations, ambiguous ancestry, or plugin-development conversations with linked state are not automatically split. Deliberate branching from an earlier point is separate. Receiving a saved state does not migrate a running agent under link:{architecture-repository-root}/requirements/data/requirements/REQ-0011-work-on-topics-in-parallel.md[REQ-0011].
+
+==== Limits and qualification
+
+The Git profile bounds each pack to 100,000 objects, 64 MiB of pack data and 256 MiB of uncompressed objects. The sender normally starts a new range at 32,768 objects and splits large ranges further. Dependencies must occur in the same or an earlier range. The receiver tracks objects not yet referenced by later ranges. Before installation, it checks that the signed roots reach every object, verifies the publication chain and checks the file and plugin parents. A partial set of ranges is never a usable workspace.
+
+During idle periods the macOS client can group small loose objects into local packs in an open store. It prepares a pack outside the editor lock and compares each selected object with a private database containing only that pack. The writer installs and flushes the pack and index, checks both files and refreshes the object database. It then removes at most 32 redundant loose copies per writer lock, rechecking their identity and bytes. A concurrent edit can interrupt cleanup and leave duplicate copies. This maintenance does not prune unreachable objects, change refs or select objects for publication.
+
+The pack limit does not bound the number of loose files in a local object database. Before reusing a verified prefix, the reader checks file identities and change stamps by object directory. It hashes only new objects when the prefix is intact. A replacement, a changed pack or a new loose copy that could mask a packed object requires fresh verification.
+
+The macOS client can stage up to 1,000,000,000 bytes. A Git workspace manifest can reference up to 256 encrypted payload units. Each pack needs at least one unit and may span several. The sender repacks when appending would exceed those limits. If even the complete replacement does not fit, the device keeps the local changes. This limit is independent of account storage. The earlier export profile still limits the whole revision to 128 packs and applies the smaller aggregate byte and object budgets.
+
+Checkout processes distinct blobs in bounded windows. Repeated blobs still count against a single 256 MiB expansion budget across the checkout, including the first copy. The macOS client checks available disk space before staging files and before recording its installation intent. Neither check reserves space.
+
+A successful restore does not by itself establish file identity after divergent moves, deletion or path reuse. Those cases require separate checks against the retained file history.
+
+Before external availability, qualify mixed-version writes and interrupted installs with released-format fixtures. Measure pack size, memory, temporary storage and transfer costs on the target platforms. Obtain independent review of the enrollment, recovery and publication protocol, including the limits of checkpoint freshness and visible metadata. The <<synchronization-service-deployment,deployment view>> records the platform and hosting boundary.
 
 ==== Released-format compatibility and decision boundaries
 
@@ -83,9 +144,6 @@ Migration recovery archives, locks and temporary artifacts must not be transport
 
 Persisted-format changes follow link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069], including supported mixed-version preservation, tested migrations and any explicitly approved format-specific exception.
 Plugin interfaces retain their separate policy under link:{architecture-repository-root}/requirements/data/requirements/REQ-0070-preserve-plugin-api-compatibility.md[REQ-0070]. Neither policy establishes a service API lifetime or indefinite migration-chain retention.
-
-Before a detailed implementation commitment, resolve merge semantics, the export inventory and reconciliation rules, and the account recovery model. Prototype measurements should inform pack, chunk and dependency limits; deployment and storage choices must support the resulting durability contract.
-Changes to user-visible conflict behavior, supported scope, customer limits, spending or recovery commitments need a product decision. Cryptographic security, native feasibility and restoration correctness still need evidence after a design is chosen.
 
 ==== Technical references
 

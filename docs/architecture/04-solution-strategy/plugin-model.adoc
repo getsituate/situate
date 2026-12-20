@@ -49,8 +49,8 @@ The planned marketplace distributes free versioned templates that become indepen
 The agent adapts them to the user's workflow and existing integrations, consulting the user when additional integrations are needed.
 Templates can convey a presentation and workflow without prescribing the user's external accounts or a core-owned domain interface.
 There are no automatic updates or upstream merges; ongoing development belongs to the user and their local agent.
-Use a Git-backed marketplace and a separate Git repository for each plugin's code history.
-Client source histories use embedded Git; plugin activation selects checked code and dependency revisions. Marketplace hosting and provider-interface details remain open; optional dependencies remain deferred.
+The planned marketplace uses Git. In the client, each plugin and development draft has its own Git references. These select source revisions in the <<adr-0031,workspace object database>>. Possession of an object ID alone does not grant access to another package's history.
+Plugin activation selects checked code and dependency revisions on this device. Marketplace hosting and provider-interface details remain open; optional dependencies remain deferred.
 The planned catalog offers descriptions, optional previews and autonomous agent search for reusable templates, including combinations of their parts, without download-count ranking.
 
 The agent prepares a separate marketplace submission copy with English user-visible plugin text without altering the personal plugin.
@@ -68,8 +68,8 @@ A failed local review produces a warning and proposed corrections; the existing 
 Marketplace approval does not replace that review or guarantee safety.
 See link:{strategy-requirements-root}/data/requirements/REQ-0019-share-plugins-through-marketplace.md[REQ-0019].
 
-The core supplies Git-backed versioned storage for plugin-owned data and configuration inside the owning plugin directory, alongside its separate code history.
-Retained runtime metadata and development drafts also belong to that directory; its absence cannot be overridden by an external installation index.
+The plugin directory holds portable configuration, data, installation identity, development drafts and history references. The core versions these records with the workspace.
+The <<adr-0034,local installation>> keeps activation decisions, credentials and scheduling device registrations outside the workspace. These records cannot establish an installation if the directory is absent or authorize a different installation with the same plugin ID.
 Uninstallation removes the complete directory while preserving ordinary user content and general workspace history.
 See link:{strategy-requirements-root}/data/requirements/REQ-0032-manage-plugin-status-and-disabling.md#uninstallation-and-directory-ownership[plugin directory ownership].
 It does not supply a universal reverse-migration framework.
@@ -95,11 +95,11 @@ Personal data and credentials must not be embedded in generated code or test fix
 
 A requested change can span a reusable integration and its dependent workflow plugins.
 The development agent may update the affected local plugins autonomously within that request, while preserving their established behavior.
-These related changes form one plugin change set for checking, activation and rollback, even when their code histories live in separate repositories.
+These related changes form one plugin change set for checking, activation and rollback, even when they span several packages with independent revision histories.
 Generated or modified code within an explicit development request can be activated after successful checks without a separate activation approval, including after recovery startup; task scope and configured account access remain unchanged.
 
 Active versions remain available while replacements are prepared and checked. A <<glossary-check-receipt,Check Receipt>> retains which code and dependency revisions passed the required checks; it does not itself activate code or prove safety against malicious code.
-Plugin activation publication replaces the affected selections together in the <<glossary-active-revision-map,Active Revision Map>>, the workspace record of active immutable plugin revisions.
+Plugin activation publication replaces the affected selections together in the <<glossary-active-revision-map,Active Revision Map>>, the device-local selection of immutable plugin revisions for this workspace.
 It must first wait for affected running work without aborting or repeating it. That includes a <<glossary-root-action,Root Action>> (a top-level plugin tool or export call and its nested calls) and independent native requests retaining a <<glossary-worker-lease,Worker Lease>> until completion and cleanup.
 Long-running work can therefore delay activation. Trial data and test configuration are never activated; ordinary workspace edits can already be durable when checks or activation fail.
 The agent activates the checked group without a further user click, including a disabled or temporarily suspended target, while unrelated suspensions remain.

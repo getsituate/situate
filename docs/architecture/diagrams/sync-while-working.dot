@@ -1,0 +1,18 @@
+digraph SyncWhileWorking {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  open [label="Open the workspace and\nwork with local content"];
+  active [label="Sync active?", shape=diamond, margin="0.1,0.06"];
+  inactive [label="Inactive\nSync is off or paused"];
+  transferring [label="Sending or receiving\ndata now?", shape=diamond, margin="0.1,0.06"];
+  idle [label="Active\nNo transfer in progress", fillcolor="#eee7f9", color="#6232bc"];
+  transfer [label="Transferring\nShow upload progress when known", fillcolor="#eee7f9", color="#6232bc"];
+
+  open -> active;
+  active -> inactive [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
+  active -> transferring [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
+  transferring -> idle [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
+  transferring -> transfer [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
+}

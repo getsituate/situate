@@ -17,6 +17,7 @@ import {
   SituateMenu,
 } from "../ui";
 import SituateSelect from "../ui/SituateSelect.vue";
+import WorkspaceNavigationButton from "../components/WorkspaceNavigationButton.vue";
 import MaximizedPaneHeader from "./MaximizedPaneHeader.vue";
 import copy from "../localization/en.tabs.json";
 import SplitLayout from "./SplitLayout.vue";
@@ -56,6 +57,7 @@ const props = defineProps<{
 }>();
 defineSlots<{
   pane?(props: { pane: Pane; active: boolean }): unknown;
+  settings?(props: { pane: Pane; active: boolean }): unknown;
   "pane-actions"?(props: { pane: Pane }): unknown;
 }>();
 const emit = defineEmits<{
@@ -501,11 +503,10 @@ defineExpose({ focusPaneHeader });
     @keydown.esc="dragging = null"
   >
     <header class="tab-header" :class="{ 'mobile-topbar': narrow }">
-      <SituateIconButton
+      <WorkspaceNavigationButton
         v-if="showNavigation || narrow"
-        icon="menu"
         :class="{ 'unread-navigation': unreadChats }"
-        :aria-description="unreadChats ? copy.unreadChats : undefined"
+        :unread-description="unreadChats ? copy.unreadChats : undefined"
         :label="`${copy.navigation}: ${workspaceName}`"
         data-guide-anchor="workspace-navigation"
         :aria-controls="navigationId"
@@ -758,11 +759,15 @@ defineExpose({ focusPaneHeader });
               :dragging="null"
               :maximized="true"
               compact
+              :settings-available="!!$slots.settings"
               @action="paneAction"
             >
               <template v-if="$slots.pane" #pane="slotProps">
                 <slot name="pane" v-bind="slotProps" />
               </template>
+              <template #settings="scope"
+                ><slot name="settings" v-bind="scope"
+              /></template>
             </PaneTile>
             <SplitLayout
               v-else
@@ -774,6 +779,7 @@ defineExpose({ focusPaneHeader });
               :dragging="dragging"
               :options-id="paneMenuId"
               :options-pane-id="paneMenu?.id"
+              :settings-available="!!$slots.settings"
               @action="paneAction"
               @options="togglePaneMenu"
               @drag="dragging = $event"
@@ -781,6 +787,9 @@ defineExpose({ focusPaneHeader });
               <template v-if="$slots.pane" #pane="slotProps">
                 <slot name="pane" v-bind="slotProps" />
               </template>
+              <template #settings="scope"
+                ><slot name="settings" v-bind="scope"
+              /></template>
             </SplitLayout>
           </div>
         </div>
@@ -1168,6 +1177,10 @@ defineExpose({ focusPaneHeader });
 }
 .unread-navigation {
   position: relative;
+}
+.unread-navigation.has-attention::after {
+  inset-block-start: auto;
+  inset-block-end: 5px;
 }
 .unread-navigation::after {
   content: "";

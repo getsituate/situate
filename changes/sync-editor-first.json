@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-editor-first",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "File access during background capture is part of the experimental synchronization pilot."
+}

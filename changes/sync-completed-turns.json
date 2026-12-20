@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-completed-turns",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The exchange of completed replies is limited to synchronization tests."
+}

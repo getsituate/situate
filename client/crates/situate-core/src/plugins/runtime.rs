@@ -137,7 +137,19 @@ struct Snapshot {
 fn local_state(root: &Path, id: &str) -> Result<LocalState, String> {
     let incarnation = folder::incarnation(root, id)?;
     let marker = folder::metadata(&folder::plugin(root, id)?)?;
-    let bytes = folder::read(&marker, folder::STATE)?;
+    read_local(root, id, &marker, incarnation)
+}
+
+fn read_local(
+    root: &Path,
+    id: &str,
+    marker: &Dir,
+    incarnation: String,
+) -> Result<LocalState, String> {
+    let bytes = device_activation::records_root(root, id, marker, Some(&incarnation), false)?
+        .map(|dir| folder::read(&dir, folder::STATE))
+        .transpose()?
+        .flatten();
     let (state, _) = decode(bytes.as_deref())?;
     if bytes.is_some()
         && (state.plugins.len() != 1
@@ -161,6 +173,13 @@ pub(super) fn read_state(root: &Path, store: &Storage) -> Result<Option<Vec<u8>>
         }
     }
     Ok(snapshot.bytes)
+}
+
+pub(super) fn prepare_legacy_metadata(root: &Path, store: &Storage) -> Result<(), String> {
+    if read_legacy(store)?.is_some() || !legacy_artifacts(store)?.is_empty() {
+        read_snapshot(root, store)?;
+    }
+    Ok(())
 }
 
 fn read_snapshot(root: &Path, store: &Storage) -> Result<Snapshot, String> {
@@ -268,13 +287,20 @@ fn read_snapshot(root: &Path, store: &Storage) -> Result<Snapshot, String> {
         }
     }
     archive_legacy_artifacts(store)?;
-    let plugins: std::collections::BTreeMap<_, _> = folder::owners(root)?
-        .into_iter()
-        .map(|id| {
-            let local = local_state(root, &id);
-            (id, local)
-        })
-        .collect();
+    assemble_snapshot(
+        folder::owners(root)?
+            .into_iter()
+            .map(|id| {
+                let local = local_state(root, &id);
+                (id, local)
+            })
+            .collect(),
+    )
+}
+
+fn assemble_snapshot(
+    plugins: std::collections::BTreeMap<String, Result<LocalState, String>>,
+) -> Result<Snapshot, String> {
     let mut state = decode(None)?.0;
     let mut hash = Sha1CD::default();
     for (id, local) in &plugins {
@@ -304,7 +330,7 @@ fn read_snapshot(root: &Path, store: &Storage) -> Result<Snapshot, String> {
     Ok(Snapshot { bytes, plugins })
 }
 
-fn archive_legacy_artifacts(store: &Storage) -> Result<(), String> {
+fn legacy_artifacts(store: &Storage) -> Result<Vec<String>, String> {
     let mut names = vec![];
     for entry in store.dir.entries().map_err(|_| INVALID)? {
         let name = entry.map_err(|_| INVALID)?.file_name();
@@ -336,6 +362,11 @@ fn archive_legacy_artifacts(store: &Storage) -> Result<(), String> {
             names.push(name.to_owned());
         }
     }
+    Ok(names)
+}
+
+fn archive_legacy_artifacts(store: &Storage) -> Result<(), String> {
+    let names = legacy_artifacts(store)?;
     if names.is_empty() {
         return Ok(());
     }
@@ -426,35 +457,100 @@ pub fn list(root: &Path) -> Result<Listing, String> {
     let packages = super::list(root).map_err(|error| error.to_string())?;
     let snapshot = storage(root).and_then(|store| match store {
         Some(store) => read_snapshot(root, &store),
-        None => Ok(Snapshot {
-            bytes: None,
-            plugins: Default::default(),
-        }),
+        None => assemble_snapshot(Default::default()),
     });
+    list_snapshot(root, packages, snapshot.as_ref())
+}
+
+/// Inspects the inventory without initializing or migrating plugin state.
+/// `None` means the caller must prepare legacy state under its write admission.
+pub fn inspect(root: &Path) -> Result<Option<Listing>, String> {
+    let packages = super::list(root).map_err(|error| error.to_string())?;
+    let snapshot = match storage(root) {
+        Ok(Some(store)) => match read_installed_snapshot(root, &store) {
+            Ok(Some(snapshot)) => Ok(snapshot),
+            Ok(None) => return Ok(None),
+            Err(error) => Err(error),
+        },
+        Ok(None) => assemble_snapshot(Default::default()),
+        Err(error) => Err(error),
+    };
+    let listing = list_snapshot(root, packages, snapshot.as_ref())?;
+    if listing
+        .plugins
+        .iter()
+        .any(|entry| entry.error.as_deref() == Some("native.content.store.busy"))
+    {
+        return Err("native.plugins.stateBusy".into());
+    }
+    Ok((!has_unpinned_sources(&listing)).then_some(listing))
+}
+
+pub fn inspect_revision(root: &Path) -> Result<Option<String>, String> {
+    let Some(store) = storage(root)? else {
+        return Ok(None);
+    };
+    let snapshot = read_installed_snapshot(root, &store)?.ok_or(CONFLICT)?;
+    decode(snapshot.bytes.as_deref()).map(|(_, revision)| revision)
+}
+
+fn read_installed_snapshot(root: &Path, store: &Storage) -> Result<Option<Snapshot>, String> {
+    if read_legacy(store)?.is_some() || !legacy_artifacts(store)?.is_empty() {
+        return Ok(None);
+    }
+    let mut plugins = std::collections::BTreeMap::new();
+    for id in folder::owners(root)? {
+        let local = (|| {
+            let plugin = folder::plugin(root, &id)?;
+            let Some(marker) =
+                optional_child(&plugin, ".runtime").map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            let Some(identity) = folder::read_identity(&marker)? else {
+                if folder::read(&marker, folder::STATE)?.is_some() {
+                    return Err(INVALID.into());
+                }
+                return Ok(None);
+            };
+            read_local(root, &id, &marker, identity).map(Some)
+        })();
+        plugins.insert(
+            id,
+            match local {
+                Ok(Some(local)) => Ok(local),
+                Ok(None) => return Ok(None),
+                Err(error) => Err(error),
+            },
+        );
+    }
+    assemble_snapshot(plugins).map(Some)
+}
+
+fn list_snapshot(
+    root: &Path,
+    packages: Vec<PluginSummary>,
+    snapshot: Result<&Snapshot, &String>,
+) -> Result<Listing, String> {
     let revision = snapshot
-        .as_ref()
         .ok()
         .map(|snapshot| decode(snapshot.bytes.as_deref()))
         .transpose()?
         .and_then(|(_, revision)| revision);
     let pending_publication = snapshot
-        .as_ref()
         .ok()
         .is_some_and(|snapshot| has_pending_publication(root, snapshot));
     let plugins = packages
         .into_iter()
         .map(|package| {
-            let local = snapshot
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|snapshot| {
-                    snapshot
-                        .plugins
-                        .get(&package.id)
-                        .ok_or_else(|| INVALID.to_string())?
-                        .as_ref()
-                        .map_err(Clone::clone)
-                });
+            let local = snapshot.map_err(Clone::clone).and_then(|snapshot| {
+                snapshot
+                    .plugins
+                    .get(&package.id)
+                    .ok_or_else(|| INVALID.to_string())?
+                    .as_ref()
+                    .map_err(Clone::clone)
+            });
             let (incarnation, retained, state_error) = match local {
                 Ok(local) => {
                     let error = local.state.publication.as_ref().and_then(|attempt| {
@@ -481,7 +577,7 @@ pub fn list(root: &Path) -> Result<Listing, String> {
                 match sources::at_revision(
                     root,
                     &sources::PackageRevision {
-                        incarnation: None,
+                        incarnation: incarnation.clone(),
                         plugin_id: package.id.clone(),
                         revision: revision.clone(),
                     },
@@ -516,10 +612,24 @@ pub fn list(root: &Path) -> Result<Listing, String> {
     Ok(Listing { plugins, revision })
 }
 
+fn has_unpinned_sources(listing: &Listing) -> bool {
+    listing
+        .plugins
+        .iter()
+        .any(|plugin| plugin.enabled && plugin.revision.is_none())
+}
+
 /// Pins enabled legacy source before production hosts expose runtime revisions or code.
 /// Failed packages remain unpinned and unavailable; healthy packages are prepared together.
 /// This does not enable plugins or resume execution.
 pub fn prepare(root: &Path) -> Result<Listing, String> {
+    prepare_with_write_marker(root, || {})
+}
+
+pub fn prepare_with_write_marker(
+    root: &Path,
+    mut mark_write: impl FnMut(),
+) -> Result<Listing, String> {
     let store = match storage(root) {
         Ok(Some(store)) => store,
         Ok(None) | Err(_) => return list(root),
@@ -527,15 +637,20 @@ pub fn prepare(root: &Path) -> Result<Listing, String> {
     let _lock = store
         .lock_named("plugin-state.lock")
         .map_err(|_| "native.plugins.stateBusy")?;
-    let listing = list(root)?;
-    if !listing
-        .plugins
-        .iter()
-        .any(|plugin| plugin.enabled && plugin.revision.is_none())
-    {
+    let packages = super::list(root).map_err(|error| error.to_string())?;
+    let snapshot = match read_installed_snapshot(root, &store) {
+        Ok(Some(snapshot)) => Ok(snapshot),
+        Ok(None) => {
+            mark_write();
+            read_snapshot(root, &store)
+        }
+        Err(error) => Err(error),
+    };
+    let listing = list_snapshot(root, packages, snapshot.as_ref())?;
+    if !has_unpinned_sources(&listing) {
         return Ok(listing);
     }
-    let snapshot = read_snapshot(root, &store)?;
+    let snapshot = snapshot?;
     let (mut state, _) = decode(snapshot.bytes.as_deref())?;
     state.plugins.retain(|entry| {
         listing
@@ -556,6 +671,7 @@ pub fn prepare(root: &Path) -> Result<Listing, String> {
         .iter_mut()
         .filter(|p| unpinned.contains(p.id.as_str()))
     {
+        mark_write();
         let result = super::sources::snapshot(root, &plugin.id).and_then(|package| {
             super::sources::at_revision(root, &package)?;
             Ok(package.revision)
@@ -649,9 +765,24 @@ pub fn uninstall(
     publication::fail_at("uninstall-sync").map_err(|_| "native.plugins.stateOutcomeUnknown")?;
     crate::durable_storage::sync_directory(&inventory)
         .map_err(|_| "native.plugins.stateOutcomeUnknown")?;
+    device_activation::forget(root, id, expected_identity)?;
     list(root)
         .map(|listing| listing.revision)
         .map_err(|_| "native.plugins.stateOutcomeUnknown".into())
+}
+
+pub(crate) fn may_be_active(root: &Path, id: &str) -> Result<bool, String> {
+    let plugin = folder::plugin(root, id)?;
+    let Some(marker) = optional_child(&plugin, ".runtime").map_err(|e| e.to_string())? else {
+        return Ok(false);
+    };
+    let incarnation = folder::read_identity(&marker)?.ok_or(INVALID)?;
+    let state = read_local(root, id, &marker, incarnation)?.state;
+    Ok(state.plugins.iter().any(|entry| entry.enabled)
+        || state.publication.as_ref().is_some_and(|attempt| {
+            !publication::status(root, attempt)
+                .is_ok_and(|record| record.status == publication::PublicationStatus::Published)
+        }))
 }
 
 pub fn check_enabled(root: &Path, id: &str) -> Result<(), String> {
@@ -909,6 +1040,14 @@ pub(super) fn save_state(
                 return Err(CONFLICT.into());
             }
             let marker = folder::metadata(&plugin)?;
+            let activation = device_activation::records_root(
+                root,
+                &entry.id,
+                &marker,
+                entry.incarnation.as_deref(),
+                true,
+            )?
+            .ok_or(INVALID)?;
             let local = State {
                 version: 1,
                 generation: state.generation.clone(),
@@ -916,7 +1055,7 @@ pub(super) fn save_state(
                 publication: state.publication.clone(),
             };
             let bytes = serde_json::to_vec(&local).map_err(|_| INVALID)?;
-            save_result(folder::replace(&marker, folder::STATE, &bytes))?;
+            save_result(folder::replace(&activation, folder::STATE, &bytes))?;
             changed = true;
             #[cfg(test)]
             publication::fail_at("state-entry")

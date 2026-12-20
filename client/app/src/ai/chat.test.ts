@@ -20,6 +20,7 @@ import type {
 import type { ConversationRecord } from "./conversation-record";
 import type { AssistantMessage } from "./contracts";
 import { emptyRuntime } from "./queue-runtime";
+import { watchEffect } from "vue";
 import { recoveryState, resetIncidents } from "../errors/runtime";
 import { workspaceAiSettings } from "./settings";
 import { onboardingSession, retainOnboarding } from "../onboarding/session";
@@ -165,6 +166,7 @@ async function native(
         id: snapshot.record.id,
         title: snapshot.record.title,
         revision: snapshot.record.revision,
+        replyEntryId: snapshot.replyEntryId ?? undefined,
       }));
   if (command === "ai_conversation_read") {
     if (
@@ -433,6 +435,185 @@ test("a reply stays unread across views and reopening until that reply is seen",
   expect(workspaceConversations("scope").unread("chat")).toBe(false);
   closeChats([]);
   expect((await ready()).unreadReply).toBeUndefined();
+});
+
+test("a received reply is silent, keeps its own read status and can be seen on either device", async () => {
+  const chat = await ready();
+  const list = workspaceConversations("scope");
+  const remote = ensure();
+  const read = new Set(["entry-a-1-9"]);
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (command === "ai_read_replies")
+      return args.entries.filter((id: string) => read.has(id));
+    if (command === "ai_mark_reply_read") {
+      read.add(args.entry);
+      return;
+    }
+    return native(command, args);
+  });
+  async function receive(number: number) {
+    const id = `run-${number}`;
+    remote.record.runtime!.runs.push({
+      id,
+      state: "running",
+      startedAt: 1,
+      usage: [],
+      references: [],
+    });
+    remote.actionId = remote.retainedRunId = id;
+    remote.replyEntryId = `entry-a-${number}-9`;
+    remote.messageEntryIds = [
+      ...(remote.messageEntryIds ?? []),
+      remote.replyEntryId,
+    ];
+    finish();
+    await flushPromises();
+    await list.refresh();
+  }
+  await receive(1);
+  expect(list.unread("chat")).toBe(false);
+  await receive(2);
+  expect(list.unread("chat")).toBe(true);
+  const old = chat.unreadReply!;
+  expect(old).toContain("entry-a-2-9");
+  read.add("entry-a-2-9");
+  await list.refresh();
+  expect(chat.unreadReply).toBeUndefined();
+  await receive(3);
+  chat.markRead(old);
+  expect(list.unread("chat")).toBe(true);
+  chat.markRead(chat.unreadReply!);
+  expect(read.has("entry-a-3-9")).toBe(true);
+  expect(list.unread("chat")).toBe(false);
+  expect(chatSound).not.toHaveBeenCalled();
+  expect(actionCalls()).toHaveLength(0);
+  closeChats([]);
+  localStorage.clear();
+  read.delete("entry-a-3-9");
+  const other = workspaceConversations("scope");
+  await other.refresh();
+  expect(other.unread("chat")).toBe(true);
+  expect(chatSound).not.toHaveBeenCalled();
+});
+
+test("loading an older reply exposes its exact visibility target without marking it read", async () => {
+  finish();
+  const snapshot = ensure();
+  const message = snapshot.record.messages.pop();
+  snapshot.replyEntryId = "older";
+  snapshot.messageOffset = 5;
+  snapshot.messageEntryIds = ["recent"];
+  snapshot.selectedEntryId = snapshot.historyBefore = "recent";
+  snapshot.record.messages = [
+    { role: "user", content: "Recent", timestamp: 3 },
+  ];
+  const saved = vi.fn();
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (command === "ai_read_replies") return [];
+    if (command === "ai_mark_reply_read") return saved(args.entry);
+    if (command === "ai_conversation_history")
+      return {
+        metadata: { id: "chat", revision: 1, selectedEntryId: "recent" },
+        entries: [
+          {
+            version: 1,
+            id: "older",
+            parentId: "previous",
+            type: "message",
+            data: { message },
+          },
+        ],
+        nextBefore: "older",
+        messageOffset: 4,
+        eventOffset: 0,
+      };
+    return native(command, args);
+  });
+  const chat = await ready();
+  const list = workspaceConversations("scope");
+  expect(list.unread("chat")).toBe(true);
+  expect(chat.unreadReply).toBeUndefined();
+  await chat.loadOlder();
+  expect(chat.unreadReply).toBe("reply:4:2:entry:older");
+  chat.markRead("reply:5:2:entry:older");
+  expect(saved).not.toHaveBeenCalled();
+  expect(list.unread("chat")).toBe(true);
+  chat.markRead(chat.unreadReply!);
+  expect(saved).toHaveBeenCalledExactlyOnceWith("older");
+  expect(list.unread("chat")).toBe(false);
+});
+
+test.each([false, true])("receipt fails, remote read: %s", async (read) => {
+  const snapshot = ensure();
+  snapshot.replyEntryId = "reply";
+  snapshot.messageEntryIds = ["reply"];
+  finish();
+  const save = deferred<void>();
+  let confirmedRead = false;
+  const write = vi.fn().mockReturnValueOnce(save.promise);
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (command === "ai_read_replies") return confirmedRead ? ["reply"] : [];
+    if (command === "ai_mark_reply_read") return write(args.entry);
+    return native(command, args);
+  });
+  const chat = await ready();
+  const list = workspaceConversations("scope");
+  const target = chat.unreadReply!;
+  expect(target).toBeTruthy();
+  const reobserve = vi.fn();
+  const stop = watchEffect(() => reobserve(chat.unreadReply));
+  chat.markRead(target);
+  chat.markRead(target);
+  expect(list.unread("chat")).toBe(false);
+  await flushPromises();
+  if (read) {
+    confirmedRead = true;
+    await list.refresh();
+  }
+  save.reject(new Error("Receipt failed"));
+  await flushPromises();
+  stop();
+  expect(list.unread("chat")).toBe(!read);
+  expect(write).toHaveBeenCalledExactlyOnceWith("reply");
+  if (!read) {
+    expect(reobserve).toHaveBeenCalledExactlyOnceWith(target);
+    chat.markRead(target);
+    await flushPromises();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(list.unread("chat")).toBe(false);
+  }
+  expect(chat.unreadReply).toBeUndefined();
+});
+
+test("a local completion sounds once and a delayed list cannot undo a read", async () => {
+  const chat = await ready();
+  const list = workspaceConversations("scope");
+  const pending = deferred<string[]>();
+  mock.invoke.mockImplementation((command, args) => {
+    if (command === "ai_read_replies") return pending.promise;
+    if (command === "ai_mark_reply_read") return Promise.resolve();
+    return native(command, args);
+  });
+  chat.state.draft = "Summarize";
+  const send = chat.send();
+  await started(send);
+  const snapshot = ensure();
+  snapshot.replyEntryId = "entry-a-1-9";
+  snapshot.messageEntryIds = ["input", "entry-a-1-9"];
+  finish();
+  await send;
+  const refresh = list.refresh();
+  await flushPromises();
+  expect(chatSound).toHaveBeenCalledExactlyOnceWith("reply", chat.state);
+  chat.markRead(chat.unreadReply!);
+  expect(mock.invoke).toHaveBeenCalledWith("ai_mark_reply_read", {
+    scope: "scope",
+    conversation: "chat",
+    entry: "entry-a-1-9",
+  });
+  pending.resolve([]);
+  await refresh;
+  expect(list.unread("chat")).toBe(false);
 });
 
 test("deletion removes a stored unread reply", async () => {

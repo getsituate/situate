@@ -3,7 +3,12 @@ import { inject, useId } from "vue";
 import { protectedThemeStyle } from "../settings/theme-context";
 import { t } from "@situate/localization";
 import { SituateButton, SituateDialog } from "@situate/ui";
-defineProps<{ open: boolean; message: string; title?: string }>();
+defineProps<{
+  open: boolean;
+  message: string;
+  title?: string;
+  timer?: boolean;
+}>();
 const emit = defineEmits<{ dismiss: [] }>();
 const id = useId();
 const themeStyle = inject(protectedThemeStyle, undefined);
@@ -25,7 +30,7 @@ const themeStyle = inject(protectedThemeStyle, undefined);
         {{ title ?? t("errorRecovery.operationTitle") }}
       </h2>
     </template>
-    <p :id="`${id}-message`" role="alert">{{ message }}</p>
+    <p :id="`${id}-message`" :role="timer ? 'timer' : 'alert'">{{ message }}</p>
     <template #actions>
       <SituateButton variant="secondary" autofocus @click="emit('dismiss')">
         {{ t("errorRecovery.dismiss") }}

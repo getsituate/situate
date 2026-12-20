@@ -1,0 +1,18 @@
+digraph RecoverAccountAccess {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  lost [label="Lost access to the sign-in inbox"];
+  session [label="Still signed in?", shape=diamond];
+  existing [label="Session is not proof\nof mailbox access"];
+  blocked [label="Cannot complete\nverified email sign-in"];
+  support [label="Support case\nNo in-app recovery or bypass", fillcolor="#eee7f9", color="#6232bc"];
+
+  lost -> session;
+  session -> existing [label="Yes"];
+  session -> blocked [label="No"];
+  existing -> support;
+  blocked -> support;
+  { rank=same; existing; blocked; }
+}

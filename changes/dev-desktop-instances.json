@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "dev-desktop-instances",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Changes only local development client launches and development access to the synchronization pilot."
+}

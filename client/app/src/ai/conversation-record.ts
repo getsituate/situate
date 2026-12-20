@@ -43,6 +43,7 @@ export interface ConversationSummary {
   revision: number;
   lastUserMessageAt?: number;
   archived?: boolean;
+  replyEntryId?: string;
 }
 export interface ConversationRecord extends ConversationSummary {
   version: 2;
@@ -226,6 +227,10 @@ export function readConversationList(value: unknown): ConversationSummary[] {
       (item.lastUserMessageAt === undefined ||
         Number.isFinite(item.lastUserMessageAt)) &&
       (item.archived === undefined || typeof item.archived === "boolean") &&
+      (item.replyEntryId === undefined ||
+        (typeof item.replyEntryId === "string" &&
+          item.replyEntryId.length > 0 &&
+          item.replyEntryId.length <= 256)) &&
       Object.keys(item).every((key) =>
         [
           "id",
@@ -234,6 +239,7 @@ export function readConversationList(value: unknown): ConversationSummary[] {
           "development",
           "lastUserMessageAt",
           "archived",
+          "replyEntryId",
         ].includes(key),
       ),
   );

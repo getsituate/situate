@@ -2,7 +2,7 @@
 
 Read [Situate Architecture](index.adoc). The document follows the [arc42 chapter structure](https://arc42.org/overview), with `index.adoc` as the entry point. Each numbered chapter file includes topic files from a directory with the same basename, such as [`04-solution-strategy/`](04-solution-strategy/).
 
-[ADR-0015](09-architecture-decisions/ADR-0015-client-encrypted-git-pack-transport.adoc) proposes client-encrypted incremental Git packs and records the rationale and alternatives. The [encrypted Git synchronization concept](08-cross-cutting-concepts/encrypted-git-synchronization.adoc) in chapter 8 covers candidate mechanisms, protection boundaries, conversation branching and unresolved integration, recovery and operating risks. Neither is an implemented service or finalized protocol.
+For official synchronization, start with the [service and client boundaries](05-building-block-view/level-2/synchronization-service.adoc), then see [device admission](06-runtime-view/authorizing-a-synchronization-device.adoc), [exchange and recovery](06-runtime-view/synchronizing-an-open-workspace.adoc) and [deployment](07-deployment-view/synchronization-service.adoc).
 
 ## Render locally
 
@@ -52,7 +52,7 @@ Sequence diagrams use PlantUML sources (`.puml`) beside their rendered SVGs. Wit
 plantuml -tsvg -nometadata docs/architecture/diagrams/*.puml
 ```
 
-Review the rendered diagrams for readable labels and unclipped edges before committing both source and SVG changes. The diagrams describe the target design, not implementation evidence; proposals are explicitly labeled.
+Review the rendered diagrams for readable labels and unclipped edges before committing both source and SVG changes. The surrounding text distinguishes implemented behavior from target designs and proposals. Diagrams alone do not establish verification.
 
 ## Maintain the document
 

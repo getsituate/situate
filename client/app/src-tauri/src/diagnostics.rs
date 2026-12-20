@@ -551,7 +551,7 @@ pub fn shutdown(app: &tauri::AppHandle) {
     }
 }
 
-fn event(
+pub(crate) fn event(
     name: &str,
     category: &str,
     level: Level,

@@ -1,4 +1,4 @@
-use situate_migrations::{MigrationErrorKind, prepare};
+use situate_migrations::{MigrationErrorKind, lock_current_exclusively, prepare};
 use std::fs;
 fn workspace(metadata: Option<&str>) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
@@ -26,15 +26,18 @@ fn opens_published_migration_three_metadata_without_release_build_inputs() {
     for _ in 0..2 {
         drop(prepare(root.path()).unwrap());
         assert_eq!(
-            fs::read(root.path().join(".situate/migrations.json")).unwrap(),
-            bytes.as_bytes()
+            serde_json::from_slice::<serde_json::Value>(
+                &fs::read(root.path().join(".situate/migrations.json")).unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({"minimumAppVersion":"2026.12.42","minimumReaderEpoch":4,"lastAppliedMigration":4,"future":{"opaque":true}})
         );
     }
 }
 
 #[test]
 fn later_position_and_unknown_fields_are_preserved_byte_for_byte() {
-    let bytes = r#"{"minimumAppVersion":"2026.11.27","minimumReaderEpoch":3,"lastAppliedMigration":43,"future":{"opaque":true}}"#;
+    let bytes = r#"{"minimumAppVersion":"2026.12.42","minimumReaderEpoch":4,"lastAppliedMigration":43,"future":{"opaque":true}}"#;
     let root = workspace(Some(bytes));
     let first = prepare(root.path()).unwrap();
     let second = prepare(root.path()).unwrap();
@@ -83,7 +86,7 @@ fn duplicate_metadata_fields_are_not_interpreted_as_a_lower_minimum() {
 #[test]
 fn unknown_reader_epoch_refuses_opening_without_writing() {
     let bytes =
-        r#"{"minimumAppVersion":"2026.12.1","lastAppliedMigration":4,"minimumReaderEpoch":4}"#;
+        r#"{"minimumAppVersion":"2027.1.1","lastAppliedMigration":5,"minimumReaderEpoch":5}"#;
     let root = workspace(Some(bytes));
     assert_eq!(
         prepare(root.path()).unwrap_err().kind(),
@@ -99,6 +102,12 @@ fn unknown_reader_epoch_refuses_opening_without_writing() {
 #[test]
 fn explicit_reader_metadata_cannot_lower_the_guard_for_legacy_clients() {
     for bytes in [
+        r#"{"minimumAppVersion":"2026.12.39","lastAppliedMigration":4}"#,
+        r#"{"minimumAppVersion":"2026.12.39","lastAppliedMigration":5,"minimumReaderEpoch":4}"#,
+        r#"{"minimumAppVersion":"2026.12.43","lastAppliedMigration":4,"minimumReaderEpoch":4}"#,
+        r#"{"minimumAppVersion":"2026.12.42","lastAppliedMigration":4}"#,
+        r#"{"minimumAppVersion":"2026.12.39","lastAppliedMigration":4,"minimumReaderEpoch":3}"#,
+        r#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":4,"minimumReaderEpoch":4}"#,
         r#"{"minimumAppVersion":"0.1.6","lastAppliedMigration":3,"minimumReaderEpoch":3}"#,
         r#"{"minimumAppVersion":"0.1.6","lastAppliedMigration":3,"minimumReaderEpoch":2}"#,
         r#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":2,"minimumReaderEpoch":3}"#,
@@ -144,6 +153,32 @@ fn retained_lease_prevents_or_rejects_marker_replacement() {
             .join(".situate-original/.migrations/workspace.lock")
             .exists()
     );
+}
+#[test]
+fn exclusive_snapshot_admission_checks_recovery_without_touching_unrelated_entries() {
+    let root = workspace(Some(
+        r#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#,
+    ));
+    let open = || prepare(root.path());
+    let capture = || lock_current_exclusively(root.path());
+    drop(open().unwrap());
+    let lease = capture().unwrap();
+    let control = root.path().join(".situate/.migrations");
+    let foreign = control.join("notes.txt");
+    fs::write(&foreign, b"retained").unwrap();
+    lease.validate().unwrap();
+    let pending = control.join("backup.tar.tmp");
+    fs::write(&pending, b"interrupted backup").unwrap();
+    assert_eq!(
+        lease.validate().unwrap_err().kind(),
+        MigrationErrorKind::Busy
+    );
+    drop(lease);
+    assert_eq!(capture().unwrap_err().kind(), MigrationErrorKind::Busy);
+    assert_eq!(fs::read(&pending).unwrap(), b"interrupted backup");
+    fs::remove_file(pending).unwrap();
+    drop(capture().unwrap());
+    assert_eq!(fs::read(&foreign).unwrap(), b"retained");
 }
 #[cfg(unix)]
 #[test]

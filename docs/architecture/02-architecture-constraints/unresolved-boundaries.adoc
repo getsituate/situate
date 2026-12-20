@@ -20,7 +20,7 @@ The product owner decides product boundaries; the CTO develops technical options
 |link:{architecture-repository-root}/requirements/data/requirements/REQ-0008-local-content-availability.md[REQ-0008]: how to communicate these conditions without silently dropping required local content or history. Selective document download remains a later stretch goal.
 |CTO; product owner for changes to replication scope.
 |Key provisioning and synchronization metadata protection
-|link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013]: key hierarchy, provisioning and rotation protocols, device authorization/revocation, and metadata protection and retention remain open within the approved recovery boundary.
+|link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013]: <<adr-0030>> defines which session remote sign-out ends. Independent review of workspace key provisioning, cryptographic exclusion after compromise, and metadata protection and retention remain open.
 |CTO, with product-owner clarification of recovery interactions.
 |Conflict representation and imported-source reconciliation
 |link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013]: merge algorithms and representation of deletion and structural conflicts remain open. link:{architecture-repository-root}/requirements/data/foundations.md#personal-organizational-core[Foundations]: reconciliation between imported copies and their sources remains unspecified.

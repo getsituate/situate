@@ -25,6 +25,15 @@ import { musicMuted, prepareSceneAudio } from "../onboarding/scene-audio";
 import WorkspaceCreateForm from "./WorkspaceCreateForm.vue";
 import WorkspaceRow from "./WorkspaceRow.vue";
 import { analyticsPreference } from "../analytics/runtime";
+import ExperimentalFeatures from "../synchronization/ExperimentalFeatures.vue";
+import SyncAccountSettings from "../synchronization/SyncAccountSettings.vue";
+import SyncRestore from "../synchronization/SyncRestore.vue";
+import {
+  syncRestore,
+  type RestoreAccount,
+  type RestoreCopy,
+} from "../synchronization/restore";
+import { useSyncPilot } from "../synchronization/pilot";
 import {
   displayWorkspaceName,
   type RunAction,
@@ -35,6 +44,9 @@ import "./workspace-entry.css";
 import { type Accent } from "../settings/accents";
 const loadCreationFrame = () => import("./WorkspaceCreationFrame.vue");
 const WorkspaceCreationFrame = defineAsyncComponent(loadCreationFrame);
+const SyncChooserManagement = defineAsyncComponent(
+  () => import("../synchronization/SyncChooserManagement.vue"),
+);
 
 const props = defineProps<{
   state: Snapshot;
@@ -95,14 +107,65 @@ async function dismissOpeningError(): Promise<void> {
   if (openOrigin?.isConnected) openOrigin.focus();
   else createButton.value?.focus();
 }
-const syncUnavailable = ref(false);
-const syncDialogId = useId();
-const syncButtonControl =
-  useTemplateRef<InstanceType<typeof SituateButton>>("syncButtonControl");
-async function dismissSyncUnavailable(): Promise<void> {
-  syncUnavailable.value = false;
+const {
+  enabled: pilotEnabled,
+  available: syncAvailable,
+  setEnabled: setPilotEnabled,
+} = useSyncPilot(() => !props.state.mobile);
+const restoreAvailable = ref(false);
+const restoring = ref(false);
+const management = ref<"account" | "copy">();
+const accountFocus = ref<string>();
+const accountHeading = useTemplateRef<HTMLElement>("accountHeading");
+const restoreAccount = shallowRef<RestoreAccount | RestoreCopy>();
+function downloadBeforeDeletion(account: RestoreAccount | RestoreCopy) {
+  restoreAccount.value = account;
+  restoring.value = true;
+}
+const restoreView =
+  useTemplateRef<InstanceType<typeof SyncRestore>>("restoreView");
+const restoreButton =
+  useTemplateRef<InstanceType<typeof SituateButton>>("restoreButton");
+watch(
+  pilotEnabled,
+  async (enabled, _, onCleanup) => {
+    restoreAvailable.value = false;
+    if (!enabled) {
+      management.value = undefined;
+      return;
+    }
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    const reply = await syncRestore({ action: "availability" }).catch(
+      () => null,
+    );
+    if (current && reply?.kind === "availability")
+      restoreAvailable.value = reply.available;
+  },
+  { immediate: true },
+);
+async function closeRestore() {
+  restoring.value = false;
+  restoreAccount.value = undefined;
   await nextTick();
-  syncButtonControl.value?.focus();
+  if (!management.value) restoreButton.value?.focus();
+  else accountHeading.value?.focus();
+}
+async function openManagement(page: "account" | "copy", email?: string) {
+  accountFocus.value = email;
+  closeAppMenu();
+  management.value = page;
+  await nextTick();
+  accountHeading.value?.focus();
+}
+const experimental = ref(false);
+async function closeSettings() {
+  if (experimental.value) experimental.value = false;
+  else management.value = undefined;
+  await nextTick();
+  appMenuTrigger.value?.focus();
 }
 const appMenuOpen = ref(false);
 const appMenuId = useId();
@@ -217,12 +280,12 @@ function closeAppMenu(): void {
   appMenuOpen.value = false;
 }
 function back(): boolean {
-  if (openingErrorOpen.value) {
-    void dismissOpeningError();
+  if (restoring.value) {
+    void restoreView.value?.back();
     return true;
   }
-  if (syncUnavailable.value) {
-    void dismissSyncUnavailable();
+  if (openingErrorOpen.value) {
+    void dismissOpeningError();
     return true;
   }
   if (props.busy) return true;
@@ -282,7 +345,10 @@ defineExpose({ back });
     :inert="inert || undefined"
     :class="{ 'mobile-entry': state.mobile }"
   >
-    <div class="workspace-window" :class="{ 'compact-entry': empty }">
+    <div
+      class="workspace-window"
+      :class="{ 'compact-entry': empty && !restoring }"
+    >
       <header class="entry-titlebar">
         <img
           :src="wordmark"
@@ -290,7 +356,7 @@ defineExpose({ back });
           width="110"
           height="34"
         />
-        <div class="entry-titlebar-actions">
+        <div v-if="!restoring" class="entry-titlebar-actions">
           <SituateButton
             variant="plain"
             v-if="state.current"
@@ -338,6 +404,39 @@ defineExpose({ back });
               {{ t("settings.analytics.title") }}
             </SituateButton>
             <SituateButton
+              v-if="syncAvailable"
+              variant="plain"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              aria-haspopup="dialog"
+              @click="
+                closeAppMenu();
+                experimental = true;
+              "
+            >
+              {{ t("syncPilot.experimentalFeatures") }}
+            </SituateButton>
+            <SituateButton
+              v-if="pilotEnabled"
+              variant="plain"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              @click="openManagement('account')"
+            >
+              {{ t("syncPilot.account") }}
+            </SituateButton>
+            <SituateButton
+              v-if="restoreAvailable && !restoring"
+              variant="plain"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              @click="openManagement('copy')"
+              >{{ t("syncSetup.title") }}</SituateButton
+            >
+            <SituateButton
               variant="plain"
               type="button"
               :disabled="busy"
@@ -353,7 +452,46 @@ defineExpose({ back });
           </SituateMenu>
         </div>
       </header>
-      <div class="entry-layout" :class="{ 'without-list': empty }">
+      <SyncRestore
+        v-if="restoring"
+        ref="restoreView"
+        :initial-account="restoreAccount"
+        @close="closeRestore"
+        @opened="
+          restoring = false;
+          management = undefined;
+          restoreAccount = undefined;
+          emit('opened');
+        "
+      />
+      <section
+        v-else-if="management === 'account' && pilotEnabled"
+        class="entry-account"
+      >
+        <header>
+          <h2 tabindex="-1" ref="accountHeading">
+            {{ t("syncPilot.account") }}
+          </h2>
+          <SituateButton
+            size="small"
+            variant="secondary"
+            @click="closeSettings"
+            >{{ t("workspace.close") }}</SituateButton
+          >
+        </header>
+        <SyncAccountSettings
+          :initial-email="accountFocus"
+          :can-download="restoreAvailable"
+          @download="downloadBeforeDeletion"
+        />
+      </section>
+      <SyncChooserManagement
+        v-else-if="management === 'copy' && restoreAvailable"
+        @close="closeSettings"
+        @account="openManagement('account', $event)"
+        @download="downloadBeforeDeletion"
+      />
+      <div v-else class="entry-layout" :class="{ 'without-list': empty }">
         <aside
           v-if="!empty"
           class="workspace-lists"
@@ -466,22 +604,18 @@ defineExpose({ back });
               <span aria-hidden="true">→</span>
             </SituateButton>
             <SituateButton
+              v-if="restoreAvailable"
+              ref="restoreButton"
               variant="plain"
               type="button"
-              ref="syncButtonControl"
-              class="entry-action sync-choice"
+              class="entry-action"
               :disabled="busy"
-              aria-haspopup="dialog"
-              :aria-controls="syncDialogId"
-              :aria-description="t('workspace.syncIsUnavailable')"
-              @click="syncUnavailable = true"
+              @click="restoring = true"
             >
               <span class="action-icon" aria-hidden="true">⇄</span>
               <span
-                ><strong>{{ t("workspace.bringAWorkspaceFromSync") }}</strong
-                ><small>{{
-                  t("workspace.makeAnExistingSyncedWorkspaceAvailableHere")
-                }}</small></span
+                ><strong>{{ t("syncRestore.bring") }}</strong
+                ><small>{{ t("syncRestore.bringHelp") }}</small></span
               >
               <span aria-hidden="true">→</span>
             </SituateButton>
@@ -545,25 +679,12 @@ defineExpose({ back });
         </section>
       </div>
     </div>
-    <SituateDialog
-      :id="syncDialogId"
-      :open="syncUnavailable"
-      :aria-labelledby="`${syncDialogId}-title`"
-      @cancel.prevent="dismissSyncUnavailable"
-    >
-      <h2 :id="`${syncDialogId}-title`">
-        {{ t("workspace.syncIsUnavailable") }}
-      </h2>
-      <template #actions>
-        <SituateButton
-          variant="secondary"
-          autofocus
-          @click="dismissSyncUnavailable"
-        >
-          {{ t("workspace.close") }}
-        </SituateButton>
-      </template>
-    </SituateDialog>
+    <ExperimentalFeatures
+      v-if="experimental && syncAvailable"
+      :enabled="pilotEnabled"
+      :set-enabled="setPilotEnabled"
+      @close="closeSettings"
+    />
     <SituateDialog
       ref="confirmationControl"
       class="removal-dialog"
@@ -632,3 +753,23 @@ defineExpose({ back });
     </template>
   </SituateDialog>
 </template>
+
+<style scoped>
+.entry-account {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--situate-space-4);
+  padding: var(--situate-space-5);
+  overflow: auto;
+}
+.entry-account header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--situate-space-3);
+}
+.entry-account h2 {
+  margin: 0;
+}
+</style>

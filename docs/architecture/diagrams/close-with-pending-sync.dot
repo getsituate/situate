@@ -1,0 +1,19 @@
+digraph CloseWithPendingSync {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  start [label="Close the last workspace window\nwith changes still to sync"];
+  attempt [label="Show closing feedback\nand try to finish sync"];
+  complete [label="Sync complete\nwithin 3 seconds?", shape=diamond, margin="0.1,0.06"];
+  closed [label="Close without a sync dialog", fillcolor="#eee7f9", color="#6232bc"];
+  dialog [label="Show choices for pending changes"];
+  wait [label="Keep waiting\nClose when sync completes"];
+  now [label="Close now\nKeep changes on this device", fillcolor="#eee7f9", color="#6232bc"];
+  cancel [label="Keep open\nCancel closing"];
+
+  start -> attempt -> complete;
+  complete -> closed [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
+  complete -> dialog [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
+  dialog -> { wait now cancel };
+}

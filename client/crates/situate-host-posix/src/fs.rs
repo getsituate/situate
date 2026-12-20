@@ -134,6 +134,9 @@ pub fn storage_root(
 }
 pub struct PatchIdentity(same_file::Handle);
 impl PatchIdentity {
+    pub fn directory(identity: same_file::Handle) -> io::Result<Self> {
+        Ok(Self(identity))
+    }
     pub fn new(identity: same_file::Handle, _inside_moved_directory: bool) -> io::Result<Self> {
         Ok(Self(identity))
     }

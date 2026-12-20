@@ -1,0 +1,257 @@
+name: Publish backend image
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/getsituate/situate-backend
+  PLATFORM: linux/amd64
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      environment_id: ${{ steps.publication_policy.outputs.environment_id }}
+      image_id: ${{ steps.image.outputs.image_id }}
+      archive_sha256: ${{ steps.image.outputs.archive_sha256 }}
+    steps:
+      - name: Validate source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_SERVER_URL" != https://github.com ||
+                "$GITHUB_REPOSITORY" != getsituate/situate ||
+                "$GITHUB_REF" != refs/heads/main || "$REF_PROTECTED" != true ||
+                "$GITHUB_WORKFLOW_REF" != getsituate/situate/.github/workflows/publish-backend-image.yml@refs/heads/main ||
+                ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ || "$GITHUB_SHA" != "$WORKFLOW_SHA" ]]; then
+            echo 'Dispatch this workflow from protected main in getsituate/situate.' >&2
+            exit 1
+          fi
+          python3 -c '
+          import json, sys
+          repo = json.load(sys.stdin)["repository"]
+          if (repo["full_name"], repo["default_branch"]) != ("getsituate/situate", "main"):
+              sys.exit("The dispatch did not select the expected default branch.")
+          ' < "$GITHUB_EVENT_PATH"
+          gh api --hostname github.com repos/getsituate/situate/branches/main | python3 -c '
+          import json, sys
+          branch = json.load(sys.stdin)
+          if branch["name"] != "main" or branch["protected"] is not True or branch["commit"]["sha"] != sys.argv[1]:
+              sys.exit("The selected source is not the current protected main revision.")
+          ' "$GITHUB_SHA"
+      - &publication_policy
+        name: Validate publication environment
+        id: publication_policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            printf 'Inspect %s:sha-%s-%s-1 before dispatching a fresh run; reruns cannot publish.\n' \
+              "$IMAGE" "$GITHUB_SHA" "$GITHUB_RUN_ID" >&2
+            exit 1
+          fi
+          endpoint='repos/getsituate/situate/environments/backend-image-publication'
+          environment_id="$(gh api --hostname github.com "$endpoint" | python3 -c '
+          import json, sys
+          environment = json.load(sys.stdin)
+          reviewers = [rule for rule in environment["protection_rules"] if rule["type"] == "required_reviewers"]
+          policy = environment["deployment_branch_policy"]
+          if (environment["name"] != "backend-image-publication"
+              or type(environment["id"]) is not int or environment["id"] <= 0
+              or len(reviewers) != 1 or reviewers[0]["prevent_self_review"] is not True
+              or not isinstance(reviewers[0]["reviewers"], list) or not reviewers[0]["reviewers"]
+              or any(entry["type"] not in ("User", "Team") or type(entry["reviewer"]["id"]) is not int
+                     or entry["reviewer"]["id"] <= 0 for entry in reviewers[0]["reviewers"])
+              or policy["protected_branches"] is not False or policy["custom_branch_policies"] is not True):
+              sys.exit("Configure the publication environment with required reviewers, no self-review, and selected branches.")
+          print(environment["id"])
+          ')"
+          gh api --hostname github.com "$endpoint/deployment-branch-policies" | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          policies = [(policy["type"], policy["name"]) for policy in data["branch_policies"]]
+          if type(data["total_count"]) is not int or data["total_count"] != 1 or policies != [("branch", "main")]:
+              sys.exit("The publication environment must allow only the main branch and no tags.")
+          '
+          printf 'environment_id=%s\n' "$environment_id" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: getsituate/situate
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the checkout
+        shell: bash
+        run: test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+      - name: Check and test the backend
+        working-directory: services/backend
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+      - name: Build, smoke-test and save the image
+        id: image
+        shell: bash
+        run: |
+          tag="situate-backend-verified:$GITHUB_SHA"
+          archive="$RUNNER_TEMP/backend-image.tar"
+          git archive "$GITHUB_SHA:services/backend" |
+            docker buildx build --platform "$PLATFORM" --load --provenance=false --sbom=false \
+              --label org.opencontainers.image.source=https://github.com/getsituate/situate \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$tag" -
+          identity="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag")"
+          image_id="${identity%% *}"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ && "$identity" == "$image_id $PLATFORM $GITHUB_SHA" ]]
+          bash services/backend/docker-smoke.sh --image "$image_id"
+          docker image save --output "$archive" "$image_id"
+          checksum="$(sha256sum "$archive")"
+          printf 'image_id=%s\narchive_sha256=%s\n' "$image_id" "${checksum%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: backend-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-image.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: backend-image-publication
+    concurrency:
+      group: backend-image-publication
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    outputs:
+      image_ref: ${{ steps.publish.outputs.image_ref }}
+    steps:
+      - *publication_policy
+      - name: Verify the publication approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_ENVIRONMENT_ID: ${{ needs.verify.outputs.environment_id }}
+          ENVIRONMENT_ID: ${{ steps.publication_policy.outputs.environment_id }}
+        shell: bash
+        run: |
+          if [[ ! "$ENVIRONMENT_ID" =~ ^[1-9][0-9]*$ || "$ENVIRONMENT_ID" != "$VERIFIED_ENVIRONMENT_ID" ]]; then
+            echo 'The publication environment no longer matches the one verified before the build.' >&2
+            exit 1
+          fi
+          gh api --hostname github.com "repos/getsituate/situate/actions/runs/$GITHUB_RUN_ID/approvals" | python3 -c '
+          import json, sys
+          reviews = json.load(sys.stdin)
+          if not any(review["state"] == "approved" and type(review["user"]["id"]) is int
+                     and review["user"]["id"] > 0 and review["user"]["id"] != int(sys.argv[2])
+                     and any(type(env["id"]) is int and env["id"] == int(sys.argv[1])
+                             and env["name"] == "backend-image-publication" for env in review["environments"])
+                     for review in reviews):
+              sys.exit("No separate reviewer approval was recorded for this run and environment.")
+          ' "$ENVIRONMENT_ID" "$GITHUB_ACTOR_ID"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: backend-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-image
+      - name: Load and verify the tested image
+        env:
+          IMAGE_ID: ${{ needs.verify.outputs.image_id }}
+          ARCHIVE_SHA256: ${{ needs.verify.outputs.archive_sha256 }}
+        shell: bash
+        run: |
+          [[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ && "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          archive="$RUNNER_TEMP/backend-image/backend-image.tar"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$archive" | sha256sum --check --status
+          docker image load --input "$archive"
+          identity="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE_ID")"
+          [[ "$identity" == "$IMAGE_ID $PLATFORM $GITHUB_SHA" ]]
+      - name: Publish and verify the registry digest
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_ID: ${{ needs.verify.outputs.image_id }}
+        shell: bash
+        run: |
+          gh api --hostname github.com repos/getsituate/situate | python3 -c '
+          import json, sys
+          repo = json.load(sys.stdin)
+          if (repo["full_name"], repo["default_branch"]) != ("getsituate/situate", "main"):
+              sys.exit("The repository or default branch changed; publication stopped.")
+          '
+          gh api --hostname github.com repos/getsituate/situate/branches/main | python3 -c '
+          import json, sys
+          branch = json.load(sys.stdin)
+          if branch["name"] != "main" or branch["protected"] is not True or branch["commit"]["sha"] != sys.argv[1]:
+              sys.exit("The selected source is not the current protected main revision.")
+          ' "$GITHUB_SHA"
+
+          registry_token="$GH_TOKEN"
+          unset GH_TOKEN
+          tag="$IMAGE:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker image tag "$IMAGE_ID" "$tag"
+          DOCKER_CONFIG="$(mktemp -d)"
+          export DOCKER_CONFIG
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          # Keep the login in the temporary config rather than a host credential helper.
+          printf '{"auths":{"ghcr.io":{}}}\n' > "$DOCKER_CONFIG/config.json"
+          printf '%s' "$registry_token" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset registry_token
+          printf 'Publication attempt: %s\nIf publication is not confirmed, inspect this tag before dispatching again.\n' \
+            "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          receipt="$RUNNER_TEMP/backend-image-push.txt"
+          docker image push "$tag" | tee "$receipt"
+          digest="$(python3 -c '
+          import re, sys
+          receipts = [line for line in sys.stdin.read().splitlines() if ": digest:" in line]
+          pattern = re.escape(sys.argv[1]) + r": digest: (sha256:[0-9a-f]{64}) size: [1-9][0-9]*"
+          match = re.fullmatch(pattern, receipts[0]) if len(receipts) == 1 else None
+          if not match:
+              sys.exit("Docker did not return one digest receipt for the publication attempt tag.")
+          print(match[1])
+          ' "${tag##*:}" < "$receipt")"
+          manifest="$RUNNER_TEMP/backend-image-manifest.json"
+          docker buildx imagetools inspect --raw "$tag" > "$manifest"
+          python3 -c '
+          import json, sys
+          manifest = json.load(sys.stdin)
+          if (manifest["schemaVersion"] != 2 or manifest["config"]["digest"] != sys.argv[1]
+              or "manifests" in manifest or not isinstance(manifest["layers"], list) or not manifest["layers"]):
+              sys.exit("The registry manifest does not match the tested image.")
+          ' "$IMAGE_ID" < "$manifest"
+          checksum="$(sha256sum "$manifest")"
+          if [[ "sha256:${checksum%% *}" != "$digest" ]]; then
+            echo 'The attempt tag does not resolve to the digest returned by Docker.' >&2
+            exit 1
+          fi
+          image_ref="$IMAGE@$digest"
+          docker buildx imagetools inspect --raw "$image_ref" | cmp - "$manifest"
+
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          python3 - "$GITHUB_SHA" "$PLATFORM" "$IMAGE_ID" "$digest" "$image_ref" "$tag" "$run" \
+            > "$RUNNER_TEMP/backend-image-provenance.json" <<'PY'
+          import json, sys
+          keys = ("source_sha", "platform", "image_id", "digest", "image_ref", "tag", "run")
+          provenance = dict(zip(keys, sys.argv[1:], strict=True))
+          provenance["checks"] = ["cargo fmt", "cargo clippy", "cargo test", "Docker startup and store reuse"]
+          print(json.dumps(provenance, indent=2))
+          PY
+          printf 'image_ref=%s\n' "$image_ref" >> "$GITHUB_OUTPUT"
+          printf 'Image: %s\n\nSource: %s\n\nPlatform: %s\n' \
+            "$image_ref" "$GITHUB_SHA" "$PLATFORM" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: backend-image-provenance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-image-provenance.json
+          if-no-files-found: error

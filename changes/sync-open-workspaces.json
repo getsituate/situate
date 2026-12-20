@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-open-workspaces",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Server notifications apply only to synchronization tests."
+}

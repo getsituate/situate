@@ -1,0 +1,28 @@
+[[adr-0035]]
+= ADR-0035: Wake synchronization with server-sent events
+:lang: en
+
+Status:: Accepted
+Date:: 2026-12-18
+
+== Context
+
+A second device can spend most of a short exchange waiting for its next poll. Polling more often also increases authentication and database work when nothing changes. A desktop workspace should already have received changes when its user returns to it.
+
+== Decision
+
+Use one authenticated HTTPS server-sent events (SSE) stream per account and device session for all open workspaces using the official service. Keep it open on desktop even when windows are hidden or unfocused. Stop when the last eligible workspace closes or the session ends. Mobile clients may listen only while the operating system permits execution. Do not keep a device awake or impose an age limit on healthy streams.
+
+Register the listener before signaling readiness. On readiness, after reconnecting and on returning from suspension, check the current state through the existing records API. Do not wait for a stream to open before starting ordinary synchronization. A change hint requests another check. Hints may coalesce or disappear. They contain no workspace content, grant no access and never advance a pin or confirm delivery. Continue periodic checks even on a healthy stream. Fall back to polling when the stream is unavailable.
+
+Keep listeners in the single backend process described in <<adr-0032>>. Do not hold a database connection, transaction or transfer slot for the lifetime of a stream. Notify authorized peers only after a publication commits. No durable event queue or separate broker is needed.
+
+Limit listeners independently of normal requests, leaving room for new connections and transfers. At capacity, admit a new listener by retiring the oldest one. Limit the rate of replacements. Signal a retry delay when possible and defer excess attempts rather than letting reconnects exhaust the service. Clients spread retries over time and back off after failures. Track capacity and turnover without logging user identifiers or content.
+
+== Alternatives
+
+Shorter polling intervals increase idle load for every open workspace. Long polling still requires a new request after each response or timeout. SSE lets the server send repeated hints on one HTTP connection. A bidirectional WebSocket would add a second way to send requests when the records API already handles all client operations.
+
+== Consequences
+
+The service trades frequent idle reads for open connections. Size the listener budget and rotation rate using memory, file descriptors, reconnect traffic and ordinary request latency at the actual ingress. A stream interruption can delay discovery but cannot prevent an ordinary exchange. Restarting the process loses no durable synchronization state. Running multiple service instances would require a way to deliver hints across instances.

@@ -126,7 +126,13 @@ fn migrate(root: &Path) -> Result<()> {
             let Some(marker) = optional_child(&plugin, ".runtime")? else {
                 continue;
             };
-            if folder::read(&marker, "credential-migration")
+            let Some(local) =
+                device_activation::local_metadata(root, &info.plugin_id, &marker, false)
+                    .map_err(|_| PluginError::Unavailable)?
+            else {
+                continue;
+            };
+            if folder::read(&local, "credential-migration")
                 .map_err(|_| PluginError::Unavailable)?
                 .is_none()
             {
@@ -415,8 +421,9 @@ pub fn inspect(root: &Path, id: &str) -> Result<DraftInfo> {
     let (dir, info) = existing(root, id)?;
     let history = child(&child(&dir, ".situate")?, "history.git")?;
     content::reject_links(&history)?;
-    let repo = git2::Repository::open_bare(location(root, id)?.join(".situate/history.git"))
-        .map_err(ContentError::from)?;
+    let path = location(root, id)?.join(".situate/history.git");
+    let repo = git2::Repository::open_bare(&path).map_err(ContentError::from)?;
+    super::bind_source_history(&repo, &path)?;
     repo.head()
         .and_then(|head| head.peel_to_commit())
         .and_then(|commit| commit.tree())

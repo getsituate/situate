@@ -150,7 +150,9 @@ Connections remain plugins in the same workspace runtime, not a second extension
 
 ### Uninstallation and directory ownership
 
-The plugin directory is the authority for its installation and contains all plugin-owned code, settings, data, runtime metadata, development drafts and plugin-specific histories. A directory containing only unactivated development work does not by itself grant execution or establish an installed package. An absent directory never becomes an installed entry through retained metadata elsewhere.
+The plugin directory is the authority for its installation and contains all plugin-owned code, settings, data, runtime metadata, development drafts and plugin-specific histories. The directory’s history references select revisions from the shared [workspace object database](../foundations.md#workspace-storage-and-history). Device-local permission to run a revision is separate from the plugin’s own metadata. Copying a directory transfers neither activation nor credentials.
+
+A directory containing only unactivated development work does not by itself grant execution or establish an installed package. An absent directory never becomes an installed entry through retained metadata elsewhere.
 
 Uninstallation removes this entire directory after confirmation. Plugins that need state to be removed with them must retain it inside their own directory. Ordinary user content outside it remains intact; uninstalling does not rewrite conversations, erase general workspace history, revoke an external account or undo effects already triggered.
 
@@ -160,7 +162,7 @@ Late storage writes and stale activation must not recreate a removed installatio
 
 ### Plugin management and recovery
 
-Situate must provide a central overview of all installed plugins and their status within the current workspace. Plugin configuration and disabling are independent of other workspaces under [REQ-0037](REQ-0037-keep-workspaces-independent.md). Users must be able to disable a plugin without deleting its code, configuration or data and later re-enable it.
+Situate must provide a central overview of all installed plugins and their status within the current workspace. Plugin configuration and disabling are independent of other workspaces under [REQ-0037](REQ-0037-keep-workspaces-independent.md). Users must be able to disable a plugin without deleting its code, configuration or data and later re-enable it. The choice to enable or disable a plugin, the checked revision selected for execution and the associated activation receipts belong to the local workspace installation on each device. Synchronization does not copy these choices or authorize execution. A device can retain a package that is not available on its platform without changing the state on another device.
 
 This overview is the independent Plugins destination and covers both locally developed plugins and adopted local copies. Plugins and Settings use the same host navigation and embedding patterns outside the retained workspace pane arrangement. Entering Plugins does not select Settings or introduce an All Settings backlink; sidebar collapse and reopening remain available within Plugins. It is distinct from the [marketplace](REQ-0019-share-plugins-through-marketplace.md). Users can start a new [development conversation](REQ-0033-stage-and-activate-plugin-changes.md) or request further development of an existing plugin from here. Plugins can provide their own [settings pages](REQ-0026-provide-plugin-defined-views.md) for the configuration needed to use them, following the same shared-component and view contracts as other plugin surfaces. A plugin without configuration needs does not require a settings page.
 

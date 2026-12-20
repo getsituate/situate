@@ -1,0 +1,132 @@
+# Situate Backend
+
+The backend currently runs the synchronization API. The deferred plugin marketplace is planned for the same deployment, with separate authorization and data access.
+
+## Local development
+
+Use a matching client and backend. To keep an incompatible development database, start the new backend with a separate empty database.
+
+Use Docker Engine 28 or newer with Compose and a local Unix socket, plus `curl`, `openssl`, and Python 3. From the repository root:
+
+```sh
+bash services/backend/local-stack.sh --project situate-sync-my-worktree --ready-file /tmp/situate-sync-my-worktree.urls
+```
+
+Choose a project name unique to the worktree and a readiness file that does not exist. The script builds the backend image and starts it with PostgreSQL and Mailpit. Once both endpoints are ready, it publishes a private file with four newline-terminated lines:
+
+1. The sync API URL, `https://127.0.0.1:PORT`, without a trailing slash.
+2. The Mailpit inbox URL, `http://127.0.0.1:PORT`, without a trailing slash.
+3. The run's public CA certificate in DER form, encoded as standard base64 on a single line.
+4. The v1 store namespace, encoded as exactly 64 lowercase hexadecimal characters. The script reads it directly from the run's PostgreSQL container. If the read fails or the result is invalid, the script does not publish the file.
+
+Trust only the supplied CA for this API connection. Do not install it in system trust or reuse it for another run. Restart the stack before its seven-day certificate expires. PostgreSQL and Mailpit's SMTP listener are accessible only on the Docker network. By default, the service sends all codes to Mailpit, which does not forward them to the recipient's inbox. Use `example.test` addresses for routine testing.
+
+Keep the script running while you use the stack. Ctrl-C stops and removes its containers but retains the PostgreSQL volume by default. Reuse the same project in the same worktree to reconnect to that volume. Use a new readiness file for each run.
+
+After an interrupted shutdown, the next start can remove stopped containers and their unused network if they belong to one run of this worktree and the retained volume has no other users. If startup refuses to proceed, check both running and stopped containers with `docker ps -a --filter "label=com.docker.compose.project=<project>"`. Remove a stale `/tmp/situate-sync-<project>.lock` directory only after verifying that no supervisor still owns the project. You do not need to reset the database to clear stopped containers.
+
+Each start builds the current checkout using Docker's build cache. The development console uses the same project for both actions:
+
+- **Situate Backend** (`S`) keeps the existing database. Startup never migrates or resets an incompatible store.
+- **Reset backend DB** (`B`) asks for confirmation and passes `--reset-database`. After the build succeeds, the script deletes the project's PostgreSQL volume and starts with an empty replacement. The new volume persists across restarts. **The script itself does not prompt.** Once deleted, the old data is gone even if startup fails.
+
+For a separate temporary database, run the script with `--disposable` and an unused project name. Shutdown removes only that run's volume.
+
+### Read the server logs
+
+Use the stack's project name to select its backend container:
+
+```sh
+docker logs --follow "$(docker ps --quiet \
+  --filter 'label=com.docker.compose.project=situate-sync-my-worktree' \
+  --filter 'label=com.docker.compose.service=backend')"
+```
+
+The server writes one JSON event per line to stdout. Set `SITUATE_BACKEND_LOG_LEVEL=debug` before starting `local-stack.sh` to include routine health checks, mail acceptance, and transport diagnostics. `SITUATE_SYNC_LOG_LEVEL` still works when the backend setting is unset. The default is `info`; `warn`, `error`, `trace`, and `off` are also accepted. Startup errors also go to stderr. The local Compose stack rotates logs and can drop entries if its log buffer fills.
+
+Filter by `event`, `level`, or `span.route`. An `http_request_completed` event records the status and time to produce the HTTP response, not whether the client received it. `span.request_id` correlates events within one server process. For `/v1/sync/records`, `span.operation` identifies the decoded operation, and `span.outcome` and `span.reason`, when present, distinguish results such as rejected publications from HTTP transport errors. A `committed` receipt may describe an operation accepted earlier.
+
+Logs use route templates and bounded categories rather than raw paths, addresses, headers, request bodies, workspace identifiers, or secrets. Collectors can consume the JSON stream without changing the service. The service does not send logs to an external destination.
+
+### Notification stream
+
+After a publication commits, `GET /v1/sync/events` can wake other authorized devices through server-sent events (SSE). The client sends its bearer token in the authorization header, never in the URL. The stream carries no workspace IDs or content. Clients still use `POST /v1/sync/records` to check for changes and transfer data. If the stream is unavailable, the client polls instead.
+
+The [listener registry](src/events.rs) and [HTTP handler](src/http/events.rs) set these limits per backend process:
+
+| Resource                | Limit                                   |
+| ----------------------- | --------------------------------------- |
+| Active listeners        | 128, at most one per account and device |
+| Concurrent handshakes   | 2                                       |
+| Authentication attempts | 132 per rolling 10 seconds              |
+| Listener replacements   | 4 per rolling 10 seconds                |
+
+Reconnecting the same device replaces its previous listener. Otherwise, when full, the service replaces the oldest listener. Both count against the replacement limit. The departing stream can send a `reconnect` event before closing. If admission is busy or a limit prevents replacement, the new request receives HTTP 429 with `Retry-After: 10`. Neither response throttles the records endpoint.
+
+To diagnose frequent reconnects, compare `sync_listener_opened` and `sync_listener_closed` with `sync_listener_replaced` (including its `duplicate` flag), `sync_listener_deferred` and `sync_listener_attempts_limited`. The `active` count tracks registered listeners, not all open sockets. HTTP 200 confirms only that the stream opened. If `sync_listener_check_failed` appears, the service could not verify the affected sessions and drops those listeners. This does not roll back a committed publication.
+
+### Deliver codes to a real inbox
+
+For an intentional delivery test, set `SITUATE_SYNC_LOCAL_SMTP_FILE` to the absolute path of a private JSON file when launching `./dev.sh` or `local-stack.sh`. Keep the file outside the repository with mode `0600`. It must contain these fields:
+
+| Field                  | Value                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------- |
+| `host`, `port`         | Authenticated relay hostname and implicit TLS port.                                                     |
+| `caDerHex`             | The trusted relay CA certificate in DER form, encoded as hex without whitespace.                        |
+| `sender`               | An address the relay authorizes as a sender.                                                            |
+| `username`, `password` | Credentials for that relay.                                                                             |
+| `recipients`           | A nonempty array of email addresses allowed to receive codes. Add only inboxes authorized for the test. |
+
+Once the stack is **Ready**, open a client and enter an allowed address. The service sends the code to that address through the relay; the message does not appear in Mailpit. The service verifies the relay name and certificate and does not fall back to plaintext or Mailpit if delivery fails. Unset the variable before starting the stack again to return to capture-only mail. Use this option only with the loopback-published development stack. It does not enable hosted account routes.
+
+## Smoke tests
+
+Run `bash services/backend/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the backend image. It checks TLS trust, requires explicit database initialization and creates two synthetic accounts with Mailpit.
+
+The test submits signed records and encrypted units to `/v1/sync/records`. It checks account isolation, retries and session revocation. After replacing both containers but keeping the PostgreSQL volume, it verifies the publication receipts, downloaded bytes and store identity. It also checks that the old CA no longer works and that an expired upload no longer counts against the quota. A second disposable store must reject the first store’s namespace even with a valid session.
+
+Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuilding, reloading, or modifying that image. In both modes, the script runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance and removes its test data on exit. The route tests check that only authorized peers receive change hints after a new publication, that sign-out closes the listener and that repeated connections can be deferred without interrupting the active stream.
+
+On macOS, run `bash services/backend/native-workspace-smoke.sh` with the local stack prerequisites and the client Rust and Volta toolchains. It uses two native client sessions with separate application data and test vaults. One publishes an encrypted workspace; the other signs in to the same account, uses the recovery key, and restores the verified workspace to a separate new folder. The test reopens it through the storage APIs and checks file history, conversations, and detached drafts. It waits for the email resend interval. No app window opens or workspace registers, and no existing PostgreSQL volume or real credentials are used.
+
+## Running the image with PostgreSQL
+
+The image runs as UID and GID `65532`. Set `SITUATE_SYNC_DATABASE_URL` to the PostgreSQL connection URL. Use `--listen 0.0.0.0:8080 --initialize` when initializing a new database; omit `--initialize` for regular starts. Do not enable local mail in a deployment. For local mail, set `SITUATE_SYNC_LOCAL_TLS_CERT_FILE` and `SITUATE_SYNC_LOCAL_TLS_KEY_FILE` to absolute paths to PEM files, or use `--allow-local-http` with a loopback listener for standalone tests. Compose always uses TLS.
+
+When initializing a new store with the image or `local-stack.sh`, set `SITUATE_SYNC_ACCOUNT_BYTES` to a positive decimal byte count to override the default of 1,000,000,000 bytes per account. `SITUATE_SYNC_STAGING_BYTES` caps unpublished bytes within that total. It defaults to the account limit and cannot exceed it. Both limits are stored in PostgreSQL at initialization; changing the environment does not change an existing store.
+
+`GET /healthz` checks liveness; `GET /readyz` checks readiness. If startup refuses a store, verify the database connection before attempting recovery. Normal startup does not upgrade or replace an incompatible store.
+
+### Database layout
+
+[The initial schema](src/schema.sql) separates account access from synchronization:
+
+- `account` holds accounts, devices, sessions, sign-in codes, creation tickets and account deletion proofs.
+- `sync.workspaces` tracks each server copy from reservation through deletion. The reservation deadline limits setup, not access to a published copy.
+- `sync.workspace_log` orders signed entries by copy and counter. Counter 0 establishes the copy; counter 1 publishes it. Later entries publish revisions, admit devices or replace recovery keys. A signed entry also proves that the operation succeeded. For rejections and actions outside the log, consult `sync.operation_receipts` or, for a restart, `sync.restarts`.
+- `sync.encrypted_objects` tracks uploads, retained ciphertext and identifiers whose bytes have been reclaimed. Download leases protect revisions in use.
+- `public.service_state` holds the service namespace, clock floors and storage limits and usage. After account deletion, `public.retired_identifiers` prevents reuse of account and copy IDs. The layout version in `public.store_format` is independent of the wire protocol.
+
+Initialization requires an empty database and permission to create schemas. It creates all tables in one transaction. On startup the backend checks the PostgreSQL 17 or 18 catalog and the stored fingerprint. It refuses incompatible databases. To preserve an earlier development database, use a different local project name for the new store.
+
+### Unpublished uploads
+
+The service checks for expired uploads on startup and once a minute while running. Each pass removes up to 64 expired units and releases their account and staging usage. On `/v1/sync/records`, staged units expire after 24 hours or, for a provisional copy, at reservation expiry if earlier. An exact retry does not extend a live staging deadline. While a copy accepts uploads, an expired unit ID remains bound to its original length and digest. Inspection never extends a deadline.
+
+### Superseded payloads
+
+The service also sweeps up to 64 eligible payloads per pass. It releases ciphertext only once a later publication no longer needs it and no active download lease protects it. A download lease expires after 15 minutes without renewal. Collection releases both account and server capacity but keeps the unit identities, signed manifests and publication receipts. It does not remove any content referenced by the current revision.
+
+## Publishing the image
+
+**Publish backend image** publishes a `linux/amd64` image to `ghcr.io/getsituate/situate-backend`. It runs the backend's Cargo checks and tests, then runs the Compose smoke test with the image it will publish. It does not verify client synchronization, deploy the image, or authorize a hosted pilot.
+
+Before enabling publication in `getsituate/situate`:
+
+- Keep `main` as the protected default branch. Require review of changes to the workflow and service, and disallow force pushes.
+- Create the `backend-image-publication` environment. Under **Deployment branches and tags**, choose **Selected branches and tags** and add one branch rule for `main`, with no tag rules. Require at least one reviewer, enable **Prevent self-review**, and disallow administrator bypass. The workflow checks the environment and branch rules through GitHub's API before and after the build, and requires a recorded approval from someone other than the dispatcher. It does not use a configuration variable to enable publication.
+- The workflow's `GITHUB_TOKEN` uses `actions: read` to inspect environment rules and approval history and `contents: read` to verify the source. Only the publisher gets `packages: write`. If the dedicated GHCR package already exists, grant this repository write access under **Manage Actions access**. Confirm the intended package visibility separately. No additional token, registry secret, or host credentials are needed.
+
+Dispatch **Publish backend image** on `main` and review the source SHA and successful verification job before approving `backend-image-publication`. GitHub's **Re-run jobs** actions cannot publish; dispatch a fresh run if you need to try again. The tag `sha-<source-sha>-<run-id>-<attempt>` identifies the attempt. Use the immutable `ghcr.io/getsituate/situate-backend@sha256:…` reference from the successful run's summary. The `backend-image-provenance` artifact (named with the run ID and attempt) records the source SHA, target platform, tested image ID, registry digest, and checks. This is a workflow record, not a signed attestation.
+
+If the push or subsequent verification fails, inspect the attempt tag printed in the job log and summary. Compare its registry digest with the Docker push receipt in the log, if one is available, before dispatching again. A tag alone does not establish that publication verification completed.

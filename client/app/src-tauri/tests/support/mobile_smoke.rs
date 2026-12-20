@@ -1,7 +1,7 @@
 use base64::Engine;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use situate_core::{ai_storage::Storage, workspaces::Location};
+use situate_core::{ai_storage::Storage, workspace_registry::Registry, workspaces::Location};
 use std::{collections::BTreeSet, fs, path::PathBuf, sync::OnceLock};
 use tauri::Manager;
 
@@ -353,7 +353,11 @@ fn owned_workspace(
     Ok(root)
 }
 
-pub(crate) fn seed_workspace(app: &tauri::AppHandle, location: &Location) -> Result<(), String> {
+pub(crate) fn seed_workspace(
+    app: &tauri::AppHandle,
+    location: &Location,
+    registry: &mut Registry,
+) -> Result<(), String> {
     use std::io::Write;
     let run = run()?;
     if run.phase == "guided" {
@@ -391,6 +395,8 @@ pub(crate) fn seed_workspace(app: &tauri::AppHandle, location: &Location) -> Res
         file.write_all(bytes).map_err(|_| INVALID)?;
         file.sync_all().map_err(|_| INVALID)?;
     }
+    registry.opened(location.clone(), true);
+    registry.close(&location.id);
     Ok(())
 }
 
@@ -469,8 +475,8 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
         .join(".situate/native-conversation-compatibility.json")
         .exists()
         || regular(&root.join(".situate/opaque-state.json"), 4096)? != RELEASE_OPAQUE
-        || marker(&root.join(".situate/migrations.json"))?["lastAppliedMigration"] != 3
-        || marker(&root.join(".situate/migrations.json"))?["minimumReaderEpoch"] != 3
+        || marker(&root.join(".situate/migrations.json"))?["lastAppliedMigration"] != 4
+        || marker(&root.join(".situate/migrations.json"))?["minimumReaderEpoch"] != 4
         || !context.entries.iter().any(|entry| {
             entry.kind == "legacy"
                 && entry.data["field"] == "nativeFixtureOpaque"

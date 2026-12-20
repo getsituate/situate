@@ -179,7 +179,7 @@ function filenames(root) {
     .map((file) => file.slice(0, -5));
 }
 
-export async function compileGuideDirectory(root) {
+export async function compileGuideDirectory(root, { includeSync = true } = {}) {
   assert(directory(root), "Missing guide source directory.");
   const { chapters, featured } = JSON.parse(
     read(join(root, "catalog.json"), "utf8"),
@@ -202,7 +202,16 @@ export async function compileGuideDirectory(root) {
     "The guide catalog must list every article exactly once and cannot be empty.",
   );
   const assets = new Map();
-  const result = { chapters, featured, articles: [], assets };
+  const visible = (id) => includeSync || id !== "synchronize-a-workspace";
+  for (const chapter of chapters)
+    for (const group of chapter.groups)
+      group.articles = group.articles.filter(visible);
+  const result = {
+    chapters,
+    featured: featured.filter(visible),
+    articles: [],
+    assets,
+  };
 
   const [{ convert }, { parseFragment, serialize }] = await Promise.all([
     import("@asciidoctor/core"),
@@ -262,7 +271,7 @@ export async function compileGuideDirectory(root) {
       });
     }
   }
-  for (const id of ids) {
+  for (const id of ids.filter(visible)) {
     const english = await article(id, join(articlesRoot, `${id}.adoc`), "en");
     const entry = { id, ...english };
     if (germanFiles.includes(id)) {
@@ -296,8 +305,9 @@ export async function compileGuideDirectory(root) {
   return result;
 }
 
-export function compileUserGuide() {
+export function compileUserGuide(options) {
   return compileGuideDirectory(
     fileURLToPath(new URL("../app/src/user-guide/content/", import.meta.url)),
+    options,
   );
 }

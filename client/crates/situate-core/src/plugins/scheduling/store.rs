@@ -1,4 +1,5 @@
 use super::{Definition, Rule};
+use crate::plugins::{device_activation, folder};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
@@ -12,8 +13,12 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod portable;
+
+pub(crate) const DEVICES_DIR: &str = "schedule-devices";
 const ERROR: &str = "native.scheduling.storageUnavailable";
-const LIMIT: u64 = 8 * 1024 * 1024;
+pub(crate) const ORIGINS_DIR: &str = "schedule-origins";
+pub(crate) const LIMIT: u64 = 8 * 1024 * 1024;
 const RUNS_PER_ARCHIVE: usize = 256;
 type Result<T> = std::result::Result<T, String>;
 
@@ -184,8 +189,18 @@ fn write<T: Serialize>(dir: &Dir, name: &str, data: T) -> Result<()> {
     result.map_err(|_| ERROR.into())
 }
 
+fn device_root(path: &Path) -> Result<Dir> {
+    match device_activation::local_root(path)? {
+        Some(dir) => Ok(dir),
+        #[cfg(test)]
+        None => marker(path),
+        #[cfg(not(test))]
+        None => Err(ERROR.into()),
+    }
+}
+
 pub fn register_device(path: &Path, device: &Device) -> Result<()> {
-    let dir = sub(&marker(path)?, "schedule-devices", true)?.ok_or(ERROR)?;
+    let dir = sub(&device_root(path)?, DEVICES_DIR, true)?.ok_or(ERROR)?;
     let name = format!("{}.json", device.id);
     let mut device = device.clone();
     if let Some(existing) = read::<Device>(&dir, &name)? {
@@ -200,8 +215,8 @@ pub fn register_device(path: &Path, device: &Device) -> Result<()> {
     write(&dir, &name, device)
 }
 
-pub fn devices(path: &Path) -> Result<Vec<Device>> {
-    let Some(dir) = sub(&marker(path)?, "schedule-devices", false)? else {
+fn registered_devices(root: &Dir) -> Result<Vec<Device>> {
+    let Some(dir) = sub(root, DEVICES_DIR, false)? else {
         return Ok(vec![]);
     };
     let mut result = vec![];
@@ -219,6 +234,46 @@ pub fn devices(path: &Path) -> Result<Vec<Device>> {
             return Err(ERROR.into());
         }
         result.push(device);
+    }
+    Ok(result)
+}
+
+pub fn devices(path: &Path) -> Result<Vec<Device>> {
+    let local = device_activation::local_root(path)?;
+    let mut result = match &local {
+        Some(dir) => registered_devices(dir)?,
+        None => registered_devices(&marker(path)?)?,
+    };
+    if local.is_some() {
+        // Activity enumerates streams by device, including devices no longer selected.
+        let mut ids = std::collections::BTreeSet::new();
+        for (_, runtime) in folder::records(path)? {
+            for schedule in read::<Schedules>(&runtime, "schedules.json")?
+                .unwrap_or_default()
+                .into_values()
+            {
+                ids.extend(schedule.selected.into_keys());
+            }
+            for trigger in [Trigger::Scheduled, Trigger::Manual] {
+                let Some(dir) = sub(&runtime, trigger.directory(), false)? else {
+                    continue;
+                };
+                for entry in dir.entries().map_err(|_| ERROR)? {
+                    let name = entry.map_err(|_| ERROR)?.file_name();
+                    if let Some(id) = name.to_str().and_then(portable::progress_device) {
+                        ids.insert(id);
+                    }
+                }
+            }
+        }
+        for known in &result {
+            ids.remove(&known.id);
+        }
+        result.extend(ids.into_iter().map(|id| Device {
+            id,
+            name: id.to_string(),
+            fields: BTreeMap::new(),
+        }));
     }
     result.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     Ok(result)
@@ -238,16 +293,29 @@ fn origin_name(revision: &str) -> Result<String> {
     Ok(format!("{revision}.json"))
 }
 
+fn origin_root(path: &Path, plugin: &str, create: bool) -> Result<Option<Dir>> {
+    let Some(local) = device_activation::local_root(path)? else {
+        #[cfg(test)]
+        return plugin_dir(path, plugin, create);
+        #[cfg(not(test))]
+        return Err(ERROR.into());
+    };
+    let Some(incarnation) = folder::existing_incarnation(path, plugin)? else {
+        return Ok(None);
+    };
+    device_activation::owner(&local, plugin, &incarnation, create)
+}
+
 pub fn activation_origin(
     path: &Path,
     plugin: &str,
     revision: &str,
 ) -> Result<Option<ActivationOrigin>> {
     let name = origin_name(revision)?;
-    let Some(runtime) = plugin_dir(path, plugin, false)? else {
+    let Some(runtime) = origin_root(path, plugin, false)? else {
         return Ok(None);
     };
-    match sub(&runtime, "schedule-origins", false)? {
+    match sub(&runtime, ORIGINS_DIR, false)? {
         Some(dir) => read(&dir, &name),
         None => Ok(None),
     }
@@ -260,8 +328,8 @@ pub fn remember_activation(
     origin: &ActivationOrigin,
 ) -> Result<()> {
     let name = origin_name(revision)?;
-    let runtime = plugin_dir(path, plugin, true)?.ok_or(ERROR)?;
-    let dir = sub(&runtime, "schedule-origins", true)?.ok_or(ERROR)?;
+    let runtime = origin_root(path, plugin, true)?.ok_or(ERROR)?;
+    let dir = sub(&runtime, ORIGINS_DIR, true)?.ok_or(ERROR)?;
     if read::<ActivationOrigin>(&dir, &name)?.is_none() {
         write(&dir, &name, origin)?;
     }
@@ -317,9 +385,11 @@ impl Stream {
             trigger: Trigger::Manual,
         }
     }
+}
 
+impl Trigger {
     fn directory(self) -> &'static str {
-        match self.trigger {
+        match self {
             Trigger::Scheduled => "schedule-runs",
             // Older clients rewrite scheduled progress without preserving new fields.
             Trigger::Manual => "schedule-manual-runs",
@@ -338,7 +408,7 @@ pub fn progress(path: &Path, plugin: &str, schedule: &str, stream: Stream) -> Re
     let Some(dir) = plugin_dir(path, plugin, false)? else {
         return Ok(Progress::default());
     };
-    let Some(dir) = sub(&dir, stream.directory(), false)? else {
+    let Some(dir) = sub(&dir, stream.trigger.directory(), false)? else {
         return Ok(Progress::default());
     };
     Ok(read(&dir, &name)?.unwrap_or_default())
@@ -361,7 +431,7 @@ pub(super) fn run_tail(
     if start < archived_end {
         let name = progress_name(schedule, stream.device)?;
         let runtime = plugin_dir(path, plugin, false)?.ok_or(ERROR)?;
-        let dir = sub(&runtime, stream.directory(), false)?.ok_or(ERROR)?;
+        let dir = sub(&runtime, stream.trigger.directory(), false)?.ok_or(ERROR)?;
         let history = sub(&dir, "archive", false)?.ok_or(ERROR)?;
         let size = RUNS_PER_ARCHIVE as u64;
         while start < archived_end {
@@ -394,7 +464,7 @@ pub fn save_progress(
 ) -> Result<()> {
     let name = progress_name(schedule, stream.device)?;
     let runtime = plugin_dir(path, plugin, false)?.ok_or(ERROR)?;
-    let dir = sub(&runtime, stream.directory(), true)?.ok_or(ERROR)?;
+    let dir = sub(&runtime, stream.trigger.directory(), true)?.ok_or(ERROR)?;
     if state.runs.len() <= 2 * RUNS_PER_ARCHIVE {
         return write(&dir, &name, state);
     }

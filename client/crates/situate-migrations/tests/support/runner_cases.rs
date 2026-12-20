@@ -178,23 +178,39 @@ fn plugin_manifest_upgrade_rolls_back_and_reopens_after_a_failed_write() {
 
 #[test]
 fn a_reader_without_the_required_epoch_refuses_legacy_and_explicit_metadata() {
-    for bytes in [
-        br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#.as_slice(),
-        br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3,"minimumReaderEpoch":3}"#,
+    for (epoch, bytes) in [
+        (3, br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#.as_slice()),
+        (3, br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3,"minimumReaderEpoch":3}"#),
+        (4, include_bytes!("../fixtures/m0004/after/migrations.json")),
     ] {
         let temp = root();
         let managed = temp.path().join(".situate");
         let path = managed.join("migrations.json");
         fs::write(&path, bytes).unwrap();
-        let error = runner::prepare_with(temp.path(), &registry::MIGRATIONS[..2]).unwrap_err();
+        let error = runner::prepare_with(temp.path(), &registry::MIGRATIONS[..epoch-1]).unwrap_err();
         assert!(matches!(
             error.kind(),
             MigrationErrorKind::UpdateRequired | MigrationErrorKind::ReaderUpdateRequired
         ));
         assert!(!managed.join(".migrations").exists());
-        drop(crate::prepare(temp.path()).unwrap());
+        drop(runner::prepare_with(temp.path(), &registry::MIGRATIONS[..epoch]).unwrap());
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
+}
+
+#[test]
+fn development_reader_refuses_the_revised_epoch_four_before_writing() {
+    let mut development = registry::MIGRATIONS[..4].to_vec();
+    development[3].minimum_app_version = Some("2026.12.39");
+    let temp = root();
+    let managed = temp.path().join(".situate");
+    let path = managed.join("migrations.json");
+    let revised = include_bytes!("../fixtures/m0004/after/migrations.json");
+    fs::write(&path, revised).unwrap();
+    let error = runner::prepare_with(temp.path(), &development).unwrap_err();
+    assert_eq!(error.kind(), MigrationErrorKind::InvalidMetadata);
+    assert!(!managed.join(".migrations").exists());
+    assert_eq!(fs::read(path).unwrap(), revised);
 }
 
 #[test]
@@ -358,7 +374,7 @@ fn fresh_private_marker_initializes_latest_without_legacy_conversion() {
     runner::initialize_fresh(&managed).unwrap();
     assert_eq!(
         metadata::load(&managed).unwrap().unwrap()["lastAppliedMigration"],
-        3
+        4
     );
     assert!(runner::initialize_fresh(&managed).is_err());
 }
@@ -755,6 +771,7 @@ fn process_exit_at_each_publication_boundary_recovers_without_duplicate_conversi
     for point in [
         "copy-entry",
         "backup-copied",
+        "manifest-record",
         "file-sync",
         "backup-complete",
         "backup-published",

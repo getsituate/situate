@@ -39,13 +39,9 @@ fn required_revision<'de, D: serde::Deserializer<'de>>(
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", test))]
 impl Request {
     fn mutates(&self) -> bool {
-        // Listing can initialize identities, pin legacy source, and migrate credentials.
         matches!(
             self,
-            Self::List {}
-                | Self::Load { revision: None, .. }
-                | Self::SetEnabled { .. }
-                | Self::Uninstall { .. }
+            Self::Load { revision: None, .. } | Self::SetEnabled { .. } | Self::Uninstall { .. }
         )
     }
     fn requires_plugins(&self) -> bool {
@@ -80,16 +76,26 @@ pub enum Reply {
     },
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", test))]
-fn prepare_listing(
-    mut prepare: impl FnMut() -> Result<Listing, String>,
-) -> Result<Listing, String> {
+fn retry_inventory_admission<T>(prepare: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    retry_lock_admission("native.plugins.stateBusy", prepare)
+}
+
+pub(super) fn read_pinned_source(
+    read: impl FnMut() -> Result<Sources, String>,
+) -> Result<Sources, String> {
+    retry_lock_admission("native.content.store.busy", read)
+}
+
+fn retry_lock_admission<T>(
+    busy: &str,
+    mut prepare: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
     let mut result = prepare();
     for _ in 0..99 {
-        if !matches!(&result, Err(error) if error == "native.plugins.stateBusy") {
+        if !matches!(&result, Err(error) if error == busy) {
             break;
         }
-        // Preparation refuses contended state/migration locks before changing retained state.
+        // Retry only contention reported before a change to retained state.
         std::thread::sleep(std::time::Duration::from_millis(10));
         result = prepare();
     }
@@ -107,20 +113,10 @@ pub(super) fn dispatch(
         return Err("native.plugins.recoveryBlocked".into());
     }
     match request {
-        Request::List {} => prepare_listing(|| runtime::prepare(root)).map(|listing| Reply::List {
-            bundled_gmail_available: crate::gmail::installation::bundled_platform_override(
-                crate::gmail::Connection::Gmail,
-                root,
-                &listing,
-            ),
-            bundled_google_available: crate::gmail::installation::bundled_platform_override(
-                crate::gmail::Connection::Google,
-                root,
-                &listing,
-            ),
-            listing,
-            platform: std::env::consts::OS,
-        }),
+        Request::List {} => listing_or_prepare(root, || {
+            retry_inventory_admission(|| runtime::prepare(root))
+        })
+        .map(|listing| listing_reply(root, listing)),
         Request::Load {
             plugin_id,
             revision,
@@ -137,18 +133,16 @@ pub(super) fn dispatch(
                 {
                     return Err("native.plugins.stateConflict".into());
                 }
-                situate_core::plugins::sources::at_revision(
-                    root,
-                    &situate_core::plugins::sources::PackageRevision {
-                        incarnation: None,
-                        plugin_id,
-                        revision,
-                    },
-                )
-                .and_then(|source| {
-                    source.manifest.require_compatible_app()?;
-                    Ok(Reply::Load(Box::new(source)))
-                })
+                let package = situate_core::plugins::sources::PackageRevision {
+                    incarnation: None,
+                    plugin_id,
+                    revision,
+                };
+                let source = read_pinned_source(|| {
+                    situate_core::plugins::sources::at_revision(root, &package)
+                })?;
+                source.manifest.require_compatible_app()?;
+                Ok(Reply::Load(Box::new(source)))
             } else {
                 runtime::check_enabled(root, &plugin_id)?;
                 let listing = runtime::prepare(root)?;
@@ -180,6 +174,67 @@ pub(super) fn dispatch(
         } => runtime::set_enabled(root, &plugin_id, enabled, expected_revision.as_deref())
             .map(|revision| Reply::SetEnabled { revision }),
     }
+}
+
+pub(super) fn listing_or_prepare(
+    root: &std::path::Path,
+    prepare: impl FnOnce() -> Result<Listing, String>,
+) -> Result<Listing, String> {
+    match retry_inventory_admission(|| situate_core::plugins::runtime::inspect(root))? {
+        Some(listing) => Ok(listing),
+        None => prepare(),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", test))]
+fn listing_reply(root: &std::path::Path, listing: Listing) -> Reply {
+    Reply::List {
+        bundled_gmail_available: crate::gmail::installation::bundled_platform_override(
+            crate::gmail::Connection::Gmail,
+            root,
+            &listing,
+        ),
+        bundled_google_available: crate::gmail::installation::bundled_platform_override(
+            crate::gmail::Connection::Google,
+            root,
+            &listing,
+        ),
+        listing,
+        platform: std::env::consts::OS,
+    }
+}
+
+pub(super) fn workspace_listing(
+    app: &tauri::AppHandle,
+    window: &str,
+    authorization: &crate::workspaces::AuthorizationSession,
+    root: &std::path::Path,
+    admit: bool,
+) -> Result<Listing, String> {
+    listing_or_prepare(root, || {
+        retry_inventory_admission(|| {
+            crate::workspaces::with_workspace_activity(
+                app,
+                window,
+                authorization,
+                admit,
+                |location, mark_write| {
+                    if crate::files::local_root(app, location)?.as_deref() != Some(root) {
+                        return Err("native.plugins.stateConflict".into());
+                    }
+                    situate_core::plugins::runtime::prepare_with_write_marker(root, mark_write)
+                },
+            )
+        })
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+fn root_for(
+    app: &tauri::AppHandle,
+    location: &situate_core::workspaces::Location,
+) -> Result<std::path::PathBuf, String> {
+    crate::files::local_root(app, location)?.ok_or_else(|| "native.plugins.unavailable".to_owned())
 }
 
 #[tauri::command]
@@ -265,10 +320,40 @@ pub async fn plugin_runtime(
         };
         tauri::async_runtime::spawn_blocking(move || {
             let _publication = publication;
-            let root = |location: &situate_core::workspaces::Location| {
-                crate::files::local_root(&app, location)?
-                    .ok_or_else(|| "native.plugins.unavailable".to_owned())
-            };
+            let root = |location: &situate_core::workspaces::Location| root_for(&app, location);
+            if matches!(request, Request::List {}) {
+                let reply = crate::workspaces::inspect_workspace_plugins(
+                    &app,
+                    &label,
+                    &authorization,
+                    true,
+                    |root| {
+                        let listing = workspace_listing(&app, &label, &authorization, root, true)?;
+                        if !situate_core::plugins::credentials::pending_migration(root)?.is_empty()
+                        {
+                            crate::workspaces::with_workspace_activity(
+                                &app,
+                                &label,
+                                &authorization,
+                                true,
+                                |location, mark_write| {
+                                    let current = root_for(&app, location)?;
+                                    if current != root {
+                                        return Err("native.plugins.stateConflict".into());
+                                    }
+                                    mark_write();
+                                    crate::plugin_host::prepare_credentials(&app, root, &scope)
+                                },
+                            )?;
+                        }
+                        Ok(listing_reply(root, listing))
+                    },
+                )?;
+                if let Reply::List { listing, .. } = &reply {
+                    crate::document_thumbnails::retain_sources(&app, &scope, listing);
+                }
+                return Ok(reply);
+            }
             let execute = |root: &std::path::Path| {
                 let recovery = match &request {
                     Request::Load { plugin_id, .. } | Request::Check { plugin_id } => {
@@ -283,17 +368,10 @@ pub async fn plugin_runtime(
                     Request::Uninstall { plugin_id, .. } => Some((plugin_id.clone(), false)),
                     _ => None,
                 };
-                let preparing = matches!(request, Request::List {});
                 let reply = dispatch(root, recovery, request)?;
                 if let Some((id, incarnation)) = removed {
                     crate::plugin_host::forget_credentials(&app, &scope, &id, &incarnation)
                         .map_err(|_| "native.plugins.stateOutcomeUnknown".to_owned())?;
-                }
-                if preparing {
-                    crate::plugin_host::prepare_credentials(&app, root, &scope)?;
-                }
-                if let Reply::List { listing, .. } = &reply {
-                    crate::document_thumbnails::retain_sources(&app, &scope, listing);
                 }
                 if let Some((id, enabled)) = changed {
                     if enabled {
@@ -341,7 +419,7 @@ mod tests {
 
     #[test]
     fn metadata_preparation_requests_use_leased_admission() {
-        assert!(Request::List {}.mutates());
+        assert!(!Request::List {}.mutates());
         assert!(
             Request::Load {
                 plugin_id: "sample".into(),
@@ -365,9 +443,41 @@ mod tests {
     }
 
     #[test]
+    fn pinned_source_read_survives_a_writer_without_switching_revisions() {
+        use situate_core::plugins::sources;
+
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let package = root.path().join(".situate/plugins/sample");
+        let code = package.join("code");
+        std::fs::create_dir_all(&code).unwrap();
+        std::fs::write(code.join("plugin.json"), json!({"schemaVersion":3,"id":"sample","name":"Sample","description":"Synthetic plugin","serviceEntry":"entry.js"}).to_string()).unwrap();
+        std::fs::write(code.join("entry.js"), "export default {};").unwrap();
+        let pinned = sources::snapshot(root.path(), "sample").unwrap();
+        let mut writer = Some(
+            situate_core::content::ContentStore::open_existing_history(
+                &code,
+                &package.join(".situate"),
+            )
+            .unwrap(),
+        );
+        let source = read_pinned_source(|| {
+            let result = sources::at_revision(root.path(), &pinned);
+            if let Some(writer) = writer.take() {
+                assert_eq!(result.as_ref().err().unwrap(), "native.content.store.busy");
+                drop(writer);
+                std::fs::write(code.join("entry.js"), "export default { changed: true };").unwrap();
+                sources::snapshot(root.path(), "sample").unwrap();
+            }
+            result
+        })
+        .unwrap();
+        assert_eq!(source.service_entry.as_deref(), Some("export default {};"));
+    }
+
+    #[test]
     fn listing_preparation_retries_only_refused_lock_admission() {
         let mut attempts = 0;
-        let listing = prepare_listing(|| {
+        let listing = retry_inventory_admission(|| {
             attempts += 1;
             if attempts == 1 {
                 Err("native.plugins.stateBusy".into())
@@ -383,13 +493,14 @@ mod tests {
         assert_eq!(attempts, 2);
         for error in [
             "native.plugins.stateInvalid",
+            "native.content.store.busy",
             "native.plugins.stateConflict",
             "native.plugins.stateOutcomeUnknown",
             "native.workspace.session.inactive",
         ] {
             let mut attempts = 0;
             assert_eq!(
-                prepare_listing(|| {
+                retry_inventory_admission::<Listing>(|| {
                     attempts += 1;
                     Err(error.into())
                 })
@@ -404,7 +515,7 @@ mod tests {
     fn listing_preparation_keeps_a_finite_contention_budget() {
         let mut attempts = 0;
         assert_eq!(
-            prepare_listing(|| {
+            retry_inventory_admission::<Listing>(|| {
                 attempts += 1;
                 Err("native.plugins.stateBusy".into())
             })

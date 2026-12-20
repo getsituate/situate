@@ -43,6 +43,28 @@ pub(crate) fn is_ignored(name: &str) -> bool {
     }) || EDITOR_PATTERNS.iter().any(|pattern| matches(pattern, name))
 }
 
+// In managed directories a matching name is insufficient: never hide a
+// directory, link or special file behind a name used by an editor or OS.
+pub(crate) fn local_artifact(entry: &cap_std::fs::DirEntry) -> std::io::Result<bool> {
+    Ok(entry.file_name().to_str().is_some_and(is_ignored) && entry.file_type()?.is_file())
+}
+
+pub(crate) fn git_artifact(entry: &cap_std::fs::DirEntry) -> std::io::Result<bool> {
+    let name = entry.file_name();
+    let Some(name) = name.to_str() else {
+        return Ok(false);
+    };
+    // A wildcard must not hide a lock or a file the pack backend might open.
+    if name.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["lock", "pack", "idx"]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+    }) {
+        return Ok(false);
+    }
+    local_artifact(entry)
+}
+
 // Patterns apply to one entry name, never to a relative path.
 fn matches(pattern: &str, name: &str) -> bool {
     let prefix = pattern.split(['*', '?']).next().unwrap_or_default();

@@ -54,17 +54,34 @@ pub struct ConversationCache {
             std::collections::HashMap<String, crate::conversation_history::HistoryIndex>,
         >,
     >,
+    pub(crate) navigation: crate::conversation_navigation::Navigation,
 }
+
+impl ConversationCache {
+    pub fn with_navigation_directory(mut self, directory: std::path::PathBuf) -> Self {
+        self.navigation.directory = Some(directory);
+        self
+    }
+
+    pub(crate) fn lock(
+        &self,
+    ) -> std::sync::LockResult<
+        std::sync::MutexGuard<
+            '_,
+            std::collections::HashMap<String, crate::conversation_history::HistoryIndex>,
+        >,
+    > {
+        self.indexes.lock()
+    }
+}
+
+pub use crate::conversation_history::device::{ConversationDevice, migrate_conversations};
 
 pub struct Storage {
     pub(crate) dir: Dir,
     pub(crate) scope: String,
-    pub(crate) conversation_indexes: std::sync::Arc<
-        std::sync::Mutex<
-            std::collections::HashMap<String, crate::conversation_history::HistoryIndex>,
-        >,
-    >,
-    location: std::path::PathBuf,
+    pub(crate) conversation_indexes: ConversationCache,
+    pub(crate) location: std::path::PathBuf,
     ios_association: Option<std::path::PathBuf>,
     pub(crate) device: Option<Box<Storage>>,
     access_guard: Option<Box<dyn Send + Sync>>,
@@ -99,7 +116,7 @@ impl Storage {
         }
     }
     pub fn with_conversation_cache(mut self, cache: ConversationCache) -> Self {
-        self.conversation_indexes = cache.indexes;
+        self.conversation_indexes = cache;
         self
     }
     pub fn with_access_guard(mut self, guard: impl Send + Sync + 'static) -> Self {
@@ -194,10 +211,20 @@ impl Storage {
         result
     }
 
+    fn require_standalone(&self) -> Result<(), String> {
+        if self.requires_runtime()?
+            || ConversationDevice::directory(&self.location, &self.dir)?.is_some()
+        {
+            return Err(ERROR.into());
+        }
+        Ok(())
+    }
+
     pub fn read_model(&self) -> Result<Option<Vec<u8>>, String> {
         if self.device.is_some() {
             return self.read_workspace_preference("chat-model", 4096);
         }
+        self.require_standalone()?;
         self.read_named("chat-model.json", 4096)
     }
     pub fn save_model(&self, data: &[u8]) -> Result<(), String> {
@@ -207,6 +234,7 @@ impl Storage {
         if self.device.is_some() {
             return self.save_workspace_preference("chat-model", data);
         }
+        self.require_standalone()?;
         let id = local_secret::id();
         if !self.replace("chat-model.json", &format!("chat-model-{id}.tmp"), data)? {
             return Err("native.ai.model.durability".into());
@@ -214,12 +242,14 @@ impl Storage {
         Ok(())
     }
     fn read_file(&self) -> Result<Option<Vec<u8>>, String> {
+        self.require_standalone()?;
         self.read_named(FILE, 262_144)
     }
     pub fn read_settings(&self) -> Result<Option<Vec<u8>>, String> {
         if self.device.is_some() {
             return self.read_workspace_preference("ai-settings", 65_536);
         }
+        self.require_standalone()?;
         self.read_named("ai-settings.json", 64 * 1024)
     }
 
@@ -230,6 +260,7 @@ impl Storage {
         if self.device.is_some() {
             return self.save_workspace_preference("ai-settings", bytes);
         }
+        self.require_standalone()?;
         let _lock = self.lock_named("ai-settings.lock")?;
         if !self.replace("ai-settings.json", "ai-settings.tmp", bytes)? {
             return Err("native.ai.conversation.durability".into());
@@ -408,6 +439,7 @@ impl Storage {
     }
     /// Reconcile an interrupted standalone write or deletion under the credential lock.
     pub fn recover_standalone_keys(&self, keys: &impl KeyStore) -> Result<(), String> {
+        self.require_standalone()?;
         let Some(transition) = self.read_key_transition(KEY_TRANSITION)? else {
             return Ok(());
         };

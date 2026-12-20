@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-restore-reuse-workspace-access",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Reuse verified workspace access when reopening the restore chooser in the unreleased synchronization pilot."
+}

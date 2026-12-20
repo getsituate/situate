@@ -1,6 +1,6 @@
 pub const TITLE: &str = "Situate Dev";
-pub const ACTIONS: [&str; 9] = [
-    "[c] Desktop client",
+pub const ACTIONS: [&str; 12] = [
+    "[C] Desktop client",
     "[t] Tests…",
     "[a] Architecture docs",
     "[d] Design workshop",
@@ -9,7 +9,30 @@ pub const ACTIONS: [&str; 9] = [
     "[R] Release…",
     "[f] Fixtures…",
     "[v] Screenshot review",
+    "[S] Situate Backend",
+    "[B] Reset backend DB",
+    "[D] DbGate",
 ];
+pub const DBGATE_READY: &str = "DbGate: ";
+pub const DBGATE_NEEDS_BACKEND: &str =
+    "Start the backend with S and wait for Ready before opening DbGate.";
+pub const SYNC_SERVICE: &str = "Situate Backend";
+pub const FRESH_SYNC_SERVICE: &str = "Reset backend DB";
+pub const RESET_DATABASE_CONFIRM: &str = "Permanently delete this worktree's backend database and start with an empty one?\n\nThis removes all test accounts and synced copies from the backend. Local workspaces and client profiles stay on this device.";
+pub const BUTTON_RESET_DATABASE: &str = "[y Reset and start]";
+pub const SYNC_ALREADY_RUNNING: &str = "The backend is already running. Stop it to switch modes.";
+pub const DESKTOP_PREPARE_FAILED: &str = "Could not prepare the desktop client";
+pub const SYNC_PREPARE_FAILED: &str = "Could not prepare the local backend";
+pub const SYNC_API: &str = "API:";
+pub const SYNC_MAILPIT: &str = "Mailpit:";
+pub const SYNC_RESTART_CLIENTS: &str = "After a stack restart, restart clients.";
+pub const SYNC_INVALID_PATH: &str = "Unsupported backend path.";
+pub const SYNC_INVALID_READY: &str = "Invalid backend readiness file.";
+pub const SYNC_READY_FAILED: &str = "Could not read backend readiness";
+pub const SYNC_EXITED_EARLY: &str = "Situate Backend exited before it reported readiness.";
+pub const SYNC_EXITED: &str = "Situate Backend exited without a stop request.";
+pub const SYNC_SHUTDOWN_UNCONFIRMED: &str =
+    "Could not confirm backend shutdown. Check this project’s containers and network in Docker.";
 pub const SCREENSHOT_REVIEW: &str = "Screenshot review";
 pub const SCREENSHOT_REVIEW_READY: &str = "Screenshot review: ";
 pub const REQUIREMENTS: &str = "Requirements preview";
@@ -60,7 +83,7 @@ pub const TEST_MENU: &str =
     "Choose a test profile.\nTests may install missing npm dependencies using npm ci.";
 pub const FULL_CONFIRM: &str = "Run the selected suites?\nIncludes shared checks and macOS product verification.\nRequired tools and services must already be available.";
 pub const QUIT_CONFIRM: &str = "Stop all tasks started here and quit?";
-pub const HELP: &str = "c  Start desktop client     d  Open design workshop\nw  Build & open website     a  Build & open architecture docs\nt  Choose test profile      r  Build & open requirements\nR (Shift+r)  Build / publish release\nf  Create or modify test workspaces\nv  Compare screenshots with origin/main\nTab  Switch list/output     Enter  Run action / view run\n↑↓ / jk  Select or scroll   PgUp/PgDn  Scroll page\nHome / End  First / follow latest output\ne  Toggle results/logs     ←→  Scroll results horizontally\no  Application/process output (desktop launches only)\np  Pause application view  l/g/x  Level/category/trace\nSelect a desktop run to filter by its discovered session.\ns  Stop selected run        Ctrl+r  Rerun selected task\ni  Exit console & inspect selected run with Pi\nq / Ctrl-C  Quit            Esc  Close this dialog\n\nClick actions, runs and buttons to operate the console.\nWheel over a pane to scroll; wheel over dialogs to read more.\nDrag within logs to select text; click Copy to copy the selection.\nEsc or a click clears the selection; scrolling resumes the view.\nCmd-C also copies if forwarded by the terminal.\nHold Shift to use the terminal selection instead.\nNO_COLOR=1 disables colors.\n\nOnly tasks started by this console are stopped.\nView buffers are bounded; the oldest lines and runs expire.\nTest/release output is also captured in private temporary files.\nInspect with Pi stops owned tasks, saves the selected run's evidence,\nand starts Pi in this terminal. Other temporary captures are removed.";
+pub const HELP: &str = "C  Build and open another desktop client\nd  Open design workshop\nw  Build & open website     a  Build & open architecture docs\nt  Choose test profile      r  Build & open requirements\nR (Shift+r)  Build / publish release\nf  Create or modify test workspaces\nv  Compare screenshots with origin/main\nS (Shift+s)  Build and start the backend, keeping the database\nB (Shift+b)  Build and start the backend, deleting the current database\nD (Shift+d)  Open the running backend’s database in DbGate\nTab  Switch list/output     Enter  Run action / view run\n↑↓ / jk  Select or scroll   PgUp/PgDn  Scroll page\nHome / End  First / follow latest output\ne  Toggle results/logs     ←→  Scroll results horizontally\no  Application/process output (desktop launches only)\np  Pause application view  l/g/x  Level/category/trace\nSelect a desktop run to filter by its discovered session.\ns  Stop selected run        Ctrl+r  Rerun selected task\ni  Exit console & inspect selected run with Pi\nq / Ctrl-C  Quit            Esc  Close this dialog\n\nClick actions, runs and buttons to operate the console.\nWheel over a pane to scroll; wheel over dialogs to read more.\nDrag within logs to select text; click Copy to copy the selection.\nEsc or a click clears the selection; scrolling resumes the view.\nCmd-C also copies if forwarded by the terminal.\nHold Shift to use the terminal selection instead.\nNO_COLOR=1 disables colors.\n\nOnly tasks started by this console are stopped.\nView buffers are bounded; the oldest lines and runs expire.\nTest/release output is also captured in private temporary files.\nInspect with Pi stops owned tasks, saves the selected run's evidence,\nand starts Pi in this terminal. Other temporary captures are removed.";
 pub const RELEASES: &str = "Release";
 pub const VERSION_INVALID_SOURCE: &str = "The checkout version is unavailable.";
 pub const PUBLICATION_REVISION: &str = "Source revision";
@@ -84,6 +107,9 @@ pub const ACTIONS_TITLE: &str = "Actions / Runs";
 pub const OUTPUT_TITLE: &str = "Output";
 pub const RESULTS: &str = "Results";
 pub const LOGS: &str = "Logs";
+pub const STARTING: &str = "Starting";
+pub const READY: &str = "Ready";
+pub const STOPPED: &str = "Stopped";
 pub const RUNNING: &str = "Running";
 pub const STOPPING: &str = "Stopping";
 pub const PASSED: &str = "Passed";
@@ -117,6 +143,7 @@ pub const WEBSITE_OPENED: &str = "Browser launch requested.";
 pub const REPORT_ERROR: &str = "Test runner error";
 pub const TRIMMED: &str = "Older output discarded";
 pub const EXIT: &str = "Exit";
+pub const PROCESS_STOP_FAILED: &str = "Could not stop the owned process group";
 pub const PROCESS_TABLE: &str = "Could not inspect owned processes";
 pub const INVALID_PID: &str = "Invalid root PID";
 pub const INVALID_PROCESS_TABLE: &str = "Invalid ps process table";

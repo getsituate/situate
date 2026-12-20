@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ongoing-sync-status",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Show ongoing synchronization and pending close decisions in the local development pilot."
+}

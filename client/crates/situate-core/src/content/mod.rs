@@ -16,13 +16,18 @@
 //! on every error, especially `DraftPersistence`, which promises no restart recovery.
 
 mod file_kind;
+pub(crate) mod git_snapshot;
 pub use file_kind::{FileContent, classify_file};
+pub use git_snapshot::{GitHistoryBasis, GitHistoryReader, GitHistorySelection, GitPackExtension};
+#[cfg(target_os = "macos")]
+pub use git_snapshot::{OwnerInputs, PluginBasis};
 mod import_batch;
 pub(crate) use import_batch::read_direct_source;
 pub use import_batch::{CreateBatchOutcome, CreatedFile, PreparedFile, is_batch_manifest_path};
 mod paths;
+use paths::validate_history_path as validate_path;
 pub use paths::{WORKING_METHOD_PATH, validate_portable_path, validate_provider_path};
-use paths::{technical, validate_history_path as validate_path};
+pub(crate) use paths::{sync_name_key, validate_sync_name};
 
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
 use cap_std::{
@@ -48,6 +53,7 @@ pub enum ContentError {
     Busy,
     DraftPersistence(String),
     InvalidReview,
+    UnsupportedCheckoutPath { path: String },
 }
 impl fmt::Display for ContentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -65,6 +71,10 @@ impl fmt::Display for ContentError {
             Self::Busy => f.write_str("native.content.store.busy"),
             Self::DraftPersistence(_) => f.write_str("native.content.draft.recoveryFailed"),
             Self::InvalidReview => f.write_str("native.content.conflict.reviewAgain"),
+            Self::UnsupportedCheckoutPath { path } => f.write_str(&crate::messages::error(
+                "native.content.history.unsupportedCheckoutPath",
+                serde_json::json!({"path": path}),
+            )),
         }
     }
 }
@@ -158,7 +168,10 @@ struct Review {
 
 mod agent_tools;
 pub use agent_tools::{ExactEdit, apply_exact_edits};
-mod git_storage;
+pub(crate) mod git_storage;
+#[cfg(unix)]
+pub use git_storage::packing::{HistoryPacking, PreparedHistoryPack};
+pub(crate) mod git_worktree;
 mod history;
 #[cfg(test)]
 mod history_limits_tests;
@@ -166,14 +179,19 @@ mod history_records;
 mod lineage;
 mod live_references;
 mod observation;
+use observation::snapshot_tree;
+pub use observation::{ExternalObservation, PreparedObservation};
 #[cfg(test)]
 mod operation_tests;
 mod operations;
+pub mod portable_drafts;
 #[cfg(test)]
 mod publication_tests;
 mod references;
 #[cfg(test)]
 mod reversal_lineage_tests;
+pub mod sync_apply;
+pub mod sync_conflicts;
 #[cfg(test)]
 mod text_write_tests;
 mod text_writes;
@@ -187,7 +205,16 @@ struct ContentOwnership(File);
 
 impl ContentOwnership {
     fn acquire(file: File) -> Result<Self> {
-        file.try_lock().map_err(|error| match error {
+        Self::lock(file, false)
+    }
+
+    fn lock(file: File, shared: bool) -> Result<Self> {
+        let locked = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        locked.map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => ContentError::Busy,
             std::fs::TryLockError::Error(error) => ContentError::Io(error),
         })?;
@@ -208,9 +235,34 @@ pub struct ContentStore {
     drafts: Dir,
     history_dir: Dir,
     repo: Repository,
-    _ownership: ContentOwnership,
+    _ownership: std::sync::Arc<ContentOwnership>,
     reviews: HashMap<String, Review>,
     observations: observation::ObservationCache,
+    #[cfg(target_os = "macos")]
+    installed_chats: std::cell::Cell<Option<(Oid, Oid)>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryAccess {
+    Observe,
+    Existing,
+    ReadOnly,
+}
+
+pub(crate) struct RevisionReader(ContentStore);
+
+impl RevisionReader {
+    pub(crate) fn open(path: &Path, marker: &Path) -> Result<Self> {
+        ContentStore::open_separate_history(path, marker, HistoryAccess::ReadOnly).map(Self)
+    }
+
+    pub(crate) fn list(&self, revision: &str) -> Result<Vec<ContentEntry>> {
+        self.0.list_revision(revision)
+    }
+
+    pub(crate) fn read(&self, path: &str, revision: &str, limit: u64) -> Result<Vec<u8>> {
+        self.0.read_revision_bounded(path, revision, limit)
+    }
 }
 
 impl ContentStore {
@@ -220,7 +272,7 @@ impl ContentStore {
     pub fn open(path: &Path) -> Result<Self> {
         let root = Dir::open_ambient_dir(path, ambient_authority())?;
         let marker = child_dir(&root, ".situate")?;
-        Self::open_store(root, marker, &path.join(".situate"), true)
+        Self::open_store(root, marker, &path.join(".situate"), HistoryAccess::Observe)
     }
 
     /// A provider may replace a directory or lock between coordinated accesses.
@@ -253,16 +305,20 @@ impl ContentStore {
     /// Keeps code history stable when an installed code directory is replaced.
     /// Callers validate both paths and serialize publication with history recording.
     pub(crate) fn open_with_history(path: &Path, marker_path: &Path) -> Result<Self> {
-        Self::open_separate_history(path, marker_path, true)
+        Self::open_separate_history(path, marker_path, HistoryAccess::Observe)
     }
 
     /// Opens existing history under normal ownership without initializing metadata,
     /// changing Git configuration, or observing current source contents.
     pub fn open_existing_history(path: &Path, marker_path: &Path) -> Result<Self> {
-        Self::open_separate_history(path, marker_path, false)
+        Self::open_separate_history(path, marker_path, HistoryAccess::Existing)
     }
 
-    fn open_separate_history(path: &Path, marker_path: &Path, observe: bool) -> Result<Self> {
+    fn open_separate_history(
+        path: &Path,
+        marker_path: &Path,
+        access: HistoryAccess,
+    ) -> Result<Self> {
         let root = Dir::open_ambient_dir(path, ambient_authority())?;
         let marker_parent = Dir::open_ambient_dir(
             marker_path
@@ -277,20 +333,27 @@ impl ContentStore {
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| io::Error::other("native.content.path.unsafe"))?,
         )?;
-        Self::open_store(root, marker, marker_path, observe)
+        Self::open_store(root, marker, marker_path, access)
     }
 
-    fn open_store(root: Dir, marker: Dir, marker_path: &Path, observe: bool) -> Result<Self> {
+    fn open_store(
+        root: Dir,
+        marker: Dir,
+        marker_path: &Path,
+        access: HistoryAccess,
+    ) -> Result<Self> {
+        let observe = access == HistoryAccess::Observe;
+        let shared = access == HistoryAccess::ReadOnly;
         let mut opts = OpenOptions::new();
         opts.read(true)
-            .write(true)
+            .write(!shared)
             .create(observe)
             .follow(FollowSymlinks::No);
         let ownership = marker.open_with("content.lock", &opts)?.into_std();
         if !observe && !ownership.metadata()?.is_file() {
             return Err(ContentError::InvalidPath);
         }
-        let ownership = ContentOwnership::acquire(ownership)?;
+        let ownership = ContentOwnership::lock(ownership, shared)?;
         let history_path = marker_path.canonicalize()?.join("history.git");
         let exists = match marker.symlink_metadata("history.git") {
             Ok(m) if m.is_dir() && !m.is_symlink() => true,
@@ -304,6 +367,7 @@ impl ContentStore {
         };
         let repo = if exists {
             let directory = child_dir(&marker, "history.git")?;
+            sync_apply::require_no_interrupted_apply(&directory)?;
             reject_links(&directory)?;
             // Older Unix writers could leave unflushed, unreferenced objects.
             // Older Windows initialization failed before publishing history.git.
@@ -316,7 +380,11 @@ impl ContentStore {
             } else {
                 repo
             };
-            repo.head()?.peel_to_commit()?.tree()?;
+            crate::plugins::bind_source_history(&repo, &history_path)?;
+            if observe {
+                git_storage::resume_initial_checkpoint(&repo, &directory)?;
+            }
+            git_storage::file_head(&repo)?.peel_to_commit()?.tree()?;
             repo
         } else if observe {
             initialize_history(&root, &marker, &history_path)?
@@ -338,9 +406,11 @@ impl ContentStore {
             history_dir: child_dir(&marker, "history.git")?,
             marker,
             repo,
-            _ownership: ownership,
+            _ownership: std::sync::Arc::new(ownership),
             reviews: HashMap::new(),
             observations: Default::default(),
+            #[cfg(target_os = "macos")]
+            installed_chats: Default::default(),
         };
         if observe {
             store.record_external_changes()?;
@@ -388,28 +458,64 @@ impl ContentStore {
     /// Records observed external changes independently. Hosts may call this from
     /// their watcher/poll loop; this type does not install a filesystem watcher.
     pub fn record_external_changes(&mut self) -> Result<String> {
-        self.admit_lineage()?;
-        {
-            let parent = self.repo.head()?.peel_to_commit()?;
-            let record = history_records::Envelope::read(&parent)?;
-            lineage::completed_operation(&self.repo, &parent)?;
-            self.sync_observed_history()?;
-            if matches!(record.fact, history_records::Fact::Boundary { .. }) {
-                let tree = self
-                    .repo
-                    .find_tree(snapshot_tree(&self.repo, &self.root)?)?;
-                return Ok(git_storage::commit_fact(
-                    &self.repo,
-                    &self.history_dir,
-                    &tree,
-                    &[&parent],
-                    "native.history.interruptedChanges",
-                    history_records::Fact::Interrupted,
-                )?
-                .to_string());
-            }
+        let (parent, interrupted) = self.observation_parent()?;
+        if interrupted {
+            let tree = snapshot_tree(&self.repo, &self.root)?;
+            return Ok(self.seal_interruption(&parent, tree)?.to_string());
         }
+        drop(parent);
         self.record_snapshot("native.history.externalChanges")
+    }
+
+    fn seal_interruption(&self, parent: &git2::Commit<'_>, tree: Oid) -> Result<Oid> {
+        git_storage::commit_fact(
+            &self.repo,
+            &self.history_dir,
+            &self.repo.find_tree(tree)?,
+            &[parent],
+            "native.history.interruptedChanges",
+            history_records::Fact::Interrupted,
+        )
+    }
+
+    fn observation_parent(&self) -> Result<(git2::Commit<'_>, bool)> {
+        self.admit_lineage()?;
+        text_writes::recover_write(&self.repo, &self.history_dir)?;
+        let parent = git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let record = history_records::Envelope::read(&parent)?;
+        lineage::completed_operation(&self.repo, &parent)?;
+        self.sync_observed_history()?;
+        Ok((
+            parent,
+            matches!(record.fact, history_records::Fact::Boundary { .. }),
+        ))
+    }
+
+    /// Attaches completed owner records to the last completed file revision without
+    /// observing unrelated worktree changes or changing file reference ancestry.
+    pub fn record_workspace(
+        &self,
+        snapshot: &crate::workspace_history::WorkspaceSnapshot,
+    ) -> Result<Oid> {
+        self.check_capture_binding(&snapshot.root)?;
+        sync_apply::require_no_interrupted_apply(&self.history_dir)?;
+        let roots = git_snapshot::read_roots(&self.repo, &self.history_dir)?;
+        let head = roots.active;
+        let commit = self.repo.find_commit(head)?;
+        if matches!(
+            history_records::Envelope::read(&commit)?.fact,
+            history_records::Fact::Boundary { .. }
+        ) {
+            return Err(ContentError::Busy);
+        }
+        lineage::completed_operation(&self.repo, &commit)?;
+        snapshot.install(
+            &self.repo,
+            &self.history_dir,
+            head,
+            #[cfg(target_os = "macos")]
+            &self.installed_chats,
+        )
     }
 
     pub fn save(&mut self, path: &str, base: &TextVersion, text: &str) -> Result<SaveOutcome> {
@@ -433,27 +539,9 @@ impl ContentStore {
             text: text.into(),
         })?;
         self.reviews.retain(|_, review| review.path != path);
-        self.record_external_changes()?;
-        let (dir, name) = match self.parent(path) {
-            Ok(parent) => parent,
-            Err(ContentError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(SaveOutcome::ExternalDeleted);
-            }
-            Err(e) => return Err(e),
+        let Some((external, identity)) = self.observe_write_source(path)? else {
+            return Ok(SaveOutcome::ExternalDeleted);
         };
-        let (bytes, identity) = match read_file(&dir, &name) {
-            Ok(v) => v,
-            Err(ContentError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(SaveOutcome::ExternalDeleted);
-            }
-            Err(e) => return Err(e),
-        };
-        let external = text_version(bytes)?;
-        self.record_file(
-            path,
-            external.text.as_bytes(),
-            "native.history.externalChanges",
-        )?;
         let merged = if external.text == base.text || external.text == text {
             text.to_owned()
         } else {
@@ -499,15 +587,13 @@ impl ContentStore {
             VersionChoice::External => &review.external.text,
         };
         // The original editor draft remains recoverable if the chosen write fails.
-        let result = self.record_external_changes().and_then(|_| {
-            self.replace_checked(
-                &review.path,
-                &review.external,
-                &review.identity,
-                text,
-                &review.message,
-            )
-        });
+        let result = self.replace_observed_text(
+            &review.path,
+            &review.external,
+            &review.identity,
+            text,
+            &review.message,
+        );
         if !matches!(
             result,
             Ok(SaveOutcome::Saved { .. } | SaveOutcome::SavedDraftCleanupFailed { .. })
@@ -569,7 +655,7 @@ impl ContentStore {
         name: String,
     ) -> Result<SaveOutcome> {
         self.reviews.retain(|_, review| review.path != path);
-        self.record_external_changes()?;
+        self.prepare_text_creation(path)?;
         let temp = temporary_file(&dir, text.as_bytes())?;
         let written = version(text)?;
         let identity = text_writes::pin_stage(&dir, &temp)?;
@@ -603,20 +689,21 @@ impl ContentStore {
     /// Newest-first changes and uncertain observations, without session grouping.
     /// Internal pre-operation boundaries are not exposed as user actions.
     pub fn history(&self) -> Result<Vec<HistoryEntry>> {
-        self.validated_history()?
-            .into_iter()
-            .filter(|entry| !matches!(entry.fact, history_records::Fact::Boundary { .. }))
-            .map(|entry| {
+        let mut history = Vec::new();
+        self.visit_local_history(|entry, _| {
+            if !matches!(entry.fact, history_records::Fact::Boundary { .. }) {
                 let commit = entry.commit;
-                Ok(HistoryEntry {
+                history.push(HistoryEntry {
                     path: None,
                     deleted: false,
                     revision: commit.id().to_string(),
                     message: history_records::summary(&commit)?,
                     timestamp: commit.time().seconds(),
-                })
-            })
-            .collect()
+                });
+            }
+            Ok(())
+        })?;
+        Ok(history)
     }
 
     pub fn read_revision(&self, path: &str, revision: &str) -> Result<Vec<u8>> {
@@ -678,10 +765,7 @@ impl ContentStore {
                 draft: draft.clone(),
             })
             .map_err(|e| ContentError::DraftPersistence(e.to_string()))?;
-            let temp = temporary_file(&self.drafts, &bytes)?;
-            self.drafts.rename(&temp, &self.drafts, name)?;
-            sync_dir(&self.drafts)?;
-            Ok(())
+            write_draft_record(&self.drafts, &name, &bytes, DraftPublication::Replace)
         };
         persist().map_err(|error| match error {
             ContentError::DraftPersistence(_) => error,
@@ -748,8 +832,9 @@ impl ContentStore {
         self.finish_text_write(path, written, message, boundary, &staged, &dir)
     }
 
+    #[cfg(test)]
     fn record_file(&self, path: &str, bytes: &[u8], message: &str) -> Result<String> {
-        let parent = self.repo.head()?.peel_to_commit()?;
+        let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
         let tree_id = replace_tree_entry(
             &self.repo,
             &parent.tree()?,
@@ -813,24 +898,26 @@ impl ContentStore {
     }
 
     fn record_snapshot(&mut self, message: &str) -> Result<String> {
-        let mut blobs = HashMap::new();
-        let tree_id = snapshot_tree_cached(
-            &self.repo,
-            &self.root,
-            "",
-            &self.observations.blobs,
-            &mut blobs,
-        )?;
-        self.observations.blobs = blobs;
+        let parent = git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let tree_id = self.observations.snapshot(&self.repo, &self.root)?;
+        self.publish_snapshot(parent, tree_id, message)
+            .map(|id| id.to_string())
+    }
+
+    fn publish_snapshot(
+        &self,
+        parent: git2::Commit<'_>,
+        tree_id: Oid,
+        message: &str,
+    ) -> Result<Oid> {
         let tree = self.repo.find_tree(tree_id)?;
-        let parent = self.repo.head()?.peel_to_commit()?;
         if parent.tree_id() == tree_id {
             self.sync_observed_history()?;
-            return Ok(parent.id().to_string());
+            return Ok(parent.id());
         }
         let id = git_storage::commit(&self.repo, &self.history_dir, &tree, &[&parent], message)?;
         self.observations.durable_head.set(Some(id));
-        Ok(id.to_string())
+        Ok(id)
     }
 }
 
@@ -1041,14 +1128,7 @@ fn read_drafts(directory: &Dir) -> Result<Vec<Draft>> {
         let Some(name) = name.to_str() else {
             continue;
         };
-        let Some(hash) = name.strip_suffix(".json") else {
-            continue;
-        };
-        if hash.len() != 40
-            || !hash
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        if !is_draft_name(name) {
             continue;
         }
         let (bytes, _) = read_file(directory, name)?;
@@ -1112,6 +1192,7 @@ fn initialize_history(root: &Dir, marker: &Dir, history_path: &Path) -> Result<R
         let directory = child_dir(marker, &stage)?;
         let repo =
             git_storage::configure(Repository::init_opts(&stage_path, &options)?, &directory)?;
+        crate::plugins::bind_source_history(&repo, history_path)?;
         let tree = repo.find_tree(snapshot_tree(&repo, root)?)?;
         git_storage::commit(
             &repo,
@@ -1134,7 +1215,9 @@ fn initialize_history(root: &Dir, marker: &Dir, history_path: &Path) -> Result<R
         let _ = marker.remove_dir_all(&stage);
     }
     result?;
-    Ok(Repository::open_bare(history_path)?)
+    let repo = Repository::open_bare(history_path)?;
+    crate::plugins::bind_source_history(&repo, history_path)?;
+    Ok(repo)
 }
 
 fn publish_history(marker: &Dir, stage: &str, history_path: &Path) -> Result<()> {
@@ -1154,7 +1237,11 @@ fn child_dir(dir: &Dir, name: &str) -> io::Result<Dir> {
 fn read_file(dir: &Dir, name: &str) -> Result<(Vec<u8>, same_file::Handle)> {
     read_file_bounded(dir, name, u64::MAX)
 }
-fn read_file_bounded(dir: &Dir, name: &str, limit: u64) -> Result<(Vec<u8>, same_file::Handle)> {
+pub(crate) fn read_file_bounded(
+    dir: &Dir,
+    name: &str,
+    limit: u64,
+) -> Result<(Vec<u8>, same_file::Handle)> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     let file = dir.open_with(name, &options)?;
@@ -1195,12 +1282,41 @@ fn text_version(bytes: Vec<u8>) -> Result<TextVersion> {
     };
     version(&text)
 }
+fn is_draft_name(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|hash| {
+        hash.len() == 40
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn draft_name(path: &str) -> Result<String> {
     Ok(format!(
         "{}.json",
         Oid::hash_object(git2::ObjectType::Blob, path.as_bytes())?
     ))
 }
+enum DraftPublication {
+    Create,
+    Replace,
+}
+
+fn write_draft_record(
+    dir: &Dir,
+    name: &str,
+    bytes: &[u8],
+    publication: DraftPublication,
+) -> Result<()> {
+    let staged = temporary_file(dir, bytes)?;
+    match publication {
+        DraftPublication::Create => publish_new_file(dir, &staged, name)?,
+        DraftPublication::Replace => dir.rename(&staged, dir, name)?,
+    }
+    sync_dir(dir)?;
+    Ok(())
+}
+
 fn sync_dir(dir: &Dir) -> io::Result<()> {
     crate::durable_storage::sync_directory(dir)
 }
@@ -1210,6 +1326,17 @@ fn publish_new_file(dir: &Dir, stage: &str, name: &str) -> Result<()> {
     result
 }
 
+/// Restores working bytes before a workspace is admitted. No Git history is initialized.
+pub(crate) fn restore_unversioned_text(dir: &Dir, name: &str, text: &str) -> Result<()> {
+    if validate_portable_path(name)?.len() != 1 {
+        return Err(ContentError::InvalidPath);
+    }
+    let staged = temporary_file(dir, text.as_bytes())?;
+    publish_new_file(dir, &staged, name)?;
+    sync_dir(dir)?;
+    Ok(())
+}
+
 fn temporary_file(dir: &Dir, bytes: &[u8]) -> Result<String> {
     temporary_file_with_permissions(dir, bytes, None)
 }
@@ -1217,6 +1344,14 @@ fn temporary_file_with_permissions(
     dir: &Dir,
     bytes: &[u8],
     permissions: Option<cap_std::fs::Permissions>,
+) -> Result<String> {
+    stage_file(dir, bytes, permissions, |file| file.sync_all())
+}
+fn stage_file(
+    dir: &Dir,
+    bytes: &[u8],
+    permissions: Option<cap_std::fs::Permissions>,
+    sync: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<String> {
     let name = format!(".situate-write-{}", uuid::Uuid::new_v4());
     let mut opts = OpenOptions::new();
@@ -1228,7 +1363,7 @@ fn temporary_file_with_permissions(
             file.set_permissions(permissions)?;
         }
         file.write_all(bytes)?;
-        file.sync_all()
+        sync(file.into_std())
     };
     if let Err(e) = write() {
         let _ = dir.remove_file(&name);
@@ -1290,86 +1425,7 @@ fn replace_tree_entry(
     }
     git_storage::write_tree(repo, &mut builder)
 }
-fn snapshot_tree(repo: &Repository, dir: &Dir) -> Result<Oid> {
-    snapshot_tree_cached(repo, dir, "", &HashMap::new(), &mut HashMap::new())
-}
-fn snapshot_tree_cached(
-    repo: &Repository,
-    dir: &Dir,
-    prefix: &str,
-    previous: &HashMap<String, observation::CachedBlob>,
-    next: &mut HashMap<String, observation::CachedBlob>,
-) -> Result<Oid> {
-    let mut tree = repo.treebuilder(None)?;
-    for entry in dir.entries()? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let path = format!("{prefix}{name}");
-        let instruction_directory = prefix.is_empty() && name == ".situate";
-        if (prefix == ".situate/" && name != "working-method.md")
-            || (technical(&name) && !instruction_directory)
-            || crate::ignored_files::is_ignored(&name)
-        {
-            continue;
-        }
-        let kind = entry.file_type()?;
-        if instruction_directory && !kind.is_dir() {
-            return Err(ContentError::InvalidPath);
-        }
-        if paths::validate_tree_path(&path, kind.is_dir()).is_err()
-            || !(kind.is_file() || kind.is_dir())
-        {
-            continue;
-        }
-        if kind.is_dir() {
-            let oid = snapshot_tree_cached(
-                repo,
-                &child_dir(dir, &name)?,
-                &format!("{path}/"),
-                previous,
-                next,
-            )?;
-            tree.insert(&name, oid, 0o040000)?;
-        } else if kind.is_file() {
-            if let Some(cached) = previous.get(&path) {
-                let stamp = observation::FileStamp::read(&dir.symlink_metadata(&name)?)?;
-                if cached.stamp.reusable(&stamp) {
-                    // Reusing retained bytes does not authorize reading the current file.
-                    tree.insert(&name, cached.oid, cached.mode)?;
-                    next.insert(path, cached.clone());
-                    continue;
-                }
-            }
-            let mut options = OpenOptions::new();
-            options.read(true).follow(FollowSymlinks::No).nonblock(true);
-            let mut file = dir.open_with(&name, &options)?;
-            let stamp = observation::FileStamp::read(&file.metadata()?)?;
-            let (blob, mode) = match previous.get(&path) {
-                Some(cached) if cached.stamp.reusable(&stamp) => (cached.oid, cached.mode),
-                _ => {
-                    let observed = snapshot_open_blob(repo, &mut file)?;
-                    if !stamp.reusable(&observation::FileStamp::read(&file.metadata()?)?) {
-                        tree.insert(&name, observed.0, observed.1)?;
-                        continue;
-                    }
-                    observed
-                }
-            };
-            next.insert(
-                path,
-                observation::CachedBlob {
-                    stamp,
-                    oid: blob,
-                    mode,
-                },
-            );
-            tree.insert(&name, blob, mode)?;
-        }
-    }
-    git_storage::write_tree(repo, &mut tree)
-}
+
 fn sync_tree(dir: &Dir) -> Result<()> {
     let mut batch = crate::durable_storage::SyncBatch::default();
     sync_tree_in_batch(dir, &mut batch)?;
@@ -1377,7 +1433,10 @@ fn sync_tree(dir: &Dir) -> Result<()> {
     Ok(())
 }
 
-fn sync_tree_in_batch(dir: &Dir, batch: &mut crate::durable_storage::SyncBatch) -> Result<()> {
+pub(crate) fn sync_tree_in_batch(
+    dir: &Dir,
+    batch: &mut crate::durable_storage::SyncBatch,
+) -> Result<()> {
     for entry in dir.entries()? {
         let entry = entry?;
         let kind = entry.file_type()?;

@@ -2572,6 +2572,97 @@ pub(crate) fn ensure_capture_available<R: tauri::Runtime>(
     Ok(())
 }
 
+fn capture_catalog(
+    context: &Context,
+    root: &std::path::Path,
+) -> Result<(Vec<CapturedSource>, Vec<Value>), String> {
+    use situate_core::plugins::{runtime, sources};
+
+    let listing = crate::plugin_runtime::workspace_listing(
+        &context.app,
+        &context.window,
+        &context.authorization,
+        root,
+        false,
+    )?;
+    let verified = |id: &str| {
+        crate::gmail::Connection::for_plugin(id).is_some_and(|connection| {
+            crate::gmail::installation::bundled_platform_override(connection, root, &listing)
+        })
+    };
+    let supported = supported_plugins(&listing, verified);
+    let mut captured_sources = Vec::new();
+    let mut unavailable = Vec::new();
+    for plugin in listing.plugins.iter().filter(|plugin| plugin.enabled) {
+        let warning = |reason, error| {
+            json!({
+                "pluginId": plugin.id,
+                "pluginName": plugin.manifest.as_ref().map(|manifest| &manifest.name),
+                "reason": reason,
+                "error": error,
+            })
+        };
+        if !supported.contains(&plugin.id) {
+            unavailable.push(warning(
+                "dependencyOrPlatformUnavailable",
+                json!(UNAVAILABLE),
+            ));
+            continue;
+        }
+        let captured = (|| -> Result<CapturedSource, String> {
+            let (revisions, incarnations) = crate::plugin_actions::capture_revisions(
+                &context.app,
+                &context.scope,
+                &listing,
+                &plugin.id,
+            )?;
+            let incarnation = incarnations.get(&plugin.id).cloned().ok_or(UNAVAILABLE)?;
+            let revision = revisions
+                .get(&plugin.id)
+                .cloned()
+                .flatten()
+                .ok_or(UNAVAILABLE)?;
+            let package = sources::PackageRevision {
+                plugin_id: plugin.id.clone(),
+                revision: revision.clone(),
+                incarnation: Some(incarnation.clone()),
+            };
+            let source =
+                crate::plugin_runtime::read_pinned_source(|| sources::at_revision(root, &package))?;
+            source.manifest.require_compatible_app()?;
+            let platform_supported = supports_current_platform(&source.manifest, false);
+            let source = serde_json::to_value(source).map_err(|_| UNAVAILABLE)?;
+            if !platform_supported {
+                let connection =
+                    crate::gmail::Connection::for_plugin(&plugin.id).ok_or(UNAVAILABLE)?;
+                if !verified(&plugin.id)
+                    || !crate::gmail::installation::bundled_for(connection, &source)
+                {
+                    return Err(UNAVAILABLE.into());
+                }
+            }
+            Ok(CapturedSource {
+                source,
+                revision: Some(revision),
+                incarnation,
+                revisions,
+                incarnations,
+            })
+        })();
+        match captured {
+            Ok(source) => captured_sources.push(source),
+            Err(error) => unavailable.push(warning(
+                "sourceUnavailable",
+                json!(worker_error(&json!(error))),
+            )),
+        }
+    }
+    if !captured_sources.is_empty() && runtime::inspect_revision(root)? != listing.revision {
+        return Err("native.plugins.stateConflict".into());
+    }
+    Ok((captured_sources, unavailable))
+}
+
 pub async fn capture(
     context: &Context,
     cancel: CancellationToken,
@@ -2580,48 +2671,20 @@ pub async fn capture(
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
     }
-    let context_clone = context.clone();
+    let capturing = context.clone();
     ensure_capture_available(&context.app, &context.scope)?;
-    let captured=tauri::async_runtime::spawn_blocking(move||{
-        crate::workspaces::with_retained_session(&context_clone.app,&context_clone.window,&context_clone.authorization,|location|{
-            let root=crate::files::local_root(&context_clone.app,location)?.ok_or(UNAVAILABLE)?;
-            let listing=situate_core::plugins::runtime::prepare(&root)?;
-            let verified = |id: &str| crate::gmail::Connection::for_plugin(id)
-                .is_some_and(|connection| crate::gmail::installation::bundled_platform_override(connection, &root, &listing));
-            let supported=supported_plugins(&listing, verified);
-            let mut sources=Vec::new();
-            let mut unavailable=Vec::new();
-            for plugin in listing.plugins.iter().filter(|plugin|plugin.enabled){
-                if !supported.contains(&plugin.id){
-                    unavailable.push(json!({"pluginId":plugin.id,"pluginName":plugin.manifest.as_ref().map(|manifest|manifest.name.clone()),"reason":"dependencyOrPlatformUnavailable","error":UNAVAILABLE}));
-                    continue;
-                }
-                let captured=(||->Result<_,String>{
-                    let revisions=crate::plugin_actions::capture_revisions(&context_clone.app,&context_clone.scope,&root,&plugin.id)?;
-                    let incarnations=revisions.keys().map(|id|Ok((id.clone(),situate_core::plugins::folder::incarnation(&root,id)?))).collect::<Result<HashMap<_,_>,String>>()?;
-                    let incarnation=incarnations.get(&plugin.id).cloned().ok_or(UNAVAILABLE)?;
-                    let revision=revisions.get(&plugin.id).cloned().ok_or(UNAVAILABLE)?;
-                    let source=if let Some(revision)=revision.as_ref(){situate_core::plugins::sources::at_revision(&root,&situate_core::plugins::sources::PackageRevision{plugin_id:plugin.id.clone(),revision:revision.clone(),incarnation:Some(incarnation.clone())})?}else{situate_core::plugins::runtime::load(&root,&plugin.id)?};
-                    source.manifest.require_compatible_app()?;
-                    let platform_supported = supports_current_platform(&source.manifest, false);
-                    let source = serde_json::to_value(source).map_err(|_| UNAVAILABLE)?;
-                    if !platform_supported {
-                        let connection = crate::gmail::Connection::for_plugin(&plugin.id).ok_or(UNAVAILABLE)?;
-                        if !verified(&plugin.id) || !crate::gmail::installation::bundled_for(connection, &source) {
-                            return Err(UNAVAILABLE.into());
-                        }
-                    }
-                    Ok((source,revision,incarnation,revisions,incarnations))
-                })();
-                match captured{
-                    Ok(source)=>sources.push(source),
-                    Err(error)=>unavailable.push(json!({"pluginId":plugin.id,"pluginName":plugin.manifest.as_ref().map(|manifest|manifest.name.clone()),"reason":"sourceUnavailable","error":worker_error(&json!(error))})),
-                }
-            }
-            if situate_core::plugins::runtime::list(&root)?.revision!=listing.revision{return Err("native.plugins.stateConflict".into());}
-            Ok((sources,unavailable))
-        })
-    }).await.map_err(|_|UNAVAILABLE.to_owned()).and_then(|result|result);
+    let captured = tauri::async_runtime::spawn_blocking(move || {
+        crate::workspaces::inspect_workspace_plugins(
+            &capturing.app,
+            &capturing.window,
+            &capturing.authorization,
+            false,
+            |root| capture_catalog(&capturing, root),
+        )
+    })
+    .await
+    .map_err(|_| UNAVAILABLE.to_owned())
+    .and_then(|result| result);
     context.validate()?;
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
@@ -2639,9 +2702,7 @@ pub async fn capture(
     };
     let skills = sources
         .iter()
-        .flat_map(|(source, revision, incarnation, _, _)| {
-            source_skills(source, revision, incarnation)
-        })
+        .flat_map(|entry| source_skills(&entry.source, &entry.revision, &entry.incarnation))
         .collect();
     if sources.is_empty() {
         return Ok(CapturedTools {
@@ -2652,9 +2713,7 @@ pub async fn capture(
     }
     let mut signatures = sources
         .iter()
-        .map(|(source, _, _, revisions, incarnations)| {
-            source_fingerprint(source, revisions, incarnations)
-        })
+        .map(|entry| source_fingerprint(&entry.source, &entry.revisions, &entry.incarnations))
         .collect::<Vec<_>>();
     signatures.sort();
     let executor_signature = fingerprint(signatures.join("\0").as_bytes());
@@ -2694,73 +2753,61 @@ pub async fn capture(
             });
         }
     };
-    let attempts =
-        sources
-            .into_iter()
-            .map(|(source, revision, incarnation, revisions, incarnations)| {
-                let workspace = workspace.clone();
-                let context = context.clone();
-                let cancel = cancel.clone();
-                async move {
-                    let id = source["manifest"]["id"].as_str().ok_or(INVALID)?.to_owned();
-                    let signature = source_fingerprint(&source, &revisions, &incarnations);
-                    let metadata = source_metadata(&source, &revision, &incarnation);
-                    let required = revisions.keys().cloned().collect::<HashSet<_>>();
-                    if let Some(warning) =
-                        cached_unavailable(&context.app, &context.scope, &id, &signature)?
+    let attempts = sources.into_iter().map(|entry| {
+        let workspace = workspace.clone();
+        let context = context.clone();
+        let cancel = cancel.clone();
+        async move {
+            let id = entry.source["manifest"]["id"]
+                .as_str()
+                .ok_or(INVALID)?
+                .to_owned();
+            let signature =
+                source_fingerprint(&entry.source, &entry.revisions, &entry.incarnations);
+            let metadata = source_metadata(&entry.source, &entry.revision, &entry.incarnation);
+            let required = entry.revisions.keys().cloned().collect::<HashSet<_>>();
+            if let Some(warning) =
+                cached_unavailable(&context.app, &context.scope, &id, &signature)?
+            {
+                return Ok((id, signature, metadata, required, None, Some(warning)));
+            }
+            let loaded = workspace.load(entry, None, &cancel).await;
+            match loaded {
+                Ok(plugin) => Ok((id, signature, metadata, required, Some(plugin), None)),
+                Err(error) => {
+                    if cancel.is_cancelled() {
+                        return Err(CANCELLED.into());
+                    }
+                    context.validate()?;
+                    let unsettled = lock(&workspace.generations)?.values().any(|generation| {
+                        generation.plugin_id == id
+                            && generation.revoked.load(Ordering::Acquire)
+                            && !generation.terminated.load(Ordering::Acquire)
+                    });
+                    if unsettled {
+                        return Err(error);
+                    }
+                    let mut warning = metadata.clone();
+                    warning["reason"] = json!("initializationUnavailable");
+                    warning["error"] = json!(worker_error(&json!(error)));
+                    if error != CANCELLED
+                        && error != BACKGROUNDED
+                        && !workspace.backgrounded.load(Ordering::Acquire)
                     {
-                        return Ok((id, signature, metadata, required, None, Some(warning)));
+                        remember_unavailable(
+                            &context.app,
+                            &context.scope,
+                            id.clone(),
+                            signature.clone(),
+                            warning.clone(),
+                            required.clone(),
+                        )?;
                     }
-                    let loaded = workspace
-                        .load(
-                            CapturedSource {
-                                source,
-                                revision,
-                                incarnation,
-                                revisions,
-                                incarnations,
-                            },
-                            None,
-                            &cancel,
-                        )
-                        .await;
-                    match loaded {
-                        Ok(plugin) => Ok((id, signature, metadata, required, Some(plugin), None)),
-                        Err(error) => {
-                            if cancel.is_cancelled() {
-                                return Err(CANCELLED.into());
-                            }
-                            context.validate()?;
-                            let unsettled =
-                                lock(&workspace.generations)?.values().any(|generation| {
-                                    generation.plugin_id == id
-                                        && generation.revoked.load(Ordering::Acquire)
-                                        && !generation.terminated.load(Ordering::Acquire)
-                                });
-                            if unsettled {
-                                return Err(error);
-                            }
-                            let mut warning = metadata.clone();
-                            warning["reason"] = json!("initializationUnavailable");
-                            warning["error"] = json!(worker_error(&json!(error)));
-                            if error != CANCELLED
-                                && error != BACKGROUNDED
-                                && !workspace.backgrounded.load(Ordering::Acquire)
-                            {
-                                remember_unavailable(
-                                    &context.app,
-                                    &context.scope,
-                                    id.clone(),
-                                    signature.clone(),
-                                    warning.clone(),
-                                    required.clone(),
-                                )?;
-                            }
-                            Ok((id, signature, metadata, required, None, Some(warning)))
-                        }
-                    }
+                    Ok((id, signature, metadata, required, None, Some(warning)))
                 }
-            });
+            }
+        }
+    });
     let results = futures_util::future::join_all(attempts)
         .await
         .into_iter()

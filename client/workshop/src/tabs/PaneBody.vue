@@ -24,7 +24,12 @@ import {
   type TabsState,
 } from "./model";
 import { plan, tasks, chat, files } from "./fixtures";
-const props = defineProps<{ pane: Pane; state: TabsState; active: boolean }>();
+const props = defineProps<{
+  pane: Pane;
+  state: TabsState;
+  active: boolean;
+  settingsAvailable?: boolean;
+}>();
 const conversation = computed(
   () => props.state.conversations[conversationId(props.pane)],
 );
@@ -85,6 +90,7 @@ function send() {
     :pane="pane"
     :state="state"
     :all="currentView(pane) === 'views'"
+    :settings-available="settingsAvailable"
     @action="emit('action', $event)"
   />
   <NavigationDashboard

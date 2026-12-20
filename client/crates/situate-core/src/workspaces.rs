@@ -42,7 +42,15 @@ pub fn location(path: &Path) -> Result<Location, String> {
     let path = path
         .canonicalize()
         .map_err(|_| "native.workspace.folder.accessFailed")?;
+    #[cfg(target_os = "macos")]
+    if crate::sync_portable_inventory::is_private_stage(&path) {
+        return Err("native.workspace.folder.notWorkspace".into());
+    }
     fs::read_dir(&path).map_err(|_| "native.workspace.folder.readFailed")?;
+    location_at(&path)
+}
+
+pub(crate) fn location_at(path: &Path) -> Result<Location, String> {
     let handle = path
         .to_str()
         .ok_or("native.workspace.folder.nameInvalid")?
@@ -358,7 +366,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 metadata,
-                serde_json::json!({"minimumAppVersion":"2026.11.27","lastAppliedMigration":3,"minimumReaderEpoch":3})
+                serde_json::json!({"minimumAppVersion":"2026.12.42","lastAppliedMigration":4,"minimumReaderEpoch":4})
             );
         }
     }

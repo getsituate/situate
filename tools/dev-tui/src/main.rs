@@ -4,6 +4,7 @@ compile_error!("situate-dev currently supports macOS and Linux");
 mod actions;
 mod app;
 mod application_logs;
+mod desktop;
 mod fixtures;
 mod inspection;
 mod log_view;
@@ -13,6 +14,7 @@ mod publication;
 mod release;
 mod report;
 mod selection;
+mod sync_service;
 mod text;
 mod theme;
 mod ui;
@@ -101,7 +103,13 @@ async fn main() -> io::Result<()> {
                 _ = interrupt.recv() => app.stop_all(),
                 _ = terminate.recv() => app.stop_all(),
                 _ = hangup.recv() => app.stop_all(),
-                event = rx.recv() => if let Some(event) = event { app.event(event); },
+                event = rx.recv() => if let Some(event) = event {
+                    let withdraw_endpoints = matches!(event, process::Event::SyncEnding(_));
+                    app.event(event);
+                    if withdraw_endpoints {
+                        terminal.draw(|frame| ui.render(frame, &mut app))?;
+                    }
+                },
                 _ = refresh.tick() => {
                     app.poll_application_logs();
                     app.fixtures.poll();
@@ -123,11 +131,15 @@ async fn main() -> io::Result<()> {
     }
     .await;
     shutdown(&mut app, &mut rx, &mut terminal, &mut ui).await;
+    let sync_shutdown_unconfirmed = app.sync_shutdown_unconfirmed();
     let root = app.root.clone();
     let handoff = result.and_then(|()| app.prepare_inspection());
     drop(app);
     drop(terminal);
     drop(guard);
+    if sync_shutdown_unconfirmed {
+        eprintln!("{}", text::SYNC_SHUTDOWN_UNCONFIRMED);
+    }
     if let Some(directory) = handoff? {
         inspection::launch(&root, &directory)?;
     }

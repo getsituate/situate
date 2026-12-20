@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-settings-and-help",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "The reorganized synchronization settings and guide apply to the opt-in macOS pilot."
+}

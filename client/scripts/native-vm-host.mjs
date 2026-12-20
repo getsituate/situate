@@ -6,6 +6,7 @@ import { buildApp } from "./native-vm-build.mjs";
 import { createIsolation, parseAgentOptions } from "./agent-e2e-runtime.mjs";
 import { parseSmokeOptions } from "./native-smoke-runtime.mjs";
 import { guestIsolation, stagePackage } from "./native-vm-package.mjs";
+import { validateSyncHandoff } from "./native-smoke-sync-handoff.mjs";
 
 export function verifyRuntimeDependencies(executable, inspect = spawnSync) {
   const result = inspect("/usr/bin/otool", ["-L", executable], {
@@ -44,6 +45,7 @@ export async function runNativeVm(
     environment = process.env,
     signal,
     transport,
+    sync,
     build = buildApp,
     isolate = createIsolation,
     stage = stagePackage,
@@ -58,8 +60,20 @@ export async function runNativeVm(
           "build-timeout": 900,
           nativeSmoke: true,
         };
+  if (options.syncAging) options["build-timeout"] = 1800;
   if (kind === "agent" && options.provider !== "fixture")
     throw new Error("Native VM journeys require the fixture provider.");
+  if (options.syncWorkspaceOnly) {
+    validateSyncHandoff(sync);
+    if (
+      environment.SITUATE_NATIVE_EXECUTOR !== "vm" ||
+      environment.SITUATE_ONBOARDING_HANDOFF_ONLY === "1" ||
+      environment.SITUATE_PROCESS_CONNECTION_ONLY === "1"
+    )
+      throw new Error("Synchronization requires its own VM journey.");
+  } else if (sync !== undefined) {
+    throw new Error("Unexpected synchronization handoff.");
+  }
   const run = await transport.createNativeVmRun({ environment, signal });
   let isolated,
     staging,
@@ -93,6 +107,7 @@ export async function runNativeVm(
         process: environment.SITUATE_PROCESS_CONNECTION_ONLY === "1",
       },
       executable: built.executable,
+      sync,
     });
     await built.release();
     built = undefined;
@@ -103,6 +118,7 @@ export async function runNativeVm(
     const code = await run.execute({
       entrypoint: "client/scripts/native-vm-guest.mjs",
       args: [],
+      ...(sync && { syncPorts: { api: sync.apiPort, mail: sync.mailPort } }),
       timeoutMs: kind === "agent" ? options.timeout * 1000 + 60000 : 1800000,
     });
     if (!Number.isInteger(code) || code < 0 || code > 255)

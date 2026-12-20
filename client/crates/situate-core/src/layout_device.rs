@@ -146,7 +146,7 @@ impl LayoutStorage {
         self.0.device.as_deref().map(|device| &device.dir)
     }
 
-    pub(super) fn migrate(&self) -> Result<(), String> {
+    pub(crate) fn migrate(&self) -> Result<(), String> {
         let Some(device) = self.0.device.as_deref() else {
             return Ok(());
         };

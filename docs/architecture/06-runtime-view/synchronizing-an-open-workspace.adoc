@@ -1,0 +1,63 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../diagrams
+endif::[]
+
+[[synchronizing-an-open-workspace]]
+=== Synchronizing an open workspace
+
+.Implemented macOS exchange over the official service
+image::{architecture-diagrams-root}/workspace-synchronization.svg["The publishing device captures Git roots and owner states, saves the signed request and encrypted spool, then stages ciphertext. The service commits the head and receipt only against the expected tip. The sender verifies the signed commit and acknowledges that capture locally. An optional change hint prompts the receiver to check the signed log. It verifies and decrypts the revision, reconciles it with local state and retains the history before updating its cursor."]
+
+The client starts automatic exchange for an authorized, linked workspace after the <<workspace-migrations,opening gate>>. Existing local content remains usable while exchange is pending. A first download starts from the current signed revision and reconstructs the workspace in a private directory. The client can reuse cached ciphertext after checking it against the authenticated manifest. It never uses an earlier download’s destination or partially assembled workspace.
+
+The client rechecks access and the pinned revision before moving the verified workspace into place with an atomic rename that cannot replace an existing folder. Each new copy gets its own pin and integration cursor. The client records the downloaded baseline and links the folder before opening it. Once visible, the folder is user data even if registration or opening fails. A new download cannot complete or overwrite that installation.
+
+Saving a file or chat wakes the local checkpoint worker, even when synchronization is off. The worker groups writes for 40 ms, records the workspace in Git and signals the exchange immediately. A failed checkpoint leaves the saved records available for retry. A local signal does not bypass the retry delay after an exchange error.
+
+On macOS, the agent saves progress locally during a reply. The checkpoint worker and the exchange wait until all live turns in that workspace have ended before capturing another workspace version. Otherwise another Mac could open a partial reply and treat it as an interrupted local run. A previously received prefix with no pending input can accept a verified linear continuation that completes the same run.
+
+The first check does not wait for a <<adr-0035,server-sent events stream>>. Once the exchange is quiet, the workspace joins the listener for its signed-in session. Readiness and change hints wake each subscribed workspace. A hint that arrives during an exchange can trigger the next check. Hiding a window does not stop the listener. The last subscriber leaving closes the stream. When macOS wakes from sleep, the client discards old connections and requests a fresh check for each open session.
+
+In a quiet workspace the client rechecks recorded local state and the service about every 15 seconds. Without a live stream it also probes the remote log about every three seconds between these checks. A probe can check whether the log has moved past the saved pin without reading the local workspace or downloading a manifest. It cannot acknowledge local work or advance the pin.
+
+A separate worker looks for external file edits about once a minute while the workspace is open. If the computer slept through a check, returning to the window can wake the worker. A manual check also looks for external edits. Automatic exchange need not wait for this search: a note being edited in another application does not prevent an unrelated chat from arriving.
+
+The exchange reads Git history and captures portable workspace records outside the file writer and workspace operation leases. It checks the source again and compares local versions before accepting the capture. A competing write invalidates an unfinished capture. For a full check, the exchange releases its account-session lock during capture so foreground actions can proceed. It must regain access with the same session before reading the signed log and using the capture. A verified capture can still be published after a later local edit; the receipt covers only the captured revision.
+
+The signed-log *pin* records the latest authenticated checkpoint known to this device. The *integration cursor* records the revision and owner states it has accounted for locally. Advancing the pin does not advance the integration cursor. Neither a staged upload nor a publication receipt proves that another device has integrated the revision. The publisher confirms the exact captured state against the receipt and signed log; newer local edits remain pending.
+
+See the link:{architecture-repository-root}/client/app/src-tauri/src/sync_account/setup/exchange.rs[exchange coordinator], link:{architecture-repository-root}/client/app/src-tauri/src/sync_account/upload/publication.rs[publication journal and verification] and <<encrypted-git-synchronization,portable inventory>>.
+
+==== Resume after interruption
+
+.Publication uncertainty and interrupted local installation require different evidence
+image::{architecture-diagrams-root}/resume-sync-exchange.svg["On resuming exchange, resolve an unknown publication by its original operation and exact signed request. For an interrupted owner installation, confirm only a verified target and exact local postimage. A confirmed owner or resolved publication leads back to comparison with the current verified head."]
+
+* *Publication.* An absent receipt does not prove the request failed. The client can retry the same signed request with the saved ciphertext; an authenticated stale-tip rejection requires reconciliation before a new operation. Restarting a transfer does not replay working-file mutations.
+* *Receive.* The client can install supported changes one owner at a time. For a journaled step it saves the expected preimage and postimage and checks the live state before installation. If the step installed but the cursor did not advance, the client can confirm that step on reopening only from its exact postimage and an authenticated target. If that target has been superseded in the verified chain, the confirmed owner becomes a comparison basis for the successor; the old revision is not acknowledged. If the state is still the exact preimage, a step that did not take effect can be reconsidered. An unrecognized state blocks automatic completion; the client does not undo it.
+* *Close.* Under the workspace's close guard, the client checks for unresolved publication and compares the portable owner digests and Git history with the integrated baseline. The check reads current working files, including changes made outside Situate, without staging another export. Waiting for sync cannot turn an offline, interrupted or unresolved exchange into a successful one. Closing without waiting retains local work and stops the exchange.
+
+The link:{architecture-repository-root}/client/app/src-tauri/tests/support/sync-smoke-pair.js[native receive scenario] interrupts the process between an owner install and cursor confirmation. It exercises process-crash recovery, not sudden power-loss durability. See <<native-filesystem-synchronization>> for the filesystem boundary.
+
+==== Reconcile without replacing local work
+
+For supported ordinary-file divergence, the core prepares a private result from both histories. It merges compatible edits with proven identity or keeps both versions under distinct paths. The receiver prepares the comparison and installation plan before entering the local writer. Before installing, the writer checks the expected version, Git roots and exact owner inputs. It also checks the live files and destination paths during installation. If the writer is busy or the expected version has changed, the exchange retries against current state. When replacing an existing file in a supported path, the writer retains the displaced inode locally so an editor holding that inode can still save to it. A changed retained file blocks the next exchange.
+
+For a file-only advance from the exact integrated baseline, the receiver can apply the verified file parent without reinstalling unchanged portable records. Only the earlier export profile can skip downloading unchanged exports by comparing their signed manifest digests. If the new authenticated manifest retains the exact pack prefix of a private, already verified Git stage, the receiver checks the staged object bytes and adds only the new packs. The combined history must still satisfy the object and size limits and match the new active and retained roots. Without that basis, the receiver verifies all packs. The private stage is disposable and cannot advance the integration cursor.
+
+If the same publication must be checked again after a merge, the receiver can reuse the comparison stage. It checks the scope, key binding, exact head, ordered pack descriptors, local pack digests and reconstructed roots before reading it. A changed publication requires a verified extension or a fresh download.
+
+A file merge records the verified resolution as a commit with both original revisions as parents. A receiving device with the exact input can adopt that result instead of making another conflict copy. Matching bytes or paths alone do not prove file continuity. See <<git-derived-file-references>> and the link:{architecture-repository-root}/client/app/src-tauri/src/sync_account/upload/publication/open_exchange_tls.rs[exchange and conflict tests].
+
+Live receive supports selected one-sided changes, including saved conversation additions and verified continuations, portable settings, inactive plugin packages and supported successors, and detached editor drafts. Draft paths are recovery hints, not permission to edit the file at that path. Unsupported divergence pauses the exchange rather than discarding an input. See <<strategy-sync-conflicts>> for the broader conflict design.
+
+If two Macs independently continue the same ordinary chat from a shared history, the client keeps both linear continuations as separate chats. The open chat stays on its local branch. After integrating the remote history, the client still has to publish the combined workspace before the other Mac can see both branches.
+
+For <<review-synchronization-conflicts,divergent plugin sources>>, the exchange binds the choice to the offer, local capture, integrated base and incoming publication. Before replacing the inactive package, the writer saves the local branch and journals the expected change. Even a choice that matches the incoming bytes requires a new publication joining both histories. The other device retains the new ancestors before advancing its cursor.
+
+After a conversation install is confirmed, the conversation owner reads the newer local history and publishes it to existing subscribers. It keeps unsaved local drafts and does not replace active work or a failed local checkpoint. Receiving history does not start runs; receiving a plugin does not activate it or start its schedules.
+
+A loaded run is not a local completion event. The conversation owner identifies the last run loaded from storage so that refreshing an open chat does not replay its sound. The UI acknowledges a reply only when its end is visible in the focused window. It identifies the message by journal entry ID, which survives a change of conversation ID when two devices continue a chat independently. Tabs and scroll positions stay on each device.

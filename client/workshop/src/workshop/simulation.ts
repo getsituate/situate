@@ -1,3 +1,4 @@
+import { signedInAccounts, signInDevice } from "../synchronization/sessions";
 import {
   callbackScenarios,
   createCallbackState,
@@ -90,6 +91,31 @@ import {
   type PluginState,
 } from "../plugins/model";
 import type { Action, Snapshot, Workspace } from "../workspaces/api";
+import {
+  applySyncAction,
+  canSimulateManagementOutcome,
+  createSyncStore,
+  startSyncConflictReview,
+  isSynchronizationScenario,
+  linkedRemote,
+  openSyncPage,
+  synchronizationScenarios,
+  type KeyReplacementOutcome,
+  type ManagementResult,
+  type SyncAction,
+  type SyncMode,
+  type SyncPage,
+  type SyncStatus,
+  type SyncStore,
+} from "../synchronization/model";
+import {
+  createSyncTabs,
+  settingsDestination,
+  settingsTarget,
+  syncAccountTarget,
+  syncPageForTarget,
+  syncPaneAddress,
+} from "../synchronization/pane-navigation";
 import {
   activeTab,
   conversationId,
@@ -196,6 +222,10 @@ export const scenarios = [
   ...queueScenarios,
   ...conversationScenarios.map((s) => ({ ...s, group: "Chat" as const })),
   { id: "workspaces", label: "Choose a workspace", group: "Workspaces" },
+  ...synchronizationScenarios.map((item) => ({
+    ...item,
+    group: "Workspaces" as const,
+  })),
   { id: "create", label: "Create a workspace", group: "Workspaces" },
   { id: "collision", label: "Folder already exists", group: "Workspaces" },
   { id: "create-error", label: "Creation failed", group: "Workspaces" },
@@ -270,6 +300,7 @@ type RegisteredScenario =
   | (typeof scenarios)[number]["id"]
   | (typeof conversationSetupStates)[number]["id"];
 export const scenarioAliases = {
+  "sync-local-workspace": "sync-settings-signed-out",
   ...conversationAliases,
   "first-entry-opus": "first-entry",
   "first-entry-paused": "first-entry-ai",
@@ -363,6 +394,18 @@ export interface Simulation {
   epoch: number;
   snapshot: Snapshot;
   entryVisible: boolean;
+  synchronization: SyncPage | null;
+  sync: SyncStore;
+  syncClose: {
+    operation: PendingAction;
+    phase: "trying" | "choice" | "waiting";
+  } | null;
+  syncLimit: boolean;
+  syncNewDevice: boolean;
+  interruptNextSyncDownload: boolean;
+  failNextConflictResolution: boolean;
+  unconfirmNextSyncManagement: boolean;
+  nextKeyReplacementOutcome: KeyReplacementOutcome;
   creating: boolean;
   removingId: string | null;
   draftName: string;
@@ -484,6 +527,25 @@ export type Command =
   | { type: "removing"; id: string | null }
   | { type: "draft"; name: string }
   | { type: "entry"; visible: boolean }
+  | { type: "sync-open"; mode: SyncMode }
+  | { type: "sync-action"; action: SyncAction; paneId?: string }
+  | { type: "sync-close" }
+  | {
+      type: "sync-transfer-step";
+      id: string;
+      remoteId: string;
+      completedAt: number;
+    }
+  | { type: "sync-status"; id: string; status: SyncStatus }
+  | { type: "sync-close-choice"; choice: "show" | "wait" | "close" | "cancel" }
+  | { type: "sync-dismiss-limit" | "sync-review-limit" }
+  | { type: "sync-new-device" }
+  | { type: "sync-download-outcome"; interrupt: boolean }
+  | { type: "sync-conflict-outcome"; fail: boolean }
+  | { type: "sync-management-outcome"; result: ManagementResult }
+  | { type: "sync-replace-session" }
+  | { type: "sync-key-replacement-outcome"; outcome: KeyReplacementOutcome }
+  | { type: "sync-change-incoming-note" }
   | { type: "action"; operation: PendingAction };
 
 export function isScenario(value: string | null): value is Scenario {
@@ -517,12 +579,16 @@ export function createSimulation(
     scenario.startsWith("chat-") ||
     scenario.startsWith("onboarding-") ||
     scenario.startsWith("first-day-") ||
-    scenario.startsWith("first-entry")
+    scenario.startsWith("first-entry") ||
+    scenario === "sync-local-workspace"
   )
     scenario = canonicalScenario(scenario);
   const known = workspaces(
     scenario.startsWith("first-entry") ? "empty" : "few",
   );
+  if (isSynchronizationScenario(scenario))
+    for (const workspace of known)
+      workspace.display = `/Example/Workspaces/${workspace.name}`;
   const state: Simulation = {
     recovery: createRecovery(scenario),
     callback: createCallbackState(scenario),
@@ -544,6 +610,15 @@ export function createSimulation(
       error: null,
     },
     entryVisible: true,
+    synchronization: null,
+    sync: createSyncStore(scenario),
+    syncClose: null,
+    syncLimit: false,
+    syncNewDevice: false,
+    interruptNextSyncDownload: false,
+    failNextConflictResolution: false,
+    unconfirmNextSyncManagement: false,
+    nextKeyReplacementOutcome: "confirmed",
     creating: false,
     removingId: null,
     draftName: "",
@@ -776,7 +851,30 @@ export function createSimulation(
       state.settings.detail = true;
     }
   }
-  if (scenario === "workspace" || state.feature !== "workspace") {
+  if (scenario.startsWith("sync-settings-")) {
+    const current = known[0]!;
+    state.snapshot.open = known.slice(
+      0,
+      scenario === "sync-settings-two-accounts" ? 2 : 1,
+    );
+    state.snapshot.current = current;
+    state.entryVisible = false;
+    state.feature = "tabs";
+    state.tabs = createSyncTabs("synchronization");
+    state.settings.page = "synchronization";
+    state.settings.detail = true;
+    state.synchronization = openSyncPage(
+      "settings",
+      current.id,
+      signedInAccounts(state.sync),
+    );
+  } else if (scenario.startsWith("sync-working-")) {
+    state.snapshot.open = [known[0]!];
+    state.snapshot.current = known[0]!;
+    state.entryVisible = false;
+    state.feature = "tabs";
+    state.tabs = createSyncTabs("day");
+  } else if (scenario === "workspace" || state.feature !== "workspace") {
     state.snapshot.open = known.slice(0, 2);
     state.snapshot.current = known[0]!;
     state.entryVisible = false;
@@ -1029,6 +1127,28 @@ function pauseImport(state: OnboardingState): void {
     action: { type: "stop" },
   }).sourceConversation;
 }
+function openSyncBinding(state: Simulation, id: string) {
+  const remote = linkedRemote(state.sync, id);
+  return remote &&
+    signedInAccounts(state.sync).includes(remote.account) &&
+    state.snapshot.open.some((workspace) => workspace.id === id)
+    ? remote
+    : undefined;
+}
+
+function hasRestartScope(state: Simulation): boolean {
+  const page = state.synchronization;
+  return (
+    page?.mode === "settings" &&
+    isSynchronizationScenario(state.scenario) &&
+    state.feature === "tabs" &&
+    !state.entryVisible &&
+    state.snapshot.current?.id === page.workspaceId &&
+    state.snapshot.open.some(({ id }) => id === page.workspaceId) &&
+    syncPaneAddress(state.tabs)?.target === settingsTarget("synchronization")
+  );
+}
+
 function finish(state: Simulation, ok: boolean): void {
   const pending = state.pending;
   if (!pending) return;
@@ -1586,6 +1706,8 @@ export function reduceSimulation(
       break;
     case "tabs": {
       const before = state.tabs;
+      if (isSynchronizationScenario(state.scenario) && state.snapshot.current)
+        state.feature = "tabs";
       state.tabs = reduceTabs(state.tabs, command.action);
       for (const [id, conversation] of Object.entries(
         state.tabs.conversations,
@@ -1760,6 +1882,293 @@ export function reduceSimulation(
     case "entry":
       state.entryVisible = command.visible || !state.snapshot.current;
       break;
+    case "sync-open":
+      if (command.mode === "settings" && state.snapshot.current) {
+        state.feature = "tabs";
+        state.tabs = reduceTabs(state.tabs, {
+          type: "navigate",
+          view: settingsTarget("synchronization"),
+        });
+      } else {
+        state.synchronization = openSyncPage(
+          command.mode,
+          null,
+          signedInAccounts(state.sync),
+        );
+      }
+      break;
+    case "sync-action": {
+      if (!state.synchronization) break;
+      if (
+        (state.synchronization.intent === "restart" ||
+          command.action.type === "restart" ||
+          command.action.type === "start-restart-upload" ||
+          command.action.type === "restart-upload-step" ||
+          command.action.type === "verify-restart-code" ||
+          command.action.type === "publish-restart") &&
+        !hasRestartScope(state)
+      )
+        break;
+      const mode = state.synchronization.mode;
+      const pane = syncPaneAddress(state.tabs);
+      if (
+        command.paneId &&
+        (mode !== "settings" || pane?.id !== command.paneId)
+      )
+        break;
+      const route =
+        mode === "settings" && pane ? settingsDestination(pane.target) : null;
+      if (
+        command.action.type === "open-account" &&
+        route?.page === "synchronization"
+      ) {
+        state.tabs = reduceTabs(state.tabs, {
+          type: "navigate",
+          view: settingsTarget("situate-account"),
+        });
+        break;
+      }
+      if (
+        command.action.type === "account-settings" &&
+        route?.page === "synchronization"
+      ) {
+        const remote = linkedRemote(state.sync, previousWorkspace);
+        if (remote && signedInAccounts(state.sync).includes(remote.account))
+          state.tabs = reduceTabs(state.tabs, {
+            type: "navigate",
+            view: syncAccountTarget(remote.id),
+          });
+        break;
+      }
+      if (
+        command.action.type === "conflicts" &&
+        route?.page === "synchronization"
+      ) {
+        state.tabs = reduceTabs(state.tabs, {
+          type: "navigate",
+          view: "settings:synchronization/conflicts",
+        });
+        break;
+      }
+      let syncAction = command.action;
+      if (
+        syncAction.type === "finish-download" &&
+        state.synchronization.step === "downloading" &&
+        state.interruptNextSyncDownload
+      ) {
+        state.interruptNextSyncDownload = false;
+        syncAction = { type: "interrupt-download" };
+      }
+      if (
+        syncAction.type === "resolve-conflict" &&
+        state.failNextConflictResolution
+      )
+        syncAction = { ...syncAction, fail: true };
+      if (
+        syncAction.type === "accept-confirm" &&
+        state.unconfirmNextSyncManagement &&
+        state.synchronization.confirmation?.kind !== "end-session" &&
+        canSimulateManagementOutcome(state.synchronization)
+      ) {
+        state.unconfirmNextSyncManagement = false;
+        syncAction = { ...syncAction, unconfirmed: true };
+      }
+      if (
+        syncAction.type === "check-recovery-key" ||
+        (syncAction.type === "key-saved" &&
+          state.synchronization.intent === "replace")
+      ) {
+        syncAction = {
+          ...syncAction,
+          outcome: state.nextKeyReplacementOutcome,
+        };
+        state.nextKeyReplacementOutcome = "confirmed";
+      }
+      const workspace = applySyncAction(
+        state.synchronization,
+        state.sync,
+        syncAction,
+        state.snapshot.known,
+      );
+      if (
+        syncAction.type === "resolve-conflict" &&
+        state.synchronization.problem === "conflict-apply"
+      )
+        state.failNextConflictResolution = false;
+      if (
+        route &&
+        route.section !== "overview" &&
+        state.synchronization.step === "overview"
+      )
+        state.tabs = reduceTabs(state.tabs, {
+          type: "navigate",
+          view: settingsTarget("synchronization"),
+        });
+      if (!workspace) break;
+      if (!state.snapshot.known.some(({ id }) => id === workspace.id))
+        state.snapshot.known.push(workspace);
+      if (!state.snapshot.open.some(({ id }) => id === workspace.id))
+        state.snapshot.open.push(workspace);
+      state.snapshot.current = workspace;
+      state.entryVisible = false;
+      if (mode !== "settings") {
+        state.synchronization = null;
+        state.feature = "workspace";
+      }
+      break;
+    }
+    case "sync-transfer-step": {
+      const item = openSyncBinding(state, command.id);
+      if (
+        !item ||
+        item.id !== command.remoteId ||
+        state.sync.statuses[command.id] !== "sending"
+      )
+        break;
+      if (item.upload) {
+        const upload = item.upload;
+        const next = Math.min(
+          upload.totalMegabytes,
+          upload.uploadedMegabytes + 80,
+        );
+        if (next < upload.totalMegabytes) {
+          upload.uploadedMegabytes = next;
+          break;
+        }
+        delete item.upload;
+      }
+      item.ready = true;
+      state.sync.statuses[command.id] = "idle";
+      state.sync.lastSyncedAt[command.id] = command.completedAt;
+      if (state.syncClose?.operation.id === command.id) {
+        state.pending = state.syncClose.operation;
+        state.syncClose = null;
+        finish(state, true);
+      }
+      break;
+    }
+    case "sync-status":
+      if (linkedRemote(state.sync, command.id)) {
+        const previous = state.sync.statuses[command.id];
+        if (command.status === "conflict")
+          startSyncConflictReview(state.sync, command.id);
+        else if (state.sync.conflicts[command.id]?.length) break;
+        else state.sync.statuses[command.id] = command.status;
+        if (command.id === previousWorkspace && command.status !== previous)
+          state.syncLimit = command.status === "limit";
+      }
+      break;
+    case "sync-conflict-outcome":
+      state.failNextConflictResolution = command.fail;
+      break;
+    case "sync-replace-session": {
+      const review = state.synchronization?.confirmation;
+      if (review?.kind === "end-session") {
+        const { account, registration, hostname } = review.target;
+        signInDevice(state.sync, account, registration, hostname);
+      }
+      break;
+    }
+    case "sync-management-outcome": {
+      const review = state.synchronization?.confirmation;
+      if (review?.kind === "end-session") review.result = command.result;
+      else state.unconfirmNextSyncManagement = command.result === "unconfirmed";
+      break;
+    }
+    case "sync-key-replacement-outcome":
+      state.nextKeyReplacementOutcome = command.outcome;
+      break;
+    case "sync-change-incoming-note": {
+      const conflict =
+        previousWorkspace &&
+        state.sync.conflicts[previousWorkspace]?.find(
+          ({ id }) => id === "weekend-plan",
+        );
+      if (conflict && conflict.changedLine !== undefined) {
+        conflict.revision++;
+        const hour = conflict.revision % 2 ? 11 : 12;
+        conflict.versions.remote[conflict.changedLine] =
+          `Meet at the station, ${hour}:00.`;
+      }
+      break;
+    }
+    case "sync-review-limit":
+      if (
+        previousWorkspace &&
+        state.sync.statuses[previousWorkspace] === "limit"
+      )
+        state.syncLimit = true;
+      break;
+    case "sync-dismiss-limit":
+      state.syncLimit = false;
+      break;
+    case "sync-download-outcome":
+      state.interruptNextSyncDownload = command.interrupt;
+      break;
+    case "sync-new-device":
+      if (
+        !isSynchronizationScenario(state.scenario) ||
+        state.syncNewDevice ||
+        state.syncClose ||
+        state.pending ||
+        state.synchronization?.confirmation ||
+        !linkedRemote(state.sync, state.snapshot.current?.id)?.ready
+      )
+        break;
+      state.syncNewDevice = true;
+      state.snapshot.known = [];
+      state.snapshot.open = [];
+      state.snapshot.current = null;
+      state.entryVisible = true;
+      state.feature = "workspace";
+      state.synchronization = null;
+      for (const session of state.sync.sessions) {
+        if (session.registration === "local") {
+          session.registration = "first";
+          session.hostname = "First Mac";
+        }
+      }
+      state.sync.links = {};
+      state.sync.statuses = {};
+      state.sync.lastSyncedAt = {};
+      state.sync.conflicts = {};
+      state.sync.resolutions = {};
+      state.failNextConflictResolution = false;
+      state.syncLimit = false;
+      for (const remote of state.sync.remotes) {
+        remote.members = remote.members.map((member) =>
+          member === "local" ? "first" : member,
+        );
+      }
+      break;
+    case "sync-close-choice": {
+      if (!state.syncClose) break;
+      if (command.choice === "show" && state.syncClose.phase === "trying")
+        state.syncClose.phase = "choice";
+      else if (command.choice === "wait") state.syncClose.phase = "waiting";
+      else if (command.choice === "close") {
+        state.pending = state.syncClose.operation;
+        state.syncClose = null;
+        finish(state, true);
+      } else if (command.choice === "cancel") {
+        state.completion = {
+          request: state.syncClose.operation.request,
+          ok: false,
+        };
+        state.syncClose = null;
+      }
+      break;
+    }
+    case "sync-close":
+      state.synchronization =
+        state.settings.page === "synchronization" && state.snapshot.current
+          ? openSyncPage(
+              "settings",
+              state.snapshot.current.id,
+              signedInAccounts(state.sync),
+            )
+          : null;
+      break;
     case "finish":
       finish(state, command.ok);
       break;
@@ -1790,7 +2199,18 @@ export function reduceSimulation(
     case "action":
       if (command.operation.action === "background")
         reduceDictation(state.dictation, { type: "background" });
-      if (state.pending) break;
+      if (state.pending || state.syncClose) break;
+      if (command.operation.action === "close" && command.operation.id) {
+        const status = state.sync.statuses[command.operation.id];
+        if (
+          status &&
+          status !== "idle" &&
+          openSyncBinding(state, command.operation.id)
+        ) {
+          state.syncClose = { operation: command.operation, phase: "trying" };
+          break;
+        }
+      }
       state.pending = command.operation;
       state.lastAction = command.operation.action;
       state.error = "";
@@ -1890,16 +2310,62 @@ export function reduceSimulation(
     }
     state.tabs =
       (workspace && state.tabsByWorkspace[workspace]) ||
-      createTabsState("tabs-empty");
+      (isSynchronizationScenario(state.scenario) && workspace
+        ? createSyncTabs()
+        : createTabsState("tabs-empty"));
     const accountHasAiAccess = state.settings.managedAvailable;
     state.settings = (workspace && state.settingsByWorkspace[workspace]) || {
       ...createSettingsState(),
       accent: state.snapshot.current?.accent ?? "violet",
     };
+    if (state.settings.page === "synchronization")
+      state.synchronization = openSyncPage(
+        "settings",
+        workspace ?? null,
+        signedInAccounts(state.sync),
+      );
     state.settings.managedAvailable = accountHasAiAccess;
     state.settings.dialog = null;
     state.settings.setup = null;
   }
+  if (
+    isSynchronizationScenario(state.scenario) &&
+    workspace &&
+    !state.entryVisible
+  ) {
+    if (state.feature === "workspace") state.feature = "tabs";
+    if (
+      state.feature === "tabs" &&
+      state.synchronization?.mode !== "bring" &&
+      state.synchronization?.mode !== "manage"
+    ) {
+      const currentPane = syncPaneAddress(state.tabs);
+      const oldPane = syncPaneAddress(previous.tabs);
+      if (
+        workspace !== previousWorkspace ||
+        state.feature !== previous.feature ||
+        previous.entryVisible ||
+        currentPane?.id !== oldPane?.id ||
+        currentPane?.target !== oldPane?.target ||
+        command.type === "sync-close"
+      ) {
+        const destination =
+          currentPane && settingsDestination(currentPane.target);
+        state.synchronization = currentPane
+          ? syncPageForTarget(currentPane.target, workspace, state.sync)
+          : null;
+        if (destination) {
+          state.settings.page = destination.page ?? "appearance";
+          state.settings.detail = destination.page !== null;
+          state.settings.dialog = null;
+          state.settings.setup = null;
+          state.settings.notice = "";
+        }
+      }
+    }
+  }
+  if (state.synchronization?.intent === "restart" && !hasRestartScope(state))
+    state.synchronization = null;
   state.onboarding.imported = state.onboarding.imported.flatMap((file) => {
     const current = state.editor.files.find((item) => item.key === file.key);
     return current && !current.deleted ? [structuredClone(current)] : [];

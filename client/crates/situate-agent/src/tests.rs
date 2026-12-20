@@ -90,8 +90,15 @@ impl Fixture {
     fn in_conversation(conversation: &str) -> Arc<Self> {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join(".situate")).unwrap();
+        let fixture = Self::at_root(root, conversation);
+        fixture
+            .storage
+            .create_conversation(conversation, "Chat")
+            .unwrap();
+        fixture
+    }
+    fn at_root(root: tempfile::TempDir, conversation: &str) -> Arc<Self> {
         let storage = Storage::open(&root.path().canonicalize().unwrap(), "workspace").unwrap();
-        storage.create_conversation(conversation, "Chat").unwrap();
         Arc::new(Self {
             root,
             storage,
@@ -1525,6 +1532,7 @@ async fn every_content_returning_action_rejects_an_invalidated_session_even_when
     let owner = Owner::open(host.clone()).await.unwrap();
     host.live.store(false, Ordering::SeqCst);
     assert!(owner.snapshot().await.is_err());
+    assert!(owner.refresh_retained().await.is_err());
     assert!(owner.retry_persistence().await.is_err());
     assert!(owner.edit_draft("", "New".into()).await.is_err());
     assert!(
@@ -1604,10 +1612,232 @@ async fn completed_native_text_and_tool_history_can_continue_without_losing_mess
         .await
         .unwrap();
     reopened.settled().await.unwrap();
+    let snapshot = reopened.snapshot().await.unwrap();
+    let reply = snapshot.reply_entry_id.unwrap();
+    assert_eq!(Some(&reply), snapshot.message_entry_ids.last());
+    assert_eq!(snapshot.retained_run_id.as_deref(), Some("first"));
+    let first = owner.snapshot().await.unwrap().reply_entry_id.unwrap();
+    host.storage
+        .mark_reply_read(&host.conversation, &first)
+        .unwrap();
+    assert!(
+        host.storage
+            .read_replies(vec![reply.clone()])
+            .unwrap()
+            .is_empty()
+    );
+    host.storage
+        .mark_reply_read(&host.conversation, &reply)
+        .unwrap();
+    let restored = Owner::open(host.clone())
+        .await
+        .unwrap()
+        .snapshot()
+        .await
+        .unwrap();
+    assert_eq!(restored.reply_entry_id.as_ref(), Some(&reply));
+    assert_eq!(
+        host.storage.read_replies(vec![reply.clone()]).unwrap(),
+        [reply]
+    );
     let durable = host.durable();
     assert_eq!(durable.messages.as_array().unwrap().len(), 6);
     assert_eq!(durable.messages[2]["toolCallId"], "call-1");
     assert_eq!(host.effects.load(Ordering::SeqCst), 1);
+}
+
+fn install_received_turn(host: &Fixture) -> u64 {
+    let chat = host
+        .storage
+        .read_conversation_metadata(&host.conversation)
+        .unwrap()
+        .unwrap();
+    let entries = [
+        HistoryEntry::new(
+            "peer-question",
+            chat.selected_entry_id,
+            "message",
+            json!({
+                "message":{"role":"user","timestamp":21,"content":"When should I water the seedlings?"}
+            }),
+        ),
+        HistoryEntry::new(
+            "peer-answer",
+            Some("peer-question".into()),
+            "message",
+            json!({"message":turn(false)}),
+        ),
+        HistoryEntry::new(
+            "peer-run",
+            Some("peer-answer".into()),
+            "run",
+            json!({
+                "id":"peer","state":"running","startedAt":21,"endedAt":null,"references":[]
+            }),
+        ),
+    ];
+    host.storage
+        .append_conversation_entries(
+            &host.conversation,
+            chat.revision,
+            &entries,
+            Some("peer-run"),
+        )
+        .unwrap()
+        .revision
+}
+
+#[tokio::test]
+async fn retained_history_refresh_updates_the_existing_subscription_and_keeps_the_local_draft() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "A local draft".into()).await.unwrap();
+    let (old, mut updates) = owner.subscribe().await.unwrap();
+    let revision = install_received_turn(&host);
+    assert!(old.record.revision < revision);
+
+    owner.refresh_retained().await.unwrap();
+    let Update::Snapshot { position, snapshot } =
+        tokio::time::timeout(std::time::Duration::from_secs(2), updates.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    else {
+        panic!("expected a conversation snapshot")
+    };
+    assert_eq!(position, old.position + 1);
+    assert_eq!(snapshot.record.revision, revision);
+    assert_eq!(
+        snapshot.record.messages[0]["content"],
+        "When should I water the seedlings?"
+    );
+    assert_eq!(
+        snapshot.record.messages[1]["content"][0]["text"],
+        "Finished"
+    );
+    assert_eq!(snapshot.record.draft, "A local draft");
+    assert_eq!(snapshot.phase, Phase::Interrupted);
+    assert!(!snapshot.task_active);
+    let stored = host.durable();
+    assert_eq!(stored.revision, revision);
+    assert!(stored.draft.is_empty());
+    assert_eq!(stored.runtime.unwrap().runs[0].state, "running");
+    assert_eq!(host.models.load(Ordering::SeqCst), 0);
+    assert_eq!(host.effects.load(Ordering::SeqCst), 0);
+    owner.refresh_retained().await.unwrap();
+    assert_eq!(owner.snapshot().await.unwrap().position, position);
+
+    let completed = HistoryEntry::new(
+        "peer-done",
+        Some("peer-run".into()),
+        "run",
+        json!({"id":"peer","state":"completed","startedAt":21,"endedAt":22,"references":[]}),
+    );
+    host.storage
+        .append_conversation_entries(
+            &host.conversation,
+            revision,
+            &[completed],
+            Some("peer-done"),
+        )
+        .unwrap();
+    owner.refresh_retained().await.unwrap();
+    let snapshot = owner.snapshot().await.unwrap();
+    assert_eq!(snapshot.phase, Phase::Idle);
+    assert_eq!(snapshot.retained_run_id.as_deref(), Some("peer"));
+    assert_eq!(snapshot.record.draft, "A local draft");
+    assert_eq!(host.models.load(Ordering::SeqCst), 0);
+    assert_eq!(host.effects.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn retained_history_refresh_does_not_discard_a_failed_local_checkpoint() {
+    let host = Fixture::new();
+    host.fail_at("input", false);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    assert!(
+        owner
+            .submit("local".into(), "Retain my message".into(), 10)
+            .await
+            .is_err()
+    );
+    let failed = owner.snapshot().await.unwrap();
+    assert_eq!(failed.phase, Phase::PersistenceFailed);
+    assert!(install_received_turn(&host) > failed.record.revision);
+
+    owner.refresh_retained().await.unwrap();
+    let retained = owner.snapshot().await.unwrap();
+    assert_eq!(retained.phase, Phase::PersistenceFailed);
+    assert_eq!(retained.position, failed.position);
+    assert_eq!(retained.record.messages, failed.record.messages);
+    assert_eq!(host.models.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn synchronized_tool_history_reopens_without_replay_and_survives_the_next_request() {
+    use situate_core::ai_storage::ConversationDevice;
+    use situate_core::sync_portable_conversations::{capture_stream, reconstruct_stream};
+
+    let source = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _sender = ConversationDevice::prepare(source.root.path(), profile.path()).unwrap();
+    let owner = Owner::open(source.clone()).await.unwrap();
+    owner
+        .submit("first".into(), "Write it".into(), 10)
+        .await
+        .unwrap();
+    assert_eq!(owner.settled().await.unwrap().phase, Phase::Idle);
+    assert_eq!(source.effects.load(Ordering::SeqCst), 1);
+    let original = source.durable();
+    let mut wire = vec![];
+    capture_stream(&source.storage, &mut wire, 64 << 10).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let stage = reconstruct_stream(wire.as_slice(), root.path(), 64 << 10).unwrap();
+    std::fs::create_dir(root.path().join(".situate")).unwrap();
+    std::fs::rename(
+        stage.path().join("conversations"),
+        root.path().join(".situate/conversations"),
+    )
+    .unwrap();
+
+    let destination = Fixture::at_root(root, "chat");
+    let other_profile = tempfile::tempdir().unwrap();
+    let _receiver =
+        ConversationDevice::prepare(destination.root.path(), other_profile.path()).unwrap();
+    *destination.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+    let reopened = Owner::open(destination.clone()).await.unwrap();
+    let snapshot = reopened.snapshot().await.unwrap();
+    assert_eq!(snapshot.phase, Phase::Idle);
+    assert_eq!(destination.models.load(Ordering::SeqCst), 0);
+    assert_eq!(destination.effects.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        snapshot.record.messages[2]["content"],
+        original.messages[2]["content"]
+    );
+    assert_eq!(snapshot.record.messages[2]["toolCallId"], "call-1");
+    assert_eq!(
+        snapshot.record.messages[1]["content"][0]["arguments"],
+        json!({})
+    );
+
+    reopened
+        .submit("second".into(), "Explain it".into(), 30)
+        .await
+        .unwrap();
+    assert_eq!(reopened.settled().await.unwrap().phase, Phase::Idle);
+    assert_eq!(destination.models.load(Ordering::SeqCst), 1);
+    assert_eq!(destination.effects.load(Ordering::SeqCst), 0);
+    let record = destination.durable();
+    assert_eq!(record.messages.as_array().unwrap().len(), 6);
+    assert_eq!(record.messages[4]["content"], "Explain it");
+    let requests = destination.model_inputs.lock().unwrap();
+    assert!(
+        requests[0]
+            .iter()
+            .any(|message| message["role"] == "toolResult"
+                && message["toolCallId"] == "call-1"
+                && message["content"] == original.messages[2]["content"])
+    );
 }
 
 #[tokio::test]

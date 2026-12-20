@@ -39,9 +39,11 @@ pub struct ConversationSummary {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_entry_id: Option<String>,
 }
 
-const CONVERSATION_PAGE_SIZE: usize = 30;
+pub(crate) const CONVERSATION_PAGE_SIZE: usize = 30;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,22 +52,32 @@ pub struct ConversationCursor {
     pub last_user_message_at: Option<f64>,
 }
 
-fn navigation_order(
-    a_time: Option<f64>,
-    a_id: &str,
-    b_time: Option<f64>,
-    b_id: &str,
-) -> std::cmp::Ordering {
-    b_time
-        .partial_cmp(&a_time)
-        .unwrap_or(std::cmp::Ordering::Equal)
-        .then_with(|| a_id.cmp(b_id))
+impl ConversationSummary {
+    pub(crate) fn from_metadata(metadata: ConversationMetadata, archived: bool) -> Option<Self> {
+        if metadata.development.as_ref().is_some_and(|d| {
+            d.origin_conversation_id.is_none()
+                && metadata.title_input.as_deref() == Some("")
+                && metadata.message_count == 0
+                && metadata.event_count == 0
+        }) {
+            return None;
+        }
+        Some(Self {
+            reply_entry_id: metadata.reply_entry_id().map(str::to_owned),
+            last_user_message_at: metadata.last_user_message_at,
+            development: metadata.development,
+            id: metadata.id,
+            title: metadata.title,
+            revision: metadata.revision,
+            archived,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
 enum SummarySource {
     History,
-    Navigation(Option<bool>),
+    Navigation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,7 +304,7 @@ impl Storage {
     }
 
     pub fn list_conversations_for_navigation(&self) -> Result<Vec<ConversationSummary>, String> {
-        self.list_conversation_summaries(SummarySource::Navigation(None))
+        self.list_conversation_summaries(SummarySource::Navigation)
     }
 
     pub fn list_conversation_navigation_page(
@@ -303,25 +315,7 @@ impl Storage {
         if let Some(cursor) = &after {
             validate_id(&cursor.id)?;
         }
-        let mut summaries =
-            self.list_conversation_summaries(SummarySource::Navigation(Some(archived)))?;
-        if let Some(cursor) = after {
-            summaries.retain(|row| {
-                navigation_order(
-                    row.last_user_message_at,
-                    &row.id,
-                    cursor.last_user_message_at,
-                    &cursor.id,
-                )
-                .is_gt()
-            });
-        }
-        summaries.sort_by(|a, b| {
-            navigation_order(a.last_user_message_at, &a.id, b.last_user_message_at, &b.id)
-        });
-        // The extra row indicates another page without counting the remaining entries.
-        summaries.truncate(CONVERSATION_PAGE_SIZE + 1);
-        Ok(summaries)
+        self.navigation_page(archived, after)
     }
 
     fn list_conversation_summaries(
@@ -345,14 +339,9 @@ impl Storage {
                 Err(_) => return Err(STORAGE.into()),
             }
             let (metadata, archived) = match source {
-                SummarySource::Navigation(filter) => {
+                SummarySource::Navigation => {
                     let _lock = self.lock_conversation(false)?;
                     let archived = self.conversation_archived_unlocked(id);
-                    if let (Some(filter), Ok(archived)) = (filter, &archived)
-                        && filter != *archived
-                    {
-                        continue;
-                    }
                     let Ok(Some(metadata)) = self.read_conversation_metadata_unlocked(id) else {
                         continue;
                     };
@@ -372,22 +361,7 @@ impl Storage {
                     (context.metadata, false)
                 }
             };
-            if metadata.development.as_ref().is_some_and(|d| {
-                d.origin_conversation_id.is_none()
-                    && metadata.title_input.as_deref() == Some("")
-                    && metadata.message_count == 0
-                    && metadata.event_count == 0
-            }) {
-                continue;
-            }
-            summaries.push(ConversationSummary {
-                last_user_message_at: metadata.last_user_message_at,
-                development: metadata.development,
-                id: metadata.id,
-                title: metadata.title,
-                revision: metadata.revision,
-                archived,
-            });
+            summaries.extend(ConversationSummary::from_metadata(metadata, archived));
         }
         summaries.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(summaries)

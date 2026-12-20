@@ -232,6 +232,14 @@ impl OffsetCache {
     }
 }
 pub(super) fn read_entry(file: &File, offset: u64) -> Result<(HistoryEntry, u64), String> {
+    read_local_entry(file, offset, None)
+}
+
+pub(super) fn read_local_entry(
+    file: &File,
+    offset: u64,
+    runtime: Option<&super::device::Runtime>,
+) -> Result<(HistoryEntry, u64), String> {
     #[cfg(test)]
     SOURCE_READS.set(SOURCE_READS.get() + 1);
     let reader = PositionedReader {
@@ -244,7 +252,11 @@ pub(super) fn read_entry(file: &File, offset: u64) -> Result<(HistoryEntry, u64)
     if length == 0 || bytes.last() != Some(&b'\n') {
         return Err(INVALID.into());
     }
-    Ok((decode_entry(&bytes)?, length as u64))
+    let entry = match runtime {
+        Some(runtime) => runtime.restore(&bytes)?,
+        None => decode_entry(&bytes)?,
+    };
+    Ok((entry, length as u64))
 }
 fn active_change(entry: &HistoryEntry) -> Option<ActiveChange> {
     match entry.kind.as_str() {
@@ -716,13 +728,56 @@ impl HistoryIndex {
     }
 
     pub(super) fn read(&mut self, file: &File, id: &str) -> Result<HistoryEntry, String> {
+        self.read_local(file, id, None)
+    }
+    pub(super) fn read_local(
+        &mut self,
+        file: &File,
+        id: &str,
+        runtime: Option<&super::device::Runtime>,
+    ) -> Result<HistoryEntry, String> {
         let position = self.position(file, id)?.ok_or(INVALID)?;
-        let (entry, length) = read_entry(file, position.offset)?;
+        let (entry, length) = read_local_entry(file, position.offset, runtime)?;
         if entry.id != id || entry.parent_id != position.parent || length != position.length {
             return Err(INVALID.into());
         }
         Ok(entry)
     }
+    pub(super) fn final_reply(
+        &mut self,
+        file: &File,
+        run: &HistoryEntry,
+    ) -> Result<Option<String>, String> {
+        let mut parent = run.parent_id.clone();
+        while let Some(id) = parent {
+            let entry = self.read(file, &id)?;
+            match entry.kind.as_str() {
+                "event" if entry.data["runId"] == run.data["id"] => parent = entry.parent_id,
+                "run" if entry.data["id"] == run.data["id"] && entry.data["state"] == "running" => {
+                    parent = entry.parent_id
+                }
+                "message" => {
+                    let message = &entry.data["message"];
+                    let content = &message["content"];
+                    let visible =
+                        |s: &serde_json::Value| s.as_str().is_some_and(|s| !s.trim().is_empty());
+                    let text = visible(content)
+                        || content.as_array().is_some_and(|blocks| {
+                            blocks
+                                .iter()
+                                .any(|block| block["type"] == "text" && visible(&block["text"]))
+                        });
+                    return Ok((message["role"] == "assistant"
+                        && text
+                        && super::portable::reply_id(&id))
+                    .then_some(id));
+                }
+                _ => break,
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn counts(
         &mut self,
         file: &File,

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-account-without-service",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Account settings handle an unconfigured service in the experimental synchronization pilot."
+}

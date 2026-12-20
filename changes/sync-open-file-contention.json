@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-open-file-contention",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Retrying synchronization when workspace files are busy affects only the experimental synchronization pilot."
+}

@@ -5,7 +5,11 @@ import { workerBudget } from "../../tools/test-budget.mjs";
 import { nativeSmokeBuildEnvironment } from "../../tools/compiler-cache.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isAbsolute, join, resolve } from "node:path";
-import { withSmokeRoot, parseSmokeOptions } from "./native-smoke-runtime.mjs";
+import {
+  isSyncSmokeFlag,
+  parseSmokeOptions,
+  withSmokeRoot,
+} from "./native-smoke-runtime.mjs";
 import { requireNativeDesktop } from "./native-desktop-session.mjs";
 import { runCoordinatedSmokePhase as runSmokePhase } from "./coordinated-native-smoke.mjs";
 import { startDocumentSourceServer } from "./document-source-fixtures.mjs";
@@ -116,12 +120,21 @@ export async function runNative(
     desktop = requireNativeDesktop,
     phase = runSmokePhase,
     sourceServer = startDocumentSourceServer,
+    sync,
   } = {},
 ) {
   const {
     diagnosticsOnly,
     documentSourcesOnly,
     legacyWorkspaceOnly,
+    syncWorkspaceOnly,
+    syncOngoing,
+    syncReconnect,
+    syncQuota,
+    syncAuthorization,
+    syncAging,
+    syncRestart,
+    syncDeletion,
     profile,
     release,
   } = parseSmokeOptions(args);
@@ -141,6 +154,11 @@ export async function runNative(
     throw new Error(
       "Legacy workspace checks require macOS without another selected journey.",
     );
+  if (
+    syncWorkspaceOnly &&
+    (!sync || process.platform !== "darwin" || handoffOnly || processOnly)
+  )
+    throw new Error("Synchronization requires a disposable macOS VM package.");
   if (processOnly && (process.platform !== "darwin" || diagnosticsOnly))
     throw new Error(
       "Offline process qualification requires macOS without diagnostics mode.",
@@ -166,6 +184,32 @@ export async function runNative(
       signal: signal,
       timeout: profile ? 120000 : 105000,
     };
+    if (syncOngoing || syncReconnect || syncAuthorization) {
+      return phase(executable, {
+        ...options,
+        phase: syncAuthorization
+          ? "synchronization authorization"
+          : syncReconnect
+            ? "reconnect a local copy"
+            : "ongoing synchronization",
+        syncPair: {
+          root: isolated.root,
+          owner: isolated.owner,
+          sync,
+          authorization: syncAuthorization,
+          ...(syncAging && { aging: syncAging }),
+          reconnectOnly: syncReconnect,
+        },
+      });
+    }
+    if (syncWorkspaceOnly) {
+      const { runSyncWorkspaceSmoke } = await import("./native-smoke-sync.mjs");
+      return runSyncWorkspaceSmoke(executable, options, isolated, sync, phase, {
+        restart: syncRestart,
+        deletion: syncDeletion,
+        quota: syncQuota,
+      });
+    }
     const upgradePhase = () =>
       phase(executable, {
         ...options,
@@ -287,7 +331,21 @@ export async function main(
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
     process.on(signal, interrupt);
   try {
-    parseSmokeOptions(args);
+    let sync;
+    if (isSyncSmokeFlag(args[0])) {
+      const [journey, handoff] = args;
+      if (args.length !== 2 || !isAbsolute(handoff))
+        throw new Error(`${journey} requires an absolute handoff path.`);
+      if (environment.SITUATE_NATIVE_EXECUTOR !== "vm")
+        throw new Error(`${journey} requires explicit VM execution.`);
+      const { readSyncHandoff } =
+        await import("./native-smoke-sync-handoff.mjs");
+      sync = await readSyncHandoff(handoff);
+      args = [journey];
+    }
+    const options = parseSmokeOptions(args);
+    if (options.syncWorkspaceOnly && !sync)
+      throw new Error("--sync-workspace requires a disposable handoff.");
     transport ??= await import("../../tools/native-vm.mjs");
     if (transport.nativeVmConfiguration(environment)) {
       remote ??= (await import("./native-vm-host.mjs")).runNativeVm;
@@ -295,8 +353,10 @@ export async function main(
         environment,
         signal: controller.signal,
         transport,
+        sync,
       });
     }
+    if (sync) throw new Error("--sync-workspace requires the native VM.");
     await local(args, { environment, signal: controller.signal });
     return 0;
   } finally {

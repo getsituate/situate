@@ -1,0 +1,19 @@
+digraph LocalSynchronizationStack {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.44, ranksep=0.7];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  client [label="Situate desktop"];
+  inbox [label="Browser"];
+  subgraph cluster_stack {
+    graph [label="Local Docker Compose project", labelloc=b, style=rounded, color="#6a5c70", fontname="Helvetica", fontsize=15, margin=18];
+    api [label="Situate Backend\nSynchronization API", fillcolor="#eee7f9", color="#6232bc"];
+    postgres [label="PostgreSQL\nNamed data volume", shape=cylinder];
+    mailpit [label="Mailpit"];
+    api -> postgres [label="Transactions"];
+    api -> mailpit [label="Default code delivery"];
+  }
+  client -> api [label="Loopback HTTPS"];
+  inbox -> mailpit [label="Loopback inbox"];
+  { rank=same; client; inbox; }
+}

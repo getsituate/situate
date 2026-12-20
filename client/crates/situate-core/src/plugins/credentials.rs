@@ -30,7 +30,7 @@ fn owner(root: &Path, id: &str, expected: &str) -> Result<Dir, String> {
     if folder::read(&marker, "identity")?.as_deref() != Some(expected.as_bytes()) {
         return Err("native.plugins.stateConflict".into());
     }
-    Ok(marker)
+    device_activation::records_root(root, id, &marker, Some(expected), true)?.ok_or(ERROR.into())
 }
 
 pub struct CredentialStore<'a> {
@@ -255,7 +255,9 @@ mod tests {
 pub fn pending_migration(root: &Path) -> Result<Vec<String>, String> {
     let mut pending = vec![];
     for (id, marker) in folder::records(root)? {
-        if folder::read(&marker, "credential-migration")?.as_deref() == Some(b"pending") {
+        if let Some(local) = device_activation::local_metadata(root, &id, &marker, false)?
+            && folder::read(&local, "credential-migration")?.as_deref() == Some(b"pending")
+        {
             pending.push(id);
         }
     }
@@ -264,7 +266,8 @@ pub fn pending_migration(root: &Path) -> Result<Vec<String>, String> {
 
 pub fn finish_migration(root: &Path, id: &str) -> Result<(), String> {
     let marker = folder::metadata(&folder::plugin(root, id)?)?;
-    if !folder::replace(&marker, "credential-migration", b"complete")? {
+    let local = device_activation::local_metadata(root, id, &marker, true)?.ok_or(ERROR)?;
+    if !folder::replace(&local, "credential-migration", b"complete")? {
         return Err("native.plugins.stateOutcomeUnknown".into());
     }
     Ok(())

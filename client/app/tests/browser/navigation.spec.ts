@@ -449,6 +449,7 @@ test("disabled controls leave the empty draft and unrelated storage untouched", 
           "dictation_snapshot",
           "updates_snapshot",
           "analytics_preference",
+          "sync_pilot_preference",
           "diagnostic_incidents_snapshot",
           "plugin:app|version",
           "recovery_register",
@@ -468,6 +469,9 @@ test("disabled controls leave the empty draft and unrelated storage untouched", 
         ].includes(call.command),
     ),
   ).toEqual([]);
+  expect(
+    calls.filter((call) => call.command === "sync_pilot_preference"),
+  ).toEqual([{ command: "sync_pilot_preference", args: {} }]);
   for (const call of calls.filter(
     (call) => call.command === "diagnostic_incidents_snapshot",
   ))

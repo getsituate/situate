@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "synchronization-display-names",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Workspace names and hostnames are displayed in the experimental synchronization pilot."
+}

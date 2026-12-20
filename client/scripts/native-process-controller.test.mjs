@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { join, posix } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { isSyncSmokeFlag } from "./native-smoke-runtime.mjs";
 import { rustHostTarget } from "./test-native.mjs";
 
 const source = await readFile(
@@ -53,6 +54,7 @@ async function controller({
         off: (signal) => listeners.delete(signal),
       },
       AbortController,
+      isSyncSmokeFlag,
       requireNativeDesktop() {},
       nativeSmokeBuildEnvironment: () =>
         nativeSmokeBuildEnvironment(environment),

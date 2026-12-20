@@ -1,13 +1,16 @@
 use crate::{
     actions::{CommandSpec, browser_target},
-    owned::OwnedProcesses,
-    text,
+    owned::{OwnedProcesses, kill_child_group},
+    sync_service, text,
 };
-use nix::sys::signal::Signal;
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
 use std::{io, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Command,
+    process::{Child, Command},
     sync::{mpsc, watch},
     task::JoinHandle,
 };
@@ -46,6 +49,8 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub enum Event {
+    SyncReady(usize, sync_service::Endpoints),
+    SyncEnding(usize),
     Followup(usize),
     Output(usize, String),
     Finished(usize, Outcome),
@@ -56,6 +61,8 @@ pub struct Outcome {
     pub cancelled: bool,
     pub report: Vec<u8>,
     pub error: Option<String>,
+    // None leaves the project's last known cleanup state unchanged.
+    pub sync_shutdown_confirmed: Option<bool>,
 }
 impl Outcome {
     pub fn success(&self) -> bool {
@@ -120,6 +127,18 @@ async fn read_output(
     Ok(capture)
 }
 
+fn force_stop(child: &mut Child, outcome: &mut Outcome) {
+    if let Err(error) = kill_child_group(child) {
+        let detail = format!("{}: {error}", text::PROCESS_STOP_FAILED);
+        if let Some(previous) = &mut outcome.error {
+            previous.push_str("; ");
+            previous.push_str(&detail);
+        } else {
+            outcome.error = Some(detail);
+        }
+    }
+}
+
 async fn cancelled(stop: &mut watch::Receiver<bool>) {
     if *stop.borrow() {
         return;
@@ -140,6 +159,9 @@ pub async fn execute(
         };
     }
     let mut command = Command::new(&spec.program);
+    if let Some(sync) = &spec.sync_service {
+        sync.configure(&mut command);
+    }
     command
         .args(&spec.args)
         .current_dir(&spec.cwd)
@@ -166,8 +188,47 @@ pub async fn execute(
         .env("FORCE_COLOR", "0")
         .kill_on_drop(true)
         .process_group(0);
+    if let Some(target) = &spec.dbgate_target {
+        let receipt = match sync_service::open_dbgate_target(target) {
+            Ok(file) => file,
+            Err(error) => {
+                return Outcome {
+                    error: Some(format!("{}: {error}", text::SYNC_READY_FAILED)),
+                    ..Outcome::default()
+                };
+            }
+        };
+        command.env_clear().stdin(receipt);
+        for name in ["PATH", "HOME"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
     command.env_remove(crate::application_logs::MANIFEST_ENV);
     command.env_remove("SITUATE_TEST_WORKSPACES_DIR");
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| {
+            name.eq_ignore_ascii_case(sync_service::API_URL_ENV)
+                || name.eq_ignore_ascii_case(sync_service::API_CA_ENV)
+                || name.eq_ignore_ascii_case(sync_service::SERVICE_NAMESPACE_ENV)
+                || name.eq_ignore_ascii_case("SITUATE_DEV_SYNC_PROFILE")
+        }) {
+            command.env_remove(name);
+        }
+    }
+    if let Some(instance) = &spec.desktop {
+        command.args(["--", &format!("--dev-client-profile={}", instance.profile)]);
+        if let Some((api, stopped)) = &spec.desktop_sync
+            && !*stopped.borrow()
+        {
+            command.args([
+                &format!("--dev-sync-api-url={}", api.url),
+                &format!("--dev-sync-api-ca={}", api.ca),
+                &format!("--dev-sync-api-namespace={}", api.namespace),
+            ]);
+        }
+    }
     if let Some(path) = &spec.diagnostics_manifest {
         command.env(crate::application_logs::MANIFEST_ENV, path);
     }
@@ -180,28 +241,31 @@ pub async fn execute(
             };
         }
     };
+    let mut outcome = Outcome::default();
     let _foreground = if spec.interactive {
         match Foreground::give_to(child.id().expect("spawned editor")) {
             Ok(guard) => Some(guard),
             Err(error) => {
-                let _ = child.kill().await;
-                return Outcome {
-                    error: Some(error.to_string()),
-                    ..Outcome::default()
-                };
+                outcome.error = Some(error.to_string());
+                force_stop(&mut child, &mut outcome);
+                let _ = child.wait().await;
+                return outcome;
             }
         }
     } else {
         None
     };
+    let sync = spec.sync_service.is_some();
     let mut owned = match OwnedProcesses::new(child.id().expect("spawned child has an id")) {
-        Ok(owned) => owned,
+        Ok(owned) => Some(owned),
         Err(error) => {
-            let _ = child.kill().await;
-            return Outcome {
-                error: Some(format!("{}: {error}", text::PROCESS_TABLE)),
-                ..Outcome::default()
-            };
+            outcome.error = Some(format!("{}: {error}", text::PROCESS_TABLE));
+            if !sync {
+                force_stop(&mut child, &mut outcome);
+                let _ = child.wait().await;
+                return outcome;
+            }
+            None
         }
     };
     let stdout: Box<dyn AsyncRead + Send + Unpin> = child.stdout.take().map_or_else(
@@ -219,64 +283,118 @@ pub async fn execute(
         spec.report,
         spec.events,
     ));
-    let mut stderr = tokio::spawn(read_output(stderr, id, tx, false, false));
-    let mut outcome = Outcome::default();
-    let mut stop_deadline = None;
+    let mut stderr = tokio::spawn(read_output(stderr, id, tx.clone(), false, false));
+    let mut ready = false;
     let mut refresh = tokio::time::interval(Duration::from_millis(200));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let status = loop {
+    let exited = loop {
+        let Some(owned) = &mut owned else { break None };
         tokio::select! {
-            status = child.wait() => break status,
+            status = child.wait() => break Some(status),
             () = cancelled(&mut stop) => {
                 outcome.cancelled = true;
-                let deadline = tokio::time::Instant::now() + STOP_GRACE;
-                stop_deadline = Some(deadline);
-                if let Err(error) = owned.signal(Signal::SIGTERM) { outcome.error = Some(error.to_string()); }
-                break match tokio::time::timeout_at(deadline, child.wait()).await {
-                    Ok(status) => status,
-                    Err(_) => {
-                        if let Err(error) = owned.signal(Signal::SIGKILL) { outcome.error = Some(error.to_string()); }
-                        let _ = child.start_kill();
-                        child.wait().await
-                    }
-                };
+                break None;
             }
             _ = refresh.tick() => {
                 if let Err(error) = owned.refresh() {
                     outcome.error = Some(format!("{}: {error}", text::PROCESS_TABLE));
-                    let _ = child.start_kill();
-                    break child.wait().await;
+                    if sync {
+                        break None;
+                    }
+                    force_stop(&mut child, &mut outcome);
+                    break Some(child.wait().await);
+                }
+                if !ready && let Some(sync) = &spec.sync_service {
+                    match sync.endpoints() {
+                        Ok(Some(endpoints)) => {
+                            ready = true;
+                            let _ = tx.send(Event::SyncReady(id, endpoints)).await;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            outcome.error = Some(format!("{}: {error}", text::SYNC_READY_FAILED));
+                            break None;
+                        }
+                    }
                 }
                 // Slow inspections must yield before the enclosing browser loop polls cancellation.
                 refresh.reset();
             }
         }
     };
-    match status {
-        Ok(status) => outcome.code = status.code(),
-        Err(e) => outcome.error = Some(e.to_string()),
-    }
-    outcome.cancelled |= *stop.borrow();
-    // Launchers can exit before their applications finish flushing on SIGTERM.
-    if let Some(deadline) = stop_deadline {
-        while tokio::time::Instant::now() < deadline {
-            match owned.has_live_processes() {
-                Ok(false) => break,
-                Err(error) => {
-                    outcome.error = Some(error.to_string());
-                    break;
+    let exited = if sync {
+        let _ = tx.send(Event::SyncEnding(id)).await;
+        // A successful exit before SIGTERM does not confirm cleanup.
+        exited.or_else(|| child.try_wait().transpose())
+    } else {
+        exited
+    };
+    let mut stop_deadline = None;
+    let mut shutdown_confirmed = false;
+    let status = if let Some(status) = exited {
+        status
+    } else {
+        let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        stop_deadline = Some(deadline);
+        let signal = if sync {
+            // Let the launcher stop its own Compose project without interrupting Docker.
+            let pid = child.id().expect("launcher has not been reaped");
+            kill(Pid::from_raw(pid as i32), Signal::SIGTERM).map_err(io::Error::from)
+        } else {
+            owned
+                .as_mut()
+                .expect("non-sync process owner")
+                .signal(Signal::SIGTERM)
+        };
+        if let Err(error) = signal {
+            outcome.error.get_or_insert_with(|| error.to_string());
+            force_stop(&mut child, &mut outcome);
+            child.wait().await
+        } else {
+            match tokio::time::timeout_at(deadline, child.wait()).await {
+                Ok(status) => {
+                    shutdown_confirmed = status.as_ref().is_ok_and(|status| status.success());
+                    status
                 }
-                Ok(true) => tokio::time::sleep(Duration::from_millis(50)).await,
+                Err(_) => {
+                    force_stop(&mut child, &mut outcome);
+                    child.wait().await
+                }
             }
         }
+    };
+    match status {
+        Ok(status) => outcome.code = status.code(),
+        Err(e) => {
+            outcome.error.get_or_insert_with(|| e.to_string());
+        }
     }
-    // Successful browser handoffs outlive the console and do not retain its pipes.
-    if !(spec.handoff && outcome.success())
-        && let Err(error) = owned.signal(Signal::SIGKILL)
-    {
-        outcome.error = Some(error.to_string());
+    if !sync {
+        outcome.cancelled |= *stop.borrow();
     }
-    owned.disarm();
+    if let Some(mut owned) = owned {
+        owned.forget_root();
+        // Launchers can exit before their applications finish flushing on SIGTERM.
+        if let Some(deadline) = stop_deadline {
+            while tokio::time::Instant::now() < deadline {
+                match owned.has_live_processes() {
+                    Ok(false) => break,
+                    Err(error) => {
+                        outcome.error.get_or_insert_with(|| error.to_string());
+                        break;
+                    }
+                    Ok(true) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+        }
+        // Successful browser handoffs outlive the console and do not retain its pipes.
+        if !(spec.handoff && outcome.success())
+            && let Err(error) = owned.signal(Signal::SIGKILL)
+        {
+            outcome.error.get_or_insert_with(|| error.to_string());
+        }
+        owned.disarm();
+    }
     let drained = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(&mut stdout, &mut stderr)
     })
@@ -286,28 +404,51 @@ pub async fn execute(
             for result in [out, err] {
                 match result {
                     Ok(Ok(capture)) if capture.overflow => {
-                        outcome.error = Some(text::REPORT_TOO_LARGE.into())
+                        outcome
+                            .error
+                            .get_or_insert_with(|| text::REPORT_TOO_LARGE.into());
                     }
                     Ok(Ok(capture)) if !capture.bytes.is_empty() => outcome.report = capture.bytes,
                     Ok(Ok(_)) => {}
-                    Ok(Err(e)) => outcome.error = Some(e.to_string()),
-                    Err(e) => outcome.error = Some(e.to_string()),
+                    Ok(Err(e)) => {
+                        outcome.error.get_or_insert_with(|| e.to_string());
+                    }
+                    Err(e) => {
+                        outcome.error.get_or_insert_with(|| e.to_string());
+                    }
                 }
             }
         }
         Err(_) => {
             stdout.abort();
             stderr.abort();
-            outcome.error = Some(text::PIPE_TIMEOUT.into());
+            outcome
+                .error
+                .get_or_insert_with(|| text::PIPE_TIMEOUT.into());
         }
     }
-    outcome.cancelled |= *stop.borrow();
+    if sync {
+        outcome.sync_shutdown_confirmed = Some(shutdown_confirmed);
+        if !outcome.cancelled && outcome.error.is_none() {
+            outcome.error = Some(
+                if ready {
+                    text::SYNC_EXITED
+                } else {
+                    text::SYNC_EXITED_EARLY
+                }
+                .into(),
+            );
+        }
+    } else {
+        outcome.cancelled |= *stop.borrow();
+    }
     outcome
 }
 
 fn preview_url(line: &str) -> Option<&str> {
     let url = line
         .strip_prefix(text::WEBSITE_READY)
+        .or_else(|| line.strip_prefix(text::DBGATE_READY))
         .or_else(|| line.strip_prefix(text::REQUIREMENTS_READY))
         .or_else(|| line.strip_prefix(text::SCREENSHOT_REVIEW_READY))?;
     let port = url.strip_prefix("http://127.0.0.1:")?.strip_suffix('/')?;
@@ -758,6 +899,7 @@ done"#,
             Some("http://127.0.0.1:43127/")
         );
         for line in [
+            "DbGate: https://example.com/",
             "Website preview: https://example.com/",
             "Website preview: http://127.0.0.1:0/",
             "Website preview: http://127.0.0.1:65536/",

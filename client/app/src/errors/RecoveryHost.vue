@@ -234,7 +234,12 @@ async function repair() {
         @played="incident.gestureSeen = true"
       />
       <p id="incident-description" class="incident-message">
-        {{ t("errorRecovery.body") }}
+        {{
+          incident.boundary === "synchronization" &&
+          incident.code.startsWith("syncSetup.")
+            ? localizeError(incident.code)
+            : t("errorRecovery.body")
+        }}
       </p>
       <p v-if="!incident.scope && incident.boundary !== 'startup'">
         {{ t("errorRecovery.scopeUnavailable") }}

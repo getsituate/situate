@@ -93,7 +93,14 @@ fn cached_files_replaced_by_symlinks_or_special_files_do_not_reuse_blobs() {
         }
         let revision = store.record_external_changes().unwrap();
         assert!(store.read_revision("nested/note.md", &revision).is_err());
-        assert!(!store.observations.blobs.contains_key("nested/note.md"));
+        assert!(store.observations.worktree.as_ref().is_none_or(|worktree| {
+            worktree
+                .status
+                .index()
+                .unwrap()
+                .get_path(Path::new("nested/note.md"), 0)
+                .is_none()
+        }));
         assert_eq!(
             store.read_revision("nested/note.md", &previous).unwrap(),
             b"before"
@@ -113,7 +120,6 @@ fn permission_changes_fail_without_acknowledging_a_new_snapshot() {
     let temp = workspace();
     let mut store = ContentStore::open(temp.path()).unwrap();
     let previous = store.repo.head().unwrap().target().unwrap();
-    let stamp = store.observations.blobs["nested/note.md"].stamp.clone();
     let path = temp.path().join("nested/note.md");
     let permissions = fs::metadata(&path).unwrap().permissions();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
@@ -124,7 +130,7 @@ fn permission_changes_fail_without_acknowledging_a_new_snapshot() {
     assert!(matches!(read, Err(ContentError::Io(_))));
     assert_eq!(store.repo.head().unwrap().target(), Some(previous));
     assert_eq!(store.observations.durable_head.get(), Some(previous));
-    assert_eq!(store.observations.blobs["nested/note.md"].stamp, stamp);
+    assert!(store.observations.worktree.is_none());
     assert_eq!(
         store.record_external_changes().unwrap(),
         previous.to_string()

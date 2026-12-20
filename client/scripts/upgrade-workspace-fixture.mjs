@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { inflateSync } from "node:zlib";
 import fixture from "./fixtures/upgrade-016/workspace.mjs";
 
 const { directories, files: workspace } = fixture;
@@ -123,18 +124,174 @@ export function verifyUpgradeDraft(root, expectedDraft) {
   );
 }
 
-export function verifyUpgradeWorkspace(root, expectedNote) {
+// Match DeviceActivation::prepare. Another installation of the same workspace
+// or a reinstalled package must not satisfy the upgrade check.
+export function upgradeActivationPath(root, profile) {
+  const identity = `${pluginPackage}/.runtime/identity`;
+  const incarnation = retainedBytes(root, identity);
+  assert(
+    incarnation.equals(bytes(identity)),
+    "Upgrade plugin identity changed",
+  );
+  const marker = lstatSync(join(root, ".situate"), { bigint: true });
+  assert(marker.isDirectory(), "Invalid workspace marker");
+  const binding = Buffer.alloc(20);
+  binding.writeBigUInt64BE(marker.ino);
+  binding.writeBigUInt64BE(marker.birthtimeNs / 1_000_000_000n, 8);
+  binding.writeUInt32BE(Number(marker.birthtimeNs % 1_000_000_000n), 16);
+  const location = createHash("sha256")
+    .update("situate-plugin-device-location-v1")
+    .update(binding)
+    .update(realpathSync(root))
+    .digest("hex");
+  return join(
+    realpathSync(profile),
+    "plugin-activation-v1",
+    location,
+    `upgrade-fixture-${incarnation}`,
+    "runtime-state.json",
+  );
+}
+
+function runtimeKey(...parts) {
+  const hash = createHash("sha256");
+  for (const part of parts) {
+    const length = Buffer.alloc(8);
+    length.writeBigUInt64BE(BigInt(Buffer.byteLength(part)));
+    hash.update(length).update(part);
+  }
+  return hash.digest("hex");
+}
+
+export function upgradeTranscripts(root, profile) {
+  const marker = lstatSync(join(root, ".situate"), { bigint: true });
+  const inode = Buffer.alloc(8);
+  inode.writeBigUInt64BE(marker.ino);
+  const created = Buffer.alloc(16);
+  created.writeBigUInt64BE(marker.birthtimeNs, 8);
+  const directory = join(
+    realpathSync(profile),
+    "conversation-runtime-v1",
+    runtimeKey(realpathSync(root), inode, created),
+  );
+  return histories.map((relative) => {
+    const chat = relative.split("/")[2];
+    const records = [];
+    const expected =
+      bytes(relative)
+        .toString()
+        .trimEnd()
+        .split("\n")
+        .map((line) => {
+          const entry = JSON.parse(line);
+          const message = entry.data.message;
+          delete message.structuredContent;
+          if (message.role === "assistant") {
+            for (const block of message.content) {
+              if (block.type === "toolCall") block.arguments = {};
+            }
+          }
+          if (JSON.stringify(entry) === line) return line;
+          // The migration serializes modified JSON objects in key order.
+          const portable = JSON.stringify(entry, (_, value) =>
+            value && typeof value === "object" && !Array.isArray(value)
+              ? Object.fromEntries(
+                  Object.entries(value).sort(([a], [b]) =>
+                    a < b ? -1 : a > b ? 1 : 0,
+                  ),
+                )
+              : value,
+          );
+          const name = runtimeKey(chat, portable + "\n");
+          const original = line + "\n";
+          records.push({
+            name,
+            bytes: Buffer.from(runtimeKey(name, original) + original),
+          });
+          return portable;
+        })
+        .join("\n") + "\n";
+    return { relative, expected: Buffer.from(expected), directory, records };
+  });
+}
+
+export function verifyUpgradeWorkspace(
+  root,
+  expectedNote,
+  { profile, predecessor } = {},
+) {
   assert(
     retainedBytes(root, upgradeNote).equals(Buffer.from(expectedNote)),
     "Upgrade note differs from the expected saved content",
   );
+  const upgraded = profile && !predecessor;
+  if (upgraded) {
+    const metadata = JSON.parse(
+      retainedBytes(root, ".situate/migrations.json"),
+    );
+    assert.equal(metadata.minimumReaderEpoch, 4);
+    assert.equal(metadata.minimumAppVersion, "2026.12.42");
+    const cursor = retainedBytes(
+      root,
+      ".situate/history.git/refs/situate/files",
+    ).toString();
+    const main = retainedBytes(
+      root,
+      ".situate/history.git/refs/heads/main",
+    ).toString();
+    assert.match(cursor, /^[a-f0-9]{40}\n$/);
+    assert.match(main, /^[a-f0-9]{40}\n$/);
+    assert.notEqual(cursor, main, "Missing workspace checkpoint");
+  }
+  if (upgraded) {
+    for (const transcript of upgradeTranscripts(root, profile)) {
+      assert(
+        retainedBytes(root, transcript.relative).equals(transcript.expected),
+        "Portable transcript differs from the original conversation",
+      );
+      for (const record of transcript.records) {
+        assert(
+          retainedBytes(transcript.directory, record.name).equals(record.bytes),
+          "Local conversation details were not preserved",
+        );
+      }
+    }
+  }
   for (const relative of retained) {
+    if (upgraded && histories.includes(relative)) continue;
+    if (
+      upgraded &&
+      relative.startsWith(`${pluginPackage}/.situate/history.git/objects/`)
+    ) {
+      const shared = relative.slice(pluginPackage.length + 1);
+      const inflate = (input) =>
+        inflateSync(input, { maxOutputLength: 2 * 1024 * 1024 });
+      assert(
+        inflate(retainedBytes(root, shared)).equals(inflate(bytes(relative))),
+        "Plugin revision missing from workspace history",
+      );
+      assert(
+        !lstatSync(join(root, relative), { throwIfNoEntry: false }),
+        "Plugin object still stored twice",
+      );
+      continue;
+    }
     assert(
       retainedBytes(root, relative).equals(bytes(relative)),
       `Upgrade fixture lost retained state: ${relative}`,
     );
   }
-  const state = JSON.parse(retainedBytes(root, pluginState));
+  const legacy = lstatSync(join(root, pluginState), { throwIfNoEntry: false });
+  if (profile && !predecessor)
+    assert(!legacy, "Activation remained in the portable workspace");
+  const state = JSON.parse(
+    legacy || !profile
+      ? retainedBytes(root, pluginState)
+      : retainedBytes(
+          dirname(upgradeActivationPath(root, profile)),
+          "runtime-state.json",
+        ),
+  );
   const baseline = JSON.parse(bytes(pluginState));
   const [plugin] = state.plugins;
   const [original] = baseline.plugins;

@@ -114,20 +114,20 @@ Device-local formats, including `layout.json`, settings and provider connections
 - Inventory the affected persisted records, readers and writers, including unopened conversations, drafts, queues, references, history, layout, plugin state and device-local settings or provider connections. Classify each as synchronizable or device-local. Identify the published source versions covered by the upgrade and any required conversion.
 - Use synthetic fixtures created by a supported released version, or verified against its actual serializer. Record the source app version and fixture format. Keep fixtures free of personal workspaces, real credentials and provider tokens; do not rewrite old fixtures through the current writer before testing the upgrade.
 - Open the old-format fixture with the new app, exercise the affected behavior, close and reopen it. Verify retained content, metadata, history, references, conversations and plugin state. Test direct upgrades that skip intermediate releases within the compatibility window.
-- For synchronizable workspace formats, test supported older/newer reading and writing, even when synchronization is not currently enabled, including preservation of unknown fields and newer information. A one-way migration that makes an older supported app unable to use compatible workspace data fails this policy even if the new app opens it successfully.
+- For synchronizable workspace formats, test supported older/newer reading and writing, even when synchronization is not currently enabled, including preservation of unknown fields and newer information. A one-way migration requires a format-specific exception under [REQ-0069](../../requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md). For reader epoch 4, verify that earlier readers request an update without changing the migrated workspace. Check the original file and plugin revisions after migration, rollback and reopening.
 - Where migration is needed, inject write failure and process interruption at durable boundaries. Verify recoverable retained data, accurate errors and safe repeated opening without duplicate conversion, lost later edits or replay of completed or uncertain effects. Unknown, corrupt or unsupported records must not be overwritten with empty state.
 - For public plugin interfaces, run unchanged plugins using the supported SDK and shared-component contracts. A newer plugin's minimum app version must not disable other compatible workspace functionality.
 - Add focused storage tests and native upgrade/restart journeys on the affected active platforms. Browser checks do not qualify native storage, Keychain access or signed-installation upgrades. Use isolated application identities and synthetic provider records, never production user data.
 
 The macOS release upgrade starts the verified predecessor with a fresh copy of the [0.1.6 workspace baseline](../../client/scripts/fixtures/upgrade-016/README.md). The predecessor saves a note through the editor and installs the signed candidate through its updater. The candidate must reopen the saved note, retained conversation and installed plugin before and after a restart. The separate fresh-workspace journey exercises current onboarding and plugin creation.
 
-The macOS native suite also opens a copy of the 0.1.6 workspace in a test build. It saves a note, restarts the app, and checks the conversation, enabled plugin and note through the same native UI actions used by release qualification. To run only this check, use `node client/scripts/test-native.mjs --legacy-workspace`. It does not exercise installation or the updater.
+The macOS native suite registers the synthetic 0.1.6 workspace as a known local installation before opening it in a test build. That distinction matters: an upgrade can preserve plugin activation, but opening a copied folder must not grant it. It saves a note, restarts the app, and checks the conversation, enabled plugin and note through the same native UI actions used by release qualification. To run only this check, use `node client/scripts/test-native.mjs --legacy-workspace`. It does not exercise installation or the updater.
 
 Fresh-workspace tests remain necessary but do not establish upgrade safety. These are verification requirements, not a claim that the current runner already covers every published format. Report missing release fixtures, unavailable old binaries, untested migration boundaries and unavailable native qualification explicitly; do not present them as passed checks.
 
 ### Workspace migration checks
 
-`client-migrations` runs `cargo test -p situate-migrations --locked` independently of the desktop application. It is included in unit, feedback and supported release verification, assigned to the Linux Rust lane. Native macOS durability checks remain separate. Package sources and fixtures select it; application-only changes do not. Its filesystem and recovery tests always execute rather than reuse successful-suite results; Cargo build caching remains available. For a focused run:
+`client-migrations` runs `cargo test -p situate-migrations --locked` independently of the desktop application. It is included in unit, feedback and supported release verification, assigned to the Linux Rust lane. See the [migration fixtures](../../client/crates/situate-migrations/tests/fixtures/README.md#workspace-history-and-portable-records) for the distinction between the development and final migration 4 headers. Native macOS durability checks remain separate. Package sources and fixtures select it; application-only changes do not. Its filesystem and recovery tests always execute rather than reuse successful-suite results; Cargo build caching remains available. For a focused run:
 
 ```sh
 node tools/run-coordinated.mjs -- cargo test --manifest-path client/Cargo.toml -p situate-migrations --locked
@@ -272,6 +272,130 @@ VM builds share the owned, worktree-local `client/target/agent-e2e-build/` build
 Each guest executes one complete journey at a time across all worktrees, including restart and cleanup phases. Other worktrees can build locally while waiting. Host desktop checks are not required for VM builds; desktop checks occur in the guest before native launches. Cancellation and connection loss stop owned guest work through a lifetime supervisor. Failed or uncertain executions retain their run directory under the guest account's `.situate-test-runs` directory. Confirm that owned processes and test credentials have been cleaned up before removing retained runs; do not delete active queue locks or ownership evidence to unblock another test.
 
 Re-run setup after changing the repository's Node/npm pins. Stop an idle guest with `tart stop situate-tests`. VM execution remains macOS host integration evidence, not a release, signing, or hardware qualification.
+
+#### Native synchronization journeys
+
+Run these opt-in journeys from the repository root with a running native test VM and local Docker Engine 28 or newer. Build the sync service image from the same revision as the client and supply its immutable image ID. The PostgreSQL and Mailpit images pinned in `services/backend/compose.yaml` must also be present. The command builds the debug client but does not build or pull container images.
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --all "$LOCAL_SYNC_IMAGE_ID"
+```
+
+`--all` runs setup and restore, device approval and ongoing exchange, explicit reconnection, storage-limit rejection, account session checks, synchronization restart, copy deletion, and account deletion. Each journey starts with a fresh service store. Run setup and restore alone by omitting `--all`.
+
+The setup journey registers a new account using a code delivered to Mailpit and confirms saving a recovery key. The runner stops the app after the service accepts the first upload unit, then reopens the same profile to continue setup. The original sealed revision must become the confirmed baseline, with one first publication in disposable PostgreSQL. It tests a sign-in that predates the saved-account list while another operation holds the account lease. The original profile replaces the recovery key without requesting another sign-in code. PostgreSQL must have the confirmed replacement. A separate profile signs in, checks that the previous key can no longer unlock the copy, and opens it in a new folder with the replacement key. Before relaunching the original profile with the same app data and test Keychain, the runner compares file bytes, the Git tip, workspace settings, and the records of 85 saved conversations. The source has more than 56 MiB of history, including a tool call, its displayed result, and a draft attachment. The runner also checks that a saved plug-in schedule and run history reopen without activating the plug-in, and that unrelated local files were not copied. Both profiles must be able to manage the online copy without another sign-in email. The receiver requests a code without waiting for a resend interval or retrying a refusal. It rejects a wrong code before using the delivered one. The runner also holds the receiver’s account lease after sign-in: the catalog must report that another sync action is in progress, then list the published copy on retry without another code. The receiver then switches to a second account whose session the runner revokes before its first catalog request. After signing in again, that account must have an empty catalog. Returning to the original saved sign-in must show the same copy without requesting another code for that account. The runner restarts the receiving app after it unlocks the copy but before it downloads anything. Selecting the same copy with the saved sign-in must go straight to the folder choice without a new email code, device request, or recovery key. The receiver starts with the proposed folder name and the isolated test location. Both its app data and that location sit under a synthetic Git working tree. The receiver’s relay interrupts the initial download after staging starts. No workspace may be registered, opened, or installed at that point. The receiver selects a new folder name and starts a fresh download. It must install the confirmed revision there without creating the original folder or changing the enclosing repository metadata.
+
+After the returning publisher finishes checking sync, the runner takes both relays offline and changes the configured service namespace in that test profile. The app must report the previous connection as unavailable. Cancelling leaves the binding active; confirming _Keep working locally_ archives it without contacting the service. Restoring the original configuration and reopening must not resume that connection. The runner compares the archived binding, integration checkpoint and an unsynced file with their original bytes. This check simulates an unavailable service; it does not start a second store or publish a replacement copy.
+
+For device approval and ongoing synchronization, use the same prerequisites and run:
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --ongoing "$LOCAL_SYNC_IMAGE_ID"
+```
+
+This journey runs two app processes with separate app data and test Keychains. Before the receiver sends a request, the publisher opens the device requests list while the test holds its account lease. The client must report that another sync action is in progress. After the lease is released, reopening the list with the same sign-in must show that there are no requests. The receiver signs in while the publisher remains open, including retrying after an observed email send limit if necessary. The test holds the receiver’s account lease during the first send. The client reports the busy sign-in without showing a request name. After release, the receiver picks the workspace and computer by the names shown on the publisher, then sends using the same sign-in. The publisher locates the request by the names shown on the receiver. The test briefly holds the approver’s account lease during the first comparison check and the confirmation click. The check must resume on the same request. After a blocked confirmation, the test waits for the next check to ask for a decision, then verifies that the same code and request are still available for an explicit second click. The requester rejects one comparison and stays locked. The two devices then compare the codes for a fresh request and open the authorized copy. PostgreSQL must have the cancellation receipt for the rejected request and an admission only for the fresh one.
+
+The receiver creates a note while offline, uses _Keep open_ and then _Close now_, and reopens the same workspace. The runner checks that the note was retained locally, was absent on the publisher while the receiver was closed, and arrives after reopening without a manual sync command. It also checks that an interrupted receive does not advance the last-sync time and that synchronization resumes without a manual retry. It verifies the bytes and Git reference of a new nested file and that an edit to an existing file reaches the other device without a manual sync command. Two further exchanges pair an offline note edit with a newly saved conversation on the other device. The devices publish in opposite orders, then verify the merged note, attachment, recorded tool result and completed run entry. The tool is not installed on either device. The original workspace already has a tool history; its visible result transfers and its provider-only data stays on the source. The publishing device checks that each received conversation appears in the sidebar. The devices then exchange an appearance change, a continuation of the existing tool conversation, and a disabled plugin with saved schedule history. Before the continuation is published, the receiving device opens the original conversation. It checks the stored attachment and waits for the new question and answer to appear in the same open view, without reopening it. It then checks a revision of the plugin's source and a change to its schedule without enabling the plugin or starting a run. One publication carries another continuation of the conversation, changes to appearance, regional formats and keyboard shortcuts, and a detached file-editor draft. The runner kills the receiving app after the conversation is installed but before its integration checkpoint advances. It checks the stored conversation, pending intent, and unchanged other records. The publisher then confirms a newer revision with an additional file. The runner reopens the same receiving profile and checks that it adopts the newer file and the remaining changes without repeating the installed conversation. After receiving a newer draft, the receiver saves it under a different name and checks that the original file and detached draft remain unchanged. Stopping synchronization keeps the downloaded files and conversations on that device. The final reopening after stopping synchronization uses the still-running app process.
+
+To check explicit reconnection without running the ongoing exchange journey, run:
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --reconnect "$LOCAL_SYNC_IMAGE_ID"
+```
+
+In both exchange journeys, the publisher opens with activation state from an older desktop format. Its plugin must stay enabled after the upgrade, while the same package remains inactive in the separate profile that restores the workspace. The receiver creates and edits a file offline. When the connection returns, the runner holds a single capture open across several polling intervals and reads keyboard shortcuts and installed plugins through native commands. That same capture must complete, publish automatically, and reach the publisher with the expected file bytes and Git reference. The devices must retain their different activation choices.
+
+The receiver stops synchronization and edits a local file while the publisher adds a different file. After reopening the same folder, cancelling the first reconnect review must leave the receiver stopped and its checkpoint unchanged. Confirming a second review must preserve the folder, binding and keys, and bring both changes to both profiles without creating a new server copy. The receiver then edits offline and chooses _Keep waiting_. The window must stay open until the change is durably published, then close without another action. A separate close attempt with an unreadable test sync preference verifies that _Keep open_ and _Close now_ remain available and do not advance the checkpoint.
+
+The local TLS fixtures cover two later interruption boundaries without opening an app window. After an unanswered pairing admission, a fresh client checks the original operation and retains the pending key reference until the exact receipt is verified. For a folder already renamed into place, a signed successor must not become the installed baseline. The test reopens the original receipt, verifies both checkpoints, and checks that opening preserves local edits and records only the installed revision. It refuses to open a folder that was swapped out or a receipt whose checkpoint the log cannot prove. These fixtures do not simulate power loss or a crash during native window registration.
+
+To check service storage and local capture limits, run:
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --quota "$LOCAL_SYNC_IMAGE_ID"
+```
+
+This journey publishes a small workspace, then adds a file that exceeds the disposable store’s limit. It checks that a background rejection does not open a dialog and that _Check again_ explains the service limit in the standard error dialog. The original workspace must retain the exact local file and its previous synchronization checkpoint. A separate profile restores that same confirmed revision without the new file. That profile then checks an injected `ENOSPC` at capture staging and a reduced byte limit in the capture stream. The client must report the two causes separately and resume checking the same revision after each failure clears. The runner compares both profiles’ checkpoints, mutation journals, Git tips and test file bytes before and after each probe. No disk is filled or resized.
+
+To check global and targeted sign-out and resumption, run:
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --authorization "$LOCAL_SYNC_IMAGE_ID"
+```
+
+Two profiles pair and confirm a shared revision. Signing out everywhere ends both sessions without changing their grants, files or checkpoints. Both profiles sign in again with separate codes. The owner then signs out just the peer from **Signed-in devices**. PostgreSQL must show the owner publishing while the peer has no session. The peer keeps a local edit, signs in again and exchanges changes with the owner using the original registration and binding, without a second approval or recovery key.
+
+To compare a small workspace with five years of intensive editing, run the two opt-in variants separately from the repository root:
+
+```sh
+set -o pipefail
+results="$(mktemp -d)"
+bash services/backend/native-vm-workspace-smoke.sh --aging-small "$LOCAL_SYNC_IMAGE_ID" 2>&1 | tee "$results/small.log"
+bash services/backend/native-vm-workspace-smoke.sh --aging-five-years "$LOCAL_SYNC_IMAGE_ID" 2>&1 | tee "$results/aged.log"
+node client/scripts/native-smoke-sync-aging-report.mjs "$results/small.log" "$results/aged.log"
+```
+
+Both variants use an optimized development build and the authorization journey. The larger fixture adds 182,500 separate Git observations, 1,260 notes and 4,800 messages. It does not simulate 182,500 network publications. The restored device reads the middle revision before the offline edits. Catch-up includes merging changes made on both devices, not just downloading a new head.
+
+Compare only successful runs on the same VM and service image. The report separates initial transfer, polling, editor interaction, local readback and convergence. Input handler time is not the time until a save is durable. A single pair of runs does not establish a latency guarantee.
+
+To measure chat synchronization, run `bash services/backend/native-vm-workspace-smoke.sh --aging-chat "$LOCAL_SYNC_IMAGE_ID"`. Both clients first check a workspace with 120 existing conversations and 4,800 messages. The `aging-chat-peer-read-ms` and `aging-turn-peer-read-ms` events measure the time from the first device starting a new chat or adding a turn until the other device reads and verifies the messages and attachment. Only the warm-up requests an explicit check. Both measured changes use automatic exchange. The interval includes local storage, discovery on the other device, transfer, verification, installation and readback.
+
+To check the notification path, look for `sync-returning-exchange-event` in the receiving client’s `SITUATE_SMOKE_PROGRESS` output before each peer read. That marker means a change in the stream woke a quiet exchange. Readiness or disconnection can also wake it, so the marker alone does not prove delivery of a particular publication. For a separate fallback check, repeat `--aging-chat` with a compatible local backend image that lacks `/v1/sync/events`. Both changes must still arrive without a manual check. Record the image IDs and report the two runs separately.
+
+For the two-client chat load test, start with the calibration profile. Both profiles use the same authorization, transfer, editing and reopening steps. Neither runs with `--all`.
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --aging-calibration "$LOCAL_SYNC_IMAGE_ID"
+# Only on a dedicated VM with sufficient disk space:
+bash services/backend/native-vm-workspace-smoke.sh --aging-extreme "$LOCAL_SYNC_IMAGE_ID"
+```
+
+| Synthetic archive |  Chats |  Messages | Referenced GIFs |   Files | File bytes | Git commits |
+| ----------------- | -----: | --------: | --------------: | ------: | ---------: | ----------: |
+| Calibration       |     40 |       800 |              20 |      80 |      40 MB |         400 |
+| Extreme           | 50,000 | 1,000,000 |          25,000 | 100,000 |      50 GB |     500,000 |
+
+Counts exclude the ordinary journey data. The files contain compressible text, each GIF has a distinct color, and the Git chain records changes to one note over five years. The receiver checks the middle revision, the last archive file and a referenced image. The disposable service allows 128 MiB for calibration and 1 GB for the extreme run, measured on encrypted data. A quota rejection or timeout before measurement is a failed run, not latency evidence.
+
+Calibration requires 2 GiB free in the guest. Extreme checks for 256 GiB free on the checkout, Tart home and guest volumes before seeding. Check the actual VM backing volume separately if it differs from Tart home. These checks do not reserve space. Allow for retained failed runs, staging and both working copies.
+
+Each round starts a background check while the receiver edits a note and requests the chat list and an existing chat. After the editor saves, a second check covers the saved file. The publisher must read the exact edit before the receiver starts the timed chat creation. Reopening starts only after the publisher has read all 20 new drafts.
+
+Read the `aging-load-ms` event for 20 samples per metric. It reports the nearest-rank p95 and maximum in milliseconds. Each p95 must be strictly below its limit. Fixture construction, initial upload and the download chooser are timed separately.
+
+| Metric                   |            Limit | Measurement                                                                                                                                                                                                                                  |
+| ------------------------ | ---------------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inputFrame`             |            50 ms | Synthetic source edit through two animation frames with the expected text in the focused, visible editor. This approximates a paint opportunity, not hardware input or display latency.                                                      |
+| `list`, `open`, `create` | 100, 200, 100 ms | Native IPC for the first active chat page, a different existing chat snapshot each round, and a new local chat with a draft. These exclude chat UI rendering. The page and history requests run alongside input and a background sync check. |
+| `capture`                |           200 ms | First native capture hook after arming through validated snapshot, including retries. Excludes scheduling, sealing and transfer.                                                                                                             |
+| `peerRead`               |         5,000 ms | Start of local creation through verified draft read in the other client, including explicit sync checks and coordination.                                                                                                                    |
+| `reopen`                 |         2,000 ms | Open request in the running app through navigation availability, verified note read and two frames in the new workspace window.                                                                                                              |
+
+For a local check without the service, run these macOS library tests separately from the native journey. The first builds the navigation index, queries 100 cursor positions and reopens the index. The second compares an incremental Git capture across 16,385 chats with the full portable stream. Neither test measures window readiness or peer latency.
+
+```sh
+node tools/run-coordinated.mjs -- cargo test --manifest-path client/Cargo.toml --locked -p situate-core --lib -- fifty_thousand_chat_keyset_pages wide_chat_tree_reuses_verified_records_after_a_single_addition --ignored --test-threads=1 --nocapture
+```
+
+To check restarting synchronization from an existing workspace, run:
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --restart "$LOCAL_SYNC_IMAGE_ID"
+```
+
+This journey checks that the original copy stays selected through email verification, and that the same local workspace switches to the successor only after a separate confirmation. A second isolated profile opens the successor with the newly saved recovery key and compares its files and workspace metadata with the original folder.
+
+To check deletion from the workspace chooser, run one of these journeys:
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --copy-deletion "$LOCAL_SYNC_IMAGE_ID"
+bash services/backend/native-vm-workspace-smoke.sh --account-deletion "$LOCAL_SYNC_IMAGE_ID"
+```
+
+Each journey publishes a synthetic workspace and signs in from a separate profile. In the copy-deletion journey, the separate profile opens the online copy controls without first unlocking or downloading the workspace. It then uses _Download a copy first_, opens and closes the selected workspace in a separate folder, and returns to the chooser using the saved sign-in. The test discards the successful native reply before the chooser receives it. The chooser must report an unknown outcome and, after restarting the same profile, show the result of the original request without sending another deletion. The downloaded revision and files must still match the original, and the deleted copy must remain inaccessible. Both journeys check that email verification alone does not delete anything and that a separate confirmation is required. The disposable database must no longer retain the deleted ciphertext. Copy deletion keeps the account; account deletion ends its sessions.
+
+The service uses a fresh database, local CA, and Mailpit inbox. The pinned SSH connection carries traffic from guest loopback through private Unix sockets to host loopback. The run does not change the guest trust store, forward an SSH agent, or use a hosted account. The dedicated guest must allow SSH Unix-socket forwarding; if it does not, the journey fails without running on the host.
 
 ### Windows installer preview
 

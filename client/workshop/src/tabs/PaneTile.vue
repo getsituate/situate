@@ -22,8 +22,12 @@ const props = defineProps<{
   compact?: boolean;
   optionsId?: string;
   optionsOpen?: boolean;
+  settingsAvailable?: boolean;
 }>();
-defineSlots<{ pane?(props: { pane: Pane; active: boolean }): unknown }>();
+defineSlots<{
+  pane?(props: { pane: Pane; active: boolean }): unknown;
+  settings?(props: { pane: Pane; active: boolean }): unknown;
+}>();
 const emit = defineEmits<{
   action: [action: TabsAction];
   options: [id: string, event: MouseEvent | KeyboardEvent];
@@ -95,7 +99,13 @@ function activate() {
         "
       />
       <slot
-        v-if="pane.availability !== 'loading'"
+        v-if="pane.availability === 'ready' && currentView(pane) === 'settings'"
+        name="settings"
+        :pane="pane"
+        :active="active"
+      />
+      <slot
+        v-else-if="pane.availability !== 'loading'"
         name="pane"
         :pane="pane"
         :active="active"
@@ -104,6 +114,7 @@ function activate() {
           :pane="pane"
           :state="state"
           :active="active"
+          :settings-available="settingsAvailable"
           @action="emit('action', $event)"
         />
       </slot>

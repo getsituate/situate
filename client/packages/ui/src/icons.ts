@@ -1,8 +1,17 @@
+const syncCloud =
+  "M6.75 19a4.25 4.25 0 0 1-.55-8.46 5.9 5.9 0 0 1 11.34-1.1A4.8 4.8 0 0 1 17.25 19Z";
+
 export const icons = {
+  "sync-cloud": syncCloud,
+  "sync-transfer": `${syncCloud}M9 13.5h6m-2-2 2 2-2 2`,
+  "sync-attention": `${syncCloud}M12 11.5v2.5m0 2v.1`,
   menu: "M4 6h16M4 12h16M4 18h16",
   search: "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-1 5 5 5",
+  computer:
+    "M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm7 13v3m-4 0h8",
   keyboard:
     "M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm3 4h1m3 0h1m3 0h1m-9 4h10",
+  account: "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 20a8 6 0 0 1 16 0",
   globe:
     "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c3 3 4 6 4 9s-1 6-4 9c-3-3-4-6-4-9s1-6 4-9Z",
   history: "M3 11a9 9 0 1 1 2 7M3 4v7h7m2-4v5l3 2",
@@ -12,6 +21,7 @@ export const icons = {
   info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 8v6m0-10v.5",
   issue: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 5v5m0 3v.5",
   shield: "M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z",
+  key: "M15.5 3a5.5 5.5 0 0 0-5.2 7.3L3 17.6V21h3.4l1.8-1.8v-2.4h2.4l2.1-2.1A5.5 5.5 0 1 0 15.5 3ZM16 8h.1",
   activity: "M3 12h4l3-7 4 14 3-7h4",
   folder:
     "M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",

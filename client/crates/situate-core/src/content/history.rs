@@ -1,5 +1,7 @@
 use super::*;
 
+mod file_log;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeletedEntry {
     pub path: String,
@@ -129,178 +131,87 @@ impl ContentStore {
     }
 
     pub fn historical_file_history(&self, path: &str, revision: &str) -> Result<Vec<HistoryEntry>> {
-        self.validated_revision(revision)?
-            .tree()?
-            .get_path(Path::new(path))?;
-        self.history_for_path(path, Some(revision))
-    }
-
-    fn history_for_path(&self, path: &str, revision: Option<&str>) -> Result<Vec<HistoryEntry>> {
-        validate_path(path)?;
-        let mut remaining = 100_000;
-        let commits = self.validated_history_with_budget(&mut remaining)?;
-        let anchor = match revision {
-            Some(revision) => commits
-                .iter()
-                .position(|entry| entry.commit.id().to_string() == revision)
-                .ok_or(ContentError::InvalidReview)?,
-            None => 0,
-        };
-        let state =
-            |index: usize, path: &str, remaining: &mut usize| -> Result<Option<(String, Oid)>> {
-                *remaining = remaining
-                    .checked_sub(path.split('/').count())
-                    .ok_or_else(history_records::invalid)?;
-                match commits[index].commit.tree()?.get_path(Path::new(path)) {
-                    Ok(entry) if matches!(entry.filemode(), 0o100644 | 0o100755 | 0o040000) => {
-                        Ok(Some((path.to_owned(), entry.id())))
-                    }
-                    Ok(_) => Err(ContentError::InvalidPath),
-                    Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
-                    Err(error) => Err(error.into()),
-                }
-            };
-        let check_boundary = |index: usize, path: &str| -> Result<()> {
-            if let history_records::Fact::Boundary { operation, .. } = &commits[index].fact
-                && operation.affects(path)
-                && !index
-                    .checked_sub(1)
-                    .is_some_and(|newer| commits[newer].operation.is_some())
-            {
-                return Err(ContentError::History(
-                    "native.content.reference.moveUncertain".into(),
-                ));
-            }
-            Ok(())
-        };
-        let mut states = Vec::new();
-        let mut selected_path = path.to_owned();
-        for index in (0..anchor).rev() {
-            check_boundary(index, &selected_path)?;
-            if let Some(history_records::Operation::Move {
-                source,
-                destination,
-            }) = &commits[index].operation
-                && history_records::below(&selected_path, source)
-            {
-                selected_path = format!("{destination}{}", &selected_path[source.len()..]);
-            }
-            let current = state(index, &selected_path, &mut remaining)?;
-            let deleted = current.is_none();
-            states.push((index, current));
-            if deleted {
-                break;
-            }
+        let anchor = self.validated_revision(revision)?;
+        anchor.tree()?.get_path(Path::new(path))?;
+        if anchor.id().to_string() != revision {
+            return Err(ContentError::InvalidReview);
         }
-        states.reverse();
-        selected_path = path.to_owned();
-        let mut found = false;
-        for (index, entry) in commits.iter().enumerate().skip(anchor) {
-            check_boundary(index, &selected_path)?;
-            let current = state(index, &selected_path, &mut remaining)?;
-            let absent = current.is_none();
-            states.push((index, current));
-            if absent && found {
-                break;
-            }
-            found |= !absent;
-            if let Some(history_records::Operation::Move {
-                source,
-                destination,
-            }) = &entry.operation
-                && history_records::below(&selected_path, destination)
-            {
-                selected_path = format!("{source}{}", &selected_path[destination.len()..]);
-            }
-        }
-        let mut result = Vec::new();
-        for (position, (index, current)) in states.iter().enumerate() {
-            let entry = &commits[*index];
-            if matches!(entry.fact, history_records::Fact::Boundary { .. }) {
-                continue;
-            }
-            let previous = states
-                .get(position + 1)
-                .and_then(|(_, state)| state.as_ref());
-            if current.as_ref() != previous {
-                result.push(HistoryEntry {
-                    deleted: current.is_none(),
-                    path: current.as_ref().or(previous).map(|(path, _)| path.clone()),
-                    revision: entry.commit.id().to_string(),
-                    message: history_records::summary(&entry.commit)?,
-                    timestamp: entry.commit.time().seconds(),
-                });
-            }
-        }
-        Ok(result)
+        self.history_for_path(path, Some(anchor.id()))
     }
 
     pub fn deleted_files(&self) -> Result<Vec<DeletedEntry>> {
         let current = self.list()?;
         let current_paths: std::collections::HashSet<_> =
             current.iter().map(|entry| entry.path.as_str()).collect();
-        let mut remaining = 100_000;
-        let commits = self.validated_history_with_budget(&mut remaining)?;
+        let mut newer: Option<lineage::HistoryCommit<'_>> = None;
         let mut seen = std::collections::HashSet::new();
         let mut deleted = Vec::new();
-        for (index, commit) in commits.iter().enumerate() {
-            let tree = commit.commit.tree()?;
-            let entries = if index == 0 {
-                let image = lineage::tree_image(&self.repo, tree.id())?;
-                remaining = remaining
-                    .checked_sub(image.len())
-                    .ok_or_else(history_records::invalid)?;
-                image
-                    .into_iter()
-                    .map(|(path, entry)| ContentEntry {
-                        path,
-                        is_directory: entry.is_none(),
-                    })
-                    .collect()
-            } else {
-                tree_facts::changed_old_entries(
-                    &self.repo,
-                    tree.id(),
-                    commits[index - 1].commit.tree_id(),
-                    &mut remaining,
-                )?
-            };
-            for entry in entries {
-                if entry.path == ".situate" {
-                    continue;
-                }
-                if index == 0 {
-                    if current_paths.contains(entry.path.as_str()) {
-                        continue;
-                    }
+        self.visit_local_history(|commit, remaining| {
+                let mut entries = if let Some(newer) = &newer {
+                    tree_facts::changed_old_entries(
+                        &self.repo,
+                        commit.commit.tree_id(),
+                        newer.commit.tree_id(),
+                        remaining,
+                    )?
                 } else {
-                    let newer = &commits[index - 1];
-                    if matches!(&newer.operation, Some(history_records::Operation::Move { source, .. })
-                        if history_records::below(&entry.path, source))
-                    {
-                        continue;
-                    }
-                    match newer.commit.tree()?.get_path(Path::new(&entry.path)) {
-                        Ok(_) => continue,
-                        Err(error) if error.code() == git2::ErrorCode::NotFound => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-                if !seen.insert(entry.path.clone()) {
-                    continue;
-                }
-                let revision = if matches!(commit.fact, history_records::Fact::Boundary { .. }) {
-                    commit.commit.parent_id(0)?
-                } else {
-                    commit.commit.id()
+                    let image = lineage::tree_image(&self.repo, commit.commit.tree_id())?;
+                    *remaining = remaining
+                        .checked_sub(image.len())
+                        .ok_or_else(history_records::invalid)?;
+                    image
+                        .into_iter()
+                        .map(|(path, entry)| ContentEntry {
+                            path,
+                            is_directory: entry.is_none(),
+                        })
+                        .collect()
                 };
-                deleted.push(DeletedEntry {
-                    path: entry.path,
-                    revision: revision.to_string(),
-                    is_directory: entry.is_directory,
-                });
-            }
-        }
+                if let Some(lineage::HistoryCommit {fact:history_records::Fact::Merge {operations,..}, ..}) = &newer {
+                    for op in operations {
+                        if let history_records::Operation::Delete {source} = op {
+                            let old = commit.commit.tree()?.get_path(Path::new(source))?;
+                            entries.push(ContentEntry {path:source.clone(),is_directory:old.filemode()==0o040000});
+                        }
+                    }
+                }
+                for entry in entries {
+                    if entry.path == ".situate" {
+                        continue;
+                    }
+                    if let Some(newer) = &newer {
+                        if newer.operations().iter().any(|op| matches!(op, history_records::Operation::Move {source,..} if history_records::below(&entry.path,source))) {
+                            continue;
+                        }
+                        if newer.prior_path(&entry.path).is_some() {
+                            match newer.commit.tree()?.get_path(Path::new(&entry.path)) {
+                                Ok(_) => continue,
+                                Err(error) if error.code() == git2::ErrorCode::NotFound => {}
+                                Err(error) => return Err(error.into()),
+                            }
+                        }
+                    } else if current_paths.contains(entry.path.as_str()) {
+                        continue;
+                    }
+                    if !seen.insert(entry.path.clone()) {
+                        continue;
+                    }
+                    let revision = if matches!(commit.fact, history_records::Fact::Boundary { .. })
+                    {
+                        commit.commit.parent_id(0)?
+                    } else {
+                        commit.commit.id()
+                    };
+                    deleted.push(DeletedEntry {
+                        path: entry.path,
+                        revision: revision.to_string(),
+                        is_directory: entry.is_directory,
+                    });
+                }
+                newer = Some(commit);
+                Ok(())
+            },
+        )?;
         Ok(deleted)
     }
 
@@ -366,11 +277,15 @@ impl ContentStore {
 
     pub fn resolved_revision_path(&self, path: &str, revision: &str) -> Result<String> {
         validate_path(path)?;
-        self.validated_revision(revision)?;
+        let anchor = self.validated_revision(revision)?.id();
         let mut path = path.to_owned();
-        let commits = self.validated_history()?;
         let mut found = false;
-        for (index, entry) in commits.iter().enumerate() {
+        let mut newer_completed = false;
+        let mut resolved = None;
+        self.visit_revision_history(Some(anchor), |entry, _| {
+            if resolved.is_some() {
+                return Ok(());
+            }
             let present = match entry.commit.tree()?.get_path(Path::new(&path)) {
                 Ok(_) => true,
                 Err(error) if error.code() == git2::ErrorCode::NotFound => false,
@@ -381,32 +296,27 @@ impl ContentStore {
             }
             found |= present;
             if entry.commit.id().to_string() == revision {
-                return if present {
-                    Ok(path)
-                } else {
-                    Err(ContentError::InvalidReview)
-                };
+                if !present {
+                    return Err(ContentError::InvalidReview);
+                }
+                resolved = Some(path.clone());
+                return Ok(());
             }
             if let history_records::Fact::Boundary { operation, .. } = &entry.fact
                 && operation.affects(&path)
-                && !index
-                    .checked_sub(1)
-                    .is_some_and(|newer| commits[newer].operation.is_some())
+                && !newer_completed
             {
                 return Err(ContentError::History(
                     "native.content.reference.moveUncertain".into(),
                 ));
             }
-            if let Some(history_records::Operation::Move {
-                source,
-                destination,
-            }) = &entry.operation
-                && history_records::below(&path, destination)
-            {
-                path = format!("{source}{}", &path[destination.len()..]);
+            if found {
+                path = entry.prior_path(&path).ok_or(ContentError::InvalidReview)?;
             }
-        }
-        Err(ContentError::InvalidReview)
+            newer_completed = entry.operation.is_some();
+            Ok(())
+        })?;
+        resolved.ok_or(ContentError::InvalidReview)
     }
 }
 

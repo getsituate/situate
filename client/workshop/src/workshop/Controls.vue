@@ -36,6 +36,18 @@ import {
   type Viewport,
 } from "./transport";
 import { screenControls } from "./screen-controls";
+import syncCopy from "../localization/en.synchronization.json";
+import {
+  canSimulateManagementOutcome,
+  emailCode,
+  isRestartVerificationCurrent,
+  isSynchronizationScenario,
+  linkedRemote,
+  recoveryKey,
+  type KeyReplacementOutcome,
+  type ManagementResult,
+  type SyncStatus,
+} from "../synchronization/model";
 import { scenarioBrowser } from "./content";
 import ChatControls from "../chat/ChatControls.vue";
 import { startWorkClock } from "../chat/work-clock";
@@ -128,6 +140,33 @@ const context = computed(() => screenControls(state.value));
 function simulateDiagnostic(type: "background-failed" | "retry-resolved") {
   dispatch({ type: "diagnostics", action: { type } });
 }
+const syncControlsVisible = computed(() =>
+  isSynchronizationScenario(state.value.scenario),
+);
+const syncCopyDeletionCode = computed(() => {
+  const confirmation = state.value.synchronization?.confirmation;
+  if (confirmation?.kind !== "delete-copy") return null;
+  const verification = confirmation.verification;
+  return typeof verification === "object" ? verification?.code : null;
+});
+const syncRestartCode = computed(() => {
+  const page = state.value.synchronization;
+  const verification = page?.restart?.verification;
+  return page?.step === "restart-code" &&
+    verification &&
+    isRestartVerificationCurrent(verification.issuedAt, now.value)
+    ? verification.code
+    : null;
+});
+const currentSyncLink = computed(() =>
+  linkedRemote(state.value.sync, state.value.snapshot.current?.id),
+);
+const syncKeyExample = computed(() => {
+  const item = state.value.sync.remotes.find(
+    ({ id }) => id === state.value.synchronization?.remoteId,
+  );
+  return item ? recoveryKey(item.key) : null;
+});
 const documentCollectionVisible = computed(() => {
   const viewportWidth = actual.value?.width ?? width.value;
   const contentWidth =
@@ -580,6 +619,229 @@ onBeforeUnmount(() => {
       >
         {{ diagnosticsCopy.workshop.retryResult }}
       </p>
+    </section>
+
+    <section v-if="syncControlsVisible" aria-labelledby="sync-controls-heading">
+      <h2 id="sync-controls-heading">Synchronization examples</h2>
+      <p class="help">
+        Example sign-in code: <code>{{ emailCode }}</code>
+      </p>
+      <p v-if="syncCopyDeletionCode" class="help">
+        {{ syncCopy.exampleCopyDeletionCode }}
+        <code>{{ syncCopyDeletionCode }}</code>
+      </p>
+      <p v-if="syncRestartCode" class="help">
+        {{ syncCopy.exampleRestartCode }}
+        <code>{{ syncRestartCode }}</code>
+      </p>
+      <p
+        v-if="state.synchronization?.step === 'use-key' && syncKeyExample"
+        class="help"
+      >
+        Example recovery key: <code>{{ syncKeyExample }}</code>
+      </p>
+      <template
+        v-if="
+          state.synchronization?.pairing &&
+          (state.synchronization.pairing.status === 'pending' ||
+            state.synchronization.approvalDevice)
+        "
+      >
+        <SituateButton
+          size="small"
+          variant="secondary"
+          @click="
+            dispatch({ type: 'sync-action', action: { type: 'pair-side' } })
+          "
+        >
+          {{
+            state.synchronization.approvalDevice
+              ? "View requesting device"
+              : "View approval device"
+          }}
+        </SituateButton>
+        <template v-if="state.synchronization.pairing.status === 'pending'">
+          <SituateButton
+            size="small"
+            variant="secondary"
+            @click="
+              dispatch({
+                type: 'sync-action',
+                action: {
+                  type: 'expire-pair',
+                  requestId: state.synchronization.pairing.id,
+                },
+              })
+            "
+            >Expire request</SituateButton
+          >
+          <SituateButton
+            size="small"
+            variant="secondary"
+            @click="
+              dispatch({
+                type: 'sync-action',
+                action: {
+                  type: 'change-approval-code',
+                  requestId: state.synchronization.pairing.id,
+                },
+              })
+            "
+          >
+            {{
+              state.synchronization.pairing.code ===
+              state.synchronization.pairing.approvalCode
+                ? "Show different code"
+                : "Restore matching code"
+            }}
+          </SituateButton>
+        </template>
+      </template>
+      <template
+        v-if="
+          state.synchronization?.step === 'location' ||
+          state.synchronization?.step === 'downloading'
+        "
+      >
+        <label for="sync-download-outcome">Next download result</label>
+        <SituateSelect
+          id="sync-download-outcome"
+          :value="state.interruptNextSyncDownload ? 'interrupt' : 'complete'"
+          @change="
+            dispatch({
+              type: 'sync-download-outcome',
+              interrupt: value($event) === 'interrupt',
+            })
+          "
+        >
+          <option value="complete">Complete</option>
+          <option value="interrupt">Interrupt once</option>
+        </SituateSelect>
+      </template>
+      <SituateButton
+        v-if="
+          currentSyncLink?.ready &&
+          !state.syncNewDevice &&
+          !state.entryVisible &&
+          !state.syncClose
+        "
+        size="small"
+        variant="secondary"
+        @click="dispatch({ type: 'sync-new-device' })"
+        >Start on another device</SituateButton
+      >
+      <template
+        v-if="currentSyncLink && state.snapshot.current && !state.entryVisible"
+      >
+        <label for="sync-example-status">Sync state</label>
+        <SituateSelect
+          id="sync-example-status"
+          :value="state.sync.statuses[state.snapshot.current.id] ?? 'idle'"
+          @change="
+            dispatch({
+              type: 'sync-status',
+              id: state.snapshot.current.id,
+              status: value($event) as SyncStatus,
+            })
+          "
+        >
+          <option value="idle" disabled>Up to date</option>
+          <option value="sending">Transfer in progress</option>
+          <option value="offline">Offline with pending changes</option>
+          <option value="conflict">Conflict needs review</option>
+          <option value="limit">Storage limit</option>
+        </SituateSelect>
+        <template
+          v-if="state.sync.conflicts[state.snapshot.current.id]?.length"
+        >
+          <label for="sync-conflict-outcome">Next conflict resolution</label>
+          <SituateSelect
+            id="sync-conflict-outcome"
+            :value="state.failNextConflictResolution ? 'fail' : 'apply'"
+            @change="
+              dispatch({
+                type: 'sync-conflict-outcome',
+                fail: value($event) === 'fail',
+              })
+            "
+          >
+            <option value="apply">Apply</option>
+            <option value="fail">Fail once</option>
+          </SituateSelect>
+          <SituateButton
+            v-if="
+              state.sync.conflicts[state.snapshot.current.id]?.some(
+                ({ id }) => id === 'weekend-plan',
+              )
+            "
+            size="small"
+            variant="secondary"
+            @click="dispatch({ type: 'sync-change-incoming-note' })"
+            >Change incoming note</SituateButton
+          >
+        </template>
+      </template>
+      <template v-if="canSimulateManagementOutcome(state.synchronization)">
+        <SituateButton
+          v-if="state.synchronization?.confirmation?.kind === 'end-session'"
+          size="small"
+          variant="secondary"
+          @click="dispatch({ type: 'sync-replace-session' })"
+          >Sign in again on the selected device</SituateButton
+        >
+        <label for="sync-management-outcome">Next management result</label>
+        <SituateSelect
+          id="sync-management-outcome"
+          :value="
+            state.synchronization?.confirmation?.kind === 'end-session'
+              ? (state.synchronization.confirmation.result ?? 'confirm')
+              : state.unconfirmNextSyncManagement
+                ? 'unconfirmed'
+                : 'confirm'
+          "
+          @change="
+            dispatch({
+              type: 'sync-management-outcome',
+              result: value($event) as ManagementResult,
+            })
+          "
+        >
+          <option value="confirm">Confirm</option>
+          <option value="unconfirmed">Leave unconfirmed once</option>
+          <template
+            v-if="state.synchronization?.confirmation?.kind === 'end-session'"
+          >
+            <option value="lost-reply">Lose reply, sign-in ended</option>
+            <option value="still-active">
+              Lose reply, sign-in still active
+            </option>
+          </template>
+        </SituateSelect>
+      </template>
+      <template
+        v-if="
+          (state.synchronization?.intent === 'replace' &&
+            state.synchronization.step === 'next') ||
+          (state.synchronization?.mode === 'settings' &&
+            currentSyncLink?.pendingKey !== undefined)
+        "
+      >
+        <label for="key-replacement-outcome">Next recovery key result</label>
+        <SituateSelect
+          id="key-replacement-outcome"
+          :value="state.nextKeyReplacementOutcome"
+          @change="
+            dispatch({
+              type: 'sync-key-replacement-outcome',
+              outcome: value($event) as KeyReplacementOutcome,
+            })
+          "
+        >
+          <option value="confirmed">Confirm replacement</option>
+          <option value="failed">Keep previous key</option>
+          <option value="unconfirmed">Leave unconfirmed once</option>
+        </SituateSelect>
+      </template>
     </section>
 
     <section v-if="context.controls.length" aria-labelledby="state-heading">

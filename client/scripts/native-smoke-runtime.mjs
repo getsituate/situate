@@ -12,15 +12,54 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requireNativeDesktop } from "./native-desktop-session.mjs";
 
+export const isSyncSmokeFlag = (arg) =>
+  [
+    "--sync-workspace",
+    "--sync-workspace-ongoing",
+    "--sync-workspace-reconnect",
+    "--sync-workspace-quota",
+    "--sync-workspace-authorization",
+    "--sync-workspace-aging-small",
+    "--sync-workspace-aging-chat",
+    "--sync-workspace-aging-calibration",
+    "--sync-workspace-aging-extreme",
+    "--sync-workspace-aging-five-years",
+    "--sync-workspace-restart",
+    "--sync-workspace-copy-deletion",
+    "--sync-workspace-account-deletion",
+  ].includes(arg);
+
 export function parseSmokeOptions(input) {
   const usage =
-    "Usage: test-native.mjs [--release] [--legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
+    "Usage: test-native.mjs [--release] [--sync-workspace <handoff> | --sync-workspace-ongoing <handoff> | --sync-workspace-reconnect <handoff> | --sync-workspace-quota <handoff> | --sync-workspace-authorization <handoff> | --sync-workspace-aging-small <handoff> | --sync-workspace-aging-chat <handoff> | --sync-workspace-aging-calibration <handoff> | --sync-workspace-aging-extreme <handoff> | --sync-workspace-aging-five-years <handoff> | --sync-workspace-restart <handoff> | --sync-workspace-copy-deletion <handoff> | --sync-workspace-account-deletion <handoff> | --legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
   if (input.filter((arg) => arg === "--release").length > 1)
     throw new Error(usage);
   const release = input.includes("--release");
   const args = input.filter((arg) => arg !== "--release");
   if (args.length === 0)
     return { diagnosticsOnly: false, profile: undefined, release };
+  if (!release && args.length === 1 && isSyncSmokeFlag(args[0]))
+    return {
+      syncWorkspaceOnly: true,
+      syncOngoing: args[0] === "--sync-workspace-ongoing",
+      ...(args[0] === "--sync-workspace-reconnect" && { syncReconnect: true }),
+      ...(args[0] === "--sync-workspace-quota" && { syncQuota: true }),
+      ...(args[0] === "--sync-workspace-authorization" && {
+        syncAuthorization: true,
+      }),
+      ...(args[0].startsWith("--sync-workspace-aging-") && {
+        syncAuthorization: true,
+        syncAging: args[0].slice("--sync-workspace-aging-".length),
+      }),
+      syncRestart: args[0] === "--sync-workspace-restart",
+      syncDeletion:
+        args[0] === "--sync-workspace-copy-deletion"
+          ? "copy-deletion"
+          : args[0] === "--sync-workspace-account-deletion"
+            ? "account-deletion"
+            : undefined,
+      release,
+    };
   if (args.length === 1 && args[0] === "--legacy-workspace")
     return { diagnosticsOnly: false, legacyWorkspaceOnly: true, release };
   if (args.length === 1 && args[0] === "--document-sources")
@@ -102,7 +141,12 @@ export async function runSmokePhase(
 ) {
   if (
     expectedBlockingStage !== undefined &&
-    (expectedBlockingStage !== "plugin-check-block-armed" || recovery)
+    (recovery ||
+      ![
+        "plugin-check-block-armed",
+        "sync-first-unit-staged",
+        "sync-receive-first-owner-installed",
+      ].includes(expectedBlockingStage))
   )
     throw new Error("Invalid blocking smoke phase configuration.");
   signal?.throwIfAborted();

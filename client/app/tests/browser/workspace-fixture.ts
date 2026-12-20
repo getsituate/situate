@@ -206,6 +206,7 @@ interface FixtureOptions {
   parent?: { id: string; name: string; display: string };
   collisions?: string[];
   createError?: string;
+  syncCloseUnavailable?: boolean;
   aiReason?: string;
   aiConversationTitle?: string;
   aiFileSelection?: FileSelection;
@@ -1571,6 +1572,9 @@ export async function workspaceFixture(
         },
       });
       const appearanceListeners = new Set<number>();
+      const syncPublicationListeners = new Set<number>();
+      const syncTransferListeners = new Set<number>();
+      const syncExchangeListeners = new Map<number, string>();
       const dictationListeners = new Map<number, string>();
       const dictation = {
         supported: true,
@@ -1784,6 +1788,121 @@ export async function workspaceFixture(
               firstDay.record.started[suggestion] = conversationId;
               return { snapshot: persistFirstDay(), conversationId };
             }
+            if (command === "sync_pilot_preference") {
+              const preference = Reflect.get(window, "__syncPilotPreference");
+              return preference ? preference(args.enabled) : null;
+            }
+            if (command === "sync_account") {
+              if (
+                (args.request as { action?: string }).action === "savedAccounts"
+              ) {
+                const discover = Reflect.get(
+                  window,
+                  "__syncSavedAccountsInvoke",
+                );
+                return discover
+                  ? discover(args.request)
+                  : { kind: "savedAccounts", emails: [] };
+              }
+              const sync = Reflect.get(window, "__syncAccountInvoke");
+              if (sync) return sync(args.request);
+              throw new Error("Unexpected sync account request");
+            }
+            if (command === "sync_account_deletion") {
+              const deletion = Reflect.get(
+                window,
+                "__syncAccountDeletionInvoke",
+              );
+              if (deletion) return deletion(args.request);
+              throw new Error("Unexpected sync account deletion request");
+            }
+            if (command === "workspace_sync_setup") {
+              const setup = Reflect.get(window, "__syncSetupInvoke");
+              return setup
+                ? setup(
+                    args,
+                    () => {
+                      for (const id of syncPublicationListeners) {
+                        callbacks.get(id)?.({
+                          event: "workspace-sync-published",
+                          id,
+                          payload: args.scope,
+                        });
+                      }
+                    },
+                    (transfer: unknown) => {
+                      for (const id of syncTransferListeners) {
+                        callbacks.get(id)?.({
+                          event: "workspace-sync-transfer",
+                          id,
+                          payload: { scope: args.scope, transfer },
+                        });
+                      }
+                    },
+                  )
+                : { kind: "status", status: null };
+            }
+            if (command === "workspace_sync_replacement") {
+              const replacement = Reflect.get(
+                window,
+                "__syncReplacementInvoke",
+              );
+              if (replacement) return replacement(args);
+              throw new Error("Workspace recovery replacement unavailable");
+            }
+            if (command === "workspace_sync_restart") {
+              const restart = Reflect.get(window, "__syncRestartInvoke");
+              if (restart) return restart(args);
+              throw new Error("Unexpected sync restart request");
+            }
+            if (command === "workspace_sync_reconnect") {
+              const reconnect = Reflect.get(window, "__syncReconnectInvoke");
+              if (reconnect) return reconnect(args);
+              throw new Error("Unexpected sync reconnect request");
+            }
+            if (command === "workspace_sync_runtime") {
+              const runtime = Reflect.get(window, "__syncRuntimeInvoke");
+              return runtime
+                ? runtime(args, (name: string, payload: unknown) => {
+                    for (const [id, event] of syncExchangeListeners) {
+                      if (event === name)
+                        callbacks.get(id)?.({ event, id, payload });
+                    }
+                  })
+                : { scope: args.scope, status: null };
+            }
+            if (
+              command === "workspace_sync_conflict_offer" ||
+              command === "workspace_sync_conflict_compare" ||
+              command === "workspace_sync_choose_source"
+            ) {
+              const conflicts = Reflect.get(window, "__syncConflictInvoke");
+              if (conflicts) return conflicts(command, args);
+              return null;
+            }
+            if (command === "sync_restore") {
+              const restore = Reflect.get(window, "__syncRestoreInvoke");
+              if (restore) return restore(args.request);
+              return { kind: "availability", available: false };
+            }
+            if (command === "sync_pairing") {
+              const pairing = Reflect.get(window, "__syncPairingInvoke");
+              if (pairing) return pairing(args.request);
+              throw new Error("Unexpected sync pairing request");
+            }
+            if (command === "sync_chooser_management") {
+              const management = Reflect.get(
+                window,
+                "__syncChooserManagementInvoke",
+              );
+              if (management) return management(args.request);
+              throw new Error("Unexpected chooser sync management request");
+            }
+            if (command === "workspace_sync_management") {
+              const management = Reflect.get(window, "__syncManagementInvoke");
+              if (management) return management(args);
+              throw new Error("Unexpected sync management request");
+            }
             if (command === "recovery_register")
               return "fixture-recovery-registration";
             if (command === "recovery_open_email") return false;
@@ -1956,6 +2075,15 @@ export async function workspaceFixture(
                 appearanceListeners.add(Number(args.handler));
               if (args.event === "plugin-executor-updated")
                 pluginUpdates.add(Number(args.handler));
+              if (args.event === "workspace-sync-published")
+                syncPublicationListeners.add(Number(args.handler));
+              if (args.event === "workspace-sync-transfer")
+                syncTransferListeners.add(Number(args.handler));
+              if (String(args.event).startsWith("workspace-sync-runtime-"))
+                syncExchangeListeners.set(
+                  Number(args.handler),
+                  String(args.event),
+                );
               return Number(args.handler);
             }
             if (command === "plugin:event|unlisten") {
@@ -1963,6 +2091,9 @@ export async function workspaceFixture(
               scheduleListeners.delete(Number(args.eventId));
               conversationListeners.delete(Number(args.eventId));
               appearanceListeners.delete(Number(args.eventId));
+              syncPublicationListeners.delete(Number(args.eventId));
+              syncTransferListeners.delete(Number(args.eventId));
+              syncExchangeListeners.delete(Number(args.eventId));
               recoveryListeners.delete(Number(args.eventId));
               dictationListeners.delete(Number(args.eventId));
               pluginUpdates.delete(Number(args.eventId));
@@ -3395,6 +3526,24 @@ export async function workspaceFixture(
               if (args.action === "remove")
                 state.known = state.known.filter((w) => w.id !== id);
               if (args.action === "close") {
+                if (
+                  options.syncCloseUnavailable &&
+                  !args.closeWithPendingSync
+                ) {
+                  for (const [handler, event] of syncExchangeListeners) {
+                    if (event === "workspace-sync-runtime-close-requested")
+                      callbacks.get(handler)?.({
+                        event,
+                        id: handler,
+                        payload: {
+                          scope: id,
+                          status: null,
+                          preservedFiles: [],
+                        },
+                      });
+                  }
+                  return false;
+                }
                 state.open = state.open.filter((w) => w.id !== id);
                 state.current = state.open[0] ?? null;
               }

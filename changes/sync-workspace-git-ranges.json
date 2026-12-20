@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-workspace-git-ranges",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "workspace-history",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Update Situate before opening a workspace on another device",
+          "paragraphs": [
+            "The first time you open an existing workspace, Situate moves its file and plugin revisions into a shared history. You can do this offline. Earlier versions of Situate can no longer open the updated workspace."
+          ]
+        },
+        {
+          "id": "restore-plugin-source",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Restore an earlier plugin revision",
+          "paragraphs": [
+            "In plugin development mode, you can ask the agent to restore a specific earlier revision of an inactive plugin’s source code. Situate saves the restored code as a new change without activating the plugin or rolling back its data."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "workspace-history",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Aktualisiere Situate auch auf deinen anderen Geräten",
+          "paragraphs": [
+            "Beim ersten Öffnen eines bestehenden Arbeitsbereichs führt Situate die bisherigen Versionen deiner Dateien und Plugins in einem gemeinsamen Verlauf zusammen. Das funktioniert auch offline. Ältere Versionen von Situate können den Arbeitsbereich danach nicht mehr öffnen."
+          ]
+        },
+        {
+          "id": "restore-plugin-source",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Früheren Stand eines Plugins wiederherstellen",
+          "paragraphs": [
+            "Im Entwicklungsmodus für Plugins kannst du den Agenten bitten, einen bestimmten früheren Stand des Quellcodes eines inaktiven Plugins wiederherzustellen. Situate speichert den Code als neue Änderung. Das Plugin bleibt inaktiv und seine Daten bleiben erhalten."
+          ]
+        }
+      ]
+    }
+  }
+}

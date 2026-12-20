@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-open-workspace-capture",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Open-workspace revision preparation is not exposed in the app."
+}

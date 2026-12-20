@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-linear-history-proof",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Detached history validation does not change application behavior."
+}

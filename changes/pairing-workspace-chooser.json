@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "pairing-workspace-chooser",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Prepare device approval in the workspace chooser; the current catalog does not expose approving-device choices."
+}

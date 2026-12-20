@@ -4,7 +4,8 @@
     "props": {
       "open": "Boolean controlling whether the dialog is shown.",
       "message": "Localized error text.",
-      "title": "Optional localized heading. Defaults to the standard error heading."
+      "title": "Optional localized heading. Defaults to the standard error heading.",
+      "timer": "Set to true while the message counts down so screen readers need not announce every tick. Defaults to false."
     },
     "events": { "dismiss": "Emitted when the user dismisses the dialog." },
     "slots": { "actions": "Optional recovery actions such as retry." },
@@ -321,8 +322,10 @@
       "text": "Required explanatory text."
     },
     "events": {},
-    "slots": {},
-    "usage": "Place beside a heading or label. Keep essential instructions visible and use Popover for links or actions."
+    "slots": {
+      "actions": "Optional follow-up help, such as a guide link. Scope: {close}; dismisses the popover."
+    },
+    "usage": "Place beside a heading or label. Keep essential instructions visible and use Popover for workflow controls."
   },
   "SituateProgress": {
     "purpose": "Measured or indeterminate progress.",

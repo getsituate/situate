@@ -66,6 +66,7 @@ export interface ChatState extends DictationDraft {
   questionActionPending?: string;
   ephemeral: boolean;
   hydrated: boolean;
+  replyTarget?: { entry: string; token: string };
   loadError?: unknown;
   pluginNotices?: PluginNotice[];
   pluginNoticeAnnouncement?: PluginNotice;
@@ -111,6 +112,7 @@ interface Session {
   record?: ConversationRecord;
   historyPrefix?: {
     record: ConversationRecord;
+    messageIds: (string | undefined)[];
     summaries: Map<string, string>;
     offset: number;
     tip: string;
@@ -436,6 +438,8 @@ export function workspaceConversations(scope: string) {
         );
       }
       owner.state.conversations = [...next.values()].sort(compareConversations);
+      await owner.unread.observe(rows, mode === "refresh" && !archived);
+      if (!current()) return;
       state.loaded = true;
       if (!archived) owner.state.error = null;
     } catch (error) {
@@ -572,11 +576,11 @@ export function workspaceConversations(scope: string) {
       }
     },
     unread(id: string): boolean {
-      return owner.unread.replies.has(id);
+      return owner.unread.has(id);
     },
     get hasUnread() {
       return owner.state.conversations.some(
-        (item) => !item.archived && owner.unread.replies.has(item.id),
+        (item) => !item.archived && owner.unread.has(item.id),
       );
     },
     running(id: string): boolean {
@@ -727,6 +731,14 @@ export function workspaceChat(
       ? undefined
       : current.state.questionActionPending;
   }
+  function historyWithIds(entries: Parameters<typeof projectHistory>[0]) {
+    return {
+      ...projectHistory(entries),
+      messageIds: entries
+        .filter((entry) => entry.type === "message")
+        .map((entry) => entry.id),
+    };
+  }
   function project(snapshot: ConversationSnapshot) {
     if (!live()) return;
     const prefix = current.historyPrefix;
@@ -741,7 +753,7 @@ export function workspaceChat(
           if (!ancestor) current.historyPrefix = undefined;
           else {
             let before: string | null = tip;
-            const missing: ReturnType<typeof projectHistory>[] = [];
+            const missing: ReturnType<typeof historyWithIds>[] = [];
             while (before) {
               const page = await current.client.history(before);
               if (!live() || version !== current.projectionVersion) return;
@@ -750,7 +762,7 @@ export function workspaceChat(
                 (entry) => entry.id === prefix.tip,
               );
               missing.unshift(
-                projectHistory(
+                historyWithIds(
                   boundary < 0
                     ? page.entries
                     : page.entries.slice(boundary + 1),
@@ -762,6 +774,9 @@ export function workspaceChat(
             }
             prefix.record.messages.push(
               ...missing.flatMap((page) => page.messages),
+            );
+            prefix.messageIds.push(
+              ...missing.flatMap((page) => page.messageIds),
             );
             prefix.record.runtime!.events.push(
               ...missing.flatMap((page) => page.events),
@@ -793,20 +808,24 @@ export function workspaceChat(
         ),
       ).values(),
     ];
+    const prefixLength = (snapshot.messageOffset ?? 0) - offset;
     const record = prefix
       ? {
           ...source,
           messages: [
-            ...prefix.record.messages.slice(
-              0,
-              (snapshot.messageOffset ?? 0) - prefix.offset,
-            ),
+            ...prefix.record.messages.slice(0, prefixLength),
             ...source.messages,
           ],
           runtime: { ...runtime, events },
         }
       : source;
-    if (prefix) prefix.record = record;
+    if (prefix) {
+      prefix.record = record;
+      prefix.messageIds = [
+        ...prefix.messageIds.slice(0, prefixLength),
+        ...(snapshot.messageEntryIds ?? source.messages.map(() => undefined)),
+      ];
+    }
     const presentedRuntime = {
       ...(record.runtime ?? emptyRuntime()),
       events: events.map((event) => rebaseHistoryEvent(event, offset)),
@@ -851,6 +870,17 @@ export function workspaceChat(
         runtime.runs.some((run) => run.id === outgoing.id))
     )
       current.state.outgoing = undefined;
+    const entry = snapshot.replyEntryId;
+    const messageIds = prefix?.messageIds ?? snapshot.messageEntryIds;
+    const index = entry ? (messageIds?.indexOf(entry) ?? -1) : -1;
+    const message = record.messages[index];
+    current.state.replyTarget =
+      entry && message?.role === "assistant"
+        ? {
+            entry,
+            token: `reply:${offset + index}:${message.timestamp}:entry:${entry}`,
+          }
+        : undefined;
     current.state.transcript = [
       ...record.messages,
       ...(snapshot.partialMessage ? [snapshot.partialMessage] : []),
@@ -1014,6 +1044,18 @@ export function workspaceChat(
       )
         owner.unread.update(conversation);
       current.notify(snapshot, questionId);
+      if (
+        snapshot.replyEntryId &&
+        !current.state.pending.some((input) => input.state === "pending")
+      ) {
+        void owner.unread.observe([
+          {
+            id: conversation,
+            revision: record.revision,
+            replyEntryId: snapshot.replyEntryId,
+          },
+        ]);
+      }
     }
     if (replaceDraft) setInput(current.draftBase);
     current.state.hydrated = true;
@@ -1606,13 +1648,18 @@ export function workspaceChat(
   return {
     state: current.state,
     get unreadReply() {
-      return current.state.hydrated
-        ? owner.unread.replies.get(conversation)
-        : undefined;
+      if (!current.state.hydrated) return undefined;
+      const token = owner.unread.replies.get(conversation);
+      if (!token?.startsWith("entry:")) return token;
+      const target = current.state.replyTarget;
+      return target?.entry === token.slice(6) ? target.token : undefined;
     },
     markRead(token: string) {
-      if (live() && owner.unread.replies.get(conversation) === token)
-        owner.unread.update(conversation);
+      if (!live() || this.unreadReply !== token) return;
+      owner.unread.markRead(
+        conversation,
+        owner.unread.replies.get(conversation)!,
+      );
     },
     async loadOlder(): Promise<void> {
       const snapshot = current.client.snapshot;
@@ -1623,10 +1670,11 @@ export function workspaceChat(
         const page = await current.client.history(before);
         if (!live() || current.client.snapshot !== snapshot) return;
         if (page.metadata.selectedEntryId !== snapshot.selectedEntryId) return;
-        const older = projectHistory(page.entries);
+        const older = historyWithIds(page.entries);
         const existing = current.historyPrefix;
         const source = existing?.record ?? snapshot.record;
         current.historyPrefix = {
+          messageIds: [...older.messageIds, ...(existing?.messageIds ?? [])],
           summaries: new Map([
             ...older.summaries,
             ...(existing?.summaries ?? []),
@@ -1679,7 +1727,7 @@ export function workspaceChat(
         current.stopWatching?.();
         owner.sessions.delete(conversation);
         owner.state.deletedConversationIds.add(conversation);
-        owner.unread.update(conversation);
+        owner.unread.forget(conversation);
         ++owner.listVersion;
         ++owner.archiveVersion;
         owner.state.loading = false;

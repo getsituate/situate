@@ -1,0 +1,126 @@
+#[cfg(any(desktop, test))]
+use std::{fs, io, io::Write, path::Path};
+
+#[cfg(any(desktop, test))]
+const RECORD: &str = "sync-pilot-v1.json";
+
+#[cfg(any(desktop, test))]
+pub(crate) fn preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
+    if !available() {
+        return Ok(false);
+    }
+    stored_preference(dir, update)
+}
+
+#[cfg(any(desktop, test))]
+fn stored_preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
+    let path = dir.join(RECORD);
+    let saved = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<bool>(&bytes)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    let Some(enabled) = update else {
+        return Ok(saved);
+    };
+    fs::create_dir_all(dir)?;
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    pending.write_all(if enabled { b"true\n" } else { b"false\n" })?;
+    pending.as_file().sync_all()?;
+    #[cfg(windows)]
+    situate_host_windows::fs::replace_file_write_through(&pending.into_temp_path(), &path)?;
+    #[cfg(unix)]
+    {
+        pending.persist(&path)?;
+        fs::File::open(dir)?.sync_all()?;
+        if let Some(parent) = dir.parent() {
+            fs::File::open(parent)?.sync_all()?;
+        }
+    }
+    Ok(enabled)
+}
+
+#[cfg(any(desktop, test))]
+pub(crate) fn available() -> bool {
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    return crate::native_smoke::sync::active();
+    #[cfg(not(all(feature = "native-smoke", target_os = "macos")))]
+    false
+}
+
+#[tauri::command]
+pub(crate) async fn sync_pilot_preference(
+    app: tauri::AppHandle,
+    enabled: Option<bool>,
+) -> Result<Option<bool>, &'static str> {
+    #[cfg(desktop)]
+    {
+        use tauri::{Emitter, Manager};
+        if !available() {
+            return Ok(None);
+        }
+        let error = "syncPilot.saveFailed";
+        let dir = app.path().app_local_data_dir().map_err(|_| error)?;
+        let saved = tauri::async_runtime::spawn_blocking(move || preference(&dir, enabled))
+            .await
+            .map_err(|_| error)?
+            .map_err(|_| error)?;
+        if enabled.is_some() {
+            #[cfg(target_os = "macos")]
+            crate::sync_account::setup::exchange::runtime::reset_streams(&app);
+            let _ = app.emit("sync-pilot-preference-changed", saved);
+        }
+        Ok(Some(saved))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, enabled);
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(desktop)]
+    #[test]
+    fn normal_startup_ignores_saved_opt_in_and_cannot_enable_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(RECORD);
+        fs::write(&path, b"true\n").unwrap();
+
+        assert!(!available());
+        assert!(
+            crate::sync_account::Service::capture()
+                .local_http()
+                .is_none()
+        );
+        assert!(!preference(temp.path(), None).unwrap());
+        assert!(!preference(temp.path(), Some(true)).unwrap());
+        assert!(!preference(temp.path(), Some(false)).unwrap());
+        assert_eq!(fs::read(path).unwrap(), b"true\n");
+    }
+
+    #[test]
+    fn defaults_off_and_preserves_choices_on_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let app_data = temp.path().join("app");
+        assert!(!stored_preference(&app_data, None).unwrap());
+        assert!(!app_data.exists());
+        assert!(stored_preference(&app_data, Some(true)).unwrap());
+        assert!(stored_preference(&app_data, None).unwrap());
+        assert!(!stored_preference(&app_data, Some(false)).unwrap());
+        assert!(!stored_preference(&app_data, None).unwrap());
+    }
+
+    #[test]
+    fn does_not_overwrite_an_unreadable_stored_preference() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(RECORD);
+        fs::write(&path, b"{\"unrecognized\":true}").unwrap();
+        assert!(stored_preference(temp.path(), None).is_err());
+        assert!(stored_preference(temp.path(), Some(false)).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"{\"unrecognized\":true}");
+    }
+}

@@ -47,6 +47,7 @@ export type RunAction = (
   id?: string,
   name?: string,
   accent?: import("../settings/accents").Accent,
+  closeWithPendingSync?: boolean,
 ) => Promise<boolean>;
 export const snapshot = (): Promise<Snapshot> => invoke("workspace_snapshot");
 export const chooseParent = (pick: boolean): Promise<Workspace | null> =>
@@ -69,12 +70,19 @@ export const updateSetupWorkspace = (
   invoke("workspace_setup_update", { scope, parent, name, accent, revision });
 export const preflight = (parent: string, name: string): Promise<string> =>
   invoke("workspace_preflight", { parent, name });
-export const action: RunAction = (action, id, name, accent) =>
+export const action: RunAction = (
+  action,
+  id,
+  name,
+  accent,
+  closeWithPendingSync,
+) =>
   invoke("workspace_action", {
     action,
     id: id ?? null,
     name: name ?? null,
     ...(accent ? { accent } : {}),
+    ...(closeWithPendingSync ? { closeWithPendingSync: true } : {}),
   });
 
 export function nameError(name: string): string {

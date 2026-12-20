@@ -1,0 +1,812 @@
+use super::*;
+use crate::plugins::{self, drafts, runtime, sources, storage};
+use serde_json::{Value, json};
+use std::fs;
+
+#[path = "tests/git.rs"]
+mod git;
+#[path = "tests/shared.rs"]
+mod shared;
+#[path = "tests/workspace.rs"]
+mod workspace;
+
+const ID: &str = "sample";
+const DRAFT: &str = "1a2b3c4d-1111-4111-8111-111111111111";
+const ATTEMPT: &str = "1a2b3c4d-2222-4222-8222-222222222222";
+const MANIFEST: &str = "{\n  \"description\":\"Synthetic plugin\",\n  \"id\":\"sample\", \"schemaVersion\":3, \"name\":\"Sample\",\n  \"skills\": [\"SKILL.md\"]\n}\n";
+const STATE: &str = "runtime-state.json";
+
+fn temp() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
+fn workspace() -> tempfile::TempDir {
+    let root = temp();
+    fs::create_dir(root.path().join(".situate")).unwrap();
+    root
+}
+
+fn source(root: &Path) -> sources::PackageRevision {
+    sources::create(root, ID).unwrap();
+    sources::write(root, ID, "plugin.json", MANIFEST, None).unwrap();
+    sources::write(root, ID, "SKILL.md", "Before\n", None).unwrap();
+    sources::snapshot(root, ID).unwrap()
+}
+
+fn activation_record(package: &sources::PackageRevision) -> Vec<u8> {
+    format!("{{\n \"publication\":\"{ATTEMPT}\", \"generation\":\"{DRAFT}\",\n \"version\":1, \"plugins\":[{{\"id\":\"{ID}\",\"incarnation\":\"{}\",\"enabled\":true,\"revision\":\"{}\"}}]\n}}\n", package.incarnation.as_ref().unwrap(), package.revision).into_bytes()
+}
+
+fn fork_sources() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    sources::PackageRevision,
+) {
+    let local = workspace();
+    let incoming = workspace();
+    let base = source(local.path());
+    let stage = temp();
+    let copy = reconstruct(&capture(local.path()).unwrap(), stage.path()).unwrap();
+    fs::rename(
+        copy.path().join("plugins"),
+        incoming.path().join(".situate/plugins"),
+    )
+    .unwrap();
+    (local, incoming, base)
+}
+
+fn edit_source(root: &Path, text: &str) -> sources::PackageRevision {
+    let old = sources::read(root, ID, "SKILL.md").unwrap();
+    sources::write(root, ID, "SKILL.md", text, Some(&old.revision)).unwrap();
+    sources::snapshot(root, ID).unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_portable_successor_does_not_replace_a_locally_running_revision() {
+    let (local, remote, base) = fork_sources();
+    let data = temp();
+    let _activation =
+        plugins::device_activation::DeviceActivation::prepare(local.path(), data.path()).unwrap();
+    let next = edit_source(remote.path(), "Revised notes\n");
+    let stage = temp();
+    let staged = reconstruct(&capture_portable(remote.path()).unwrap(), stage.path()).unwrap();
+    let before = capture_portable(local.path()).unwrap();
+    assert!(!runtime::list(local.path()).unwrap().plugins[0].enabled);
+    assert!(
+        staged
+            .plan_portable_change(local.path(), &before)
+            .unwrap()
+            .is_some()
+    );
+
+    let listing = runtime::list(local.path()).unwrap();
+    runtime::set_enabled(local.path(), ID, true, listing.revision.as_deref()).unwrap();
+    runtime::prepare(local.path()).unwrap();
+    assert_eq!(capture_portable(local.path()).unwrap(), before);
+    assert!(
+        staged
+            .plan_portable_change(local.path(), &before)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        runtime::load(local.path(), ID).unwrap().skills[0].text,
+        "Before\n"
+    );
+    assert_eq!(sources::head(local.path(), ID).unwrap(), base);
+    assert_ne!(base.revision, next.revision);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_inactive_plugin_adopts_a_successor_without_discarding_local_files() {
+    let (local, remote, _) = fork_sources();
+    let before = capture(local.path()).unwrap();
+    edit_source(remote.path(), "Revised notes\n");
+    let incoming = capture(remote.path()).unwrap();
+    let staging = temp();
+    let staged = reconstruct(&incoming, staging.path()).unwrap();
+    let credentials = local
+        .path()
+        .join(".situate/plugins/sample/.runtime/credentials.json");
+    fs::write(&credentials, b"local-only fixture").unwrap();
+    let error = staged
+        .plan_change(&before)
+        .unwrap()
+        .unwrap()
+        .install(local.path())
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(fs::read(&credentials).unwrap(), b"local-only fixture");
+    assert_eq!(
+        sources::read(local.path(), ID, "SKILL.md").unwrap().text,
+        "Before\n"
+    );
+    fs::remove_file(credentials).unwrap();
+
+    let local_skill = local.path().join(".situate/plugins/sample/code/SKILL.md");
+    fs::write(&local_skill, b"Edit not committed to plugin history\n").unwrap();
+    assert!(
+        staged
+            .plan_change(&capture(local.path()).unwrap())
+            .unwrap()
+            .is_none()
+    );
+    fs::write(local_skill, b"Before\n").unwrap();
+    staged
+        .plan_change(&before)
+        .unwrap()
+        .unwrap()
+        .install(local.path())
+        .unwrap();
+    assert_eq!(capture(local.path()).unwrap(), incoming);
+    assert_eq!(
+        sources::read(local.path(), ID, "SKILL.md").unwrap().text,
+        "Revised notes\n"
+    );
+    assert!(!runtime::list(local.path()).unwrap().plugins[0].enabled);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn source_update_keeps_the_displaced_package_for_later_external_writes() {
+    use std::io::Write as _;
+    let (receiver, publisher, _) = fork_sources();
+    let before = capture(receiver.path()).unwrap();
+    edit_source(publisher.path(), "Remote notes\n");
+    let incoming = capture(publisher.path()).unwrap();
+    let staging = temp();
+    let package = reconstruct(&incoming, staging.path()).unwrap();
+    let local = receiver
+        .path()
+        .join(".situate/plugins/sample/code/SKILL.md");
+    let mut editor = fs::OpenOptions::new().append(true).open(&local).unwrap();
+    fs::write(local.with_file_name(".SKILL.md.swp"), b"unsaved").unwrap();
+    let extra = package.path().join("plugins/sample/code/.SKILL.md.swp");
+    fs::write(&extra, b"unexpected").unwrap();
+    assert!(
+        package
+            .plan_change(&before)
+            .unwrap()
+            .unwrap()
+            .install(receiver.path())
+            .is_err()
+    );
+    fs::remove_file(extra).unwrap();
+
+    package
+        .plan_change(&before)
+        .unwrap()
+        .unwrap()
+        .install(receiver.path())
+        .unwrap();
+    drop(package);
+    editor.write_all(b"Late local edit\n").unwrap();
+    editor.sync_all().unwrap();
+    let recovery = receiver.path().join(".situate").join(SOURCE_RECOVERY);
+    let entries: Vec<_> = fs::read_dir(recovery)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        fs::read(entries[0].join("code/SKILL.md")).unwrap(),
+        b"Before\nLate local edit\n"
+    );
+    assert_eq!(
+        fs::read(entries[0].join("code/.SKILL.md.swp")).unwrap(),
+        b"unsaved"
+    );
+    assert_eq!(fs::read(local).unwrap(), b"Remote notes\n");
+    assert_eq!(capture(receiver.path()).unwrap(), incoming);
+    confirm_plugin_addition(receiver.path()).unwrap();
+}
+
+#[test]
+fn fork_proof_exposes_only_exact_source_commits_and_trees() {
+    use git2::{Oid, Repository};
+
+    let (local, incoming, base) = fork_sources();
+    let left = edit_source(local.path(), "Left change\n");
+    let right = edit_source(incoming.path(), "Right change\n");
+    let left_export = capture(local.path()).unwrap();
+    let right_export = capture(incoming.path()).unwrap();
+    let revision = |root: &Path, revision: &str| {
+        let repo = Repository::open_bare(root.join(".situate/plugins/sample/.situate/history.git"))
+            .unwrap();
+        let commit = Oid::from_str(revision).unwrap();
+        let tree = repo.find_commit(commit).unwrap().tree_id();
+        DetachedSourceRevision { commit, tree }
+    };
+    assert_eq!(
+        detached_source_ancestry(&left_export, &right_export).unwrap(),
+        vec![DetachedSourceAncestry {
+            plugin_id: ID.into(),
+            common: Oid::from_str(&base.revision).unwrap(),
+            local: revision(local.path(), &left.revision),
+            incoming: revision(incoming.path(), &right.revision),
+        }]
+    );
+    assert_eq!(capture(local.path()).unwrap(), left_export);
+    assert_eq!(capture(incoming.path()).unwrap(), right_export);
+}
+
+#[test]
+fn source_metadata_does_not_infer_forks_from_updates_or_reused_package_ids() {
+    let (local, incoming, _) = fork_sources();
+    let base = capture(local.path()).unwrap();
+    edit_source(incoming.path(), "Next\n");
+    let next = capture(incoming.path()).unwrap();
+    assert!(detached_source_ancestry(&base, &next).unwrap().is_empty());
+    assert!(detached_source_ancestry(&next, &base).unwrap().is_empty());
+    edit_source(local.path(), "Another edit\n");
+    let local = capture(local.path()).unwrap();
+    assert_eq!(detached_source_ancestry(&local, &next).unwrap().len(), 1);
+    fs::write(
+        incoming
+            .path()
+            .join(".situate/plugins/sample/.runtime/identity"),
+        DRAFT,
+    )
+    .unwrap();
+    let replacement = capture(incoming.path()).unwrap();
+    assert!(
+        detached_source_ancestry(&local, &replacement)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn requires_distinct_source_trees_and_two_valid_exports() {
+    let (local, incoming, _) = fork_sources();
+    edit_source(local.path(), "Left\n");
+    edit_source(incoming.path(), "Right\n");
+    let left = edit_source(local.path(), "Same result\n");
+    let right = edit_source(incoming.path(), "Same result\n");
+    assert_ne!(left.revision, right.revision);
+    let local = capture(local.path()).unwrap();
+    let incoming = capture(incoming.path()).unwrap();
+    assert!(
+        detached_source_ancestry(&local, &incoming)
+            .unwrap()
+            .is_empty()
+    );
+    let mut invalid: Value = serde_json::from_slice(&incoming).unwrap();
+    invalid["records"].as_array_mut().unwrap().retain(|record| {
+        !record["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/refs/heads/main")
+    });
+    assert!(detached_source_ancestry(&local, &serde_json::to_vec(&invalid).unwrap()).is_err());
+}
+
+#[test]
+fn release_shaped_storage_reopens_without_applying_activation() {
+    let root = workspace();
+    let original = source(root.path());
+    let prior = sources::read(root.path(), ID, "SKILL.md").unwrap();
+    sources::write(
+        root.path(),
+        ID,
+        "SKILL.md",
+        "After\n",
+        Some(&prior.revision),
+    )
+    .unwrap();
+    let latest = sources::snapshot(root.path(), ID).unwrap();
+    assert_ne!(latest.revision, original.revision);
+    let package = root.path().join(".situate/plugins/sample");
+    let receipt_name = format!("plugin-publication-{ATTEMPT}.json");
+    let receipt = format!("{{ \"status\": \"published\", \"attempt\": \"{ATTEMPT}\" }}\n");
+    let state = activation_record(&original);
+    fs::write(package.join(".runtime").join(STATE), &state).unwrap();
+    fs::write(package.join(".runtime").join(&receipt_name), &receipt).unwrap();
+    fs::write(package.join(".runtime/credential-migration"), b"complete").unwrap();
+    fs::write(
+        package.join(".runtime/credentials.json"),
+        b"synthetic device envelope",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(".situate/layout.json"),
+        b"synthetic device preferences",
+    )
+    .unwrap();
+    storage::write(
+        root.path(),
+        ID,
+        storage::Area::Config,
+        "my settings.json",
+        "{ \"amount\": 1 }\n",
+        None,
+    )
+    .unwrap();
+    storage::write(
+        root.path(),
+        ID,
+        storage::Area::Data,
+        "entries/start.txt",
+        "first",
+        None,
+    )
+    .unwrap();
+    let before = storage::read(root.path(), ID, storage::Area::Data, "entries/start.txt").unwrap();
+    storage::write(
+        root.path(),
+        ID,
+        storage::Area::Data,
+        "entries/start.txt",
+        "second",
+        Some(&before.revision),
+    )
+    .unwrap();
+    drafts::create(root.path(), DRAFT, ID).unwrap();
+    drafts::write(root.path(), DRAFT, "unfinished.js", "// retained\n", None).unwrap();
+    let code = package.join("code");
+    fs::write(code.join("SKILL.md"), b"Uncommitted\n").unwrap();
+    fs::write(code.join("asset.bin"), [0, 0xff, 7]).unwrap();
+    fs::create_dir(code.join("empty")).unwrap();
+
+    let parent = temp();
+    let original_bundle = capture(root.path()).unwrap();
+    let portable = capture_portable(root.path()).unwrap();
+    assert_ne!(portable, original_bundle);
+    assert_eq!(portable_projection(&original_bundle).unwrap(), portable);
+    assert_eq!(portable_projection(&portable).unwrap(), portable);
+    let portable = git::round_trip(&portable);
+    let portable_stage = reconstruct(&portable, parent.path()).unwrap();
+    assert!(!portable_stage.path().join("activation").exists());
+    let staged = reconstruct(&original_bundle, parent.path()).unwrap();
+    let empty = capture(workspace().path()).unwrap();
+    assert!(staged.plan_change(&empty).unwrap().is_none());
+    let staged_package = staged.path().join("plugins/sample");
+    assert!(!staged.path().join(".situate").exists());
+    assert_eq!(
+        fs::read(staged.path().join("activation/sample").join(STATE)).unwrap(),
+        state
+    );
+    assert_eq!(
+        fs::read_to_string(staged.path().join("activation/sample").join(&receipt_name)).unwrap(),
+        receipt
+    );
+    assert!(!staged_package.join(".runtime").join(STATE).exists());
+    assert!(!staged_package.join(".runtime/credentials.json").exists());
+    assert!(
+        !staged_package
+            .join(".runtime/credential-migration")
+            .exists()
+    );
+    assert_eq!(fs::read(code.join("SKILL.md")).unwrap(), b"Uncommitted\n");
+    assert_eq!(
+        fs::read(package.join(".runtime").join(STATE)).unwrap(),
+        state
+    );
+
+    let reopened = workspace();
+    fs::rename(
+        staged.path().join("plugins"),
+        reopened.path().join(".situate/plugins"),
+    )
+    .unwrap();
+    assert_eq!(
+        plugins::read_bytes(reopened.path(), ID, "plugin.json").unwrap(),
+        MANIFEST.as_bytes()
+    );
+    assert_eq!(
+        plugins::read_bytes(reopened.path(), ID, "asset.bin").unwrap(),
+        [0, 0xff, 7]
+    );
+    assert!(
+        reopened
+            .path()
+            .join(".situate/plugins/sample/code/empty")
+            .is_dir()
+    );
+    assert_eq!(sources::head(reopened.path(), ID).unwrap(), latest);
+    assert_eq!(
+        sources::revision(reopened.path(), ID, "SKILL.md", &original.revision).unwrap(),
+        b"Before\n"
+    );
+    assert_eq!(
+        storage::read(
+            reopened.path(),
+            ID,
+            storage::Area::Config,
+            "my settings.json"
+        )
+        .unwrap()
+        .text,
+        "{ \"amount\": 1 }\n"
+    );
+    assert_eq!(
+        storage::read(
+            reopened.path(),
+            ID,
+            storage::Area::Data,
+            "entries/start.txt"
+        )
+        .unwrap()
+        .text,
+        "second"
+    );
+    let data = reopened.path().join(".situate/plugins/sample/data");
+    let history =
+        crate::content::ContentStore::open_existing_history(&data, &data.join(".situate")).unwrap();
+    let versions = history.file_history("entries/start.txt").unwrap();
+    assert!(versions.len() >= 2);
+    assert_eq!(
+        drafts::read(reopened.path(), DRAFT, "unfinished.js")
+            .unwrap()
+            .text,
+        "// retained\n"
+    );
+    assert!(!runtime::list(reopened.path()).unwrap().plugins[0].enabled);
+    assert!(runtime::load(reopened.path(), ID).is_err());
+    drop(history);
+    let mut expected: Value = serde_json::from_slice(&original_bundle).unwrap();
+    expected["records"].as_array_mut().unwrap().retain(|record| {
+        !matches!(record["path"].as_str().unwrap().rsplit('/').next().unwrap(), name if name == STATE || name == receipt_name)
+    });
+    let restored: Value = serde_json::from_slice(&capture(reopened.path()).unwrap()).unwrap();
+    assert!(
+        restored == expected,
+        "all staged package bytes must round-trip"
+    );
+    let stage_path = staged.path().to_owned();
+    drop(staged);
+    assert!(!stage_path.exists());
+}
+
+#[test]
+fn schedules_and_run_history_reopen_without_copying_the_device_registry() {
+    use crate::plugins::scheduling::{
+        Action, CatchUp, Definition, Rule,
+        store::{self, ActivationOrigin, Device, Progress, Run, Schedule, Status, Stream},
+    };
+
+    let root = workspace();
+    let original = capture(root.path()).unwrap();
+    let device = Device {
+        id: uuid::Uuid::new_v4(),
+        name: "Synthetic workstation".into(),
+        fields: Default::default(),
+    };
+    store::register_device(root.path(), &device).unwrap();
+    let roster = root.path().join(".situate/schedule-devices");
+    let registered = roster.join(format!("{}.json", device.id));
+    let before = fs::read(&registered).unwrap();
+
+    crate::sync_portable_inventory::validate_workspace_inventory(root.path()).unwrap();
+    let with_device = capture(root.path()).unwrap();
+    assert_eq!(with_device, original);
+    let staging = temp();
+    let restored = reconstruct(&with_device, staging.path()).unwrap();
+    assert!(restored.path().is_dir());
+    assert!(!restored.path().join("schedule-devices").exists());
+
+    let revision = source(root.path());
+    let rule = Rule::Interval {
+        start: 100,
+        seconds: 60,
+    };
+    let epoch = uuid::Uuid::new_v4();
+    let definition = Definition {
+        id: "daily".into(),
+        title: "Garden review".into(),
+        description: String::new(),
+        rule: rule.clone(),
+        catch_up: CatchUp::Latest,
+        allow_multiple_devices: false,
+        action: Action::Agent {
+            prompt: "Summarize the garden notes".into(),
+        },
+    };
+    let selected = [(device.id, 100)].into_iter().collect();
+    let schedule = Schedule {
+        definition,
+        rule,
+        paused: false,
+        withdrawn: false,
+        selected,
+        epoch,
+    };
+    let schedules = [("daily".into(), schedule)].into_iter().collect();
+    store::save_schedules(root.path(), ID, &schedules).unwrap();
+    store::remember_activation(
+        root.path(),
+        ID,
+        &revision.revision,
+        &ActivationOrigin {
+            device: device.id,
+            time_zone: Some("Etc/UTC".into()),
+        },
+    )
+    .unwrap();
+    let mut progress = Progress::default();
+    for due in 1..=513 {
+        progress.advance(
+            epoch,
+            Run {
+                due,
+                status: Status::Completed,
+                conversation: Some("daily-review".into()),
+            },
+        );
+    }
+    let stream = Stream::scheduled(device.id);
+    store::save_progress(root.path(), ID, "daily", stream, &progress).unwrap();
+    let package = git::round_trip(&capture_portable(root.path()).unwrap());
+    let restored = reconstruct(&package, staging.path()).unwrap();
+    let target = workspace();
+    restored
+        .plan_change(&original)
+        .unwrap()
+        .unwrap()
+        .install(target.path())
+        .unwrap();
+    assert!(!runtime::list(target.path()).unwrap().plugins[0].enabled);
+    assert!(runtime::load(target.path(), ID).is_err());
+    assert!(store::devices(target.path()).unwrap().is_empty());
+    assert_eq!(store::schedules(target.path(), ID).unwrap(), schedules);
+    assert_eq!(
+        store::progress(target.path(), ID, "daily", stream).unwrap(),
+        store::progress(root.path(), ID, "daily", stream).unwrap()
+    );
+    assert_eq!(capture(target.path()).unwrap(), package);
+    assert_eq!(fs::read(registered).unwrap(), before);
+
+    let other = workspace();
+    source(other.path());
+    let restored = reconstruct(&package, staging.path()).unwrap();
+    let error = restored
+        .plan_change(&original)
+        .unwrap()
+        .unwrap()
+        .install(other.path())
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(store::schedules(other.path(), ID).unwrap().is_empty());
+
+    let mut paused = schedules;
+    paused.get_mut("daily").unwrap().set_paused(true, 200);
+    store::save_schedules(root.path(), ID, &paused).unwrap();
+    let changed = capture(root.path()).unwrap();
+    let staged = reconstruct(&changed, staging.path()).unwrap();
+    let credentials = target
+        .path()
+        .join(".situate/plugins/sample/.runtime/credentials.json");
+    fs::write(&credentials, b"keep on receiver").unwrap();
+    staged
+        .plan_change(&package)
+        .unwrap()
+        .unwrap()
+        .install(target.path())
+        .unwrap();
+    assert_eq!(store::schedules(target.path(), ID).unwrap(), paused);
+    assert_eq!(fs::read(credentials).unwrap(), b"keep on receiver");
+    assert!(!runtime::list(target.path()).unwrap().plugins[0].enabled);
+    assert_eq!(capture(target.path()).unwrap(), changed);
+
+    let runtime = root.path().join(".situate/plugins/sample/.runtime");
+    let schedule_file = runtime.join("schedules.json");
+    fs::write(&schedule_file, b"preserve").unwrap();
+    assert!(capture(root.path()).is_err());
+    assert_eq!(fs::read(&schedule_file).unwrap(), b"preserve");
+}
+
+#[test]
+fn preserves_valid_migration_refs_and_requires_proof_before_omitting_a_retained_deletion() {
+    let source_root = workspace();
+    let base = source(source_root.path());
+    let package = source_root.path().join(".situate/plugins/sample");
+    let mut store = crate::content::ContentStore::open_existing_history(
+        &package.join("code"),
+        &package.join(".situate"),
+    )
+    .unwrap();
+    let manifest = MANIFEST.replace("Synthetic plugin", "Revised description");
+    let reference = format!("refs/situate/migrations/plugin-manifests/{}", base.revision);
+    let migrated = store
+        .retain_revision_edit(
+            &base.revision,
+            "plugin.json",
+            manifest.as_bytes(),
+            &reference,
+        )
+        .unwrap();
+    store
+        .create_text("retired.txt", "Previously part of the plugin")
+        .unwrap();
+    assert!(matches!(
+        store.delete_entry("retired.txt").unwrap(),
+        crate::content::OperationOutcome::Complete { .. }
+    ));
+    drop(store);
+    let marker = source_root.path().join(".situate/plugins/sample/.situate");
+    let local = fs::read_dir(&marker)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("deleted-"))
+        .unwrap();
+    let bundle = git::round_trip(&capture_portable(source_root.path()).unwrap());
+    let parent = temp();
+    let restored = reconstruct(&bundle, parent.path()).unwrap();
+    let receiving_marker = restored.path().join("plugins/sample/.situate");
+    assert_eq!(
+        fs::read_to_string(receiving_marker.join("history.git").join(&reference)).unwrap(),
+        format!("{migrated}\n")
+    );
+    assert!(!receiving_marker.join(local.file_name()).exists());
+    assert_eq!(
+        fs::read(local.path()).unwrap(),
+        b"Previously part of the plugin"
+    );
+    fs::write(local.path(), b"changed outside Situate").unwrap();
+    assert!(capture(source_root.path()).is_err());
+    assert_eq!(fs::read(local.path()).unwrap(), b"changed outside Situate");
+    fs::write(local.path(), b"Previously part of the plugin").unwrap();
+    fs::write(
+        marker.join("history.git").join(&reference),
+        format!("{}\n", base.revision),
+    )
+    .unwrap();
+    assert!(capture(source_root.path()).is_err());
+}
+
+#[test]
+fn leaves_unowned_workspace_siblings_and_system_files_out_of_the_plugin_export() {
+    let root = workspace();
+    source(root.path());
+    let original = capture(root.path()).unwrap();
+    let marker = root.path().join(".situate");
+    let foreign = [
+        "plugin-notes.txt",
+        "plugins/README.txt",
+        "plugins/sample/.DS_Store",
+        "plugins/sample/code/.DS_Store",
+    ];
+    for name in foreign {
+        fs::write(marker.join(name), "local only").unwrap();
+    }
+    assert_eq!(capture(root.path()).unwrap(), original);
+    for name in foreign {
+        assert_eq!(fs::read(marker.join(name)).unwrap(), b"local only");
+    }
+}
+
+#[test]
+fn unknown_or_interrupted_plugin_state_is_not_rewritten() {
+    let root = workspace();
+    let original = source(root.path());
+    let package = root.path().join(".situate/plugins/sample");
+    let mut state: Value = serde_json::from_slice(&activation_record(&original)).unwrap();
+    state["futureField"] = json!({"value": 7});
+    let bytes = serde_json::to_vec_pretty(&state).unwrap();
+    let legacy = format!(
+        r#"{{"version":1,"generation":"{DRAFT}","plugins":[{{"id":"{ID}","enabled":true,"revision":"{}"}}]}}"#,
+        original.revision
+    );
+    for (path, raw) in [
+        (package.join(".runtime").join(STATE), bytes.as_slice()),
+        (
+            package.join(".runtime/credential-migration"),
+            b"pending".as_slice(),
+        ),
+        (
+            root.path().join(".situate/plugin-state.json"),
+            legacy.as_bytes(),
+        ),
+        (package.join("unknown-area"), b"keep"),
+        (package.join("code/.env"), b"synthetic environment"),
+        (
+            package.join(".situate/history.git/objects/info/alternates"),
+            b"/unavailable",
+        ),
+        (
+            package.join(".situate/history.git/objects/pack/pack-unclassified.pack"),
+            b"keep",
+        ),
+    ] {
+        fs::write(&path, raw).unwrap();
+        assert!(capture(root.path()).is_err(), "{}", path.display());
+        assert_eq!(fs::read(&path).unwrap(), raw);
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn rejects_unclassified_wire_entries_and_never_uses_workspace_as_staging() {
+    let root = workspace();
+    source(root.path());
+    let good = capture(root.path()).unwrap();
+    let staging = temp();
+    assert!(reconstruct(&good, root.path()).is_err());
+    for path in [
+        "plugins/sample/code/../../escape",
+        "plugins/sample/.runtime/credentials.json",
+        "plugins/sample/config/unknown/.git/hooks/post-checkout",
+    ] {
+        let mut bundle: Value = serde_json::from_slice(&good).unwrap();
+        bundle["records"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":path,"bytes":[1]}));
+        bundle["records"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_cached_key(|record| record["path"].as_str().unwrap().to_owned());
+        assert!(reconstruct(&serde_json::to_vec(&bundle).unwrap(), staging.path()).is_err());
+    }
+    assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+    assert_eq!(
+        plugins::read_bytes(root.path(), ID, "plugin.json").unwrap(),
+        MANIFEST.as_bytes()
+    );
+}
+
+#[test]
+fn refuses_incomplete_history_and_unbound_activation() {
+    let root = workspace();
+    let original = source(root.path());
+    let package = root.path().join(".situate/plugins/sample");
+    let history = package.join(".situate/history.git");
+    let sha = &original.revision;
+    let object = history.join("objects").join(&sha[..2]).join(&sha[2..]);
+    let valid = fs::read(&object).unwrap();
+    let truncated = object.with_file_name("truncated");
+    fs::write(&truncated, &valid[..valid.len() - 1]).unwrap();
+    let saved = temp();
+    let saved_object = saved.path().join("loose");
+    fs::rename(&object, &saved_object).unwrap();
+    fs::rename(truncated, &object).unwrap();
+    assert!(capture(root.path()).is_err());
+    fs::remove_file(&object).unwrap();
+    fs::rename(saved_object, &object).unwrap();
+    assert!(capture(root.path()).is_ok());
+
+    let state = activation_record(&original);
+    fs::write(package.join(".runtime").join(STATE), &state).unwrap();
+    assert!(capture(root.path()).is_err(), "missing publication receipt");
+    let receipt = package
+        .join(".runtime")
+        .join(format!("plugin-publication-{ATTEMPT}.json"));
+    fs::write(
+        &receipt,
+        format!(r#"{{"attempt":"{ATTEMPT}","status":"outcomeUnknown"}}"#),
+    )
+    .unwrap();
+    assert!(
+        capture(root.path()).is_err(),
+        "uncertain publication receipt"
+    );
+    fs::write(
+        receipt,
+        format!(r#"{{"attempt":"{ATTEMPT}","status":"published"}}"#),
+    )
+    .unwrap();
+    let foreign = std::str::from_utf8(&state)
+        .unwrap()
+        .replace(sha, &"0".repeat(40));
+    fs::write(package.join(".runtime").join(STATE), foreign).unwrap();
+    assert!(capture(root.path()).is_err(), "missing pinned source");
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_linked_plugin_paths() {
+    let root = workspace();
+    source(root.path());
+    let outside = temp();
+    fs::write(outside.path().join("local"), b"unrelated").unwrap();
+    let dest = root.path().join(".situate/plugins/sample/code/local");
+    let local = outside.path().join("local");
+    std::os::unix::fs::symlink(&local, &dest).unwrap();
+    assert!(capture(root.path()).is_err());
+    fs::remove_file(&dest).unwrap();
+    fs::hard_link(&local, &dest).unwrap();
+    assert!(capture(root.path()).is_err());
+    assert_eq!(fs::read(dest).unwrap(), b"unrelated");
+}

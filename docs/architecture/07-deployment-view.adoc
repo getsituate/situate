@@ -11,6 +11,8 @@ Placement requirements do not establish that a service is deployed or a native r
 
 include::07-deployment-view/product-environments.adoc[]
 
+include::07-deployment-view/synchronization-service.adoc[]
+
 include::07-deployment-view/delivery-and-operations.adoc[]
 
 include::07-deployment-view/release-workflow.adoc[]

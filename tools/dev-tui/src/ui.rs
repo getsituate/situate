@@ -279,6 +279,21 @@ impl Ui {
             .title_style(self.theme.status(run.status));
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        let inner = if let Some(endpoints) = &run.sync_endpoints {
+            let rows = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).split(inner);
+            let labels = format!(
+                "{} {}\n{} {}\n{}",
+                text::SYNC_API,
+                endpoints.api.url,
+                text::SYNC_MAILPIT,
+                endpoints.mailpit,
+                text::SYNC_RESTART_CLIENTS
+            );
+            frame.render_widget(Paragraph::new(labels), rows[0]);
+            rows[1]
+        } else {
+            inner
+        };
         let parts = Layout::vertical([
             Constraint::Length(2),
             Constraint::Length(1),
@@ -504,6 +519,7 @@ impl Ui {
                 app.historical_artifacts.as_str(),
             ),
             Dialog::Tests => (text::TESTS, text::TEST_MENU),
+            Dialog::ResetDatabase => (text::FRESH_SYNC_SERVICE, text::RESET_DATABASE_CONFIRM),
             Dialog::Full => (text::CONFIRM, text::FULL_CONFIRM),
             Dialog::Quit => (text::CONFIRM, text::QUIT_CONFIRM),
             Dialog::Help => (text::HELP_TITLE, text::HELP),
@@ -568,6 +584,7 @@ impl Ui {
                 (
                     match dialog {
                         Dialog::Install(_) => text::BUTTON_INSTALL,
+                        Dialog::ResetDatabase => text::BUTTON_RESET_DATABASE,
                         Dialog::Quit => text::BUTTON_STOP_QUIT,
                         _ => text::BUTTON_RUN,
                     },
@@ -1234,6 +1251,7 @@ mod tests {
                 None,
                 Some(Dialog::Help),
                 Some(Dialog::Full),
+                Some(Dialog::ResetDatabase),
                 Some(Dialog::Releases),
                 Some(Dialog::WorkflowInput),
                 Some(Dialog::WorkflowConfirm),

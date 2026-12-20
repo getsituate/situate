@@ -8,11 +8,11 @@ endif::[]
 [[system-building-blocks]]
 === Level 1: Overall system
 
-The Situate product boundary includes the application, optional Situate synchronization and managed AI services, and the deferred marketplace.
+The Situate product boundary includes the application, Situate Backend and optional managed AI access. The backend runs synchronization and is the planned deployment unit for the deferred plugin marketplace.
 External model endpoints and connected email, calendar and document systems remain outside this boundary, as defined in <<context-scope>>.
 
 .Product components and external dependencies. Arrows point from the caller to the capability it uses; responses can flow in the reverse direction.
-image::{architecture-diagrams-root}/system-building-blocks.svg["The Situate application uses optional Situate synchronization and AI services, or user-configured alternatives. Model endpoints and connected external systems remain outside the Situate product boundary."]
+image::{architecture-diagrams-root}/system-building-blocks.svg["The Situate application uses synchronization in Situate Backend, which will also house the deferred marketplace. Managed AI access retains its own boundary. Model endpoints and connected external systems remain outside the Situate product boundary."]
 
 [cols="1,3,2",options="header"]
 |===
@@ -20,12 +20,15 @@ image::{architecture-diagrams-root}/system-building-blocks.svg["The Situate appl
 |[[situate-application]]Situate Application
 |Local content management, manual interaction, plugin execution and agent execution. It remains usable for local manual work without either Situate service or an AI model.
 |Workspace content, conversations, plugins, configuration and histories reside on the device.
-|Situate Synchronization Service
-|Optional exchange of end-to-end encrypted workspace data between the user's devices. Clients retain responsibility for versioning, merge decisions and recovery.
-|The service must not be able to decrypt synchronized user content. Device-local AI settings and credentials are excluded from synchronization; see <<glossary-device-local-ai-settings>>.
-|Situate Marketplace (deferred)
+|[[situate-backend]]Situate Backend
+|One Rust deployment for hosted product capabilities. It implements synchronization; the plugin marketplace is planned in the same service.
+|Each capability keeps its own authorization and data access. Sharing a deployment does not share access to workspace data.
+|[[situate-synchronization-service]]Synchronization (Situate Backend)
+|Optional exchange of end-to-end encrypted workspace data between the user's devices. Clients retain responsibility for versioning, merge decisions and content recovery. See the <<synchronization-service-building-blocks,target decomposition>>.
+|Encrypted workspace data and associated service authorization and publication metadata. The service has no usable decryption keys. Device-local AI settings and credentials are excluded from synchronization; see <<glossary-device-local-ai-settings>>.
+|Plugin marketplace (Situate Backend; deferred)
 |Shared template discovery, marketplace publication submissions, per-version manual approval, reports and blocking. Local plugin management does not depend on marketplace delivery.
-|Public templates and store pages, submission state and administrator review feedback; not personal workspace content. Hosting and service internals remain unspecified.
+|Public templates and store pages, submission state and administrator review feedback; not personal workspace content. Marketplace internals remain unspecified.
 |Situate AI Router
 |Optional managed model access, routing authorized requests to model providers. It does not replace the agent loop inside the application.
 |It may process the content authorized for a model request in plaintext, but has no general access to the user's workspaces or decryption capability for synchronized content.

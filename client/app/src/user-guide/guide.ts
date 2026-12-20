@@ -1,5 +1,6 @@
 import type { InjectionKey, Ref } from "vue";
 import type { ViewTarget } from "../layout/navigation";
+import { readSyncPilotPreference } from "../synchronization/pilot";
 import appLinks from "./app-links.json";
 
 export type GuideTarget = { article?: string; section?: string };
@@ -68,6 +69,14 @@ export function loadGuide(): Promise<GuideCatalog> {
       const data: GuideCatalog = await response.json();
       if (!data.articles.length)
         throw new Error("The bundled user guide is empty.");
+      if ((await readSyncPilotPreference()) === null) {
+        const sync = "synchronize-a-workspace";
+        data.articles = data.articles.filter(({ id }) => id !== sync);
+        data.featured = data.featured.filter((id) => id !== sync);
+        for (const chapter of data.chapters)
+          for (const group of chapter.groups)
+            group.articles = group.articles.filter((id) => id !== sync);
+      }
       return data;
     })
     .catch((error: unknown) => {

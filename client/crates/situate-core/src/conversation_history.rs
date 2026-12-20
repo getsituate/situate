@@ -34,8 +34,9 @@ fn fail_if(matches: impl FnOnce(Fault) -> bool) -> Result<(), &'static str> {
         Ok(())
     }
 }
-fn append_lines(output: &mut impl Write, lines: &[Vec<u8>]) -> Result<(), String> {
+fn append_lines(output: &mut impl Write, lines: &[impl AsRef<[u8]>]) -> Result<(), String> {
     for line in lines {
+        let line = line.as_ref();
         #[cfg(test)]
         if let Some(Fault::WriteAfter(count)) = FAULT.get() {
             FAULT.set(None);
@@ -107,6 +108,10 @@ pub struct ConversationMetadata {
     pub extra: BTreeMap<String, Value>,
 }
 impl ConversationMetadata {
+    pub fn reply_entry_id(&self) -> Option<&str> {
+        self.extra.get("replyEntryId")?.as_str()
+    }
+
     pub fn active_development(&self) -> Option<&Development> {
         if self
             .extra
@@ -170,12 +175,16 @@ pub struct ConversationContext {
     pub active_entries: Vec<HistoryEntry>,
 }
 
+#[path = "conversation_history_device.rs"]
+pub(crate) mod device;
 #[path = "conversation_history_index.rs"]
 mod index;
 pub(crate) use index::HistoryIndex;
 #[path = "conversation_history_reader.rs"]
 mod reader;
 pub use reader::{ConversationHistoryReader, HistoryReadEntry};
+#[path = "conversation_history_portable.rs"]
+pub(crate) mod portable;
 
 fn cached_index<'a>(
     cache: &'a mut HashMap<String, HistoryIndex>,
@@ -208,7 +217,7 @@ pub(crate) fn validate_id(id: &str) -> Result<(), String> {
 fn entry_identity(id: &str) -> bool {
     crate::conversation_runtime::identity(id)
 }
-fn open_dir(parent: &Dir, name: &str, create: bool) -> Result<Option<Dir>, String> {
+pub(crate) fn open_dir(parent: &Dir, name: &str, create: bool) -> Result<Option<Dir>, String> {
     if create {
         let mut builder = cap_std::fs::DirBuilder::new();
         situate_host::fs::private_dir_builder(&mut builder);
@@ -257,7 +266,7 @@ fn file(
         Err(_) => Err(STORAGE.into()),
     }
 }
-fn read_archive(dir: &Dir) -> Result<bool, String> {
+pub(crate) fn read_archive(dir: &Dir) -> Result<bool, String> {
     let Some(file) = file(dir, ARCHIVE, false, false)? else {
         return Ok(false);
     };
@@ -269,7 +278,14 @@ fn read_archive(dir: &Dir) -> Result<bool, String> {
         _ => Err(INVALID.into()),
     }
 }
-fn metadata(dir: &Dir, id: &str) -> Result<Option<ConversationMetadata>, String> {
+fn replace_archive(dir: &Dir, bytes: &[u8]) -> Result<(), String> {
+    let temp = format!("archive-{}.tmp", uuid::Uuid::new_v4());
+    if !Storage::replace_in(dir, ARCHIVE, &temp, bytes)? {
+        return Err(DURABILITY.into());
+    }
+    Ok(())
+}
+pub(crate) fn metadata(dir: &Dir, id: &str) -> Result<Option<ConversationMetadata>, String> {
     let Some(mut file) = file(dir, "metadata.json", false, false)? else {
         return Ok(None);
     };
@@ -288,6 +304,9 @@ fn metadata(dir: &Dir, id: &str) -> Result<Option<ConversationMetadata>, String>
 }
 fn replace_metadata(dir: &Dir, value: &ConversationMetadata) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|_| INVALID)?;
+    replace_metadata_bytes(dir, &bytes)
+}
+fn replace_metadata_bytes(dir: &Dir, bytes: &[u8]) -> Result<(), String> {
     let temp = format!("metadata-{}.tmp", uuid::Uuid::new_v4());
     let mut options = OpenOptions::new();
     options
@@ -297,7 +316,7 @@ fn replace_metadata(dir: &Dir, value: &ConversationMetadata) -> Result<(), Strin
     situate_host::fs::private_file_options(&mut options);
     let mut output = dir.open_with(&temp, &options).map_err(|_| STORAGE)?;
     let result = (|| {
-        output.write_all(&bytes).map_err(|_| STORAGE)?;
+        output.write_all(bytes).map_err(|_| STORAGE)?;
         #[cfg(test)]
         fail_if(|fault| matches!(fault, Fault::MetadataSync))?;
         output.sync_all().map_err(|_| DURABILITY)?;
@@ -451,12 +470,11 @@ impl Storage {
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         metadata(&dir, id)?.ok_or(CONFLICT)?;
         read_archive(&dir)?;
-        let temp = format!("archive-{}.tmp", uuid::Uuid::new_v4());
         let bytes: &[u8] = if archived { b"true" } else { b"false" };
-        if !Self::replace_in(&dir, ARCHIVE, &temp, bytes)? {
-            return Err(DURABILITY.into());
-        }
-        Ok(())
+        self.invalidate_navigation(id);
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(id)?;
+        replace_archive(&dir, bytes)
     }
 
     pub(crate) fn confirm_conversation_creation(&self, id: &str) -> Result<(), String> {
@@ -488,7 +506,12 @@ impl Storage {
             return Err(INVALID.into());
         }
         let _lock = self.lock_conversation(true)?;
-        let dir = self.conversation_dir(&value.id, true)?.ok_or(STORAGE)?;
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(&value.id)?;
+        let root = self.conversations_directory(true)?.ok_or(STORAGE)?;
+        let dir = self
+            .navigation_directory_change(&root, &value.id, || open_dir(&root, &value.id, true))?
+            .ok_or(STORAGE)?;
         if metadata(&dir, &value.id)?.is_some() {
             return Err(CONFLICT.into());
         }
@@ -515,8 +538,11 @@ impl Storage {
             crate::durable_storage::sync_directory(&root).map_err(|_| DURABILITY)?;
             return Ok(());
         }
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(id)?;
         let retired = format!("conversation-delete-{}", uuid::Uuid::new_v4());
-        root.rename(id, &self.dir, &retired).map_err(|_| STORAGE)?;
+        self.navigation_directory_change(&root, id, || root.rename(id, &self.dir, &retired))
+            .map_err(|_| STORAGE)?;
         let durable = (|| {
             #[cfg(test)]
             fail_if(|fault| matches!(fault, Fault::DirectorySync))?;
@@ -597,6 +623,9 @@ impl Storage {
         metadata_references(&mut saved, &self.scope, true)?;
         self.validate_draft_attachments(value)?;
         saved.revision = expected_revision.checked_add(1).ok_or(CONFLICT)?;
+        self.invalidate_navigation(&value.id);
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(&value.id)?;
         replace_metadata(&dir, &saved)?;
         metadata_references(&mut saved, &self.scope, false)?;
         Ok(saved)
@@ -615,6 +644,7 @@ impl Storage {
         let mut cache = self.conversation_indexes.lock().map_err(|_| STORAGE)?;
         let index = cached_index(&mut cache, id, &self.dir, &self.scope)?;
         index.refresh(&history)?;
+        let runtime = self.runtime(id)?;
         if value.revision != expected_revision {
             if value.revision == expected_revision.checked_add(1).ok_or(CONFLICT)?
                 && value.selected_entry_id.as_deref() == selected_entry_id
@@ -622,7 +652,7 @@ impl Storage {
                     let mut expected = entry.clone();
                     entry_references(&mut expected, &self.scope, true).is_ok()
                         && index
-                            .read(&history, &entry.id)
+                            .read_local(&history, &entry.id, runtime.as_ref())
                             .is_ok_and(|stored| stored == expected)
                 })
             {
@@ -633,9 +663,15 @@ impl Storage {
             }
             return Err(CONFLICT.into());
         }
+        let needs_device = runtime.is_none() && self.requires_runtime()?;
+        #[cfg(target_os = "macos")]
+        let _write = self.begin_chat_write(id)?;
         let original_length = index.length;
         let result = (|| {
             if index.partial_length != 0 {
+                if needs_device {
+                    return Err(STORAGE.into());
+                }
                 let backup = format!("partial-{}.bin", uuid::Uuid::new_v4());
                 let mut options = OpenOptions::new();
                 options
@@ -643,7 +679,10 @@ impl Storage {
                     .create_new(true)
                     .follow(FollowSymlinks::No);
                 situate_host::fs::private_file_options(&mut options);
-                let mut preserved = dir.open_with(&backup, &options).map_err(|_| STORAGE)?;
+                let backup_dir = runtime.as_ref().map_or(&dir, |store| store.dir.as_ref());
+                let mut preserved = backup_dir
+                    .open_with(&backup, &options)
+                    .map_err(|_| STORAGE)?;
                 history
                     .seek(SeekFrom::Start(index.length))
                     .map_err(|_| STORAGE)?;
@@ -658,7 +697,7 @@ impl Storage {
                 #[cfg(test)]
                 fail_if(|fault| matches!(fault, Fault::PartialBackupSync))?;
                 preserved.sync_all().map_err(|_| DURABILITY)?;
-                crate::durable_storage::sync_directory(&dir).map_err(|_| DURABILITY)?;
+                crate::durable_storage::sync_directory(backup_dir).map_err(|_| DURABILITY)?;
                 history.set_len(original_length).map_err(|_| STORAGE)?;
                 history.sync_all().map_err(|_| DURABILITY)?;
                 index.partial_length = 0;
@@ -668,13 +707,23 @@ impl Storage {
                 let mut stored = entry.clone();
                 entry_references(&mut stored, &self.scope, true)?;
                 if index.position(&history, &stored.id)?.is_some() {
-                    if index.read(&history, &stored.id)? != stored {
+                    if index.read_local(&history, &stored.id, runtime.as_ref())? != stored {
                         return Err(CONFLICT.into());
                     }
                     continue;
                 }
                 let mut line = serde_json::to_vec(&stored).map_err(|_| INVALID)?;
                 line.push(b'\n');
+                if runtime.is_some() || needs_device {
+                    if let Some(portable) = device::project(&line)? {
+                        runtime.as_ref().ok_or(STORAGE)?.stage(&line, &portable)?;
+                        line = portable;
+                    } else if let Some(runtime) = &runtime
+                        && runtime.load(&line)?.is_some()
+                    {
+                        return Err(CONFLICT.into());
+                    }
+                }
                 let offset = index.length;
                 index.insert(&history, &stored, offset, line.len() as u64)?;
                 history.seek(SeekFrom::Start(offset)).map_err(|_| STORAGE)?;
@@ -687,9 +736,28 @@ impl Storage {
             history.sync_all().map_err(|_| DURABILITY)?;
             index.acknowledge(&history)?;
             value.revision = expected_revision.checked_add(1).ok_or(CONFLICT)?;
+            if let Some(reply) = value.reply_entry_id()
+                && let Some(previous) = value.selected_entry_id.as_deref()
+                && !index.is_ancestor(&history, selected_entry_id, previous)?
+                && !index.is_ancestor(&history, selected_entry_id, reply)?
+            {
+                value.extra.remove("replyEntryId");
+            }
             value.selected_entry_id = selected_entry_id.map(str::to_owned);
             value.message_count = messages;
             value.event_count = events;
+            if let Some(tip) = entries
+                .last()
+                .filter(|tip| Some(tip.id.as_str()) == selected_entry_id)
+                && tip.kind == "run"
+                && tip.data["state"] == "completed"
+                && let Some(reply) = index.final_reply(&history, tip)?
+                && index.active_ids(&history, selected_entry_id)?.is_empty()
+            {
+                value
+                    .extra
+                    .insert("replyEntryId".into(), Value::String(reply));
+            }
             for entry in entries {
                 if entry.kind == "message"
                     && entry.data["message"]["role"] == "user"
@@ -699,6 +767,7 @@ impl Storage {
                         Some(value.last_user_message_at.map_or(at, |old| old.max(at)));
                 }
             }
+            self.invalidate_navigation(id);
             replace_metadata(&dir, &value)?;
             metadata_references(&mut value, &self.scope, false)?;
             Ok(value)
@@ -781,7 +850,7 @@ impl Storage {
         };
         key.as_deref()
             .map(|key| {
-                let mut entry = index.read(&history, key)?;
+                let mut entry = index.read_local(&history, key, self.runtime(id)?.as_ref())?;
                 entry_references(&mut entry, &self.scope, false)?;
                 if action && entry.kind == "event" && entry.data["type"] == "action_accepted" {
                     let action_id = entry.data["runId"].as_str().ok_or(INVALID)?.to_owned();
@@ -846,6 +915,7 @@ impl Storage {
         let index = cached_index(&mut cache, id, &self.dir, &self.scope)?;
         index.refresh(&history)?;
         index.counts(&history, value.selected_entry_id.as_deref())?;
+        let runtime = self.runtime(id)?;
         let mut tip = match before {
             Some(id) => {
                 if !index.is_ancestor(&history, value.selected_entry_id.as_deref(), id)? {
@@ -860,7 +930,7 @@ impl Storage {
             if entries.len() == limit {
                 break;
             }
-            let entry = index.read(&history, id)?;
+            let entry = index.read_local(&history, id, runtime.as_ref())?;
             tip = entry.parent_id.clone();
             entries.push(entry);
         }
@@ -902,6 +972,7 @@ impl Storage {
         let index = cached_index(&mut cache, id, &self.dir, &self.scope)?;
         index.refresh(&history)?;
         index.counts(&history, value.selected_entry_id.as_deref())?;
+        let runtime = self.runtime(id)?;
         let compaction_id = match value.selected_entry_id.as_deref() {
             Some(tip) => index.position(&history, tip)?.ok_or(INVALID)?.compaction,
             None => None,
@@ -920,7 +991,7 @@ impl Storage {
             if entries.len() == ACTIVE_HISTORY_LIMIT {
                 break;
             }
-            let entry = index.read(&history, current)?;
+            let entry = index.read_local(&history, current, runtime.as_ref())?;
             let stop = kept == Some(current);
             tip = entry.parent_id.clone();
             if entry.kind != "compaction" {
@@ -943,7 +1014,7 @@ impl Storage {
         let mut active_entries = index
             .active_ids(&history, value.selected_entry_id.as_deref())?
             .iter()
-            .map(|id| index.read(&history, id))
+            .map(|key| index.read_local(&history, key, runtime.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         for entry in entries.iter_mut().chain(active_entries.iter_mut()) {
             entry_references(entry, &self.scope, false)?;

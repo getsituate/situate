@@ -2,6 +2,7 @@ use super::*;
 
 const PREFIX: &str = "\n\nSituate-History: ";
 pub(super) const MAX_RECORD_BYTES: usize = 64 * 1024;
+#[cfg(test)]
 pub(super) const MAX_COMMITS: usize = 10_000;
 pub(super) const MAX_BATCH_PATH_BYTES: usize = 60 * 1024;
 
@@ -17,6 +18,10 @@ pub(super) struct Envelope {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Fact {
+    Merge {
+        label: String,
+        operations: Vec<Operation>,
+    },
     Observation,
     Change,
     Interrupted,
@@ -40,6 +45,35 @@ pub(super) enum Operation {
     Write { path: String },
 }
 
+pub(super) fn direct_write(commit: &git2::Commit<'_>) -> Result<Option<Operation>> {
+    let mut previous = &[][..];
+    let mut selected = None;
+    for line in commit.raw_header_bytes().split(|byte| *byte == b'\n') {
+        if selected.is_some() && !line.is_empty() {
+            return Err(invalid());
+        }
+        if let Some(value) = line.strip_prefix(b"situate-write ") {
+            if !previous.starts_with(b"committer ")
+                || value.len() > MAX_RECORD_BYTES
+                || commit.parent_count() != 1
+            {
+                return Err(invalid());
+            }
+            let path: String = serde_json::from_slice(value).map_err(|_| invalid())?;
+            if serde_json::to_vec(&path).map_err(|_| invalid())? != value {
+                return Err(invalid());
+            }
+            record_path(&path)?;
+            selected = Some(path);
+        }
+        previous = line;
+    }
+    let Some(path) = selected else {
+        return Ok(None);
+    };
+    Ok(Some(Operation::Write { path }))
+}
+
 pub(super) fn summary(commit: &git2::Commit<'_>) -> Result<String> {
     Envelope::read(commit)?;
     Ok(commit
@@ -50,10 +84,10 @@ pub(super) fn summary(commit: &git2::Commit<'_>) -> Result<String> {
         .into())
 }
 
-pub(super) fn invalid() -> ContentError {
+pub(crate) fn invalid() -> ContentError {
     ContentError::History("native.content.reference.invalid".into())
 }
-fn record_path(path: &str) -> Result<()> {
+pub(super) fn record_path(path: &str) -> Result<()> {
     if path.len() > 4096 || path.split('/').count() > 64 {
         return Err(invalid());
     }
@@ -139,6 +173,17 @@ impl Envelope {
             return Err(invalid());
         }
         match &self.fact {
+            Fact::Merge { label, operations } => {
+                if paths::validate_portable_path(label)?.len() != 1 {
+                    return Err(invalid());
+                }
+                for operation in operations {
+                    if !matches!(operation, Operation::Move { .. } | Operation::Delete { .. }) {
+                        return Err(invalid());
+                    }
+                    operation.validate()?;
+                }
+            }
             Fact::Boundary {
                 operation,
                 expected_tree,
@@ -188,11 +233,14 @@ impl Envelope {
         Ok(record)
     }
     pub fn read(commit: &git2::Commit<'_>) -> Result<Self> {
-        if commit.parent_count() > 1 {
+        if commit.parent_count() > 2 {
             return Err(invalid());
         }
         let record = Self::parse(commit.message()?)?;
-        let parent_tree = if commit.parent_count() == 1 {
+        if matches!(record.fact, Fact::Merge { .. }) != (commit.parent_count() == 2) {
+            return Err(invalid());
+        }
+        let parent_tree = if commit.parent_count() != 0 {
             Some(commit.parent(0)?.tree_id().to_string())
         } else {
             None

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-pairing-account-contention",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Device approval waits for temporary local contention in the experimental synchronization pilot."
+}

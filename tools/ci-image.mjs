@@ -5,22 +5,33 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const fixedInputs = [
+  "LICENSE",
+  "package.json",
+  "client/docker/Dockerfile",
+  "client/docker/Dockerfile.dockerignore",
+  "client/.node-version",
+  "client/rust-toolchain.toml",
+  "tools/toolchain.quality.json",
+];
+const dockerToolInput =
+  /^client\/docker\/(?:ci-[^/]*\.(?:mjs|py|sh|json)|ci-NOTICES\.md)$/;
+
+export function isImageInput(path) {
+  return (
+    fixedInputs.includes(path) ||
+    (path !== "client/docker/ci-verify.mjs" && dockerToolInput.test(path))
+  );
+}
+
 export function imageInputs(directory = root) {
   return [
-    "LICENSE",
-    "package.json",
-    "client/docker/Dockerfile",
-    "client/docker/Dockerfile.dockerignore",
-    "client/.node-version",
-    "client/rust-toolchain.toml",
-    "tools/toolchain.quality.json",
-    ...readdirSync(resolve(directory, "client/docker"))
-      .filter((name) => name !== "ci-verify.mjs")
-      .filter(
-        (name) =>
-          /^ci-.*\.(?:mjs|py|sh|json)$/.test(name) || name === "ci-NOTICES.md",
-      )
-      .map((name) => `client/docker/${name}`),
+    ...new Set([
+      ...fixedInputs,
+      ...readdirSync(resolve(directory, "client/docker"))
+        .map((name) => `client/docker/${name}`)
+        .filter(isImageInput),
+    ]),
   ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 export function inputDigest(directory = root) {

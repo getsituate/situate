@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { signedInAccounts } from "../synchronization/sessions";
 import {
   computed,
   nextTick,
@@ -11,7 +12,7 @@ import {
   watch,
 } from "vue";
 import { isTauri } from "@tauri-apps/api/core";
-import { SituateButton, SituateIcon } from "../ui";
+import { SituateButton, SituateIcon, SituateIconButton } from "../ui";
 import ConversationSetup from "../onboarding/ConversationSetup.vue";
 import FirstDaySetup from "../onboarding/FirstDaySetup.vue";
 import FirstSteps from "../onboarding/FirstSteps.vue";
@@ -52,6 +53,22 @@ import {
 } from "../settings/diagnostics";
 import GuideView from "../user-guide/GuideView.vue";
 import type { GuideTarget } from "../user-guide/manual";
+import WorkspaceSettingsPane from "./WorkspaceSettingsPane.vue";
+import {
+  settingsDestination,
+  syncPaneAddress,
+} from "../synchronization/pane-navigation";
+import SynchronizationView from "../synchronization/SynchronizationView.vue";
+import synchronizationCopy from "../localization/en.synchronization.json";
+import SyncLifecycleDialogs from "../synchronization/SyncLifecycleDialogs.vue";
+import SyncApprovalDevice from "../synchronization/SyncApprovalDevice.vue";
+import type { SyncIndicatorState } from "../synchronization/indicator";
+import {
+  isSynchronizationScenario,
+  linkedRemote,
+  syncedWorkspaces,
+  type SyncMode,
+} from "../synchronization/model";
 import { accentStyle, contentAccentStyle } from "../settings/accents";
 import ChatModelPicker from "../settings/ChatModelPicker.vue";
 import ChatView from "../chat/ChatView.vue";
@@ -271,6 +288,146 @@ function openPluginAccess(id: string) {
   dispatch({ type: "plugins", state: plugins });
   dispatch({ type: "feature", feature: "plugins" });
 }
+const synchronizationAvailable = computed(() =>
+  isSynchronizationScenario(state.value?.scenario),
+);
+const paneSettingsActive = computed(() => {
+  const pane = state.value && syncPaneAddress(state.value.tabs);
+  return (
+    synchronizationAvailable.value &&
+    state.value?.feature === "tabs" &&
+    !!pane &&
+    !!settingsDestination(pane.target)
+  );
+});
+const topicsNavigation = computed(
+  () => synchronizationAvailable.value || tabScenario.value,
+);
+function openWorkspaceSettings() {
+  if (synchronizationAvailable.value)
+    dispatch({ type: "tabs", action: { type: "navigate", view: "settings" } });
+  else dispatch({ type: "feature", feature: "settings" });
+}
+function openWorkspaceView(view: "files" | "documents") {
+  if (synchronizationAvailable.value)
+    dispatch({ type: "tabs", action: { type: "navigate", view } });
+  else
+    dispatch({
+      type: "feature",
+      feature: view === "files" ? "editor" : "documents",
+    });
+}
+const approvalDeviceVisible = computed(
+  () => !!state.value?.synchronization?.approvalDevice,
+);
+const standaloneSynchronization = computed(
+  () =>
+    !!state.value?.synchronization &&
+    state.value.synchronization.mode !== "settings",
+);
+const workspaceSyncStatus = computed<SyncIndicatorState | undefined>(() => {
+  const current = state.value;
+  const id = current?.snapshot.current?.id;
+  if (!current || !id || !synchronizationAvailable.value) return undefined;
+  const item = linkedRemote(current.sync, id);
+  if (!item) {
+    const unavailable = current.sync.unavailableBindings[id];
+    return unavailable && !unavailable.localOnly
+      ? {
+          status: "connection-unavailable",
+          lastSyncedAt: unavailable.lastSyncedAt,
+        }
+      : undefined;
+  }
+  const signedIn = signedInAccounts(current.sync).includes(item.account);
+  return {
+    status: signedIn ? (current.sync.statuses[id] ?? "idle") : "signed-out",
+    lastSyncedAt: current.sync.lastSyncedAt[id],
+    upload: signedIn ? item.upload : undefined,
+  };
+});
+function reviewWorkspaceSync() {
+  const status = workspaceSyncStatus.value?.status;
+  if (status === "conflict")
+    dispatch({
+      type: "tabs",
+      action: { type: "navigate", view: "settings:synchronization/conflicts" },
+    });
+  else if (status === "limit") dispatch({ type: "sync-review-limit" });
+  else dispatch({ type: "sync-open", mode: "settings" });
+}
+const requesterWorkspaceStep = computed(() => {
+  const page = state.value?.synchronization;
+  return (
+    page?.mode === "bring" &&
+    !!page.remoteId &&
+    page.step !== "downloading" &&
+    page.step !== "overview"
+  );
+});
+const managedWorkspace = computed(() => {
+  const page = state.value?.synchronization;
+  if (!state.value || page?.mode !== "manage" || page.step !== "next")
+    return undefined;
+  return syncedWorkspaces(state.value.sync, page.account).find(
+    ({ id }) => id === page.remoteId,
+  );
+});
+const managementDetail = computed(
+  () =>
+    !!managedWorkspace.value ||
+    (state.value?.synchronization?.mode === "manage" &&
+      state.value.synchronization.step === "account-settings"),
+);
+const synchronizationTitle = ref<HTMLElement>();
+watch(managedWorkspace, (workspace, previous) => {
+  if (workspace && workspace.id !== previous?.id)
+    void nextTick(() => synchronizationTitle.value?.focus());
+});
+let synchronizationOrigin: HTMLElement | null = null;
+function openSynchronization(
+  mode: Exclude<SyncMode, "settings">,
+  trigger: HTMLElement,
+): void {
+  synchronizationOrigin = trigger;
+  dispatch({ type: "sync-open", mode });
+  void nextTick(() => synchronizationTitle.value?.focus());
+}
+const workspaceDestination = ref<HTMLElement>();
+function chooseSyncClose(choice: "wait" | "close" | "cancel"): void {
+  dispatch({ type: "sync-close-choice", choice });
+  if (choice !== "cancel") return;
+  void nextTick(() => {
+    const buttons =
+      workspaceDestination.value?.querySelectorAll<HTMLButtonElement>(
+        ".workspace-menu, .workspace-navigation-button",
+      );
+    [...(buttons ?? [])]
+      .find((button) => button.getClientRects().length)
+      ?.focus();
+  });
+}
+
+function closeSynchronization(): void {
+  if (requesterWorkspaceStep.value || managementDetail.value) {
+    dispatch({ type: "sync-action", action: { type: "back" } });
+    return;
+  }
+  dispatch({ type: "sync-close" });
+  void nextTick(() => {
+    synchronizationOrigin?.focus();
+    synchronizationOrigin = null;
+  });
+}
+const usesWorkspaceAccent = computed(() => {
+  const current = state.value;
+  return (
+    !!current?.snapshot.current &&
+    !current.entryVisible &&
+    current.feature !== "ai" &&
+    !standaloneSynchronization.value
+  );
+});
 const onboardingSession = computed(
   () =>
     !!state.value &&
@@ -396,7 +553,7 @@ function focusVisible(selector: string) {
 function openFiles(closeNavigation: () => void) {
   const guided = methodStep.value === "files";
   if (guided) firstDayAction({ type: "find-method" });
-  else dispatch({ type: "feature", feature: "editor" });
+  else openWorkspaceView("files");
   closeNavigation();
 }
 function closeWorkingMethod() {
@@ -558,6 +715,99 @@ function reviewNewIncident() {
   const kind = state.value?.diagnostics.pending;
   if (kind) diagnosticsAction({ type: "review", kind });
 }
+watch(
+  () => {
+    const current = state.value;
+    if (!current) return "";
+    return JSON.stringify([
+      current.epoch,
+      current.snapshot.open.flatMap(({ id }) => {
+        const remote = linkedRemote(current.sync, id);
+        return current.sync.statuses[id] === "sending" &&
+          remote &&
+          signedInAccounts(current.sync).includes(remote.account)
+          ? [{ id, remoteId: remote.id, measured: !!remote.upload }]
+          : [];
+      }),
+    ]);
+  },
+  (_key, _previous, onCleanup) => {
+    if (!_key) return;
+    const [, transfers] = JSON.parse(_key) as [
+      number,
+      { id: string; remoteId: string; measured: boolean }[],
+    ];
+    const stop = transfers.map(({ id, remoteId, measured }) => {
+      const advance = () =>
+        dispatch({
+          type: "sync-transfer-step",
+          id,
+          remoteId,
+          completedAt: Date.now(),
+        });
+      if (measured) {
+        const timer = setInterval(advance, 400);
+        return () => clearInterval(timer);
+      }
+      const timer = setTimeout(advance, 2000);
+      return () => clearTimeout(timer);
+    });
+    onCleanup(() => stop.forEach((cancel) => cancel()));
+  },
+);
+watch(
+  () => {
+    const current = state.value;
+    const page = current?.synchronization;
+    return page?.step === "restart-upload" &&
+      current?.snapshot.open.some(({ id }) => id === page.workspaceId)
+      ? `${current.epoch}:${page.restart?.key}`
+      : null;
+  },
+  (upload, _, onCleanup) => {
+    const key = state.value?.synchronization?.restart?.key;
+    if (!upload || key === undefined) return;
+    const timer = setInterval(() => {
+      dispatch({
+        type: "sync-action",
+        action: { type: "restart-upload-step", key, now: Date.now() },
+      });
+    }, 400);
+    onCleanup(() => clearInterval(timer));
+  },
+);
+watch(
+  () =>
+    state.value?.synchronization?.step === "downloading"
+      ? state.value.epoch
+      : null,
+  (epoch, _, onCleanup) => {
+    if (epoch == null) return;
+    const timer = setTimeout(
+      () =>
+        dispatch({
+          type: "sync-action",
+          action: { type: "finish-download", completedAt: Date.now() },
+        }),
+      1800,
+    );
+    onCleanup(() => clearTimeout(timer));
+  },
+);
+watch(
+  () =>
+    state.value?.syncClose?.phase === "trying"
+      ? state.value.syncClose.operation.request
+      : null,
+  (request, _, onCleanup) => {
+    if (!request) return;
+    const timer = setTimeout(
+      () => dispatch({ type: "sync-close-choice", choice: "show" }),
+      3000,
+    );
+    onCleanup(() => clearTimeout(timer));
+  },
+);
 function openUpdateSettings(): void {
   dispatch({ type: "update-settings" });
   void nextTick(() =>
@@ -818,13 +1068,11 @@ function openImport() {
     :state="state.environment"
     @content-size="onContentSize"
     :data-workspace-accent="
-      state.snapshot.current && !state.entryVisible && state.feature !== 'ai'
-        ? state.settings.accent
-        : undefined
+      usesWorkspaceAccent ? state.settings.accent : undefined
     "
     :style="[
       previewBounds,
-      state.snapshot.current && !state.entryVisible && state.feature !== 'ai'
+      usesWorkspaceAccent
         ? accentStyle(state.settings.accent)
         : contentAccentStyle('violet'),
     ]"
@@ -834,7 +1082,9 @@ function openImport() {
         ref="sceneContent"
         class="scene-content"
         :class="{ 'with-handoff': firstDayHandoff }"
-        :inert="!!guide || !!pendingEntry"
+        :inert="
+          !!guide || !!pendingEntry || state.syncClose?.phase === 'trying'
+        "
         :aria-hidden="guide ? true : undefined"
       >
         <ConversationSetup
@@ -952,9 +1202,23 @@ function openImport() {
           :state="state.ai"
           @update:state="dispatch({ type: 'ai', state: $event })"
         />
+        <SyncApprovalDevice
+          v-if="state.synchronization?.pairing"
+          v-show="approvalDeviceVisible"
+          :key="state.synchronization.pairing.id"
+          :request="state.synchronization.pairing"
+          :mobile="state.snapshot.mobile"
+          :visible="approvalDeviceVisible"
+          @decision="
+            (type, requestId) =>
+              dispatch({ type: 'sync-action', action: { type, requestId } })
+          "
+        />
         <div
-          v-if="workspaceVisible"
+          v-if="workspaceVisible && !approvalDeviceVisible"
+          ref="workspaceDestination"
           class="workspace-destination"
+          :class="{ 'show-synchronization': standaloneSynchronization }"
           :style="
             finaleActive
               ? {
@@ -966,6 +1230,47 @@ function openImport() {
           :inert="finaleActive ? true : undefined"
           :aria-hidden="finaleActive ? true : undefined"
         >
+          <main
+            v-if="standaloneSynchronization && state.synchronization"
+            class="settings-view standalone-synchronization"
+            aria-labelledby="standalone-sync-title"
+          >
+            <div class="settings-content-inner">
+              <header class="settings-page-heading">
+                <SituateIconButton
+                  icon="back"
+                  :label="
+                    managementDetail
+                      ? synchronizationCopy.backToSynchronization
+                      : requesterWorkspaceStep
+                        ? 'Back'
+                        : 'Back to workspaces'
+                  "
+                  @click="closeSynchronization"
+                />
+                <h2
+                  id="standalone-sync-title"
+                  ref="synchronizationTitle"
+                  tabindex="-1"
+                >
+                  {{
+                    managedWorkspace?.name ??
+                    (state.synchronization.mode === "bring"
+                      ? "Bring a workspace from sync"
+                      : state.synchronization.mode === "account"
+                        ? synchronizationCopy.accountTitle
+                        : "Synchronization")
+                  }}
+                </h2>
+              </header>
+              <SynchronizationView
+                :page="state.synchronization"
+                :known="state.snapshot.known"
+                :store="state.sync"
+                @action="dispatch({ type: 'sync-action', action: $event })"
+              />
+            </div>
+          </main>
           <AppSurface
             :key="`${host}-${state.epoch}`"
             :state="state.snapshot"
@@ -978,14 +1283,19 @@ function openImport() {
             :entry-visible="state.entryVisible"
             retry-available
             settings-available
+            :synchronization-available="synchronizationAvailable"
+            :sync-status="workspaceSyncStatus"
+            @synchronization="openSynchronization"
+            @sync-settings="reviewWorkspaceSync"
             plugins-available
             @plugins="openPlugins"
             :settings-active="
+              paneSettingsActive ||
               state.feature === 'settings' ||
               (state.feature === 'plugins' &&
                 state.plugins.screen !== 'development')
             "
-            @settings="dispatch({ type: 'feature', feature: 'settings' })"
+            @settings="openWorkspaceSettings"
             :creating="state.creating"
             :removing="removing"
             :draft-name="state.draftName"
@@ -1135,6 +1445,7 @@ function openImport() {
                     :pane="pane"
                     :active="active"
                     :state="state.tabs"
+                    :settings-available="synchronizationAvailable"
                     @action="dispatch({ type: 'tabs', action: $event })"
                   />
                 </template>
@@ -1155,6 +1466,20 @@ function openImport() {
                       @change="toggleChatMode"
                     />
                   </template>
+                </template>
+                <template
+                  v-if="synchronizationAvailable"
+                  #settings="{ pane, active }"
+                >
+                  <WorkspaceSettingsPane
+                    :state="state"
+                    :pane="pane"
+                    :active="active"
+                    @command="dispatch"
+                    @plugins="openPlugins"
+                    @gmail-toggle="setGmailEnabled"
+                    @open-guide="openGuide"
+                  />
                 </template>
               </TabsView>
               <OnboardingView
@@ -1188,7 +1513,7 @@ function openImport() {
                 :show-navigation="navigation.showNavigation"
                 @update:state="dispatch({ type: 'plugins', state: $event })"
                 @open-navigation="navigation.openNavigation"
-                @settings="dispatch({ type: 'feature', feature: 'settings' })"
+                @settings="openWorkspaceSettings"
                 @gmail-settings="openGmailSettings"
                 @update:documents="
                   dispatch({
@@ -1365,7 +1690,7 @@ function openImport() {
                   state.feature === 'documents' ? 'page' : undefined
                 "
                 @click="
-                  dispatch({ type: 'feature', feature: 'documents' });
+                  openWorkspaceView('documents');
                   sidebar.closeNavigation();
                 "
               >
@@ -1407,14 +1732,14 @@ function openImport() {
               <NavigationSidebar
                 v-else
                 :state="state.navigation"
-                :topics="tabScenario ? state.tabs : undefined"
+                :topics="topicsNavigation ? state.tabs : undefined"
                 :unlisted-conversation-id="unlistedConversationId"
                 :hide-unused-conversations="!!firstDayWorkspace"
                 @topic-action="dispatch({ type: 'tabs', action: $event })"
                 :hidden-views="tabScenario ? [] : ['documents']"
                 @update:state="dispatch({ type: 'navigation', state: $event })"
                 @navigate="
-                  tabScenario ? navigateTopics() : navigateShared();
+                  topicsNavigation ? navigateTopics() : navigateShared();
                   sidebar.closeNavigation();
                 "
               >
@@ -1515,6 +1840,15 @@ function openImport() {
         @open="openUpdateSettings"
       />
       <UpdateDialogs :state="state.updates" @action="updateAction" />
+      <SyncLifecycleDialogs
+        v-if="synchronizationAvailable"
+        :closing="state.syncClose?.phase"
+        :workspace="state.snapshot.current?.name"
+        :status="state.sync.statuses[state.syncClose?.operation.id ?? '']"
+        :storage-limit="state.syncLimit"
+        @choose="chooseSyncClose"
+        @dismiss-limit="dispatch({ type: 'sync-dismiss-limit' })"
+      />
       <ImportStatus
         v-if="
           onboardingSession &&
@@ -1562,6 +1896,18 @@ function openImport() {
 .workspace-destination {
   height: 100%;
   min-height: 0;
+}
+.show-synchronization > :not(.standalone-synchronization) {
+  display: none;
+}
+.standalone-synchronization {
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.standalone-synchronization > .settings-content-inner {
+  width: 100%;
+  box-sizing: border-box;
 }
 .scene-content {
   flex: 1;

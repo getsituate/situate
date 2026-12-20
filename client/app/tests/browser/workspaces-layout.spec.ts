@@ -105,7 +105,6 @@ for (const [scene, width] of [
         await expect(page.locator(".entry-action .action-icon")).toHaveText([
           "＋",
           "↗",
-          "⇄",
         ]);
       }
       const selectors =
@@ -144,50 +143,6 @@ for (const [scene, width] of [
         await visual.capture("workspaces.list");
       }
       if (scene === "workspaces") {
-        const sync = page.getByRole("button", {
-          name: "Bring a workspace from sync",
-        });
-        const dialog = page.getByRole("dialog", {
-          name: "Sync is unavailable.",
-          exact: true,
-        });
-        const close = dialog.getByRole("button", {
-          name: "Close",
-          exact: true,
-        });
-        await expect(
-          page.locator(".entry-titlebar-actions > span"),
-        ).toHaveCount(0);
-        await expect(page.locator(".sync-help")).toHaveCount(0);
-        await sync.click();
-        await expect(dialog).toBeVisible();
-        await expect(close).toBeFocused();
-        await visual.capture("workspaces.sync-unavailable");
-        await page.keyboard.press("Tab");
-        await expect(sync).not.toBeFocused();
-        await expect(
-          page.getByRole("button", { name: "Create a workspace" }),
-        ).not.toBeFocused();
-        await close.click();
-        await expect(dialog).not.toBeVisible();
-        await expect(sync).toBeFocused();
-        for (const key of ["Enter", "Space"]) {
-          await page.keyboard.press(key);
-          await expect(dialog).toBeVisible();
-          await page.keyboard.press("Escape");
-          await expect(dialog).not.toBeVisible();
-          await expect(sync).toBeFocused();
-        }
-        expect(
-          await page.evaluate(
-            () =>
-              Reflect.get(window, "__ipcCalls").filter(
-                (call: { command: string }) =>
-                  call.command === "workspace_action",
-              ).length,
-          ),
-        ).toBe(0);
-
         const finishPick = await holdNextWorkspaceAction(page);
         const layout = page.locator(".entry-layout");
         const before = await layout.boundingBox();
@@ -249,33 +204,6 @@ for (const [scene, width] of [
   );
 }
 
-test.describe("sync information on touch devices", () => {
-  test.use({ hasTouch: true });
-  test("opens and dismisses the unavailable notice with taps", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await workspaceFixture(page, {
-      ...initial(),
-      known: [],
-      open: [],
-    });
-    await page.goto("/");
-    const sync = page.getByRole("button", {
-      name: "Bring a workspace from sync",
-    });
-    const dialog = page.getByRole("dialog", { name: "Sync is unavailable." });
-    await sync.tap();
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "Close", exact: true }).tap();
-    await expect(dialog).not.toBeVisible();
-    await expect(sync).toBeFocused();
-    await expect(
-      page.getByRole("heading", { name: "Welcome to Situate." }),
-    ).toBeVisible();
-  });
-});
-
 for (const width of [320, 375, 768, 1183, 1184, 1280, 1440]) {
   test(`entry and creation fit ${width}px, including enlarged text`, async ({
     page,
@@ -296,7 +224,7 @@ for (const width of [320, 375, 768, 1183, 1184, 1280, 1440]) {
       }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Bring a workspace from sync" }),
+      page.getByRole("button", { name: "Open a workspace" }),
     ).toBeEnabled();
     await page.emulateMedia({ reducedMotion: "reduce" });
     for (const fontSize of ["100%", "200%"]) {

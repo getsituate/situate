@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use yaml_rust2::{
     Yaml, YamlLoader,
-    scanner::{Scanner, TokenType},
+    scanner::{Scanner, TScalarStyle, Token, TokenType},
 };
 
 const TASK_ID: &str = "situate-task-id";
@@ -189,13 +189,20 @@ fn mentions_key(text: &str, key: &str) -> bool {
                 .any(|token| matches!(token.1, TokenType::Scalar(_, value) if value == key)))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdentityMode {
+    Inspect,
+    ManualCopy,
+    ConflictCopy,
+}
+
 fn identity(
     text: &str,
     key: &str,
     line: usize,
     offset: usize,
     result: &mut Inspection,
-    prepare_copy: bool,
+    mode: IdentityMode,
 ) -> Option<String> {
     let data = match mapping(text) {
         Ok(data) => data,
@@ -210,9 +217,13 @@ fn identity(
     let value = data
         .as_hash()
         .and_then(|map| map.get(&Yaml::String(key.into())))?;
-    if prepare_copy
+    let range = || match mode {
+        IdentityMode::ConflictCopy => exact_scalar_range(text, key),
+        _ => scalar_range(text, key),
+    };
+    if mode != IdentityMode::Inspect
         && matches!(value, Yaml::Null)
-        && let Some(range) = scalar_range(text, key)
+        && let Some(range) = range()
         && text[range.clone()].eq_ignore_ascii_case("null")
     {
         result.protected.push((key.into(), String::new()));
@@ -230,7 +241,7 @@ fn identity(
         Some(id) => {
             let id = id.to_string();
             result.protected.push((key.into(), id.clone()));
-            if let Some(range) = scalar_range(text, key) {
+            if let Some(range) = range() {
                 result
                     .scalars
                     .push((id.clone(), offset + range.start..offset + range.end));
@@ -246,10 +257,10 @@ fn identity(
 }
 
 fn analyze(source: &str) -> Inspection {
-    analyze_identities(source, false)
+    analyze_identities(source, IdentityMode::Inspect)
 }
 
-fn analyze_identities(source: &str, prepare_copy: bool) -> Inspection {
+fn analyze_identities(source: &str, mode: IdentityMode) -> Inspection {
     let mut result = Inspection {
         metadata: Metadata {
             tasks: Vec::new(),
@@ -332,7 +343,7 @@ fn analyze_identities(source: &str, prepare_copy: bool) -> Inspection {
                     line,
                     body_offset + range.start + 4,
                     &mut result,
-                    prepare_copy,
+                    mode,
                 );
                 if let Some(id) = id {
                     let count = &mut items.last_mut().unwrap().1;
@@ -407,44 +418,7 @@ fn scalar_range(text: &str, key: &str) -> Option<std::ops::Range<usize>> {
             }
             TokenType::Scalar(_, ref value) if depth == 1 && value == key => wanted = true,
             TokenType::Scalar(_, _) if wanted && depth == 1 => {
-                let start = text.char_indices().nth(token.0.index()).map(|(i, _)| i)?;
-                let tail = &text[start..];
-                let end = match tail.as_bytes().first()? {
-                    b'\'' => {
-                        let mut chars = tail.char_indices().skip(1).peekable();
-                        let mut end = None;
-                        while let Some((i, c)) = chars.next() {
-                            if c == '\'' {
-                                if chars.peek().is_some_and(|(_, c)| *c == '\'') {
-                                    chars.next();
-                                } else {
-                                    end = Some(i + 1);
-                                    break;
-                                }
-                            }
-                        }
-                        end?
-                    }
-                    b'"' => {
-                        let mut escaped = false;
-                        let mut end = None;
-                        for (i, c) in tail.char_indices().skip(1) {
-                            if escaped {
-                                escaped = false;
-                            } else if c == '\\' {
-                                escaped = true;
-                            } else if c == '"' {
-                                end = Some(i + 1);
-                                break;
-                            }
-                        }
-                        end?
-                    }
-                    _ => tail
-                        .find(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']'))
-                        .unwrap_or(tail.len()),
-                };
-                return Some(start..start + end);
+                return scalar_token_range(text, token.0.index());
             }
             _ => {}
         }
@@ -452,9 +426,93 @@ fn scalar_range(text: &str, key: &str) -> Option<std::ops::Range<usize>> {
     None
 }
 
+fn exact_scalar_range(text: &str, key: &str) -> Option<std::ops::Range<usize>> {
+    let mut depth = 0usize;
+    let mut tokens = Scanner::new(text.chars()).peekable();
+    while let Some(Token(_, kind)) = tokens.next() {
+        match kind {
+            TokenType::BlockMappingStart
+            | TokenType::FlowMappingStart
+            | TokenType::BlockSequenceStart
+            | TokenType::FlowSequenceStart => depth += 1,
+            TokenType::BlockEnd | TokenType::FlowMappingEnd | TokenType::FlowSequenceEnd => {
+                depth = depth.saturating_sub(1);
+            }
+            TokenType::Key if depth == 1 => {
+                if !matches!(
+                    tokens.peek(),
+                    Some(Token(_, TokenType::Scalar(_, value))) if value == key
+                ) {
+                    continue;
+                }
+                tokens.next();
+                if !matches!(tokens.next(), Some(Token(_, TokenType::Value))) {
+                    return None;
+                }
+                let Token(
+                    marker,
+                    TokenType::Scalar(
+                        TScalarStyle::Plain
+                        | TScalarStyle::SingleQuoted
+                        | TScalarStyle::DoubleQuoted,
+                        _,
+                    ),
+                ) = tokens.next()?
+                else {
+                    return None;
+                };
+                return scalar_token_range(text, marker.index());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn scalar_token_range(text: &str, index: usize) -> Option<std::ops::Range<usize>> {
+    let start = text.char_indices().nth(index).map(|(i, _)| i)?;
+    let tail = &text[start..];
+    let end = match tail.as_bytes().first()? {
+        b'\'' => {
+            let mut chars = tail.char_indices().skip(1).peekable();
+            let mut end = None;
+            while let Some((i, c)) = chars.next() {
+                if c == '\'' {
+                    if chars.peek().is_some_and(|(_, c)| *c == '\'') {
+                        chars.next();
+                    } else {
+                        end = Some(i + 1);
+                        break;
+                    }
+                }
+            }
+            end?
+        }
+        b'"' => {
+            let mut escaped = false;
+            let mut end = None;
+            for (i, c) in tail.char_indices().skip(1) {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    end = Some(i + 1);
+                    break;
+                }
+            }
+            end?
+        }
+        _ => tail
+            .find(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']'))
+            .unwrap_or(tail.len()),
+    };
+    Some(start..start + end)
+}
+
 /// Allocate explicit null task placeholders without changing existing identities or other bytes.
 pub fn allocate_task_ids(source: &str) -> Result<String, String> {
-    let analysis = analyze_identities(source, true);
+    let analysis = analyze_identities(source, IdentityMode::ManualCopy);
     let expected_tasks = analysis.metadata.tasks.len()
         + analysis
             .scalars
@@ -474,7 +532,28 @@ pub fn allocate_task_ids(source: &str) -> Result<String, String> {
 }
 
 pub(crate) fn copy_identities(source: &str) -> Result<IdentityCopy, String> {
-    let analysis = analyze_identities(source, true);
+    regenerate_identities(source, IdentityMode::ManualCopy, |_, _| Ok(Uuid::new_v4()))
+}
+
+pub(crate) fn regenerate_conflict_copy(
+    source: &str,
+    allocate: impl Fn(&str, usize) -> Result<Uuid, &'static str>,
+) -> Result<IdentityCopy, String> {
+    let mut copy = regenerate_identities(source, IdentityMode::ConflictCopy, allocate)?;
+    copy.source = retarget_links(
+        &copy.source,
+        &copy.identities.iter().cloned().collect(),
+        true,
+    );
+    Ok(copy)
+}
+
+fn regenerate_identities(
+    source: &str,
+    mode: IdentityMode,
+    allocate: impl Fn(&str, usize) -> Result<Uuid, &'static str>,
+) -> Result<IdentityCopy, String> {
+    let analysis = analyze_identities(source, mode);
     // Malformed unrelated metadata is retained. Only protected identities whose
     // scalar cannot be located safely prevent copying.
     if analysis.protected.len() != analysis.scalars.len()
@@ -489,13 +568,19 @@ pub(crate) fn copy_identities(source: &str) -> Result<IdentityCopy, String> {
     let mut output = source.to_owned();
     let mut identities = Vec::new();
     let expected_tasks = analysis.scalars.len();
+    let mut fresh = std::collections::HashSet::new();
     let mut scalars = analysis.scalars;
     scalars.sort_by_key(|(_, span)| span.start);
     for (old, span) in scalars.into_iter().rev() {
         if !old.is_empty() && identities.iter().any(|(id, _)| id == &old) {
             return Err("native.metadata.copiedIdentitiesAmbiguous".into());
         }
-        let new = Uuid::new_v4().to_string();
+        let new = allocate(&old, span.start)?.to_string();
+        if mode == IdentityMode::ConflictCopy
+            && (analysis.protected.iter().any(|(_, id)| id == &new) || !fresh.insert(new.clone()))
+        {
+            return Err("native.metadata.identityRegenerationUnsafe".into());
+        }
         let original = &source[span.clone()];
         let replacement = match original.as_bytes().first() {
             Some(b'\'') => format!("'{new}'"),
@@ -509,7 +594,11 @@ pub(crate) fn copy_identities(source: &str) -> Result<IdentityCopy, String> {
         }
     }
     // YAML tags can change the meaning of a scalar even after its token is replaced.
-    if inspect(&output).tasks.len() != expected_tasks {
+    let tasks = inspect(&output).tasks;
+    if tasks.len() != expected_tasks
+        || (mode == IdentityMode::ConflictCopy
+            && tasks.iter().any(|task| !fresh.contains(&task.id)))
+    {
         return Err("native.metadata.identityRegenerationUnsafe".into());
     }
     Ok(IdentityCopy {
@@ -533,6 +622,14 @@ pub(crate) fn retarget_identity_links(
     source: &str,
     identities: &std::collections::HashMap<String, String>,
 ) -> String {
+    retarget_links(source, identities, false)
+}
+
+fn retarget_links(
+    source: &str,
+    identities: &std::collections::HashMap<String, String>,
+    require_literal_suffix: bool,
+) -> String {
     let mut edits = Vec::new();
     let body_offset = body_offset(source);
     for (event, range) in
@@ -551,7 +648,13 @@ pub(crate) fn retarget_identity_links(
         {
             let segment = &source[range.clone()];
             let needle = format!("]({dest_url})");
-            if let Some(offset) = segment.rfind(&needle) {
+            let offset = if require_literal_suffix {
+                // A decoded destination can match an unrelated substring in the link title.
+                segment.strip_suffix(&needle).map(str::len)
+            } else {
+                segment.rfind(&needle)
+            };
+            if let Some(offset) = offset {
                 let start = range.start + offset + 2 + "situate:".len();
                 edits.push((start..start + raw.len(), new.clone()));
             }
@@ -739,6 +842,40 @@ mod tests {
             &source,
             &source.replace(TASK, OTHER)
         ));
+    }
+
+    #[test]
+    fn conflict_copy_replaces_only_the_task_scalar_and_literal_self_link() {
+        let source = format!(
+            "\u{feff}---\r\nsituate-id: {FILE}\r\n---\r\n- [ ] Work <!-- {{label: situate-task-id, \"situate\\u002dtask-id\": '{TASK}'}} -->\r\n[Task](situate:{TASK}) [Document](situate:{FILE})\r\n`[Task](situate:{TASK})`\r\n[Escaped](situate&#58;{TASK} \"title ](situate:{TASK})\")\r\n"
+        );
+        let copy = regenerate_conflict_copy(&source, |id, _| {
+            assert_eq!(id, TASK);
+            Ok(Uuid::parse_str(OTHER).unwrap())
+        })
+        .unwrap();
+        assert_eq!(copy.identities, [(TASK.into(), OTHER.into())]);
+        assert_eq!(copy.source, source.replacen(TASK, OTHER, 2));
+    }
+
+    #[test]
+    fn conflict_copy_rejects_malformed_or_ambiguous_task_identities() {
+        for source in [
+            format!("- [ ] Work <!-- {{situate-task-id: {TASK}, situate-task-id: {OTHER}}} -->"),
+            format!(
+                "- [ ] Work <!-- situate-task-id: {TASK} --> <!-- situate-task-id: {OTHER} -->"
+            ),
+            format!(
+                "- [ ] One <!-- situate-task-id: {TASK} -->\n- [ ] Two <!-- situate-task-id: {TASK} -->"
+            ),
+            format!("- [ ] Work <!-- situate-task-id: {TASK}"),
+            "- [ ] Work <!-- situate-task-id: [broken -->".into(),
+        ] {
+            assert!(
+                regenerate_conflict_copy(&source, |_, _| Ok(Uuid::new_v4())).is_err(),
+                "{source}"
+            );
+        }
     }
 
     #[test]

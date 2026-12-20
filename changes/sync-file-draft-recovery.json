@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-file-draft-recovery",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Synchronization does not yet expose file draft recovery."
+}

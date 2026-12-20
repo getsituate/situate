@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "remember-restored-sync-account",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Use the verified sign-in when starting local pilot synchronization after a restore."
+}

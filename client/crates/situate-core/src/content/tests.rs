@@ -523,7 +523,7 @@ fn history_commit_failure_is_distinct_from_successful_target_write() {
     fs::write(temp.path().join("note.md"), "base\n").unwrap();
     let mut store = ContentStore::open(temp.path()).unwrap();
     let base = store.read_text("note.md").unwrap();
-    git_storage::FAIL_REF_SYNC.set(Some(1));
+    git_storage::FAIL_REF_SYNC.set(Some(0));
     assert!(matches!(
         store.save("note.md", &base, "saved\n").unwrap(),
         SaveOutcome::SavedHistoryFailed { .. }

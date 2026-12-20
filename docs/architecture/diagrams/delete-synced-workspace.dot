@@ -1,0 +1,20 @@
+digraph DeleteSyncedWorkspace {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  select [label="Select a synced workspace"];
+  review [label="Review what becomes unavailable\nNo local copy required"];
+  verify [label="Verify with a fresh email code"];
+  confirm [label="Delete the\nserver copy?", shape=diamond, margin="0.1,0.06"];
+  unchanged [label="Keep the server copy"];
+  request [label="Send the deletion request"];
+  deleted [label="Sync stops on all devices\nLocal copies remain", fillcolor="#eee7f9", color="#6232bc"];
+  unknown [label="Show that deletion\nis not confirmed"];
+
+  select -> review -> verify -> confirm;
+  confirm -> unchanged [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Cancel</TD></TR></TABLE>>];
+  confirm -> request [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Confirm</TD></TR></TABLE>>];
+  request -> deleted [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Service confirms</TD></TR></TABLE>>];
+  request -> unknown [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Outcome unclear</TD></TR></TABLE>>];
+}

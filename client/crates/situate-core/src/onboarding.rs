@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 use sha1collisiondetection::Sha1CD;
 use std::{collections::HashSet, path::Path};
 
-const FILE: &str = "native-onboarding.json";
+pub(crate) const FILE: &str = "native-onboarding.json";
 const INVALID: &str = "native.onboarding.storage.invalid";
 const FAILED: &str = "native.onboarding.storage.failed";
 const CONFLICT: &str = "native.onboarding.storage.conflict";
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -423,13 +423,35 @@ pub fn initial_record_json() -> Result<String, String> {
 }
 
 pub(crate) fn initialize_marker(marker: &cap_std::fs::Dir) -> std::io::Result<()> {
+    let bytes = encode(OnboardingRecord::default()).map_err(std::io::Error::other)?;
+    write_marker(marker, &bytes)
+}
+
+pub(crate) fn validate_portable_record(bytes: &[u8], scope: &str) -> std::io::Result<()> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    decode(bytes, scope)
+        .map(drop)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+pub(crate) fn restore_portable_marker(
+    marker: &cap_std::fs::Dir,
+    bytes: &[u8],
+    scope: &str,
+) -> std::io::Result<()> {
+    validate_portable_record(bytes, scope)?;
+    write_marker(marker, bytes)
+}
+
+fn write_marker(marker: &cap_std::fs::Dir, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(test)]
     use crate::workspaces::onboarding_tests::{Checkpoint, checkpoint};
     use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
     use cap_std::fs::OpenOptions;
     use std::io::Write;
 
-    let json = initial_record_json().map_err(std::io::Error::other)?;
     let mut options = OpenOptions::new();
     options
         .write(true)
@@ -439,7 +461,7 @@ pub(crate) fn initialize_marker(marker: &cap_std::fs::Dir) -> std::io::Result<()
     let mut file = marker.open_with(FILE, &options)?;
     #[cfg(test)]
     checkpoint(Checkpoint::ProgressWrite, marker)?;
-    file.write_all(json.as_bytes())?;
+    file.write_all(bytes)?;
     #[cfg(test)]
     checkpoint(Checkpoint::ProgressSync, marker)?;
     file.sync_all()

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "reconnect-paused-workspace",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Reconnecting a paused workspace is available only in the local development pilot."
+}

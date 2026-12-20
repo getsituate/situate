@@ -28,7 +28,7 @@ pub async fn localization_snapshot(
             });
         };
         super::workspaces::with_current(&app, window.label(), &scope, |location| {
-            snapshot(&app, location, &defaults)
+            snapshot(&app, location, &defaults, true)
         })
     })
     .await;
@@ -40,11 +40,12 @@ fn snapshot(
     app: &tauri::AppHandle,
     location: &Location,
     defaults: &Preferences,
+    persist_defaults: bool,
 ) -> Result<Snapshot, String> {
     if let Some(root) = super::files::local_root(app, location)? {
         let storage = Storage::open(&root)?;
         let writable = storage.writable();
-        let preferences = storage.snapshot(defaults, writable)?;
+        let preferences = storage.snapshot(defaults, persist_defaults && writable)?;
         return Ok(Snapshot {
             preferences,
             writable,
@@ -109,12 +110,12 @@ pub fn language(
     location: &Location,
 ) -> situate_core::localization::Language {
     let defaults = super::device_locale::preferences(app);
-    snapshot(app, location, &defaults).map_or(defaults.language, |s| s.preferences.language)
+    snapshot(app, location, &defaults, false).map_or(defaults.language, |s| s.preferences.language)
 }
 
 pub fn initialize(app: &tauri::AppHandle, location: &Location) {
     // A settings failure must not prevent access to the workspace's content.
-    let _ = snapshot(app, location, &super::device_locale::preferences(app));
+    let _ = snapshot(app, location, &super::device_locale::preferences(app), true);
 }
 
 pub fn watch(app: tauri::AppHandle) {

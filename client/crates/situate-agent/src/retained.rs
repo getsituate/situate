@@ -1,0 +1,143 @@
+use super::*;
+
+pub(super) async fn load_state<H: Host>(
+    host: &H,
+    context: ConversationContext,
+) -> Result<(State, bool), String> {
+    let (mut record, message_entry_ids) = persistence::project(&context)?;
+    if record.version != 2 {
+        return Err("native.ai.conversation.versionInvalid".into());
+    }
+    if let Some(runtime) = &mut record.runtime {
+        for event in &mut runtime.events {
+            if let Some(id) = event.data["resultEntryId"].as_str() {
+                let original = host
+                    .entry(id.to_owned())
+                    .await?
+                    .ok_or("native.ai.conversation.versionInvalid")?;
+                event.data["result"] = persistence::tool_result(&original.data["message"]);
+            }
+        }
+    }
+    let saved = record.clone();
+    let mut interrupted = false;
+    if let Some(runtime) = &mut record.runtime {
+        for run in &mut runtime.runs {
+            if run.state == "running" {
+                run.state = "interrupted".into();
+                interrupted = true;
+            }
+        }
+    }
+    let last_run = record.runtime.as_ref().and_then(|r| r.runs.last());
+    let state = State {
+        snapshot: Snapshot {
+            context_estimate: None,
+            phase: if last_run.is_some_and(|run| run.state != "completed") {
+                Phase::Interrupted
+            } else {
+                Phase::Idle
+            },
+            retained_run_id: last_run.map(|run| run.id.clone()),
+            reply_entry_id: context.metadata.reply_entry_id().map(str::to_owned),
+            action_id: last_run.map(|run| run.id.clone()),
+            message_entry_ids,
+            selected_entry_id: context.metadata.selected_entry_id.clone(),
+            history_before: context.next_before.clone(),
+            message_offset: context.message_offset,
+            event_offset: context.event_offset,
+            has_history: context.metadata.message_count > 0,
+            record,
+            error: None,
+            task_active: false,
+            position: 0,
+            partial_message: None,
+            activity_comment: String::new(),
+            question_busy: false,
+        },
+        cancel: CancellationToken::new(),
+        pending: None,
+        deferred: None,
+        cleanup_required: false,
+        title_epoch: 0,
+        older: context::OlderContext::from_projection(&context)?,
+        metadata: context.metadata,
+        saved,
+        batch: None,
+        resolved_inputs: Default::default(),
+        input_entry_ids: context
+            .entries
+            .iter()
+            .chain(context.active_entries.iter())
+            .filter_map(|entry| {
+                entry.data["input"]["id"]
+                    .as_str()
+                    .map(|id| (id.to_owned(), entry.id.clone()))
+            })
+            .collect(),
+        active_inputs: vec![],
+        draft_receipts: Default::default(),
+    };
+    Ok((state, interrupted))
+}
+
+pub(super) fn receipts(record: &ConversationRecord) -> impl Iterator<Item = (String, Value)> + '_ {
+    record
+        .runtime
+        .iter()
+        .flat_map(|runtime| &runtime.events)
+        .filter(|event| event.kind == "action_accepted")
+        .map(|event| (event.run_id.clone(), event.data["action"].clone()))
+}
+
+impl<H: Host> Owner<H> {
+    /// Update the existing subscription after another writer installs a newer
+    /// history. Reading past runs does not resume them or write recovery records.
+    pub async fn refresh_retained(&self) -> Result<(), String> {
+        self.host.validate_session()?;
+        let revision = self.state.lock().await.metadata.revision;
+        let Some(context) = self.host.load_after(revision).await? else {
+            return Ok(());
+        };
+        let (mut fresh, _) = load_state(self.host.as_ref(), context).await?;
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let mut state = self.state.lock().await;
+                self.host.validate_session()?;
+                if fresh.metadata.id != state.metadata.id {
+                    return Err("native.ai.conversation.invalidId".into());
+                }
+                if fresh.metadata.revision <= state.metadata.revision {
+                    return Ok(());
+                }
+                match self.quiescence_for(&state) {
+                    Quiescence::Active => (),
+                    Quiescence::CleanupRequired | Quiescence::PersistenceFailed => return Ok(()),
+                    Quiescence::Idle => {
+                        let mut accepted = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
+                        for (id, receipt) in receipts(&fresh.snapshot.record) {
+                            accepted.entry(id).or_insert(receipt);
+                        }
+                        let draft = actions::draft(&state.snapshot.record);
+                        if draft != actions::draft(&state.saved) {
+                            actions::set_draft(&mut fresh.snapshot.record, draft);
+                        }
+                        fresh.snapshot.position = state.snapshot.position;
+                        state.snapshot = fresh.snapshot;
+                        state.saved = fresh.saved;
+                        state.metadata = fresh.metadata;
+                        state.older = fresh.older;
+                        state.input_entry_ids = fresh.input_entry_ids;
+                        state.resolved_inputs.clear();
+                        self.publish(&mut state);
+                        return Ok(());
+                    }
+                }
+            }
+            changed.await;
+        }
+    }
+}
