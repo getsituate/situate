@@ -14,6 +14,15 @@ class HostedSmokeTest(unittest.TestCase):
         self.stack = smoke.Stack(directory, "sha256:" + "a" * 64)
         self.run = self.enterContext(patch.object(smoke.subprocess, "run"))
 
+    def test_sign_in_code_accepts_plain_and_explanatory_messages(self):
+        for text in ("012345", "Sign in\r\n\r\n012345\r\nValid for 10 minutes\r\n"):
+            self.assertEqual(smoke.sign_in_code(text), "012345")
+
+    def test_sign_in_code_rejects_missing_or_ambiguous_codes(self):
+        for text in ("", "1234567", "123456\n654321"):
+            with self.assertRaisesRegex(RuntimeError, "one six-digit code"):
+                smoke.sign_in_code(text)
+
     def test_refuses_unknown_commands_and_malformed_operands_before_launch(self):
         digest = self.stack.image
         for action, value in (("run", digest), ("image", "--help"), ("image", digest + "\n"),

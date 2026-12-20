@@ -45,6 +45,12 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def sign_in_code(text):
+    codes = [line for line in text.splitlines() if re.fullmatch(r"[0-9]{6}", line)]
+    require(len(codes) == 1, "Expected one six-digit code.")
+    return codes[0]
+
+
 def fixtures(directory):
     def openssl(*args):
         subprocess.run(["openssl", *args], cwd=directory, check=True, timeout=30,
@@ -242,8 +248,7 @@ class Stack:
         message = messages[0]
         require(message["From"]["Address"] == SENDER and [r["Address"] for r in message["To"]] == [EMAIL],
                 "Unexpected sign-in mail envelope.")
-        code = self.inbox("message/" + message["ID"])["Text"].strip()
-        require(re.fullmatch(r"[0-9]{6}", code), "Expected one six-digit code.")
+        code = sign_in_code(self.inbox("message/" + message["ID"])["Text"])
         device = {"deviceCredential": secrets.token_hex(32), "hostname": "smoke.test"}
         verified = self.account("verify-code", {**device, "email": EMAIL, "challengeId": challenge, "code": code})
         require(verified["kind"] == "creationRequired", "Expected a new account.")
