@@ -152,6 +152,47 @@ pub(super) fn recover(app: &tauri::AppHandle, inner: &mut Inner) -> Result<(), S
     Ok(())
 }
 
+fn admit_setup_update<T>(
+    mut acquire: impl FnMut() -> Result<Option<T>, String>,
+) -> Result<T, String> {
+    for attempt in 0..100 {
+        if attempt != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if let Some(update) = acquire()? {
+            return Ok(update);
+        }
+    }
+    Err(BUSY.into())
+}
+
+#[cfg(test)]
+#[test]
+fn setup_update_waits_only_for_readers_before_admission() {
+    let mut held = true;
+    let admitted = admit_setup_update(|| {
+        if std::mem::take(&mut held) {
+            return Ok(None);
+        }
+        Ok(Some("ready"))
+    });
+    assert_eq!(admitted.unwrap(), "ready");
+
+    let mut calls = 0;
+    let rejected = admit_setup_update::<()>(|| {
+        calls += 1;
+        Err(BUSY.into())
+    });
+    assert_eq!(rejected.unwrap_err(), BUSY);
+    assert_eq!(calls, 1);
+}
+
+#[cfg(test)]
+#[test]
+fn setup_update_rejects_a_persistently_held_workspace() {
+    assert_eq!(admit_setup_update::<()>(|| Ok(None)).unwrap_err(), BUSY);
+}
+
 #[tauri::command]
 pub async fn workspace_setup_update(
     app: tauri::AppHandle,
@@ -168,31 +209,38 @@ pub async fn workspace_setup_update(
         let operations = state
             .current_session(window.label(), &scope, cfg!(mobile))?
             .operations;
-        let _lease = operations.lock().map_err(|_| BUSY)?;
-        let mut inner = state.inner.lock().map_err(|_| FAILED)?;
-        let current = scoped_session(&inner.sessions, window.label(), &scope, cfg!(mobile))?;
-        if !Arc::ptr_eq(&operations, &current.operations)
-            || inner.error.is_some()
-            || !inner.ready
-            || state.quitting.load(Ordering::SeqCst)
-            || crate::lifecycle::quit_pending(&app)
-            || crate::recovery::admission_held(&app, Some(&scope))
-        {
-            return Err(BUSY.into());
-        }
-        let preparation = current.preparation.as_ref().ok_or(BUSY)?;
-        preparation.validate()?;
-        let location = current.location.clone();
-        let from = setup_root(&app, &location)?;
-        let selected = inner
-            .parents
-            .get(&parent)
-            .ok_or("native.workspace.parent.chooseAgain")?;
-        let folder = root(&app, selected)?;
-        if folder.canonicalize().map_err(|_| FAILED)? != folder {
-            return Err(FAILED.into());
-        }
-        let to = folder.join(&name);
+        let (_lease, mut inner, location, from, folder, to) = admit_setup_update(|| {
+            let lease = operations.lock().map_err(|_| BUSY)?;
+            let inner = state.inner.lock().map_err(|_| FAILED)?;
+            let current = scoped_session(&inner.sessions, window.label(), &scope, cfg!(mobile))?;
+            if !Arc::ptr_eq(&operations, &current.operations)
+                || inner.error.is_some()
+                || !inner.ready
+                || state.quitting.load(Ordering::SeqCst)
+                || crate::lifecycle::quit_pending(&app)
+                || crate::recovery::admission_held(&app, Some(&scope))
+            {
+                return Err(BUSY.into());
+            }
+            let preparation = current.preparation.as_ref().ok_or(BUSY)?;
+            preparation.validate()?;
+            let location = current.location.clone();
+            let from = setup_root(&app, &location)?;
+            let selected = inner
+                .parents
+                .get(&parent)
+                .ok_or("native.workspace.parent.chooseAgain")?;
+            let folder = root(&app, selected)?;
+            if folder.canonicalize().map_err(|_| FAILED)? != folder {
+                return Err(FAILED.into());
+            }
+            let to = folder.join(&name);
+            // Background readers retain the old path. Release both locks so they can finish.
+            if to != from && Arc::strong_count(preparation) != 1 {
+                return Ok(None);
+            }
+            Ok(Some((lease, inner, location, from, folder, to)))
+        })?;
         if to == from {
             appearance::Storage::open(&from)?.update(accent, revision.as_deref())?;
             return Ok(scope);
@@ -209,7 +257,7 @@ pub async fn workspace_setup_update(
             return Err("native.workspace.move.assigned".into());
         }
         crate::ai::ensure_idle(&app, &scope)?;
-        if Arc::strong_count(preparation) != 1 || crate::dictation::active(&app, &scope) {
+        if crate::dictation::active(&app, &scope) {
             return Err(BUSY.into());
         }
         let mut pending = SetupMove::plan(&location, &target, &from, accent, revision)?;
