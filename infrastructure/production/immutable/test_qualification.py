@@ -1,6 +1,6 @@
 import importlib.util
 import io
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from email.message import Message
 from urllib.error import HTTPError
 from pathlib import Path
@@ -33,6 +33,18 @@ class QualificationTest(unittest.TestCase):
                 opener.open.return_value = io.BytesIO(body)
                 with self.assertRaisesRegex(ValueError, 'Invalid provider instance ID'):
                     enrollment.instance_id()
+
+    def test_instance_query_does_not_start_enrollment(self):
+        output = io.StringIO()
+        with patch.object(enrollment, 'main') as serve, patch.object(enrollment, 'instance_id', return_value='42'), \
+                redirect_stdout(output):
+            enrollment.cli(['--instance-id'])
+            self.assertEqual(output.getvalue(), '42\n')
+            with self.assertRaises(SystemExit):
+                enrollment.cli(['--instance-id', 'other'])
+            serve.assert_not_called()
+            enrollment.cli([])
+            serve.assert_called_once_with()
 
     def test_enrollment_pins_only_the_verified_key(self):
         host = object.__new__(rehearsal.Host)

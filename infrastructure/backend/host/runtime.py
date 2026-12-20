@@ -3,6 +3,7 @@
 import base64
 import hashlib
 from http.client import HTTPException, HTTPSConnection
+from ipaddress import IPv4Network
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,9 @@ PRIVATE = ROOT / "private"
 GATE = Path("/run/situate-backend")
 CA = ROOT / "tls/caddy/pki/authorities/local/root.crt"
 PROJECT = "situate-backend"
+INGRESS = IPv4Network("172.30.94.0/29")
+GATEWAY_IP = str(INGRESS[2])
+BACKEND_IP = str(INGRESS[3])
 ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root"}
 HEX = r"[0-9a-f]{64}"
 
@@ -80,8 +84,7 @@ def binding(volume):
     mounted(volume)
     host_key = Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().split()
     require(host_key[0] == "ssh-ed25519" and run("uname", "-m") == "x86_64", "Unexpected host.")
-    server_id = run("curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "5",
-                    "http://169.254.169.254/hetzner/v1/metadata/instance-id")
+    server_id = run("/usr/bin/python3", "-I", HERE.parent / "host-enrollment.py", "--instance-id", timeout=10)
     require(matches(server_id, r"[1-9][0-9]{0,14}"), "Invalid instance ID.")
     return dict(project_id=(PRIVATE / "project-id").read_text().strip(),
                 server_id=server_id, volume_id=volume, storage_mount=str(ROOT),
@@ -271,8 +274,8 @@ class Stack:
             actual = json.loads(run("docker", "network", "inspect", network))[0]
             require(actual["Internal"] and set(actual["Containers"]) == {m["Id"] for m in members},
                     "Unexpected private network membership.")
-        require(app["NetworkSettings"]["Networks"][ingress]["IPAddress"] == "172.30.94.3"
-                and gateway["NetworkSettings"]["Networks"][ingress]["IPAddress"] == "172.30.94.2",
+        require(app["NetworkSettings"]["Networks"][ingress]["IPAddress"] == BACKEND_IP
+                and gateway["NetworkSettings"]["Networks"][ingress]["IPAddress"] == GATEWAY_IP,
                 "Unexpected ingress route.")
         self.ready()
         return app["Id"], store(pg)

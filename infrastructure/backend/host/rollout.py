@@ -105,7 +105,7 @@ def prepare(volume):
     pf.require((rt.PRIVATE / "sync.pub").read_bytes().strip() != (rt.PRIVATE / "rollout.pub").read_bytes().strip(),
                "Tunnel and rollout keys must differ.")
     hosted = rt.PRIVATE / "hosted.json"
-    pf.require(pf.parse_json(hosted.read_bytes())["trusted_peer"] == "172.30.94.2",
+    pf.require(pf.parse_json(hosted.read_bytes())["trusted_peer"] == rt.GATEWAY_IP,
                "Unexpected trusted ingress.")
     rt.runtime_keys()
     os.chown(hosted, 65532, 65532)

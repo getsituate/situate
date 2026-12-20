@@ -286,6 +286,16 @@ class RolloutTest(unittest.TestCase):
 
 
 class RuntimeTest(unittest.TestCase):
+    def test_binding_uses_the_installed_enrollment_identity_probe(self):
+        with patch.object(rt, "mounted"), patch.object(Path, "read_text", side_effect=[
+            "ssh-ed25519 " + "A" * 68, "project", "ssh-ed25519 " + "A" * 68,
+        ]), patch.object(rt, "run", side_effect=["x86_64", "42", "x86_64", "invalid"]) as run:
+            self.assertEqual(rt.binding("12")["server_id"], "42")
+            run.assert_called_with("/usr/bin/python3", "-I", rt.HERE.parent / "host-enrollment.py",
+                                   "--instance-id", timeout=10)
+            with self.assertRaisesRegex(Refusal, "instance ID"):
+                rt.binding("12")
+
     def test_external_keys_are_private_distinct_and_never_regenerated(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(rt, "PRIVATE", Path(directory)):
             path = rt.PRIVATE / "keys.json"

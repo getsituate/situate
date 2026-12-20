@@ -5,6 +5,7 @@ import hmac
 import http.server
 import json
 import re
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -62,5 +63,14 @@ def main():
     token_path.unlink(missing_ok=True)
 
 
+def cli(args):
+    if args == ['--instance-id']:
+        print(instance_id())
+    elif not args:
+        main()
+    else:
+        raise SystemExit('Expected no arguments or --instance-id.')
+
+
 if __name__ == '__main__':
-    main()
+    cli(sys.argv[1:])
