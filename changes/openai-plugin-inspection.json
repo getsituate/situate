@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "openai-plugin-inspection",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "openai-plugin-inspection",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Chat with OpenAI-compatible servers",
+          "paragraphs": [
+            "Fixed a problem that could cause OpenAI-compatible servers to reject a chat before the first reply, even when you weren’t using plugins."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "openai-plugin-inspection",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Chat mit OpenAI-kompatiblen Servern",
+          "paragraphs": [
+            "Ein Fehler wurde behoben, durch den OpenAI-kompatible Server einen Chat schon vor der ersten Antwort ablehnen konnten, selbst wenn du keine Plugins verwendet hast."
+          ]
+        }
+      ]
+    }
+  }
+}

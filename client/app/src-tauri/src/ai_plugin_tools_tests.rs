@@ -244,27 +244,27 @@ fn source_structure_operations_are_advertised_only_in_development() {
             .iter()
             .find(|tool| tool["name"] == "inspect_plugin")
             .unwrap();
-        let variants = inspect["parameters"]["anyOf"].as_array().unwrap();
-        assert_eq!(
-            variants
-                .iter()
-                .any(|variant| variant["properties"]["operation"]["const"] == "restoreSource"),
-            expected && cfg!(target_os = "macos")
-        );
+        let schema = &inspect["parameters"];
+        assert_eq!(schema["required"], json!(["operation"]));
+        assert_eq!(schema["additionalProperties"], false);
+        let fields = &schema["properties"];
+        let operations = fields["operation"]["enum"].as_array().unwrap();
+        for operation in ["list", "files", "validate", "read"] {
+            assert!(operations.contains(&json!(operation)));
+        }
+        assert_eq!(fields["pluginId"]["maxLength"], 64);
+        assert_eq!(fields["path"]["maxLength"], 512);
+        assert_eq!(fields.get("destination").is_some(), expected);
         for operation in ["create", "mkdir", "remove", "rename", "capture"] {
-            assert_eq!(
-                variants
-                    .iter()
-                    .any(|variant| variant["properties"]["operation"]["const"] == operation),
-                expected
-            );
+            assert_eq!(operations.contains(&json!(operation)), expected);
             assert!(is_source_operation(&json!({"operation":operation})));
         }
-        assert!(
-            !variants
-                .iter()
-                .any(|variant| variant["properties"]["operation"]["const"] == "write")
-        );
+        assert!(!operations.contains(&json!("write")));
+        let restore = expected && cfg!(target_os = "macos");
+        assert_eq!(operations.contains(&json!("restoreSource")), restore);
+        for field in ["incarnation", "revision", "expectedRevision"] {
+            assert_eq!(fields.get(field).is_some(), restore);
+        }
     }
 }
 
