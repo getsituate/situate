@@ -178,7 +178,7 @@ test("device activation must match this installation, package and enabled revisi
     verifyUpgradeWorkspace(root, upgradeNoteBefore, { profile });
   verifyUpgradeWorkspace(root, upgradeNoteBefore, {
     profile: parent,
-    predecessor: true,
+    legacyWorkspace: true,
   });
   assert.throws(() => verify(), /Expected values|ENOENT/);
   const marker = join(root, ".situate");

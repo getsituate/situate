@@ -85,6 +85,29 @@ export function materializeUpgradeWorkspace(parent) {
   return root;
 }
 
+export function writeUpgradeRegistry(registry, workspace) {
+  // A folder without the predecessor's local registration is a copy, not
+  // evidence that the user enabled its plugin on this installation.
+  const handle = realpathSync(workspace);
+  writeFileSync(
+    registry,
+    JSON.stringify({
+      version: 1,
+      known: [
+        {
+          id: `path:${handle}`,
+          name: upgradeWorkspaceName,
+          handle,
+          display: handle,
+          kind: "path",
+        },
+      ],
+      restore: [],
+    }),
+    { flag: "wx", mode: 0o600 },
+  );
+}
+
 function retainedBytes(root, relative) {
   const path = join(root, relative);
   assert.equal(
@@ -218,13 +241,13 @@ export function upgradeTranscripts(root, profile) {
 export function verifyUpgradeWorkspace(
   root,
   expectedNote,
-  { profile, predecessor } = {},
+  { profile, legacyWorkspace = false } = {},
 ) {
   assert(
     retainedBytes(root, upgradeNote).equals(Buffer.from(expectedNote)),
     "Upgrade note differs from the expected saved content",
   );
-  const upgraded = profile && !predecessor;
+  const upgraded = profile && !legacyWorkspace;
   if (upgraded) {
     const metadata = JSON.parse(
       retainedBytes(root, ".situate/migrations.json"),
@@ -282,7 +305,7 @@ export function verifyUpgradeWorkspace(
     );
   }
   const legacy = lstatSync(join(root, pluginState), { throwIfNoEntry: false });
-  if (profile && !predecessor)
+  if (upgraded)
     assert(!legacy, "Activation remained in the portable workspace");
   const state = JSON.parse(
     legacy || !profile

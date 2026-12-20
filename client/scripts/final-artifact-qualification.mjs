@@ -43,6 +43,7 @@ import {
   upgradeWorkspaceName,
   verifyUpgradeDraft,
   verifyUpgradeWorkspace,
+  writeUpgradeRegistry,
 } from "./upgrade-workspace-fixture.mjs";
 import { upgradeWorkspaceJourney } from "./upgrade-workspace-journey.mjs";
 import { observeUpdater } from "./qualification-updater-observation.mjs";
@@ -123,6 +124,23 @@ export function captureQualificationDeviceState({ home, identifier, uid }) {
       { flag: "wx", mode: 0o600 },
     );
   }
+  function prepareUpgradeWorkspace(parent, version) {
+    const profile = join(home, application);
+    const root = materializeUpgradeWorkspace(parent);
+    const legacy = compareVersions(version, "2026.12.50") < 0;
+    if (!legacy) {
+      parents(join(application, "workspaces-v1.json"));
+      writeUpgradeRegistry(join(profile, "workspaces-v1.json"), root);
+    }
+    return {
+      root,
+      verify: (note, predecessorActive) =>
+        verifyUpgradeWorkspace(root, note, {
+          profile,
+          legacyWorkspace: legacy && predecessorActive,
+        }),
+    };
+  }
   function verifyAnalyticsDisabled() {
     parents(join(application, "analytics-v1.json"));
     const stat = lstatSync(analytics);
@@ -196,6 +214,7 @@ export function captureQualificationDeviceState({ home, identifier, uid }) {
   return {
     archiveCandidateDeviceState,
     disableAnalytics,
+    prepareUpgradeWorkspace,
     verifyAnalyticsDisabled,
   };
 }
@@ -707,11 +726,19 @@ function createNativeQualificationHost(
     await execute("spctl", ["--assess", "--type", "execute", app], options);
     await execute("xcrun", ["stapler", "validate", app], options);
     deviceState.disableAnalytics();
+    const workspace =
+      updater && defaultProfile
+        ? deviceState.prepareUpgradeWorkspace(
+            join(stateRoot, "workspace"),
+            artifact.version,
+          )
+        : undefined;
     await launch(
       true,
       undefined,
       configuration.account.mode === "ephemeral-host",
     );
+    return workspace;
   }
   async function actions(items, phase, onPending) {
     for (const original of items) {
@@ -979,31 +1006,22 @@ function createNativeQualificationHost(
           await startProviderPhase();
           rmSync(app, { recursive: true });
           const previous = configuration.predecessor;
+          stateRoot = join(owned, "predecessor-state");
+          seedWorkspace();
           predecessorStartedAt = Date.now();
-          await installDmg(previous.directory, previous.manifest.artifacts[0], {
-            updater: true,
-          });
+          const workspace = await installDmg(
+            previous.directory,
+            previous.manifest.artifacts[0],
+            { updater: true },
+          );
           assert(
             (await processPath(pid)).startsWith(`${app}/Contents/MacOS/`),
             "Predecessor must launch from the writable installed bundle",
           );
-          stateRoot = join(owned, "predecessor-state");
-          seedWorkspace();
-          if (defaultProfile) {
-            const root = materializeUpgradeWorkspace(
-              join(stateRoot, "workspace"),
-            );
-            const profile = join(
-              configuration.account.home,
-              "Library",
-              "Application Support",
-              identifier,
-            );
+          if (workspace) {
+            const { root } = workspace;
             const verify = (expected) =>
-              verifyUpgradeWorkspace(root, expected, {
-                profile,
-                predecessor: predecessorActive,
-              });
+              workspace.verify(expected, predecessorActive);
             upgrade = upgradeWorkspaceJourney({
               // v2026.11.38 starts idle updates directly and offers force after failed preparation.
               legacyRestartFlow:
