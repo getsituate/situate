@@ -65,6 +65,12 @@ Reconnecting the same device replaces its previous listener. Otherwise, when ful
 
 To diagnose frequent reconnects, compare `sync_listener_opened` and `sync_listener_closed` with `sync_listener_replaced` (including its `duplicate` flag), `sync_listener_deferred` and `sync_listener_attempts_limited`. The `active` count tracks registered listeners, not all open sockets. HTTP 200 confirms only that the stream opened. If `sync_listener_check_failed` appears, the service could not verify the affected sessions and drops those listeners. This does not roll back a committed publication.
 
+### Preview verification emails
+
+With a standalone Mailpit SMTP listener on `127.0.0.1:1025`, run `cargo run --locked --example preview_emails -- 1025` from `services/backend`. Substitute the local SMTP port if it differs. Use a capture-only instance without forwarding. The example sends all four messages to `reader@example.test` with synthetic codes. It does not create an account or contact the synchronization service.
+
+Open each message in Mailpit and compare the HTML, text and HTML Check results against [the email client support tiers](../../docs/architecture/09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc). The default score includes clients outside those tiers.
+
 ### Deliver codes to a real inbox
 
 For an intentional delivery test, set `SITUATE_SYNC_LOCAL_SMTP_FILE` to the absolute path of a private JSON file when launching `./dev.sh` or `local-stack.sh`. Keep the file outside the repository with mode `0600`. It must contain these fields:

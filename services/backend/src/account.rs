@@ -4,6 +4,7 @@
 
 mod account_deletion;
 mod deletion;
+mod email;
 mod restart;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
@@ -20,6 +21,8 @@ fn a_code_keeps_leading_zeroes_and_rejects_biased_draws() {
 }
 
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use email::CodeEmail;
 
 use hmac::{Hmac, KeyInit, Mac};
 use postgres::Transaction;

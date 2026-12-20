@@ -92,6 +92,9 @@
 |link:09-architecture-decisions/ADR-0035-wake-sync-with-server-sent-events.adoc[ADR-0035]
 |Wake open workspaces through one server-sent events stream per device session and retain periodic checks.
 |Accepted; <<synchronization-service-deployment,Deployment and state>>
+|link:09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc[ADR-0036]
+|Support transactional email across mail clients with three tiers and a plain text alternative.
+|Accepted; <<synchronization-service-deployment,Deployment and state>>
 |===
 
 :architecture-repository-root: ../..
@@ -156,6 +159,8 @@ include::09-architecture-decisions/ADR-0033-use-hpke-for-sync-device-grants.adoc
 include::09-architecture-decisions/ADR-0034-store-portable-workspace-records.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0035-wake-sync-with-server-sent-events.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

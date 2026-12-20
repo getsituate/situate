@@ -43,8 +43,11 @@ mail_code() {
       message="$(http --fail "$mail_url/api/v1/message/$id")"
       code="$(jq -er --arg email "$email" '
         select(.From.Address == "sync@example.test" and [.To[].Address] == [$email])
-        | .Text | scan("(?<![0-9])[0-9]{6}(?![0-9])")' <<< "$message" 2>/dev/null)" ||
-        die 'Could not extract the code from Mailpit.'
+        | (.Text | scan("(?<![0-9])[0-9]{6}(?![0-9])")) as $code
+        | select(.HTML | contains(">" + $code + "<"))
+        | select(any(.Inline[]; .ContentID == "header@situate" and .ContentType == "image/png"))
+        | $code' <<< "$message" 2>/dev/null)" ||
+        die 'Expected matching text and HTML codes and an inline header in Mailpit.'
       [[ "$code" =~ ^[0-9]{6}$ ]] || die 'Expected one six-digit code in the Mailpit message.'
       printf '%s\n' "$code"
       return

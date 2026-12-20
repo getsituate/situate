@@ -1,12 +1,9 @@
 use std::{collections::HashSet, fs::File, io::Read, path::Path, time::Duration};
 
-use lettre::{
-    Address, Message, SmtpTransport, Transport,
-    message::{Mailbox, header::ContentType},
-};
+use lettre::{Address, SmtpTransport, Transport};
 use serde::Deserialize;
 use situate_backend::{
-    account::{DeliveryFailed, MailDelivery, Secret},
+    account::{CodeEmail, DeliveryFailed, MailDelivery, Secret},
     hosted_accounts::{HostedSmtp, HostedSmtpConfig},
 };
 use situate_sync_protocol::canonical_account_email;
@@ -163,24 +160,29 @@ impl Mailpit {
                 .build(),
         )
     }
+
+    fn send(&self, email: &str, code: &Secret, purpose: CodeEmail) -> Result<(), DeliveryFailed> {
+        let message = purpose.message(
+            "sync@example.test".parse().expect("valid fixed sender"),
+            email.parse().map_err(|_| DeliveryFailed)?,
+            code.expose(),
+        )?;
+        self.0.send(&message).map_err(|_| DeliveryFailed)?;
+        Ok(())
+    }
 }
 
 impl MailDelivery for Mailpit {
     fn deliver(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
-        let message = code_message(email, code.expose(), "Situate sign-in code")?;
-        self.0.send(&message).map_err(|_| DeliveryFailed)?;
-        Ok(())
+        self.send(email, code, CodeEmail::SignIn)
     }
 
     fn deliver_restart(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
-        let message = code_message(email, code.expose(), "Situate sync restart code")?;
-        self.0.send(&message).map_err(|_| DeliveryFailed)?;
-        Ok(())
+        self.send(email, code, CodeEmail::Restart)
     }
+
     fn deliver_deletion(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
-        let message = code_message(email, code.expose(), "Situate synced copy deletion code")?;
-        self.0.send(&message).map_err(|_| DeliveryFailed)?;
-        Ok(())
+        self.send(email, code, CodeEmail::DeleteCopy)
     }
 
     fn deliver_account_deletion(
@@ -188,21 +190,8 @@ impl MailDelivery for Mailpit {
         email: &str,
         code: &Secret,
     ) -> Result<(), DeliveryFailed> {
-        let message = code_message(email, code.expose(), "Situate account deletion code")?;
-        self.0.send(&message).map_err(|_| DeliveryFailed)?;
-        Ok(())
+        self.send(email, code, CodeEmail::DeleteAccount)
     }
-}
-
-fn code_message(email: &str, code: &str, subject: &str) -> Result<Message, DeliveryFailed> {
-    let address = email.parse().map_err(|_| DeliveryFailed)?;
-    Message::builder()
-        .from("sync@example.test".parse().expect("valid fixed sender"))
-        .to(Mailbox::new(None, address))
-        .subject(subject)
-        .header(ContentType::TEXT_PLAIN)
-        .body(code.to_owned())
-        .map_err(|_| DeliveryFailed)
 }
 
 #[cfg(test)]
@@ -238,27 +227,5 @@ mod tests {
         config["recipients"] = serde_json::json!([]);
         save(&config);
         assert!(LocalMail::relay(path.path()).is_err());
-    }
-
-    #[test]
-    fn mail_capture_preserves_the_recipient_and_the_plain_text_code() {
-        let subject = "Situate sync restart code";
-        let Ok(message) = code_message("user@signup.example.test", "012345", subject) else {
-            panic!("valid message was rejected");
-        };
-        assert_eq!(
-            message.envelope().from().unwrap().to_string(),
-            "sync@example.test"
-        );
-        assert_eq!(message.envelope().to().len(), 1);
-        assert_eq!(
-            message.envelope().to()[0].to_string(),
-            "user@signup.example.test"
-        );
-        let formatted = String::from_utf8(message.formatted()).unwrap();
-        let (headers, body) = formatted.split_once("\r\n\r\n").unwrap();
-        assert!(headers.contains("Subject: Situate sync restart code"));
-        assert!(headers.contains("Content-Type: text/plain"));
-        assert_eq!(body.trim_end(), "012345");
     }
 }

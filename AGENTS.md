@@ -23,6 +23,7 @@ Situate is developed as a public, open-source project. Treat every tracked file,
 - Write repository documentation, requirements, code, comments, tests, examples, agent instructions, and commit messages in English. Product translation catalogs are the exception: their values use the catalog's language. Keep supplied UI copy and user-facing errors in the central localization catalogs rather than inline in code.
 - Use English names for new files and directories. Preserve stable requirement IDs, external identifiers, URLs, proper names, and legally required notices.
 - Do not introduce instructions that switch repository content to another language. Conversation language may follow the user's preference.
+- For synchronization service emails, follow [ADR-0036](docs/architecture/09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc) for client support, plain text alternatives and Mailpit checks.
 
 ## Privacy and security
 
