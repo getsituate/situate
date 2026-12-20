@@ -32,24 +32,6 @@ pub(crate) fn export_verified_ordinary_objects(
     private_staging: &Path,
     max_pack_bytes: u64,
 ) -> io::Result<LocalPack> {
-    export_verified_range(
-        source,
-        objects,
-        roots,
-        private_staging,
-        max_pack_bytes,
-        None,
-    )
-}
-
-pub(crate) fn export_verified_range(
-    source: &Repository,
-    objects: &[Oid],
-    roots: &[[u8; 20]],
-    private_staging: &Path,
-    max_pack_bytes: u64,
-    prefix: Option<&MaterializedPack>,
-) -> io::Result<LocalPack> {
     if source.is_shallow() || source.object_format() != ObjectFormat::Sha1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -64,13 +46,7 @@ pub(crate) fn export_verified_range(
     if objects.len() > limits.objects as usize {
         return Err(pack_object_limit());
     }
-    let graph = read_graph(&database, objects)?;
-    let empty = VerifiedGraph::default();
-    let prefix = prefix
-        .map(MaterializedPack::verified_graph)
-        .transpose()?
-        .unwrap_or(&empty);
-    graph.verify(roots, prefix)?;
+    read_graph(&database, objects)?.verify(roots)?;
     write_pack(&database, objects, private_staging, limits)
 }
 

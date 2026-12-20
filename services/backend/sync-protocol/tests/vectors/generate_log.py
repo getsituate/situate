@@ -89,7 +89,7 @@ def main():
     manifest = unit("manifest", revision, b"M", 0, 0)
     chunk1 = unit("chunk1", revision, b"A", 1, 0)
     chunk2 = unit("chunk2", revision, b"B", 1, 256)
-    head = [revision, manifest, [chunk1, chunk2]]
+    head = [revision, manifest, [chunk1, chunk2], None, b"\x11" * 20]
     publication = [1, genesis_hash, actor, b"G" * 32, 4, [head]]
     pub_hash = entry_vector("publication", publication)
     emit("publish", encode([1, scope, 4, [signed(publication), []]]))
@@ -117,7 +117,7 @@ def main():
 
     next_revision = b"S" * 32
     manifest2 = unit("manifest2", next_revision, b"N", 0, 0)
-    next_head = [next_revision, manifest2, [chunk2]]
+    next_head = [next_revision, manifest2, [chunk2], head[4], b"\x22" * 20]
     second = [2, pub_hash, actor, b"O" * 32, 4, [next_head]]
     entry_vector("second", second)
 
@@ -125,7 +125,7 @@ def main():
     wrong_kind = unit("wrong_kind_unit", revision, b"Y", 1, 0)
     wrong_epoch = unit("wrong_epoch_unit", revision, b"Z", 0, 0, epoch=2)
     for name, ref in (("wrong_origin", wrong_origin), ("wrong_kind", wrong_kind), ("wrong_epoch", wrong_epoch)):
-        emit(name, encode(signed([*publication[:5], [[revision, ref, []]]])))
+        emit(name, encode(signed([*publication[:5], [[revision, ref, [], *head[3:]]]])))
 
     bad = {
         "unknown_kind": [*genesis[:4], 255, genesis[5]],
@@ -135,15 +135,16 @@ def main():
         "genesis_counter": [1, *genesis[1:]],
         "publication_null_parent": [1, None, *publication[2:]],
         "publication_zero_counter": [0, *publication[1:]],
-        "head_unordered": [*publication[:5], [[revision, manifest, [chunk2, chunk1]]]],
-        "head_duplicate": [*publication[:5], [[revision, manifest, [chunk1, chunk1]]]],
-        "head_overlap": [*publication[:5], [[revision, manifest, [manifest]]]],
+        "legacy_head": [*publication[:5], [head[:3]]],
+        "head_unordered": [*publication[:5], [[revision, manifest, [chunk2, chunk1], *head[3:]]]],
+        "head_duplicate": [*publication[:5], [[revision, manifest, [chunk1, chunk1], *head[3:]]]],
+        "head_overlap": [*publication[:5], [[revision, manifest, [manifest], *head[3:]]]],
         "signed_gap": [3, *second[1:]],
         "signed_fork": [2, genesis_hash, *second[2:]],
         "signed_duplicate_operation": [*second[:3], publication[3], *second[4:]],
-        "signed_duplicate_revision": [*second[:5], [[revision, manifest2, []]]],
-        "signed_payload_as_manifest": [*second[:5], [[next_revision, chunk1, []]]],
-        "signed_changed_payload": [*second[:5], [[next_revision, manifest2, [[chunk1[0], chunk1[1], bytes(32)]]]]],
+        "signed_duplicate_revision": [*second[:5], [[revision, manifest2, [], *next_head[3:]]]],
+        "signed_payload_as_manifest": [*second[:5], [[next_revision, chunk1, [], *next_head[3:]]]],
+        "signed_changed_payload": [*second[:5], [[next_revision, manifest2, [[chunk1[0], chunk1[1], bytes(32)]], *next_head[3:]]]],
         "signed_wrong_actor": [*second[:2], old_copy, *second[3:]],
         "signed_wrong_genesis_actor": [*genesis[:2], old_copy, *genesis[3:]],
         "signed_same_copy_restart": [*genesis[:5], [creator, record_hash, [copy, *restart[1:]]]],
@@ -172,7 +173,7 @@ def main():
     emit("trailing_entry", wire + b"\xf6")
     emit("trailing_record", encode(record) + b"\xf6")
     emit("short_attachment", encode([record, ct[:-1]]))
-    body_prefix = encode(publication)[:-len(encode([chunk1, chunk2]))]
+    body_prefix = encode(publication)[:-len(encode(head[2:])) + 1]
     emit("huge_head_count", b"\x82" + body_prefix + b"\x9b" + b"\xff" * 8 + encode(bytes(64)))
 
 

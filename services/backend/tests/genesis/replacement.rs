@@ -87,7 +87,14 @@ fn recovery_pages_recheck_publication_evidence_behind_later_replacements() {
         transition: Transition::Publication {
             counter: NonZeroU64::new(3).unwrap(),
             previous: log.tip().1,
-            head: Head::new(revision, manifest.reference, vec![copy.payload.reference]).unwrap(),
+            head: Head::new(
+                revision,
+                manifest.reference,
+                vec![copy.payload.reference],
+                Some([1; 20]),
+                [2; 20],
+            )
+            .unwrap(),
         },
     });
     assert_eq!(
@@ -221,7 +228,14 @@ fn full_stale_replacement_receipts_do_not_block_committed_transitions() {
         transition: Transition::Publication {
             counter: NonZeroU64::new(4).unwrap(),
             previous: entry.hash(&copy.scope),
-            head: Head::new(revision, manifest.reference, vec![copy.payload.reference]).unwrap(),
+            head: Head::new(
+                revision,
+                manifest.reference,
+                vec![copy.payload.reference],
+                Some([1; 20]),
+                [2; 20],
+            )
+            .unwrap(),
         },
     });
     assert_eq!(
@@ -399,7 +413,14 @@ fn replacement_replay_and_exact_retry_survive_reopen_and_mixed_transitions() {
         transition: Transition::Publication {
             counter: NonZeroU64::new(log.tip().0 + 1).unwrap(),
             previous: log.tip().1,
-            head: Head::new(revision, manifest.reference, vec![copy.payload.reference]).unwrap(),
+            head: Head::new(
+                revision,
+                manifest.reference,
+                vec![copy.payload.reference],
+                Some([1; 20]),
+                [2; 20],
+            )
+            .unwrap(),
         },
     });
     copy.stage(&mut store, &owner, &manifest);

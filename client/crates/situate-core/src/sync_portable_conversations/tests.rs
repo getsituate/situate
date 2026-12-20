@@ -657,7 +657,7 @@ fn stream_and_git_keep_distinct_images_beyond_the_inline_bundle_limit() {
     #[cfg(target_os = "macos")]
     let trees = ChatTrees::default();
     #[cfg(target_os = "macos")]
-    trees.snapshot(&storage, 1 << 20).unwrap();
+    trees.git_snapshot(&storage, 1 << 20).unwrap();
     fs::remove_file(
         source
             .marker
@@ -666,7 +666,7 @@ fn stream_and_git_keep_distinct_images_beyond_the_inline_bundle_limit() {
     .unwrap();
     assert!(capture_stream(&storage, io::sink(), 1 << 20).is_err());
     #[cfg(target_os = "macos")]
-    assert!(trees.snapshot(&storage, 1 << 20).is_err());
+    assert!(trees.git_snapshot(&storage, 1 << 20).is_err());
 }
 
 #[test]

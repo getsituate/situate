@@ -11,16 +11,6 @@ fn select(
     GitHistoryReader::open(workspace)?.select_git_history_with_basis(stage, basis)
 }
 
-fn extension(selection: &GitHistorySelection, previous: &GitHistoryRoots) -> Vec<u8> {
-    let GitPackExtension::AddedObjects(mut pack) = selection.export_after(previous, LIMIT).unwrap()
-    else {
-        panic!("expected a Git range");
-    };
-    let mut bytes = Vec::new();
-    pack.read_to_end(&mut bytes).unwrap();
-    bytes
-}
-
 #[test]
 fn local_artifacts_do_not_invalidate_verified_objects_or_become_refs() {
     let (root, mut store) = fixture(&[("note.md", "old")]);
@@ -133,8 +123,11 @@ fn returning_reader_visits_only_the_suffix_and_keeps_each_selection_independent(
     store.record_external_changes().unwrap();
     let edit = capture(&mut basis);
     assert_eq!(VISITS.get(), 1);
-    let added = extension(&edit, first.roots());
-    assert_eq!(&added[8..12], &1u32.to_be_bytes());
+    let review = Repository::init_bare(stage.path().join("review")).unwrap();
+    let added = edit
+        .stage_workspace_files(&review, Some(first.roots()))
+        .unwrap();
+    assert_eq!(added, &[edit.roots().active]);
     store.create_text("next.md", "new").unwrap();
     let current = capture(&mut basis);
     assert_eq!(VISITS.get(), 1);
@@ -142,20 +135,22 @@ fn returning_reader_visits_only_the_suffix_and_keeps_each_selection_independent(
         .unwrap()
         .select_git_history(stage.path())
         .unwrap();
-    assert_eq!(
-        extension(&current, edit.roots()),
-        extension(&full, edit.roots())
-    );
-    assert_eq!(
-        extension(&current, first.roots()),
-        extension(&full, first.roots())
-    );
+    for prior in [edit.roots(), first.roots()] {
+        assert_eq!(
+            current.stage_workspace_files(&review, Some(prior)).unwrap(),
+            full.stage_workspace_files(&review, Some(prior)).unwrap()
+        );
+    }
     let staged = stage_local_history(current.export(LIMIT).unwrap(), stage.path(), LIMIT).unwrap();
     assert_eq!(
         staged.repository().head().unwrap().target(),
         Some(current.roots().active)
     );
-    assert_eq!(extension(&edit, first.roots()), added);
+    assert_eq!(
+        edit.stage_workspace_files(&review, Some(first.roots()))
+            .unwrap(),
+        added
+    );
 }
 
 #[test]
@@ -203,11 +198,13 @@ fn loose_history_reuses_the_prefix_beyond_a_network_pack() {
     assert_eq!(HASH_READS.get(), 3);
     assert_eq!(edit.range.ids.len(), initial.range.ids.len() + 3);
     assert!(edit.range.ids.starts_with(&initial.range.ids));
-    // The single-pack profile still cannot carry the whole closure.
-    assert!(matches!(
-        edit.export_after(initial.roots(), LIMIT),
-        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::FileTooLarge
-    ));
+    let review = Repository::init_bare(staging.path().join("review")).unwrap();
+    assert_eq!(
+        edit.stage_workspace_files(&review, Some(initial.roots()))
+            .unwrap()
+            .len(),
+        3
+    );
     let hex = old.to_string();
     let loose = store
         .repo
@@ -372,10 +369,7 @@ fn rollback_and_object_directory_replacement_require_fresh_validation() {
     fs::write(workspace.path().join("note.md"), "first").unwrap();
     let rollback = capture(&mut basis);
     assert_eq!(VISITS.get(), 1);
-    assert!(matches!(
-        rollback.export_after(later.roots(), LIMIT).unwrap(),
-        GitPackExtension::NeedsFullPack
-    ));
+    assert!(!rollback.contains_file_tip(later.roots().active));
     let objects = store.repo.path().join("objects");
     let previous = store.repo.path().join("previous-objects");
     fs::rename(&objects, &previous).unwrap();

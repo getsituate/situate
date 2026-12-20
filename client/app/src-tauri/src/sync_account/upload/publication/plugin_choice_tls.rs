@@ -6,20 +6,7 @@ async fn accept_update(
     s: &Scenario,
     previous: &SignedEntry,
 ) -> (SignedEntry, Units) {
-    let mut uploaded = Vec::new();
-    for _ in 0..2 {
-        let packet = receive_packet(tls).await;
-        let put = StagedUnitRequest::decode(&packet).unwrap();
-        let StagedUnitRequest::Put { scope, id, bytes } = put else {
-            panic!("expected upload")
-        };
-        assert_eq!(scope, s.scope);
-        let unit = UnitRef::new(id, bytes.len(), Sha256::digest(bytes).into()).unwrap();
-        release_packet(tls, Some(&put.encode_reference(unit).unwrap())).await;
-        uploaded.push((unit, bytes.to_vec()));
-    }
-    let packet = receive_packet(tls).await;
-    let submitted = PublicationRequest::decode(&packet).unwrap();
+    let (submitted, uploaded) = receive_publication(tls, s.scope).await;
     let entry = submitted.entry().unwrap();
     let receipt = EntryReceipt::Committed {
         entry_hash: entry.hash(&s.scope),
@@ -41,9 +28,10 @@ async fn accept_update(
         panic!("expected publication")
     };
     assert_eq!(*base, previous.hash(&s.scope));
-    assert_eq!(head.manifest(), &uploaded[0].0);
-    assert!(head.git_target().is_some());
-    uploaded.reverse();
+    let Transition::Publication { head: prior, .. } = &previous.body().transition else {
+        panic!("expected prior publication")
+    };
+    assert_eq!(head.git_base(), Some(prior.git_target()));
     (entry.clone(), uploaded)
 }
 
@@ -85,18 +73,6 @@ enum Fork {
     IncomingSource,
 }
 
-fn checkpoint_archive(device: &Source, root: &std::path::Path) {
-    let snapshot = situate_core::workspace_history::WorkspaceSnapshot::capture_known(
-        root,
-        device.authorization.workspace_id(),
-        device.data.path(),
-        device.authorization.chat_trees(),
-    )
-    .unwrap();
-    let (_, files) = device.authorization.file_context();
-    crate::files::test_editor_store(&files, |store| store.record_workspace(&snapshot).unwrap());
-}
-
 async fn exchange_fork(fork: Fork) {
     let keep_local = matches!(fork, Fork::LocalSource);
     let mut s = Scenario::new(false);
@@ -110,7 +86,7 @@ async fn exchange_fork(fork: Fork) {
         crate::workspaces::sync_capture_tests::seed_chat_archive(
             &Storage::open(&root, "archive").unwrap(),
         );
-        checkpoint_archive(&source, &root);
+        checkpoint_workspace(&source, &root);
     }
     if matches!(fork, Fork::Turns) {
         let storage = Storage::open(&root, "writer").unwrap();
@@ -123,7 +99,7 @@ async fn exchange_fork(fork: Fork) {
         storage
             .append_conversation_entries("planning", 0, &[initial], Some("shared"))
             .unwrap();
-        checkpoint_archive(&source, &root);
+        checkpoint_workspace(&source, &root);
     }
     let peer = source.copy_with_edits(|_| ());
     let other = peer.root.path().canonicalize().unwrap();
@@ -134,7 +110,7 @@ async fn exchange_fork(fork: Fork) {
             ConversationDevice::prepare(&other, peer.data.path()).unwrap(),
         ]
     });
-    let (first, original) = capture_revision(&s, &source, None, 10, true);
+    let (first, original) = GitChain::new(&s).capture(&s, &source, 10);
     s.prefix = Some(first.clone());
 
     let pki = tempfile::tempdir().unwrap();
@@ -212,7 +188,7 @@ async fn exchange_fork(fork: Fork) {
             storage
                 .append_conversation_entries("greeting", chat.revision, &[entry], Some(&id))
                 .unwrap();
-            checkpoint_archive(&peer, &other);
+            checkpoint_workspace(&peer, &other);
             let checkpoint = start.elapsed();
             let mut writer = TestPoll::default();
             let (result, (next, uploaded)) = tokio::join!(run(1, &mut writer, true), async {
@@ -300,7 +276,7 @@ async fn exchange_fork(fork: Fork) {
                 storage.mark_reply_read("planning", "entry-a-1-9").unwrap();
             }
             readers.push(storage);
-            checkpoint_archive(device, path);
+            checkpoint_workspace(device, path);
         }
         None
     } else if matches!(fork, Fork::Files) {
@@ -335,7 +311,7 @@ async fn exchange_fork(fork: Fork) {
     });
     if matches!(fork, Fork::Turns) {
         assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
-        checkpoint_archive(&source, &root);
+        checkpoint_workspace(&source, &root);
         let (result, ()) = tokio::join!(run(0, &mut review, false), async {
             s.identify(&mut tls).await;
             s.send_log(&mut tls, Some(&second)).await;
@@ -361,7 +337,7 @@ async fn exchange_fork(fork: Fork) {
             retained(&mut tls, s.scope, &missing, true).await;
         });
         assert!(matches!(result.unwrap(), Exchange::ReadsIntegrated));
-        checkpoint_archive(&peer, &other);
+        checkpoint_workspace(&peer, &other);
         let (result, ()) = tokio::join!(run(1, &mut receiver, false), async {
             s.identify(&mut tls).await;
             send_publication_log(&mut tls, &s, &[&second, &third]).await;
@@ -397,7 +373,7 @@ async fn exchange_fork(fork: Fork) {
         readers[1]
             .mark_reply_read("planning", "entry-a-2-9")
             .unwrap();
-        checkpoint_archive(&peer, &other);
+        checkpoint_workspace(&peer, &other);
         let (result, (fourth, receipts)) = tokio::join!(run(1, &mut receiver, true), async {
             s.identify(&mut tls).await;
             send_publication_log(&mut tls, &s, &[&second, &third]).await;
@@ -417,7 +393,7 @@ async fn exchange_fork(fork: Fork) {
             });
             if first_check {
                 assert!(matches!(result.unwrap(), Exchange::ReadsIntegrated));
-                checkpoint_archive(&source, &root);
+                checkpoint_workspace(&source, &root);
             } else {
                 assert!(matches!(result.unwrap(), Exchange::Unchanged));
             }

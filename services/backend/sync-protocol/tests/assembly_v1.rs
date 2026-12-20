@@ -6,10 +6,8 @@ use std::num::NonZeroU64;
 
 use ring::signature::Ed25519KeyPair;
 use sha2::{Digest as _, Sha256};
-use situate_sync_protocol::assembly::{
-    AssemblyError, AuthenticatedInventory, Descriptor, compress_segment,
-};
-use situate_sync_protocol::manifest::{Chunk, Export, Manifest, ManifestPolicy, Payload, Segment};
+use situate_sync_protocol::assembly::{AssemblyError, AuthenticatedInventory};
+use situate_sync_protocol::manifest::{Chunk, Manifest, ManifestPolicy, Payload};
 use situate_sync_protocol::{
     EntryBody, Error, Head, RecoveryRecord, Scope, SealedUnit, SignedEntry, Transition,
     UnitPosition, UnitRef, VerifiedLog, seal,
@@ -25,7 +23,6 @@ const POLICY: ManifestPolicy<'static> = ManifestPolicy {
     max_ref_name_bytes: 0,
     max_payload_bytes: 128,
     allows_retained_ref: &|_| false,
-    supported_exports: &[(256, 24)],
 };
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -54,18 +51,13 @@ fn genesis() -> VerifiedLog {
     .unwrap()
 }
 
-fn publish(log: &mut VerifiedLog, pack: Payload, export: Option<Payload>) -> SealedUnit {
-    publish_target(log, pack, export, None)
+fn publish(log: &mut VerifiedLog, pack: Payload) -> SealedUnit {
+    publish_target(log, vec![pack], [5; 20])
 }
 
-fn publish_target(
-    log: &mut VerifiedLog,
-    pack: Payload,
-    export: Option<Payload>,
-    target: Option<[u8; 20]>,
-) -> SealedUnit {
-    let mut refs: Vec<_> = std::iter::once(&pack)
-        .chain(export.iter())
+fn publish_target(log: &mut VerifiedLog, packs: Vec<Payload>, target: [u8; 20]) -> SealedUnit {
+    let mut refs: Vec<_> = packs
+        .iter()
         .flat_map(|payload| payload.chunks.iter().map(|chunk| chunk.unit))
         .collect();
     refs.sort_unstable_by_key(|unit| unit.id);
@@ -74,16 +66,7 @@ fn publish_target(
         parent: None,
         active: [5; 20],
         retained: vec![],
-        packs: vec![pack],
-        exports: export
-            .into_iter()
-            .map(|payload| Export {
-                format: 256,
-                version: 24,
-                id: [6; 32],
-                payload,
-            })
-            .collect(),
+        packs,
     };
     let sealed = seal(
         log.scope(),
@@ -94,10 +77,7 @@ fn publish_target(
         &manifest.encode(&POLICY).unwrap(),
     )
     .unwrap();
-    let mut head = Head::new(REVISION, sealed.reference, refs).unwrap();
-    if let Some(target) = target {
-        head = head.with_git_range(None, target).unwrap();
-    }
+    let head = Head::new(REVISION, sealed.reference, refs, None, target).unwrap();
     let entry = EntryBody {
         actor: log.creator().device,
         operation: [7; 32],
@@ -125,7 +105,6 @@ fn payload(units: &[SealedUnit], plaintext: &[u8]) -> Payload {
             .map(|unit| Chunk {
                 origin: REVISION,
                 unit: unit.reference,
-                segment: None,
             })
             .collect(),
     }
@@ -147,124 +126,62 @@ fn pack_units(scope: &Scope) -> [SealedUnit; 2] {
 }
 
 #[test]
-fn git_range_requires_the_signed_workspace_commit_and_no_separate_exports() {
-    use situate_sync_protocol::manifest::ManifestError;
-    for (target, mixed) in [([5; 20], false), ([6; 20], false), ([5; 20], true)] {
-        let mut log = genesis();
-        let pack = payload(&pack_units(log.scope()), PACK_BYTES);
-        let export = mixed.then(|| {
-            let unit = seal(
-                log.scope(),
-                EPOCH,
-                &KEY,
-                REVISION,
-                UnitPosition::Payload(2),
-                b"notes",
-            )
-            .unwrap();
-            payload(&[unit], b"notes")
-        });
-        let unit = publish_target(&mut log, pack, export, Some(target));
-        let result =
-            Manifest::open_current(&log.manifest_head().unwrap(), &KEY, &unit.bytes, &POLICY);
-        if mixed || target != [5; 20] {
-            assert_eq!(result, Err(ManifestError::HeadMismatch));
-        } else {
-            assert_eq!(result.unwrap().active, target);
-        }
-    }
+fn manifest_must_match_the_signed_workspace_commit() {
+    let mut log = genesis();
+    let pack = payload(&pack_units(log.scope()), PACK_BYTES);
+    let unit = publish_target(&mut log, vec![pack], [6; 20]);
+    assert_eq!(
+        Manifest::open_current(&log.manifest_head().unwrap(), &KEY, &unit.bytes, &POLICY),
+        Err(situate_sync_protocol::manifest::ManifestError::HeadMismatch)
+    );
 }
 
 #[test]
-fn opens_one_bounded_deflate_stream_and_rejects_trailing_or_excess_bytes() {
-    let body = [b'x'; 96];
-    let compressed = compress_segment(&body).unwrap();
-    assert!(compressed.len() < body.len());
-    for (length, trailing) in [(96, false), (96, true), (95, false)] {
-        let mut log = genesis();
-        let mut encoded = compressed.to_vec();
-        if trailing {
-            encoded.push(0);
-        }
-        let unit = seal(
-            log.scope(),
-            EPOCH,
-            &KEY,
-            REVISION,
-            UnitPosition::Payload(0),
-            &encoded,
-        )
-        .unwrap();
-        let mut pack = payload(std::slice::from_ref(&unit), &body[..length]);
-        pack.chunks[0].segment = Some(Segment {
-            position: 0,
-            byte_length: length,
-            digest: pack.digest,
-            deflated: true,
-        });
-        let manifest = publish(&mut log, pack, None);
-        let head = log.manifest_head().unwrap();
-        let inventory =
-            AuthenticatedInventory::open(&head, &KEY, &manifest.bytes, &POLICY).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let assembled = inventory.assemble(Descriptor::Pack(0), dir.path(), 128, |_| {
-            Ok(io::Cursor::new(&unit.bytes))
-        });
-        if length == 96 && !trailing {
-            let mut reader = inventory
-                .open_assembled(Descriptor::Pack(0), assembled.unwrap())
-                .unwrap();
-            let mut got = Vec::new();
-            reader.read_to_end(&mut got).unwrap();
-            assert_eq!(got, body);
-        } else {
-            assert!(matches!(assembled, Err(AssemblyError::LengthMismatch)));
-        }
-    }
-}
-
-#[test]
-fn assembles_pack_and_export_in_descriptor_order_into_private_handles() {
+fn assembles_packs_in_chunk_order_into_private_handles() {
     let mut log = genesis();
     let pack = pack_units(log.scope());
-    let export = [seal(
+    let second = [seal(
         log.scope(),
         EPOCH,
         &KEY,
         REVISION,
         UnitPosition::Payload(0),
-        b"export",
+        b"second",
     )
     .unwrap()];
-    let sealed = publish(
+    let sealed = publish_target(
         &mut log,
-        payload(&pack, PACK_BYTES),
-        Some(payload(&export, b"export")),
+        vec![payload(&pack, PACK_BYTES), payload(&second, b"second")],
+        [5; 20],
     );
     let context = log.manifest_head().unwrap();
     let inventory = AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for (selector, units, expected) in [
-        (Descriptor::Pack(0), pack.as_slice(), PACK_BYTES),
-        (
-            Descriptor::Export(0),
-            export.as_slice(),
-            b"export".as_slice(),
-        ),
+        (0, pack.as_slice(), PACK_BYTES),
+        (1, second.as_slice(), b"second".as_slice()),
     ] {
-        let mut next = 0;
-        let assembled = inventory
-            .assemble(selector, dir.path(), expected.len() as u64, |reference| {
-                let unit = &units[next];
-                next += 1;
-                assert_eq!(reference, &unit.reference);
-                #[cfg(unix)]
-                assert_eq!(dir.path().read_dir().unwrap().count(), 0);
-                Ok(unit.bytes.as_slice())
-            })
-            .unwrap();
-        assert_eq!(next, units.len());
-        let mut reader = inventory.open_assembled(selector, assembled).unwrap();
+        let assemble = || {
+            let mut next = 0;
+            let assembled = inventory
+                .assemble(selector, dir.path(), expected.len() as u64, |reference| {
+                    let unit = &units[next];
+                    next += 1;
+                    assert_eq!(reference, &unit.reference);
+                    #[cfg(unix)]
+                    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+                    Ok(unit.bytes.as_slice())
+                })
+                .unwrap();
+            assert_eq!(next, units.len());
+            assembled
+        };
+        assert!(matches!(
+            inventory.open_assembled_pack(1 - selector, assemble()),
+            Err(AssemblyError::DescriptorMismatch)
+        ));
+        let assembled = assemble();
+        let mut reader = inventory.open_assembled_pack(selector, assembled).unwrap();
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, expected);
@@ -274,32 +191,17 @@ fn assembles_pack_and_export_in_descriptor_order_into_private_handles() {
 }
 
 #[test]
-fn refuses_to_read_matching_bytes_as_a_different_descriptor_or_signed_head() {
+fn refuses_to_read_matching_bytes_under_a_different_signed_head() {
     let mut log = genesis();
     let pack = pack_units(log.scope());
-    let export = seal(
-        log.scope(),
-        EPOCH,
-        &KEY,
-        REVISION,
-        UnitPosition::Payload(0),
-        PACK_BYTES,
-    )
-    .unwrap();
-    let pack_descriptor = payload(&pack, PACK_BYTES);
-    let export_descriptor = payload(std::slice::from_ref(&export), PACK_BYTES);
-    assert_eq!(pack_descriptor.digest, export_descriptor.digest);
-    let sealed = publish(
-        &mut log,
-        pack_descriptor.clone(),
-        Some(export_descriptor.clone()),
-    );
+    let descriptor = payload(&pack, PACK_BYTES);
+    let sealed = publish(&mut log, descriptor.clone());
     let context = log.manifest_head().unwrap();
     let inventory = AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let assemble = || {
         inventory
-            .assemble(Descriptor::Pack(0), dir.path(), 128, |reference| {
+            .assemble(0, dir.path(), 128, |reference| {
                 Ok(pack
                     .iter()
                     .find(|unit| unit.reference == *reference)
@@ -309,15 +211,6 @@ fn refuses_to_read_matching_bytes_as_a_different_descriptor_or_signed_head() {
             })
             .unwrap()
     };
-    let export = inventory
-        .assemble(Descriptor::Export(0), dir.path(), 128, |_| {
-            Ok(export.bytes.as_slice())
-        })
-        .unwrap();
-    assert!(matches!(
-        inventory.open_assembled_pack(0, export),
-        Err(AssemblyError::DescriptorMismatch)
-    ));
     let mut verified = inventory.open_assembled_pack(0, assemble()).unwrap();
     assert_eq!(verified.byte_length(), 11);
     let mut bytes = Vec::new();
@@ -331,7 +224,7 @@ fn refuses_to_read_matching_bytes_as_a_different_descriptor_or_signed_head() {
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 
     let mut fork = genesis();
-    let fork_sealed = publish(&mut fork, pack_descriptor, Some(export_descriptor));
+    let fork_sealed = publish(&mut fork, descriptor);
     let fork_context = fork.manifest_head().unwrap();
     let fork_inventory =
         AuthenticatedInventory::open(&fork_context, &KEY, &fork_sealed.bytes, &POLICY).unwrap();
@@ -347,13 +240,13 @@ fn refuses_to_read_matching_bytes_as_a_different_descriptor_or_signed_head() {
 fn interrupted_incremental_assembly_never_returns_a_payload() {
     let mut log = genesis();
     let units = pack_units(log.scope());
-    let sealed = publish(&mut log, payload(&units, PACK_BYTES), None);
+    let sealed = publish(&mut log, payload(&units, PACK_BYTES));
     let context = log.manifest_head().unwrap();
     let inventory = AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let begin = || {
         inventory
-            .plan(Descriptor::Pack(0), PACK_BYTES.len() as u64)
+            .plan(0, PACK_BYTES.len() as u64)
             .unwrap()
             .begin(dir.path())
             .unwrap()
@@ -388,7 +281,7 @@ fn interrupted_incremental_assembly_never_returns_a_payload() {
 fn refuses_incomplete_swapped_modified_or_overlong_sealed_units() {
     let mut log = genesis();
     let units = pack_units(log.scope());
-    let sealed = publish(&mut log, payload(&units, PACK_BYTES), None);
+    let sealed = publish(&mut log, payload(&units, PACK_BYTES));
     let context = log.manifest_head().unwrap();
     let inventory = AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -413,15 +306,11 @@ fn refuses_incomplete_swapped_modified_or_overlong_sealed_units() {
         (&substitute.bytes, Error::UnitIdMismatch),
     ] {
         let mut offered = [first.bytes.as_slice(), last].into_iter();
-        let result = inventory.assemble(Descriptor::Pack(0), dir.path(), 128, |_| {
-            Ok(offered.next().unwrap())
-        });
+        let result = inventory.assemble(0, dir.path(), 128, |_| Ok(offered.next().unwrap()));
         assert!(matches!(result, Err(AssemblyError::Unit(error)) if error == expected));
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }
-    let result = inventory.assemble(Descriptor::Pack(0), dir.path(), 128, |_| {
-        Ok(second.bytes.as_slice())
-    });
+    let result = inventory.assemble(0, dir.path(), 128, |_| Ok(second.bytes.as_slice()));
     assert!(matches!(
         result,
         Err(AssemblyError::Unit(Error::InvalidLength))
@@ -436,7 +325,7 @@ fn refuses_incomplete_swapped_modified_or_overlong_sealed_units() {
         }
     }
     let consumed = Cell::new(0);
-    let result = inventory.assemble(Descriptor::Pack(0), dir.path(), 128, |_| {
+    let result = inventory.assemble(0, dir.path(), 128, |_| {
         Ok(Counting(
             first.bytes.as_slice().chain(io::repeat(0)),
             &consumed,
@@ -496,18 +385,12 @@ fn rejects_signed_units_with_wrong_scope_epoch_origin_kind_or_index() {
     ] {
         let mut log = genesis();
         let unit = seal(&scope, epoch, &KEY, origin, position, PACK_BYTES).unwrap();
-        let sealed = publish(
-            &mut log,
-            payload(std::slice::from_ref(&unit), PACK_BYTES),
-            None,
-        );
+        let sealed = publish(&mut log, payload(std::slice::from_ref(&unit), PACK_BYTES));
         let context = log.manifest_head().unwrap();
         let inventory =
             AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let result = inventory.assemble(Descriptor::Pack(0), dir.path(), 128, |_| {
-            Ok(unit.bytes.as_slice())
-        });
+        let result = inventory.assemble(0, dir.path(), 128, |_| Ok(unit.bytes.as_slice()));
         assert!(matches!(result, Err(AssemblyError::Unit(actual)) if actual == error));
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }
@@ -524,12 +407,12 @@ fn drops_private_output_on_final_length_digest_and_input_failures() {
         if wrong_hash {
             pack.digest = [0; 32];
         }
-        let sealed = publish(&mut log, pack, None);
+        let sealed = publish(&mut log, pack);
         let context = log.manifest_head().unwrap();
         let inventory =
             AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
         let mut offered = units.iter();
-        let result = inventory.assemble(Descriptor::Pack(0), dir.path(), 128, |_| {
+        let result = inventory.assemble(0, dir.path(), 128, |_| {
             Ok(offered.next().unwrap().bytes.as_slice())
         });
         if wrong_hash {
@@ -540,7 +423,7 @@ fn drops_private_output_on_final_length_digest_and_input_failures() {
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 
         let mut calls = 0;
-        let result = inventory.assemble(Descriptor::Pack(0), dir.path(), 128, |_| {
+        let result = inventory.assemble(0, dir.path(), 128, |_| {
             calls += 1;
             if calls == 1 {
                 Ok(units[0].bytes.as_slice())
@@ -559,7 +442,7 @@ fn drops_private_output_on_final_length_digest_and_input_failures() {
 fn refuses_over_budget_or_missing_descriptors_before_reading_any_units() {
     let mut log = genesis();
     let units = pack_units(log.scope());
-    let sealed = publish(&mut log, payload(&units, PACK_BYTES), None);
+    let sealed = publish(&mut log, payload(&units, PACK_BYTES));
     let context = log.manifest_head().unwrap();
     let inventory = AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -567,15 +450,15 @@ fn refuses_over_budget_or_missing_descriptors_before_reading_any_units() {
     let never_read =
         |_: &UnitRef| -> io::Result<io::Empty> { panic!("a unit was requested before preflight") };
     assert!(matches!(
-        inventory.assemble(Descriptor::Pack(0), &missing_dir, 10, never_read),
+        inventory.assemble(0, &missing_dir, 10, never_read),
         Err(AssemblyError::StagingLimit)
     ));
     assert!(matches!(
-        inventory.assemble(Descriptor::Export(0), &missing_dir, 128, never_read),
+        inventory.assemble(1, &missing_dir, 128, never_read),
         Err(AssemblyError::UnknownDescriptor)
     ));
     assert!(matches!(
-        inventory.assemble(Descriptor::Pack(0), &missing_dir, 128, never_read),
+        inventory.assemble(0, &missing_dir, 128, never_read),
         Err(AssemblyError::Staging(_))
     ));
 }

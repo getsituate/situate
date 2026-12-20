@@ -1,25 +1,13 @@
 use super::*;
 use crate::{
     ai_storage::Storage,
-    content::{Draft, portable_drafts},
+    content::{Draft, git_snapshot::tests::receive, portable_drafts},
     durable_storage::testing,
     plugins::{runtime, sources},
-    sync_git_snapshot::{
-        CapturedGitHistory, allows_retained_ref, stage_authenticated_history, stage_local_history,
-    },
-    sync_pack::PackPreflightLimits,
     sync_pin::{KeyRef, Pin, PinScope, PinStore},
     sync_portable_conversations as conversations, sync_portable_plugins as plugins,
 };
-use ring::signature::Ed25519KeyPair;
-use sha2::{Digest, Sha256};
-use situate_sync_protocol::{
-    EntryBody, Head, RecoveryRecord, Scope, SignedEntry, Transition, UnitPosition, VerifiedLog,
-    assembly::{AuthenticatedInventory, Descriptor},
-    manifest::{Chunk, Manifest, ManifestPolicy, Payload, RetainedRoot},
-    seal,
-};
-use std::{io::Write, num::NonZeroU64, os::unix::fs::PermissionsExt};
+use std::{num::NonZeroU64, os::unix::fs::PermissionsExt};
 
 const APP: &str = "2026.12.4";
 const IDENTITY: &str = include_str!("../fixtures/identity.fixture");
@@ -136,7 +124,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     let staged_domains = |path: &Path| {
         (
             stage_header(&capture_header(&sender).unwrap(), path, APP).unwrap(),
-            history(
+            receive(
                 store.capture_git_history(&sender, path, LIMIT).unwrap(),
                 history_stage.path(),
             ),
@@ -597,155 +585,4 @@ fn private_temp(parent: &Path) -> tempfile::TempDir {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent.canonicalize().unwrap())
         .unwrap()
-}
-
-fn history(capture: CapturedGitHistory, stage: &Path) -> ValidatedGitHistory {
-    let roots = capture.roots.clone();
-    let local = stage_local_history(capture, stage, LIMIT).unwrap();
-    let bytes = ordinary_pack(local.repository());
-    drop(local);
-    let mut log = VerifiedLog::from_genesis(
-        Scope::decode(&fixture("scope")).unwrap(),
-        fixture("genesis_key").try_into().unwrap(),
-        &SignedEntry::decode(&fixture("genesis")).unwrap(),
-        RecoveryRecord::decode(&fixture("record")).unwrap(),
-    )
-    .unwrap();
-    let epoch = NonZeroU64::MIN;
-    let key = [9; 32];
-    let revision = [10; 32];
-    let unit = seal(
-        log.scope(),
-        epoch,
-        &key,
-        revision,
-        UnitPosition::Payload(0),
-        &bytes,
-    )
-    .unwrap();
-    let manifest = Manifest {
-        revision,
-        parent: None,
-        active: roots.active.as_bytes().try_into().unwrap(),
-        retained: roots
-            .retained
-            .iter()
-            .map(|(name, oid)| RetainedRoot {
-                name: name.clone(),
-                commit: oid.as_bytes().try_into().unwrap(),
-            })
-            .collect(),
-        packs: vec![Payload {
-            byte_length: bytes.len() as u64,
-            digest: Sha256::digest(&bytes).into(),
-            chunks: vec![Chunk {
-                origin: revision,
-                unit: unit.reference,
-                segment: None,
-            }],
-        }],
-        exports: vec![],
-    };
-    let policy = ManifestPolicy {
-        max_manifest_bytes: 4096,
-        max_retained_refs: 1,
-        max_ref_name_bytes: 128,
-        max_payload_bytes: LIMIT,
-        allows_retained_ref: &allows_retained_ref,
-        supported_exports: &[],
-    };
-    let sealed = seal(
-        log.scope(),
-        epoch,
-        &key,
-        revision,
-        UnitPosition::Manifest,
-        &manifest.encode(&policy).unwrap(),
-    )
-    .unwrap();
-    let publication = EntryBody {
-        actor: log.creator().device,
-        operation: [7; 32],
-        transition: Transition::Publication {
-            counter: epoch,
-            previous: log.tip().1,
-            head: Head::new(revision, sealed.reference, vec![unit.reference]).unwrap(),
-        },
-    }
-    .sign(
-        log.scope(),
-        &Ed25519KeyPair::from_seed_unchecked(&[b'G'; 32]).unwrap(),
-    )
-    .unwrap();
-    log.replay_publication(&publication).unwrap();
-    let head = log.manifest_head().unwrap();
-    let inventory = AuthenticatedInventory::open(&head, &key, &sealed.bytes, &policy).unwrap();
-    let pack = inventory
-        .assemble(Descriptor::Pack(0), stage, LIMIT, |_| {
-            Ok(unit.bytes.as_slice())
-        })
-        .unwrap();
-    let pack = inventory.open_assembled_pack(0, pack).unwrap();
-    let _decoder = crate::sync_pack::decode_fixture();
-    stage_authenticated_history(
-        pack,
-        &roots,
-        PackPreflightLimits {
-            pack_bytes: LIMIT,
-            objects: 1024,
-            object_bytes: LIMIT,
-            inflated_bytes: LIMIT,
-        },
-        stage,
-    )
-    .unwrap()
-}
-
-fn ordinary_pack(repo: &git2::Repository) -> Vec<u8> {
-    // The local exporter can emit deltas; the network reader accepts ordinary entries only.
-    let db = repo.odb().unwrap();
-    let mut ids = Vec::new();
-    db.foreach(|id| {
-        ids.push(*id);
-        true
-    })
-    .unwrap();
-    ids.sort_unstable();
-    let mut pack = b"PACK\0\0\0\x02".to_vec();
-    pack.extend((ids.len() as u32).to_be_bytes());
-    for id in ids {
-        let object = db.read(id).unwrap();
-        let mut size = object.data().len();
-        let mut byte = (object.kind() as u8) << 4 | (size & 15) as u8;
-        size >>= 4;
-        while size > 0 {
-            pack.push(byte | 128);
-            byte = (size & 127) as u8;
-            size >>= 7;
-        }
-        pack.push(byte);
-        let mut stream = flate2::write::ZlibEncoder::new(&mut pack, flate2::Compression::fast());
-        stream.write_all(object.data()).unwrap();
-        stream.finish().unwrap();
-    }
-    let mut sha = sha1collisiondetection::Sha1CD::default();
-    sha.update(&pack);
-    pack.extend(sha.finalize_cd().unwrap());
-    pack
-}
-
-fn fixture(name: &str) -> Vec<u8> {
-    let encoded = include_str!(
-        "../../../../../../services/backend/sync-protocol/tests/vectors/manifest_v1.txt"
-    )
-    .lines()
-    .filter_map(|line| line.split_once(' '))
-    .find_map(|(key, value)| (key == name).then_some(value))
-    .unwrap();
-    let (pairs, remainder) = encoded.as_bytes().as_chunks::<2>();
-    assert!(remainder.is_empty());
-    pairs
-        .iter()
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect()
 }

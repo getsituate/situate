@@ -79,6 +79,8 @@ fn one_page_fits_the_largest_first_head_and_full_roster() {
         [0x54; 32],
         reference(0),
         (1..=MAX_PAYLOAD_REFS).map(reference).collect(),
+        Some([1; 20]),
+        [2; 20],
     )
     .unwrap();
     let publication = EntryBody {

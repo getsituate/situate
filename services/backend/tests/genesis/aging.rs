@@ -66,10 +66,7 @@ fn measure(incremental: bool) {
         refs.sort_by_key(|r| r.id);
         // Synthetic object IDs exercise the signed range, not client Git ancestry.
         let target: [u8; 20] = revision[..20].try_into().unwrap();
-        let head = Head::new(revision, manifest.reference, refs)
-            .unwrap()
-            .with_git_range(base, target)
-            .unwrap();
+        let head = Head::new(revision, manifest.reference, refs, base, target).unwrap();
         base = Some(target);
         fresh.push(manifest);
         let entry = copy.sign(EntryBody {

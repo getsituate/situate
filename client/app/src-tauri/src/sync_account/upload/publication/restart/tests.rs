@@ -5,9 +5,7 @@ use situate_sync_protocol::{GenesisAttachment, LocalRecoveryRecipient, create_re
 use uuid::Uuid;
 
 use super::*;
-use crate::sync_account::upload::{
-    ConversationExport, SealContext, WorkspaceRecords, seal_revision,
-};
+use crate::sync_account::upload::{OpenWorkspaceCapture, SealContext, open_workspace_tests};
 
 #[test]
 fn first_restart_head_and_ciphertext_reopen_without_an_exchange_publication() {
@@ -88,29 +86,24 @@ fn first_restart_head_and_ciphertext_reopen_without_an_exchange_publication() {
     let workspace = data.join("workspace");
     fs::create_dir_all(workspace.join(".situate")).unwrap();
     fs::write(workspace.join("Note.md"), "Staged before editing").unwrap();
+    open_workspace_tests::write_workspace_metadata(&workspace.join(".situate"));
+    let workspace = workspace.canonicalize().unwrap();
     let store = ContentStore::open(&workspace).unwrap();
-    let git = store
-        .capture_git_history(&workspace, data, 1024 * 1024)
+    let prepared = OpenWorkspaceCapture::observe(&workspace, "test-workspace", &store, data)
+        .unwrap()
+        .seal_workspace(
+            SealContext {
+                scope,
+                epoch: NonZeroU64::MIN,
+                content_key: &key,
+                revision: [10; 32],
+                parent: None,
+            },
+            data,
+            1024 * 1024,
+            None,
+        )
         .unwrap();
-    let prepared = seal_revision(
-        SealContext {
-            scope,
-            epoch: NonZeroU64::MIN,
-            content_key: &key,
-            revision: [10; 32],
-            parent: None,
-        },
-        git,
-        WorkspaceRecords {
-            header: b"header".to_vec(),
-            conversations: ConversationExport::empty_fixture(),
-            plugins: b"plugins".to_vec(),
-            file_drafts: b"drafts".to_vec(),
-        },
-        data,
-        1024 * 1024,
-    )
-    .unwrap();
     let offered = prepared.head.clone();
     stage
         .record_capture(pin, [11; 32], prepared, &signing)

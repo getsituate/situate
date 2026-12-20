@@ -592,8 +592,14 @@ fn competing_member_publications_preserve_receipts_and_signed_material() {
             transition: Transition::Publication {
                 counter: NonZeroU64::new(counter).unwrap(),
                 previous: pin,
-                head: Head::new(revision, manifest.reference, vec![copy.payload.reference])
-                    .unwrap(),
+                head: Head::new(
+                    revision,
+                    manifest.reference,
+                    vec![copy.payload.reference],
+                    Some([1; 20]),
+                    [seed; 20],
+                )
+                .unwrap(),
             },
         }
         .sign(&scope, &signer)

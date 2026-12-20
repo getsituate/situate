@@ -110,6 +110,7 @@ impl<'a> RestartSource<'a> {
         .map_err(RebindError::Capture)?;
         let domains = fingerprint::capture(&capture.snapshot);
         let prepared = capture
+            .snapshot
             .seal_workspace(
                 SealContext {
                     scope: Scope {

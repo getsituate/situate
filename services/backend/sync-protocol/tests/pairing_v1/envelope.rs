@@ -236,6 +236,8 @@ fn publish(log: &mut VerifiedLog, key: &Ed25519KeyPair) {
                 [counter; 32],
                 UnitRef::new([counter; 32], 256, [7; 32]).unwrap(),
                 vec![],
+                log.head().map(Head::git_target),
+                [counter; 20],
             )
             .unwrap(),
         },

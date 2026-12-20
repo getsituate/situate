@@ -21,6 +21,10 @@ const DIR: i32 = 0o040000;
 /// Returns the installed checkpoint, if any. Before reusing it for publication,
 /// compare its last parent and tree against the verified selection and owner records.
 pub fn local_tip(repo: &Repository) -> Result<Option<Oid>> {
+    Ok(local_checkpoint(repo)?.map(|(commit, _)| commit.id()))
+}
+
+fn local_checkpoint(repo: &Repository) -> Result<Option<(git2::Commit<'_>, [Oid; 4])>> {
     let dir = Dir::open_ambient_dir(repo.path(), ambient_authority())?;
     let id = repo.refname_to_id(LOCAL)?;
     let bytes = crate::content::read_file_bounded(&dir, LOCAL, 41)?.0;
@@ -32,36 +36,66 @@ pub fn local_tip(repo: &Repository) -> Result<Option<Oid>> {
         }
         return Ok(None);
     }
-    if bytes != format!("{id}\n").as_bytes()
-        || commit.message_bytes() != WORKSPACE_MESSAGE.as_bytes()
-        || commit.parent_count() == 0
-    {
+    if bytes != format!("{id}\n").as_bytes() {
         return Err(invalid());
     }
-    let files = commit.parent(commit.parent_count() - 1)?.tree()?;
+    let (_, owners) = verify_checkpoint(repo, &commit)?;
+    Ok(Some((commit, owners)))
+}
+
+// Creating a commit directly can freshen a tree in a read-only alternate.
+// The caller writes these bytes into its own object database.
+pub(crate) fn checkpoint_bytes(
+    repo: &Repository,
+    root: &Tree<'_>,
+    parents: &[&git2::Commit<'_>],
+) -> Result<git2::Buf> {
+    let author = Signature::now("Situate", "workspace@situate.invalid")?;
+    Ok(repo.commit_create_buffer(&author, &author, WORKSPACE_MESSAGE, root, parents)?)
+}
+
+pub(crate) fn verify_checkpoint(
+    repo: &Repository,
+    commit: &git2::Commit<'_>,
+) -> Result<(Oid, [Oid; 4])> {
+    if commit.message_bytes() != WORKSPACE_MESSAGE.as_bytes() || commit.parent_count() == 0 {
+        return Err(invalid());
+    }
+    let parent = commit.parent(commit.parent_count() - 1)?;
+    let files = parent.tree()?;
     let root = commit.tree()?;
-    let marker = repo.find_tree(root.get_name(".situate").ok_or_else(invalid)?.id())?;
-    for name in WORKSPACE_DIRS {
-        let entry = marker
-            .get_name(name)
-            .filter(|e| e.filemode_raw() == DIR)
-            .ok_or_else(invalid)?;
-        repo.find_tree(entry.id())?;
-    }
-    let original = files
-        .get_name(".situate")
-        .map(|entry| repo.find_tree(entry.id()))
-        .transpose()?;
+    let marker = |tree: &Tree<'_>| {
+        tree.get_name(".situate")
+            .map(|entry| {
+                if entry.filemode_raw() != DIR {
+                    return Err(invalid());
+                }
+                Ok(repo.find_tree(entry.id())?)
+            })
+            .transpose()
+    };
+    let metadata = marker(&root)?.ok_or_else(invalid)?;
+    let original = marker(&files)?;
     if root.len() != files.len() + usize::from(original.is_none())
-        || marker.len() != WORKSPACE_DIRS.len() + original.as_ref().map_or(0, Tree::len)
+        || metadata.len() != WORKSPACE_DIRS.len() + original.as_ref().map_or(0, Tree::len)
         || !same_entries(&files, &root, Some(".situate"))
-        || original
-            .as_ref()
-            .is_some_and(|tree| !same_entries(tree, &marker, None))
+        || original.as_ref().is_some_and(|tree| {
+            tree.iter()
+                .any(|entry| entry.name_bytes() != b"working-method.md")
+                || !same_entries(tree, &metadata, None)
+        })
     {
         return Err(invalid());
     }
-    Ok(Some(id))
+    let mut owners = [Oid::ZERO_SHA1; 4];
+    for (name, id) in WORKSPACE_DIRS.into_iter().zip(&mut owners) {
+        let entry = metadata
+            .get_name(name)
+            .filter(|entry| entry.filemode_raw() == DIR)
+            .ok_or_else(invalid)?;
+        *id = repo.find_tree(entry.id())?.id();
+    }
+    Ok((parent.id(), owners))
 }
 
 /// Pin the file tip before replacing the initial file-only main. A failure
@@ -271,10 +305,9 @@ impl WorkspaceSnapshot {
             return Err(ContentError::Busy);
         }
         let files = repo.find_commit(head)?;
-        let previous = local_tip(repo)?
-            .map(|id| repo.find_commit(id))
-            .transpose()?;
-        if let Some(old) = &previous
+        let checkpoint = local_checkpoint(repo)?;
+        if let Some((old, owners)) = &checkpoint
+            && *owners == self.owners
             && old.parent_id(old.parent_count() - 1)? == head
             && old
                 .parent_ids()
@@ -283,17 +316,10 @@ impl WorkspaceSnapshot {
                 .take(self.sources.len())
                 .eq(self.sources.iter().copied().rev())
         {
-            let root = old.tree()?;
-            let marker = repo.find_tree(root.get_name(".situate").ok_or_else(invalid)?.id())?;
-            if WORKSPACE_DIRS
-                .into_iter()
-                .zip(self.owners)
-                .all(|(name, id)| marker.get_name(name).is_some_and(|e| e.id() == id))
-            {
-                git_storage::sync_controls(history)?;
-                return Ok(old.id());
-            }
+            git_storage::sync_controls(history)?;
+            return Ok(old.id());
         }
+        let previous = checkpoint.map(|(commit, _)| commit);
         let source = self.repo.odb()?;
         let target = repo.odb()?;
         #[cfg(target_os = "macos")]
@@ -329,14 +355,7 @@ impl WorkspaceSnapshot {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut parents: Vec<_> = previous.iter().chain(&resolved).collect();
         parents.push(&files);
-        let author = Signature::now("Situate", "workspace@situate.invalid")?;
-        let bytes = repo.commit_create_buffer(
-            &author,
-            &author,
-            WORKSPACE_MESSAGE,
-            &repo.find_tree(tree)?,
-            &parents,
-        )?;
+        let bytes = checkpoint_bytes(repo, &repo.find_tree(tree)?, &parents)?;
         let id = git_storage::write_object(repo, ObjectType::Commit, &bytes)?;
         git_storage::sync_loose_objects(history)?;
         advance(repo, history, head, previous.map(|old| old.id()), id)?;

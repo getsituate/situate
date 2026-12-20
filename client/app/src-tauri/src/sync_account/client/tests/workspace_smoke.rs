@@ -18,7 +18,9 @@ use uuid::Uuid;
 
 use super::*;
 use crate::sync_account::{
-    download::stage_member_revision,
+    download::{release, stage_member_revision, stage_verified_revision},
+    portable::PACK_LIMITS,
+    reconstruct::git::{GitWorkspace, roots},
     recovery::{
         RecoveryAttempt, RecoveryKeys, RecoveryTarget, coordinate as recover, reopen_member,
     },
@@ -166,6 +168,7 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
             workspace_id,
             a,
             BUDGET,
+            None,
         )
     };
     let interrupted = source.join(".situate/history.git/refs/heads/main.lock");
@@ -196,6 +199,7 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
     };
     assert!(creator.pin.scope == a_pin);
     let prepared = prepare(&creator).unwrap();
+    let initial_target = prepared.head.git_target();
     let entry = publish(
         a_records(),
         a,
@@ -260,6 +264,34 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
         let mut files = ContentStore::open(source).unwrap();
         files.create_text("Notes/Friday.md", UPDATE).unwrap();
     }
+    let base = {
+        let records = a_records()
+            .select_owner(scope, a_identity.device)
+            .await
+            .unwrap();
+        let base = stage_verified_revision(
+            &records,
+            a,
+            &owner.log,
+            pins.load().unwrap(),
+            owner.content_key(),
+            BUDGET,
+        )
+        .await
+        .unwrap();
+        release(&records, base.lease).await;
+        base
+    };
+    let private = tempfile::tempdir().unwrap();
+    let history = situate_core::sync_git_snapshot::workspace::stage(
+        base.packs,
+        &roots(&base.manifest).unwrap(),
+        &base.git_targets,
+        PACK_LIMITS,
+        private.path(),
+    )
+    .unwrap();
+    let git = GitWorkspace::open(history, None).unwrap();
     let next_revision = random_id();
     let prepared = prepare_closed_workspace(
         SealContext {
@@ -273,8 +305,10 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
         workspace_id,
         a,
         BUDGET,
+        Some((&base.manifest, &git)),
     )
     .unwrap();
+    assert_eq!(prepared.head.git_base(), Some(initial_target));
     let following = publish(
         a_records(),
         a,

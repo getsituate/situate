@@ -21,7 +21,7 @@ Uncontrolled modification or transfer of Git internals can damage a repository r
 External changes from other programs are detected and incorporated through local file reconciliation or the applicable transport, subject to conflict resolution.
 How a transport represents and retrieves changes must match its storage format; arbitrary external edits to the official encrypted representation are not assumed to be interoperable.
 <<adr-0031>> places all portable state in one Git tree. Clients merge divergent Git histories; the service orders publications by their exact predecessor. It sees published commit IDs but cannot decrypt the packs or verify Git ancestry.
-New macOS copies use the workspace commit for transfer. Each store writes <<adr-0034,portable records>> locally, even when synchronization is off. Existing server copies using the earlier <<adr-0015,export profile>> continue to exchange separate exports.
+Each store writes <<adr-0034,portable records>> locally, even when synchronization is off. The macOS client publishes the workspace commit and transfers its objects in encrypted Git packs.
 <<encrypted-git-synchronization>> describes how clients transfer and reconcile encrypted revisions.
 The <<synchronization-service-contract,service contract>> defines authorization and publication independently of workspace formats. The wire protocol, merge-aware integration and treatment of active internal state are separate design decisions.
 
@@ -44,7 +44,7 @@ The pilot does not back up server copies. A recovery key unlocks a published cop
 === Reconciling synchronized changes
 
 The target design merges non-conflicting Git changes automatically, except when plugin source revisions genuinely diverge under the same declared version.
-The user selects one revision even if a textual merge would be clean. The unselected revision remains in history. The macOS Git profile offers this <<review-synchronization-conflicts,source comparison>> for an inactive package when the client can verify the common history and isolate the source changes. The current manifest has no version field, so the comparison identifies revisions by their Git IDs.
+The user selects one revision even if a textual merge would be clean. The unselected revision remains in history. The macOS client offers this <<review-synchronization-conflicts,source comparison>> for an inactive package when the client can verify the common history and isolate the source changes. The current manifest has no version field, so the comparison identifies revisions by their Git IDs.
 A later return to the retained revision is a new checked change, not a reset of newer plugin data. Source selection is not automatic activation.
 See link:{strategy-requirements-root}/data/requirements/REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes[plugin source divergence].
 

@@ -71,21 +71,7 @@ pub(super) fn integrate(
             plan.apply(store).map_err(apply_error)?;
         }
         checkpoint.retain(store)?;
-        let initial = checkpoint.old == Cursor::default()
-            && checkpoint.history.is_some()
-            && incoming.domains.conversations == capture.snapshot.records.conversations.digest;
-        let upgrade = if initial {
-            capture
-                .snapshot
-                .records
-                .conversations
-                .snapshot()
-                .map(|chats| chats.git_fingerprint())
-                .transpose()?
-        } else {
-            None
-        };
-        checkpoint.integrate(incoming, upgrade)
+        checkpoint.integrate(incoming)
     })
 }
 
@@ -100,18 +86,11 @@ impl Checkpoint<'_> {
         Ok(())
     }
 
-    fn integrate(
-        &self,
-        incoming: Integrated,
-        upgrade: Option<[u8; 32]>,
-    ) -> Result<(), ExchangeError> {
+    fn integrate(&self, incoming: Integrated) -> Result<(), ExchangeError> {
         let mut next = self.old;
         next.integrate(incoming);
         next.offered = None;
         next.resolution = None;
-        if let Some(digest) = upgrade {
-            next.upgrade_chats(incoming, digest);
-        }
         Ok(self.cursor.save(next)?)
     }
 }

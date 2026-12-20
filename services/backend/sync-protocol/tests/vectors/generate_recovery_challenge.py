@@ -55,7 +55,7 @@ def main():
         record_hash = digest(16, record)
         genesis = signed([0, None, creator_id, b"I" * 32, 0,
                           [[creator_id, genesis_key, creator_hpke], record_hash, None]])
-        head = [b"R" * 32, [b"M" * 32, 100, b"B" * 32], []]
+        head = [b"R" * 32, [b"M" * 32, 100, b"B" * 32], [], None, b"T" * 20]
         publication = signed([1, digest(2, genesis), creator_id, b"P" * 32, 4, [head]])
         challenge = [b"C" * 32, 1700000300, digest(2, publication), 1, 1, record_hash, recipient]
         for name, value in (

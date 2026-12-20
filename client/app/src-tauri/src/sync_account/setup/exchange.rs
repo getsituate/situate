@@ -19,10 +19,7 @@ use super::{binding::OpenLinkedBinding, creator::lookup_creator_device_keys};
 use crate::{
     sync_account::{
         client::Vault,
-        download::{
-            DownloadError, DownloadPurpose, open_inventory, read_manifest_unit, release,
-            stage_inventory,
-        },
+        download::{DownloadError, open_inventory, read_manifest_unit},
         portable::MAX_STAGED_BYTES,
         recipient_keys,
         reconstruct::{DetachedWorkspace, ReconstructionError},
@@ -40,7 +37,6 @@ use crate::{
 
 mod apply;
 pub(super) mod cursor;
-mod file_history;
 pub(in crate::sync_account) mod fingerprint;
 pub(crate) mod runtime;
 mod verified;
@@ -192,7 +188,6 @@ pub(crate) struct Reconciliation {
     pub(crate) local_domains: situate_core::sync_reconciliation::OwnerStates,
     pub(crate) local_history: StagedPack,
     pub(in crate::sync_account) local_capture: WorkspaceCapture,
-    pub(in crate::sync_account) identical_owner_exports: bool,
     source_conflict: Option<situate_core::sync_portable_plugins::SourceConflict>,
 }
 
@@ -200,7 +195,6 @@ pub(crate) struct Reconciliation {
 struct Caches {
     events: Option<crate::sync_account::client::events::Subscription>,
     log: Option<verified::Cache>,
-    files: Option<file_history::Basis>,
     workspace: Option<workspace::Basis>,
     capture: CaptureBasis,
 }
@@ -446,7 +440,6 @@ async fn exchange_bound(
     if !check() {
         return Err(ExchangeError::Closed);
     }
-    poll.cache.capture.git_chats = state.git_chats;
     poll.cache.capture.recorded = !poll.manual;
     let capture = records
         .prepare_unlocked(|| {
@@ -484,36 +477,22 @@ async fn exchange_bound(
     let inventory = open_inventory(&context, &key.content_key, &bytes, MAX_STAGED_BYTES)
         .map_err(ExchangeError::Download)?;
     let local = fingerprint::capture(&capture.snapshot);
-    if state.git_chats && head.git_target().is_none() {
-        return Err(ExchangeError::ApplyInterrupted);
-    }
-    let mut git = None;
-    let incoming = if head.git_target().is_some() {
-        if let Some(known) = state
-            .integrated
-            .filter(|i| i.head == remote && i.domains == local)
-        {
-            known
-        } else {
-            let stage = workspace::stage(
-                &records,
-                data,
-                log,
-                pin,
-                &inventory,
-                poll.cache.workspace.take(),
-                &capture.snapshot.records.conversations,
-            )
-            .await?;
-            let incoming = stage.git.integrated(remote);
-            git = Some(stage);
-            incoming
-        }
+    let (incoming, git) = if let Some(known) = state.integrated.filter(|i| {
+        i.head == remote && i.domains == local && !state.can_publish_resolution(*i, local)
+    }) {
+        (known, None)
     } else {
-        Integrated {
-            head: remote,
-            domains: fingerprint::manifest(inventory.manifest())?,
-        }
+        let stage = workspace::stage(
+            &records,
+            data,
+            log,
+            pin,
+            &inventory,
+            poll.cache.workspace.take(),
+            &capture.snapshot.records.conversations,
+        )
+        .await?;
+        (stage.git.integrated(remote), Some(stage))
     };
     let source = session
         .authorization
@@ -585,12 +564,30 @@ async fn exchange_bound(
     {
         return Err(ExchangeError::ApplyInterrupted);
     }
-    if state.integrated != Some(incoming) && !state.can_publish_resolution(incoming, local) {
+    let publish_resolution = state.can_publish_resolution(incoming, local);
+    if state.integrated == Some(incoming) && local == incoming.domains && !publish_resolution {
+        if let Some(cache) = verified::Cache::retain(
+            verified::Owner {
+                cursor: state,
+                ..owner
+            },
+            member,
+        ) {
+            if PinStore::open(data, pin.scope)?.load()? != pin || cursor.load()? != state {
+                return Err(ExchangeError::Recovery(RecoveryError::PinMismatch));
+            }
+            if !check() {
+                return Err(ExchangeError::Closed);
+            }
+            poll.cache.log = Some(cache);
+        }
+        return Ok(Exchange::Unchanged);
+    }
+
+    let stage = git.ok_or(ExchangeError::ApplyInterrupted)?;
+    if state.integrated != Some(incoming) && !publish_resolution {
         let same_history = local.files == incoming.domains.files;
-        if local.reads != incoming.domains.reads
-            && incoming.domains.reads.is_some()
-            && let Some(stage) = &git
-        {
+        if local.reads != incoming.domains.reads && incoming.domains.reads.is_some() {
             let header = &stage.git.records.header;
             if situate_core::sync_portable_inventory::validate_header_identity(
                 header,
@@ -604,7 +601,7 @@ async fn exchange_bound(
                 header,
             )? {
                 apply::merge_reads(&session, binding, checkpoint(), &capture, plan)?;
-                poll.cache.workspace = git.and_then(workspace::Stage::retain);
+                poll.cache.workspace = stage.retain();
                 return Ok(Exchange::ReadsIntegrated);
             }
         }
@@ -617,7 +614,6 @@ async fn exchange_bound(
             && let Some(base) = state.integrated
             && base.domains.reads != incoming.domains.reads
             && base.head.precedes(incoming.head, log)
-            && let Some(stage) = &git
         {
             if situate_core::sync_portable_inventory::validate_header_identity(
                 &stage.git.records.header,
@@ -637,7 +633,7 @@ async fn exchange_bound(
                 &capture,
                 None,
             )?;
-            poll.cache.workspace = git.and_then(workspace::Stage::retain);
+            poll.cache.workspace = stage.retain();
             return Ok(if local == incoming.domains {
                 Exchange::Unchanged
             } else {
@@ -656,7 +652,6 @@ async fn exchange_bound(
                 conversations: local.conversations,
                 ..combined
             }) == local
-            && let Some(stage) = &git
             && let Some(chats) = capture.snapshot.records.conversations.snapshot()
             && let Some(plan) = chats.plan_change(
                 &stage.git.history,
@@ -690,7 +685,7 @@ async fn exchange_bound(
                     plan.install(&storage, session.authorization.chat_trees())
                 },
             )?;
-            poll.cache.workspace = git.and_then(workspace::Stage::retain);
+            poll.cache.workspace = stage.retain();
             return Ok(Exchange::ConversationIntegrated);
         }
         if !same_history
@@ -713,121 +708,40 @@ async fn exchange_bound(
             {
                 return Err(ExchangeError::WorkspaceMismatch);
             }
-            if let Some(stage) = &git {
-                match prepare_workspace_fast_forward(&capture.snapshot.git, &stage.git.history) {
-                    Ok(plan) => {
-                        let intent = fingerprint::receive_steps(
-                            base.domains,
-                            local,
-                            incoming,
-                            incoming.domains,
-                        )
-                        .next()
-                        .expect("only the file owner changed");
-                        apply::install_fast_forward(
-                            &session,
-                            binding,
-                            apply::Checkpoint {
-                                history: Some(&stage.git.history),
-                                ..checkpoint()
-                            },
-                            &capture,
-                            intent,
-                            plan,
-                        )?;
-                        poll.cache.workspace = git.and_then(workspace::Stage::retain);
-                        return Ok(Exchange::Integrated);
-                    }
-                    Err(ApplyError::Unsupported | ApplyError::Stale) => {}
-                    Err(error) => return Err(apply::apply_error(error)),
+            match prepare_workspace_fast_forward(&capture.snapshot.git, &stage.git.history) {
+                Ok(plan) => {
+                    let intent =
+                        fingerprint::receive_steps(base.domains, local, incoming, incoming.domains)
+                            .next()
+                            .expect("only the file owner changed");
+                    apply::install_fast_forward(
+                        &session,
+                        binding,
+                        apply::Checkpoint {
+                            history: Some(&stage.git.history),
+                            ..checkpoint()
+                        },
+                        &capture,
+                        intent,
+                        plan,
+                    )?;
+                    poll.cache.workspace = stage.retain();
+                    return Ok(Exchange::Integrated);
                 }
-            } else {
-                let (stage, lease) = file_history::stage(
-                    &records,
-                    data,
-                    log,
-                    &inventory,
-                    base.head,
-                    poll.cache.files.take(),
-                )
-                .await?;
-                match prepare_fast_forward(&capture.snapshot.git, &stage.history) {
-                    Ok(plan) => {
-                        let intent = fingerprint::receive_steps(
-                            base.domains,
-                            local,
-                            incoming,
-                            incoming.domains,
-                        )
-                        .next()
-                        .expect("only the file owner changed");
-                        apply::install_fast_forward(
-                            &session,
-                            binding,
-                            checkpoint(),
-                            &capture,
-                            intent,
-                            plan,
-                        )?;
-                        poll.cache.files = file_history::Basis::retain(
-                            incoming.head,
-                            &inventory.manifest().packs,
-                            stage,
-                        );
-                        release(&records, Some(lease)).await;
-                        return Ok(Exchange::Integrated);
-                    }
-                    Err(ApplyError::Unsupported | ApplyError::Stale) => {
-                        release(&records, Some(lease)).await
-                    }
-                    Err(error) => return Err(apply::apply_error(error)),
-                }
+                Err(ApplyError::Unsupported | ApplyError::Stale) => {}
+                Err(error) => return Err(apply::apply_error(error)),
             }
         }
-        let staged = if git.is_none() {
-            Some(
-                stage_inventory(
-                    &records,
-                    data,
-                    log,
-                    pin,
-                    &inventory,
-                    DownloadPurpose::Exchange,
-                )
-                .await
-                .map_err(download_error)?,
-            )
-        } else {
-            None
-        };
-        let lease = staged.as_ref().and_then(|s| s.lease);
-        let completed = async |result| {
-            if cursor
-                .load()
-                .is_ok_and(|state| state.integrated == Some(incoming))
-            {
-                release(&records, lease).await;
-            }
-            Ok(result)
-        };
         let recipient_app = recipient_app.to_owned();
-        let identical_owner_exports = (situate_core::sync_reconciliation::OwnerStates {
+        let same_non_file_state = (situate_core::sync_reconciliation::OwnerStates {
             files: local.files,
             ..combined
         }) == local;
         let (incoming_workspace, capture) = records
             .prepare_selected(move || {
-                let incoming_workspace = match (git, staged) {
-                    (Some(git), None) => git.detach(&recipient_app),
-                    (None, Some(staged)) => staged
-                        .reconstruct_for_comparison(
-                            &recipient_app,
-                            capture.snapshot.records.digests(),
-                        )
-                        .map(|pair| pair.0),
-                    _ => Err(ReconstructionError::Inventory),
-                }
-                .map_err(ExchangeError::Reconstruction)?;
+                let incoming_workspace = stage
+                    .detach(&recipient_app)
+                    .map_err(ExchangeError::Reconstruction)?;
                 Ok::<_, ExchangeError>((incoming_workspace, capture))
             })
             .await??;
@@ -838,7 +752,7 @@ async fn exchange_bound(
             return Err(ExchangeError::Closed);
         }
         let checkpoint = || apply::Checkpoint {
-            history: incoming_workspace.history.workspace(),
+            history: Some(&incoming_workspace.git.history),
             ..checkpoint()
         };
         if let Some(base) = state.integrated
@@ -859,7 +773,6 @@ async fn exchange_bound(
                     &incoming_workspace.conversations,
                     local.conversations,
                     incoming.domains.conversations,
-                    state.git_chats,
                 )?;
                 if let Some(fork) = incoming_workspace.conversations.plan_fork(
                     before,
@@ -871,11 +784,7 @@ async fn exchange_bound(
                         predecessor: incoming,
                         before: local,
                         after: situate_core::sync_reconciliation::OwnerStates {
-                            conversations: if state.git_chats {
-                                fork.git_fingerprint()?
-                            } else {
-                                fork.digest()
-                            },
+                            conversations: fork.git_fingerprint()?,
                             ..local
                         },
                         kind: ResolutionKind::ConversationAddition,
@@ -896,7 +805,7 @@ async fn exchange_bound(
                             fork.install(&storage)
                         },
                     )?;
-                    return completed(Exchange::ConversationIntegrated).await;
+                    return Ok(Exchange::ConversationIntegrated);
                 }
             }
             if let Some(merged) = base.reconcile(local, combined) {
@@ -908,12 +817,11 @@ async fn exchange_bound(
                     apply::integrate(&session, binding, receive, incoming, &capture, None)?;
                     // A local branch can still need publication after we have
                     // acknowledged the incoming history.
-                    return completed(if local == incoming.domains {
+                    return Ok(if local == incoming.domains {
                         Exchange::Unchanged
                     } else {
                         Exchange::Integrated
-                    })
-                    .await;
+                    });
                 }
                 for intent in fingerprint::receive_steps(base, local, incoming, merged) {
                     let result = match intent.kind {
@@ -925,7 +833,6 @@ async fn exchange_bound(
                                 &incoming_workspace.conversations,
                                 conversations.digest,
                                 incoming.domains.conversations,
-                                state.git_chats,
                             )?;
                             let Some(plan) = incoming_workspace.conversations.plan_live_change(
                                 &before,
@@ -1008,7 +915,7 @@ async fn exchange_bound(
                         ResolutionKind::FileFastForward => {
                             let plan = match prepare_fast_forward(
                                 &capture.snapshot.git,
-                                &incoming_workspace.history,
+                                incoming_workspace.git.history.files(),
                             ) {
                                 Ok(plan) => plan,
                                 Err(ApplyError::Unsupported | ApplyError::Stale) => continue,
@@ -1026,22 +933,24 @@ async fn exchange_bound(
                         }
                         ResolutionKind::Files | ResolutionKind::PluginChoice => unreachable!(),
                     };
-                    return completed(result).await;
+                    return Ok(result);
                 }
             }
         }
-        if identical_owner_exports && state.receiving.is_none() {
+        if same_non_file_state && state.receiving.is_none() {
             if same_history {
                 apply::integrate(&session, binding, checkpoint(), incoming, &capture, None)?;
-                return completed(if local == incoming.domains {
+                return Ok(if local == incoming.domains {
                     Exchange::Unchanged
                 } else {
                     Exchange::Integrated
-                })
-                .await;
+                });
             }
             if state.integrated.is_some_and(|base| base.domains == local) {
-                match prepare_fast_forward(&capture.snapshot.git, &incoming_workspace.history) {
+                match prepare_fast_forward(
+                    &capture.snapshot.git,
+                    incoming_workspace.git.history.files(),
+                ) {
                     Ok(plan) => {
                         apply::integrate(
                             &session,
@@ -1051,13 +960,16 @@ async fn exchange_bound(
                             &capture,
                             Some(plan),
                         )?;
-                        return completed(Exchange::Integrated).await;
+                        return Ok(Exchange::Integrated);
                     }
                     Err(ApplyError::Unsupported | ApplyError::Stale) => (),
                     Err(error) => return Err(apply::apply_error(error)),
                 }
             }
-            match prepare_resolved_addition(&capture.snapshot.git, &incoming_workspace.history) {
+            match prepare_resolved_addition(
+                &capture.snapshot.git,
+                incoming_workspace.git.history.files(),
+            ) {
                 Ok((plan, proof)) => {
                     let files = preserved_files(proof);
                     apply::integrate(
@@ -1068,14 +980,13 @@ async fn exchange_bound(
                         &capture,
                         Some(plan),
                     )?;
-                    return completed(Exchange::Resolved(files)).await;
+                    return Ok(Exchange::Resolved(files));
                 }
                 Err(ApplyError::Unsupported | ApplyError::Stale) => (),
                 Err(error) => return Err(apply::apply_error(error)),
             }
         }
-        let offer_source = head.git_target().is_some()
-            && state.receiving.is_none()
+        let offer_source = state.receiving.is_none()
             && state.resolution.is_none()
             && !state.has_unconfirmed_offer()
             && state
@@ -1104,7 +1015,6 @@ async fn exchange_bound(
                     local_domains: local,
                     local_history,
                     local_capture: capture,
-                    identical_owner_exports,
                     source_conflict,
                 }))
             })
@@ -1113,7 +1023,7 @@ async fn exchange_bound(
         if !check() {
             return Err(ExchangeError::Closed);
         }
-        if identical_owner_exports
+        if same_non_file_state
             && state.receiving.is_none()
             && state.integrated.is_some()
             && state.resolution.is_none()
@@ -1128,7 +1038,7 @@ async fn exchange_bound(
                     prepare_workspace_merge(
                         &capture.git,
                         &inputs.local_history,
-                        &inputs.incoming.history,
+                        inputs.incoming.git.history.files(),
                         &label,
                         inputs.local_capture.staging.path(),
                     )
@@ -1177,35 +1087,6 @@ async fn exchange_bound(
         }
         return Ok(Exchange::Reconcile(inputs));
     }
-    if local == incoming.domains && !state.can_publish_resolution(incoming, local) {
-        if head.git_target().is_some()
-            && !state.git_chats
-            && let Some(chats) = capture.snapshot.records.conversations.snapshot()
-            && state.upgrade_chats(incoming, chats.git_fingerprint()?)
-        {
-            cursor.save(state)?;
-        }
-        if let Some(stage) = git {
-            poll.cache.workspace = stage.retain();
-        }
-        if let Some(cache) = verified::Cache::retain(
-            verified::Owner {
-                cursor: state,
-                ..owner
-            },
-            member,
-        ) {
-            if PinStore::open(data, pin.scope)?.load()? != pin || cursor.load()? != state {
-                return Err(ExchangeError::Recovery(RecoveryError::PinMismatch));
-            }
-            if !check() {
-                return Err(ExchangeError::Closed);
-            }
-            poll.cache.log = Some(cache);
-        }
-        return Ok(Exchange::Unchanged);
-    }
-
     let signing = signing(pin, target, binding.is_creator())?;
     let operation = random_id()?;
     let revision = random_id()?;
@@ -1222,18 +1103,15 @@ async fn exchange_bound(
                     revision,
                     parent: Some(remote.revision),
                 };
-                match &git {
-                    Some(stage) => capture.seal_workspace(
-                        ctx,
-                        &data,
-                        MAX_STAGED_BYTES,
-                        Some((&previous, &stage.git)),
-                    ),
-                    None => capture.seal_after(ctx, &data, &previous),
-                }
+                capture.snapshot.seal_workspace(
+                    ctx,
+                    &data,
+                    MAX_STAGED_BYTES,
+                    Some((&previous, &stage.git)),
+                )
             })
             .await;
-        poll.cache.workspace = git.and_then(workspace::Stage::retain);
+        poll.cache.workspace = stage.retain();
         prepared?.map_err(ExchangeError::Capture)?
     };
     if !check() {
@@ -1275,11 +1153,7 @@ fn stream_pair(
     incoming: &situate_core::sync_portable_conversations::StagedConversations,
     before: [u8; 32],
     after: [u8; 32],
-    git_chats: bool,
 ) -> io::Result<([u8; 32], [u8; 32])> {
-    if !git_chats {
-        return Ok((before, after));
-    }
     Ok((
         local.checked_stream_digest(before, MAX_STAGED_BYTES)?,
         incoming.checked_stream_digest(after, MAX_STAGED_BYTES)?,

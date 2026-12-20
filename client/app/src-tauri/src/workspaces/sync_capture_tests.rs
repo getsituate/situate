@@ -377,14 +377,8 @@ fn prepares_under_the_shared_lease_and_preserves_unobserved_edits() {
         .join(".situate/history.git/refs/heads/main");
     let original_tip = fs::read(&tip).unwrap();
     let prepared = source.prepare(WINDOW, &source.authorization).unwrap();
-    #[cfg(target_os = "macos")]
-    {
-        assert!(prepared.head.git_target().is_some());
-        assert_eq!(prepared.head.git_base(), None);
-        assert_eq!(prepared.head.payload().len(), 1);
-    }
-    #[cfg(not(target_os = "macos"))]
-    assert_eq!(prepared.head.payload().len(), 5);
+    assert_eq!(prepared.head.git_base(), None);
+    assert_eq!(prepared.head.payload().len(), 1);
     assert_eq!(fs::read_to_string(&note).unwrap(), "Keep this note");
     drop(prepared);
 

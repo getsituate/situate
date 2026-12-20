@@ -19,7 +19,6 @@ impl StagedConversations {
 pub struct ChatChange {
     stage: StagedConversations,
     change: Change,
-    git: bool,
     before: [u8; 32],
     after: [u8; 32],
     limit: u64,
@@ -36,14 +35,8 @@ impl ChatChange {
             Change::New(addition) => addition.id.clone(),
             Change::Append(changes) => changes.id.clone(),
         };
-        let digest = |storage: &Storage, limit| {
-            Ok(if self.git {
-                trees.check_destination(storage, limit, &id)?
-            } else {
-                trees.snapshot(storage, limit)?
-            }
-            .digest())
-        };
+        let digest =
+            |storage: &Storage, limit| Ok(trees.check_destination(storage, limit, &id)?.digest());
         match self.change {
             Change::New(addition) => ConversationAddition {
                 stage: &self.stage,
@@ -76,7 +69,7 @@ impl ChatSnapshot {
         parent: &Path,
         limit: u64,
     ) -> io::Result<Option<ChatChange>> {
-        if self.git && incoming.chat_fingerprint(limit).map_err(io::Error::other)? != after {
+        if incoming.chat_fingerprint(limit).map_err(io::Error::other)? != after {
             return Err(invalid_bundle());
         }
         self.plan_tree_change(
@@ -126,7 +119,6 @@ impl ChatSnapshot {
         Ok(Some(ChatChange {
             stage,
             change,
-            git: self.git,
             before: self.digest(),
             after,
             limit,

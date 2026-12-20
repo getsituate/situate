@@ -23,12 +23,16 @@ const HEAD: &[u8] = b"ref: refs/heads/main\n";
 const CONFIG: &[u8] = b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n";
 
 pub(super) fn materialize(
-    packs: Vec<DecodedPack>,
+    pack: DecodedPack,
     roots: &[[u8; 20]],
     private_staging: &Path,
 ) -> io::Result<MaterializedPack> {
     let mut result = empty(private_staging, MAX_STAGED_BYTES)?;
-    result.basis.extend(&result.stage, packs, roots)?;
+    let deadline = Instant::now() + DEADLINE;
+    result.basis.recheck(&result.stage, deadline)?;
+    result
+        .basis
+        .append(&result.stage, pack, Some(roots), deadline)?;
     Ok(result)
 }
 
@@ -44,9 +48,7 @@ pub(super) fn empty(private_staging: &Path, capacity: u64) -> io::Result<Materia
     let basis = Basis {
         graph: VerifiedGraph::default(),
         files: Vec::new(),
-        inflated: 0,
         disk_remaining: capacity,
-        count: 0,
     };
     Ok(MaterializedPack {
         path: stage.path.clone(),
@@ -58,9 +60,7 @@ pub(super) fn empty(private_staging: &Path, capacity: u64) -> io::Result<Materia
 pub(super) struct Basis {
     pub(super) graph: VerifiedGraph,
     files: Vec<StagedFile>,
-    inflated: u64,
     disk_remaining: u64,
-    count: u32,
 }
 
 struct StagedFile {
@@ -70,25 +70,6 @@ struct StagedFile {
 }
 
 impl Basis {
-    pub(super) fn object_count(&self) -> u32 {
-        self.count
-    }
-
-    pub(super) fn inflated_bytes(&self) -> u64 {
-        self.inflated
-    }
-
-    pub(super) fn extend(
-        &mut self,
-        stage: &Stage,
-        packs: Vec<DecodedPack>,
-        roots: &[[u8; 20]],
-    ) -> io::Result<()> {
-        let deadline = Instant::now() + DEADLINE;
-        self.recheck(stage, deadline)?;
-        self.append(stage, packs, Some(roots), deadline)
-    }
-
     pub(super) fn receive_ranges(
         &mut self,
         stage: &Stage,
@@ -99,7 +80,7 @@ impl Basis {
         self.check_workspace(stage)?;
         let parent = stage.path.parent().ok_or_else(not_private)?;
         crate::sync_pack::decode::decode_ranges(packs, limits, parent, |pack| {
-            self.append(stage, vec![pack], None, Instant::now() + DEADLINE)
+            self.append(stage, pack, None, Instant::now() + DEADLINE)
         })?;
         self.graph.finish_ranges(roots, None)
     }
@@ -157,25 +138,23 @@ impl Basis {
     fn append(
         &mut self,
         stage: &Stage,
-        mut packs: Vec<DecodedPack>,
+        mut pack: DecodedPack,
         roots: Option<&[[u8; 20]]>,
         deadline: Instant,
     ) -> io::Result<()> {
-        let count = packs.iter().map(DecodedPack::object_count).sum();
+        let count = pack.object_count();
         let mut graph = Graph::new(count, deadline);
-        for pack in &mut packs {
-            for ordinal in 0..pack.object_count() {
-                let object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
-                let size = object.byte_length();
-                graph.add(object.id(), object.kind(), size, || {
-                    let mut body = Vec::with_capacity(size as usize);
-                    object.take(size + 1).read_to_end(&mut body)?;
-                    Ok(body)
-                })?;
-            }
+        for ordinal in 0..pack.object_count() {
+            let object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
+            let size = object.byte_length();
+            graph.add(object.id(), object.kind(), size, || {
+                let mut body = Vec::with_capacity(size as usize);
+                object.take(size + 1).read_to_end(&mut body)?;
+                Ok(body)
+            })?;
         }
         if let Some(roots) = roots {
-            self.graph.extend(graph, roots)?;
+            graph.verify(roots)?;
         } else {
             self.graph.append_range(graph, None)?;
         }
@@ -184,14 +163,11 @@ impl Basis {
             let before = allowance;
             self.files.extend(packed::write_range(
                 &stage.path.join("objects/pack"),
-                &mut packs,
-                count as u32,
+                &mut pack,
                 &mut allowance,
                 deadline,
             )?);
             self.disk_remaining -= before - allowance;
-            self.count += count as u32;
-            self.inflated += packs.iter().map(DecodedPack::inflated_bytes).sum::<u64>();
         }
         check_deadline(deadline)
     }

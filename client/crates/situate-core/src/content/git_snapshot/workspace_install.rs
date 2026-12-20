@@ -49,21 +49,16 @@ impl ContentStore {
             // Keep an unpublished local checkpoint reachable without changing
             // the signed commit or treating it as the next publication.
             let remote = repo.find_commit(target)?;
-            let mut parents = vec![repo.find_commit(target)?, previous];
+            let mut parents = vec![previous];
             for id in remote.parent_ids() {
                 let parent = repo.find_commit(id)?;
                 if parent.message_bytes() != WORKSPACE_MESSAGE.as_bytes() {
                     parents.push(parent);
                 }
             }
-            let signature = git2::Signature::now("Situate", "workspace@situate.invalid")?;
-            let bytes = repo.commit_create_buffer(
-                &signature,
-                &signature,
-                WORKSPACE_MESSAGE,
-                &remote.tree()?,
-                &parents.iter().collect::<Vec<_>>(),
-            )?;
+            let parents: Vec<_> = std::iter::once(&remote).chain(&parents).collect();
+            let bytes =
+                crate::workspace_history::checkpoint_bytes(&repo, &remote.tree()?, &parents)?;
             write_checked(&repo, ObjectType::Commit, &bytes)?
         } else {
             target

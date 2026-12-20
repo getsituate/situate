@@ -68,27 +68,6 @@ impl MaterializedPack {
             Err(io::ErrorKind::Unsupported.into())
         }
     }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn remaining(
-        &self,
-        mut limits: super::PackPreflightLimits,
-    ) -> io::Result<super::PackPreflightLimits> {
-        limits.objects = limits
-            .objects
-            .checked_sub(self.basis.object_count())
-            .ok_or(io::ErrorKind::InvalidData)?;
-        limits.inflated_bytes = limits
-            .inflated_bytes
-            .checked_sub(self.basis.inflated_bytes())
-            .ok_or(io::ErrorKind::InvalidData)?;
-        Ok(limits)
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn extend(&mut self, packs: Vec<DecodedPack>, roots: &[[u8; 20]]) -> io::Result<()> {
-        self.basis.extend(&self.stage, packs, roots)
-    }
 }
 
 impl fmt::Debug for MaterializedPack {
@@ -112,21 +91,13 @@ pub fn materialize_decoded_pack(
     roots: &[[u8; 20]],
     private_staging: &Path,
 ) -> io::Result<MaterializedPack> {
-    materialize_decoded_packs(vec![pack], roots, private_staging)
-}
-
-pub(crate) fn materialize_decoded_packs(
-    packs: Vec<DecodedPack>,
-    roots: &[[u8; 20]],
-    private_staging: &Path,
-) -> io::Result<MaterializedPack> {
     #[cfg(target_os = "macos")]
     {
-        macos::materialize(packs, roots, private_staging)
+        macos::materialize(pack, roots, private_staging)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (packs, roots, private_staging);
+        let _ = (pack, roots, private_staging);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Git pack materialization is unavailable on this platform",

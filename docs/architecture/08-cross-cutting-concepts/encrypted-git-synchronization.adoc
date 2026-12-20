@@ -5,7 +5,7 @@ endif::[]
 [[encrypted-git-synchronization]]
 === Encrypted Git synchronization
 
-In the <<adr-0031,Git profile>>, each published workspace state names one portable Git commit. Git parents can branch, but each accepted publication advances a single service head. The device keeps its local worktree, last verified publication and last durable integration distinct. A lost reply or an interrupted installation can leave all three different.
+Each <<adr-0031,published workspace state>> names one portable Git commit. Git parents can branch, but each accepted publication advances a single service head. The device keeps its local worktree, last verified publication and last durable integration distinct. A lost reply or an interrupted installation can leave all three different.
 
 ==== Published workspace tree
 
@@ -39,13 +39,13 @@ Routine exchange selects recorded file revisions and the session's verified conv
 
 ==== Transfer and protection boundaries
 
-Both the Git profile and the earlier <<adr-0015,export profile>> use client-encrypted Git packs and encrypted revision manifests. An update can reference ciphertext already published in the same workspace and key epoch. Its manifest still lists everything needed to restore the current workspace and retained history without contacting another device.
+The client encrypts Git packs and revision manifests before upload. An update can reference ciphertext already published in the same workspace and key epoch. Its manifest still lists everything needed to restore the current workspace and retained history without contacting another device.
 
 The <<synchronization-service-building-blocks,building blocks>> show ownership. The <<synchronizing-an-open-workspace,runtime scenarios>> show when capture, publication and adoption become authoritative.
 
 image::{architecture-diagrams-root}/sync-incremental-revision.svg["After a note edit, the next revision references the same existing ciphertext and adds a pack containing only new Git objects.",width=680]
 
-An encrypted manifest binds the repository roots and packs to a _synchronization revision_. The Git profile requires its active root to match the signed workspace commit. The earlier profile binds a file tip and four separate exports instead. Neither format alone proves that the captured records are semantically consistent. Reused units keep their original encryption context. The client verifies each reference and its origin against the signed predecessor chain; the service checks availability and retains new ciphertext with the publication receipt. The upload journal needs only the new units and the exact signed request.
+An encrypted manifest binds the repository roots and packs to a _synchronization revision_. The active root must match the signed workspace commit. The owning stores still have to check the records for consistency. Reused units keep their original encryption context. The client verifies each reference and its origin against the signed predecessor chain; the service checks availability and retains new ciphertext with the publication receipt. The upload journal needs only the new units and the exact signed request.
 
 A Git update adds an ordinary pack without external delta bases when the predecessor's object closure is a subset of the new closure. Both clients check that the active and retained roots reach exactly the objects in the combined packs. To check a new range, they can reuse the object types and tree sizes from a verified base if every previous root remains reachable. The publisher can replace a long pack sequence with a new set of complete ranges. The service sees the published base and target commit IDs, but not the identities of individual trees, blobs or intermediate commits.
 
@@ -55,11 +55,11 @@ The link:{architecture-repository-root}/client/crates/situate-core/src/content/g
 
 The sender can read selected file objects through a temporary Git alternate. It never uses the contents of the entire object database as the export list. On macOS the receiver decodes the incoming bytes in private staging and checks the object graph before writing its own pack and index. Before extending that repository, it checks both files against locally recorded SHA-256 digests and rejects unexpected files that could change how Git resolves an object.
 
-The Git profile stores chat histories as JSONL pages split at record boundaries. Identical pages and attachments can reuse existing Git objects for transfer. The writer still validates the changed journal. For one added or extended chat, the receiver compares the verified Git trees and checks out only that chat and its referenced attachments. It checks the affected local records and attachments before and after installation. Ambiguous changes still need full reconciliation.
+The client stores chat histories as JSONL pages split at record boundaries. Identical pages and attachments can reuse existing Git objects for transfer. The writer still validates the changed journal. For one added or extended chat, the receiver compares the verified Git trees and checks out only that chat and its referenced attachments. It checks the affected local records and attachments before and after installation. Ambiguous changes still need full reconciliation.
 
-A settled device can switch its local comparison from the SHA-256 digest of the complete conversation stream to a fingerprint of the Git tree ID and ordered SHA-256 record digests. The switch requires a matching verified publication. An unfinished receive, publication or conflict resolution keeps its original comparison. The fingerprint is not a network credential or a replacement for the signed Git closure.
+The client compares conversations using a fingerprint of the Git tree ID and ordered SHA-256 record digests. When a conflict requires a complete conversation stream, it checks that the staged records match the reviewed fingerprint before merging. The fingerprint cannot replace verification of the signed Git history.
 
-In the earlier profile, unchanged owner exports keep their existing units. A changed conversation export can reuse identical segments even when bytes earlier in the stream were inserted. New segments are compressed before encryption when compression saves bytes. The receiver limits expansion to the declared segment size and checks the full portable export digest before opening it. On macOS a bounded, device-local ciphertext cache can avoid downloading reused units again. A cache miss or damaged entry does not prevent a restore from the service.
+On macOS a bounded, device-local ciphertext cache can avoid downloading reused units again. A cache miss or damaged entry does not prevent a restore from the service.
 
 Replacing a pack set can make old payload bytes eligible for collection. The new pack set must still reconstruct the exact current workspace and its retained history. Signed manifests stay available for ancestry and installation verification. See the <<synchronization-service-contract,service retention contract>> for downloads that still depend on superseded ciphertext.
 
@@ -123,13 +123,13 @@ The split requires verifiable histories and unchanged unrelated conversation rec
 
 ==== Limits and qualification
 
-The Git profile bounds each pack to 100,000 objects, 64 MiB of pack data and 256 MiB of uncompressed objects. The sender normally starts a new range at 32,768 objects and splits large ranges further. Dependencies must occur in the same or an earlier range. The receiver tracks objects not yet referenced by later ranges. Before installation, it checks that the signed roots reach every object, verifies the publication chain and checks the file and plugin parents. A partial set of ranges is never a usable workspace.
+The client limits each pack to 100,000 objects, 64 MiB of pack data and 256 MiB of uncompressed objects. The sender normally starts a new range at 32,768 objects and splits large ranges further. Dependencies must occur in the same or an earlier range. The receiver tracks objects not yet referenced by later ranges. Before installation, it checks that the signed roots reach every object, verifies the publication chain and checks the file and plugin parents. A partial set of ranges is never a usable workspace.
 
 During idle periods the macOS client can group small loose objects into local packs in an open store. It prepares a pack outside the editor lock and compares each selected object with a private database containing only that pack. The writer installs and flushes the pack and index, checks both files and refreshes the object database. It then removes at most 32 redundant loose copies per writer lock, rechecking their identity and bytes. A concurrent edit can interrupt cleanup and leave duplicate copies. This maintenance does not prune unreachable objects, change refs or select objects for publication.
 
 The pack limit does not bound the number of loose files in a local object database. Before reusing a verified prefix, the reader checks file identities and change stamps by object directory. It hashes only new objects when the prefix is intact. A replacement, a changed pack or a new loose copy that could mask a packed object requires fresh verification.
 
-The macOS client can stage up to 1,000,000,000 bytes. A Git workspace manifest can reference up to 256 encrypted payload units. Each pack needs at least one unit and may span several. The sender repacks when appending would exceed those limits. If even the complete replacement does not fit, the device keeps the local changes. This limit is independent of account storage. The earlier export profile still limits the whole revision to 128 packs and applies the smaller aggregate byte and object budgets.
+The macOS client can stage up to 1,000,000,000 bytes. A Git workspace manifest can reference up to 256 encrypted payload units. Each pack needs at least one unit and may span several. The sender repacks when appending would exceed those limits. If even the complete replacement does not fit, the device keeps the local changes. This limit is independent of account storage.
 
 Checkout processes distinct blobs in bounded windows. Repeated blobs still count against a single 256 MiB expansion budget across the checkout, including the first copy. The macOS client checks available disk space before staging files and before recording its installation intent. Neither check reserves space.
 

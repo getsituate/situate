@@ -76,7 +76,7 @@ fn permits_the_largest_supported_head_within_the_carrier_bound() {
         })
         .collect();
     let manifest = UnitRef::new([0xee; 32], MAX_UNIT_BYTES, [0x62; 32]).unwrap();
-    let head = Head::new([0x30; 32], manifest, payload).unwrap();
+    let head = Head::new([0x30; 32], manifest, payload, Some([1; 20]), [2; 20]).unwrap();
     let body = EntryBody {
         actor: scope.account,
         operation: [0x63; 32],

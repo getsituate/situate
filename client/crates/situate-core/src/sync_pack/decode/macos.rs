@@ -41,24 +41,19 @@ impl Drop for Slot {
     }
 }
 
-pub(super) fn decode_many(
-    packs: Vec<AuthenticatedPack>,
+pub(super) fn decode_one(
+    pack: AuthenticatedPack,
     limits: PackPreflightLimits,
     private_staging: &Path,
-) -> io::Result<Vec<DecodedPack>> {
+) -> io::Result<DecodedPack> {
     let slot = acquire(private_staging)?;
-    let deadline = Instant::now() + DECODE_TIME;
-    let mut remaining = clamp_network_limits(limits);
-    let mut decoded = Vec::with_capacity(packs.len());
-    for pack in packs {
-        let byte_length = pack.byte_length();
-        let item = decode(pack, remaining, private_staging, deadline, slot.clone())?;
-        remaining.pack_bytes -= byte_length;
-        remaining.objects -= item.object_count() as u32;
-        remaining.inflated_bytes -= item.inflated_bytes();
-        decoded.push(item);
-    }
-    Ok(decoded)
+    decode(
+        pack,
+        clamp_network_limits(limits),
+        private_staging,
+        Instant::now() + DECODE_TIME,
+        slot,
+    )
 }
 
 pub(crate) fn decode_ranges(

@@ -109,6 +109,10 @@ When initializing a new store with the image or `local-stack.sh`, set `SITUATE_S
 
 Initialization requires an empty database and permission to create schemas. It creates all tables in one transaction. On startup the backend checks the PostgreSQL 17 or 18 catalog and the stored fingerprint. It refuses incompatible databases. To preserve an earlier development database, use a different local project name for the new store.
 
+### Publication history
+
+Each signed publication names a Git target commit. The first publication has no base. Each later base must match the preceding publication’s target, even when device admissions or recovery key changes intervene. The service checks this chain without decrypting workspace content. Clients verify that the encrypted manifest names the signed target and lists only Git packs.
+
 ### Unpublished uploads
 
 The service checks for expired uploads on startup and once a minute while running. Each pass removes up to 64 expired units and releases their account and staging usage. On `/v1/sync/records`, staged units expire after 24 hours or, for a provisional copy, at reservation expiry if earlier. An exact retry does not extend a live staging deadline. While a copy accepts uploads, an expired unit ID remains bound to its original length and digest. Inspection never extends a deadline.

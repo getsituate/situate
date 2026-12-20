@@ -12,32 +12,25 @@ fn head(entry: &SignedEntry) -> &Head {
 }
 
 #[test]
-fn five_field_head_appends_nullable_base_and_raw_target_to_the_records_fields() {
-    let legacy = entry("publication");
-    assert_eq!(head(&legacy).git_target(), None);
-    let mut bytes = vector("publication");
-    let start = bytes
-        .windows(4)
-        .position(|w| w == [0x83, 0x58, 0x20, b'R'])
-        .unwrap();
-    bytes[start] = 0x85;
-    let signature = bytes.split_off(bytes.len() - 66);
-    let decode = |range: &[u8]| SignedEntry::decode(&[&bytes[..], range, &signature].concat());
-    let initial = [&[0xf6, 0x54][..], &FIRST].concat();
-    let next = [&[0x54][..], &FIRST, &[0x54], &SECOND].concat();
-    for (wire, base, target) in [(&initial, None, FIRST), (&next, Some(FIRST), SECOND)] {
-        let decoded = decode(wire).unwrap();
+fn heads_require_a_nullable_base_and_a_nonzero_raw_target() {
+    assert_eq!(
+        SignedEntry::decode(&vector("legacy_head")),
+        Err(Error::InvalidCbor)
+    );
+    for (name, base, target) in [
+        ("publication", None, FIRST),
+        ("second", Some(FIRST), SECOND),
+    ] {
+        let decoded = entry(name);
         assert_eq!(head(&decoded).git_base(), base);
-        assert_eq!(head(&decoded).git_target(), Some(target));
-        assert_eq!(
-            *head(&decoded),
-            head(&legacy).clone().with_git_range(base, target).unwrap()
-        );
-        assert_eq!(decoded.encode(), [&bytes[..], wire, &signature].concat());
-        assert_ne!(decoded.hash(&scope()), legacy.hash(&scope()));
+        assert_eq!(head(&decoded).git_target(), target);
+        assert_eq!(decoded.encode(), vector(name));
     }
-    let mut invalid = next.clone();
-    invalid[1..21].fill(0);
+    let mut bytes = vector("publication");
+    let signature = bytes.split_off(bytes.len() - 66);
+    bytes.truncate(bytes.len() - 22);
+    let decode = |range: &[u8]| SignedEntry::decode(&[&bytes[..], range, &signature].concat());
+    let invalid = [&[0x54][..], &[0; 20], &[0x54], &SECOND].concat();
     assert_eq!(decode(&invalid), Err(Error::InvalidHead));
     assert_eq!(
         decode(&[&[0xf6, 0x54][..], &[0; 20]].concat()),
@@ -49,11 +42,6 @@ fn five_field_head_appends_nullable_base_and_raw_target_to_the_records_fields() 
     );
     assert_eq!(
         decode(&[&[0xf6, 0x58, 20][..], &FIRST].concat()),
-        Err(Error::InvalidCbor)
-    );
-    bytes[start] = 0x84;
-    assert_eq!(
-        SignedEntry::decode(&[&bytes[..], &initial, &signature].concat()),
         Err(Error::InvalidCbor)
     );
 }
@@ -85,11 +73,7 @@ mod signed {
         .unwrap()
     }
 
-    fn publication(
-        log: &VerifiedLog,
-        base: Option<[u8; 20]>,
-        target: Option<[u8; 20]>,
-    ) -> SignedEntry {
+    fn publication(log: &VerifiedLog, base: Option<[u8; 20]>, target: [u8; 20]) -> SignedEntry {
         let name = if log.head().is_some() {
             "second"
         } else {
@@ -106,9 +90,14 @@ mod signed {
         };
         *counter = (log.tip().0 + 1).try_into().unwrap();
         *previous = log.tip().1;
-        if let Some(target) = target {
-            *head = head.clone().with_git_range(base, target).unwrap();
-        }
+        *head = Head::new(
+            head.revision(),
+            *head.manifest(),
+            head.payload().to_vec(),
+            base,
+            target,
+        )
+        .unwrap();
         sign(body)
     }
 
@@ -139,20 +128,17 @@ mod signed {
     }
 
     #[test]
-    fn the_first_git_base_must_be_null_and_records_cannot_switch_to_git() {
+    fn the_first_git_base_must_be_null() {
         let mut log = log();
-        let wrong = publication(&log, Some(FIRST), Some(SECOND));
+        let wrong = publication(&log, Some(FIRST), SECOND);
         reject(&mut log, &wrong, Error::InvalidPredecessor);
-        log.replay_publication(&entry("publication")).unwrap();
-        let switched = publication(&log, None, Some(FIRST));
-        reject(&mut log, &switched, Error::InvalidHead);
     }
 
     #[test]
     fn signed_range_follows_the_last_publication_across_recovery_replacement() {
         let mut replayed = log();
         let mut log = log();
-        let first = publication(&log, None, Some(FIRST));
+        let first = publication(&log, None, FIRST);
         admit(&mut log, &first).unwrap();
         let request = RecoveryReplacementRequest::decode(&vector("replacement_submit")).unwrap();
         let (replacement, attachment) = request.submission().unwrap();
@@ -165,21 +151,19 @@ mod signed {
         log.replay_item(&replacement, Some(attachment.record))
             .unwrap();
         for base in [None, Some([3; 20])] {
-            let wrong = publication(&log, base, Some(SECOND));
+            let wrong = publication(&log, base, SECOND);
             reject(&mut log, &wrong, Error::InvalidPredecessor);
         }
-        let downgrade = publication(&log, None, None);
-        reject(&mut log, &downgrade, Error::InvalidHead);
-        let valid = publication(&log, Some(FIRST), Some(SECOND));
+        let valid = publication(&log, Some(FIRST), SECOND);
         for (base, target) in [(FIRST, [4; 20]), ([4; 20], SECOND)] {
-            let changed = publication(&log, Some(base), Some(target));
+            let changed = publication(&log, Some(base), target);
             let forged =
                 SignedEntry::from_parts(changed.body().clone(), *valid.signature()).unwrap();
             reject(&mut log, &forged, Error::InvalidSignature);
         }
         admit(&mut log, &valid).unwrap();
         assert_eq!(log.tip(), (3, valid.hash(&scope())));
-        assert_eq!(log.head().unwrap().git_target(), Some(SECOND));
+        assert_eq!(log.head().unwrap().git_target(), SECOND);
 
         for (entry, record) in [
             (first, None),
@@ -192,5 +176,6 @@ mod signed {
         }
         assert_eq!(replayed.tip(), log.tip());
         assert_eq!(replayed.head(), log.head());
+        assert_eq!(replayed.git_targets(), &[FIRST, SECOND]);
     }
 }

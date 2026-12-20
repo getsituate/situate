@@ -136,7 +136,7 @@ impl CopyFixture {
             transition: Transition::Publication {
                 counter: NonZeroU64::MIN,
                 previous: genesis.hash(&scope),
-                head: Head::new(revision, manifest, vec![]).unwrap(),
+                head: Head::new(revision, manifest, vec![], None, [1; 20]).unwrap(),
             },
         }
         .sign(&scope, &approver)
@@ -359,6 +359,11 @@ impl CopyFixture {
     }
 
     async fn advance_after(&self, previous: &SignedEntry) -> SignedEntry {
+        let base = match &previous.body().transition {
+            Transition::Publication { head, .. } => head.git_target(),
+            Transition::PairingAdmission { .. } => [1; 20],
+            _ => panic!("unexpected predecessor"),
+        };
         let counter = previous.body().counter() + 1;
         let revision = previous.hash(&self.scope);
         let unit = seal(
@@ -387,7 +392,14 @@ impl CopyFixture {
             transition: Transition::Publication {
                 counter: counter.try_into().unwrap(),
                 previous: previous.hash(&self.scope),
-                head: Head::new(revision, unit.reference, vec![]).unwrap(),
+                head: Head::new(
+                    revision,
+                    unit.reference,
+                    vec![],
+                    Some(base),
+                    revision[..20].try_into().unwrap(),
+                )
+                .unwrap(),
             },
         }
         .sign(&self.scope, &self.approver)

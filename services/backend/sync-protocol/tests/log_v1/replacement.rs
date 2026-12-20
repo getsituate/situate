@@ -326,7 +326,7 @@ mod verify {
                 transition: Transition::Publication {
                     counter: 1.try_into().unwrap(),
                     previous: log.tip().1,
-                    head: Head::new(revision, manifest.reference, vec![]).unwrap(),
+                    head: Head::new(revision, manifest.reference, vec![], None, [1; 20]).unwrap(),
                 },
             }
             .sign(&scope, &signer())

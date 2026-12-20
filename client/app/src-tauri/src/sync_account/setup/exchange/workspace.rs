@@ -4,9 +4,9 @@ use situate_core::{
     sync_git_snapshot::workspace, sync_pin::Pin, sync_portable_inventory::WorkspaceReservation,
 };
 use situate_sync_protocol::{VerifiedLog, assembly::AuthenticatedInventory, manifest::Payload};
-use tokio::sync::SemaphorePermit;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
-use super::{ExactHead, ExchangeError, download_error, file_history::HISTORY_BASES};
+use super::{ExactHead, ExchangeError, download_error};
 use crate::sync_account::{
     download::{release, stage_git_packs},
     portable::{PACK_LIMITS, staging_dir},
@@ -24,6 +24,8 @@ pub(super) struct Stage {
     head: ExactHead,
     packs: Vec<Payload>,
 }
+
+static HISTORY_BASES: Semaphore = Semaphore::const_new(1);
 
 pub(super) struct Basis {
     stage: Stage,
@@ -76,7 +78,6 @@ pub(super) async fn stage(
     cached: Option<Basis>,
     conversations: &crate::sync_account::upload::ConversationExport,
 ) -> Result<Stage, ExchangeError> {
-    let git_chats = conversations.file.is_none();
     let local = conversations.snapshot();
     let manifest = inventory.manifest();
     let head = ExactHead::new(
@@ -97,12 +98,7 @@ pub(super) async fn stage(
         return records
             .prepare_unlocked(|| {
                 cached.git.history.recheck(&roots, log.git_targets())?;
-                let git = GitWorkspace::open_or_reuse(
-                    cached.git.history,
-                    cached.private.path(),
-                    Some(cached.git.records),
-                    git_chats,
-                )?;
+                let git = GitWorkspace::open(cached.git.history, Some(cached.git.records))?;
                 Ok::<_, ReconstructionError>(Stage { git, pin, ..cached })
             })
             .await?
@@ -146,8 +142,7 @@ pub(super) async fn stage(
                         (history, private, None)
                     }
                 };
-                let git =
-                    GitWorkspace::open_or_reuse(history, private.path(), reusable, git_chats)?;
+                let git = GitWorkspace::open(history, reusable)?;
                 Ok::<_, ReconstructionError>(Some(Stage {
                     git,
                     private,

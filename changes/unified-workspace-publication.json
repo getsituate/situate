@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "unified-workspace-publication",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Workspace checkpoint validation and preparation for the disabled synchronization service."
+}

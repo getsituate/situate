@@ -612,7 +612,7 @@ async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_sign
     body.transition = Transition::Publication {
         counter: 1.try_into().unwrap(),
         previous: page.entries[0].0.hash(&scope),
-        head: Head::new(bad_revision, bad.reference, vec![]).unwrap(),
+        head: Head::new(bad_revision, bad.reference, vec![], None, [7; 20]).unwrap(),
     };
     page.entries[1].0 = body.sign(&scope, &a).unwrap();
     page.tip = page.entries[1].0.hash(&scope);
@@ -888,7 +888,7 @@ async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_sign
         transition: Transition::Publication {
             counter: 3.try_into().unwrap(),
             previous: entry_hash,
-            head: Head::new(revision, good.reference, vec![]).unwrap(),
+            head: Head::new(revision, good.reference, vec![], Some([7; 20]), [8; 20]).unwrap(),
         },
     }
     .sign(&scope, &a)

@@ -1,7 +1,8 @@
 use super::*;
+#[cfg(target_os = "macos")]
 use crate::sync_account::portable::MAX_STAGED_BYTES;
 use crate::sync_account::upload::WorkspaceRecords;
-use situate_core::sync_git_snapshot::workspace::{self, WorkspaceHistory};
+use situate_core::sync_git_snapshot::workspace;
 use situate_sync_protocol::manifest::Manifest;
 
 pub(in crate::sync_account) fn roots(
@@ -14,44 +15,25 @@ pub(in crate::sync_account) fn roots(
 }
 
 pub(in crate::sync_account) struct GitWorkspace {
-    pub history: WorkspaceHistory,
+    pub history: workspace::WorkspaceHistory,
     pub records: WorkspaceRecords,
 }
 
+#[cfg(target_os = "macos")]
 impl GitWorkspace {
     pub(in crate::sync_account) fn open(
-        history: WorkspaceHistory,
-        staging: &Path,
-    ) -> Result<Self, ReconstructionError> {
-        Self::open_or_reuse(history, staging, None, false)
-    }
-
-    pub(in crate::sync_account) fn open_or_reuse(
-        history: WorkspaceHistory,
-        staging: &Path,
+        history: workspace::WorkspaceHistory,
         same_trees: Option<WorkspaceRecords>,
-        git_chats: bool,
     ) -> Result<Self, ReconstructionError> {
         history.files().validate_checkout_paths()?;
         let records = match same_trees {
             Some(records)
-                if git_chats
-                    && records.conversations.file.is_none()
-                    && records.conversations.digest
-                        == history.chat_fingerprint(MAX_STAGED_BYTES)? =>
+                if records.conversations.digest
+                    == history.chat_fingerprint(MAX_STAGED_BYTES)? =>
             {
                 records
             }
-            Some(records)
-                if !git_chats
-                    && records
-                        .conversations
-                        .verify_into(std::io::sink())
-                        .unwrap_or(false) =>
-            {
-                records
-            }
-            _ => WorkspaceRecords::from_git(&history, staging, git_chats)?,
+            _ => WorkspaceRecords::from_git(&history)?,
         };
         Ok(Self { history, records })
     }
@@ -74,12 +56,15 @@ impl GitWorkspace {
         let root = reservation.path();
         let integrated = self.integrated(head);
         let header = stage_header(&self.records.header, root, recipient)?;
-        let conversations = if self.records.conversations.file.is_none() {
-            let full = WorkspaceRecords::from_git(&self.history, root, false)?;
-            full.conversations.stage(root)?
-        } else {
-            self.records.conversations.stage(root)?
-        };
+        use std::io::Seek;
+        let mut stream = tempfile::tempfile_in(root)?;
+        self.history.write_chats(&mut stream, MAX_STAGED_BYTES)?;
+        stream.rewind()?;
+        let conversations = situate_core::sync_portable_conversations::reconstruct_stream(
+            stream,
+            root,
+            MAX_STAGED_BYTES,
+        )?;
         let plugins = sync_portable_plugins::reconstruct(&self.records.plugins, root)?;
         let drafts = stage_recovery(&self.records.file_drafts, root)?;
         Ok(DetachedWorkspace {
@@ -97,31 +82,25 @@ impl GitWorkspace {
                 hash: pin.entry_hash,
             },
             header,
-            history: if comparison.is_some() {
-                DetachedHistory::Workspace(Box::new(self))
-            } else {
-                DetachedHistory::Files(Box::new(self.history.into_files()))
-            },
+            git: self,
             conversations,
             plugins,
             drafts,
             reservation,
             pin,
             integrated,
-            _comparison_parent: comparison,
+            comparison_parent: comparison,
         })
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn restore(
     revision: StagedRevision,
     app_data: &Path,
     recipient: &str,
-    expected: Option<[Digest; 4]>,
-) -> Result<(DetachedWorkspace, bool), ReconstructionError> {
-    if !revision.exports.is_empty()
-        || !revision.manifest.exports.is_empty()
-        || revision.head.git_target() != Some(revision.manifest.active)
+) -> Result<DetachedWorkspace, ReconstructionError> {
+    if revision.head.git_target() != revision.manifest.active
         || revision.git_targets.last() != Some(&revision.manifest.active)
     {
         return Err(ReconstructionError::Inventory);
@@ -134,11 +113,7 @@ pub(super) fn restore(
         PACK_LIMITS,
         &history_staging(app_data)?,
     )?;
-    let git = GitWorkspace::open(history, reservation.path())?;
-    let identical = expected.is_some_and(|digests| git.records.digests() == digests);
+    let git = GitWorkspace::open(history, None)?;
     let head = ExactHead::new(revision.pin.epoch.get(), &revision.head);
-    Ok((
-        git.detach(recipient, revision.pin, head, reservation, None)?,
-        identical,
-    ))
+    git.detach(recipient, revision.pin, head, reservation, None)
 }

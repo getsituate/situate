@@ -119,10 +119,10 @@ fn a_head_accepts_256_payload_refs_but_not_257() {
         })
         .collect();
     assert_eq!(
-        Head::new(revision, manifest, payload.clone()),
+        Head::new(revision, manifest, payload.clone(), None, [1; 20]),
         Err(Error::TooManyPayloadRefs)
     );
-    *head = Head::new(revision, manifest, payload[..256].to_vec()).unwrap();
+    *head = Head::new(revision, manifest, payload[..256].to_vec(), None, [1; 20]).unwrap();
     let signed = SignedEntry::from_parts(body, [0; 64]).unwrap();
     assert_eq!(SignedEntry::decode(&signed.encode()), Ok(signed));
 }
@@ -520,7 +520,14 @@ mod verification {
                 transition: Transition::Publication {
                     counter: NonZeroU64::new(n).unwrap(),
                     previous: before.1,
-                    head: Head::new(id, manifest, shared.clone()).unwrap(),
+                    head: Head::new(
+                        id,
+                        manifest,
+                        shared.clone(),
+                        log.head().map(Head::git_target),
+                        id[..20].try_into().unwrap(),
+                    )
+                    .unwrap(),
                 },
             };
             let signed = body.sign(&scope, &key).unwrap();
@@ -539,8 +546,14 @@ mod verification {
             transition: Transition::Publication {
                 counter: NonZeroU64::new(8194).unwrap(),
                 previous: tip.1,
-                head: Head::new(first, UnitRef::new([2; 32], 100, [9; 32]).unwrap(), vec![])
-                    .unwrap(),
+                head: Head::new(
+                    first,
+                    UnitRef::new([2; 32], 100, [9; 32]).unwrap(),
+                    vec![],
+                    log.head().map(Head::git_target),
+                    [2; 20],
+                )
+                .unwrap(),
             },
         }
         .sign(&scope, &key)
