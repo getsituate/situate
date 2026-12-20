@@ -8,6 +8,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn write_package(root: &Path, id: &str) {
+    let code = root.join(".situate/plugins").join(id).join("code");
+    fs::create_dir_all(&code).unwrap();
+    let manifest = json!({"schemaVersion":3, "id":id, "name":id, "description":"Sample",
+        "serviceEntry":"service.js", "uiEntry":"view.js", "skills":["skill.md"]});
+    fs::write(code.join("plugin.json"), manifest.to_string()).unwrap();
+    for entry in ["service.js", "view.js", "shared.js"] {
+        fs::write(code.join(entry), "export default () => ({});").unwrap();
+    }
+    fs::write(code.join("skill.md"), "# Sample").unwrap();
+}
+
 fn with_plugins(count: usize, run: impl FnOnce(&Path, &Path)) {
     let parent = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let location = crate::workspaces::create(parent.path(), "Sample").unwrap();
@@ -17,15 +29,7 @@ fn with_plugins(count: usize, run: impl FnOnce(&Path, &Path)) {
     let _activation = DeviceActivation::prepare(root, &profile).unwrap();
     for index in 0..count {
         let id = format!("sample-{index}");
-        let code = root.join(".situate/plugins").join(&id).join("code");
-        fs::create_dir_all(&code).unwrap();
-        let manifest = json!({"schemaVersion":3, "id":id, "name":id, "description":"Sample",
-            "serviceEntry":"service.js", "uiEntry":"view.js", "skills":["skill.md"]});
-        fs::write(code.join("plugin.json"), manifest.to_string()).unwrap();
-        for entry in ["service.js", "view.js", "shared.js"] {
-            fs::write(code.join(entry), "export default () => ({});").unwrap();
-        }
-        fs::write(code.join("skill.md"), "# Sample").unwrap();
+        write_package(root, &id);
     }
     let mut revision = list(root).unwrap().revision;
     for index in 0..count {
@@ -97,6 +101,32 @@ fn warm_inventory_and_admission_reuse_sources_but_observe_disable() {
 }
 
 #[test]
+fn admission_isolates_uninitialized_packages_without_writing_metadata() {
+    with_plugins(1, |root, _| {
+        let mut catalog = Catalog::default();
+        capture_sources(root, &mut catalog);
+        let before = catalog
+            .active_revisions(root, "sample-0", |_| false)
+            .unwrap();
+        write_package(root, "new-plugin");
+
+        assert_eq!(
+            catalog
+                .active_revisions(root, "sample-0", |_| false)
+                .unwrap(),
+            before
+        );
+        assert!(
+            catalog
+                .active_revisions(root, "new-plugin", |_| false)
+                .is_err()
+        );
+        assert!(catalog.inspect(root).unwrap().is_none());
+        assert!(!root.join(".situate/plugins/new-plugin/.runtime").exists());
+    });
+}
+
+#[test]
 fn a_group_switch_checks_evidence_once_and_reloads_only_the_changed_package() {
     with_plugins(4, |root, _| {
         let mut catalog = Catalog::default();
@@ -159,6 +189,11 @@ fn unchanged_revision_does_not_hide_conflicting_publication_evidence() {
 
         assert_eq!(inspect_revision(root).unwrap().as_ref(), Some(&revision));
         assert!(!catalog.unchanged(root, &revision).unwrap());
+        assert_eq!(
+            catalog.active_revisions(root, "sample-1", |_| false),
+            Err("native.plugins.stateOutcomeUnknown".into())
+        );
+        write_package(root, "new-plugin");
         assert_eq!(
             catalog.active_revisions(root, "sample-1", |_| false),
             Err("native.plugins.stateOutcomeUnknown".into())

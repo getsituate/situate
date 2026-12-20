@@ -639,6 +639,19 @@ pub fn inspect_revision(root: &Path) -> Result<Option<String>, String> {
 }
 
 fn read_installed_snapshot(root: &Path, store: &Storage) -> Result<Option<Snapshot>, String> {
+    installed_snapshot(root, store, SnapshotPurpose::Inventory)
+}
+
+enum SnapshotPurpose {
+    Inventory,
+    Admission,
+}
+
+fn installed_snapshot(
+    root: &Path,
+    store: &Storage,
+    purpose: SnapshotPurpose,
+) -> Result<Option<Snapshot>, String> {
     if read_legacy(store)?.is_some() || !legacy_artifacts(store)?.is_empty() {
         return Ok(None);
     }
@@ -677,6 +690,9 @@ fn read_installed_snapshot(root: &Path, store: &Storage) -> Result<Option<Snapsh
             id,
             match local {
                 Ok(Some(local)) => Ok(local),
+                // New packages need write admission to initialize. They cannot run yet,
+                // but must not prevent checking other owners and their publications.
+                Ok(None) if matches!(purpose, SnapshotPurpose::Admission) => Err(CONFLICT.into()),
                 Ok(None) => return Ok(None),
                 Err(error) => Err(error),
             },
@@ -968,7 +984,8 @@ impl Catalog {
         blocked: impl Fn(&str) -> bool,
     ) -> Result<HashMap<String, Option<String>>, String> {
         let store = storage(root)?.ok_or("native.plugins.disabled")?;
-        let snapshot = read_installed_snapshot(root, &store)?.ok_or(CONFLICT)?;
+        let snapshot =
+            installed_snapshot(root, &store, SnapshotPurpose::Admission)?.ok_or(CONFLICT)?;
         let publications = Publications::inspect(root, &snapshot);
         let mut active = HashMap::new();
         let mut pending = vec![plugin.to_owned()];
