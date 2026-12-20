@@ -186,6 +186,9 @@ export const invocationApi = {
     summary: "Operate on versioned workspace content.",
     members: {
       ...storageMembers,
+      write:
+        "Save text at the expected revision, or pass null to create. When change is present, use change.after and change.afterRevision, including assigned task IDs. Report any warning without repeating the write. Without change, no save was confirmed. Reconcile conflicts or uncertain failures before writing again.",
+      edit: "Replace 1–100 unique, nonempty, non-overlapping matches in the original file at expectedRevision. The combined old and new text must fit in 1 MiB. Use change.after and change.afterRevision when present. Surface warnings; never retry an uncertain edit. On older hosts, check for edit before use.",
       list: "List visible regular workspace files with change tokens.",
       search:
         "List visible UTF-8 files containing a literal, case-sensitive query.",

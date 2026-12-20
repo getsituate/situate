@@ -27,6 +27,8 @@ For sockets, use `TCP host:port` or `TLS host:port` with status 200 and a JSON s
 
 One read and one write may overlap. To make a read wait for a concurrent write, replace the `write` step with `waitForWrite`. At a STARTTLS upgrade, add a `tls` step with the offered `alpnProtocols`, selected `alpnProtocol` and `clientIdentity` credential names, as applicable. Use standard padded Base64 for fixture bytes. Here the service must write bytes 1 and 2 before reading 0 and 255. A short read leaves the remainder for the next read. Exhausted reads return null. Missing fixtures, wrong operation order and mismatched writes fail without live access.
 
+For interactive views, exercise a second refresh with unchanged data and a change to one item in a larger synthetic collection. Inspect host operations for repeated reads. Check that unrelated items stay usable and that a late response or failed save cannot overwrite a newer choice. Verify the stored result as well as the visible state. Do not infer native response times from a preview.
+
 ## Activation outcomes
 
 Only activate an exact passed checkId. Relevant edits or dependency changes require fresh checks. Activation waits for affected running actions rather than aborting or replaying them. No further activation confirmation or mandatory post-activation agent check is required. activated:true with followUpError means activation already happened; report it and do not repeat activation. An unknown outcome is not proof that nothing happened. Inspect actual active revisions before recovery. Keep code activation distinct from missing permissions/accounts and live-access verification. Closing a view does not stop work; workspace closure/quit does. Interrupted work waits for user input.

@@ -51,6 +51,7 @@ pub(super) struct Access<'a> {
     pub interactive: bool,
     pub cancel: &'a CancellationToken,
     generation: &'a Arc<Generation>,
+    host: &'a Arc<tokio::sync::OnceCell<crate::plugin_host::NativeHost>>,
     storage: Arc<Mutex<()>>,
     refreshing: std::sync::atomic::AtomicBool,
     revoking: std::sync::atomic::AtomicBool,
@@ -60,14 +61,15 @@ pub(super) struct Access<'a> {
 impl Access<'_> {
     async fn secret_request(&self, request: Request) -> Result<Value, String> {
         // A timeout may drop the protocol future. Drain admitted keychain work before
-        // releasing the invocation lease, including cleanup of its temporary host.
+        // releasing the invocation lease.
         let guard = self.storage.clone().lock_owned().await;
         let context = self.context.clone();
         let generation = self.generation.clone();
+        let host = self.host.clone();
         let cancel = self.cancel.clone();
         tauri::async_runtime::spawn(async move {
             let _guard = guard;
-            native_host_request(&context, &generation, request, cancel, None).await
+            native_host_request(&host, &context, &generation, request, cancel, None).await
         })
         .await
         .map_err(|_| super::UNAVAILABLE)?
@@ -272,6 +274,7 @@ impl Protocols {
             interactive: self.interactive && responses.is_none(),
             cancel: &token,
             generation,
+            host: &invocation.host,
             storage: Arc::default(),
             refreshing: false.into(),
             revoking: false.into(),

@@ -636,6 +636,31 @@ fn cancellation_before_admission_never_starts_work_and_tracking_is_bounded() {
     assert!(host.cancelled.is_cancelled());
     assert_eq!(begin_request(&host, "late").unwrap_err(), CANCELLED);
 }
+#[tokio::test(start_paused = true)]
+async fn a_protocol_timeout_drains_only_its_own_request() {
+    let host = make_host("scope");
+    let other = begin_request(&host, "other").unwrap();
+    let timeout = CancellationToken::new();
+    let result = run_request(
+        host.clone(),
+        "credential".into(),
+        timeout.clone(),
+        |cleanup, token| async move {
+            timeout.cancel();
+            tokio::time::timeout(std::time::Duration::from_secs(1), token.cancelled())
+                .await
+                .unwrap();
+            drop(cleanup);
+            Err(CANCELLED.into())
+        },
+    )
+    .await;
+    assert_eq!(result, Err(CANCELLED.into()));
+    assert!(!host.requests.lock().unwrap().contains_key("credential"));
+    assert!(!other.is_cancelled());
+    assert!(!begin_request(&host, "next").unwrap().is_cancelled());
+}
+
 #[tokio::test]
 async fn dropped_frontend_wait_does_not_release_native_request_tracking_early() {
     let host = make_host("scope");
@@ -681,13 +706,17 @@ fn closed_scopes_release_handles_and_cancel_requests_without_exhausting_capacity
 #[test]
 fn recovery_and_disabled_plugins_are_denied_before_operations() {
     let root = temp();
-    assert_eq!(
-        authorize_plugin(root.path(), "demo", true).unwrap_err(),
-        "native.plugins.recoveryBlocked"
-    );
     std::fs::create_dir(root.path().join(".situate")).unwrap();
     assert_eq!(
-        authorize_plugin(root.path(), "demo", false).unwrap_err(),
+        situate_core::plugins::runtime::Catalog::default()
+            .active_revisions(root.path(), "demo", |_| true)
+            .unwrap_err(),
+        "native.plugins.recoveryBlocked"
+    );
+    assert_eq!(
+        situate_core::plugins::runtime::Catalog::default()
+            .active_revisions(root.path(), "demo", |_| false)
+            .unwrap_err(),
         "native.plugins.disabled"
     );
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
@@ -823,6 +852,25 @@ fn file_queries_recheck_session_lifecycle_and_cancellation_after_work() {
         .unwrap_err(),
         CANCELLED
     );
+}
+
+#[test]
+fn exact_edits_require_a_workspace_path_and_an_explicit_revision() {
+    let valid = json!({"operation":"edit","path":"notes.md","expectedRevision":"rev",
+        "edits":[{"oldText":"old","newText":"new"}]});
+    assert!(matches!(
+        serde_json::from_value::<Request>(valid.clone()),
+        Ok(Request::Edit { .. })
+    ));
+    for (field, value) in [
+        ("expectedRevision", Value::Null),
+        ("area", json!("config")),
+        ("edits", json!([{"oldText":"a"}])),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[field] = value;
+        assert!(serde_json::from_value::<Request>(invalid).is_err());
+    }
 }
 
 #[test]

@@ -40,8 +40,8 @@ export interface InstalledPlugin {
 }
 export interface PluginList {
   platform?: "macos" | "ios" | "windows";
-  bundledGmailAvailable?: boolean;
-  bundledGoogleAvailable?: boolean;
+  bundledGmailAvailable?: boolean | null;
+  bundledGoogleAvailable?: boolean | null;
   plugins: InstalledPlugin[];
   revision: string | null;
 }
@@ -53,7 +53,7 @@ export interface PluginSource {
   skills: { path: string; text: string }[];
 }
 export type PluginRequest =
-  | { operation: "list" }
+  | { operation: "list"; knownRevision?: string }
   | { operation: "load"; pluginId: string; revision?: string }
   | { operation: "check"; pluginId: string }
   | {
@@ -110,7 +110,33 @@ export type PluginFileChange =
   | { type: "reset"; files: PluginFileEntry[] }
   | { type: "changed"; paths: string[]; deleted: string[] }
   | { type: "error"; message: string };
+export type PluginWriteResult =
+  | {
+      isError: boolean;
+      change: {
+        path: string;
+        before: string | null;
+        beforeRevision: string | null;
+        after: string;
+        afterRevision: string;
+      };
+      generatedTaskIds: string[];
+      historyRevision: string | null;
+      warning: string | null;
+    }
+  | { isError: true; outcome: unknown };
+
 export interface PluginWorkspaceFiles extends PluginFileService {
+  write(
+    path: string,
+    text: string,
+    expectedRevision: string | null,
+  ): Promise<PluginWriteResult>;
+  edit(input: {
+    path: string;
+    expectedRevision: string;
+    edits: { oldText: string; newText: string }[];
+  }): Promise<PluginWriteResult>;
   list(query?: PluginFileQuery): Promise<PluginFileEntry[]>;
   search(query: PluginFileQuery & { text: string }): Promise<PluginFileEntry[]>;
   readMany(

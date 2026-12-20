@@ -120,6 +120,18 @@ impl Record {
         compact.observe(&id, receipt)
     }
 
+    /// A successful local read can share the next durable revision. A crash
+    /// before then loses only read observations, not the invocation's intent.
+    pub fn buffer_local_read(&mut self, receipt: Value) -> Result<()> {
+        if receipt["success"] != true || receipt["uncertain"] != false {
+            return Err(INVALID.into());
+        }
+        let mut next = self.observe_host(receipt)?;
+        next.revision = self.revision;
+        *self = next;
+        Ok(())
+    }
+
     pub fn terminal(&self, status: Status, uncertain: bool) -> Result<Self> {
         if self.status.is_terminal()
             || !status.is_terminal()

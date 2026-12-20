@@ -148,6 +148,7 @@ struct Invocation {
     origin: InvocationOrigin,
     network: network::Network,
     protocols: protocols::Protocols,
+    host: Arc<tokio::sync::OnceCell<crate::plugin_host::NativeHost>>,
     operation_gate: tokio::sync::Mutex<()>,
     ledger: tokio::sync::Mutex<Option<ManualLedger>>,
     action: Mutex<Option<crate::plugin_actions::ActionLease>>,
@@ -1017,9 +1018,7 @@ impl Workspace {
                     if let Some(failure) = &dependency {
                         receipt["uncertain"] = json!(failure.uncertain());
                     }
-                    if let Err(error) =
-                        save_manual(&invocation, move |record| record.observe_host(receipt)).await
-                    {
+                    if let Err(error) = observe_manual(&invocation, &request, receipt).await {
                         workspace.revoke(&generation);
                         outcome = Err(error);
                         dependency = None;
@@ -1078,11 +1077,11 @@ impl Workspace {
                 .values()
                 .find(|g| {
                     g.plugin_id == target
-                        && g.test_id == generation.test_id
-                        && (generation.test_id.is_some()
-                            || (generation.revisions.get(target) == Some(&g.revision)
-                                && generation.incarnations.get(target) == Some(&g.incarnation)))
-                        && !g.revoked.load(Ordering::Acquire)
+                        && if generation.test_id.is_some() {
+                            g.test_id == generation.test_id && !g.revoked.load(Ordering::Acquire)
+                        } else {
+                            ready_generation(g, generation)
+                        }
                 })
                 .cloned()
                 .ok_or(UNAVAILABLE)?;
@@ -1246,6 +1245,7 @@ impl Workspace {
                         &invocation.cancel,
                         |name| {
                             native_host_request(
+                                &invocation.host,
                                 &self.context,
                                 generation,
                                 crate::plugin_host::Request::CredentialGet { name },
@@ -1296,6 +1296,7 @@ impl Workspace {
             _ => {}
         }
         native_host_request(
+            &invocation.host,
             &self.context,
             generation,
             parsed,
@@ -1500,6 +1501,35 @@ async fn begin_manual(
     })
     .await
 }
+async fn observe_manual(
+    invocation: &Invocation,
+    request: &Value,
+    receipt: Value,
+) -> Result<(), String> {
+    let local_read = match request["operation"].as_str() {
+        Some("filesList" | "filesSearch" | "filesReadMany") => true,
+        Some("read") => request["area"] == "files",
+        _ => false,
+    };
+    if local_read && receipt["success"] == true && receipt["uncertain"] == false {
+        let mut guard = invocation.ledger.lock().await;
+        let Some(ledger) = guard.as_mut() else {
+            return Ok(());
+        };
+        if ledger.staged.is_some() {
+            return Err(ledger
+                .error
+                .clone()
+                .unwrap_or_else(|| "native.plugins.stateSaveFailed".into()));
+        }
+        return ledger
+            .record
+            .buffer_local_read(receipt)
+            .map_err(persistence_error);
+    }
+    save_manual(invocation, move |record| record.observe_host(receipt)).await
+}
+
 async fn save_manual(
     invocation: &Invocation,
     change: impl FnOnce(&ActionRecord) -> Result<ActionRecord, String> + Send,
@@ -1999,6 +2029,7 @@ impl CapturedPlugin {
                 ) && caller.is_none()
                     && read_cancel.is_none(),
             ),
+            host: Default::default(),
             operation_gate: tokio::sync::Mutex::new(()),
             ledger: tokio::sync::Mutex::new(None),
             action: Mutex::new(None),
@@ -2588,6 +2619,7 @@ fn capture_catalog(
     let verified = |id: &str| {
         crate::gmail::Connection::for_plugin(id).is_some_and(|connection| {
             crate::gmail::installation::bundled_platform_override(connection, root, &listing)
+                == Some(true)
         })
     };
     let supported = supported_plugins(&listing, verified);
@@ -2627,11 +2659,16 @@ fn capture_catalog(
                 revision: revision.clone(),
                 incarnation: Some(incarnation.clone()),
             };
-            let source =
-                crate::plugin_runtime::read_pinned_source(|| sources::at_revision(root, &package))?;
+            let cached = context.authorization.plugin_catalog()?.source(&package);
+            let source = match cached {
+                Some(source) => source,
+                None => Arc::new(crate::plugin_runtime::read_pinned_source(|| {
+                    sources::at_revision(root, &package)
+                })?),
+            };
             source.manifest.require_compatible_app()?;
             let platform_supported = supports_current_platform(&source.manifest, false);
-            let source = serde_json::to_value(source).map_err(|_| UNAVAILABLE)?;
+            let source = serde_json::to_value(source.as_ref()).map_err(|_| UNAVAILABLE)?;
             if !platform_supported {
                 let connection =
                     crate::gmail::Connection::for_plugin(&plugin.id).ok_or(UNAVAILABLE)?;
@@ -2711,12 +2748,13 @@ pub async fn capture(
             unavailable,
         });
     }
-    let mut signatures = sources
+    let signatures = sources
         .iter()
         .map(|entry| source_fingerprint(&entry.source, &entry.revisions, &entry.incarnations))
         .collect::<Vec<_>>();
-    signatures.sort();
-    let executor_signature = fingerprint(signatures.join("\0").as_bytes());
+    let mut sorted = signatures.iter().map(String::as_str).collect::<Vec<_>>();
+    sorted.sort_unstable();
+    let executor_signature = fingerprint(sorted.join("\0").as_bytes());
     if let Some(warning) =
         cached_unavailable(&context.app, &context.scope, "", &executor_signature)?
     {
@@ -2753,7 +2791,8 @@ pub async fn capture(
             });
         }
     };
-    let attempts = sources.into_iter().map(|entry| {
+    let signed_sources = sources.into_iter().zip(signatures);
+    let attempts = signed_sources.map(|(entry, signature)| {
         let workspace = workspace.clone();
         let context = context.clone();
         let cancel = cancel.clone();
@@ -2762,8 +2801,6 @@ pub async fn capture(
                 .as_str()
                 .ok_or(INVALID)?
                 .to_owned();
-            let signature =
-                source_fingerprint(&entry.source, &entry.revisions, &entry.incarnations);
             let metadata = source_metadata(&entry.source, &entry.revision, &entry.incarnation);
             let required = entry.revisions.keys().cloned().collect::<HashSet<_>>();
             if let Some(warning) =
@@ -3047,7 +3084,67 @@ pub(crate) async fn check_inner(
     outcome
 }
 
+fn ready_generation(generation: &Generation, origin: &Generation) -> bool {
+    generation.test_id.is_none()
+        && !generation.revoked.load(Ordering::Acquire)
+        && origin.revisions.get(&generation.plugin_id) == Some(&generation.revision)
+        && origin.incarnations.get(&generation.plugin_id) == Some(&generation.incarnation)
+        && generation
+            .revisions
+            .iter()
+            .all(|(id, revision)| origin.revisions.get(id) == Some(revision))
+        && generation
+            .incarnations
+            .iter()
+            .all(|(id, incarnation)| origin.incarnations.get(id) == Some(incarnation))
+}
+
+// View calls name a generation already published by a snapshot. Admission still
+// checks the installed revisions under the publication gate before dispatch.
+fn view_plugins(context: &Context, id: &str, generation: u64) -> Result<CapturedTools, String> {
+    context.validate()?;
+    ensure_capture_available(&context.app, &context.scope)?;
+    let workspace = lock(&context.app.state::<Executors>().workspaces)?
+        .get(&context.scope)
+        .cloned()
+        .ok_or(UNAVAILABLE)?;
+    if workspace.context.window != context.window
+        || workspace.context.authorization.identity() != context.authorization.identity()
+        || workspace.closed.load(Ordering::Acquire)
+        || workspace.closing.load(Ordering::Acquire)
+        || workspace.backgrounded.load(Ordering::Acquire)
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    let generations = lock(&workspace.generations)?;
+    let origin = generations
+        .get(&generation)
+        .filter(|g| g.plugin_id == id && ready_generation(g, g))
+        .ok_or(UNAVAILABLE)?;
+    let mut plugins = Vec::new();
+    for required in origin.revisions.keys() {
+        let selected = if required == id {
+            origin
+        } else {
+            generations
+                .values()
+                .find(|g| g.plugin_id == *required && ready_generation(g, origin))
+                .ok_or(UNAVAILABLE)?
+        };
+        let definitions = lock(&selected.ready)?.clone().ok_or(UNAVAILABLE)??;
+        plugins.push(CapturedPlugin {
+            workspace: workspace.clone(),
+            generation: selected.clone(),
+            definitions,
+        });
+    }
+    Ok(CapturedTools {
+        plugins,
+        ..Default::default()
+    })
+}
 async fn native_host_request(
+    host: &tokio::sync::OnceCell<crate::plugin_host::NativeHost>,
     context: &Context,
     generation: &Generation,
     request: crate::plugin_host::Request,
@@ -3057,26 +3154,27 @@ async fn native_host_request(
     if generation.revoked.load(Ordering::Acquire) || cancel.is_cancelled() {
         return Err(CANCELLED.into());
     }
-    let host = crate::plugin_host::open_native(
-        context,
-        generation.plugin_id.clone(),
-        generation.test_id.clone(),
-        Some(generation.revisions.clone()),
-        Some(generation.incarnations.clone()),
-    )
-    .await?;
-    let result = crate::plugin_host::request_native(
+    let host = host
+        .get_or_try_init(|| {
+            crate::plugin_host::open_native(
+                context,
+                generation.plugin_id.clone(),
+                generation.test_id.clone(),
+                generation.revisions.clone(),
+                generation.incarnations.clone(),
+            )
+        })
+        .await?;
+    crate::plugin_host::request_native(
         context.app.clone(),
         &context.window,
-        &host,
+        &host.id,
         uuid::Uuid::new_v4().to_string(),
         request,
         cancel,
         original,
     )
-    .await;
-    let _ = crate::plugin_host::close_native(&context.app, &context.window, &host);
-    result
+    .await
 }
 
 #[derive(Deserialize)]
@@ -3184,7 +3282,7 @@ pub async fn plugin_executor(
         request,
     } = request
     {
-        let tools = capture(&context, CancellationToken::new()).await?;
+        let tools = view_plugins(&context, &plugin_id, generation)?;
         let plugin = tools
             .plugins
             .iter()
@@ -3203,6 +3301,7 @@ pub async fn plugin_executor(
             &generation.incarnations,
         )?;
         return native_host_request(
+            &Default::default(),
             &context,
             generation,
             crate::plugin_host::Request::Ai { request },
@@ -3328,7 +3427,15 @@ pub async fn plugin_executor(
         }
         return Ok(json!({"runningActions":if matches!(request,Request::Stop){0}else{running}}));
     }
-    let tools = capture(&context, CancellationToken::new()).await?;
+    let tools = match &request {
+        Request::Invoke {
+            plugin_id,
+            generation,
+            ..
+        } => view_plugins(&context, plugin_id, *generation)?,
+        Request::Snapshot => capture(&context, CancellationToken::new()).await?,
+        _ => unreachable!(),
+    };
     match &request {
         Request::Ai { .. }
         | Request::Stop

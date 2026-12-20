@@ -48,7 +48,14 @@ fn evidence_owners(root: &Path, create: bool) -> Result<Vec<(String, Dir)>, Stri
     Ok(owners)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static STATUS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn status(root: &Path, attempt: &str) -> Result<Publication, String> {
+    #[cfg(test)]
+    STATUS_READS.set(STATUS_READS.get() + 1);
     let name = filename(attempt)?;
     let mut result: Option<Publication> = None;
     for (_, marker) in evidence_owners(root, false)? {

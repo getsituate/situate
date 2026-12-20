@@ -345,6 +345,10 @@ pub fn at_revision(root: &Path, package: &PackageRevision) -> Result<runtime::So
         return Err(PluginError::TooLarge.to_string());
     }
     let mut remaining = drafts::MAX_BYTES;
+    // Validation and assembly need the same blobs. Keep at most one package's
+    // declared text; larger trees can still contain unrelated assets.
+    let mut budget = MAX_DECLARED_TEXT + MAX_MANIFEST;
+    let mut blobs = std::collections::HashMap::new();
     for entry in &entries {
         source_path(&entry.path).map_err(|e| e.to_string())?;
         if !entry.is_directory {
@@ -355,12 +359,19 @@ pub fn at_revision(root: &Path, package: &PackageRevision) -> Result<runtime::So
                 return Err(PluginError::TooLarge.to_string());
             }
             remaining -= bytes.len() as u64;
+            if let Some(left) = budget.checked_sub(bytes.len() as u64) {
+                budget = left;
+                blobs.insert(entry.path.as_str(), bytes);
+            }
         }
     }
     let read = |path: &str, limit: u64| {
-        let bytes = store
-            .read(path, &package.revision, limit)
-            .map_err(|_| PluginError::ReadFailed)?;
+        let bytes = match blobs.get(path) {
+            Some(bytes) => bytes.clone(),
+            None => store
+                .read(path, &package.revision, limit)
+                .map_err(|_| PluginError::ReadFailed)?,
+        };
         if bytes.len() as u64 > limit {
             return Err(PluginError::TooLarge);
         }

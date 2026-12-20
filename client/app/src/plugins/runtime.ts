@@ -223,6 +223,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
   let revision: string | null = null;
   let listed = false;
   let inventory: PluginList | undefined;
+  let fullInventory = false;
   let synchronizing = false;
   const uncertainRemovals = new Map<string, string | undefined>();
   let generation = 0;
@@ -303,6 +304,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
     pluginId?: string,
     preserve = false,
     group?: ReadonlySet<string>,
+    observed?: PluginList,
   ): Promise<void> {
     requireCurrent();
     if (saving) throw new Error("native.plugins.stateBusy");
@@ -334,7 +336,8 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
     try {
       await Promise.all([persistence.ready, updatesReady]);
       if (!valid()) return;
-      const result = await request<PluginList>({ operation: "list" });
+      const result =
+        observed ?? (await request<PluginList>({ operation: "list" }));
       const snapshot: NativeServiceSnapshot = result.plugins.some(
         (plugin) => plugin.enabled && executable(plugin.id) && !plugin.error,
       )
@@ -369,6 +372,8 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
       if (inventory && inventory.revision !== result.revision && !changed.size)
         for (const id of before.keys()) changed.add(id);
       if (!group) for (const id of affected([...changed])) block(id);
+      // Group refreshes can retain older entries outside the affected group.
+      fullInventory = !group;
       inventory = structuredClone({
         ...result,
         plugins: result.plugins.map((plugin) =>
@@ -480,6 +485,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
           .filter(([id]) => !group?.has(id))
           .flatMap(([, instance]) => instance.tools.map((tool) => tool.name)),
       ]);
+      let hostModules: ReturnType<typeof loadHostModules> | undefined;
       for (const plugin of ordered) {
         if (!valid()) return;
         if (
@@ -543,7 +549,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
             throw new Error("plugins.invalidContributions");
           let contributions: unknown = {};
           if (source.uiEntry !== null) {
-            const modules = await loadHostModules();
+            const modules = await (hostModules ??= loadHostModules());
             if (!valid()) return;
             requireExecutable(plugin.id);
             const linked = createPluginModule(source, "ui");
@@ -955,13 +961,14 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
     pluginId?: string,
     preserve = false,
     group?: ReadonlySet<string>,
+    observed?: PluginList,
   ): Promise<void> {
     supersede();
     const superseded = new Promise<void>((resolve) => {
       supersede = resolve;
     });
     latestReady = Promise.race([
-      performRefresh(pluginId, preserve, group),
+      performRefresh(pluginId, preserve, group, observed),
       superseded,
     ]);
     // Keep failures observable without an unhandled startup rejection.
@@ -1235,8 +1242,29 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
     synchronizing = true;
     const turn = generation;
     try {
-      const result = await request<PluginList>({ operation: "list" });
-      if (!current() || turn !== generation || saving || quiescing || resuming)
+      const knownRevision =
+        listed &&
+        fullInventory &&
+        state.status === "ready" &&
+        state.actionError === null &&
+        // Bundle verification can recover without a change to the inventory revision.
+        inventory?.bundledGmailAvailable !== null &&
+        inventory?.bundledGoogleAvailable !== null &&
+        inventory?.plugins.every((plugin) => plugin.revision && !plugin.error)
+          ? inventory.revision
+          : null;
+      const result = await request<PluginList | { unchanged: true }>({
+        operation: "list",
+        ...(knownRevision ? { knownRevision } : {}),
+      });
+      if (
+        "unchanged" in result ||
+        !current() ||
+        turn !== generation ||
+        saving ||
+        quiescing ||
+        resuming
+      )
         return;
       if (
         !listed ||
@@ -1244,7 +1272,8 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
         state.actionError !== null ||
         JSON.stringify(result) !== JSON.stringify(inventory)
       )
-        await refresh(undefined, true);
+        await refresh(undefined, true, undefined, result);
+      else fullInventory = true;
     } catch (cause) {
       if (current() && turn === generation) {
         const error = safeError(cause, "plugins.loadFailed");

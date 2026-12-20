@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-runtime-performance",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-runtime-performance",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Faster plugin actions",
+          "paragraphs": [
+            "Actions in plugin views no longer require Situate to read the code of every installed plugin. This saves the most time in workspaces with many plugins.",
+            "Plugins can now edit specific passages in a file and use the saved text and revision without reading the file again."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-runtime-performance",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Schnellere Plugin-Aktionen",
+          "paragraphs": [
+            "Bei Aktionen in einer Plugin-Ansicht muss Situate nicht mehr den Code aller installierten Plugins lesen. Das spart vor allem in Arbeitsbereichen mit vielen Plugins Zeit.",
+            "Plugins können jetzt einzelne Textstellen in einer Datei ändern und den gespeicherten Text und die neue Dateiversion verwenden, ohne die Datei erneut zu lesen."
+          ]
+        }
+      ]
+    }
+  }
+}

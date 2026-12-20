@@ -16,7 +16,7 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Listener, Manager};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -26,6 +26,7 @@ const INVALID: &str = "native.scheduling.invalidSelection";
 const ALREADY_RUNNING: &str = "native.scheduling.alreadyRunning";
 const CHANGED: &str = "native.scheduling.changed";
 const EVENT: &str = "plug-in-schedules-changed";
+const RECONCILE_MS: i64 = 30_000;
 pub(crate) const SUPPORTED: bool = cfg!(any(desktop, target_os = "ios"));
 type Result<T> = std::result::Result<T, String>;
 
@@ -34,6 +35,7 @@ pub(crate) struct Scheduling {
     active: Mutex<ActiveJobs>,
     known: Mutex<HashMap<String, KnownSchedules>>,
     device: Mutex<Option<Device>>,
+    changes: Arc<AtomicI64>,
 }
 type ActiveJobs = HashMap<Key, ActiveJob>;
 type KnownSchedules = HashMap<(String, String), String>;
@@ -193,6 +195,11 @@ pub(crate) fn remember_activation(
     for package in packages {
         store::remember_activation(root, &package.plugin_id, &package.revision, &origin)?;
     }
+    // A native activation need not emit a view refresh. A one-shot schedule
+    // can fall due before the next idle reconciliation.
+    app.state::<Scheduling>()
+        .changes
+        .fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 
@@ -393,14 +400,37 @@ fn run_version(captured: &CapturedSchedules<'_>, epoch: Uuid) -> String {
     version_prefix(captured.incarnation, captured.revision, epoch) + &captured.admission_version
 }
 
+struct ScanDeadline {
+    at: i64,
+}
+
+impl ScanDeadline {
+    fn new(now: i64) -> Self {
+        // Reconcile changes made outside this process even when no work is due.
+        Self {
+            at: now.saturating_add(RECONCILE_MS),
+        }
+    }
+
+    fn observe<T>(&mut self, result: Result<T>) -> Result<T> {
+        // An incomplete scan cannot rule out work due on the next tick.
+        result.inspect_err(|_| self.at = 0)
+    }
+
+    fn consider(&mut self, next: i64) {
+        self.at = self.at.min(next);
+    }
+}
+
 fn claim(
     context: &Context,
     tools: &CapturedTools,
     device: &Device,
     opened: &AtomicI64,
     available_through: Option<i64>,
-) -> Result<()> {
+) -> Result<i64> {
     let state = context.app.state::<Scheduling>();
+    let mut deadline = ScanDeadline::new(now());
     let mut known = KnownSchedules::new();
     let mut updated = false;
     let stream = Stream::scheduled(device.id);
@@ -415,21 +445,29 @@ fn claim(
                 definitions,
                 ..
             } = captured;
-            if folder::incarnation(root, plugin).as_deref() != Ok(incarnation) {
+            if deadline
+                .observe(folder::incarnation(root, plugin))
+                .as_deref()
+                != Ok(incarnation)
+            {
                 continue;
             }
-            let Ok(mut schedules) = store::schedules(root, plugin) else {
+            let Ok(mut schedules) = deadline.observe(store::schedules(root, plugin)) else {
                 continue;
             };
             let origin = revision.and_then(|revision| {
-                store::activation_origin(root, plugin, revision)
+                deadline
+                    .observe(store::activation_origin(root, plugin, revision))
                     .ok()
                     .flatten()
             });
-            match reconcile(&mut schedules, definitions, origin.as_ref(), at) {
+            match deadline.observe(reconcile(&mut schedules, definitions, origin.as_ref(), at)) {
                 Ok(true) => {
                     record_write();
-                    if store::save_schedules(root, plugin, &schedules).is_err() {
+                    if deadline
+                        .observe(store::save_schedules(root, plugin, &schedules))
+                        .is_err()
+                    {
                         continue;
                     }
                     updated = true;
@@ -457,14 +495,18 @@ fn claim(
                     remember(&mut known);
                     continue;
                 }
-                let Ok(mut progress) = store::progress(root, plugin, &key.schedule, stream) else {
+                let Ok(mut progress) =
+                    deadline.observe(store::progress(root, plugin, &key.schedule, stream))
+                else {
                     continue;
                 };
                 remember(&mut known);
-                if recover_interrupted(&mut progress) {
+                let mut save_progress = |progress: &Progress| {
                     record_write();
-                    if store::save_progress(root, plugin, &key.schedule, stream, &progress).is_err()
-                    {
+                    store::save_progress(root, plugin, &key.schedule, stream, progress)
+                };
+                if recover_interrupted(&mut progress) {
+                    if deadline.observe(save_progress(&progress)).is_err() {
                         continue;
                     }
                     updated = true;
@@ -473,6 +515,9 @@ fn claim(
                     continue;
                 };
                 let cursor = cursor(&schedule, &progress, since);
+                if let Some(next) = schedule.rule.next(cursor) {
+                    deadline.consider(next);
+                }
                 let Some(due) = scheduling::due(
                     &schedule.rule,
                     &schedule.definition.catch_up,
@@ -500,8 +545,7 @@ fn claim(
                     None
                 };
                 progress.advance(schedule.epoch, run.clone());
-                record_write();
-                if store::save_progress(root, plugin, &key.schedule, stream, &progress).is_err() {
+                if deadline.observe(save_progress(&progress)).is_err() {
                     continue;
                 }
                 updated = true;
@@ -529,7 +573,7 @@ fn claim(
     if updated {
         changed(context);
     }
-    Ok(())
+    Ok(deadline.at)
 }
 
 fn assigned_since(schedule: &Schedule, id: Uuid) -> Option<i64> {
@@ -607,7 +651,7 @@ pub(crate) fn stop_affected(
     }
 }
 
-async fn scan(context: Context, opened: Arc<AtomicI64>) -> Result<()> {
+async fn scan(context: Context, opened: Arc<AtomicI64>) -> Result<i64> {
     #[cfg(target_os = "ios")]
     let before = tauri_plugin_executor_platform::scheduling_window(&context.app)
         .await
@@ -645,34 +689,61 @@ async fn scan(context: Context, opened: Arc<AtomicI64>) -> Result<()> {
 
 struct SessionScan {
     identity: usize,
+    next: Arc<AtomicI64>,
+    observed: i64,
     opened: Arc<AtomicI64>,
     task: Option<tauri::async_runtime::JoinHandle<()>>,
+}
+
+impl SessionScan {
+    fn due(&mut self, now: i64, changes: i64) -> bool {
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|task| !task.inner().is_finished())
+            || (self.observed == changes && now < self.next.load(Ordering::Acquire))
+        {
+            return false;
+        }
+        self.observed = changes;
+        true
+    }
 }
 
 pub(crate) fn start(app: tauri::AppHandle) {
     if !SUPPORTED {
         return;
     }
+    let changes = app.state::<Scheduling>().changes.clone();
+    for event in [EVENT, "plugin-executor-updated", "plugin-recovery-changed"] {
+        let changes = changes.clone();
+        app.listen_any(event, move |_| {
+            changes.fetch_add(1, Ordering::Relaxed);
+        });
+    }
     tauri::async_runtime::spawn(async move {
         let mut sessions = HashMap::new();
-        #[cfg(not(target_os = "ios"))]
         let mut last_tick = now();
         loop {
             let open = crate::workspaces::scheduling_sessions(&app);
             sessions.retain(|scope, _: &mut SessionScan| {
                 open.iter().any(|(current, _, _)| current == scope)
             });
-            #[cfg(not(target_os = "ios"))]
             let resumed = {
                 let at = now();
-                let resumed = (at - last_tick > 5_000).then_some(at);
+                let resumed = (at - last_tick > 5_000 || at < last_tick).then_some(at);
                 last_tick = at;
                 resumed
             };
+            if resumed.is_some() {
+                changes.fetch_add(1, Ordering::Relaxed);
+            }
             for (scope, window, authorization) in open {
                 let identity = authorization.identity();
                 let new_scan = || SessionScan {
                     identity,
+                    next: Arc::default(),
+                    observed: 0,
                     opened: Arc::new(AtomicI64::new(authorization.opened_at())),
                     task: None,
                 };
@@ -684,13 +755,10 @@ pub(crate) fn start(app: tauri::AppHandle) {
                 if let Some(at) = resumed {
                     session.opened.store(at, Ordering::Relaxed);
                 }
-                if session
-                    .task
-                    .as_ref()
-                    .is_some_and(|task| !task.inner().is_finished())
-                {
+                if !session.due(last_tick, changes.load(Ordering::Relaxed)) {
                     continue;
                 }
+                let next = session.next.clone();
                 let opened = session.opened.clone();
                 let context = Context {
                     app: app.clone(),
@@ -699,8 +767,12 @@ pub(crate) fn start(app: tauri::AppHandle) {
                     authorization,
                 };
                 let task = tauri::async_runtime::spawn(async move {
-                    if scan(context.clone(), opened).await.is_err()
-                        && let Ok(mut known) = context.app.state::<Scheduling>().known.lock()
+                    if let Ok(deadline) = scan(context.clone(), opened).await {
+                        next.store(deadline, Ordering::Release);
+                        return;
+                    }
+                    next.store(0, Ordering::Release);
+                    if let Ok(mut known) = context.app.state::<Scheduling>().known.lock()
                         && known.remove(&context.scope).is_some()
                     {
                         changed(&context);
@@ -1003,6 +1075,50 @@ pub(crate) async fn plugin_schedules(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_scans_retry_on_the_next_tick_even_if_other_schedules_are_idle() {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let mut deadline = ScanDeadline::new(1_000);
+        assert!(
+            deadline
+                .observe(store::schedules(root.path(), "sample"))
+                .is_err()
+        );
+        deadline.consider(20_000);
+        assert!(deadline.at <= 2_000);
+
+        std::fs::create_dir(root.path().join(".situate")).unwrap();
+        let mut retry = ScanDeadline::new(2_000);
+        assert!(
+            retry
+                .observe(store::schedules(root.path(), "sample"))
+                .is_ok()
+        );
+        retry.consider(20_000);
+        assert_eq!(retry.at, 20_000);
+    }
+
+    #[test]
+    fn idle_ticks_do_not_rescan_before_a_deadline_or_change() {
+        let mut session = SessionScan {
+            identity: 1,
+            next: Arc::default(),
+            observed: 0,
+            opened: Arc::default(),
+            task: None,
+        };
+        assert!(session.due(0, 0));
+        session.next.store(RECONCILE_MS, Ordering::Release);
+        for tick in (1_000..RECONCILE_MS).step_by(1_000) {
+            assert!(!session.due(tick, 0));
+        }
+        assert!(session.due(RECONCILE_MS, 0));
+        session.next.store(RECONCILE_MS + 8_000, Ordering::Release);
+        assert!(session.due(RECONCILE_MS + 1_000, 1));
+        assert!(!session.due(RECONCILE_MS + 2_000, 1));
+        assert!(session.due(RECONCILE_MS + 8_000, 1));
+    }
 
     fn definition() -> Definition {
         serde_json::from_value(serde_json::json!({

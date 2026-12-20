@@ -117,17 +117,29 @@ fn active_bundle_for(
     connection: Connection,
 ) -> Option<sources::PackageRevision> {
     let revision = active_package(listing, connection)?;
-    bundled_for(connection, &package(root, &revision).ok()?).then_some(revision)
+    verify_bundle(root, &revision, connection)?.then_some(revision)
+}
+
+fn verify_bundle(
+    root: &Path,
+    revision: &sources::PackageRevision,
+    connection: Connection,
+) -> Option<bool> {
+    Some(bundled_for(connection, &package(root, revision).ok()?))
 }
 
 pub(crate) fn bundled_platform_override(
     connection: Connection,
     root: &Path,
     listing: &situate_core::plugins::runtime::Listing,
-) -> bool {
-    (cfg!(target_os = "windows")
+) -> Option<bool> {
+    if (cfg!(target_os = "windows")
         || (connection == Connection::Google && super::oauth::ios_configured()))
-        && active_bundle_for(root, listing, connection).is_some()
+        && let Some(revision) = active_package(listing, connection)
+    {
+        return verify_bundle(root, &revision, connection);
+    }
+    Some(false)
 }
 
 fn install_new_connection(
@@ -456,6 +468,25 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_bundle_history_is_not_a_platform_rejection() {
+        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = temp.path();
+        let revision = previous_installation(root);
+        assert_eq!(
+            verify_bundle(&root.join("missing"), &revision, Connection::Gmail),
+            None
+        );
+        assert_eq!(
+            verify_bundle(root, &revision, Connection::Gmail),
+            Some(true)
+        );
+        assert_eq!(
+            verify_bundle(root, &revision, Connection::Google),
+            Some(false)
+        );
+    }
+
+    #[test]
     fn google_installs_alongside_the_existing_gmail_package() {
         let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let root = temp.path();
@@ -747,10 +778,17 @@ mod tests {
         let Reply::List {
             bundled_gmail_available,
             ..
-        } = dispatch(root, false, Request::List {}).unwrap()
+        } = dispatch(
+            root,
+            false,
+            Request::List {
+                known_revision: None,
+            },
+        )
+        .unwrap()
         else {
             panic!("expected plugin runtime inventory");
         };
-        bundled_gmail_available
+        bundled_gmail_available.unwrap()
     }
 }

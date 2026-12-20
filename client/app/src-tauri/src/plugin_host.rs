@@ -296,6 +296,12 @@ pub enum Request {
     FilesReadMany {
         paths: Vec<String>,
     },
+    Edit {
+        path: String,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: String,
+        edits: Vec<situate_core::content::ExactEdit>,
+    },
     Write {
         area: Area,
         path: String,
@@ -361,15 +367,32 @@ pub(crate) async fn request_native(
 ) -> Result<Value, String> {
     identifier(&request_id)?;
     let host = owned(&app, window, host_id)?;
+    run_request(host, request_id, cancel, |cleanup, token| {
+        execute_request(app, cleanup, token, request, original)
+    })
+    .await
+}
+
+async fn run_request<F: Future<Output = Result<Value, String>>>(
+    host: Arc<Host>,
+    request_id: String,
+    cancel: CancellationToken,
+    start: impl FnOnce(RequestCleanup, CancellationToken) -> F,
+) -> Result<Value, String> {
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
     }
-    let operation = execute_request(app, host.clone(), request_id, request, original);
+    let token = begin_request(&host, &request_id)?;
+    let cleanup = RequestCleanup {
+        host,
+        id: request_id,
+    };
+    let operation = start(cleanup, token.clone());
     tokio::pin!(operation);
     tokio::select! {
         result = &mut operation => result,
         _ = cancel.cancelled() => {
-            host.cancelled.cancel();
+            token.cancel();
             operation.await
         }
     }
@@ -417,12 +440,7 @@ fn check_recovery(
         Ok(())
     }
 }
-fn authorize_plugin(root: &Path, plugin: &str, recovery: bool) -> Result<(), String> {
-    if recovery {
-        return Err("native.plugins.recoveryBlocked".into());
-    }
-    situate_core::plugins::runtime::check_enabled(root, plugin)
-}
+
 fn active(host: &Host, token: &CancellationToken) -> Result<(), String> {
     if host.cancelled.is_cancelled() || token.is_cancelled() {
         Err(CANCELLED.into())
@@ -441,13 +459,25 @@ fn owned(app: &tauri::AppHandle, window: &str, id: &str) -> Result<Arc<Host>, St
         .ok_or_else(|| "native.plugins.unavailable".into())
 }
 
+pub(crate) struct NativeHost {
+    app: tauri::AppHandle,
+    window: String,
+    pub(crate) id: String,
+}
+
+impl Drop for NativeHost {
+    fn drop(&mut self) {
+        let _ = close_native(&self.app, &self.window, &self.id);
+    }
+}
+
 pub(crate) async fn open_native(
     context: &crate::ai_executor::Context,
     plugin_id: String,
     test_id: Option<String>,
-    revisions: Option<crate::plugin_actions::Revisions>,
-    incarnations: Option<crate::plugin_actions::Incarnations>,
-) -> Result<String, String> {
+    revisions: crate::plugin_actions::Revisions,
+    incarnations: crate::plugin_actions::Incarnations,
+) -> Result<NativeHost, String> {
     let crate::ai_executor::Context {
         app,
         window: label,
@@ -465,21 +495,7 @@ pub(crate) async fn open_native(
             Some(id) => crate::plugin_changes::processes(&app, &label, &scope, id, &plugin_id)?,
             None => Vec::new(),
         };
-        let revisions = if test_id.is_some() {
-            HashMap::new()
-        } else {
-            crate::workspaces::with_retained_session(&app, &label, &authorization, |location| {
-                let root = crate::files::local_root(&app, location)?.ok_or(ERROR)?;
-                crate::plugin_actions::capture_host(
-                    &app,
-                    &scope,
-                    &root,
-                    &plugin_id,
-                    revisions.as_ref(),
-                    incarnations.as_ref(),
-                )
-            })?
-        };
+
         let test_files = match test_id.as_deref() {
             Some(id) if crate::plugin_changes::contains(&app, id) => {
                 crate::plugin_changes::test_files(&app, &label, &scope, id, &plugin_id)?
@@ -492,7 +508,7 @@ pub(crate) async fn open_native(
             None => Arc::default(),
         };
         let host = Arc::new(Host {
-            incarnations: incarnations.unwrap_or_default(),
+            incarnations,
             revisions,
             responses,
             processes,
@@ -506,7 +522,8 @@ pub(crate) async fn open_native(
             cancelled: CancellationToken::new(),
             requests: Mutex::default(),
         });
-        if let Some(test_id) = &host.test_id {
+        // Keep cleanup with the registered handle even if the opening future is dropped.
+        let id = if let Some(test_id) = &host.test_id {
             crate::plugin_changes::with_test_context(
                 &app,
                 &host.window,
@@ -520,18 +537,17 @@ pub(crate) async fn open_native(
                 &app,
                 &host.window,
                 &host.authorization,
-                |location| {
+                |_| {
                     check_recovery(&app, &host.scope, &host.plugin, false)?;
-                    let root = crate::files::local_root(&app, location)?.ok_or(ERROR)?;
-                    authorize_plugin(
-                        &root,
-                        &host.plugin,
-                        crate::plugin_recovery::blocked(&app, &host.scope, &host.plugin),
-                    )?;
                     app.state::<Hosts>().insert(host.clone())
                 },
             )
-        }
+        }?;
+        Ok(NativeHost {
+            app,
+            window: host.window.clone(),
+            id,
+        })
     })
     .await
     .map_err(|_| ERROR.to_owned())?
@@ -571,16 +587,12 @@ fn begin_request(host: &Host, request_id: &str) -> Result<CancellationToken, Str
 }
 async fn execute_request(
     app: tauri::AppHandle,
-    host: Arc<Host>,
-    request_id: String,
+    cleanup: RequestCleanup,
+    token: CancellationToken,
     request: Request,
     original: Option<Arc<OriginalSlot>>,
 ) -> Result<Value, String> {
-    let token = begin_request(&host, &request_id)?;
-    let cleanup = RequestCleanup {
-        host: host.clone(),
-        id: request_id,
-    };
+    let host = cleanup.host.clone();
     if let Request::Ai { request } = request {
         let _cleanup = cleanup;
         return execute_ai(app, host, token, request).await;
@@ -638,16 +650,11 @@ async fn execute_request(
                     active(&host, &token)?;
                     check_recovery(&app, &host.scope, &host.plugin, false)?;
                     let root = crate::files::local_root(&app, location)?.ok_or(ERROR)?;
-                    authorize_plugin(
-                        &root,
-                        &host.plugin,
-                        crate::plugin_recovery::blocked(&app, &host.scope, &host.plugin),
-                    )?;
                     let (_, files) =
                         crate::workspaces::file_session(&app, &host.window, &host.scope)?;
                     let lease = crate::plugin_actions::lease_request(
                         &app,
-                        &host.scope,
+                        &host.authorization,
                         &root,
                         &host.plugin,
                         &host.revisions,
@@ -683,15 +690,10 @@ async fn execute_request(
                 active(&host, &token)?;
                 check_recovery(&app, &host.scope, &host.plugin, false)?;
                 let root = crate::files::local_root(&app, location)?.ok_or(ERROR)?;
-                authorize_plugin(
-                    &root,
-                    &host.plugin,
-                    crate::plugin_recovery::blocked(&app, &host.scope, &host.plugin),
-                )?;
                 let (_, files) = crate::workspaces::file_session(&app, &host.window, &host.scope)?;
                 let _lease = crate::plugin_actions::lease_request(
                     &app,
-                    &host.scope,
+                    &host.authorization,
                     &root,
                     &host.plugin,
                     &host.revisions,
@@ -740,7 +742,7 @@ async fn execute_ai(
                 let root = crate::files::local_root(&app, location)?.ok_or(ERROR)?;
                 crate::plugin_actions::lease_request(
                     &app,
-                    &captured.scope,
+                    &captured.authorization,
                     &root,
                     &captured.plugin,
                     &captured.revisions,
@@ -901,6 +903,25 @@ fn dispatch(
                 }
             }
             Ok(json!({"text":text,"revision":revision}))
+        }
+        Request::Edit {
+            path,
+            expected_revision,
+            edits,
+        } => {
+            let request = crate::file_tool::parse_native(
+                "edit",
+                json!({
+                    "path": file_path(&path)?, "expectedRevision":expected_revision, "edits": edits,
+                }),
+            )?;
+            crate::files::agent_request_in_window(
+                app,
+                &host.window,
+                (location, files),
+                request,
+                Some(token.clone()),
+            )
         }
         Request::Write {
             area,

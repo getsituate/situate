@@ -71,10 +71,18 @@ Operate on versioned workspace content.
 - `context.files.write`
 
   ```text
-  (path: string, text: string, expectedRevision: string | null) => Promise<unknown>
+  (path: string, text: string, expectedRevision: string | null) => Promise<PluginWriteResult>
   ```
 
-  Save text at the expected revision. Use null to create a new entry only. Conflicts do not overwrite existing data.
+  Save text at the expected revision, or pass null to create. When change is present, use change.after and change.afterRevision, including assigned task IDs. Report any warning without repeating the write. Without change, no save was confirmed. Reconcile conflicts or uncertain failures before writing again.
+
+- `context.files.edit`
+
+  ```text
+  (input: { path: string; expectedRevision: string; edits: { oldText: string; newText: string; }[]; }) => Promise<PluginWriteResult>
+  ```
+
+  Replace 1–100 unique, nonempty, non-overlapping matches in the original file at expectedRevision. The combined old and new text must fit in 1 MiB. Use change.after and change.afterRevision when present. Surface warnings; never retry an uncertain edit. On older hosts, check for edit before use.
 
 - `context.files.list`
 
@@ -596,6 +604,22 @@ interface PluginPromptOptions {
   model?: string;
   connectionId?: string;
 }
+
+type PluginWriteResult =
+  | {
+      isError: boolean;
+      change: {
+        path: string;
+        before: string | null;
+        beforeRevision: string | null;
+        after: string;
+        afterRevision: string;
+      };
+      generatedTaskIds: string[];
+      historyRevision: string | null;
+      warning: string | null;
+    }
+  | { isError: true; outcome: unknown };
 
 interface PluginFileQuery {
   roots?: string[];

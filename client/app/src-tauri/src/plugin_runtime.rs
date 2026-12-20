@@ -4,7 +4,10 @@ use situate_core::plugins::runtime::{Listing, Sources};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
-    List {},
+    List {
+        #[serde(rename = "knownRevision", default)]
+        known_revision: Option<String>,
+    },
     Load {
         #[serde(rename = "pluginId")]
         plugin_id: String,
@@ -55,14 +58,17 @@ impl Request {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Reply {
+    Unchanged {
+        unchanged: bool,
+    },
     List {
         #[serde(flatten)]
         listing: Listing,
         platform: &'static str,
         #[serde(rename = "bundledGmailAvailable")]
-        bundled_gmail_available: bool,
+        bundled_gmail_available: Option<bool>,
         #[serde(rename = "bundledGoogleAvailable")]
-        bundled_google_available: bool,
+        bundled_google_available: Option<bool>,
     },
     Load(Box<Sources>),
     Check {
@@ -113,7 +119,7 @@ pub(super) fn dispatch(
         return Err("native.plugins.recoveryBlocked".into());
     }
     match request {
-        Request::List {} => listing_or_prepare(root, || {
+        Request::List { .. } => listing_or_prepare(root, || {
             retry_inventory_admission(|| runtime::prepare(root))
         })
         .map(|listing| listing_reply(root, listing)),
@@ -211,21 +217,24 @@ pub(super) fn workspace_listing(
     root: &std::path::Path,
     admit: bool,
 ) -> Result<Listing, String> {
-    listing_or_prepare(root, || {
-        retry_inventory_admission(|| {
-            crate::workspaces::with_workspace_activity(
-                app,
-                window,
-                authorization,
-                admit,
-                |location, mark_write| {
-                    if crate::files::local_root(app, location)?.as_deref() != Some(root) {
-                        return Err("native.plugins.stateConflict".into());
-                    }
-                    situate_core::plugins::runtime::prepare_with_write_marker(root, mark_write)
-                },
-            )
-        })
+    if let Some(listing) =
+        retry_inventory_admission(|| authorization.plugin_catalog()?.inspect(root))?
+    {
+        return Ok(listing);
+    }
+    retry_inventory_admission(|| {
+        crate::workspaces::with_workspace_activity(
+            app,
+            window,
+            authorization,
+            admit,
+            |location, mark_write| {
+                if crate::files::local_root(app, location)?.as_deref() != Some(root) {
+                    return Err("native.plugins.stateConflict".into());
+                }
+                situate_core::plugins::runtime::prepare_with_write_marker(root, mark_write)
+            },
+        )
     })
 }
 
@@ -321,14 +330,21 @@ pub async fn plugin_runtime(
         tauri::async_runtime::spawn_blocking(move || {
             let _publication = publication;
             let root = |location: &situate_core::workspaces::Location| root_for(&app, location);
-            if matches!(request, Request::List {}) {
+            if let Request::List { ref known_revision } = request {
                 let reply = crate::workspaces::inspect_workspace_plugins(
                     &app,
                     &label,
                     &authorization,
                     true,
                     |root| {
-                        let listing = workspace_listing(&app, &label, &authorization, root, true)?;
+                        let listing = match known_revision.as_deref() {
+                            Some(known)
+                                if authorization.plugin_catalog()?.unchanged(root, known)? =>
+                            {
+                                None
+                            }
+                            _ => Some(workspace_listing(&app, &label, &authorization, root, true)?),
+                        };
                         if !situate_core::plugins::credentials::pending_migration(root)?.is_empty()
                         {
                             crate::workspaces::with_workspace_activity(
@@ -346,7 +362,10 @@ pub async fn plugin_runtime(
                                 },
                             )?;
                         }
-                        Ok(listing_reply(root, listing))
+                        Ok(match listing {
+                            Some(listing) => listing_reply(root, listing),
+                            None => Reply::Unchanged { unchanged: true },
+                        })
                     },
                 )?;
                 if let Reply::List { listing, .. } = &reply {
@@ -419,7 +438,12 @@ mod tests {
 
     #[test]
     fn metadata_preparation_requests_use_leased_admission() {
-        assert!(!Request::List {}.mutates());
+        assert!(
+            !Request::List {
+                known_revision: None
+            }
+            .mutates()
+        );
         assert!(
             Request::Load {
                 plugin_id: "sample".into(),
@@ -582,7 +606,16 @@ mod tests {
         )
         .unwrap();
         assert!(serde_json::to_value(disabled).unwrap()["revision"].is_string());
-        assert!(dispatch(root.path(), true, Request::List {}).is_ok());
+        assert!(
+            dispatch(
+                root.path(),
+                true,
+                Request::List {
+                    known_revision: None
+                }
+            )
+            .is_ok()
+        );
         assert_eq!(
             dispatch(
                 root.path(),

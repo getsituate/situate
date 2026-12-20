@@ -105,6 +105,18 @@ Use `node tools/run-coordinated.mjs -- command arguments...` for other test/buil
 
 `node tools/test.mjs --suite client-architecture` checks for circular runtime imports across the Vue app, shared UI, and localization sources. It reports the import chains, including statically resolvable dynamic imports. Pure type imports and test sources do not participate.
 
+## Plugin performance
+
+The regular core, host and frontend tests check the work done during plugin discovery, idle ticks, view refreshes and file operations. They count source history opens, native requests and durable receipt revisions rather than asserting elapsed time.
+
+To compare two revisions, run this command on each revision on the same machine with other builds stopped. Repeat in reverse order if the difference is small.
+
+```sh
+node tools/run-coordinated.mjs -- cargo test --release --locked --manifest-path client/Cargo.toml -p situate-core --lib -- plugin_runtime_profile --ignored --nocapture --test-threads=1
+```
+
+The profile creates temporary workspaces and device profiles with 1, 8, 16, 32 and 64 enabled plugins. Each number is the median of 21 samples after one warm-up. Cold capture uses a new in-memory catalog, not a cold filesystem. Admission includes one action and 0, 2, 3 or 4 host requests. The receipt measurement covers a read, a write and another read, including the initial intent and final result. These are separate core operations, not end-to-end timings: they exclude file contents, worker communication and rendering.
+
 ## Release compatibility verification
 
 Changes to published synchronizable storage formats or public plugin interfaces require mixed-version verification against supported published versions under [REQ-0069](../../requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md) and [REQ-0070](../../requirements/data/requirements/REQ-0070-preserve-plugin-api-compatibility.md). Include the first public release while it is supported. Pre-release exceptions apply only to formats verified never to have shipped publicly; establish release provenance before excluding an older format.
