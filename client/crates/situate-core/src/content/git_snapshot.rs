@@ -358,16 +358,26 @@ impl GitHistoryReader {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn attach_chat_objects(&self, marker: &Dir, stage: &Repository) -> Result<()> {
+    pub(crate) fn attach_chat_objects(
+        &self,
+        marker: &Dir,
+        stage: &Repository,
+        probe: Option<Oid>,
+    ) -> Result<bool> {
         if dir_identity(marker)? != self.binding.marker {
             return Err(ContentError::Busy);
         }
         self.with_source(|source| {
+            if let Some(id) = probe
+                && !source.repo.odb()?.exists(id)
+            {
+                return Ok(false);
+            }
             let objects = source.repo.path().join("objects");
             stage
                 .odb()?
                 .add_disk_alternate(objects.to_str().ok_or_else(invalid)?)?;
-            Ok(())
+            Ok(true)
         })
     }
 

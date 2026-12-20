@@ -442,6 +442,24 @@ fn rechecks_attachment_bytes_and_rejects_a_damaged_cached_chat() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_fresh_chat_projection_does_not_depend_on_file_history() {
+    let source = Fixture::new();
+    let storage = source.storage();
+    let root = source.root.path().canonicalize().unwrap();
+    let _store = crate::content::ContentStore::open(&root).unwrap();
+    let repo = Repository::open_bare(source.marker.join("history.git")).unwrap();
+    let unrelated = repo.blob(b"Unrelated file").unwrap();
+    let trees = ChatTrees::default();
+    let first = trees.git_snapshot(&storage, STREAM_LIMIT).unwrap();
+    assert!(!first.open().unwrap().odb().unwrap().exists(unrelated));
+    storage.create_conversation("another", "Another").unwrap();
+    let next = trees.known_snapshot(&storage, STREAM_LIMIT).unwrap();
+    assert_ne!(first.tree, next.tree);
+    assert_eq!(next.stream_digest().unwrap(), snapshot(&storage).1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn reopened_chat_projection_reads_checked_objects_without_copying_or_freshening_them() {
     let source = Fixture::new();
     let storage = source.storage();

@@ -263,15 +263,18 @@ impl ChatTrees {
                         .external_template(false),
                 )
                 .map_err(io::Error::other)?;
-                // The workspace ODB is a read-through source, not a proof of
-                // portability. Recompute the IDs from the current input and
-                // verify the selected records even on the first hit after restart.
-                let backing = if let Ok(reader) = GitHistoryReader::open(&storage.location)
+                // Every nonempty chat tree includes initialized.json = true.
+                // A miss avoids reopening file history on every edit. A hit is
+                // only a reuse hint; all selected records still need validation.
+                let initialized =
+                    Oid::hash_object(ObjectType::Blob, boolean(true)).map_err(io::Error::other)?;
+                let backing = if root.is_some()
                     && storage.location.to_str().is_some()
+                    && let Ok(reader) = GitHistoryReader::open(&storage.location)
+                    && reader
+                        .attach_chat_objects(&storage.dir, &repo, Some(initialized))
+                        .map_err(io::Error::other)?
                 {
-                    reader
-                        .attach_chat_objects(&storage.dir, &repo)
-                        .map_err(io::Error::other)?;
                     Some(Arc::new((reader, storage.dir.try_clone()?)))
                 } else {
                     None
@@ -489,7 +492,7 @@ impl ChatSnapshot {
         if let Some(backing) = &self.backing {
             backing
                 .0
-                .attach_chat_objects(&backing.1, &repo)
+                .attach_chat_objects(&backing.1, &repo, None)
                 .map_err(io::Error::other)?;
         }
         Ok(repo)
