@@ -35,6 +35,7 @@ pub(crate) struct Scheduling {
     active: Mutex<ActiveJobs>,
     known: Mutex<HashMap<String, KnownSchedules>>,
     device: Mutex<Option<Device>>,
+    changes: Arc<AtomicI64>,
 }
 type ActiveJobs = HashMap<Key, ActiveJob>;
 type KnownSchedules = HashMap<(String, String), String>;
@@ -194,6 +195,11 @@ pub(crate) fn remember_activation(
     for package in packages {
         store::remember_activation(root, &package.plugin_id, &package.revision, &origin)?;
     }
+    // A native activation need not emit a view refresh. A one-shot schedule
+    // can fall due before the next idle reconciliation.
+    app.state::<Scheduling>()
+        .changes
+        .fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 
@@ -708,7 +714,7 @@ pub(crate) fn start(app: tauri::AppHandle) {
     if !SUPPORTED {
         return;
     }
-    let changes = Arc::new(AtomicI64::default());
+    let changes = app.state::<Scheduling>().changes.clone();
     for event in [EVENT, "plugin-executor-updated", "plugin-recovery-changed"] {
         let changes = changes.clone();
         app.listen_any(event, move |_| {
