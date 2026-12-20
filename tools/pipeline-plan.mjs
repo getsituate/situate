@@ -113,6 +113,7 @@ const families = [
     [
       "client-browser-chromium",
       "client-visual",
+      "backend-email-visual",
       "client-executor-integration",
       "design-website-browser",
     ],
@@ -185,7 +186,9 @@ function laneReasons(suites) {
 export function validateLaneInventory(inventory) {
   const mandatory = new Map();
   for (const suite of inventory.filter(
-    (suite) => supportedSuiteEnabled(suite) || suite.id === "client-visual",
+    (suite) =>
+      supportedSuiteEnabled(suite) ||
+      ["client-visual", "backend-email-visual"].includes(suite.id),
   )) {
     if (mandatory.has(suite.id))
       throw new Error(`Duplicate supported suite: ${suite.id}`);

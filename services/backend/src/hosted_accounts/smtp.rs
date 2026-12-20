@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use lettre::{
-    Address, Message, SmtpTransport, Transport,
-    message::{Mailbox, header::ContentType},
+    Address, SmtpTransport, Transport,
     transport::smtp::{
         authentication::Credentials,
         client::{Certificate, CertificateStore, Tls, TlsParameters},
@@ -10,7 +9,7 @@ use lettre::{
 };
 use rustls_pki_types::ServerName;
 
-use crate::account::{DeliveryFailed, MailDelivery, Secret};
+use crate::account::{CodeEmail, DeliveryFailed, MailDelivery, Secret};
 
 /// Authenticated implicit TLS with an explicit trust anchor. No value is read from the
 /// environment and constructing a transport does not contact the relay.
@@ -74,15 +73,15 @@ pub struct HostedSmtp {
 
 impl MailDelivery for HostedSmtp {
     fn deliver(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
-        self.send(email, code.expose(), "Situate sign-in code")
+        self.send(email, code.expose(), CodeEmail::SignIn)
     }
 
     fn deliver_restart(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
-        self.send(email, code.expose(), "Situate sync restart code")
+        self.send(email, code.expose(), CodeEmail::Restart)
     }
 
     fn deliver_deletion(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
-        self.send(email, code.expose(), "Situate synced copy deletion code")
+        self.send(email, code.expose(), CodeEmail::DeleteCopy)
     }
 
     fn deliver_account_deletion(
@@ -90,20 +89,14 @@ impl MailDelivery for HostedSmtp {
         email: &str,
         code: &Secret,
     ) -> Result<(), DeliveryFailed> {
-        self.send(email, code.expose(), "Situate account deletion code")
+        self.send(email, code.expose(), CodeEmail::DeleteAccount)
     }
 }
 
 impl HostedSmtp {
-    fn send(&self, email: &str, code: &str, subject: &str) -> Result<(), DeliveryFailed> {
+    fn send(&self, email: &str, code: &str, purpose: CodeEmail) -> Result<(), DeliveryFailed> {
         let recipient = address(email).ok_or(DeliveryFailed)?;
-        let message = Message::builder()
-            .from(Mailbox::new(None, self.sender.clone()))
-            .to(Mailbox::new(None, recipient))
-            .subject(subject)
-            .header(ContentType::TEXT_PLAIN)
-            .body(code.to_owned())
-            .map_err(|_| DeliveryFailed)?;
+        let message = purpose.message(self.sender.clone(), recipient, code)?;
         self.transport.send(&message).map_err(|_| DeliveryFailed)?;
         Ok(())
     }

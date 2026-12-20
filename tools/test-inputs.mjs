@@ -69,8 +69,11 @@ const syncProtocolSource =
   /^services\/backend\/sync-protocol\/(?:src\/|Cargo\.toml$)/;
 const syncNativeFixture =
   /^services\/backend\/sync-protocol\/tests\/vectors\/(?:log|manifest|recovery_wire|recovery_admission)_v1\.txt$/;
+const emailVisual = (file) => file.startsWith("services/backend/tests/visual/");
 const backendSource = (file) =>
-  backend(file) && (!syncProtocol(file) || syncProtocolSource.test(file));
+  backend(file) &&
+  !emailVisual(file) &&
+  (!syncProtocol(file) || syncProtocolSource.test(file));
 const backendPreflight = (file) => file.startsWith("infrastructure/backend/");
 const backendRustSuites = ["backend-format", "backend-clippy", "backend-test"];
 const syncRunnerInput =
@@ -300,6 +303,15 @@ const rules = {
   ...Object.fromEntries(backendRustSuites.map((id) => [id, backendSource])),
   "sync-protocol": (file) =>
     syncProtocol(file) || file === "services/backend/rust-toolchain.toml",
+  "backend-email-visual": (file) =>
+    emailVisual(file) ||
+    /^services\/backend\/(?:examples\/preview_emails\.rs|Cargo\.(?:toml|lock)|rust-toolchain\.toml)$/.test(
+      file,
+    ) ||
+    /^services\/backend\/src\/(?:account\.rs$|account\/email(?:\.rs$|\/)|mail\.rs$|hosted_accounts\/smtp\.rs$)/.test(
+      file,
+    ) ||
+    /^client\/package(?:-lock)?\.json$/.test(file),
   "backend-docker": backendSource,
   "backend-preflight": (file) =>
     backendPreflight(file) ||
@@ -429,6 +441,7 @@ export function suiteAffectedFiles(suite, files) {
       );
     if (
       (backendRustSuites.includes(id) ||
+        id === "backend-email-visual" ||
         id === "backend-preflight" ||
         id === "sync-protocol") &&
       ciRuntime(file)
@@ -436,6 +449,7 @@ export function suiteAffectedFiles(suite, files) {
       return true;
     if (
       (id === "backend-docker" ||
+        id === "backend-email-visual" ||
         id === "backend-preflight" ||
         id === "sync-protocol" ||
         backendRustSuites.includes(id)) &&
@@ -482,6 +496,7 @@ export function suiteAffectedFiles(suite, files) {
         id === "runner-unit" ||
         ([
           "design-website-browser",
+          "backend-email-visual",
           "design-website-unit",
           "runner-screenshot-review-browser",
         ].includes(id) &&

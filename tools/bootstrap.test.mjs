@@ -614,6 +614,7 @@ test("visual preflight retains AMD64 and mixed selections inspect both architect
   const visual = { id: "client-visual", kind: "browser" };
   for (const [suites, expected] of [
     [[visual], ["linux/amd64"]],
+    [[{ id: "backend-email-visual", kind: "browser" }], ["linux/amd64"]],
     [
       [...portable, visual],
       ["linux/arm64", "linux/amd64"],

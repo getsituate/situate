@@ -6,6 +6,7 @@ const deferred = new Set([
   "client-workshop-clippy",
   "client-browser-webkit",
   "client-visual",
+  "backend-email-visual",
   "client-visual-fixture",
 ]);
 

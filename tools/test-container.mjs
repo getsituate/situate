@@ -65,13 +65,14 @@ export async function runContainerPlan(
   const temporary = mkdtempSync(join(tmpdir(), "situate-test-container-"));
   const requestFile = join(temporary, "plan.json");
   const reportFile = join(temporary, "report.json");
+  const extended =
+    plan.scope === "extended" ||
+    portable.some((suite) => !supportedSuiteEnabled(suite));
+  const profile = plan.profile ?? "supported";
   const request = {
-    profile: plan.profile ?? "supported",
-    scope:
-      plan.scope === "extended" ||
-      portable.some((suite) => !supportedSuiteEnabled(suite))
-        ? "extended"
-        : "supported",
+    // The container reconstructs an extended inventory with the "all" profile.
+    profile: extended && profile === "supported" ? "all" : profile,
+    scope: extended ? "extended" : "supported",
     changed: plan.changed ?? false,
     base: plan.base ?? null,
     suiteIds: portable.map((suite) => suite.id),

@@ -126,8 +126,7 @@ export async function main(
     const { monitor } = await import("./dependency-monitoring.mjs");
     return monitor({ directory: root, reportDirectory });
   }
-  if (mode === "website") {
-    const { checkWebsite } = await import("../website/check.mjs");
+  if (mode === "website" || mode === "email") {
     await prepareContainerLane(root, [
       { npm: "client", browsers: ["chromium"] },
     ]);
@@ -140,12 +139,27 @@ export async function main(
         stdio: "inherit",
       },
     );
-    assert.equal(
-      install.status,
-      0,
-      "Website browser dependency installation failed",
-    );
-    await checkWebsite(rest);
+    assert.equal(install.status, 0, "Browser dependency installation failed");
+    if (mode === "email") {
+      assert(
+        rest.length === 1 && ["check", "update"].includes(rest[0]),
+        "Use email check|update.",
+      );
+      assert.equal(
+        environment.EMAIL_BASELINE_UPDATE === "1",
+        rest[0] === "update",
+      );
+      const { createPlan } = await import("./test.mjs");
+      const [suite] = createPlan({ suite: ["backend-email-visual"] }).suites;
+      const result = spawnSync(suite.command, suite.args, {
+        env: environment,
+        stdio: "inherit",
+      });
+      assert.equal(result.status, 0, "Email screenshot checks failed");
+    } else {
+      const { checkWebsite } = await import("../website/check.mjs");
+      await checkWebsite(rest);
+    }
     return;
   }
   if (mode === "suites") {

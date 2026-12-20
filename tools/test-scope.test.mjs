@@ -160,6 +160,7 @@ test("runtime dependency and browser prerequisites belong to their suite workspa
     ["client-browser-webkit-smoke", "client", ["webkit"]],
     ["client-executor-integration", "client", ["chromium"]],
     ["client-visual", "client", ["chromium"]],
+    ["backend-email-visual", "client", ["chromium"]],
     ["requirements-browser", "requirements", ["chromium"]],
   ]) {
     assert.equal(find(id).npm, workspace, id);

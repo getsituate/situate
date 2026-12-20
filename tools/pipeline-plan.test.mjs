@@ -50,6 +50,7 @@ test("developer-only inputs and required declarations do not activate app lanes"
       assert.ok(
         plan.lanes.every(
           (lane) =>
+            (lane.id === "browser" && lane.suites.every(isBackendSuite)) ||
             ![
               "frontend",
               "macos-code",
@@ -150,9 +151,17 @@ test("sync input selects only service suites and shared policy", () => {
     const plan = planPaths([path]);
     assert.equal(plan.appImpact, false, path);
     assert.deepEqual(plan.reasons, [], path);
+    const emailBuild = /\/(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml)$/.test(
+      path,
+    );
     assert.deepEqual(
       plan.lanes.map(({ id }) => id),
-      ["policy", "tooling", "docker-integration"],
+      [
+        "policy",
+        "tooling",
+        "docker-integration",
+        ...(emailBuild ? ["browser"] : []),
+      ],
       path,
     );
     assert.deepEqual(plan.lanes[1].suites, [
@@ -167,6 +176,48 @@ test("sync input selects only service suites and shared policy", () => {
     assert.equal(release.appImpact, false, path);
     assert.ok(!suites(release).some(isBackendSuite));
   }
+});
+
+test("PRs compare sync emails on renderer, preview, baseline and browser input changes", () => {
+  for (const path of [
+    "services/backend/src/account.rs",
+    "services/backend/src/account/email.rs",
+    "services/backend/src/account/email/message.html.in",
+    "services/backend/src/account/email/header.png",
+    "services/backend/src/mail.rs",
+    "services/backend/src/hosted_accounts/smtp.rs",
+    "services/backend/examples/preview_emails.rs",
+    "services/backend/tests/visual/render.py",
+    "services/backend/tests/visual/emails.spec.mjs",
+    "services/backend/tests/visual/baselines/restart-320x800-dark.png",
+    "client/package-lock.json",
+    "tools/ci-image.lock.json",
+  ]) {
+    const plan = planPaths([path]);
+    const browser = plan.lanes.find(({ id }) => id === "browser");
+    assert.ok(browser?.suites.includes("backend-email-visual"), path);
+    if (path.startsWith("services/backend/tests/visual/"))
+      assert.deepEqual(
+        suites(plan).filter(isBackendSuite),
+        ["backend-email-visual"],
+        path,
+      );
+    assert.ok(
+      !suites(planPaths([path], { mode: "release" })).includes(
+        "backend-email-visual",
+      ),
+      path,
+    );
+  }
+  for (const path of [
+    "client/app/src/App.vue",
+    "services/backend/src/sync.rs",
+    "website/styles.css",
+  ])
+    assert.ok(
+      !suites(planPaths([path])).includes("backend-email-visual"),
+      path,
+    );
 });
 
 test("sync wire code is a shared service and native client build input", () => {
@@ -251,6 +302,7 @@ test("tool image and container runtime inputs verify portable sync tools, not th
     "backend-test",
     "sync-protocol",
     "backend-preflight",
+    "backend-email-visual",
   ])
     assert.deepEqual(suiteAffectedFiles(id, inputs), inputs);
   assert.deepEqual(suiteAffectedFiles("backend-docker", inputs), [
@@ -264,6 +316,7 @@ test("tool image and container runtime inputs verify portable sync tools, not th
     "backend-test",
     "sync-protocol",
     "backend-preflight",
+    "backend-email-visual",
   ]);
 });
 
@@ -288,6 +341,7 @@ test("Verify reruns sync suites when their runner or workflow changes", () => {
         "sync-protocol",
         "backend-preflight",
         "backend-docker",
+        "backend-email-visual",
       ],
       path,
     );
@@ -303,6 +357,7 @@ test("lane validation fails if a declared sync suite is absent or not supported"
     "sync-protocol",
     "backend-preflight",
     "backend-docker",
+    "backend-email-visual",
   ]) {
     assert.throws(
       () => validateLaneInventory(inventory.filter((suite) => suite.id !== id)),

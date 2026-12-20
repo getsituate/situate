@@ -14,7 +14,7 @@ use super::*;
 const LOOPBACK: &str = "127.0.0.1";
 const SENDER: &str = "sender@example.test";
 const RECIPIENT: &str = "recipient@example.test";
-const SUBJECT: &str = "Situate sign-in code";
+const PURPOSE: CodeEmail = CodeEmail::SignIn;
 const CODE: &str = "012345";
 
 fn config(port: u16, ca_der: &[u8]) -> HostedSmtpConfig<'_> {
@@ -125,14 +125,13 @@ fn verify_delivery(socket: TcpStream, server: Arc<ServerConfig>) {
     assert!(
         headers
             .lines()
-            .any(|line| line == "Subject: Situate sign-in code")
+            .any(|line| line == "Subject: Your Situate sign-in code")
     );
-    assert!(
-        headers
-            .lines()
-            .any(|line| line == "Content-Type: text/plain; charset=utf-8")
-    );
-    assert_eq!(body, "012345\r\n");
+    assert!(headers.contains("Content-Type: multipart/alternative;"));
+    assert!(body.contains("Content-Type: text/plain; charset=utf-8"));
+    assert!(body.contains("\r\n012345\r\n"));
+    assert!(body.contains("Content-Type: text/html; charset=utf-8"));
+    assert!(body.contains("Content-ID: <header@situate>"));
     smtp.get_mut().write_all(b"250 queued\r\n").unwrap();
     assert_eq!(line(&mut smtp), "QUIT\r\n");
     smtp.get_mut().write_all(b"221 closing\r\n").unwrap();
@@ -146,7 +145,7 @@ fn authenticates_and_delivers_one_synthetic_message_over_verified_tls() {
     let transport = config(listener.local_addr().unwrap().port(), &ca)
         .build()
         .unwrap();
-    let delivered = transport.send(RECIPIENT, CODE, SUBJECT);
+    let delivered = transport.send(RECIPIENT, CODE, PURPOSE);
     relay.join().unwrap();
     assert!(delivered.is_ok());
 }
@@ -168,7 +167,7 @@ fn rejects_a_different_certificate_authority_or_name_before_smtp() {
         let transport = config(listener.local_addr().unwrap().port(), &ca)
             .build()
             .unwrap();
-        let delivered = transport.send(RECIPIENT, CODE, SUBJECT);
+        let delivered = transport.send(RECIPIENT, CODE, PURPOSE);
         relay.join().unwrap();
         assert!(delivered.is_err());
         assert!(
@@ -190,7 +189,7 @@ fn never_sends_plaintext_smtp_to_a_plaintext_relay() {
     let transport = config(listener.local_addr().unwrap().port(), &ca)
         .build()
         .unwrap();
-    let delivered = transport.send(RECIPIENT, CODE, SUBJECT);
+    let delivered = transport.send(RECIPIENT, CODE, PURPOSE);
     relay.join().unwrap();
     assert!(delivered.is_err());
     assert!(

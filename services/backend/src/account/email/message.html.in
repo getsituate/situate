@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en" class="paper" style="background-color:#f6f3ee;">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{title}</title>
+  <style>
+    body {{ margin:0; }}
+    .paper {{ color-scheme:light dark; background-color:light-dark(#f6f3ee,#30203e) !important; }}
+    .card {{ background-color:light-dark(#fffefa,#30203e) !important; color:light-dark(#30203e,#fffefa) !important; border-color:light-dark(#d9d0df,#6a5c70) !important; }}
+    .muted {{ color:light-dark(#6a5c70,#d9c6ff) !important; }}
+    [data-ogsb] .paper, [data-ogsb] .card, .paper[data-ogsb], .card[data-ogsb] {{
+      background-color:#30203e !important;
+      color:#fffefa !important;
+      border-color:#6a5c70 !important;
+    }}
+    [data-ogsb] .muted {{ color:#d9c6ff !important; }}
+  </style>
+</head>
+  <table role="presentation" lang="en" width="100%" cellpadding="0" cellspacing="0" class="paper" style="background-color:#f6f3ee;">
+    <tr>
+      <td align="center" style="padding:32px 10px;">
+        <!--[if mso]><table role="presentation" width="512" cellpadding="0" cellspacing="0"><tr><td><![endif]-->
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="card" style="max-width:512px; background-color:#fffefa; color:#30203e; border:1px solid #d9d0df; border-radius:24px; font-family:'Avenir Next','Segoe UI',Arial,sans-serif;">
+          <tr>
+            <td style="background-color:#30203e; border-radius:23px 23px 0 0;">
+              <img src="cid:header@situate" alt="Situate" width="512" style="display:block; width:100%; max-width:512px; height:auto; border-radius:23px 23px 0 0; color:#fffefa; font-size:24px;">
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 6% 26px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="color:inherit; font-family:inherit; font-size:16px; line-height:24px;">
+                <tr>
+                  <td style="padding-bottom:12px;">
+                    <div role="heading" aria-level="1" style="font-size:28px; line-height:34px;"><strong>{title}</strong></div>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding-bottom:20px;">{introduction}</td>
+                </tr>
+                <tr>
+                  <td align="center" style="padding:18px 0; background-color:#eee7f9; color:#6232bc; border-radius:16px;">
+                    <div style="font-family:'SFMono-Regular',Consolas,'Courier New',monospace; font-size:36px; line-height:44px; letter-spacing:5px;"><strong>{code}</strong></div>
+                    <div style="font-size:14px; line-height:24px;">{expiry}</div>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:20px 0;">{next_step}</td>
+                </tr>
+                <tr>
+                  <td class="muted" style="padding-top:16px; border-top:1px solid #d9d0df; color:#6a5c70; font-size:14px; line-height:21px;">{safety}</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+        <!--[if mso]></td></tr></table><![endif]-->
+      </td>
+    </tr>
+  </table>
+</html>
