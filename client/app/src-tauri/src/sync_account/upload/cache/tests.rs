@@ -37,7 +37,6 @@ fn recorded_exchange_leaves_external_edits_for_the_observer() {
         situate_core::ai_storage::ConversationDevice::prepare(&root, source.data.path()).unwrap();
     let mut basis = CaptureBasis {
         recorded: true,
-        git_chats: true,
         ..Default::default()
     };
     let first = capture(&source, &mut basis).unwrap();
@@ -71,30 +70,20 @@ fn recorded_exchange_leaves_external_edits_for_the_observer() {
 fn git_exchange_materializes_a_full_stream_only_for_reconciliation() {
     let source = Source::new();
     let mut basis = CaptureBasis::default();
-    let old = capture(&source, &mut basis).unwrap();
-    basis.git_chats = true;
     let active = capture(&source, &mut basis).unwrap();
     let chat = &active.conversations;
-    assert!(chat.file.is_none());
-    assert_eq!(
-        chat.digest,
-        old.conversations
-            .snapshot()
-            .unwrap()
-            .git_fingerprint()
-            .unwrap()
-    );
-    assert_ne!(chat.digest, old.conversations.digest);
+    let stream = chat.stream_digest().unwrap();
+    assert_ne!(chat.digest, stream);
     let restored = chat.stage(source.data.path()).unwrap();
     assert_eq!(
         restored
             .checked_stream_digest(chat.digest, MAX_STAGED_BYTES)
             .unwrap(),
-        old.conversations.digest
+        stream
     );
     assert!(
         restored
-            .checked_stream_digest(old.conversations.digest, MAX_STAGED_BYTES)
+            .checked_stream_digest(stream, MAX_STAGED_BYTES)
             .is_err()
     );
     add_note(&source);
@@ -106,16 +95,14 @@ fn git_exchange_materializes_a_full_stream_only_for_reconciliation() {
     let latest = capture(&source, &mut basis).unwrap();
     assert!(latest.conversations.file.is_none());
     assert_ne!(latest.conversations.digest, chat.digest);
-    basis.git_chats = false;
-    let legacy = capture(&source, &mut basis).unwrap();
     assert_eq!(
         latest.conversations.stream_digest().unwrap(),
-        legacy.conversations.digest
+        stream_conversations(&storage, io::sink(), MAX_STAGED_BYTES).unwrap()
     );
 }
 
 #[test]
-fn a_file_save_reuses_both_exports_and_owner_changes_invalidate_them_independently() {
+fn file_saves_reuse_plugins_and_chat_edits_change_only_the_chat_fingerprint() {
     let source = Source::new();
     let root = source.root.path().canonicalize().unwrap();
     let revision = plugin(&root);
@@ -123,7 +110,7 @@ fn a_file_save_reuses_both_exports_and_owner_changes_invalidate_them_independent
     let first = capture(&source, &mut basis).unwrap();
     add_note(&source);
     let next = capture(&source, &mut basis).unwrap();
-    assert_eq!(basis.exports, [1, 1]);
+    assert_eq!(basis.plugin_captures, 1);
     assert_eq!(first.digests(), next.digests());
     let chat = root.join(".situate/conversations/planning/metadata.json");
     let time = chat.metadata().unwrap().modified().unwrap();
@@ -134,11 +121,11 @@ fn a_file_save_reuses_both_exports_and_owner_changes_invalidate_them_independent
     File::open(&chat).unwrap().set_modified(time).unwrap();
     let edited = capture(&source, &mut basis).unwrap();
     assert_ne!(edited.conversations.digest, first.conversations.digest);
-    assert_eq!(basis.exports, [2, 1]);
+    assert_eq!(basis.plugin_captures, 1);
     sources::write(&root, "sample", "SKILL.md", "Later", Some(&revision)).unwrap();
     let changed = capture(&source, &mut basis).unwrap();
     assert_ne!(edited.plugins, changed.plugins);
-    assert_eq!(basis.exports, [2, 2]);
+    assert_eq!(basis.plugin_captures, 2);
     let rev = sources::snapshot(&root, "sample").unwrap().revision;
     let object = root
         .join(".situate/history.git/objects")
@@ -151,7 +138,7 @@ fn a_file_save_reuses_both_exports_and_owner_changes_invalidate_them_independent
 }
 
 #[test]
-fn local_artifacts_never_force_new_exports_or_change_a_capture() {
+fn local_artifacts_do_not_invalidate_plugins_or_change_a_capture() {
     let source = Source::new();
     let root = source.root.path().canonicalize().unwrap();
     plugin(&root);
@@ -182,7 +169,7 @@ fn local_artifacts_never_force_new_exports_or_change_a_capture() {
         }
         let current = capture(&source, &mut basis).unwrap();
         assert_eq!(current.digests(), original);
-        assert_eq!(basis.exports, [1, 1], "{action}");
+        assert_eq!(basis.plugin_captures, 1, "{action}");
     }
 }
 
@@ -200,7 +187,7 @@ fn an_uncacheable_object_store_does_not_evict_verified_conversations() {
     let first = capture(&source, &mut basis).unwrap();
     add_note(&source);
     let second = capture(&source, &mut basis).unwrap();
-    assert_eq!(basis.exports, [1, 2]);
+    assert_eq!(basis.plugin_captures, 2);
     assert_eq!(first.digests(), second.digests());
 }
 
@@ -219,7 +206,7 @@ fn a_rejected_capture_does_not_evict_an_earlier_verified_export() {
         capture(&source, &mut basis).unwrap().digests(),
         first.digests()
     );
-    assert_eq!(basis.exports, [1, 1]);
+    assert_eq!(basis.plugin_captures, 1);
 }
 
 #[test]
@@ -234,24 +221,14 @@ fn an_overlapping_operation_cannot_seed_the_owner_cache() {
     ));
     assert!(basis.owners.is_none());
     capture(&source, &mut basis).unwrap();
-    assert_eq!(basis.exports, [2, 2]);
+    assert_eq!(basis.plugin_captures, 2);
 }
 
 #[test]
-fn a_damaged_stream_is_rebuilt_and_changes_during_reuse_are_not_accepted() {
+fn changes_during_capture_are_not_accepted() {
     let source = Source::new();
     let mut basis = CaptureBasis::default();
     let first = capture(&source, &mut basis).unwrap();
-    first
-        .conversations
-        .file
-        .as_ref()
-        .unwrap()
-        .set_len(0)
-        .unwrap();
-    let fresh = capture(&source, &mut basis).unwrap();
-    assert_eq!(first.digests(), fresh.digests());
-    assert_eq!(basis.exports, [2, 1]);
     let chat = source
         .root
         .path()
@@ -294,16 +271,13 @@ fn measure_file_save_with_large_conversation_archive() {
     let start = Instant::now();
     let cold = capture(&source, &mut basis).unwrap();
     let elapsed = start.elapsed();
-    assert!(
-        cold.conversations
-            .file
-            .as_ref()
-            .unwrap()
-            .metadata()
-            .unwrap()
-            .len()
-            >= 72 << 20
-    );
+    let mut stream = tempfile::tempfile_in(source.data.path()).unwrap();
+    cold.conversations
+        .snapshot()
+        .unwrap()
+        .write_stream(&mut stream)
+        .unwrap();
+    assert!(stream.metadata().unwrap().len() >= 72 << 20);
     add_note(&source);
     fs::write(root.join(".Garden.md.swp"), "Vim").unwrap();
     fs::write(root.join(".situate/conversations/.DS_Store"), "Finder").unwrap();
@@ -324,7 +298,7 @@ fn measure_file_save_with_large_conversation_archive() {
         "Cold capture: {elapsed:?}; after file save: uncached {full:?}, warm {:?}",
         start.elapsed()
     );
-    assert_eq!(basis.exports, [1, 1]);
+    assert_eq!(basis.plugin_captures, 1);
     assert_eq!(cold.digests(), warm.digests());
     storage.create_conversation("greeting", "Greeting").unwrap();
     let start = Instant::now();

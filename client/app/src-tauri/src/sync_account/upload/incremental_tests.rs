@@ -18,6 +18,7 @@ use crate::{
 
 #[test]
 fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_device() {
+    let _slot = PACK_DECODER.lock().unwrap();
     let source = Source::new();
     let root = source.root.path().canonicalize().unwrap();
     let scope = source.authorization.workspace_id();
@@ -66,6 +67,7 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         ctx.revision = [edit; 32];
         ctx.parent = log.head().map(Head::revision);
         let mut proposal = capture
+            .snapshot
             .seal_workspace(
                 ctx,
                 data,
@@ -73,11 +75,7 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
                 previous.as_ref().zip(basis.as_ref()),
             )
             .unwrap();
-        assert_eq!(
-            proposal.head.git_base(),
-            log.head().and_then(Head::git_target)
-        );
-        assert!(proposal.head.git_target().is_some());
+        assert_eq!(proposal.head.git_base(), log.head().map(Head::git_target));
         let uploaded: usize = proposal
             .units
             .iter()
@@ -127,17 +125,13 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         )
         .unwrap();
         let manifest = inventory.manifest();
-        assert!(manifest.exports.is_empty());
         assert_eq!(manifest.packs.len(), usize::from(edit) + 1);
-        assert_eq!(Some(manifest.active), log.head().unwrap().git_target());
+        assert_eq!(manifest.active, log.head().unwrap().git_target());
         let index = usize::from(edit);
         let payload = inventory
-            .assemble(
-                Descriptor::Pack(index),
-                private.path(),
-                MAX_STAGED_BYTES,
-                |unit| Ok(io::Cursor::new(&retained[&unit.id])),
-            )
+            .assemble(index, private.path(), MAX_STAGED_BYTES, |unit| {
+                Ok(io::Cursor::new(&retained[&unit.id]))
+            })
             .unwrap();
         let pack = inventory.open_assembled_pack(index, payload).unwrap();
         let roots = crate::sync_account::reconstruct::git::roots(manifest).unwrap();
@@ -159,10 +153,8 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
             ),
         }
         .unwrap();
-        basis = Some(
-            crate::sync_account::reconstruct::git::GitWorkspace::open(history, private.path())
-                .unwrap(),
-        );
+        basis =
+            Some(crate::sync_account::reconstruct::git::GitWorkspace::open(history, None).unwrap());
         previous = Some(manifest.clone());
     }
     let total: usize = retained.values().map(Vec::len).sum();
@@ -200,18 +192,7 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
             .unwrap()
     };
     let packs = (0..inventory.manifest().packs.len())
-        .map(|i| {
-            inventory
-                .open_assembled_pack(i, assembled(Descriptor::Pack(i)))
-                .unwrap()
-        })
-        .collect();
-    let exports = (0..inventory.manifest().exports.len())
-        .map(|i| {
-            inventory
-                .open_assembled(Descriptor::Export(i), assembled(Descriptor::Export(i)))
-                .unwrap()
-        })
+        .map(|i| inventory.open_assembled_pack(i, assembled(i)).unwrap())
         .collect();
     let target = RecoveryTarget {
         binding: uuid::Uuid::new_v4(),
@@ -242,7 +223,6 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         head: head.clone(),
         manifest: inventory.manifest().clone(),
         packs,
-        exports,
         _staging: stage,
         lease: None,
     };
@@ -274,55 +254,6 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         attachment_bytes
     );
     drop(installed);
-}
-
-#[test]
-fn inserting_bytes_near_the_start_of_an_export_reuses_later_ciphertext() {
-    let data = tempfile::tempdir().unwrap();
-    let log = genesis();
-    let mut before = vec![b'x'; 3 * 1024 * 1024];
-    before.extend(synthetic_binary(12 * 1024 * 1024));
-    let seal = |contents: &[u8], revision, previous| {
-        let mut input = tempfile::tempfile_in(data.path()).unwrap();
-        input.write_all(contents).unwrap();
-        input.rewind().unwrap();
-        let dir = staging_dir(data.path(), ".chat-chunks-").unwrap();
-        let mut ctx = context(*log.scope());
-        ctx.revision = [revision; 32];
-        let mut output = Output {
-            dir,
-            ctx,
-            remaining: MAX_STAGED_BYTES,
-            units: Vec::new(),
-        };
-        let payload = output.seal_conversations(input, previous).unwrap();
-        (
-            payload,
-            output
-                .units
-                .iter()
-                .map(|unit| unit.reference.byte_length())
-                .sum::<usize>(),
-        )
-    };
-    let (payload, first) = seal(&before, 10, None);
-    assert!(
-        first < before.len() - 1024 * 1024,
-        "repeated text was not compressed"
-    );
-    let predecessor = Export {
-        format: CONVERSATIONS,
-        version: CONVERSATION_STREAM_VERSION,
-        id: SINGLETON_EXPORT_ID,
-        payload,
-    };
-    let insertion = b"A new turn was saved.\n";
-    before.splice(27..27, insertion.iter().copied());
-    let (next, written) = seal(&before, 11, Some(&predecessor));
-    assert!(written < first / 2, "rewrote {written} of {first} bytes");
-    assert!(next.chunks.iter().any(|chunk| chunk.origin == [10; 32]));
-    assert_eq!(next.byte_length, before.len() as u64);
-    assert_eq!(next.digest, <[u8; 32]>::from(Sha256::digest(&before)));
 }
 
 fn synthetic_binary(size: usize) -> Vec<u8> {

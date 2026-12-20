@@ -1,9 +1,6 @@
 use crate::{
     content::{Result, git_snapshot},
-    sync_pack::{
-        LocalPack, MaterializedPack, PackPreflightLimits, StagedPack, decode_authenticated_packs,
-        import_commits, materialize_decoded_packs,
-    },
+    sync_pack::{LocalPack, MaterializedPack, PackPreflightLimits, StagedPack, import_commits},
 };
 use git2::{Oid, Repository};
 use situate_sync_protocol::AuthenticatedPack;
@@ -105,8 +102,6 @@ pub struct ValidatedGitHistory {
     stage: HistoryStage,
     roots: GitHistoryRoots,
     additions: std::collections::BTreeMap<Oid, ResolvedAddition>,
-    #[cfg(target_os = "macos")]
-    pack_bytes: u64,
 }
 
 enum HistoryStage {
@@ -181,8 +176,6 @@ pub(crate) fn stage_projected_repository(
         stage: HistoryStage::Local(staged),
         roots,
         additions,
-        #[cfg(target_os = "macos")]
-        pack_bytes: 0,
     })
 }
 
@@ -198,24 +191,12 @@ pub(crate) fn stage_projected_addition(
         stage: HistoryStage::Local(staged),
         roots,
         additions,
-        #[cfg(target_os = "macos")]
-        pack_bytes: 0,
     })
 }
 
-pub fn stage_authenticated_history(
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn stage_authenticated_history(
     pack: AuthenticatedPack,
-    roots: &GitHistoryRoots,
-    limits: PackPreflightLimits,
-    private_staging: &Path,
-) -> Result<ValidatedGitHistory> {
-    stage_authenticated_history_packs(vec![pack], roots, limits, private_staging)
-}
-
-/// Verifies the complete closure across independently decodable ordinary packs.
-/// No pack depends on an external delta base, and the same object cannot occur twice.
-pub fn stage_authenticated_history_packs(
-    packs: Vec<AuthenticatedPack>,
     roots: &GitHistoryRoots,
     limits: PackPreflightLimits,
     private_staging: &Path,
@@ -226,53 +207,14 @@ pub fn stage_authenticated_history_packs(
         .commit_ids()
         .map(|id| id.as_bytes().try_into().expect("Git SHA-1 object ID"))
         .collect::<Vec<_>>();
-    #[cfg(target_os = "macos")]
-    let pack_bytes = packs.iter().map(AuthenticatedPack::byte_length).sum();
-    let decoded = decode_authenticated_packs(packs, limits, &parent)?;
-    let staged = materialize_decoded_packs(decoded, &ids, &parent)?;
+    let staged = MaterializedPack::workspace_ranges(vec![pack], &ids, limits, &parent)?;
     let repo = Repository::open_bare(staged.path())?;
     let additions = git_snapshot::install_staged_refs(&repo, roots)?;
     Ok(ValidatedGitHistory {
         stage: HistoryStage::Authenticated(staged),
         roots: roots.clone(),
         additions,
-        #[cfg(target_os = "macos")]
-        pack_bytes,
     })
-}
-
-/// The caller must match the retained pack prefix against the new authenticated
-/// manifest. A failed extension discards the private basis, not live history.
-#[cfg(target_os = "macos")]
-pub fn extend_authenticated_history(
-    mut basis: ValidatedGitHistory,
-    packs: Vec<AuthenticatedPack>,
-    roots: &GitHistoryRoots,
-    limits: PackPreflightLimits,
-) -> Result<ValidatedGitHistory> {
-    let HistoryStage::Authenticated(stage) = &mut basis.stage else {
-        return Err(git_snapshot::invalid());
-    };
-    git_snapshot::validate_ref_names(roots)?;
-    let parent = stage.path().parent().ok_or_else(git_snapshot::invalid)?;
-    let totals = crate::sync_pack::clamp_network_limits(limits);
-    let mut remaining = stage.remaining(totals)?;
-    remaining.pack_bytes = remaining
-        .pack_bytes
-        .checked_sub(basis.pack_bytes)
-        .ok_or_else(git_snapshot::invalid)?;
-    let added_bytes: u64 = packs.iter().map(AuthenticatedPack::byte_length).sum();
-    let decoded = decode_authenticated_packs(packs, remaining, parent)?;
-    let ids = roots
-        .commit_ids()
-        .map(|id| id.as_bytes().try_into().expect("Git SHA-1 object ID"))
-        .collect::<Vec<_>>();
-    stage.extend(decoded, &ids)?;
-    let repo = Repository::open_bare(stage.path())?;
-    basis.additions = git_snapshot::replace_staged_refs(&repo, &basis.roots, roots)?;
-    basis.roots = roots.clone();
-    basis.pack_bytes += added_bytes;
-    Ok(basis)
 }
 
 pub(crate) fn staging_parent(private_staging: &Path) -> Result<std::path::PathBuf> {

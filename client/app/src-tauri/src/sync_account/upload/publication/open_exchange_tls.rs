@@ -5,11 +5,14 @@ use situate_core::{
     ai_storage::Storage,
     sync_mutation_journal::{MutationKey, PendingMutation},
 };
-use situate_sync_protocol::RetainedUnitRequest;
+use situate_sync_protocol::{RetainedUnitRequest, manifest::Manifest};
 
 use super::*;
 use crate::{
     sync_account::{
+        download::open_inventory,
+        portable::{PACK_LIMITS, staging_dir},
+        reconstruct::git::{GitWorkspace, roots},
         recovery::{RecoveryTarget, key_handoff},
         setup::{
             binding::OpenLinkedBinding,
@@ -28,73 +31,127 @@ mod plugin_choice;
 
 const CONTENT_KEY: [u8; 32] = [0x35; 32];
 
-fn capture(
-    s: &Scenario,
-    source: &Source,
-    parent: Option<&SignedEntry>,
-    nonce: u8,
-) -> (SignedEntry, Units) {
-    capture_revision(s, source, parent, nonce, false)
-}
-
-fn capture_revision(
-    s: &Scenario,
-    source: &Source,
-    parent: Option<&SignedEntry>,
-    nonce: u8,
-    workspace: bool,
-) -> (SignedEntry, Units) {
-    let (parent_revision, previous, counter) = match parent {
-        None => (None, s.pin.entry_hash, 1),
-        Some(entry) => {
-            let Transition::Publication { head, counter, .. } = &entry.body().transition else {
-                panic!("expected publication");
-            };
-            (
-                Some(head.revision()),
-                entry.hash(&s.scope),
-                counter.get() + 1,
-            )
-        }
-    };
-    let context = SealContext {
-        scope: s.scope,
-        epoch: s.pin.epoch,
-        content_key: &CONTENT_KEY,
-        revision: [nonce; 32],
-        parent: parent_revision,
-    };
-    let capture = capture_open_workspace(
-        &source.state,
-        WINDOW,
-        &source.authorization,
-        || false,
-        source.data.path(),
+fn checkpoint_workspace(device: &Source, root: &std::path::Path) {
+    let snapshot = situate_core::workspace_history::WorkspaceSnapshot::capture_known(
+        root,
+        device.authorization.workspace_id(),
+        device.data.path(),
+        device.authorization.chat_trees(),
     )
     .unwrap();
-    let mut revision = if workspace {
-        capture.seal_workspace(context, source.data.path(), 1 << 20, None)
-    } else {
-        capture.seal(context, source.data.path(), 1 << 20)
+    let (_, files) = device.authorization.file_context();
+    crate::files::test_editor_store(&files, |store| store.record_workspace(&snapshot).unwrap());
+}
+
+struct GitChain {
+    log: VerifiedLog,
+    base: Option<(Manifest, GitWorkspace)>,
+    private: tempfile::TempDir,
+}
+
+impl GitChain {
+    fn new(s: &Scenario) -> Self {
+        Self {
+            log: VerifiedLog::from_genesis(s.scope, s.pin.genesis_key, &s.genesis, s.record)
+                .unwrap(),
+            base: None,
+            private: staging_dir(&std::env::temp_dir(), "situate-test-history-").unwrap(),
+        }
     }
-    .unwrap();
-    let units = revision
-        .units
-        .iter_mut()
-        .map(|unit| (unit.reference, unit.read().unwrap()))
-        .collect();
-    let entry = EntryBody {
-        actor: s.genesis.body().actor,
-        operation: [nonce + 1; 32],
-        transition: Transition::Publication {
-            counter: NonZeroU64::new(counter).unwrap(),
-            previous,
-            head: revision.head,
-        },
+
+    fn capture(&mut self, s: &Scenario, source: &Source, nonce: u8) -> (SignedEntry, Units) {
+        let (counter, previous) = self.log.tip();
+        let context = SealContext {
+            scope: s.scope,
+            epoch: s.pin.epoch,
+            content_key: &CONTENT_KEY,
+            revision: [nonce; 32],
+            parent: self.log.head().map(|head| head.revision()),
+        };
+        let capture = capture_open_workspace(
+            &source.state,
+            WINDOW,
+            &source.authorization,
+            || false,
+            source.data.path(),
+        )
+        .unwrap();
+        let mut revision = capture
+            .snapshot
+            .seal_workspace(
+                context,
+                source.data.path(),
+                1 << 20,
+                self.base.as_ref().map(|(manifest, git)| (manifest, git)),
+            )
+            .unwrap();
+        assert_eq!(
+            revision.head.git_base(),
+            self.log.head().map(|head| head.git_target())
+        );
+        let units = revision
+            .units
+            .iter_mut()
+            .map(|unit| (unit.reference, unit.read().unwrap()))
+            .collect();
+        let entry = EntryBody {
+            actor: s.genesis.body().actor,
+            operation: [nonce + 1; 32],
+            transition: Transition::Publication {
+                counter: NonZeroU64::new(counter + 1).unwrap(),
+                previous,
+                head: revision.head,
+            },
+        }
+        .sign(&s.scope, &s.signing)
+        .unwrap();
+        self.append(&entry, &units);
+        (entry, units)
     }
-    .sign(&s.scope, &s.signing)
-    .unwrap();
-    (entry, units)
+
+    fn append(&mut self, entry: &SignedEntry, units: &Units) {
+        use situate_core::sync_git_snapshot::workspace;
+        self.log.replay_publication(entry).unwrap();
+        let head = self.log.manifest_head().unwrap();
+        let inventory =
+            open_inventory(&head, &CONTENT_KEY, &units.last().unwrap().1, 1 << 20).unwrap();
+        let manifest = inventory.manifest();
+        let index = self
+            .base
+            .as_ref()
+            .map_or(0, |(previous, _)| previous.packs.len());
+        assert_eq!(manifest.packs.len(), index + 1);
+        let path = self.private.path();
+        let payload = inventory
+            .assemble(index, path, 1 << 20, |reference| {
+                let (_, bytes) = units
+                    .iter()
+                    .find(|(unit, _)| unit.id == reference.id)
+                    .unwrap();
+                Ok(std::io::Cursor::new(bytes))
+            })
+            .unwrap();
+        let pack = inventory.open_assembled_pack(index, payload).unwrap();
+        let roots = roots(manifest).unwrap();
+        let history = match self.base.take() {
+            Some((_, prior)) => workspace::extend(
+                prior.history,
+                vec![pack],
+                &roots,
+                self.log.git_targets(),
+                PACK_LIMITS,
+            ),
+            None => workspace::stage(
+                vec![pack],
+                &roots,
+                self.log.git_targets(),
+                PACK_LIMITS,
+                path,
+            ),
+        }
+        .unwrap();
+        self.base = Some((manifest.clone(), GitWorkspace::open(history, None).unwrap()));
+    }
 }
 
 async fn retained(tls: &mut TlsFixture, scope: Scope, units: &Units, all: bool) {
@@ -126,6 +183,38 @@ async fn release_packet(tls: &mut TlsFixture, response: Option<&[u8]>) {
         .await
         .unwrap();
     assert_eq!(tls.read().await, json!({"recordRequest": true}));
+}
+
+async fn receive_publication(
+    tls: &mut TlsFixture,
+    expected_scope: Scope,
+) -> (PublicationRequest, Units) {
+    let mut uploaded = Vec::new();
+    loop {
+        let packet = receive_packet(tls).await;
+        let Ok(request @ StagedUnitRequest::Put { scope, id, bytes }) =
+            StagedUnitRequest::decode(&packet)
+        else {
+            let request = PublicationRequest::decode(&packet).unwrap();
+            assert_eq!(request.scope(), expected_scope);
+            assert_eq!(request.encode(), packet);
+            let Transition::Publication { head, .. } = &request.entry().unwrap().body().transition
+            else {
+                panic!("expected publication");
+            };
+            let index = uploaded
+                .iter()
+                .position(|(unit, _)| unit == head.manifest())
+                .unwrap();
+            let manifest = uploaded.remove(index);
+            uploaded.push(manifest);
+            return (request, uploaded);
+        };
+        assert_eq!(scope, expected_scope);
+        let unit = UnitRef::new(id, bytes.len(), Sha256::digest(bytes).into()).unwrap();
+        release_packet(tls, Some(&request.encode_reference(unit).unwrap())).await;
+        uploaded.push((unit, bytes.to_vec()));
+    }
 }
 
 async fn send_extended_log(
@@ -236,65 +325,19 @@ fn link_creator(
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn a_returning_reader_downloads_only_new_units_when_prior_ciphertext_is_cached() {
-    use crate::sync_account::download::{open_inventory, stage_member_revision};
+    use crate::sync_account::download::stage_member_revision;
 
     let mut s = Scenario::new(false);
     let source = Source::new();
-    let (first, original) = capture(&s, &source, None, 10);
-    let mut projection =
-        VerifiedLog::from_genesis(s.scope, s.pin.genesis_key, &s.genesis, s.record).unwrap();
-    projection.replay_publication(&first).unwrap();
-    let previous_head = projection.manifest_head().unwrap();
-    let previous = open_inventory(
-        &previous_head,
-        &CONTENT_KEY,
-        &original.last().unwrap().1,
-        1 << 20,
-    )
-    .unwrap();
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
     let edited = source.copy_with_edits(|store| {
         store
             .create_text("Successor.md", "An incremental note")
             .unwrap();
     });
-    let capture = capture_open_workspace(
-        &edited.state,
-        WINDOW,
-        &edited.authorization,
-        || false,
-        edited.data.path(),
-    )
-    .unwrap();
-    let mut prepared = capture
-        .seal_after(
-            SealContext {
-                scope: s.scope,
-                epoch: s.pin.epoch,
-                content_key: &CONTENT_KEY,
-                revision: [11; 32],
-                parent: Some([10; 32]),
-            },
-            edited.data.path(),
-            previous.manifest(),
-        )
-        .unwrap();
-    assert_eq!(prepared.units.len(), 2);
-    let new_units: Units = prepared
-        .units
-        .iter_mut()
-        .map(|unit| (unit.reference, unit.read().unwrap()))
-        .collect();
-    let successor = EntryBody {
-        actor: s.genesis.body().actor,
-        operation: [12; 32],
-        transition: Transition::Publication {
-            counter: NonZeroU64::new(2).unwrap(),
-            previous: first.hash(&s.scope),
-            head: prepared.head,
-        },
-    }
-    .sign(&s.scope, &s.signing)
-    .unwrap();
+    let (successor, new_units) = chain.capture(&s, &edited, 11);
+    assert_eq!(new_units.len(), 2);
     s.prefix = Some(first);
     let receiver = tempfile::tempdir().unwrap();
     let pki = tempfile::tempdir().unwrap();
@@ -403,23 +446,10 @@ async fn a_returning_reader_downloads_only_new_units_when_prior_ciphertext_is_ca
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_prefix() {
-    use crate::sync_account::download::open_inventory;
-
     let mut s = Scenario::new(false);
     let source = Source::new();
-    let (first, original) = capture(&s, &source, None, 10);
-    let mut projection =
-        VerifiedLog::from_genesis(s.scope, s.pin.genesis_key, &s.genesis, s.record).unwrap();
-    projection.replay_publication(&first).unwrap();
-    let mut manifest = open_inventory(
-        &projection.manifest_head().unwrap(),
-        &CONTENT_KEY,
-        &original.last().unwrap().1,
-        1 << 20,
-    )
-    .unwrap()
-    .manifest()
-    .clone();
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
     s.prefix = Some(first.clone());
 
     let data = source.data.path();
@@ -482,54 +512,9 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
         let sender = source.copy_with_edits(|store| {
             store.create_text(&note, "An incoming note").unwrap();
         });
-        let mut prepared = capture_open_workspace(
-            &sender.state,
-            WINDOW,
-            &sender.authorization,
-            || false,
-            sender.data.path(),
-        )
-        .unwrap()
-        .seal_after(
-            SealContext {
-                scope: s.scope,
-                epoch: s.pin.epoch,
-                content_key: &CONTENT_KEY,
-                revision: [nonce; 32],
-                parent: Some(manifest.revision),
-            },
-            sender.data.path(),
-            &manifest,
-        )
-        .unwrap();
-        let added: Units = prepared
-            .units
-            .iter_mut()
-            .map(|unit| (unit.reference, unit.read().unwrap()))
-            .collect();
+        let hash = chain.log.tip().1;
+        let (entry, added) = chain.capture(&s, &sender, nonce);
         assert_eq!(added.len(), 2);
-        let (counter, hash) = projection.tip();
-        let entry = EntryBody {
-            actor: s.genesis.body().actor,
-            operation: [nonce + 1; 32],
-            transition: Transition::Publication {
-                counter: NonZeroU64::new(counter + 1).unwrap(),
-                previous: hash,
-                head: prepared.head,
-            },
-        }
-        .sign(&s.scope, &s.signing)
-        .unwrap();
-        projection.replay_publication(&entry).unwrap();
-        manifest = open_inventory(
-            &projection.manifest_head().unwrap(),
-            &CONTENT_KEY,
-            &added.last().unwrap().1,
-            1 << 20,
-        )
-        .unwrap()
-        .manifest()
-        .clone();
         subsequent.push(entry.clone());
         let tail = subsequent.iter().collect::<Vec<_>>();
         let (result, ()) = tokio::join!(run(&mut poll), async {
@@ -599,8 +584,9 @@ async fn a_fresh_download_after_rename_installs_the_current_head_and_leaves_the_
             .create_text("Successor.md", "Not installed yet")
             .unwrap();
     });
-    let (first, original) = capture(&s, &source, None, 10);
-    let (later, successor) = capture(&s, &remote, Some(&first), 20);
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
+    let (later, successor) = chain.capture(&s, &remote, 20);
     s.prefix = Some(first.clone());
 
     let receiver = tempfile::tempdir().unwrap();
@@ -719,7 +705,8 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     let remote = Source::with_edits(|store| {
         store.create_text("Remote.md", "Remote only").unwrap();
     });
-    let (first, original) = capture(&s, &source, None, 10);
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
     s.prefix = Some(first.clone());
     let data = source.data.path();
     let pki = tempfile::tempdir().unwrap();
@@ -803,29 +790,18 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     storage
         .create_conversation("local", "Local conversation")
         .unwrap();
-    let (result, (submitted, manifest)) = tokio::join!(run(true, &mut poll), async {
+    checkpoint_workspace(&source, Path::new(&location.handle));
+    let (result, (submitted, uploaded)) = tokio::join!(run(true, &mut poll), async {
         s.identify(&mut tls).await;
         anchored_log(&mut tls, s.scope, pin.entry_hash, vec![]).await;
-        retained(&mut tls, s.scope, &original, false).await;
-        let mut uploaded = Vec::new();
-        for _ in 0..2 {
-            let packet = receive_packet(&mut tls).await;
-            let put = StagedUnitRequest::decode(&packet).unwrap();
-            let StagedUnitRequest::Put { scope, id, bytes } = put else {
-                panic!("expected upload");
-            };
-            assert_eq!(scope, s.scope);
-            let unit = UnitRef::new(id, bytes.len(), Sha256::digest(bytes).into()).unwrap();
-            release_packet(&mut tls, Some(&put.encode_reference(unit).unwrap())).await;
-            uploaded.push((unit, bytes.to_vec()));
-        }
-        let submitted = receive_packet(&mut tls).await;
-        assert_eq!(journal.pending().unwrap().unwrap().body(), submitted);
+        retained(&mut tls, s.scope, &original, true).await;
+        let (submitted, uploaded) = receive_publication(&mut tls, s.scope).await;
+        assert_eq!(
+            journal.pending().unwrap().unwrap().body(),
+            submitted.encode()
+        );
         release_packet(&mut tls, None).await;
-        (
-            PublicationRequest::decode(&submitted).unwrap(),
-            vec![uploaded.remove(0)],
-        )
+        (submitted, uploaded)
     });
     assert!(matches!(
         result,
@@ -850,14 +826,8 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         panic!("expected publication");
     };
     assert_eq!(previous.as_slice(), pin.entry_hash);
-    assert_eq!(head.manifest(), &manifest[0].0);
-    assert_eq!(
-        head.payload()
-            .iter()
-            .filter(|reference| original.iter().any(|(unit, _)| unit == *reference))
-            .count(),
-        4
-    );
+    chain.append(committed, &uploaded);
+    assert!(head.payload().contains(&original[0].0));
     let lookup = PublicationRequest::read_receipt(s.scope, submitted.operation());
     let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
@@ -876,7 +846,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
         anchored_log(&mut tls, s.scope, committed.hash(&s.scope), vec![]).await;
-        retained(&mut tls, s.scope, &manifest, false).await;
+        retained(&mut tls, s.scope, &uploaded, false).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
     // The local receipt must still allow a log-only poll after journal recovery.
@@ -901,7 +871,8 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     storage
         .create_conversation("later", "Keep this local edit")
         .unwrap();
-    let (second, changed) = capture(&s, &remote, Some(committed), 20);
+    checkpoint_workspace(&source, Path::new(&location.handle));
+    let (second, changed) = chain.capture(&s, &remote, 20);
     let note = source.root.path().join("Garden.md");
     let tip = source
         .root
@@ -919,10 +890,13 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
                     vec![(second.clone(), None)],
                 )
                 .await;
+                let mut missing = vec![uploaded[0].clone()];
+                missing.extend(changed.clone());
+                retained(&mut tls, s.scope, &missing, true).await;
             } else {
                 send_extended_log(&mut tls, &s, committed, Some(&second)).await;
+                retained(&mut tls, s.scope, &changed, true).await;
             }
-            retained(&mut tls, s.scope, &changed, true).await;
         });
         let Exchange::Reconcile(inputs) = result.unwrap() else {
             panic!("expected detached inputs");
@@ -931,21 +905,11 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         assert_eq!(base.head.revision, head.revision());
         assert_eq!(inputs.incoming_head.head.revision, [20; 32]);
         assert_ne!(inputs.local_domains, base.domains);
-        assert!(!inputs.identical_owner_exports);
-        assert_eq!(
-            inputs
-                .local_capture
-                .snapshot
-                .git
-                .roots()
-                .active
-                .to_string()
-                .as_bytes(),
-            local_tip.strip_suffix(b"\n").unwrap_or(&local_tip)
-        );
+
+        assert!(storage.read_conversation("later").unwrap().is_some());
         let checkout = checkout.path().canonicalize().unwrap();
         let temporary = std::env::temp_dir().canonicalize().unwrap();
-        let incoming_history = inputs.incoming.history.path().to_owned();
+        let incoming_history = inputs.incoming.git.history.files().path().to_owned();
         let local_stage = inputs.local_capture.staging.path().canonicalize().unwrap();
         for path in [&incoming_history, &local_stage] {
             assert!(path.starts_with(&temporary));
@@ -1004,10 +968,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn an_authenticated_later_publication_continues_a_partial_receive() {
-    use situate_core::{
-        plugins::{self, device_activation::DeviceActivation, runtime, sources},
-        sync_portable_plugins,
-    };
+    use situate_core::plugins::{self, device_activation::DeviceActivation, runtime, sources};
     let mut s = Scenario::new(false);
     let source = Source::new();
     let root = source.root.path().canonicalize().unwrap();
@@ -1017,11 +978,6 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     let listing = runtime::list(&root).unwrap();
     runtime::set_enabled(&root, "sample", true, listing.revision.as_deref()).unwrap();
     runtime::prepare(&root).unwrap();
-    let legacy = sync_portable_plugins::capture(&root).unwrap();
-    assert_ne!(
-        legacy,
-        sync_portable_plugins::capture_portable(&root).unwrap()
-    );
 
     let peer = source.copy_with_edits(|store| {
         store
@@ -1042,9 +998,10 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
             .create_text("Later.md", "Published during receipt")
             .unwrap();
     });
-    let (first, original) = capture(&s, &source, None, 10);
-    let (middle, middle_units) = capture(&s, &peer, Some(&first), 20);
-    let (latest, latest_units) = capture(&s, &later, Some(&middle), 30);
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
+    let (middle, middle_units) = chain.capture(&s, &peer, 20);
+    let (latest, latest_units) = chain.capture(&s, &later, 30);
     let _local_activation = DeviceActivation::prepare_upgrade(&root, source.data.path()).unwrap();
     runtime::check_enabled(&root, "sample").unwrap();
     s.prefix = Some(first);
@@ -1137,155 +1094,6 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
-async fn divergent_conversations_are_received_and_published_as_two_separate_histories() {
-    use situate_core::conversation_history::HistoryEntry;
-
-    let mut s = Scenario::new(false);
-    let source = Source::new();
-    let chat_storage = |source: &Source| {
-        Storage::open(&source.root.path().canonicalize().unwrap(), "sender").unwrap()
-    };
-    let append = |source: &Source, id: &str, parent: Option<&str>, text: &str| {
-        let storage = chat_storage(source);
-        let chat = storage
-            .read_conversation_metadata("planning")
-            .unwrap()
-            .unwrap();
-        let entry = HistoryEntry::new(
-            id,
-            parent.map(str::to_owned),
-            "message",
-            serde_json::json!({
-                "message":{"role":"user", "timestamp":1, "content":text}
-            }),
-        );
-        storage
-            .append_conversation_entries("planning", chat.revision, &[entry], Some(id))
-            .unwrap();
-    };
-    append(&source, "shared", None, "Plan a garden");
-    let peer = source.copy_with_edits(|_| ());
-    let (first, original) = capture(&s, &source, None, 10);
-    s.prefix = Some(first.clone());
-    append(&peer, "flowers", Some("shared"), "Plant flowers");
-    let (second, divergent) = capture(&s, &peer, Some(&first), 20);
-    let data = source.data.path();
-    let pki = tempfile::tempdir().unwrap();
-    let vault_dir = tempfile::tempdir().unwrap();
-    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
-    let mut tls = TlsFixture::start(pki.path());
-    let client = fixture_client(&tls.read().await, "a", NAMESPACE);
-    sign_in(&mut tls, "a", &client, data, &vault).await;
-    let (target, pin) = link_creator(&s, &source, &first, &vault);
-    let journal = MutationJournal::open(data, target.binding).unwrap();
-    let run = async |may_sign: bool, authorization: &crate::workspaces::AuthorizationSession| {
-        exchange(
-            client.records(data, vault.clone(), ADDRESS).unwrap(),
-            data,
-            s.scope.service,
-            OpenSession {
-                workspaces: &source.state,
-                window: WINDOW,
-                authorization,
-                quit_pending: &|| false,
-            },
-            VERSION,
-            vault.clone(),
-            move |_, _, _| {
-                assert!(
-                    may_sign,
-                    "only the new publication may load signing material"
-                );
-                Ok(Ed25519KeyPair::from_seed_unchecked(&unhex(vector("rfc8032_seed"))).unwrap())
-            },
-        )
-        .await
-    };
-    let (result, ()) = tokio::join!(run(false, &source.authorization), async {
-        s.identify(&mut tls).await;
-        s.send_log(&mut tls, None).await;
-        retained(&mut tls, s.scope, &original, true).await;
-    });
-    assert!(matches!(result.unwrap(), Exchange::Unchanged));
-    let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
-    append(&source, "herbs", Some("shared"), "Plant herbs");
-    let (result, ()) = tokio::join!(run(false, &source.authorization), async {
-        s.identify(&mut tls).await;
-        s.send_log(&mut tls, Some(&second)).await;
-        retained(&mut tls, s.scope, &divergent, true).await;
-    });
-    assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
-    assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
-    let authorization = source.reopen_session();
-    let storage = chat_storage(&source);
-    let conversations = storage.list_conversations_for_navigation().unwrap();
-    assert_eq!(conversations.len(), 2);
-    let other = conversations
-        .iter()
-        .find(|row| row.id != "planning")
-        .unwrap();
-    for (id, text) in [("planning", "Plant herbs"), (&other.id, "Plant flowers")] {
-        let chat = storage.read_conversation(id).unwrap().unwrap();
-        assert_eq!(chat.messages[0]["content"], "Plan a garden");
-        assert_eq!(chat.messages[1]["content"], text);
-    }
-    let (result, ()) = tokio::join!(run(false, &authorization), async {
-        s.identify(&mut tls).await;
-        s.send_log(&mut tls, Some(&second)).await;
-        retained(&mut tls, s.scope, &divergent, true).await;
-    });
-    assert!(matches!(result.unwrap(), Exchange::Integrated));
-    let (result, published) = tokio::join!(run(true, &authorization), async {
-        s.identify(&mut tls).await;
-        s.send_log(&mut tls, Some(&second)).await;
-        retained(&mut tls, s.scope, &divergent, false).await;
-        let mut uploaded = Vec::new();
-        for _ in 0..2 {
-            let packet = receive_packet(&mut tls).await;
-            let put = StagedUnitRequest::decode(&packet).unwrap();
-            let StagedUnitRequest::Put { scope, id, bytes } = put else {
-                panic!("expected upload")
-            };
-            assert_eq!(scope, s.scope);
-            let unit = UnitRef::new(id, bytes.len(), Sha256::digest(bytes).into()).unwrap();
-            release_packet(&mut tls, Some(&put.encode_reference(unit).unwrap())).await;
-            uploaded.push((unit, bytes.to_vec()));
-        }
-        let packet = receive_packet(&mut tls).await;
-        let submitted = PublicationRequest::decode(&packet).unwrap();
-        let entry = submitted.entry().unwrap();
-        let receipt = EntryReceipt::Committed {
-            entry_hash: entry.hash(&s.scope),
-        };
-        release_packet(&mut tls, Some(&submitted.encode_receipt(receipt).unwrap())).await;
-        anchored_log(
-            &mut tls,
-            s.scope,
-            second.hash(&s.scope),
-            vec![(entry.clone(), None)],
-        )
-        .await;
-        let Transition::Publication { head, .. } = &entry.body().transition else {
-            panic!("expected publication")
-        };
-        assert_eq!(head.manifest(), &uploaded[0].0);
-        head.revision()
-    });
-    assert!(matches!(result.unwrap(), Exchange::Published));
-    assert_eq!(
-        read_integrated(data, pin.scope)
-            .unwrap()
-            .unwrap()
-            .head
-            .revision,
-        published
-    );
-    assert!(journal.pending().unwrap().is_none());
-    tls.stop().await;
-}
-
-#[tokio::test]
-#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_conflict_copy() {
     let mut s = Scenario::new(false);
     let source = Source::new();
@@ -1298,8 +1106,9 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
             .save("Garden.md", &base, "A confirmed existing-file edit")
             .unwrap();
     });
-    let (first, original) = capture(&s, &source, None, 10);
-    let (next, appended) = capture(&s, &peer, Some(&first), 20);
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
+    let (next, appended) = chain.capture(&s, &peer, 20);
     s.prefix = Some(first.clone());
     let data = source.data.path();
     let pki = tempfile::tempdir().unwrap();
@@ -1344,8 +1153,7 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
     let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&next)).await;
-        let payloads = vec![appended[0].clone(), appended.last().unwrap().clone()];
-        retained(&mut tls, s.scope, &payloads, true).await;
+        retained(&mut tls, s.scope, &appended, true).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Integrated));
     assert_eq!(fs::read(added).unwrap(), b"first\ncommon\ncommon\nlast\n");
@@ -1397,7 +1205,7 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
         )
     })
     .unwrap();
-    let (diverged, units) = capture(&s, &peer, Some(&next), 30);
+    let (diverged, units) = chain.capture(&s, &peer, 30);
     let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         send_extended_log(&mut tls, &s, &next, Some(&diverged)).await;
@@ -1426,30 +1234,10 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
     let (result, (submitted, published_units)) = tokio::join!(run(true), async {
         s.identify(&mut tls).await;
         send_extended_log(&mut tls, &s, &next, Some(&diverged)).await;
-        retained(&mut tls, s.scope, &units, false).await;
-        let mut uploaded = Vec::new();
-        loop {
-            let packet = receive_packet(&mut tls).await;
-            if let Ok(request @ StagedUnitRequest::Put { scope, id, bytes }) =
-                StagedUnitRequest::decode(&packet)
-            {
-                assert_eq!(scope, s.scope);
-                let unit = UnitRef::new(id, bytes.len(), Sha256::digest(bytes).into()).unwrap();
-                uploaded.push((unit, bytes.to_vec()));
-                release_packet(&mut tls, Some(&request.encode_reference(unit).unwrap())).await;
-            } else {
-                let request = PublicationRequest::decode(&packet).unwrap();
-                release_packet(&mut tls, None).await;
-                let Transition::Publication { head, previous, .. } =
-                    &request.entry().unwrap().body().transition
-                else {
-                    panic!("expected publication")
-                };
-                assert_eq!(*previous, diverged.hash(&s.scope));
-                assert!(uploaded.iter().any(|(unit, _)| unit == head.manifest()));
-                break (request, uploaded);
-            }
-        }
+        retained(&mut tls, s.scope, &units, true).await;
+        let publication = receive_publication(&mut tls, s.scope).await;
+        release_packet(&mut tls, None).await;
+        publication
     });
     assert!(matches!(
         result,
@@ -1458,10 +1246,12 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
         )))
     ));
     let committed = submitted.entry().unwrap();
-    let Transition::Publication { head, .. } = &committed.body().transition else {
+    let Transition::Publication { head, previous, .. } = &committed.body().transition else {
         panic!("expected publication")
     };
-    assert!(published_units.len() < head.payload().len() + 1);
+    assert_eq!(*previous, diverged.hash(&s.scope));
+    assert!(head.payload().contains(&units[0].0));
+    assert!(!published_units.iter().any(|(unit, _)| unit == &units[0].0));
     let lookup = PublicationRequest::read_receipt(s.scope, submitted.operation());
     let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
@@ -1513,6 +1303,8 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
                 let (_, bytes) = published_units
                     .iter()
                     .chain(&units)
+                    .chain(&appended)
+                    .chain(&original)
                     .find(|(unit, _)| unit.id == request.id)
                     .unwrap();
                 release_packet(&mut tls, Some(&request.encode_unit(bytes).unwrap())).await;

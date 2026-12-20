@@ -10,7 +10,7 @@ use situate_sync_protocol::{
     EntryBody, Head, Id, LocalRecoveryRecipient, ReceivedRecoveryChallenge, RecoveryKey,
     RecoveryLogPage, RecoveryOpening, ReservationRejection, ReservationRequest,
     ReservationResponse, RetainedUnitRequest, SealedUnit, Transition, UnitPosition,
-    manifest::{Chunk, Export, Manifest, Payload},
+    manifest::{Chunk, Manifest, Payload},
     seal,
 };
 use uuid::Uuid;
@@ -21,7 +21,7 @@ use crate::sync_account::recovery::{
     RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget, coordinate, reopen_member,
 };
 
-use crate::sync_account::portable::{EXPORTS, SINGLETON_EXPORT_ID, manifest_policy};
+use crate::sync_account::portable::manifest_policy;
 
 const STAGING_LIMIT: u64 = 128;
 
@@ -71,10 +71,6 @@ impl Scenario {
     }
 
     fn with_manifest_key(manifest_key: &[u8; 32]) -> Self {
-        Self::with_inventory(manifest_key, false)
-    }
-
-    fn with_inventory(manifest_key: &[u8; 32], with_payloads: bool) -> Self {
         let open = OpenRecoveryRequest::decode(&unhex(wire("open"))).unwrap();
         let opening_bytes = unhex(wire("opening"));
         let mut opening = RecoveryOpening::decode(open, &opening_bytes).unwrap();
@@ -93,10 +89,11 @@ impl Scenario {
         let mut before =
             RecoveryLogPage::decode(member_request, &unhex(wire("full_page")), None).unwrap();
         let revision = [0x62; 32];
-        let mut units = Vec::new();
-        let mut make_payload = |parts: &[&[u8]]| {
-            let start = units.len();
-            units.extend(parts.iter().enumerate().map(|(index, bytes)| {
+        let parts = [b"pack ".as_slice(), b"chunks"];
+        let units: Vec<_> = parts
+            .iter()
+            .enumerate()
+            .map(|(index, bytes)| {
                 seal(
                     &target.scope,
                     opening.challenge.epoch,
@@ -106,45 +103,26 @@ impl Scenario {
                     bytes,
                 )
                 .unwrap()
-            }));
-            let plaintext = parts.concat();
-            Payload {
-                byte_length: plaintext.len() as u64,
-                digest: Sha256::digest(plaintext).into(),
-                chunks: units[start..]
-                    .iter()
-                    .map(|unit| Chunk {
-                        origin: revision,
-                        unit: unit.reference,
-                        segment: None,
-                    })
-                    .collect(),
-            }
-        };
-        let mut inventory = Manifest {
+            })
+            .collect();
+        let plaintext = parts.concat();
+        let inventory = Manifest {
             revision,
             parent: None,
             active: [0x63; 20],
             retained: vec![],
-            packs: vec![],
-            exports: vec![],
+            packs: vec![Payload {
+                byte_length: plaintext.len() as u64,
+                digest: Sha256::digest(plaintext).into(),
+                chunks: units
+                    .iter()
+                    .map(|unit| Chunk {
+                        origin: revision,
+                        unit: unit.reference,
+                    })
+                    .collect(),
+            }],
         };
-        if with_payloads {
-            inventory.packs.push(make_payload(&[b"pack ", b"chunks"]));
-            for ((format, version), label) in EXPORTS.into_iter().zip([
-                b"header".as_slice(),
-                b"conversations",
-                b"plugins",
-                b"drafts",
-            ]) {
-                inventory.exports.push(Export {
-                    format,
-                    version,
-                    id: SINGLETON_EXPORT_ID,
-                    payload: make_payload(&[label]),
-                });
-            }
-        }
         let plaintext = inventory.encode(&manifest_policy(STAGING_LIMIT)).unwrap();
         let manifest = seal(
             &target.scope,
@@ -161,7 +139,14 @@ impl Scenario {
         publication.transition = Transition::Publication {
             counter: NonZeroU64::MIN,
             previous: before.entries[0].0.hash(&target.scope),
-            head: Head::new(revision, manifest.reference, references).unwrap(),
+            head: Head::new(
+                revision,
+                manifest.reference,
+                references,
+                None,
+                inventory.active,
+            )
+            .unwrap(),
         };
         let creator = Ed25519KeyPair::from_seed_unchecked(&[b'G'; 32]).unwrap();
         let publication = publication.sign(&target.scope, &creator).unwrap();
@@ -597,7 +582,14 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
                 transition: Transition::Publication {
                     counter: NonZeroU64::new(3).unwrap(),
                     previous: first.tip,
-                    head: Head::new(revision, manifest.reference, vec![]).unwrap(),
+                    head: Head::new(
+                        revision,
+                        manifest.reference,
+                        vec![],
+                        Some([0x63; 20]),
+                        [0x64; 20],
+                    )
+                    .unwrap(),
                 },
             }
             .sign(&target.scope, &scenario.signing)
@@ -670,15 +662,6 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     assert_eq!(reopened.log.tip(), (2, pinned.entry_hash));
     assert_eq!(reopened.content_key(), &[b'W'; 32]);
     assert!(journal.pending().unwrap().is_none());
-    let (result, ()) = tokio::join!(
-        stage_member_revision(records(), vault.clone(), data.path(), target, STAGING_LIMIT),
-        async {
-            scenario.identify(&mut tls).await;
-            scenario.send_committed_page(&mut tls).await;
-            scenario.send_manifest(&mut tls).await;
-        },
-    );
-    assert!(matches!(result, Err(DownloadError::IncompleteInventory)));
     tls.stop().await;
 }
 
@@ -725,7 +708,14 @@ async fn reconnect_authenticates_the_current_manifest_without_advancing_the_save
         transition: Transition::Publication {
             counter: NonZeroU64::new(3).unwrap(),
             previous: saved.entry_hash,
-            head: Head::new(revision, manifest.reference, vec![]).unwrap(),
+            head: Head::new(
+                revision,
+                manifest.reference,
+                vec![],
+                Some([0x63; 20]),
+                [0x64; 20],
+            )
+            .unwrap(),
         },
     }
     .sign(&target.scope, &scenario.signing)
@@ -870,7 +860,7 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
     let mut tls = TlsFixture::start(pki.path());
     let client = fixture_client(&tls.read().await, "a", NAMESPACE);
     sign_in(&mut tls, "a", &client, data.path(), &vault).await;
-    let scenario = Scenario::with_inventory(&[b'W'; 32], true);
+    let scenario = Scenario::new();
     let records = || client.records(data.path(), vault.clone(), ADDRESS).unwrap();
     let (result, ()) = tokio::join!(
         coordinate(
@@ -982,20 +972,9 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
     );
     assert_eq!(Some(staged.manifest.revision), scenario.pin.head_revision);
     assert_eq!(staged.packs.len(), 1);
-    assert_eq!(staged.exports.len(), 4);
     let mut pack = Vec::new();
     staged.packs[0].read_to_end(&mut pack).unwrap();
     assert_eq!(pack, b"pack chunks");
-    for (reader, expected) in staged.exports.iter_mut().zip([
-        b"header".as_slice(),
-        b"conversations",
-        b"plugins",
-        b"drafts",
-    ]) {
-        let mut export = Vec::new();
-        reader.read_to_end(&mut export).unwrap();
-        assert_eq!(export, expected);
-    }
     drop(staged);
     assert_eq!(stage_count(), 0);
     assert!(!data.path().join(".situate").exists());

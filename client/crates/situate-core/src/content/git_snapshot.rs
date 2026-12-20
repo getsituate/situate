@@ -8,10 +8,7 @@ use crate::{
         ACTIVE_REF, CapturedGitHistory, FILE_REF, GitHistoryRoots, allows_retained_ref,
         retained_source,
     },
-    sync_pack::{
-        LocalPack, NETWORK_PREFLIGHT_CAPS, export_selected_objects, export_staging,
-        export_verified_ordinary_objects,
-    },
+    sync_pack::{NETWORK_PREFLIGHT_CAPS, export_staging, export_verified_ordinary_objects},
 };
 use git2::{ObjectType, Odb, Tree};
 use sha1collisiondetection::Sha1CD;
@@ -361,16 +358,26 @@ impl GitHistoryReader {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn attach_chat_objects(&self, marker: &Dir, stage: &Repository) -> Result<()> {
+    pub(crate) fn attach_chat_objects(
+        &self,
+        marker: &Dir,
+        stage: &Repository,
+        probe: Option<Oid>,
+    ) -> Result<bool> {
         if dir_identity(marker)? != self.binding.marker {
             return Err(ContentError::Busy);
         }
         self.with_source(|source| {
+            if let Some(id) = probe
+                && !source.repo.odb()?.exists(id)
+            {
+                return Ok(false);
+            }
             let objects = source.repo.path().join("objects");
             stage
                 .odb()?
                 .add_disk_alternate(objects.to_str().ok_or_else(invalid)?)?;
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -622,12 +629,6 @@ pub struct GitHistorySelection {
     staging: PathBuf,
 }
 
-pub enum GitPackExtension {
-    NeedsFullPack,
-    SameObjects,
-    AddedObjects(LocalPack),
-}
-
 impl GitHistorySelection {
     pub(super) fn recorded_only(&self) -> bool {
         matches!(self.check, FileCheck::Recorded)
@@ -727,61 +728,6 @@ impl GitHistorySelection {
         let pack = self.export_bound_history(max_pack_bytes)?;
         self.binding.check(&self.workspace)?;
         Ok(pack)
-    }
-
-    /// Reuse is possible only when the predecessor's complete closure is a subset
-    /// of the selected closure, including all retained roots.
-    pub fn export_after(
-        &self,
-        predecessor: &GitHistoryRoots,
-        max_pack_bytes: u64,
-    ) -> Result<GitPackExtension> {
-        self.binding.check(&self.workspace)?;
-        self.binding.check_repo(&self.repo)?;
-        let mut added = if predecessor == &self.roots {
-            Vec::new()
-        } else if predecessor.retained.is_empty() && self.roots.retained.is_empty() {
-            let Some(&offset) = self.range.ends.get(&predecessor.active) else {
-                return Ok(GitPackExtension::NeedsFullPack);
-            };
-            self.range.ids[offset..].to_vec()
-        } else {
-            let Ok((mut base, _)) = validate_closure(&self.repo, predecessor, None) else {
-                return Ok(GitPackExtension::NeedsFullPack);
-            };
-            let added = self
-                .range
-                .ids
-                .iter()
-                .copied()
-                .filter(|id| base.remove(id).is_none())
-                .collect();
-            if !base.is_empty() {
-                return Ok(GitPackExtension::NeedsFullPack);
-            }
-            added
-        };
-        let extension = if added.is_empty() {
-            GitPackExtension::SameObjects
-        } else {
-            let limits = NETWORK_PREFLIGHT_CAPS;
-            if self.range.ids.len() > limits.objects as usize
-                || self.range.largest > limits.object_bytes
-                || self.range.bytes > limits.inflated_bytes
-            {
-                return Err(io::Error::from(io::ErrorKind::FileTooLarge).into());
-            }
-            added.sort_unstable();
-            GitPackExtension::AddedObjects(export_selected_objects(
-                &self.repo,
-                &added,
-                &self.staging,
-                max_pack_bytes,
-            )?)
-        };
-        self.binding.check(&self.workspace)?;
-        self.binding.check_repo(&self.repo)?;
-        Ok(extension)
     }
 
     fn export_bound_history(&self, max_pack_bytes: u64) -> Result<CapturedGitHistory> {
@@ -921,16 +867,6 @@ fn read_loose_refs(
         }
     }
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn replace_staged_refs(
-    repo: &Repository,
-    previous: &GitHistoryRoots,
-    roots: &GitHistoryRoots,
-) -> Result<ResolvedAdditions> {
-    clear_staged_refs(repo, previous)?;
-    install_staged_refs(repo, roots)
 }
 
 fn clear_staged_refs(repo: &Repository, previous: &GitHistoryRoots) -> Result<()> {
@@ -1108,14 +1044,12 @@ struct ObjectRange {
     ids: Vec<Oid>,
     ends: HashMap<Oid, usize>,
     side_tips: HashSet<Oid>,
-    bytes: u64,
     largest: u64,
 }
 
 impl ObjectRange {
     fn push(&mut self, id: Oid, size: usize) {
         self.ids.push(id);
-        self.bytes = self.bytes.saturating_add(size as u64);
         self.largest = self.largest.max(size as u64);
     }
 }
@@ -1923,4 +1857,4 @@ pub(super) use checkout::require_staging_space;
 pub(crate) use checkout::restore_history;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

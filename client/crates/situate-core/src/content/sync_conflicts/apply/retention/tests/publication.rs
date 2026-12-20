@@ -18,153 +18,13 @@ fn anchor(path: &str, id: Oid) -> ContentReference {
 }
 
 use crate::{
-    content::git_snapshot::{export_projected_history, restore_history},
-    sync_git_snapshot::{
-        CapturedGitHistory, allows_retained_ref, stage_authenticated_history,
-        stage_projected_addition,
-    },
-    sync_pack::PackPreflightLimits,
+    content::git_snapshot::{export_projected_history, restore_history, tests::receive},
+    sync_git_snapshot::stage_projected_addition,
 };
 use cap_std::{ambient_authority, fs::Dir};
-use ring::signature::Ed25519KeyPair;
-use sha2::{Digest, Sha256};
-use situate_sync_protocol::{
-    EntryBody, Head, RecoveryRecord, Scope, SignedEntry, Transition, UnitPosition, VerifiedLog,
-    assembly::{AuthenticatedInventory, Descriptor},
-    manifest::{Chunk, Manifest, ManifestPolicy, Payload, RetainedRoot},
-    seal,
-};
-use std::{io::Read, num::NonZeroU64, os::unix::fs::PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 
 const LIMIT: u64 = 1024 * 1024;
-
-fn publish(capture: CapturedGitHistory, stage: &Path) -> ValidatedGitHistory {
-    let CapturedGitHistory { roots, mut pack } = capture;
-    let mut bytes = Vec::new();
-    pack.read_to_end(&mut bytes).unwrap();
-    let mut log = VerifiedLog::from_genesis(
-        Scope::decode(&fixture("scope")).unwrap(),
-        fixture("genesis_key").try_into().unwrap(),
-        &SignedEntry::decode(&fixture("genesis")).unwrap(),
-        RecoveryRecord::decode(&fixture("record")).unwrap(),
-    )
-    .unwrap();
-    let epoch = NonZeroU64::MIN;
-    let key = [9; 32];
-    let revision = [10; 32];
-    let unit = seal(
-        log.scope(),
-        epoch,
-        &key,
-        revision,
-        UnitPosition::Payload(0),
-        &bytes,
-    )
-    .unwrap();
-    let manifest = Manifest {
-        revision,
-        parent: None,
-        active: roots.active.as_bytes().try_into().unwrap(),
-        retained: roots
-            .retained
-            .iter()
-            .map(|(name, oid)| RetainedRoot {
-                name: name.clone(),
-                commit: oid.as_bytes().try_into().unwrap(),
-            })
-            .collect(),
-        packs: vec![Payload {
-            byte_length: bytes.len() as u64,
-            digest: Sha256::digest(&bytes).into(),
-            chunks: vec![Chunk {
-                origin: revision,
-                unit: unit.reference,
-                segment: None,
-            }],
-        }],
-        exports: vec![],
-    };
-    let policy = ManifestPolicy {
-        max_manifest_bytes: 4096,
-        max_retained_refs: 8,
-        max_ref_name_bytes: 128,
-        max_payload_bytes: LIMIT,
-        allows_retained_ref: &allows_retained_ref,
-        supported_exports: &[],
-    };
-    let sealed = seal(
-        log.scope(),
-        epoch,
-        &key,
-        revision,
-        UnitPosition::Manifest,
-        &manifest.encode(&policy).unwrap(),
-    )
-    .unwrap();
-    let publication = EntryBody {
-        actor: log.creator().device,
-        operation: [7; 32],
-        transition: Transition::Publication {
-            counter: epoch,
-            previous: log.tip().1,
-            head: Head::new(revision, sealed.reference, vec![unit.reference]).unwrap(),
-        },
-    }
-    .sign(
-        log.scope(),
-        &Ed25519KeyPair::from_seed_unchecked(&[b'G'; 32]).unwrap(),
-    )
-    .unwrap();
-    log.replay_publication(&publication).unwrap();
-    let head = log.manifest_head().unwrap();
-    let inventory = AuthenticatedInventory::open(&head, &key, &sealed.bytes, &policy).unwrap();
-    assert_eq!(inventory.manifest(), &manifest);
-    let received = GitHistoryRoots::from_manifest(
-        inventory.manifest().active,
-        inventory
-            .manifest()
-            .retained
-            .iter()
-            .map(|r| (r.name.clone(), r.commit)),
-    )
-    .unwrap();
-    assert_eq!(received, roots);
-    let pack = inventory
-        .assemble(Descriptor::Pack(0), stage, LIMIT, |_| {
-            Ok(unit.bytes.as_slice())
-        })
-        .unwrap();
-    let _decoder = crate::sync_pack::decode_fixture();
-    stage_authenticated_history(
-        inventory.open_assembled_pack(0, pack).unwrap(),
-        &received,
-        PackPreflightLimits {
-            pack_bytes: LIMIT,
-            objects: 1024,
-            object_bytes: LIMIT,
-            inflated_bytes: LIMIT,
-        },
-        stage,
-    )
-    .unwrap()
-}
-
-fn fixture(name: &str) -> Vec<u8> {
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../services/backend/sync-protocol/tests/vectors/manifest_v1.txt"
-    ))
-    .lines()
-    .filter_map(|line| line.split_once(' '))
-    .find_map(|(key, value)| (key == name).then_some(value))
-    .unwrap()
-    .as_bytes()
-    .as_chunks::<2>()
-    .0
-    .iter()
-    .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-    .collect()
-}
 
 fn resolve(local: &Repository, incoming: &Repository, parent: &Path) -> ValidatedGitHistory {
     let tip = |repo: &Repository| repo.head().unwrap().target().unwrap();
@@ -275,7 +135,7 @@ fn authenticated_manifest_and_subsequent_write_preserve_both_source_histories() 
         .unwrap();
     assert_ne!(capture.roots.active, roots.active);
     assert_eq!(capture.roots.retained, roots.retained);
-    let authenticated = publish(capture, staging.path());
+    let authenticated = receive(capture, staging.path());
     assert_eq!(
         authenticated.resolved_addition(roots.active),
         Some(&evidence)
@@ -372,7 +232,7 @@ fn authenticated_merge_replays_only_same_lineage_writes_from_two_branch_saves() 
     assert!(roots.retained.is_empty());
 
     let capture = export_projected_history(&repo, roots.clone(), staging.path(), LIMIT).unwrap();
-    let received = publish(capture, staging.path());
+    let received = receive(capture, staging.path());
     let evidence = received.resolved_addition(roots.active).unwrap();
     assert!(evidence.copies.is_empty());
     assert_eq!(evidence.writes, ["notes/plan.md", "ours.md", "theirs.md"]);

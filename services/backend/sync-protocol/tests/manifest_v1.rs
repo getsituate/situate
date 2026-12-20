@@ -29,7 +29,6 @@ fn policy() -> ManifestPolicy<'static> {
         max_ref_name_bytes: 64,
         max_payload_bytes: 1024,
         allows_retained_ref: &|name| name.starts_with(b"refs/test/"),
-        supported_exports: &[(256, 24)],
     }
 }
 
@@ -66,7 +65,7 @@ fn opens_exact_manifest_from_verified_head_and_preserves_wire_order() {
     let plaintext = vector("manifest");
     let policy = ManifestPolicy {
         max_manifest_bytes: plaintext.len(),
-        max_payload_bytes: 22,
+        max_payload_bytes: 8,
         max_retained_refs: 2,
         ..policy()
     };
@@ -84,10 +83,6 @@ fn opens_exact_manifest_from_verified_head_and_preserves_wire_order() {
     assert!(manifest.packs[0].digest > manifest.packs[1].digest);
     assert_eq!(manifest.packs[0].chunks[0].unit.id, [b'Z'; 32]);
     assert_eq!(manifest.packs[0].chunks[1].unit.id, [b'A'; 32]);
-    assert_eq!(
-        (manifest.exports[0].format, manifest.exports[0].version),
-        (256, 24)
-    );
     assert_eq!(manifest.encode(&policy), Ok(plaintext));
 }
 
@@ -235,7 +230,10 @@ fn rejects_noncanonical_partial_and_impossible_plaintext_inventories() {
         ("long_retained_root", Error::InvalidLength.into()),
         ("unsorted_refs", InvalidRetainedRef),
         ("duplicate_pack", InvalidInventory),
-        ("duplicate_export", InvalidInventory),
+        ("empty_packs", InvalidInventory),
+        ("legacy_export", Error::InvalidCbor.into()),
+        ("duplicate_export", Error::InvalidCbor.into()),
+        ("legacy_segment", Error::InvalidCbor.into()),
         ("duplicate_unit", InvalidInventory),
         ("empty_chunks", InvalidInventory),
         ("huge_payload", LimitExceeded),
@@ -267,7 +265,7 @@ fn rejects_noncanonical_partial_and_impossible_plaintext_inventories() {
 }
 
 #[test]
-fn enforces_caller_limits_and_refuses_unsupported_required_exports() {
+fn enforces_caller_limits() {
     let log = log_at(&["manifest_entry"]);
     let unit = vector("manifest_unit");
     let encoded = vector("manifest");
@@ -282,7 +280,7 @@ fn enforces_caller_limits_and_refuses_unsupported_required_exports() {
         ),
         (
             ManifestPolicy {
-                max_payload_bytes: 21,
+                max_payload_bytes: 7,
                 ..policy()
             },
             ManifestError::LimitExceeded,
@@ -300,13 +298,6 @@ fn enforces_caller_limits_and_refuses_unsupported_required_exports() {
                 ..policy()
             },
             ManifestError::InvalidRetainedRef,
-        ),
-        (
-            ManifestPolicy {
-                supported_exports: &[(256, 23), (257, 24)],
-                ..policy()
-            },
-            ManifestError::UnsupportedExport,
         ),
     ] {
         assert_eq!(open_head(&log, &unit, &policy), Err(error));

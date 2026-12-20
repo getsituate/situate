@@ -40,17 +40,17 @@ fn signed_chat_diff_checks_the_whole_preimage_and_installs_only_the_addition() {
         "reader",
     );
     let trees = ChatTrees::default();
-    let base = trees.snapshot(&destination, LIMIT).unwrap();
+    let base = trees.git_snapshot(&destination, LIMIT).unwrap();
     let added = storage.create_conversation("beds", "Beds").unwrap();
     storage
         .append_conversation_entries("beds", added.revision, &[question], Some("ask"))
         .unwrap();
     let mut after = Vec::new();
     sync_portable_conversations::capture_stream(&storage, &mut after, LIMIT).unwrap();
-    let digest = ring::digest::digest(&ring::digest::SHA256, &after)
-        .as_ref()
-        .try_into()
-        .unwrap();
+    let digest = ChatTrees::default()
+        .git_snapshot(&storage, LIMIT)
+        .unwrap()
+        .digest();
     let selection = store.select_git_history(&root, stage).unwrap();
     let records = workspace::Records {
         settings: &sync_portable_inventory::capture_header(&root).unwrap(),
@@ -61,7 +61,7 @@ fn signed_chat_diff_checks_the_whole_preimage_and_installs_only_the_addition() {
     };
     let capture = workspace::capture(&selection, records, None, false, LIMIT).unwrap();
     let mut log = genesis();
-    let (roots, _, packs) = publish(&mut log, capture, stage, Vec::new(), true);
+    let (roots, _, packs) = publish(&mut log, capture, stage, Vec::new());
     let _decoder = crate::sync_pack::decode_fixture();
     let history = workspace::stage_with_chats(
         packs,
@@ -86,7 +86,7 @@ fn signed_chat_diff_checks_the_whole_preimage_and_installs_only_the_addition() {
         std::io::ErrorKind::WouldBlock
     );
     assert!(destination.read_conversation("beds").unwrap().is_none());
-    let divergent = trees.snapshot(&destination, LIMIT).unwrap();
+    let divergent = trees.git_snapshot(&destination, LIMIT).unwrap();
     assert!(
         divergent
             .plan_change(&history, digest, stage, LIMIT)
@@ -140,7 +140,7 @@ fn signed_native_merges_reuse_the_proofs_after_an_edit() {
     let capture = workspace::capture(&local, records(), None, false, LIMIT).unwrap();
     assert_eq!(capture.roots.active, tip);
     assert!(capture.roots.retained.is_empty());
-    let (roots, manifest, packs) = publish(&mut log, capture, stage, vec![], true);
+    let (roots, manifest, packs) = publish(&mut log, capture, stage, vec![]);
     let _decoder = crate::sync_pack::decode_fixture();
     let received = workspace::stage(
         packs,
@@ -175,7 +175,7 @@ fn signed_native_merges_reuse_the_proofs_after_an_edit() {
         .unwrap();
     assert!(visits.get() <= 2);
     let update = workspace::capture(&local, records(), Some(&received), false, LIMIT).unwrap();
-    let (roots, _, packs) = publish(&mut log, update, stage, manifest.packs, true);
+    let (roots, _, packs) = publish(&mut log, update, stage, manifest.packs);
     visits.set(0);
     let next = workspace::extend(
         received,

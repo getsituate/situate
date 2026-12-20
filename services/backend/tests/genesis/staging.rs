@@ -632,7 +632,7 @@ fn publication_frees_a_staging_slot_but_expired_bindings_still_count() {
         transition: Transition::Publication {
             counter: NonZeroU64::MIN,
             previous: genesis.hash(&scope),
-            head: Head::new(revision, reference, vec![]).unwrap(),
+            head: Head::new(revision, reference, vec![], None, [1; 20]).unwrap(),
         },
     }
     .sign(

@@ -24,6 +24,7 @@ const MAX_DIRECTORY_BYTES: u64 = (64 + 27) * MAX_EXPANDED_ENTRIES as u64;
 const MAX_PATH_DEPTH: usize = 64;
 const MAX_PATH_BYTES: usize = 4096;
 
+#[cfg_attr(test, derive(Clone))]
 struct Node {
     kind: Kind,
     edges: Box<[Edge]>,
@@ -149,23 +150,19 @@ impl Graph {
         Ok(())
     }
 
-    pub(super) fn verify(&self, roots: &[Id], prefix: &VerifiedGraph) -> io::Result<()> {
-        self.check(roots, prefix).map(drop)
-    }
-
-    fn check(&self, roots: &[Id], prefix: &VerifiedGraph) -> io::Result<Vec<Visit>> {
+    pub(super) fn verify(&self, roots: &[Id]) -> io::Result<()> {
         if roots.is_empty() || roots.len() > MAX_ROOTS {
             return Err(invalid_pack("Invalid Git commit root count"));
         }
-        if self.nodes.len() + prefix.objects.len() > NETWORK_PREFLIGHT_CAPS.objects as usize
-            || self.remaining_bytes < prefix.inflated
-        {
-            return Err(metadata_limit());
-        }
-        if self.ids.keys().any(|id| prefix.objects.contains_key(id)) {
-            return Err(invalid_pack("Duplicate Git object ID"));
-        }
-        closure(&self.nodes, &self.ids, roots, self.deadline, prefix)
+        walk(
+            &self.nodes,
+            &self.ids,
+            roots.iter().map(|id| (*id, Kind::Commit)),
+            self.deadline,
+            |_| None,
+            MAX_EXPANDED_ENTRIES,
+        )
+        .map(drop)
     }
 }
 
@@ -191,7 +188,6 @@ pub(super) struct VerifiedGraph {
     objects: HashMap<Id, VerifiedObject>,
     directories: HashMap<Id, Box<[Id]>>,
     roots: BTreeSet<Id>,
-    inflated: u64,
 }
 
 impl VerifiedGraph {
@@ -303,14 +299,6 @@ impl VerifiedGraph {
         Ok(())
     }
 
-    #[cfg(any(test, target_os = "macos"))]
-    pub(super) fn extend(&mut self, graph: Graph, roots: &[Id]) -> io::Result<()> {
-        let state = graph.check(roots, self)?;
-        self.remember(graph, &state);
-        self.roots = roots.iter().copied().collect();
-        Ok(())
-    }
-
     fn remember(&mut self, graph: Graph, state: &[Visit]) {
         self.objects.reserve(graph.ids.len());
         for (id, index) in graph.ids {
@@ -319,7 +307,6 @@ impl VerifiedGraph {
             };
             self.objects.insert(id, graph.nodes[index].verified(extent));
         }
-        self.inflated += NETWORK_PREFLIGHT_CAPS.inflated_bytes - graph.remaining_bytes;
     }
 }
 
@@ -336,36 +323,6 @@ pub(super) fn check_deadline(deadline: Instant) -> io::Result<()> {
 enum Dependency {
     New(usize),
     Prior(VerifiedObject),
-}
-
-fn closure(
-    nodes: &[Node],
-    ids: &HashMap<Id, usize>,
-    roots: &[Id],
-    deadline: Instant,
-    prefix: &VerifiedGraph,
-) -> io::Result<Vec<Visit>> {
-    // All old objects remain reachable if the new closure reaches each old
-    // root. An immutable old object cannot point into the new range.
-    let mut missing = prefix.roots.clone();
-    walk(
-        nodes,
-        ids,
-        roots.iter().map(|id| (*id, Kind::Commit)),
-        deadline,
-        |id| {
-            missing.remove(id);
-            prefix.objects.get(id).copied()
-        },
-        MAX_EXPANDED_ENTRIES,
-    )
-    .and_then(|state| {
-        if missing.is_empty() {
-            Ok(state)
-        } else {
-            Err(invalid_pack("Git pack drops a previous root"))
-        }
-    })
 }
 
 fn check_expansion<'a>(

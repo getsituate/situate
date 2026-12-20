@@ -317,7 +317,14 @@ async fn recover_device(
         transition: Transition::Publication {
             counter: NonZeroU64::new(3).unwrap(),
             previous: expected_tip,
-            head: Head::new(revision, manifest.reference, vec![unit]).unwrap(),
+            head: Head::new(
+                revision,
+                manifest.reference,
+                vec![unit],
+                Some([1; 20]),
+                [2; 20],
+            )
+            .unwrap(),
         },
     }
     .sign(&scope, &signing)
@@ -584,7 +591,14 @@ fn creator_publishes_only_a_complete_first_head_and_resolves_exact_outcomes() {
             b"synthetic manifest",
         )
         .unwrap();
-        let head = Head::new(unit.header.origin, manifest.reference, vec![unit.reference]).unwrap();
+        let head = Head::new(
+            unit.header.origin,
+            manifest.reference,
+            vec![unit.reference],
+            None,
+            [1; 20],
+        )
+        .unwrap();
         let first = |operation| {
             EntryBody {
                 actor: identity.device,

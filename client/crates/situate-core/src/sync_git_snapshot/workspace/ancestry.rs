@@ -52,12 +52,8 @@ pub(super) fn read(
     role: Role,
 ) -> Result<Checkpoint> {
     let commit = repo.find_commit(id)?;
-    if commit.message_bytes() != WORKSPACE_MESSAGE.as_bytes() || commit.parent_count() == 0 {
-        return Err(invalid());
-    }
+    let (files, trees) = crate::workspace_history::verify_checkpoint(repo, &commit)?;
     let last = commit.parent_count() - 1;
-    let files = commit.parent(last)?;
-    let trees = verify_tree(repo, &commit.tree()?, &files.tree()?)?;
     let mut sources = Vec::new();
     let mut branches = Vec::new();
     for parent in commit.parent_ids().take(last) {
@@ -115,7 +111,7 @@ pub(super) fn read(
     }
     Ok(Checkpoint {
         branches,
-        files: files.id(),
+        files,
         owners: Owners { trees, sources },
     })
 }
@@ -135,7 +131,7 @@ pub(super) fn include_checkpoints(
     let (repo, tip) = files.checkpoint_source()?;
     let Some(tip) = tip else { return Ok(None) };
     let start = objects.len();
-    let known = |id| prior.is_some_and(|db| db.exists(id));
+    let mut known = |id| prior.is_some_and(|db| db.exists(id));
     if known(tip) {
         return Ok(None);
     }
@@ -145,7 +141,7 @@ pub(super) fn include_checkpoints(
         checked.ancestors = chats.clone();
     }
     let mut pending = vec![tip];
-    let mut sources = Vec::new();
+    let mut sources = repo.revwalk()?;
     let mut trees = Vec::new();
     while let Some(id) = pending.pop() {
         if known(id) || !seen.insert(id) {
@@ -163,16 +159,14 @@ pub(super) fn include_checkpoints(
         ]);
         pending.extend(checkpoint.branches);
         trees.extend(checkpoint.owners.trees);
-        sources.extend(checkpoint.owners.sources);
-    }
-    while let Some(id) = sources.pop() {
-        if known(id) || !seen.insert(id) {
-            continue;
+        for source in checkpoint.owners.sources {
+            sources.push(source)?;
         }
-        let source = repo.find_commit(id)?;
+    }
+    for id in sources.with_hide_callback(&mut known)? {
+        let id = id?;
         objects.push(id);
-        sources.extend(source.parent_ids());
-        trees.push(source.tree_id());
+        trees.push(repo.find_commit(id)?.tree_id());
     }
     while let Some(id) = trees.pop() {
         if known(id) || !seen.insert(id) {

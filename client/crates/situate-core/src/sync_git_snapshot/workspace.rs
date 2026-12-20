@@ -5,7 +5,7 @@ use crate::{
     sync_portable_conversations as chats, sync_portable_inventory as settings,
     sync_portable_plugins as plugins,
 };
-use git2::{RepositoryInitOptions, Signature, Tree};
+use git2::RepositoryInitOptions;
 use std::io::{Read, Write};
 
 mod ancestry;
@@ -15,9 +15,7 @@ use crate::conversation_history::portable::stream::{
     git_tree::{VerifiedChats, check_tree, read_tree},
 };
 
-const DIR: i32 = 0o040000;
 const MARKER: &str = ".situate";
-const METHOD: &str = "working-method.md";
 
 pub struct Records<'a, R> {
     pub settings: &'a [u8],
@@ -118,11 +116,7 @@ impl WorkspaceHistory {
             .1)
     }
 
-    pub fn read_records(
-        &self,
-        out: impl Write,
-        conversation_limit: u64,
-    ) -> Result<RestoredRecords> {
+    pub fn write_chats(&self, out: impl Write, conversation_limit: u64) -> Result<()> {
         let repo = Repository::open_bare(self.files.path())?;
         let history = self.owners.trees[0];
         read_tree(
@@ -133,7 +127,7 @@ impl WorkspaceHistory {
             Projection::VerifyPortable,
             &mut self.verified_chats.clone(),
         )?;
-        self.read_other_records()
+        Ok(())
     }
 
     pub fn read_other_records(&self) -> Result<RestoredRecords> {
@@ -288,7 +282,6 @@ fn build(
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut parents: Vec<_> = branches.iter().collect();
     parents.push(&file_tip);
-    let author = Signature::now("Situate", "workspace@situate.invalid")?;
     // A completed offline checkpoint is already a publication candidate if
     // it names this exact state and carries the required predecessor.
     let target = match local_tip.map(|id| repo.find_commit(id)).transpose()? {
@@ -302,10 +295,7 @@ fn build(
             local.id()
         }
         _ => {
-            // git_commit_create freshens the tree even when it belongs to
-            // an alternate. Never touch the selected or authenticated inputs.
-            let bytes =
-                repo.commit_create_buffer(&author, &author, WORKSPACE_MESSAGE, &root, &parents)?;
+            let bytes = crate::workspace_history::checkpoint_bytes(&repo, &root, &parents)?;
             crate::content::git_storage::write_object(&repo, git2::ObjectType::Commit, &bytes)?
         }
     };
@@ -412,8 +402,6 @@ fn stage_seeded(
 ) -> Result<WorkspaceHistory> {
     let parent = staging_parent(private)?;
     git_snapshot::validate_ref_names(roots)?;
-    #[cfg(target_os = "macos")]
-    let pack_bytes = packs.iter().map(AuthenticatedPack::byte_length).sum();
     let staged = MaterializedPack::workspace_ranges(packs, &root_ids(roots), limits, &parent)?;
     let repo = Repository::open_bare(staged.path())?;
     let mut tips = Default::default();
@@ -428,8 +416,6 @@ fn stage_seeded(
             stage: HistoryStage::Authenticated(staged),
             roots: files,
             additions,
-            #[cfg(target_os = "macos")]
-            pack_bytes,
         },
         owners,
         verified_chats,
@@ -453,7 +439,6 @@ pub fn extend(
     let HistoryStage::Authenticated(stage) = &mut basis.files.stage else {
         return Err(git_snapshot::invalid());
     };
-    let bytes: u64 = packs.iter().map(AuthenticatedPack::byte_length).sum();
     stage.extend_ranges(packs, &root_ids(roots), limits)?;
     let repo = Repository::open_bare(stage.path())?;
     let mut tips = std::collections::HashSet::from([basis.files.roots.active]);
@@ -480,7 +465,6 @@ pub fn extend(
         WORKSPACE_MESSAGE,
     )?;
     basis.files.roots = files;
-    basis.files.pack_bytes += bytes;
     basis.owners = owners;
     basis.verified_chats = verified_chats;
     basis.target = roots.active;
@@ -556,42 +540,4 @@ fn verify(
         owners,
         checked.published,
     ))
-}
-
-fn verify_tree(repo: &Repository, root: &Tree<'_>, files: &Tree<'_>) -> Result<[Oid; 4]> {
-    let marker = |tree: &Tree<'_>| {
-        tree.get_name(MARKER)
-            .map(|e| repo.find_tree(e.id()))
-            .transpose()
-    };
-    let metadata = marker(root)?.ok_or_else(git_snapshot::invalid)?;
-    let original = marker(files)?;
-    if root.len() != files.len() + usize::from(original.is_none())
-        || metadata.len() != WORKSPACE_DIRS.len() + original.as_ref().map_or(0, Tree::len)
-    {
-        return Err(git_snapshot::invalid());
-    }
-    for entry in files {
-        if entry.name_bytes() != MARKER.as_bytes() {
-            let other = root
-                .get_name_bytes(entry.name_bytes())
-                .ok_or_else(git_snapshot::invalid)?;
-            if other.id() != entry.id() || other.filemode_raw() != entry.filemode_raw() {
-                return Err(git_snapshot::invalid());
-            }
-        }
-    }
-    let method = |tree: &Tree<'_>| tree.get_name(METHOD).map(|e| (e.id(), e.filemode_raw()));
-    if original.as_ref().and_then(method) != method(&metadata) {
-        return Err(git_snapshot::invalid());
-    }
-    let mut owners = [Oid::ZERO_SHA1; 4];
-    for (name, id) in WORKSPACE_DIRS.into_iter().zip(&mut owners) {
-        *id = metadata
-            .get_name(name)
-            .filter(|e| e.filemode_raw() == DIR)
-            .ok_or_else(git_snapshot::invalid)?
-            .id();
-    }
-    Ok(owners)
 }

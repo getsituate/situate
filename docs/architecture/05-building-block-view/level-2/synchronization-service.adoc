@@ -8,7 +8,7 @@ endif::[]
 [[synchronization-service-building-blocks]]
 ==== Synchronization in Situate Backend
 
-For new macOS server copies, the client publishes <<adr-0031,one workspace commit>> and transfers encrypted Git ranges. Older copies retain their original export format. The service orders opaque ranges and checks the signed publication, not the contents of the resulting Git tree.
+The client publishes <<adr-0031,one workspace commit>> and transfers encrypted Git ranges. The service orders opaque ranges and checks the signed publication, not the contents of the resulting Git tree.
 
 .Implemented responsibilities on either side of the official synchronization boundary
 image::{architecture-diagrams-root}/synchronization-building-blocks.svg["On the device, the native sync coordinator uses workspace owners to capture and apply Git and portable records, and device-private storage to track keys and exchange state. The Rust API receives sessions, signed records and ciphertext. PostgreSQL holds grants, the signed log, receipts and ciphertext, but no usable workspace keys."]

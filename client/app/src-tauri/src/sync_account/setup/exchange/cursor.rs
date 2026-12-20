@@ -26,8 +26,6 @@ const MAX_RECORD: u64 = 8192;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::sync_account::setup) struct Cursor {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) git_chats: bool,
     pub(super) integrated: Option<Integrated>,
     pub(super) offered: Option<Offer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,22 +56,6 @@ impl Cursor {
             && !self.has_unconfirmed_offer()
             && self.receiving.is_none()
             && self.resolution.is_none()
-    }
-
-    // Never reinterpret an in-flight offer, receive or resolution. The caller
-    // has verified the same Git head and the complete V2 preimage.
-    pub(super) fn upgrade_chats(&mut self, current: Integrated, digest: Digest) -> bool {
-        if self.git_chats || !self.is_settled() || self.integrated != Some(current) {
-            return false;
-        }
-        let mut next = current;
-        next.domains.conversations = digest;
-        self.integrated = Some(next);
-        if let Some(offer) = &mut self.offered {
-            offer.captured = next;
-        }
-        self.git_chats = true;
-        true
     }
 
     fn matches_installed(&self, installed: Integrated) -> bool {
@@ -171,11 +153,9 @@ impl ExactHead {
 
     pub(in crate::sync_account) fn new(epoch: u64, head: &Head) -> Self {
         let mut hash = Sha256::new().chain_update(b"situate-exact-head-v1");
-        if let Some(target) = head.git_target() {
-            hash.update(b"git-range");
-            hash.update(head.git_base().unwrap_or_default());
-            hash.update(target);
-        }
+        hash.update(b"git-range");
+        hash.update(head.git_base().unwrap_or_default());
+        hash.update(head.git_target());
         for unit in std::iter::once(head.manifest()).chain(head.payload()) {
             hash.update(unit.id);
             hash.update((unit.byte_length() as u64).to_be_bytes());
@@ -447,50 +427,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_settled_exact_capture_can_upgrade_its_chat_fingerprint() {
-        let snapshot = Integrated {
-            head: ExactHead {
-                epoch: 1,
-                revision: [1; 32],
-                inventory: [2; 32],
-            },
-            domains: OwnerStates {
-                conversations: [3; 32],
-                ..Default::default()
-            },
-        };
-        let old = Cursor {
-            integrated: Some(snapshot),
-            offered: Some(Offer {
-                operation: [4; 32],
-                captured: snapshot,
-            }),
-            integrated_at: Some(22),
-            ..Default::default()
-        };
-        let mut pending = old;
-        pending.receiving = Some(Receiving {
-            base: snapshot.domains,
-            target: snapshot,
-        });
-        let unchanged = pending;
-        assert!(!pending.upgrade_chats(snapshot, [5; 32]));
-        assert_eq!(pending, unchanged);
-        let mut cursor = old;
-        let mut different = snapshot;
-        different.domains.conversations = [6; 32];
-        assert!(!cursor.upgrade_chats(different, [5; 32]));
-        assert_eq!(cursor, old);
-        assert!(cursor.upgrade_chats(snapshot, [5; 32]));
-        let reopened: Cursor =
-            serde_json::from_slice(&serde_json::to_vec(&cursor).unwrap()).unwrap();
-        assert!(reopened.git_chats && reopened.is_settled());
-        assert_eq!(reopened.integrated.unwrap().domains.conversations, [5; 32]);
-        assert_eq!(reopened.integrated_at, Some(22));
-        assert_eq!(reopened.offered.unwrap().operation, [4; 32]);
-    }
-
-    #[test]
     fn an_install_receipt_requires_the_exact_head_and_all_owner_digests() {
         let wire = [4; 32];
         let installed = Integrated {
@@ -551,6 +487,8 @@ mod tests {
                     [id; 32],
                     UnitRef::new([2; 32], 256, [id; 32]).unwrap(),
                     vec![],
+                    None,
+                    [7; 20],
                 )
                 .unwrap(),
             )
@@ -634,6 +572,8 @@ mod tests {
                     [1; 32],
                     UnitRef::new([2; 32], 256, [3; 32]).unwrap(),
                     vec![],
+                    None,
+                    [7; 20],
                 )
                 .unwrap(),
             ),
@@ -785,6 +725,8 @@ mod tests {
                 [3; 32],
                 UnitRef::new([4; 32], 256, [digest; 32]).unwrap(),
                 vec![],
+                None,
+                [7; 20],
             )
             .unwrap()
         };

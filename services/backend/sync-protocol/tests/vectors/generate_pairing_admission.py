@@ -59,12 +59,12 @@ def main():
     genesis_body = [0, None, approver[0], b"G" * 32, 0, [approver, digest(16, record), None]]
     genesis = [genesis_body, a.sign(domain(1, genesis_body))]
     previous = digest(2, genesis)
-    head = [b"R" * 32, [b"M" * 32, 256, b"C" * 32], []]
+    head = [b"R" * 32, [b"M" * 32, 256, b"C" * 32], [], None, b"T" * 20]
     pub_body = [1, previous, approver[0], b"P" * 32, 4, [head]]
     publication = [pub_body, a.sign(domain(1, pub_body))]
     pin = digest(2, publication)
     context = [attempt, 1600, pin, 1, 1, approver, recipient]
-    second_body = [2, pin, approver[0], b"Q" * 32, 4, [[b"r" * 32, [b"m" * 32, 256, b"c" * 32], []]]]
+    second_body = [2, pin, approver[0], b"Q" * 32, 4, [[b"r" * 32, [b"m" * 32, 256, b"c" * 32], [], head[4], b"U" * 20]]]
     emit("second", encode([second_body, a.sign(domain(1, second_body))]))
 
     def grant(context, approver, recipient, hpke, salts=(b"S" * 32, b"s" * 32), opening=token):

@@ -28,7 +28,6 @@ pub struct ChatSnapshot {
     pub(crate) verified: Arc<VerifiedChats>,
     digest: [u8; 32],
     pub(crate) length: u64,
-    pub(crate) git: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -61,12 +60,11 @@ fn image_input(storage: &Storage, id: &str) -> io::Result<[Stamp; 2]> {
     ])
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Output<'a> {
-    Stream,
-    Digest,
-    Git,
-    Known(Option<&'a str>),
+#[derive(Clone, Copy)]
+enum Scan<'a> {
+    Worktree,
+    Recorded,
+    Destination(&'a str),
 }
 
 impl<'a> Store<'a> {
@@ -123,27 +121,14 @@ impl ChatTrees {
             .collect()
     }
 
-    pub fn capture(
-        &self,
-        storage: &Storage,
-        out: impl Write,
-        limit: u64,
-    ) -> io::Result<ChatSnapshot> {
-        self.project(storage, out, limit, Output::Stream)
-    }
-
-    pub fn snapshot(&self, storage: &Storage, limit: u64) -> io::Result<ChatSnapshot> {
-        self.project(storage, io::sink(), limit, Output::Digest)
-    }
-
     pub fn git_snapshot(&self, storage: &Storage, limit: u64) -> io::Result<ChatSnapshot> {
-        self.project(storage, io::sink(), limit, Output::Git)
+        self.project(storage, limit, Scan::Worktree)
     }
 
     /// Capture application writes since the last projection. External edits
     /// outside those chats remain pending until the next `git_snapshot`.
     pub fn known_snapshot(&self, storage: &Storage, limit: u64) -> io::Result<ChatSnapshot> {
-        self.project(storage, io::sink(), limit, Output::Known(None))
+        self.project(storage, limit, Scan::Recorded)
     }
 
     pub(crate) fn check_destination(
@@ -152,18 +137,11 @@ impl ChatTrees {
         limit: u64,
         id: &str,
     ) -> io::Result<ChatSnapshot> {
-        self.project(storage, io::sink(), limit, Output::Known(Some(id)))
+        self.project(storage, limit, Scan::Destination(id))
     }
 
-    fn project(
-        &self,
-        storage: &Storage,
-        out: impl Write,
-        limit: u64,
-        output: Output<'_>,
-    ) -> io::Result<ChatSnapshot> {
-        let git = matches!(output, Output::Git | Output::Known(_));
-        let receiving = matches!(output, Output::Known(Some(_)));
+    fn project(&self, storage: &Storage, limit: u64, scan: Scan<'_>) -> io::Result<ChatSnapshot> {
+        let receiving = matches!(scan, Scan::Destination(_));
         let mut slot = if receiving {
             // Receive holds the writer lock. Do not queue behind a background scan.
             self.0.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?
@@ -177,11 +155,9 @@ impl ChatTrees {
         if pending.is_none() && (registered || cursor.is_some()) {
             prior = None;
         }
-        let mut direct = matches!(output, Output::Known(_))
+        let mut direct = !matches!(scan, Scan::Worktree)
             && pending.is_some()
-            && prior
-                .as_ref()
-                .is_some_and(|old| old.snapshot.git && old.limit == limit);
+            && prior.as_ref().is_some_and(|old| old.limit == limit);
         let mut root = if direct {
             storage
                 .conversations_directory(false)
@@ -227,7 +203,7 @@ impl ChatTrees {
             prior = None;
         }
         let mut changes = pending.unwrap_or_default();
-        if let Output::Known(Some(id)) = output {
+        if let Scan::Destination(id) = scan {
             changes.insert(identities.physical(id).to_owned());
         }
         if !direct && let Some(worktree) = prior.as_ref().and_then(|old| old.worktree.as_ref()) {
@@ -248,8 +224,6 @@ impl ChatTrees {
             }
         }
         if let Some(old) = &prior
-            && git
-            && old.snapshot.git
             && old.limit == limit
             && changes.is_empty()
             && (direct
@@ -289,16 +263,18 @@ impl ChatTrees {
                         .external_template(false),
                 )
                 .map_err(io::Error::other)?;
-                // The workspace ODB is a read-through source, not a proof of
-                // portability. Recompute the IDs from the current input and
-                // verify the selected records even on the first hit after restart.
-                let backing = if git
-                    && let Ok(reader) = GitHistoryReader::open(&storage.location)
+                // Every nonempty chat tree includes initialized.json = true.
+                // A miss avoids reopening file history on every edit. A hit is
+                // only a reuse hint; all selected records still need validation.
+                let initialized =
+                    Oid::hash_object(ObjectType::Blob, boolean(true)).map_err(io::Error::other)?;
+                let backing = if root.is_some()
                     && storage.location.to_str().is_some()
+                    && let Ok(reader) = GitHistoryReader::open(&storage.location)
+                    && reader
+                        .attach_chat_objects(&storage.dir, &repo, Some(initialized))
+                        .map_err(io::Error::other)?
                 {
-                    reader
-                        .attach_chat_objects(&storage.dir, &repo)
-                        .map_err(io::Error::other)?;
                     Some(Arc::new((reader, storage.dir.try_clone()?)))
                 } else {
                     None
@@ -452,28 +428,7 @@ impl ChatTrees {
             }
         }
         let tree = store.finish()?;
-        let (length, digest) = if git {
-            verified.fingerprint(tree, limit)?
-        } else if output == Output::Digest
-            && let Some(old) = &prior
-            && !old.snapshot.git
-            && old.snapshot.tree == tree
-            && old.snapshot.length <= limit
-        {
-            verified = (*old.snapshot.verified).clone();
-            (old.snapshot.length, old.snapshot.digest)
-        } else {
-            let mut meter = Meter::new(out);
-            read_tree(
-                &repo,
-                tree,
-                &mut meter,
-                limit,
-                Projection::VerifyPortable,
-                &mut verified,
-            )?;
-            meter.finish()
-        };
+        let (length, digest) = verified.fingerprint(tree, limit)?;
         let snapshot = ChatSnapshot {
             objects,
             backing,
@@ -481,7 +436,6 @@ impl ChatTrees {
             verified: Arc::new(verified),
             length,
             digest,
-            git,
         };
         if cursor.as_ref().is_some_and(|c| !c.current()) {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -511,10 +465,6 @@ impl ChatSnapshot {
     pub fn digest(&self) -> [u8; 32] {
         self.digest
     }
-    pub fn git_fingerprint(&self) -> io::Result<[u8; 32]> {
-        Ok(self.verified.fingerprint(self.tree, self.length)?.1)
-    }
-
     pub fn stream_digest(&self) -> io::Result<[u8; 32]> {
         let mut meter = Meter::new(io::sink());
         self.write_stream(&mut meter)?;
@@ -542,7 +492,7 @@ impl ChatSnapshot {
         if let Some(backing) = &self.backing {
             backing
                 .0
-                .attach_chat_objects(&backing.1, &repo)
+                .attach_chat_objects(&backing.1, &repo, None)
                 .map_err(io::Error::other)?;
         }
         Ok(repo)

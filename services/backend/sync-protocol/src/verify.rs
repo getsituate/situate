@@ -183,7 +183,7 @@ pub struct VerifiedManifestHead<'a> {
 
 #[cfg(feature = "client")]
 impl VerifiedManifestHead<'_> {
-    pub fn git_target(&self) -> Option<[u8; 20]> {
+    pub fn git_target(&self) -> [u8; 20] {
         self.head.git_target()
     }
 
@@ -940,12 +940,7 @@ impl VerifiedLog {
             &entry.body().signing_bytes(&self.scope),
             entry.signature(),
         )?;
-        if let Some(last) = self.head()
-            && last.git_target().is_some() != head.git_target().is_some()
-        {
-            return Err(Error::InvalidHead);
-        }
-        if head.git_base() != self.head().and_then(Head::git_target) {
+        if head.git_base() != self.head().map(Head::git_target) {
             return Err(Error::InvalidPredecessor);
         }
         Ok((counter.get(), head))
@@ -956,9 +951,7 @@ impl VerifiedLog {
             .insert((entry.body().actor, entry.body().operation));
         self.revisions.insert(head.revision());
         #[cfg(feature = "client")]
-        if let Some(target) = head.git_target() {
-            self.git_targets.push(target);
-        }
+        self.git_targets.push(head.git_target());
         self.manifests
             .insert(head.manifest().id, (*head.manifest(), head.revision()));
         for unit in head.payload() {

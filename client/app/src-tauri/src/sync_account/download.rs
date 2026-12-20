@@ -11,9 +11,7 @@ use situate_core::sync_pin::Pin;
 use situate_sync_protocol::{
     AuthenticatedPack, DownloadLease, DownloadLeaseRequest, LogPin, Scope, VerifiedLog,
     VerifiedManifestHead,
-    assembly::{
-        AssembledPayload, AssemblyError, AuthenticatedInventory, Descriptor, PayloadReader,
-    },
+    assembly::{AssembledPayload, AssemblyError, AuthenticatedInventory},
     manifest::{Manifest, ManifestError},
 };
 
@@ -23,9 +21,7 @@ use super::{
     recovery::{RecoveryTarget, load_verified_member},
 };
 use super::{
-    portable::{
-        MAX_STAGED_BYTES, fits_domain_limits, lists_every_domain, manifest_policy, staging_dir,
-    },
+    portable::{MAX_STAGED_BYTES, fits_pack_limits, manifest_policy, staging_dir},
     records::{RecordError, Records},
     recovery::RecoveryError,
 };
@@ -75,7 +71,6 @@ pub(crate) struct StagedRevision {
     pub(super) git_targets: Vec<[u8; 20]>,
     pub(super) manifest: Manifest,
     pub(super) packs: Vec<AuthenticatedPack>,
-    pub(super) exports: Vec<PayloadReader>,
     pub(super) _staging: Arc<tempfile::TempDir>,
     #[cfg(target_os = "macos")]
     pub(super) lease: Option<DownloadLease>,
@@ -203,11 +198,7 @@ pub(in crate::sync_account) fn open_inventory<'a>(
     let policy = manifest_policy(max_staged_bytes.min(MAX_STAGED_BYTES));
     let inventory = AuthenticatedInventory::open(context, key, bytes, &policy)
         .map_err(DownloadError::Manifest)?;
-    let manifest = inventory.manifest();
-    if context.git_target().is_none() && !lists_every_domain(manifest) {
-        return Err(DownloadError::IncompleteInventory);
-    }
-    if !fits_domain_limits(manifest) {
+    if !fits_pack_limits(inventory.manifest()) {
         return Err(AssemblyError::StagingLimit.into());
     }
     Ok(inventory)
@@ -273,20 +264,6 @@ impl DownloadStage {
         })
     }
 
-    async fn payload(
-        &mut self,
-        records: &Records<'_>,
-        log: &VerifiedLog,
-        inventory: &AuthenticatedInventory<'_>,
-        descriptor: Descriptor,
-        byte_length: u64,
-    ) -> Result<AssembledPayload, DownloadError> {
-        let plan = inventory.plan(descriptor, self.budget)?;
-        let payload = assemble(records, log, self, plan).await?;
-        self.budget -= byte_length;
-        Ok(payload)
-    }
-
     async fn packs(
         &mut self,
         records: &Records<'_>,
@@ -296,15 +273,9 @@ impl DownloadStage {
     ) -> Result<Vec<AuthenticatedPack>, DownloadError> {
         let mut packs = Vec::new();
         for (index, pack) in inventory.manifest().packs.iter().enumerate().skip(start) {
-            let payload = self
-                .payload(
-                    records,
-                    log,
-                    inventory,
-                    Descriptor::Pack(index),
-                    pack.byte_length,
-                )
-                .await?;
+            let plan = inventory.plan(index, self.budget)?;
+            let payload = assemble(records, log, self, plan).await?;
+            self.budget -= pack.byte_length;
             packs.push(inventory.open_assembled_pack(index, payload)?);
         }
         Ok(packs)
@@ -336,20 +307,6 @@ pub(in crate::sync_account) async fn stage_inventory(
     let manifest = inventory.manifest();
     let mut stage = DownloadStage::open(records, data, log, inventory, purpose).await?;
     let packs = stage.packs(records, log, inventory, 0).await?;
-    let mut exports = Vec::with_capacity(manifest.exports.len());
-    for (index, export) in manifest.exports.iter().enumerate() {
-        let descriptor = Descriptor::Export(index);
-        let payload = stage
-            .payload(
-                records,
-                log,
-                inventory,
-                descriptor,
-                export.payload.byte_length,
-            )
-            .await?;
-        exports.push(inventory.open_assembled(descriptor, payload)?);
-    }
     let (counter, hash) = log.tip();
     Ok(StagedRevision {
         scope: *log.scope(),
@@ -365,7 +322,6 @@ pub(in crate::sync_account) async fn stage_inventory(
         git_targets: log.git_targets().to_vec(),
         manifest: manifest.clone(),
         packs,
-        exports,
         _staging: stage.staging,
         #[cfg(target_os = "macos")]
         lease: Some(stage.protection.lease),

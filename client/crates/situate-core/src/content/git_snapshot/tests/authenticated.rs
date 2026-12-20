@@ -9,7 +9,7 @@ use ring::signature::Ed25519KeyPair;
 use sha2::{Digest, Sha256};
 use situate_sync_protocol::{
     EntryBody, Head, RecoveryRecord, Scope, SignedEntry, Transition, UnitPosition, VerifiedLog,
-    assembly::{AuthenticatedInventory, Descriptor},
+    assembly::AuthenticatedInventory,
     manifest::{Chunk, Manifest, ManifestPolicy, Payload, RetainedRoot},
     seal,
 };
@@ -17,12 +17,12 @@ use std::{io::Read, num::NonZeroU64, os::unix::fs::PermissionsExt, path::Path};
 
 const LIMIT: u64 = NETWORK_PREFLIGHT_CAPS.pack_bytes;
 
-pub(super) fn receive(capture: CapturedGitHistory, stage: &Path) -> ValidatedGitHistory {
+pub(crate) fn receive(capture: CapturedGitHistory, stage: &Path) -> ValidatedGitHistory {
     let input = workspace::WorkspaceCapture {
         roots: capture.roots,
         packs: vec![capture.pack],
     };
-    let (roots, _, mut packs) = publish(&mut genesis(), input, stage, Vec::new(), false);
+    let (roots, _, mut packs) = publish(&mut genesis(), input, stage, Vec::new());
     let _decoder = crate::sync_pack::decode_fixture();
     stage_authenticated_history(packs.pop().unwrap(), &roots, NETWORK_PREFLIGHT_CAPS, stage)
         .unwrap()
@@ -43,7 +43,6 @@ fn publish(
     capture: workspace::WorkspaceCapture,
     stage: &Path,
     mut packs: Vec<Payload>,
-    git: bool,
 ) -> (
     GitHistoryRoots,
     Manifest,
@@ -77,7 +76,6 @@ fn publish(
             chunks.push(Chunk {
                 origin: revision,
                 unit: unit.reference,
-                segment: None,
             });
             ciphertext.insert(unit.reference.id, unit.bytes);
         }
@@ -100,7 +98,6 @@ fn publish(
             })
             .collect(),
         packs,
-        exports: vec![],
     };
     let policy = ManifestPolicy {
         max_manifest_bytes: situate_sync_protocol::MAX_UNIT_BYTES,
@@ -108,7 +105,6 @@ fn publish(
         max_ref_name_bytes: 128,
         max_payload_bytes: crate::sync_pack::WORKSPACE_STORAGE_BYTES,
         allows_retained_ref: &allows_retained_ref,
-        supported_exports: &[],
     };
     let sealed = seal(
         log.scope(),
@@ -125,12 +121,14 @@ fn publish(
         .flat_map(|p| p.chunks.iter().map(|c| c.unit))
         .collect();
     units.sort_unstable_by_key(|u| u.id);
-    let mut head = Head::new(revision, sealed.reference, units).unwrap();
-    if git {
-        head = head
-            .with_git_range(log.head().and_then(Head::git_target), manifest.active)
-            .unwrap();
-    }
+    let head = Head::new(
+        revision,
+        sealed.reference,
+        units,
+        log.head().map(Head::git_target),
+        manifest.active,
+    )
+    .unwrap();
     let publication = EntryBody {
         actor: log.creator().device,
         operation: revision,
@@ -162,7 +160,7 @@ fn publish(
     let packs = (start..manifest.packs.len())
         .map(|index| {
             let pack = inventory
-                .assemble(Descriptor::Pack(index), stage, LIMIT, |unit| {
+                .assemble(index, stage, LIMIT, |unit| {
                     Ok(ciphertext[&unit.id].as_slice())
                 })
                 .unwrap();

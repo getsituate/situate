@@ -51,13 +51,8 @@ fn continuation_rechecks_unchanged_chats_and_retries_both_durability_barriers() 
         };
         let capture =
             workspace::capture(&selection, records, previous.as_ref(), false, LIMIT).unwrap();
-        let (roots, manifest, packs) = publish(
-            &mut log,
-            capture,
-            stage,
-            std::mem::take(&mut payloads),
-            true,
-        );
+        let (roots, manifest, packs) =
+            publish(&mut log, capture, stage, std::mem::take(&mut payloads));
         payloads = manifest.packs;
         let history = match previous {
             None => workspace::stage(

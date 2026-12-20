@@ -144,19 +144,16 @@ fn probe(
     }
     let state = cursor.load()?;
     let integrated = state.integrated.ok_or(io::ErrorKind::NotFound)?;
-    Ok(
-        if matches_confirmed(authorization, integrated.domains, state.git_chats)? {
-            LocalState::Clean
-        } else {
-            LocalState::Pending
-        },
-    )
+    Ok(if matches_confirmed(authorization, integrated.domains)? {
+        LocalState::Clean
+    } else {
+        LocalState::Pending
+    })
 }
 
 fn matches_confirmed(
     authorization: &AuthorizationSession,
     expected: OwnerStates,
-    git_chats: bool,
 ) -> io::Result<bool> {
     authorization
         .capture_at_close(|root, workspace, store| {
@@ -165,7 +162,7 @@ fn matches_confirmed(
                 root,
                 workspace,
                 &expected,
-                git_chats.then(|| authorization.chat_trees()),
+                authorization.chat_trees(),
             )? {
                 return Ok(false);
             }
@@ -232,6 +229,8 @@ mod tests {
             [2; 32],
             UnitRef::new([3; 32], 256, [4; 32]).unwrap(),
             vec![],
+            None,
+            [7; 20],
         )
         .unwrap();
         let mut cursor = Cursor::default();

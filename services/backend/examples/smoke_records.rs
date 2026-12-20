@@ -119,7 +119,7 @@ fn main() {
         .unwrap(),
     );
     stage("overflow", UnitPosition::Payload(2));
-    let head = Head::new(revision, manifest, vec![payload]).unwrap();
+    let head = Head::new(revision, manifest, vec![payload], None, [1; 20]).unwrap();
     for (name, operation) in [("incomplete", 5), ("publish", 6)] {
         let entry = sign(
             operation,

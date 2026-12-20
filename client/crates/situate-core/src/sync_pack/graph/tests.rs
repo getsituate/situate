@@ -149,15 +149,7 @@ fn node(kind: Kind, children: &[(Kind, u8)]) -> Node {
 }
 
 fn verify(nodes: &[Node], roots: &[Id]) -> io::Result<()> {
-    let ids = (0..nodes.len()).map(|i| ([(i + 1) as u8; 20], i)).collect();
-    closure(
-        nodes,
-        &ids,
-        roots,
-        Instant::now() + Duration::from_secs(2),
-        &VerifiedGraph::default(),
-    )
-    .map(drop)
+    range(1, nodes.to_vec()).verify(roots)
 }
 
 #[test]
@@ -185,43 +177,6 @@ fn range(first: u8, nodes: Vec<Node>) -> Graph {
     }
     graph.nodes = nodes;
     graph
-}
-
-#[test]
-fn an_extension_must_preserve_the_entire_verified_prefix() {
-    let mut prefix = VerifiedGraph::default();
-    let mut base = range(
-        1,
-        vec![
-            node(Kind::Commit, &[(Kind::Tree, 3)]),
-            node(Kind::Commit, &[(Kind::Tree, 3)]),
-            node(Kind::Tree, &[]),
-        ],
-    );
-    base.remaining_bytes -= 100;
-    prefix.extend(base, &[[1; 20], [2; 20]]).unwrap();
-    let next = || {
-        range(
-            4,
-            vec![node(Kind::Commit, &[(Kind::Tree, 3), (Kind::Commit, 1)])],
-        )
-    };
-    let roots = [[4; 20], [2; 20]];
-    assert!(prefix.extend(next(), &roots[..1]).is_err());
-    let mut wrong_type = next();
-    wrong_type.nodes[0].edges[0].id = [1; 20];
-    assert!(prefix.extend(wrong_type, &roots).is_err());
-    let duplicate = range(3, vec![node(Kind::Tree, &[])]);
-    assert!(prefix.extend(duplicate, &[[1; 20], [2; 20]]).is_err());
-    let mut excess = next();
-    excess.remaining_bytes = 99;
-    assert_eq!(
-        prefix.extend(excess, &roots).unwrap_err().kind(),
-        io::ErrorKind::FileTooLarge
-    );
-    assert_eq!(prefix.objects.len(), 3);
-    prefix.extend(next(), &roots).unwrap();
-    assert_eq!(prefix.objects.len(), 4);
 }
 
 #[test]
@@ -254,31 +209,6 @@ fn segmented_graph_requires_every_dependency_and_a_signed_final_closure() {
         extension
             .finish_ranges(&[[3; 20], [4; 20]], Some(&prefix))
             .is_err()
-    );
-}
-
-#[test]
-fn reusing_a_subtree_charges_its_full_extent_to_each_new_path() {
-    let mut prefix = VerifiedGraph::default();
-    let base = range(
-        1,
-        vec![
-            node(Kind::Commit, &[(Kind::Tree, 2)]),
-            node(Kind::Tree, &vec![(Kind::Blob, 3); MAX_EXPANDED_ENTRIES / 2]),
-            node(Kind::Blob, &[]),
-        ],
-    );
-    prefix.extend(base, &[[1; 20]]).unwrap();
-    let next = range(
-        4,
-        vec![
-            node(Kind::Commit, &[(Kind::Tree, 5), (Kind::Commit, 1)]),
-            node(Kind::Tree, &[(Kind::Tree, 2), (Kind::Tree, 2)]),
-        ],
-    );
-    assert_eq!(
-        next.verify(&[[4; 20]], &prefix).unwrap_err().kind(),
-        io::ErrorKind::FileTooLarge
     );
 }
 

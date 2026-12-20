@@ -365,10 +365,11 @@ fn projecting_one_chat_reuses_the_other_verified_git_subtrees() {
     let trees = ChatTrees::default();
     let collect = || {
         let mut out = Vec::new();
-        let projected = trees.capture(&storage, &mut out, STREAM_LIMIT).unwrap();
+        let projected = trees.git_snapshot(&storage, STREAM_LIMIT).unwrap();
+        projected.write_stream(&mut out).unwrap();
         let (expected, digest) = snapshot(&storage);
         assert_eq!(out, expected);
-        assert_eq!(projected.digest(), digest);
+        assert_eq!(projected.stream_digest().unwrap(), digest);
         let private = tempfile::tempdir().unwrap();
         let repo = Repository::init_bare(private.path()).unwrap();
         assert_eq!(
@@ -386,7 +387,7 @@ fn projecting_one_chat_reuses_the_other_verified_git_subtrees() {
     let archived = collect();
     assert!(!next.shares_chat(&archived, "retained"));
     assert!(next.shares_chat(&archived, "another"));
-    assert!(trees.capture(&storage, io::sink(), 10).is_err());
+    assert!(trees.git_snapshot(&storage, 10).is_err());
     collect();
     let history = source.chat.join("history.jsonl");
     let time = history.metadata().unwrap().modified().unwrap();
@@ -395,7 +396,7 @@ fn projecting_one_chat_reuses_the_other_verified_git_subtrees() {
         .unwrap()
         .set_modified(time)
         .unwrap();
-    assert!(trees.capture(&storage, io::sink(), STREAM_LIMIT).is_err());
+    assert!(trees.git_snapshot(&storage, STREAM_LIMIT).is_err());
 }
 
 #[cfg(target_os = "macos")]
@@ -404,15 +405,15 @@ fn rechecks_attachment_bytes_and_rejects_a_damaged_cached_chat() {
     let source = Fixture::new();
     let storage = source.storage();
     let trees = ChatTrees::default();
-    let first = trees.snapshot(&storage, STREAM_LIMIT).unwrap();
+    let first = trees.git_snapshot(&storage, STREAM_LIMIT).unwrap();
     let image = source.marker.join(format!("attachment-{ID}.bin"));
     let mut bytes = IMAGE.to_vec();
     bytes[20] ^= 1;
     fs::write(&image, bytes).unwrap();
-    let changed = trees.snapshot(&storage, STREAM_LIMIT).unwrap();
+    let changed = trees.git_snapshot(&storage, STREAM_LIMIT).unwrap();
     assert!(first.shares_chat(&changed, "retained"));
     assert_ne!(first.digest(), changed.digest());
-    assert_eq!(changed.digest(), snapshot(&storage).1);
+    assert_eq!(changed.stream_digest().unwrap(), snapshot(&storage).1);
     let repo = changed.open().unwrap();
     let blob = at(&repo, changed.tree, "chats/retained/history/0000.jsonl").to_string();
     let path = repo
@@ -423,14 +424,38 @@ fn rechecks_attachment_bytes_and_rejects_a_damaged_cached_chat() {
     fs::remove_file(&path).unwrap();
     fs::write(path, b"damaged").unwrap();
     storage.create_conversation("another", "Another").unwrap();
-    assert!(trees.capture(&storage, io::sink(), STREAM_LIMIT).is_err());
-    let rebuilt = trees.snapshot(&storage, STREAM_LIMIT).unwrap();
-    assert_eq!(rebuilt.digest(), snapshot(&storage).1);
+    let damaged = trees.git_snapshot(&storage, STREAM_LIMIT).unwrap();
+    assert!(damaged.write_stream(io::sink()).is_err());
+    let trees = ChatTrees::default();
+    let rebuilt = trees.git_snapshot(&storage, STREAM_LIMIT).unwrap();
+    assert_eq!(rebuilt.stream_digest().unwrap(), snapshot(&storage).1);
     storage.delete_conversation("retained").unwrap();
     assert_eq!(
-        trees.snapshot(&storage, STREAM_LIMIT).unwrap().digest(),
+        trees
+            .git_snapshot(&storage, STREAM_LIMIT)
+            .unwrap()
+            .stream_digest()
+            .unwrap(),
         snapshot(&storage).1
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_fresh_chat_projection_does_not_depend_on_file_history() {
+    let source = Fixture::new();
+    let storage = source.storage();
+    let root = source.root.path().canonicalize().unwrap();
+    let _store = crate::content::ContentStore::open(&root).unwrap();
+    let repo = Repository::open_bare(source.marker.join("history.git")).unwrap();
+    let unrelated = repo.blob(b"Unrelated file").unwrap();
+    let trees = ChatTrees::default();
+    let first = trees.git_snapshot(&storage, STREAM_LIMIT).unwrap();
+    assert!(!first.open().unwrap().odb().unwrap().exists(unrelated));
+    storage.create_conversation("another", "Another").unwrap();
+    let next = trees.known_snapshot(&storage, STREAM_LIMIT).unwrap();
+    assert_ne!(first.tree, next.tree);
+    assert_eq!(next.stream_digest().unwrap(), snapshot(&storage).1);
 }
 
 #[cfg(target_os = "macos")]
@@ -477,7 +502,7 @@ fn an_interrupted_checkpoint_with_an_existing_tree_still_needs_its_blobs() {
     let source = Fixture::new();
     let storage = source.storage();
     let snapshot = ChatTrees::default()
-        .snapshot(&storage, STREAM_LIMIT)
+        .git_snapshot(&storage, STREAM_LIMIT)
         .unwrap();
     let private = tempfile::tempdir().unwrap();
     let repo = Repository::init_bare(private.path()).unwrap();

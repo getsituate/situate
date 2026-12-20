@@ -71,6 +71,35 @@ fn known_checkpoints_install_each_changed_subtree_before_advancing_main() {
 }
 
 #[test]
+fn checkpoint_requires_a_directory_for_the_workspace_records() {
+    let source = workspace();
+    let root = source.path().canonicalize().unwrap();
+    let store = ContentStore::open(&root).unwrap();
+    let id = checkpoint(&root, &store).unwrap();
+    let repo = Repository::open_bare(root.join(".situate/history.git")).unwrap();
+    let tip = repo.find_commit(id).unwrap();
+    let odb = repo.odb().unwrap();
+    let tree = odb.read(tip.tree_id()).unwrap();
+    let entries = tree.data().strip_prefix(b"40000 .situate\0").unwrap();
+    let bytes = [b"100644 .situate\0".as_slice(), entries].concat();
+    let malformed = odb.write(ObjectType::Tree, &bytes).unwrap();
+    let author = tip.author();
+    let invalid = repo
+        .commit(
+            None,
+            &author,
+            &author,
+            WORKSPACE_MESSAGE,
+            &repo.find_tree(malformed).unwrap(),
+            &[&tip.parent(0).unwrap()],
+        )
+        .unwrap();
+    repo.reference(LOCAL, invalid, true, "invalid marker mode")
+        .unwrap();
+    assert!(local_tip(&repo).is_err());
+}
+
+#[test]
 fn offline_owners_share_history_without_rebinding_released_file_references() {
     let source = workspace();
     let root = source.path().canonicalize().unwrap();

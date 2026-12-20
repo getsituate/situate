@@ -800,8 +800,14 @@ mod tests {
                 Integrated {
                     head: ExactHead::new(
                         1,
-                        &Head::new([6; 32], UnitRef::new([2; 32], 96, [3; 32]).unwrap(), vec![])
-                            .unwrap(),
+                        &Head::new(
+                            [6; 32],
+                            UnitRef::new([2; 32], 96, [3; 32]).unwrap(),
+                            vec![],
+                            None,
+                            [7; 20],
+                        )
+                        .unwrap(),
                     ),
                     domains: Default::default(),
                 },
@@ -1155,6 +1161,8 @@ mod tests {
                 revision,
                 UnitRef::new([12; 32], 96, [13; 32]).unwrap(),
                 vec![UnitRef::new([14; 32], 96, [15; 32]).unwrap()],
+                (counter > 1).then_some([7; 20]),
+                [label; 20],
             )
             .unwrap();
             let entry = EntryBody {

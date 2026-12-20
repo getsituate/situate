@@ -36,14 +36,14 @@ fn reader(staged: &StagedPack, files: &[(&str, &str)]) -> (tempfile::TempDir, Co
 
 #[cfg(target_os = "macos")]
 mod authenticated;
+#[cfg(target_os = "macos")]
+pub(crate) use authenticated::receive;
 mod migration;
 #[cfg(unix)]
 mod reuse;
 
 #[test]
-fn long_wide_history_round_trips_and_exports_only_new_objects() {
-    use std::io::Read;
-
+fn long_wide_history_round_trips_and_stages_only_new_objects() {
     let (workspace, store) = fixture(&[]);
     let repo = &store.repo;
     let staging = tempfile::tempdir().unwrap();
@@ -112,21 +112,24 @@ fn long_wide_history_round_trips_and_exports_only_new_objects() {
         assert_eq!(basis::VISITS.get(), 0);
         assert!(Arc::ptr_eq(&selection.range, &unchanged.range));
     }
-    let GitPackExtension::AddedObjects(mut pack) = selection.export_after(&base, LIMIT).unwrap()
-    else {
-        panic!("expected a Git range");
-    };
-    let mut header = [0; 12];
-    pack.read_exact(&mut header).unwrap();
+    let stage = Repository::init_bare(staging.path().join("review")).unwrap();
     // Two commits, one new tree and one new blob; the last edit restores the first tree.
-    assert_eq!(&header[8..], &4u32.to_be_bytes());
-    assert!(matches!(
-        selection.export_after(selection.roots(), LIMIT).unwrap(),
-        GitPackExtension::SameObjects
-    ));
+    assert_eq!(
+        selection
+            .stage_workspace_files(&stage, Some(&base))
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(
+        selection
+            .stage_workspace_files(&stage, Some(selection.roots()))
+            .unwrap()
+            .is_empty()
+    );
     let capture = selection.export(NETWORK_PREFLIGHT_CAPS.pack_bytes).unwrap();
     #[cfg(target_os = "macos")]
-    let staged = authenticated::receive(capture, staging.path());
+    let staged = receive(capture, staging.path());
     #[cfg(not(target_os = "macos"))]
     let staged =
         stage_local_history(capture, staging.path(), NETWORK_PREFLIGHT_CAPS.pack_bytes).unwrap();
@@ -147,12 +150,6 @@ fn long_wide_history_round_trips_and_exports_only_new_objects() {
     assert_eq!(prior.len(), 1002);
     let file = prior.get_name("changing.md").unwrap().id();
     assert_eq!(restored.find_blob(file).unwrap().content(), b"997");
-
-    base.active = stable;
-    assert!(matches!(
-        selection.export_after(&base, LIMIT).unwrap(),
-        GitPackExtension::NeedsFullPack
-    ));
 }
 
 #[test]
@@ -274,14 +271,6 @@ fn roots_check_includes_retained_refs_even_when_head_is_unchanged() {
         assert_eq!(same.roots(), current.roots());
         assert_eq!(basis::VISITS.get(), 0);
     }
-    assert!(matches!(
-        current.export_after(selection.roots(), LIMIT).unwrap(),
-        GitPackExtension::AddedObjects(_)
-    ));
-    assert!(matches!(
-        selection.export_after(current.roots(), LIMIT).unwrap(),
-        GitPackExtension::NeedsFullPack
-    ));
 }
 
 #[test]

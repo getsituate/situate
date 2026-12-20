@@ -106,7 +106,7 @@ pub(super) fn install_and_stage(
         transition: Transition::Publication {
             counter: NonZeroU64::new(1).unwrap(),
             previous: genesis.hash(&scope),
-            head: Head::new(revision, reference, vec![]).unwrap(),
+            head: Head::new(revision, reference, vec![], None, [1; 20]).unwrap(),
         },
     }
     .sign(&scope, &key)

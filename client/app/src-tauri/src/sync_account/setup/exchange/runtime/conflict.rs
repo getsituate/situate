@@ -157,7 +157,7 @@ impl Offer {
             let reviews = Reviews::plan(
                 &workspace.local_history,
                 workspace.local_capture.snapshot.git.roots().active,
-                &workspace.incoming.history,
+                workspace.incoming.git.history.files(),
             )
             .ok()?;
             if reviews.items().is_empty() {
@@ -226,7 +226,7 @@ impl Offer {
             .ok_or(STALE)?
             .read(
                 &inputs.workspace.local_history,
-                &inputs.workspace.incoming.history,
+                inputs.workspace.incoming.git.history.files(),
                 index,
             )
             .map_err(|_| "native.unavailable")?;

@@ -1,4 +1,4 @@
-use git2::{Indexer, ObjectType, Oid, PackBuilder, Repository, RepositoryInitOptions, TreeEntry};
+use git2::{Indexer, ObjectType, Oid, PackBuilder, Repository, RepositoryInitOptions};
 use situate_sync_protocol::AuthenticatedPack;
 use std::{
     cell::Cell,
@@ -14,9 +14,7 @@ mod ordinary_writer;
 mod preflight;
 mod worker;
 
-pub(crate) use decode::decode_authenticated_packs;
 pub use decode::{DecodedPack, DecodedPackObject, decode_authenticated_pack};
-pub(crate) use materialize::materialize_decoded_packs;
 pub use materialize::{MaterializedPack, materialize_decoded_pack};
 mod graph;
 
@@ -451,7 +449,7 @@ fn validate_pack(repository: &Repository, roots: &[Oid]) -> Result<(), git2::Err
                         return Err(git2::Error::from_str("Duplicate Git tree entry name"));
                     }
                     if let Some(prior) = previous.as_ref()
-                        && !tree_sort_key(prior).lt(tree_sort_key(&entry))
+                        && prior >= &entry
                     {
                         return Err(git2::Error::from_str("Git tree entries are out of order"));
                     }
@@ -471,17 +469,6 @@ fn validate_pack(repository: &Repository, roots: &[Oid]) -> Result<(), git2::Err
         result.is_ok()
     });
     result.and(scan)
-}
-
-fn tree_sort_key<'a>(entry: &'a TreeEntry<'_>) -> impl Iterator<Item = u8> + 'a {
-    // Git compares directories as though their names end in '/'; all other
-    // entries, including gitlinks, compare as though their names end in NUL.
-    let suffix = if entry.filemode_raw() == 0o040000 {
-        b'/'
-    } else {
-        0
-    };
-    entry.name_bytes().iter().copied().chain([suffix])
 }
 
 #[cfg(test)]

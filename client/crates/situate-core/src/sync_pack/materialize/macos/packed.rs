@@ -26,40 +26,37 @@ struct Entry {
 /// Re-encode verified bodies locally. Git never indexes the incoming byte stream.
 pub(super) fn write_range(
     directory: &Path,
-    packs: &mut [DecodedPack],
-    count: u32,
+    pack: &mut DecodedPack,
     remaining: &mut u64,
     deadline: Instant,
 ) -> io::Result<[StagedFile; 2]> {
-    let mut entries = Vec::with_capacity(count as usize);
+    let mut entries = Vec::with_capacity(pack.object_count());
     let mut output = Output::new(directory, "incoming", remaining)?;
     output.write_all(PACK_V2)?;
-    output.write_all(&count.to_be_bytes())?;
+    output.write_all(&(pack.object_count() as u32).to_be_bytes())?;
     let mut buffer = [0; 16 * 1024];
-    for pack in packs {
-        for ordinal in 0..pack.object_count() {
+    for ordinal in 0..pack.object_count() {
+        check_deadline(deadline)?;
+        let mut object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
+        // Git index v2 reserves the high bit for a separate large-offset table.
+        let offset = i32::try_from(output.bytes).map_err(|_| io::ErrorKind::FileTooLarge)?;
+        let mut entry = CrcWriter::new(&mut output);
+        write_entry_header(&mut entry, object.kind(), object.byte_length())?;
+        let mut encoder = ZlibEncoder::new(&mut entry, Compression::fast());
+        loop {
             check_deadline(deadline)?;
-            let mut object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
-            // Git index v2 reserves the high bit for a separate large-offset table.
-            let offset = i32::try_from(output.bytes).map_err(|_| io::ErrorKind::FileTooLarge)?;
-            let mut entry = CrcWriter::new(&mut output);
-            write_entry_header(&mut entry, object.kind(), object.byte_length())?;
-            let mut encoder = ZlibEncoder::new(&mut entry, Compression::fast());
-            loop {
-                check_deadline(deadline)?;
-                let size = object.read(&mut buffer)?;
-                if size == 0 {
-                    break;
-                }
-                encoder.write_all(&buffer[..size])?;
+            let size = object.read(&mut buffer)?;
+            if size == 0 {
+                break;
             }
-            encoder.finish()?;
-            entries.push(Entry {
-                id: object.id(),
-                crc: entry.crc().sum(),
-                offset: offset as u32,
-            });
+            encoder.write_all(&buffer[..size])?;
         }
+        encoder.finish()?;
+        entries.push(Entry {
+            id: object.id(),
+            crc: entry.crc().sum(),
+            offset: offset as u32,
+        });
     }
     let (mut pack, checksum) = output.finish()?;
     let stem = format!("pack-{}", lowercase_hex(checksum));

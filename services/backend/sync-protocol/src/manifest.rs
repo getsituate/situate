@@ -15,7 +15,6 @@ const MIN_RETAINED_REF_BYTES: usize = 24;
 const MIN_CHUNK_BYTES: usize = 106;
 
 pub type GitSha1 = [u8; 20];
-pub const MAX_SEGMENT_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct ManifestPolicy<'a> {
     pub max_manifest_bytes: usize,
@@ -24,8 +23,6 @@ pub struct ManifestPolicy<'a> {
     pub max_payload_bytes: u64,
     /// Core validates raw Git refnames, including its namespace and alias rules.
     pub allows_retained_ref: &'a dyn Fn(&[u8]) -> bool,
-    /// Supported (format, version) pairs from the core's portable export registry.
-    pub supported_exports: &'a [(u64, u64)],
 }
 
 impl ManifestPolicy<'_> {
@@ -41,7 +38,6 @@ pub struct Manifest {
     pub active: GitSha1,
     pub retained: Vec<RetainedRoot>,
     pub packs: Vec<Payload>,
-    pub exports: Vec<Export>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,23 +57,6 @@ pub struct Payload {
 pub struct Chunk {
     pub origin: Id,
     pub unit: UnitRef,
-    pub segment: Option<Segment>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Segment {
-    pub position: u64,
-    pub byte_length: usize,
-    pub digest: Digest,
-    pub deflated: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Export {
-    pub format: u64,
-    pub version: u64,
-    pub id: Id,
-    pub payload: Payload,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,7 +65,6 @@ pub enum ManifestError {
     LimitExceeded,
     UnsupportedGitAlgorithm,
     InvalidRetainedRef,
-    UnsupportedExport,
     InvalidInventory,
     HeadMismatch,
     UnverifiedReuse,
@@ -105,7 +83,6 @@ impl std::fmt::Display for ManifestError {
             Self::LimitExceeded => "manifest exceeds the reconstruction limits",
             Self::UnsupportedGitAlgorithm => "unsupported Git object format",
             Self::InvalidRetainedRef => "invalid or conflicting retained ref",
-            Self::UnsupportedExport => "unsupported portable export format or version",
             Self::InvalidInventory => "invalid reconstruction inventory",
             Self::HeadMismatch => "manifest does not match the signed head or its predecessor",
             Self::UnverifiedReuse => "reused descriptor has no verified ancestor evidence",
@@ -143,14 +120,7 @@ impl Manifest {
             cbor::array(&mut out, 3);
             pack.write(&mut out);
         }
-        cbor::array(&mut out, self.exports.len() as u64);
-        for export in &self.exports {
-            cbor::array(&mut out, 6);
-            cbor::uint(&mut out, export.format);
-            cbor::uint(&mut out, export.version);
-            cbor::bytes(&mut out, &export.id);
-            export.payload.write(&mut out);
-        }
+        cbor::array(&mut out, 0);
         if out.len() > policy.byte_limit() {
             return Err(ManifestError::LimitExceeded);
         }
@@ -193,18 +163,7 @@ impl Manifest {
                 Payload::read(&mut input, &mut remaining_chunks)
             })
             .collect::<Result<_, ManifestError>>()?;
-        let count = read_count(&mut input, remaining_chunks, MIN_CHUNK_BYTES)?;
-        let exports = (0..count)
-            .map(|_| {
-                input.array(6)?;
-                Ok(Export {
-                    format: input.uint()?,
-                    version: input.uint()?,
-                    id: input.bytes_fixed()?,
-                    payload: Payload::read(&mut input, &mut remaining_chunks)?,
-                })
-            })
-            .collect::<Result<_, ManifestError>>()?;
+        input.array(0)?;
         input.finish()?;
         let manifest = Self {
             revision,
@@ -212,7 +171,6 @@ impl Manifest {
             active,
             retained,
             packs,
-            exports,
         };
         manifest.validate(policy)?;
         Ok(manifest)
@@ -220,7 +178,7 @@ impl Manifest {
 
     /// Authenticates the manifest against the verified log's current head and
     /// predecessor. Reused units must name their exact origin in that log.
-    /// Success does not check payload headers or plaintext, Git history, or export contents.
+    /// Success does not check payload headers, plaintext, or Git history.
     pub fn open_current(
         context: &VerifiedManifestHead<'_>,
         epoch_key: &[u8; 32],
@@ -250,16 +208,13 @@ impl Manifest {
         let manifest = Self::decode(&plaintext, policy)?;
         if manifest.revision != head.revision()
             || manifest.parent != expected_parent
-            || head.git_target().is_some_and(|target| {
-                manifest.active != target
-                    || manifest.packs.is_empty()
-                    || !manifest.exports.is_empty()
-            })
+            || manifest.active != head.git_target()
         {
             return Err(ManifestError::HeadMismatch);
         }
         let mut units: Vec<_> = manifest
-            .payloads()
+            .packs
+            .iter()
             .flat_map(|p| p.chunks.iter())
             .map(|c| c.unit)
             .collect();
@@ -268,7 +223,8 @@ impl Manifest {
             return Err(ManifestError::HeadMismatch);
         }
         if manifest
-            .payloads()
+            .packs
+            .iter()
             .flat_map(|p| &p.chunks)
             .any(|chunk| context.payload_origin(&chunk.unit) != Some(chunk.origin))
         {
@@ -277,22 +233,16 @@ impl Manifest {
         Ok(manifest)
     }
 
-    fn payloads(&self) -> impl Iterator<Item = &Payload> {
-        self.packs
-            .iter()
-            .chain(self.exports.iter().map(|export| &export.payload))
-    }
-
     fn validate(&self, policy: &ManifestPolicy<'_>) -> Result<(), ManifestError> {
         if self.retained.len()
             > policy
                 .max_retained_refs
                 .min(policy.byte_limit() / MIN_RETAINED_REF_BYTES)
-            || self.packs.len().saturating_add(self.exports.len()) > MAX_PAYLOAD_REFS
+            || self.packs.len() > MAX_PAYLOAD_REFS
         {
             return Err(ManifestError::LimitExceeded);
         }
-        if self.parent == Some(self.revision) {
+        if self.packs.is_empty() || self.parent == Some(self.revision) {
             return Err(ManifestError::InvalidInventory);
         }
         let mut name_bytes = 0;
@@ -333,25 +283,13 @@ impl Manifest {
             .packs
             .iter()
             .any(|pack| !pack_hashes.insert(pack.digest))
-            || self
-                .exports
-                .windows(2)
-                .any(|pair| pair[0].key() >= pair[1].key())
         {
             return Err(ManifestError::InvalidInventory);
-        }
-        for export in &self.exports {
-            if !policy
-                .supported_exports
-                .contains(&(export.format, export.version))
-            {
-                return Err(ManifestError::UnsupportedExport);
-            }
         }
         let mut total = 0;
         let mut units = BTreeSet::new();
         let mut remaining_chunks = MAX_PAYLOAD_REFS;
-        for payload in self.payloads() {
+        for payload in &self.packs {
             if payload.chunks.is_empty() || payload.byte_length < payload.chunks.len() as u64 {
                 return Err(ManifestError::InvalidInventory);
             }
@@ -360,26 +298,14 @@ impl Manifest {
                 .ok_or(ManifestError::LimitExceeded)?;
             total = bounded_sum(total, payload.byte_length, policy.max_payload_bytes)?;
             let mut capacity = 0;
-            for (position, chunk) in payload.chunks.iter().enumerate() {
+            for chunk in &payload.chunks {
                 if !units.insert(chunk.unit.id)
                     || (self.parent.is_none() && chunk.origin != self.revision)
                 {
                     return Err(ManifestError::InvalidInventory);
                 }
                 let largest_plaintext = chunk.unit.byte_length() - MIN_UNIT_BYTES + 1;
-                let expanded = if let Some(segment) = chunk.segment {
-                    if !(1..=MAX_SEGMENT_BYTES).contains(&segment.byte_length)
-                        || segment.position >= MAX_PAYLOAD_REFS as u64
-                        || (chunk.origin == self.revision && segment.position != position as u64)
-                        || (!segment.deflated && segment.byte_length > largest_plaintext)
-                    {
-                        return Err(ManifestError::InvalidInventory);
-                    }
-                    segment.byte_length
-                } else {
-                    largest_plaintext
-                };
-                capacity = bounded_sum(capacity, expanded as u64, u64::MAX)?;
+                capacity = bounded_sum(capacity, largest_plaintext as u64, u64::MAX)?;
             }
             if payload.byte_length > capacity {
                 return Err(ManifestError::InvalidInventory);
@@ -397,27 +323,10 @@ impl Payload {
         *remaining_chunks -= count;
         let chunks = (0..count)
             .map(|_| {
-                let arity = input.array_len()?;
-                let origin = input.bytes_fixed()?;
-                let unit = UnitRef::read(input)?;
-                let segment = match arity {
-                    2 => None,
-                    6 => Some(Segment {
-                        position: input.uint()?,
-                        byte_length: input.uint()?.try_into().map_err(|_| Error::InvalidLength)?,
-                        digest: input.bytes_fixed()?,
-                        deflated: match input.uint()? {
-                            0 => false,
-                            1 => true,
-                            _ => return Err(Error::InvalidCbor),
-                        },
-                    }),
-                    _ => return Err(Error::InvalidCbor),
-                };
+                input.array(2)?;
                 Ok(Chunk {
-                    origin,
-                    unit,
-                    segment,
+                    origin: input.bytes_fixed()?,
+                    unit: UnitRef::read(input)?,
                 })
             })
             .collect::<Result<_, Error>>()?;
@@ -433,22 +342,10 @@ impl Payload {
         cbor::bytes(out, &self.digest);
         cbor::array(out, self.chunks.len() as u64);
         for chunk in &self.chunks {
-            cbor::array(out, if chunk.segment.is_some() { 6 } else { 2 });
+            cbor::array(out, 2);
             cbor::bytes(out, &chunk.origin);
             chunk.unit.write(out);
-            if let Some(segment) = chunk.segment {
-                cbor::uint(out, segment.position);
-                cbor::uint(out, segment.byte_length as u64);
-                cbor::bytes(out, &segment.digest);
-                cbor::uint(out, u64::from(segment.deflated));
-            }
         }
-    }
-}
-
-impl Export {
-    fn key(&self) -> (u64, Id) {
-        (self.format, self.id)
     }
 }
 

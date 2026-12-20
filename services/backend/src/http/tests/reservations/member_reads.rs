@@ -15,6 +15,10 @@ async fn append_publications(
         let actor = first.body().actor;
         let copy = uuid::Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
         let start = first.body().counter();
+        let Transition::Publication { head, .. } = &first.body().transition else {
+            panic!("expected publication")
+        };
+        let mut base = head.git_target();
         let mut latest = first;
         let mut operations = Vec::new();
         let mut hashes = Vec::new();
@@ -28,15 +32,17 @@ async fn append_publications(
             let manifest = seal(
                 &scope, NonZeroU64::MIN, &[1; 32], revision, UnitPosition::Manifest, b"inventory",
             ).unwrap();
+            let target = revision[..20].try_into().unwrap();
             latest = EntryBody {
                 actor,
                 operation: revision,
                 transition: Transition::Publication {
                     counter: NonZeroU64::new(n).unwrap(),
                     previous: latest.hash(&scope),
-                    head: Head::new(revision, manifest.reference, vec![]).unwrap(),
+                    head: Head::new(revision, manifest.reference, vec![], Some(base), target).unwrap(),
                 },
             }.sign(&scope, &key).unwrap();
+            base = target;
             operations.push(revision.to_vec());
             hashes.push(latest.hash(&scope).to_vec());
             entries.push(latest.encode());

@@ -70,7 +70,7 @@ fn deleted_migrated_chat_keeps_only_inert_markers_in_authenticated_ancestry() {
     let old = crate::workspace_history::local_tip(&repo).unwrap().unwrap();
     assert!(sync_portable_conversations::capture_stream(&storage, std::io::sink(), LIMIT).is_err());
     let trees = sync_portable_conversations::ChatTrees::default();
-    assert!(trees.snapshot(&storage, LIMIT).is_err());
+    assert!(trees.git_snapshot(&storage, LIMIT).is_err());
     let local = crate::workspace_history::WorkspaceSnapshot::capture_with_chats(
         &root, "sender", stage, &trees,
     )
@@ -92,7 +92,7 @@ fn deleted_migrated_chat_keeps_only_inert_markers_in_authenticated_ancestry() {
     };
     let capture = workspace::capture(&selection, records, None, false, LIMIT).unwrap();
     let mut log = genesis();
-    let (first, _, packs) = publish(&mut log, capture, stage, Vec::new(), true);
+    let (first, _, packs) = publish(&mut log, capture, stage, Vec::new());
     let _decoder = crate::sync_pack::decode_fixture();
     let history = workspace::stage(
         packs,
@@ -105,7 +105,7 @@ fn deleted_migrated_chat_keeps_only_inert_markers_in_authenticated_ancestry() {
     let restored = Repository::open_bare(history.files().path()).unwrap();
     assert!(restored.graph_descendant_of(first.active, old).unwrap());
     let mut stream = Vec::new();
-    history.read_records(&mut stream, LIMIT).unwrap();
+    history.write_chats(&mut stream, LIMIT).unwrap();
     assert_eq!(stream, conversations);
     let chats =
         sync_portable_conversations::reconstruct_stream(stream.as_slice(), stage, LIMIT).unwrap();
@@ -182,7 +182,8 @@ fn round_trip(edits: u32) {
     };
     let check = |history: &workspace::WorkspaceHistory| {
         let mut bytes = Vec::new();
-        let restored = history.read_records(&mut bytes, LIMIT).unwrap();
+        history.write_chats(&mut bytes, LIMIT).unwrap();
+        let restored = history.read_other_records().unwrap();
         assert_eq!(restored.settings, header);
         assert_eq!(restored.drafts, drafts);
         assert!(restored.plugins == plugins);
@@ -250,7 +251,7 @@ fn round_trip(edits: u32) {
         );
     }
     assert_eq!(capture.roots.active, checkpoint);
-    let (first, manifest, packs) = publish(&mut log, capture, stage, Vec::new(), true);
+    let (first, manifest, packs) = publish(&mut log, capture, stage, Vec::new());
     let _decoder = crate::sync_pack::decode_fixture();
     let timer = std::time::Instant::now();
     let history = workspace::stage(
@@ -268,6 +269,35 @@ fn round_trip(edits: u32) {
     wrong.active = selection.roots().active;
     assert!(history.recheck(&wrong, log.git_targets()).is_err());
     check(&history);
+
+    if edits == 0 {
+        let objects = history.files().path().join("objects");
+        let packs = objects.join("pack");
+        for extension in ["idx", "pack"] {
+            let path = fs::read_dir(&packs)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.extension().unwrap() == extension)
+                .unwrap();
+            let original = fs::read(&path).unwrap();
+            let mut changed = original.clone();
+            *changed.last_mut().unwrap() ^= 1;
+            fs::write(&path, changed).unwrap();
+            assert!(history.recheck(&first, log.git_targets()).is_err());
+            fs::write(path, original).unwrap();
+        }
+        let id = first.active.to_string();
+        let shadow = objects.join(&id[..2]);
+        fs::create_dir(&shadow).unwrap();
+        fs::write(shadow.join(&id[2..]), b"shadow").unwrap();
+        assert!(history.recheck(&first, log.git_targets()).is_err());
+        fs::remove_dir_all(shadow).unwrap();
+        let extra = packs.join("extra.idx");
+        fs::write(&extra, b"extra").unwrap();
+        assert!(history.recheck(&first, log.git_targets()).is_err());
+        fs::remove_file(extra).unwrap();
+        history.recheck(&first, log.git_targets()).unwrap();
+    }
 
     if edits > 0 {
         eprintln!(
@@ -291,7 +321,7 @@ fn round_trip(edits: u32) {
     assert!(crate::content::git_snapshot::basis::VISITS.get() <= 2);
     let next = workspace::capture(&selection, records(), Some(&history), false, LIMIT).unwrap();
     assert_eq!(next.roots.active, update);
-    let (second, incremental, packs) = publish(&mut log, next, stage, manifest.packs.clone(), true);
+    let (second, incremental, packs) = publish(&mut log, next, stage, manifest.packs.clone());
     assert_eq!(incremental.packs.len(), manifest.packs.len() + 1);
     assert!(incremental.packs.last().unwrap().byte_length < manifest.packs[0].byte_length);
     let first_tip = history.files().roots().active;
@@ -347,7 +377,7 @@ fn round_trip(edits: u32) {
         crate::sync_pack::WORKSPACE_STORAGE_BYTES,
     )
     .unwrap();
-    let (third, replacement, packs) = publish(&mut log, capture, fresh.path(), Vec::new(), true);
+    let (third, replacement, packs) = publish(&mut log, capture, fresh.path(), Vec::new());
     let restored = workspace::stage(
         packs,
         &third,
@@ -382,7 +412,7 @@ fn round_trip(edits: u32) {
         let remote = writer.select_git_history(peer.path(), stage).unwrap();
         let proposal =
             workspace::capture(&remote, records(), Some(&restored), false, LIMIT).unwrap();
-        let (fourth, previous, packs) = publish(&mut log, proposal, stage, replacement.packs, true);
+        let (fourth, previous, packs) = publish(&mut log, proposal, stage, replacement.packs);
         let remote_history = workspace::extend(
             restored,
             packs,
@@ -420,7 +450,7 @@ fn round_trip(edits: u32) {
         let merged = store.select_git_history(&root, stage).unwrap();
         let proposal =
             workspace::capture(&merged, records(), Some(&remote_history), false, LIMIT).unwrap();
-        let (fifth, latest, packs) = publish(&mut log, proposal, stage, previous.packs, true);
+        let (fifth, latest, packs) = publish(&mut log, proposal, stage, previous.packs);
         let joined = workspace::extend(
             remote_history,
             packs,
@@ -535,7 +565,7 @@ fn round_trip(edits: u32) {
         store.create_text("next.md", "Rose").unwrap();
         let local = store.select_git_history(&root, stage).unwrap();
         let proposal = workspace::capture(&local, records(), Some(&joined), false, LIMIT).unwrap();
-        let (sixth, _, packs) = publish(&mut log, proposal, stage, latest.packs, true);
+        let (sixth, _, packs) = publish(&mut log, proposal, stage, latest.packs);
         let next = workspace::extend(
             joined,
             packs,

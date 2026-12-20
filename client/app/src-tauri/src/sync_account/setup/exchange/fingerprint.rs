@@ -1,8 +1,6 @@
-use std::io;
-
 use sha2::{Digest as _, Sha256};
 use situate_core::{sync_git_snapshot::GitHistoryRoots, sync_reconciliation::OwnerStates};
-use situate_sync_protocol::{Digest, manifest::Manifest};
+use situate_sync_protocol::Digest;
 
 use crate::sync_account::upload::OpenWorkspaceCapture;
 
@@ -38,26 +36,6 @@ pub(super) fn file_history(roots: &GitHistoryRoots) -> Digest {
             .iter()
             .map(|(name, oid)| (name.as_slice(), oid.as_bytes())),
     )
-}
-
-pub(in crate::sync_account) fn manifest(manifest: &Manifest) -> io::Result<OwnerStates> {
-    let [header, conversations, plugins, drafts] = manifest.exports.as_slice() else {
-        return Err(io::ErrorKind::InvalidData.into());
-    };
-    Ok(OwnerStates {
-        files: history(
-            &manifest.active,
-            manifest
-                .retained
-                .iter()
-                .map(|root| (root.name.as_slice(), root.commit.as_slice())),
-        ),
-        header: header.payload.digest,
-        reads: None,
-        conversations: conversations.payload.digest,
-        plugins: plugins.payload.digest,
-        drafts: drafts.payload.digest,
-    })
 }
 
 use super::cursor::{Integrated, LocalResolution, ResolutionKind};

@@ -149,6 +149,8 @@ impl Fixture {
             REVISION,
             UnitRef::new([12; 32], 256, [13; 32]).unwrap(),
             vec![],
+            None,
+            [7; 20],
         )
         .unwrap();
         let first = EntryBody {
@@ -266,6 +268,8 @@ fn requires_the_exact_pinned_successor_capture_and_selected_source() {
         REVISION,
         UnitRef::new([12; 32], 256, [99; 32]).unwrap(),
         vec![],
+        None,
+        [7; 20],
     )
     .unwrap();
     fixture.offer(&wrong);

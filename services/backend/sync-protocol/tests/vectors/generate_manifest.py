@@ -64,11 +64,11 @@ def main():
     second_pack = payload([(b"B", b"empty")])
     export = [256, 24, b"E" * 32, *payload([(b"C", b"portable bytes")])]
     retained = [[b"refs/test/one", bytes(20)], [b"refs/test/\xff", b"\x02" * 20]]
-    manifest = [revision, None, 1, bytes(range(20)), retained, [first_pack, second_pack], [export]]
-    refs = sorted([chunk[1] for entry in [first_pack, second_pack, export] for chunk in entry[-1]])
+    manifest = [revision, None, 1, bytes(range(20)), retained, [first_pack, second_pack], []]
+    refs = sorted([chunk[1] for entry in manifest[5] for chunk in entry[-1]])
 
     def publication(name, reference, payload_refs):
-        entry = signed([1, genesis_hash, actor, b"P" * 32, 4, [[revision, reference, payload_refs]]])
+        entry = signed([1, genesis_hash, actor, b"P" * 32, 4, [[revision, reference, payload_refs, None, manifest[3]]]])
         emit(f"{name}_entry", encode(entry))
         return entry
 
@@ -85,8 +85,9 @@ def main():
     wire, reference = seal(revision, b"U" * 32, 0, 0, plaintext, other_scope)
     emit("wrong_scope_unit", wire)
     publication("wrong_scope", reference, refs)
+    other_pack = payload([(b"v", b"abc")], b"S" * 32)
     for name, unit_id, value, payload_refs in (
-        ("wrong_revision", b"V" * 32, [b"S" * 32, *manifest[1:5], [], []], []),
+        ("wrong_revision", b"V" * 32, [b"S" * 32, *manifest[1:5], [other_pack], []], [other_pack[2][0][1]]),
         ("wrong_parent", b"W" * 32, [revision, b"Q" * 32, *manifest[2:]], refs),
     ):
         wire, reference = seal(revision, unit_id, 0, 0, encode(value))
@@ -98,12 +99,15 @@ def main():
         ("short_root", [*manifest[:3], bytes(19), *manifest[4:]]),
         ("long_retained_root", [*manifest[:4], [[retained[0][0], bytes(21)]], *manifest[5:]]),
         ("unsorted_refs", [*manifest[:4], retained[::-1], *manifest[5:]]),
-        ("duplicate_pack", [*manifest[:5], [first_pack, first_pack], [export]]),
+        ("duplicate_pack", [*manifest[:5], [first_pack, first_pack], []]),
+        ("legacy_export", [*manifest[:6], [export]]),
+        ("legacy_segment", [*manifest[:5], [[*second_pack[:2], [[*second_pack[2][0], 0, 5, second_pack[1], 0]]]], []]),
+        ("empty_packs", [*manifest[:5], [], []]),
         ("duplicate_export", [*manifest[:6], [export, [export[0], export[1] + 1, *export[2:]]]]),
-        ("duplicate_unit", [*manifest[:6], [[*export[:3], *first_pack]]]),
-        ("empty_chunks", [*manifest[:5], [[*first_pack[:2], []]], [export]]),
-        ("huge_payload", [*manifest[:5], [[2**64 - 1, *first_pack[1:]]], [export]]),
-        ("first_reuse", [*manifest[:5], [[*first_pack[:2], [[b"Q" * 32, first_pack[2][0][1]], first_pack[2][1]]]], [export]]),
+        ("duplicate_unit", [*manifest[:5], [first_pack, [1, digest(b"c"), [first_pack[2][1]]]], []]),
+        ("empty_chunks", [*manifest[:5], [[*second_pack[:2], []], first_pack], []]),
+        ("huge_payload", [*manifest[:5], [[2**64 - 1, *first_pack[1:]]], []]),
+        ("first_reuse", [*manifest[:5], [[*first_pack[:2], [[b"Q" * 32, first_pack[2][0][1]], first_pack[2][1]]]], []]),
     ):
         emit(name, encode(value))
     emit("noncanonical", b"\x98\x07" + encode(manifest)[1:])
@@ -111,11 +115,11 @@ def main():
     later_revision = b"S" * 32
     first_hash = digest(domain(2, first_entry))
 
-    def successor(name, unit_id, parent, new_packs, new_exports):
-        value = [later_revision, parent, *manifest[2:5], new_packs, new_exports]
-        new_refs = sorted([chunk[1] for entry in [*new_packs, *new_exports] for chunk in entry[-1]])
+    def successor(name, unit_id, parent, new_packs):
+        value = [later_revision, parent, 1, b"T" * 20, retained, new_packs, []]
+        new_refs = sorted([chunk[1] for entry in new_packs for chunk in entry[-1]])
         wire, reference = seal(later_revision, unit_id, 0, 0, encode(value))
-        entry = signed([2, first_hash, actor, b"L" * 32, 4, [[later_revision, reference, new_refs]]])
+        entry = signed([2, first_hash, actor, b"L" * 32, 4, [[later_revision, reference, new_refs, manifest[3], value[3]]]])
         emit(f"{name}_unit", wire)
         emit(f"{name}_entry", encode(entry))
         return entry
@@ -123,13 +127,12 @@ def main():
     def relabel(entry):
         return [*entry[:-1], [[later_revision, ref] for _, ref in entry[-1]]]
 
-    successor("later", b"N" * 32, revision, [first_pack, second_pack], [export])
-    successor("relabeled", b"O" * 32, revision, [relabel(first_pack), relabel(second_pack)], [relabel(export)])
+    successor("later", b"N" * 32, revision, [first_pack, second_pack])
+    successor("relabeled", b"O" * 32, revision, [relabel(first_pack), relabel(second_pack)])
     packs = [payload([(b"I", b"ab"), (b"J", b"c")], later_revision), payload([(b"K", b"empty")], later_revision)]
-    exports = [[*export[:3], *payload([(b"L", b"portable bytes")], later_revision)]]
-    second = successor("fresh_second", b"F" * 32, revision, packs, exports)
+    second = successor("fresh_second", b"F" * 32, revision, packs)
     emit("fresh_second_hash", digest(domain(2, second)))
-    successor("wrong_second_parent", b"Y" * 32, b"Q" * 32, packs, exports)
+    successor("wrong_second_parent", b"Y" * 32, b"Q" * 32, packs)
 
 
 if __name__ == "__main__":

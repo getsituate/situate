@@ -80,6 +80,8 @@ impl CopyFixture {
             REVISION,
             self.manifest.reference,
             vec![self.payload.reference],
+            None,
+            [1; 20],
         )
         .unwrap()
     }
@@ -137,6 +139,8 @@ fn collects_only_superseded_payload_without_an_unexpired_download_lease() {
             REVISION,
             copy.manifest.reference,
             refs(copy.payload.reference),
+            None,
+            [1; 20],
         )
         .unwrap(),
     );
@@ -189,7 +193,14 @@ fn collects_only_superseded_payload_without_an_unexpired_download_lease() {
             transition: Transition::Publication {
                 counter: NonZeroU64::new(u64::from(n)).unwrap(),
                 previous: prior.hash(&copy.scope),
-                head: Head::new(revision, manifest.reference, refs(payload.reference)).unwrap(),
+                head: Head::new(
+                    revision,
+                    manifest.reference,
+                    refs(payload.reference),
+                    Some([n - 1; 20]),
+                    [n; 20],
+                )
+                .unwrap(),
             },
         });
         assert!(matches!(
@@ -372,7 +383,14 @@ fn ancestor_ciphertext_is_charged_once_across_a_hundred_publications() {
             transition: Transition::Publication {
                 counter: NonZeroU64::new(u64::from(ordinal)).unwrap(),
                 previous,
-                head: Head::new(revision, manifest.reference, vec![base.reference]).unwrap(),
+                head: Head::new(
+                    revision,
+                    manifest.reference,
+                    vec![base.reference],
+                    (ordinal > 1).then_some([ordinal - 1; 20]),
+                    [ordinal; 20],
+                )
+                .unwrap(),
             },
         });
         previous = entry.hash(&copy.scope);
@@ -433,6 +451,8 @@ fn concurrent_first_heads_pin_only_the_winners_material_and_reopen_its_receipt()
             REVISION,
             alternative.reference,
             vec![copy.payload.reference],
+            None,
+            [1; 20],
         )
         .unwrap(),
     );
@@ -662,7 +682,14 @@ fn member_log_pages_bound_bytes_without_skipping_publications() {
     copy.stage(&mut store, &owner, &copy.manifest);
     let first = copy.entry(
         1,
-        Head::new(REVISION, copy.manifest.reference, payload.clone()).unwrap(),
+        Head::new(
+            REVISION,
+            copy.manifest.reference,
+            payload.clone(),
+            None,
+            [1; 20],
+        )
+        .unwrap(),
     );
     let mut expected = vec![(first.clone(), None)];
     let mut tip = first.hash(&scope);
@@ -688,7 +715,14 @@ fn member_log_pages_bound_bytes_without_skipping_publications() {
             transition: Transition::Publication {
                 counter: NonZeroU64::new(u64::from(counter)).unwrap(),
                 previous: tip,
-                head: Head::new(revision, manifest.reference, payload.clone()).unwrap(),
+                head: Head::new(
+                    revision,
+                    manifest.reference,
+                    payload.clone(),
+                    Some([counter - 1; 20]),
+                    [counter; 20],
+                )
+                .unwrap(),
             },
         });
         tip = entry.hash(&scope);
@@ -856,7 +890,14 @@ fn forged_entries_do_not_bind_and_signed_mismatches_cannot_publish() {
     let wrong = UnitRef::new(copy.payload.reference.id, copy.payload.bytes.len(), [9; 32]).unwrap();
     let wrong_digest = copy.entry(
         3,
-        Head::new(REVISION, copy.manifest.reference, vec![wrong]).unwrap(),
+        Head::new(
+            REVISION,
+            copy.manifest.reference,
+            vec![wrong],
+            None,
+            [1; 20],
+        )
+        .unwrap(),
     );
     assert_eq!(
         store.publish_v1(&owner, copy.scope, &wrong_digest).unwrap(),
@@ -868,6 +909,8 @@ fn forged_entries_do_not_bind_and_signed_mismatches_cannot_publish() {
             [41; 32],
             copy.manifest.reference,
             vec![copy.payload.reference],
+            None,
+            [1; 20],
         )
         .unwrap(),
     );
@@ -1007,7 +1050,7 @@ fn receipt_limit_leaves_room_to_commit_and_does_not_evict_old_outcomes() {
     );
     let changed = copy.entry(
         1,
-        Head::new(REVISION, copy.manifest.reference, vec![]).unwrap(),
+        Head::new(REVISION, copy.manifest.reference, vec![], None, [1; 20]).unwrap(),
     );
     assert!(matches!(
         store.publish_v1(&owner, copy.scope, &changed),
@@ -1087,7 +1130,7 @@ fn stale_publication_receipts_outlive_their_admission_window() {
             copy.scope,
             &copy.entry(
                 2,
-                Head::new(REVISION, copy.manifest.reference, vec![]).unwrap()
+                Head::new(REVISION, copy.manifest.reference, vec![], None, [1; 20]).unwrap()
             )
         ),
         Err(Error::Conflict)

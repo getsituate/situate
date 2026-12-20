@@ -58,7 +58,7 @@ impl Scenario {
             transition: Transition::Publication {
                 counter: NonZeroU64::MIN,
                 previous: genesis.hash(&scope),
-                head: Head::new(revision, manifest.reference, vec![]).unwrap(),
+                head: Head::new(revision, manifest.reference, vec![], None, [7; 20]).unwrap(),
             },
         }
         .sign(&scope, &signing)

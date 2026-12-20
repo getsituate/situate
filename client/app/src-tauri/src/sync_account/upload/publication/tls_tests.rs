@@ -2,7 +2,6 @@ use std::{fs, num::NonZeroU64};
 
 use ring::signature::Ed25519KeyPair;
 use situate_core::{
-    content::ContentStore,
     sync_mutation_journal::MutationJournal,
     sync_pin::{KeyRef, Pin, PinScope, PinStore},
 };
@@ -14,15 +13,17 @@ use uuid::Uuid;
 
 use super::*;
 use crate::sync_account::upload::{
-    ConversationExport, SealContext, WorkspaceRecords,
+    SealContext,
     publication::{
         NewPublication, PublicationAttempt, PublicationError, coordinate, validate_spool,
     },
-    seal_revision,
+    tests::transport_revision,
 };
 
 type Units = Vec<(UnitRef, Vec<u8>)>;
 
+#[cfg(target_os = "macos")]
+use situate_core::content::ContentStore;
 #[cfg(target_os = "macos")]
 #[path = "open_exchange_tls.rs"]
 mod open_exchange;
@@ -89,33 +90,17 @@ impl Scenario {
         if let Some(prefix) = &self.prefix {
             log.replay(prefix).unwrap();
         }
-        let source = tempfile::tempdir().unwrap();
-        fs::create_dir(source.path().join(".situate")).unwrap();
-        fs::write(source.path().join("Note.md"), "Synthetic note").unwrap();
-        let git = ContentStore::open(source.path())
-            .unwrap()
-            .capture_git_history(source.path(), data, 1 << 20)
-            .unwrap();
-        let revision = [nonce; 32];
-        let mut prepared = seal_revision(
+        let mut prepared = transport_revision(
             SealContext {
                 scope: self.scope,
                 epoch: self.pin.epoch,
                 content_key: &[0x35; 32],
-                revision,
+                revision: [nonce; 32],
                 parent: self.pin.head_revision,
             },
-            git,
-            WorkspaceRecords {
-                header: b"synthetic header".to_vec(),
-                conversations: ConversationExport::empty_fixture(),
-                plugins: b"synthetic plugins".to_vec(),
-                file_drafts: b"synthetic drafts".to_vec(),
-            },
+            log.head().map(|head| head.git_target()),
             data,
-            1 << 20,
-        )
-        .unwrap();
+        );
         let units = std::iter::once(prepared.head.manifest())
             .chain(prepared.head.payload())
             .map(|r| {

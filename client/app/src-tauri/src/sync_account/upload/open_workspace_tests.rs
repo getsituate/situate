@@ -15,7 +15,7 @@ pub(super) fn before_records() {
 const IDENTITY: &[u8] = br#"{"version":1,"id":"1d44dd21-3194-42cc-bb00-a2a8e77456ca"}"#;
 const COMPATIBILITY: &[u8] = br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#;
 
-fn write_workspace_metadata(marker: &Path) {
+pub(super) fn write_workspace_metadata(marker: &Path) {
     fs::write(marker.join("workspace.json"), IDENTITY).unwrap();
     fs::write(marker.join("migrations.json"), COMPATIBILITY).unwrap();
 }
