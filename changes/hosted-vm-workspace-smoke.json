@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "hosted-vm-workspace-smoke",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Only the macOS VM test harness connects to a private synchronization service during upgrade checks."
+}

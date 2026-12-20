@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { availableParallelism, homedir } from "node:os";
 import { workerBudget } from "../../tools/test-budget.mjs";
 import { nativeSmokeBuildEnvironment } from "../../tools/compiler-cache.mjs";
@@ -185,6 +186,17 @@ export async function runNative(
       timeout: profile ? 120000 : 105000,
     };
     if (syncOngoing || syncReconnect || syncAuthorization) {
+      // The coordinated phase serializes its options into a process argument.
+      const hosted = args[0] === "--sync-workspace-hosted";
+      if (hosted)
+        await writeFile(
+          join(isolated.root, "hosted.json"),
+          JSON.stringify(sync),
+          {
+            flag: "wx",
+            mode: 0o600,
+          },
+        );
       return phase(executable, {
         ...options,
         phase: syncAuthorization
@@ -195,7 +207,7 @@ export async function runNative(
         syncPair: {
           root: isolated.root,
           owner: isolated.owner,
-          sync,
+          ...(hosted ? { hosted } : { sync }),
           authorization: syncAuthorization,
           ...(syncAging && { aging: syncAging }),
           reconnectOnly: syncReconnect,
@@ -340,7 +352,10 @@ export async function main(
         throw new Error(`${journey} requires explicit VM execution.`);
       const { readSyncHandoff } =
         await import("./native-smoke-sync-handoff.mjs");
-      sync = await readSyncHandoff(handoff);
+      sync = await readSyncHandoff(
+        handoff,
+        journey === "--sync-workspace-hosted",
+      );
       args = [journey];
     }
     const options = parseSmokeOptions(args);

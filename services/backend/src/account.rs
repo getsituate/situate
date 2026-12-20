@@ -128,6 +128,7 @@ impl AccountAuth {
         email: &str,
     ) -> Result<CodeRequest> {
         let email = canonical_email(email)?;
+        require_allowed(store.allowed_emails.as_deref(), &email)?;
         let mut tx = store.write()?;
         let now = self.advance_clock(&mut tx)?;
         prune(&mut tx, now)?;
@@ -185,6 +186,7 @@ impl AccountAuth {
     ) -> Result<VerifiedCode> {
         check_hostname(hostname)?;
         let email = canonical_email(email)?;
+        require_allowed(store.allowed_emails.as_deref(), &email)?;
         let mut id = [0; 16];
         hex::decode_to_slice(challenge, &mut id).map_err(|_| Error::Denied)?;
         let device_digest = device_digest(device_credential)?;
@@ -257,6 +259,7 @@ impl AccountAuth {
         hostname: Option<&str>,
     ) -> Result<Secret> {
         check_hostname(hostname)?;
+        let allowed = store.allowed_emails.clone();
         let digest = token_digest(ticket)?;
         let device_digest = device_digest(device_credential)?;
         self.timed_decision(store, |tx, now| {
@@ -264,6 +267,7 @@ impl AccountAuth {
                 "SELECT email FROM creation_tickets WHERE digest = $1 AND device_digest = $2 AND expires_at > $3",
                 &[&digest.as_slice(), &device_digest.as_slice(), &now],
             )?.ok_or(Error::Denied)?.try_get(0)?;
+            require_allowed(allowed.as_deref(), &email)?;
             if find_account(tx, &email)?.is_some() || find_device(tx, &device_digest)?.is_some() {
                 return Err(Error::Denied);
             }
@@ -400,10 +404,12 @@ impl Store {
             .db
             .borrow_mut()
             .query_opt(
-                "SELECT account_id, device_id FROM sessions WHERE digest = $1",
+                "SELECT s.account_id, s.device_id, a.email FROM sessions s
+                 JOIN accounts a ON a.id = s.account_id WHERE s.digest = $1",
                 &[&digest.as_slice()],
             )?
             .ok_or(Error::Denied)?;
+        require_allowed(self.allowed_emails.as_deref(), row.try_get(2)?)?;
         Ok(Session {
             account: row.try_get(0)?,
             device: row.try_get(1)?,
@@ -605,6 +611,13 @@ fn decode_token(token: &str) -> Result<[u8; 32]> {
     let mut bytes = [0; 32];
     hex::decode_to_slice(token, &mut bytes).map_err(|_| Error::Denied)?;
     Ok(bytes)
+}
+
+fn require_allowed(allowed: Option<&std::collections::HashSet<String>>, email: &str) -> Result<()> {
+    if allowed.is_some_and(|emails| !emails.contains(email)) {
+        return Err(Error::Denied);
+    }
+    Ok(())
 }
 
 fn canonical_email(email: &str) -> Result<String> {

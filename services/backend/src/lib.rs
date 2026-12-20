@@ -9,7 +9,7 @@ mod postgres_fixture;
 
 pub mod hosted_accounts;
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet, sync::Arc};
 
 use postgres::{Client, IsolationLevel, Row, Transaction};
 use thiserror::Error;
@@ -122,6 +122,7 @@ impl Default for Limits {
 pub struct Store {
     db: RefCell<Client>,
     events: events::Registry,
+    allowed_emails: Option<Arc<HashSet<String>>>,
     limits: Limits,
     namespace: Digest,
     published_cleanup_after: String,
@@ -177,11 +178,18 @@ impl Store {
         Ok(Self {
             db: RefCell::new(db),
             events: events::Registry::default(),
+            allowed_emails: None,
             limits,
             namespace,
             published_cleanup_after: String::new(),
             retired_cleanup_after: String::new(),
         })
+    }
+
+    /// Apply the startup policy before opening readers or accepting sessions.
+    pub fn with_allowed_emails(mut self, emails: HashSet<String>) -> Self {
+        self.allowed_emails = Some(Arc::new(emails));
+        self
     }
 
     /// Open an independent reader for the same initialized deployment, without a second service lock.
@@ -194,6 +202,7 @@ impl Store {
             .db
             .get_mut()
             .batch_execute("SET default_transaction_read_only = on")?;
+        reader.allowed_emails = self.allowed_emails.clone();
         Ok(reader)
     }
 

@@ -1,5 +1,6 @@
 mod account_deletion;
 mod events;
+mod hosted;
 mod request_log;
 mod reservations;
 #[cfg(all(test, feature = "postgres-tests"))]
@@ -39,20 +40,39 @@ const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) enum Config {
     ProbesOnly,
+    Hosted {
+        key: [u8; 32],
+        settings: Box<hosted::Settings>,
+    },
     // Local account routes do not implement public ingress admission.
-    LocalMail { key: [u8; 32], mail: Box<LocalMail> },
+    LocalMail {
+        key: [u8; 32],
+        mail: Box<LocalMail>,
+    },
 }
 
 impl Config {
     pub(crate) fn from_env() -> Result<Self, &'static str> {
-        if env::var_os("SITUATE_SYNC_LOCAL_MAIL").as_deref() != Some(OsStr::new("1")) {
+        let hosted = env::var_os("SITUATE_SYNC_HOSTED_FILE");
+        let local = env::var_os("SITUATE_SYNC_LOCAL_MAIL");
+        let relay = env::var_os("SITUATE_SYNC_LOCAL_SMTP_FILE");
+        if hosted.is_some() && (local.is_some() || relay.is_some()) {
+            return Err("hosted mode cannot use local mail settings");
+        }
+        if hosted.is_none() && local.as_deref() != Some(OsStr::new("1")) {
             return Ok(Self::ProbesOnly);
         }
         let error = "SITUATE_SYNC_CODE_KEY must contain 32 random bytes encoded as hex";
         let encoded = env::var("SITUATE_SYNC_CODE_KEY").map_err(|_| error)?;
         let mut key = [0; 32];
         hex::decode_to_slice(encoded, &mut key).map_err(|_| error)?;
-        let mail = match env::var_os("SITUATE_SYNC_LOCAL_SMTP_FILE") {
+        if let Some(path) = hosted {
+            return Ok(Self::Hosted {
+                key,
+                settings: Box::new(hosted::Settings::load(Path::new(&path))?),
+            });
+        }
+        let mail = match relay {
             Some(path) => LocalMail::relay(Path::new(&path))?,
             None => LocalMail::Capture(Mailpit::new()),
         };
@@ -71,21 +91,49 @@ pub(crate) fn serve(
     url: &str,
     announce: impl FnOnce(&TcpListener) -> io::Result<()>,
 ) -> io::Result<()> {
-    let Config::LocalMail { key, mail } = config else {
-        announce(&listener)?;
-        return probes::serve(listener, store);
-    };
+    match config {
+        Config::ProbesOnly => {
+            announce(&listener)?;
+            probes::serve(listener, store)
+        }
+        Config::LocalMail { key, mail } => {
+            let account = LocalAccount {
+                store,
+                auth: AccountAuth::new(key),
+                mail: *mail,
+            };
+            serve_accounts(listener, account, tls, None, url, announce)
+        }
+        Config::Hosted { key, settings } => {
+            let account = LocalAccount {
+                store: store.with_allowed_emails(settings.allowed_emails),
+                auth: AccountAuth::new(key),
+                mail: settings.smtp,
+            };
+            serve_accounts(
+                listener,
+                account,
+                None,
+                Some(settings.ingress),
+                url,
+                announce,
+            )
+        }
+    }
+}
+
+fn serve_accounts<M: MailDelivery + Send + 'static>(
+    listener: TcpListener,
+    account: LocalAccount<M>,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+    ingress: Option<hosted::Ingress>,
+    url: &str,
+    announce: impl FnOnce(&TcpListener) -> io::Result<()>,
+) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     // Keep an owner outside the runtime: dropping a synchronous Store can also block.
-    let state = ServiceState::open(
-        LocalAccount {
-            store,
-            auth: AccountAuth::new(key),
-            mail: *mail,
-        },
-        url,
-    )
-    .map_err(|error| io::Error::other(error.diagnostic_code()))?;
+    let state = ServiceState::open(account, url)
+        .map_err(|error| io::Error::other(error.diagnostic_code()))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -114,7 +162,7 @@ pub(crate) fn serve(
                 }
             }
         });
-        let router = local_router(state.clone());
+        let router = account_router(state.clone(), ingress);
         match tls {
             Some(tls) => {
                 axum::serve(TlsListener::new(listener, tls, WRITE_STALL_TIMEOUT), router).await
@@ -122,7 +170,7 @@ pub(crate) fn serve(
             None => {
                 axum::serve(
                     write_deadline::WriteDeadline::new(listener, WRITE_STALL_TIMEOUT),
-                    router,
+                    router.into_make_service_with_connect_info::<hosted::Peer>(),
                 )
                 .await
             }
@@ -160,7 +208,10 @@ impl<M> ServiceState<M> {
 
 type HttpResult<T> = Result<T, HttpError>;
 
-fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Router {
+fn account_router<M: MailDelivery + Send + 'static>(
+    state: AccountState<M>,
+    ingress: Option<hosted::Ingress>,
+) -> Router {
     let account = Router::new()
         .route("/v1/sync/events", events::route::<M>())
         .route("/v1/account/email-code", post(request_code::<M>))
@@ -178,7 +229,7 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ));
-    Router::new()
+    let mut router = Router::new()
         .route("/healthz", get(|| async { StatusCode::OK }))
         .route(
             "/readyz",
@@ -188,7 +239,11 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
             )),
         )
         .with_state(state)
-        .merge(account)
+        .merge(account);
+    if let Some(ingress) = ingress {
+        router = ingress.protect(router);
+    }
+    router
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

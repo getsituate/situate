@@ -122,6 +122,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         (http::Config::LocalMail { .. }, false, _) => {
             return Err("local mail requires TLS or --allow-local-http on loopback".into());
         }
+        (http::Config::Hosted { .. }, false, false) => {}
+        (http::Config::Hosted { .. }, _, _) => {
+            return Err("hosted mode cannot use local TLS or --allow-local-http".into());
+        }
         (http::Config::ProbesOnly, false, false) => {}
         (http::Config::ProbesOnly, _, _) => {
             return Err("local TLS and --allow-local-http require local mail".into());
@@ -136,6 +140,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let transport = if tls.is_some() { "https" } else { "http" };
     let mode = match &http_config {
         http::Config::ProbesOnly => "probes_only",
+        http::Config::Hosted { .. } => "hosted",
         http::Config::LocalMail { mail, .. } => mail.backend(),
     };
     tracing::info!(

@@ -112,6 +112,8 @@ export function affectedProjects(files) {
       file.startsWith("infrastructure/backend/")
     ) {
       affected.add("backend");
+      if (file.startsWith("infrastructure/backend/verify-target."))
+        affected.add("design");
       continue;
     }
     if (file.startsWith("tools/")) return [...projects];
@@ -350,7 +352,7 @@ export function suiteInventory(files, host = process.platform) {
     "unit",
     "infrastructure/backend",
     "python3",
-    ["-B", "-m", "unittest", "test_preflight"],
+    ["-B", "-m", "unittest", "discover", "-p", "test_*.py"],
   );
   const npm = (script) =>
     host === "win32"
@@ -747,6 +749,7 @@ export function suiteInventory(files, host = process.platform) {
     "infrastructure/website/proxy.test.mjs",
     "infrastructure/production/continuous-rollout.test.mjs",
     "infrastructure/production/hosting-deployment.test.mjs",
+    "infrastructure/backend/verify-target.test.mjs",
     "infrastructure/production/immutable/continuous-deploy.test.mjs",
     "infrastructure/production/immutable/hosting-inventory.test.mjs",
     "infrastructure/production/immutable/enrollment.test.mjs",

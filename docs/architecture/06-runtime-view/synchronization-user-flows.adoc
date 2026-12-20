@@ -320,7 +320,7 @@ image::{architecture-diagrams-root}/delete-situate-account.svg["The user opens D
 
 The user verifies the request with a fresh email code and explicitly confirms deletion. Cancelling before sending the request leaves the account and synchronization unchanged. If Situate cannot confirm the outcome, it does not report that deletion succeeded.
 
-Once the service confirms deletion, the account can no longer sign in, its sessions end on all devices, and its workspace copies are no longer available through the service. Local workspaces still open without a Situate account. This does not erase device files or data held by a custom sync provider. The <<strategy-sync-pilot,pilot does not back up server copies>>.
+Once the service confirms deletion, the account can no longer sign in, its sessions end on all devices, and its workspace copies are no longer available through the service. Local workspaces still open without a Situate account. This does not erase device files or data held by a custom sync provider. Earlier <<adr-0037,encrypted database backups>> may still contain the account and its copies until the seven-day expiry rule removes them.
 
 ===== Account deletion requests
 

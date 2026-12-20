@@ -31,7 +31,7 @@ const update = JSON.stringify({
   platforms: { "darwin-aarch64": platform, "darwin-x86_64": platform },
 });
 
-function api({ serverId = 124 } = {}) {
+function api({ serverId = 124, volumes = [125], backendOwner = 124 } = {}) {
   return async (url, options) => {
     assert.equal(options.redirect, "error");
     assert.equal(options.headers.Authorization, "Bearer fixture");
@@ -40,6 +40,7 @@ function api({ serverId = 124 } = {}) {
         JSON.stringify({
           server: {
             id: 124,
+            volumes,
             name: "getsituate-next",
             image: { id: 123 },
             labels: { source_revision: sourceRevision },
@@ -51,10 +52,20 @@ function api({ serverId = 124 } = {}) {
           },
         }),
       );
-    assert.equal(url, "https://api.hetzner.cloud/v1/volumes/125");
-    return new Response(
-      JSON.stringify({ volume: { id: 125, server: serverId } }),
-    );
+    const backend = url.endsWith("/126");
+    if (!backend) assert.equal(url, "https://api.hetzner.cloud/v1/volumes/125");
+    return Response.json({
+      volume: {
+        id: backend ? 126 : 125,
+        server: backend ? backendOwner : serverId,
+        name: backend
+          ? "getsituate-backend-live"
+          : "getsituate-publication-live",
+        location: { name: "nbg1" },
+        labels: { application: "getsituate", environment: "production" },
+        protection: { delete: true },
+      },
+    });
   };
 }
 
@@ -66,12 +77,26 @@ test("provider probe binds the running image, public IP and exact attachment", a
   });
   await assert.rejects(
     observeHost(fixture, { token, fetcher: api({ serverId: 999 }) }),
-    /not attached/,
+    /attachment changed/,
   );
   await assert.rejects(
     observeHost({ ...fixture, imageId: "999" }, { token, fetcher: api() }),
     /expected running image/,
   );
+});
+
+test("host probes distinguish an empty staged host from exact live attachments", async () => {
+  const probe = (expected, options) =>
+    observeHost(expected, { token: "fixture", fetcher: api(options) });
+  const staged = { ...fixture, volumeId: undefined };
+  const expected = { ...fixture, backendVolumeId: "126" };
+  const volumes = [126, 125];
+  await probe(staged, { volumes: [] });
+  await probe(expected, { volumes });
+  await assert.rejects(probe(staged, { volumes }));
+  await assert.rejects(probe(fixture, { volumes }));
+  await assert.rejects(probe(expected, { volumes: [125] }));
+  await assert.rejects(probe(expected, { volumes, backendOwner: 999 }));
 });
 
 test("HTTPS checks both candidate addresses and optionally the public route; it rejects stale bytes", async () => {

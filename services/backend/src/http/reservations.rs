@@ -81,6 +81,7 @@ async fn records<M: MailDelivery + Send + 'static>(
     request: Request,
 ) -> HttpResult<Response> {
     let bearer = bearer_token(request.headers())?.to_owned();
+    let source = request.extensions().get::<super::hosted::Source>().cloned();
     let initial = bearer.clone();
     read(&state, move |store| {
         store.authenticate(&initial).map_err(auth_error).map(drop)
@@ -216,6 +217,9 @@ async fn records<M: MailDelivery + Send + 'static>(
             CopyManagementRequest::decode(&bytes)
         {
             operation("copy_deletion_request_code");
+            if let Some(source) = &source {
+                source.spend()?;
+            }
             require_deployment(store, scope.service)?;
             let deadline = account
                 .auth
@@ -227,6 +231,9 @@ async fn records<M: MailDelivery + Send + 'static>(
                 .map_err(encoding_error);
         }
         if let Ok(request) = RestartVerificationRequest::decode(&bytes) {
+            if let Some(source) = &source {
+                source.spend()?;
+            }
             operation(match request {
                 RestartVerificationRequest::Start(_) => "restart_request_code",
                 RestartVerificationRequest::Verify { .. } => "restart_verify_code",

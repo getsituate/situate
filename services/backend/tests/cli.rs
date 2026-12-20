@@ -433,6 +433,67 @@ fn local_tls_configuration_fails_closed_before_opening_a_store() {
 }
 
 #[test]
+fn hosted_startup_never_falls_back_to_local_mail_or_reports_private_settings() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let ca = rcgen::generate_simple_self_signed(vec!["relay.example.test".to_owned()]).unwrap();
+    let valid = serde_json::json!({
+        "trusted_peer": "172.30.94.2", "allowed_emails": ["Owner@EXAMPLE.test"],
+        "smtp": {
+            "host": "relay.example.test", "port": 465, "ca_der_base64": STANDARD.encode(ca.cert.der()),
+            "sender": "sync@example.test", "username": "synthetic", "password": "private-marker"
+        }
+    });
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_situate-backend"));
+        command
+            .env_clear()
+            .args(["--listen", "127.0.0.1:0"])
+            .env("SITUATE_SYNC_HOSTED_FILE", config.path())
+            .env("SITUATE_SYNC_CODE_KEY", "ab".repeat(32));
+        command
+    };
+    let fails = |command: &mut Command, expected: &str| {
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("situate-backend: {expected}\n")
+        );
+        let log = String::from_utf8(output.stdout).unwrap();
+        assert!(!log.contains("private-marker") && !log.contains("Owner"));
+    };
+    fs::write(config.path(), valid.to_string()).unwrap();
+    fails(&mut command(), "SITUATE_SYNC_DATABASE_URL is required");
+    fails(
+        command().env_remove("SITUATE_SYNC_CODE_KEY"),
+        "SITUATE_SYNC_CODE_KEY must contain 32 random bytes encoded as hex",
+    );
+    fails(
+        command().arg("--allow-local-http"),
+        "hosted mode cannot use local TLS or --allow-local-http",
+    );
+    for name in ["SITUATE_SYNC_LOCAL_MAIL", "SITUATE_SYNC_LOCAL_SMTP_FILE"] {
+        fails(
+            command().env(name, "1"),
+            "hosted mode cannot use local mail settings",
+        );
+    }
+    for (field, invalid) in [
+        ("trusted_peer", serde_json::json!("0.0.0.0")),
+        ("allowed_emails", serde_json::json!([])),
+        ("allowed_emails", serde_json::json!(["not-an-email"])),
+        ("unexpected", serde_json::json!("private-marker")),
+        ("smtp", serde_json::json!({})),
+    ] {
+        let mut data = valid.clone();
+        data[field] = invalid;
+        fs::write(config.path(), data.to_string()).unwrap();
+        fails(&mut command(), "invalid SITUATE_SYNC_HOSTED_FILE");
+    }
+}
+
+#[test]
 fn smtp_delivery_cannot_be_enabled_on_a_plaintext_listener() {
     let private = tempdir().unwrap();
     let config = private.path().join("relay.json");

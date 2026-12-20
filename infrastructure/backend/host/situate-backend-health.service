@@ -1,0 +1,10 @@
+[Unit]
+Description=Check backend readiness, storage and backup freshness
+After=docker.service
+OnFailure=situate-backup-alert.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/situate/backend-host.py monitor
+TimeoutStartSec=5min
+LimitCORE=0

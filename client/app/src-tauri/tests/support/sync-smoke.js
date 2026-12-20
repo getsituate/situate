@@ -51,7 +51,15 @@
     field.dispatchEvent(new Event("input", { bubbles: true }));
     return field;
   };
-  const fixture = (action, key) => invoke("smoke_sync", { action, key });
+  const fixture = (action, key) => {
+    const timeout =
+      window.syncSmokeHosted && action === "upgrade"
+        ? 630000
+        : window.syncSmokeHosted && action === "code"
+          ? 140000
+          : 10000;
+    return invoke("smoke_sync", { action, key }, { timeout });
+  };
   const signIn = async (
     creator,
     { accountPage = false, emailAction = "email", codeAction = "code" } = {},
@@ -92,7 +100,15 @@
       throw new Error("Account creation was offered before email verification");
     await mark("sign-in-verify");
     await click("Verify code");
-    if (creator) {
+    if (creator && window.syncSmokeHosted) {
+      await wait(
+        () =>
+          button("Create account") ||
+          !document.querySelector("dialog[open] .sync-sign-in"),
+        "Email verification did not finish",
+      );
+    }
+    if (creator && (!window.syncSmokeHosted || button("Create account"))) {
       await mark("sign-in-create");
       await click("Create account");
     }

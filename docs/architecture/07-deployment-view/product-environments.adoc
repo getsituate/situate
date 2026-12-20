@@ -78,5 +78,5 @@ A portable link:{architecture-repository-root}/docs/architecture/index.adoc#glos
 The native host separately associates requests with an authorized local session through a link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-runtime-workspace-binding[Runtime Workspace Binding].
 See link:{architecture-repository-root}/requirements/data/foundations.md#workspace-storage-and-history[storage and history], link:{architecture-repository-root}/requirements/data/foundations.md#initial-file-editor-delivery[write scope] and link:{architecture-repository-root}/docs/architecture/index.adoc#client-diagnostics[client diagnostics].
 
-See <<synchronization-service-deployment>> for the planned hosted database and <<synchronization-key-protocol-v1>> for device authorization and recovery. The AI Router topology and safe live-backup procedures remain open design topics.
+See <<synchronization-service-deployment>> for the private database and nightly backups and <<synchronization-key-protocol-v1>> for device authorization and recovery. The AI Router topology remains open.
 The deferred marketplace is planned for Situate Backend. Its storage and authorization design remain open; it is not a prerequisite for local plugin management.

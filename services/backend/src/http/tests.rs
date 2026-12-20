@@ -15,7 +15,12 @@ mod events;
 #[allow(dead_code)]
 #[path = "../../tests/support/postgres.rs"]
 mod fixture_database;
+mod hosted_access;
 mod reservations;
+
+fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Router {
+    account_router(state, None)
+}
 
 async fn sign_in(app: &Router, state: &AccountState<Inbox>, email: &str, device: u8) -> String {
     sign_in_with_hostname(app, state, email, device, None).await

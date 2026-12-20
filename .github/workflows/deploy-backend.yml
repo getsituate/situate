@@ -1,22 +1,107 @@
-name: Publish backend image
+name: Deploy backend
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        required: true
+        options: [rollout, rollback, bootstrap]
+        default: rollout
 
 permissions: {}
+
+concurrency:
+  group: backend-delivery
+  cancel-in-progress: false
 
 env:
   IMAGE: ghcr.io/getsituate/situate-backend
   PLATFORM: linux/amd64
+  BACKEND_ACTION: ${{ inputs.operation || 'rollout' }}
 
 jobs:
+  inventory:
+    if: >-
+      github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.workflow_sha == github.sha &&
+      github.run_attempt == 1 && vars.HOSTING_PRODUCTION_ENABLED == 'true' &&
+      vars.BACKEND_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 185
+    environment: hosting-production
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
+    outputs:
+      binding: ${{ steps.inventory.outputs.binding }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/pipeline-bootstrap.py
+      - run: node tools/wait-for-hosting.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: inventory
+        run: node infrastructure/backend/verify-target.mjs --inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_VOLUME_ID: ${{ vars.BACKEND_VOLUME_ID }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+
+  plan:
+    needs: inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: backend-production
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
+    outputs:
+      needed: ${{ steps.plan.outputs.needed }}
+      image: ${{ steps.plan.outputs.image }}
+      server: ${{ steps.plan.outputs.server }}
+      state: ${{ steps.plan.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/pipeline-bootstrap.py
+      - id: plan
+        run: python3 -B infrastructure/backend/deploy.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_VOLUME_ID: ${{ vars.BACKEND_VOLUME_ID }}
+          BACKEND_TARGET: ${{ secrets.BACKEND_TARGET }}
+          BACKEND_HOST_CA: ${{ secrets.BACKEND_HOST_CA }}
+          BACKEND_DEPLOY_KEY: ${{ secrets.BACKEND_DEPLOY_KEY }}
+      - run: node infrastructure/backend/verify-target.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_BINDING: ${{ needs.inventory.outputs.binding }}
+          BACKEND_VOLUME_ID: ${{ vars.BACKEND_VOLUME_ID }}
+          BACKEND_SERVER_HASH: ${{ steps.plan.outputs.server }}
+
   verify:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true' && inputs.operation != 'rollback'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       actions: read
       contents: read
+      packages: read
     outputs:
+      format: ${{ steps.image.outputs.format }}
       environment_id: ${{ steps.publication_policy.outputs.environment_id }}
       image_id: ${{ steps.image.outputs.image_id }}
       archive_sha256: ${{ steps.image.outputs.archive_sha256 }}
@@ -28,19 +113,19 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_SERVER_URL" != https://github.com ||
+          if [[ ( "$GITHUB_EVENT_NAME" != workflow_dispatch && "$GITHUB_EVENT_NAME" != push ) || "$GITHUB_SERVER_URL" != https://github.com ||
                 "$GITHUB_REPOSITORY" != getsituate/situate ||
                 "$GITHUB_REF" != refs/heads/main || "$REF_PROTECTED" != true ||
-                "$GITHUB_WORKFLOW_REF" != getsituate/situate/.github/workflows/publish-backend-image.yml@refs/heads/main ||
+                "$GITHUB_WORKFLOW_REF" != getsituate/situate/.github/workflows/deploy-backend.yml@refs/heads/main ||
                 ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ || "$GITHUB_SHA" != "$WORKFLOW_SHA" ]]; then
-            echo 'Dispatch this workflow from protected main in getsituate/situate.' >&2
+            echo 'Delivery requires protected main in getsituate/situate.' >&2
             exit 1
           fi
           python3 -c '
           import json, sys
           repo = json.load(sys.stdin)["repository"]
           if (repo["full_name"], repo["default_branch"]) != ("getsituate/situate", "main"):
-              sys.exit("The dispatch did not select the expected default branch.")
+              sys.exit("The event did not select the expected default branch.")
           ' < "$GITHUB_EVENT_PATH"
           gh api --hostname github.com repos/getsituate/situate/branches/main | python3 -c '
           import json, sys
@@ -64,16 +149,11 @@ jobs:
           environment_id="$(gh api --hostname github.com "$endpoint" | python3 -c '
           import json, sys
           environment = json.load(sys.stdin)
-          reviewers = [rule for rule in environment["protection_rules"] if rule["type"] == "required_reviewers"]
           policy = environment["deployment_branch_policy"]
           if (environment["name"] != "backend-image-publication"
               or type(environment["id"]) is not int or environment["id"] <= 0
-              or len(reviewers) != 1 or reviewers[0]["prevent_self_review"] is not True
-              or not isinstance(reviewers[0]["reviewers"], list) or not reviewers[0]["reviewers"]
-              or any(entry["type"] not in ("User", "Team") or type(entry["reviewer"]["id"]) is not int
-                     or entry["reviewer"]["id"] <= 0 for entry in reviewers[0]["reviewers"])
               or policy["protected_branches"] is not False or policy["custom_branch_policies"] is not True):
-              sys.exit("Configure the publication environment with required reviewers, no self-review, and selected branches.")
+              sys.exit("Configure the publication environment with selected branches.")
           print(environment["id"])
           ')"
           gh api --hostname github.com "$endpoint/deployment-branch-policies" | python3 -c '
@@ -99,8 +179,28 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
+      - name: Fetch the installed backend by digest
+        if: needs.plan.outputs.image != ''
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ needs.plan.outputs.image }}
+        shell: bash
+        run: |
+          [[ "$PREVIOUS" == "$IMAGE@"* && "${PREVIOUS#*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          DOCKER_CONFIG="$(mktemp -d)"
+          export DOCKER_CONFIG
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          docker pull --platform "$PLATFORM" "$PREVIOUS"
+          previous="$(docker image inspect --format '{{.Id}}' "$PREVIOUS")"
+          [[ "$previous" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'image_id=%s\n' "$previous" >> "$GITHUB_OUTPUT"
       - name: Build, smoke-test and save the image
         id: image
+        env:
+          PREVIOUS_ID: ${{ steps.previous.outputs.image_id }}
         shell: bash
         run: |
           tag="situate-backend-verified:$GITHUB_SHA"
@@ -113,6 +213,18 @@ jobs:
           image_id="${identity%% *}"
           [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ && "$identity" == "$image_id $PLATFORM $GITHUB_SHA" ]]
           bash services/backend/docker-smoke.sh --image "$image_id"
+          gateway="$(awk '/^    image: caddy@/ {print $2}' infrastructure/backend/host/compose.yaml)"
+          [[ "$gateway" =~ ^caddy@sha256:[0-9a-f]{64}$ ]]
+          docker pull --platform "$PLATFORM" "$gateway"
+          args=()
+          if [[ "$BACKEND_ACTION" == rollout ]]; then
+            [[ "$PREVIOUS_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+            args+=(--previous "$PREVIOUS_ID")
+          else
+            [[ "$BACKEND_ACTION" == bootstrap && -z "$PREVIOUS_ID" ]]
+          fi
+          python3 -B infrastructure/backend/hosted_smoke.py "$image_id" "${args[@]}" | tee "$RUNNER_TEMP/qualification"
+          printf 'format=%s\n' "$(tail -n 1 "$RUNNER_TEMP/qualification")" >> "$GITHUB_OUTPUT"
           docker image save --output "$archive" "$image_id"
           checksum="$(sha256sum "$archive")"
           printf 'image_id=%s\narchive_sha256=%s\n' "$image_id" "${checksum%% *}" >> "$GITHUB_OUTPUT"
@@ -138,11 +250,11 @@ jobs:
       packages: write
     outputs:
       image_ref: ${{ steps.publish.outputs.image_ref }}
+      receipt: ${{ steps.publish.outputs.receipt }}
     steps:
       - *publication_policy
-      - name: Verify the publication approval
+      - name: Verify the publication environment identity
         env:
-          GH_TOKEN: ${{ github.token }}
           VERIFIED_ENVIRONMENT_ID: ${{ needs.verify.outputs.environment_id }}
           ENVIRONMENT_ID: ${{ steps.publication_policy.outputs.environment_id }}
         shell: bash
@@ -151,16 +263,6 @@ jobs:
             echo 'The publication environment no longer matches the one verified before the build.' >&2
             exit 1
           fi
-          gh api --hostname github.com "repos/getsituate/situate/actions/runs/$GITHUB_RUN_ID/approvals" | python3 -c '
-          import json, sys
-          reviews = json.load(sys.stdin)
-          if not any(review["state"] == "approved" and type(review["user"]["id"]) is int
-                     and review["user"]["id"] > 0 and review["user"]["id"] != int(sys.argv[2])
-                     and any(type(env["id"]) is int and env["id"] == int(sys.argv[1])
-                             and env["name"] == "backend-image-publication" for env in review["environments"])
-                     for review in reviews):
-              sys.exit("No separate reviewer approval was recorded for this run and environment.")
-          ' "$ENVIRONMENT_ID" "$GITHUB_ACTOR_ID"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: backend-image-${{ github.run_id }}-${{ github.run_attempt }}
@@ -247,6 +349,8 @@ jobs:
           provenance["checks"] = ["cargo fmt", "cargo clippy", "cargo test", "Docker startup and store reuse"]
           print(json.dumps(provenance, indent=2))
           PY
+          checksum="$(sha256sum "$RUNNER_TEMP/backend-image-provenance.json")"
+          printf 'receipt=sha256:%s\n' "${checksum%% *}" >> "$GITHUB_OUTPUT"
           printf 'image_ref=%s\n' "$image_ref" >> "$GITHUB_OUTPUT"
           printf 'Image: %s\n\nSource: %s\n\nPlatform: %s\n' \
             "$image_ref" "$GITHUB_SHA" "$PLATFORM" >> "$GITHUB_STEP_SUMMARY"
@@ -255,3 +359,51 @@ jobs:
           name: backend-image-provenance-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/backend-image-provenance.json
           if-no-files-found: error
+
+  deploy:
+    needs: [inventory, plan, verify, publish]
+    if: >-
+      !cancelled() && needs.inventory.result == 'success' && needs.plan.result == 'success' &&
+      needs.plan.outputs.needed == 'true' &&
+      ((inputs.operation == 'rollback' && needs.verify.result == 'skipped' && needs.publish.result == 'skipped') ||
+       (inputs.operation != 'rollback' && needs.verify.result == 'success' && needs.publish.result == 'success')) &&
+      github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.workflow_sha == github.sha &&
+      github.run_attempt == 1 && vars.HOSTING_PRODUCTION_ENABLED == 'true' &&
+      vars.BACKEND_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: backend-production
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      packages: read
+    concurrency:
+      group: hosting-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/pipeline-bootstrap.py
+      - run: node infrastructure/backend/verify-target.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_BINDING: ${{ needs.inventory.outputs.binding }}
+          BACKEND_VOLUME_ID: ${{ vars.BACKEND_VOLUME_ID }}
+          BACKEND_SERVER_HASH: ${{ needs.plan.outputs.server }}
+      - run: python3 -B infrastructure/backend/deploy.py deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_VOLUME_ID: ${{ vars.BACKEND_VOLUME_ID }}
+          BACKEND_TARGET: ${{ secrets.BACKEND_TARGET }}
+          BACKEND_HOST_CA: ${{ secrets.BACKEND_HOST_CA }}
+          BACKEND_DEPLOY_KEY: ${{ secrets.BACKEND_DEPLOY_KEY }}
+          BACKEND_STATE: ${{ needs.plan.outputs.state }}
+          BACKEND_IMAGE: ${{ needs.publish.outputs.image_ref }}
+          BACKEND_RECEIPT_SHA256: ${{ needs.publish.outputs.receipt }}
+          BACKEND_IMAGE_ID: ${{ needs.verify.outputs.image_id }}
+          BACKEND_FORMAT: ${{ needs.verify.outputs.format }}

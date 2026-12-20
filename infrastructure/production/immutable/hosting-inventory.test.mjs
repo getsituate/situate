@@ -39,7 +39,7 @@ function server(id, revision, { ipv4, network, imageId, protection = true }) {
   };
 }
 
-function cloud() {
+function cloud(withBackend = false) {
   const writes = [];
   const routes = ["192.0.2.10", "2001:0db8:10:0000::1"];
   const hosts = [
@@ -51,11 +51,15 @@ function cloud() {
   ];
   const volume = {
     id: 21,
+    location: { name: "nbg1" },
     server: 10,
     labels: managed,
     name: "getsituate-publication-live",
     protection: { delete: true },
   };
+  const backend = { ...volume, id: 22, name: "getsituate-backend-live" };
+  const volumes = withBackend ? [backend, volume] : [volume];
+  hosts[0].volumes = volumes.map(({ id }) => id);
   const data = { active: [], fail: null, wrongStage: false };
   const api = {
     async get(path) {
@@ -92,8 +96,7 @@ function cloud() {
           },
         };
       if (path === "servers?per_page=50") return { servers: hosts };
-      if (path === "volumes?per_page=50") return { volumes: [volume] };
-      if (path === "volumes/21") return { volume };
+      if (path === "volumes?per_page=50") return { volumes };
       if (path === "servers/11") return { server: hosts[1] };
       if (path === "images/99")
         return {
@@ -154,17 +157,27 @@ function cloud() {
         );
         hosts[0].protection = { ...body };
         data.afterUnlock?.();
-      } else if (path === "volumes/21/actions/detach") volume.server = null;
-      else if (path === "volumes/21/actions/attach")
-        volume.server = body.server;
-      else if (path === `${A}/actions/set_records`)
+      } else if (path.startsWith("volumes/")) {
+        const target = volumes.find(
+          (v) =>
+            path ===
+            `volumes/${v.id}/actions/${body.server ? "attach" : "detach"}`,
+        );
+        target.server = body.server ?? null;
+        for (const host of hosts) {
+          host.volumes = volumes
+            .filter((v) => v.server === host.id)
+            .map((v) => v.id);
+        }
+        data.afterMove?.();
+      } else if (path === `${A}/actions/set_records`)
         routes[0] = body.records[0].value;
       else if (path === `${AAAA}/actions/set_records`)
         routes[1] = body.records[0].value;
       else assert.fail(`Unexpected POST ${path}`);
     },
   };
-  return { api, data, hosts, routes, volume, writes };
+  return { api, data, hosts, routes, volume, backend, volumes, writes };
 }
 
 const receipt = {
@@ -197,17 +210,25 @@ test("read-only discovery binds both apex addresses to the protected volume and 
   assert.deepEqual(writes, []);
 });
 
-async function switched() {
-  const fixture = cloud();
+async function staged(withBackend = false) {
+  const fixture = cloud(withBackend);
   const { api } = fixture;
-  const previous = (await discoverProduction(api)).host;
+  const previous = (
+    await discoverProduction(api, withBackend ? "22" : undefined)
+  ).host;
   const handoff = productionHandoff(api, previous);
   const candidate = await handoff.stage(receipt);
+  return { ...fixture, handoff, previous, candidate };
+}
+
+async function switched(withBackend = false) {
+  const fixture = await staged(withBackend);
+  const { handoff, candidate } = fixture;
   await handoff.detach();
   await handoff.attach(candidate);
   await handoff.route(candidate);
   await handoff.verify(candidate);
-  return { ...fixture, handoff, previous, candidate };
+  return fixture;
 }
 
 test("a verified handoff deletes only the detached predecessor and leaves the next deployment ready", async () => {
@@ -238,6 +259,88 @@ test("a verified handoff deletes only the detached predecessor and leaves the ne
   assert.deepEqual(writes[6][1], { delete: false, rebuild: false });
   assert.equal(hosts[0].protection.delete, true);
   assert.deepEqual((await discoverProduction(api)).host, candidate);
+});
+
+test("a detached backend store cannot silently revert to publication-only hosting", async () => {
+  const { api, backend, hosts, writes } = cloud(true);
+  hosts[0].volumes = [21];
+  backend.server = null;
+  await assert.rejects(discoverProduction(api), /backend volume/);
+  await assert.rejects(discoverProduction(api, "22"), /backend volume/);
+  assert.deepEqual(writes, []);
+});
+
+test("only the configured, protected backend volume may accompany publication", async () => {
+  await assert.rejects(discoverProduction(cloud().api, "22"));
+  const { api, volumes, hosts } = cloud(true);
+  for (const id of [undefined, "21", "23", "022", "22 ", "22;true"])
+    await assert.rejects(discoverProduction(api, id));
+  for (const change of [
+    { server: null },
+    { server: 20 },
+    { protection: { delete: false } },
+    { location: { name: "hel1" } },
+    { labels: {} },
+    { name: "foreign" },
+  ]) {
+    const fixture = cloud(true);
+    Object.assign(fixture.backend, change);
+    await assert.rejects(discoverProduction(fixture.api, "22"));
+    assert.deepEqual(fixture.writes, []);
+  }
+  hosts[0].volumes.push(23);
+  await assert.rejects(discoverProduction(api, "22"));
+  volumes.push({ ...volumes[0], id: 23 });
+  await assert.rejects(discoverProduction(api, "22"));
+});
+
+test("both volumes move without automount before DNS and survive retirement", async () => {
+  const { api, handoff, previous, candidate, writes } = await switched(true);
+  for (const host of [previous, candidate]) {
+    assert.equal(host.volumeId, "21");
+    assert.equal(host.backendVolumeId, "22");
+  }
+  assert.deepEqual(writes.slice(2, 6), [
+    ["volumes/21/actions/detach", {}],
+    ["volumes/22/actions/detach", {}],
+    ["volumes/21/actions/attach", { server: 11, automount: false }],
+    ["volumes/22/actions/attach", { server: 11, automount: false }],
+  ]);
+  await handoff.retire(candidate, () => {});
+  assert.deepEqual((await discoverProduction(api, "22")).host, candidate);
+});
+
+test("interrupted transfers cannot advance, retry the partial step or start a fresh run", async () => {
+  for (const action of ["detach", "attach"]) {
+    const { api, data, handoff, candidate, writes } = await staged(true);
+    if (action === "attach") await handoff.detach();
+    data.fail = `volumes/22/actions/${action}`;
+    await assert.rejects(handoff[action](candidate), /Unacknowledged/);
+    const count = writes.length;
+    await assert.rejects(handoff[action](candidate));
+    await assert.rejects(handoff.route(candidate));
+    await assert.rejects(
+      discoverProduction(api, "22"),
+      /one production generation/,
+    );
+    assert.equal(writes.length, count);
+  }
+});
+
+test("stale ownership between operations blocks the next mutation", async () => {
+  const partial = await staged(true);
+  partial.data.afterMove = () => {
+    partial.backend.server = null;
+  };
+  await assert.rejects(partial.handoff.detach());
+  assert.equal(partial.writes.length, 3);
+
+  const live = await switched(true);
+  live.data.afterUnlock = () => {
+    live.backend.server = null;
+  };
+  await assert.rejects(live.handoff.retire(live.candidate, () => {}));
+  assert.equal(live.writes.at(-1)[0], "servers/10/actions/change_protection");
 });
 
 test("a fresh run cannot adopt a leftover host for deletion", async () => {
@@ -312,7 +415,10 @@ test("a deletion acknowledgement alone cannot confirm retirement", async () => {
 test("a divergent image, attachment or partial DNS switch cannot authorize the next step", async () => {
   const { api, data, routes, volume, writes } = cloud();
   const handoff = productionHandoff(api, (await discoverProduction(api)).host);
-  await assert.rejects(handoff.attach({ serverId: "11" }), /changed before/);
+  await assert.rejects(
+    handoff.attach({ serverId: "11" }),
+    /staged by this handoff/,
+  );
   assert.deepEqual(writes, []);
   const candidate = await handoff.stage(receipt);
   await handoff.detach();

@@ -5,6 +5,7 @@ on:
     workflows:
       - Dependency monitoring
       - Deploy architecture
+      - Deploy backend
       - Deploy hosting
       - Deploy website
       - Diagnostics

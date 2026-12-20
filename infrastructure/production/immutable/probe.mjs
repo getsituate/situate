@@ -5,6 +5,7 @@ import { BlockList, isIP } from "node:net";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { childEnvironment, configuration } from "../../website/config.mjs";
+import { requireAttachments, requireVolume } from "./hosting-inventory.mjs";
 
 const apex = "getsituate.com";
 const id = /^[1-9][0-9]{0,14}$/;
@@ -104,16 +105,25 @@ export async function observeHost(expected, { token, fetcher = fetch } = {}) {
       expected.ipv6,
       "ipv6",
     ), "Server addresses are missing or unexpected.");
-  if (expected.volumeId !== undefined) {
-    require(id.test(expected.volumeId), "Invalid volume identity.");
-    const { volume } = await get(
-      token,
-      `volumes/${expected.volumeId}`,
-      fetcher,
+  const ids = [];
+  if (expected.volumeId !== undefined) ids.push(expected.volumeId);
+  if (expected.backendVolumeId !== undefined) {
+    require(ids.length === 1 &&
+      expected.backendVolumeId !==
+        expected.volumeId, "Expected distinct publication and backend volumes.");
+    ids.push(expected.backendVolumeId);
+  }
+  requireAttachments(server, ids);
+  for (const [index, volumeId] of ids.entries()) {
+    require(typeof volumeId === "string" &&
+      id.test(volumeId), "Invalid volume identity.");
+    const { volume } = await get(token, `volumes/${volumeId}`, fetcher);
+    requireVolume(
+      volume,
+      volumeId,
+      index === 0 ? "publication" : "backend",
+      server.id,
     );
-    require(String(volume?.id) === expected.volumeId &&
-      String(volume.server) ===
-        expected.serverId, "The expected volume is not attached to this server.");
   }
   return { ipv4, ipv6: expected.ipv6 };
 }

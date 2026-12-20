@@ -108,14 +108,14 @@ export function checkTls(port, der) {
         port,
         path: "/readyz",
         ca,
+        rejectUnauthorized: true,
         agent: false,
         signal: AbortSignal.timeout(5000),
       },
       (response) => {
         response.resume();
         if (response.statusCode === 200) resolve();
-        else
-          reject(new Error("Disposable synchronization service is not ready."));
+        else reject(new Error("Synchronization service is not ready."));
       },
     );
     request.once("error", reject);
@@ -137,7 +137,8 @@ export async function createSyncProfile(isolated, step, api, mail, sync) {
       mailPort: mail.port,
       ca: sync.ca,
       namespace: sync.namespace,
-      email: `workspace-${isolated.owner}@example.test`,
+      email: sync.email ?? `workspace-${isolated.owner}@example.test`,
+      hostedToken: sync.hostedToken,
     }),
   );
   return directory;

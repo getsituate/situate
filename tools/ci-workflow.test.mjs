@@ -266,12 +266,7 @@ test("workflow Action updates retain the allowlist and require full commit SHAs"
 test("workflows use the shared CLI and pinned actions", () => {
   assert.deepEqual(
     readdirSync(new URL("../.github/workflows/", import.meta.url)).sort(),
-    [
-      ...pipelineWorkflows,
-      "notify-slack",
-      "slack-notify",
-      "publish-backend-image",
-    ]
+    [...pipelineWorkflows, "notify-slack", "slack-notify", "deploy-backend"]
       .map((name) => `${name}.yml`)
       .sort(),
   );
@@ -919,9 +914,62 @@ test("hosting CD uses the provider from the protected production environment", (
   );
 });
 
+test("backend delivery serializes with hosting and verifies the target before delivery", () => {
+  const workflow = read("deploy-backend");
+  const body = job(workflow, "deploy");
+  assert.match(workflow, /^on:\n {2}push:\n {4}branches: \[main\]/m);
+  assert.doesNotMatch(workflow, /^ {2}(workflow_run|pull_request):|paths:/m);
+  assert.match(workflow, /group: backend-delivery\s+cancel-in-progress: false/);
+  assert.match(
+    workflow,
+    /BACKEND_ACTION: \$\{\{ inputs.operation \|\| 'rollout' \}\}/,
+  );
+  const plan = job(workflow, "plan");
+  assert.match(plan, /needs: inventory/);
+  assert.match(plan, /backend\/deploy\.py plan[\s\S]*verify-target\.mjs/);
+  assert.doesNotMatch(plan, /: write|secrets\.HCLOUD_TOKEN/);
+  const inventory = job(workflow, "inventory");
+  for (const step of [inventory, body]) {
+    assert.match(step, /github\.ref == 'refs\/heads\/main'/);
+    assert.match(step, /github\.ref_protected/);
+    assert.match(step, /vars\.BACKEND_DEPLOY_ENABLED == 'true'/);
+    assert.match(step, /deployments: read/);
+  }
+  assert.match(inventory, /environment: hosting-production/);
+  assert.match(inventory, /verify-target\.mjs --inventory/);
+  assert.deepEqual(inventory.match(/secrets\.\w+/g), ["secrets.HCLOUD_TOKEN"]);
+  assert.doesNotMatch(inventory, /: write|backend\/deploy\.py/);
+  assert.match(body, /needs: \[inventory, plan, verify, publish\]/);
+  assert.match(body, /needs\.plan\.outputs\.needed == 'true'/);
+  assert.match(
+    body,
+    /needs\.verify\.result == 'success' && needs\.publish\.result == 'success'/,
+  );
+  assert.match(
+    body,
+    /inputs\.operation == 'rollback' && needs\.verify\.result == 'skipped' && needs\.publish\.result == 'skipped'/,
+  );
+  for (const field of [
+    "plan.outputs.state",
+    "verify.outputs.format",
+    "publish.outputs.receipt",
+    "publish.outputs.image_ref",
+  ])
+    assert.ok(body.includes("needs." + field));
+  assert.match(body, /needs\.inventory\.outputs\.binding/);
+  assert.match(body, /environment: backend-production/);
+  assert.doesNotMatch(body, /: write|secrets\.HOSTING_|secrets\.HCLOUD_TOKEN/);
+  for (const step of [body, job(read("deploy-hosting"), "production")]) {
+    assert.match(step, /group: hosting-production\s+cancel-in-progress: false/);
+    assert.match(step, /vars\.BACKEND_VOLUME_ID/);
+  }
+  assert.match(body, /verify-target\.mjs[\s\S]+backend\/deploy\.py/);
+});
+
 test("hosting waiters can read producer runs without production write permissions", () => {
   for (const [workflow, id] of [
     ["deploy-website", "website"],
+    ["deploy-backend", "inventory"],
     ["release-macos", "hosting-ready"],
   ]) {
     const body = job(read(workflow), id);
@@ -960,6 +1008,7 @@ test("the Slack failure notifier observes repository workflows on main", () => {
     Array.from(sources.matchAll(/^ {6}- (.+)$/gm), ([, name]) => name).sort(),
     [
       ...pipelineWorkflows.map((name) => read(name).match(/^name: (.+)$/m)[1]),
+      read("deploy-backend").match(/^name: (.+)$/m)[1],
       "Dependabot Updates",
     ].sort(),
   );

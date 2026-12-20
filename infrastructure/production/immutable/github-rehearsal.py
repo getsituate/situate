@@ -270,7 +270,7 @@ cd "$HOME/build"
 sudo -n systemctl mask --now apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service
 sudo -n apt-get -qq update
 sudo -n apt-get -y -qq purge snapd
-sudo -n apt-get -y -qq --no-install-recommends --download-only install docker.io docker-compose-v2
+sudo -n apt-get -y -qq --no-install-recommends --download-only install docker.io docker-compose-v2 age python3-boto3
 mkdir -m700 inputs
 cp /var/cache/apt/archives/*.deb inputs/
 dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${Version}\n' > base.tsv
@@ -285,8 +285,9 @@ assert packages
 for deb in packages:
     def field(name):
         return subprocess.check_output(['dpkg-deb', '-f', str(deb), name], text=True).strip()
-    assert field('Multi-Arch') != 'same'
     package = field('Package')
+    if field('Multi-Arch') == 'same':
+        package += ':' + field('Architecture')
     rows[package] = f'ii \t{package}\t{field("Version")}'
 Path('expected.tsv').write_text('\n'.join(rows.values()) + '\n')
 PY
@@ -336,7 +337,11 @@ def snapshot(cloud, work, revision, firewall, operator_key, operator):
     retry(lambda: builder.ssh('true'), 'pinned builder SSH')
     builder.ssh('cloud-init status --wait >/dev/null; rc=$?; { [ "$rc" = 0 ] || [ "$rc" = 2 ]; } && sudo -n passwd -l root >/dev/null')
     archive = run(['git', 'archive', revision, 'infrastructure/production/immutable',
-                   'infrastructure/production/docker/nginx.conf', 'infrastructure/releases/remote.py']).stdout
+                   'infrastructure/production/docker/nginx.conf', 'infrastructure/releases/remote.py',
+                   'infrastructure/backend/host', 'infrastructure/backend/backend-host.py',
+                   'infrastructure/backend/preflight.py', 'infrastructure/backend/backup.py',
+                   'infrastructure/backend/situate-backup.timer', 'infrastructure/backend/situate-backup.service',
+                   'infrastructure/backend/situate-backup-alert.service', 'services/backend/src/catalog.sql']).stdout
     builder.ssh('mkdir -m700 "$HOME/build" && tar -xf - -C "$HOME/build"', archive)
     print('Bake Ubuntu packages and container images.', flush=True)
     builder.ssh(f'bash -s -- {revision} {BASE_IMAGE}', BAKE_PREP.encode(), seconds=480)

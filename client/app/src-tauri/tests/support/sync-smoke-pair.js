@@ -28,6 +28,7 @@ window.syncSmokePair = (() => {
   const mergedGate = publisherEdit.replace("at six", "at eight");
   const originalTask = "schedule.md";
   const publisherTask = "review-plan.md";
+  const hosted = window.syncSmokeHosted;
   const primaryTask = "garden-plan.md";
   const conflictCopy = "garden-plan (Conflict copy).md";
   const originalId = "83901d28-121a-4f08-a0c5-406aad7c7c17";
@@ -624,7 +625,7 @@ window.syncSmokePair = (() => {
         if (probe) window.fetch = send;
       }
     };
-    const denied = await review("deniedOffer", 125000);
+    const denied = await review("deniedOffer", hosted ? 260000 : 125000);
     await mark("approver-await-denial");
     const grantSent = "Approval sent. Finish connecting on the other device.";
     const status = (dialog) => displayed("[role=status]", dialog);
@@ -662,7 +663,10 @@ window.syncSmokePair = (() => {
     }
 
     await mark("await-new-file-from-restored-copy");
-    const anchor = await channel.take("restoredUpload", 90000);
+    const anchor = await channel.take(
+      "restoredUpload",
+      hosted ? 750000 : 90000,
+    );
     await mark("integrate-new-file-from-restored-copy");
     let observedPhase;
     let lastFileCheck = beforeRestored.lastIntegratedAt;
@@ -697,12 +701,12 @@ window.syncSmokePair = (() => {
     await mark("verified-restored-file-on-publisher");
     await channel.publish("restoredReceived");
 
-    if (await channel.request("reconnectOnly")) {
-      await channel.take("binding");
+    if (hosted || (await channel.request("reconnectOnly"))) {
+      if (!hosted) await channel.take("binding");
       await publishFile(scope, "continued.md", afterResolution, mark);
       await mark("file-published-by-background-sync");
       await channel.publish("continued");
-      await publisherReconnect(scope, channel, mark);
+      if (!hosted) await publisherReconnect(scope, channel, mark);
       return;
     }
 
@@ -1019,9 +1023,18 @@ window.syncSmokePair = (() => {
   }) {
     const channel = wire(fixture);
     await mark("await-publisher-references");
-    const [copy, device] = (await channel.take("references", 75000)).split(":");
+    const [copy, device] = (
+      await channel.take("references", hosted ? 210000 : 75000)
+    ).split(":");
     const workspaceName = "Garden";
     const deviceName = await fixture("hostname");
+    if (hosted) {
+      // The service shares a one-minute resend limit across both profiles.
+      await mark("wait-for-sign-in-cooldown");
+      await new Promise((resolve) => {
+        setTimeout(resolve, 61000);
+      });
+    }
     await openCatalog();
     const catalogCopy = await wait(
       () =>
@@ -1122,6 +1135,7 @@ window.syncSmokePair = (() => {
     await click("Codes match");
     const downloadStart = performance.now();
     await download("Paired garden");
+    if (hosted) return;
     if (aging?.chats)
       await mark(
         `aging-download-chooser-ms-${Math.round(performance.now() - downloadStart)}`,
@@ -1574,6 +1588,11 @@ window.syncSmokePair = (() => {
       );
       await edit(scope, restoredNotePath, "Seed");
       await edit(scope, restoredNotePath, restoredNote);
+      if (hosted) {
+        await read(scope, restoredNotePath, restoredNote);
+        await mark("await-backend-upgrade");
+        require((await fixture("upgrade")) === "ready");
+      }
       require((await fixture("capturePolls", "arm")) === "armed");
       await channel.publish("restoredOnline");
       await mark("poll-open-workspace-during-capture");
@@ -1622,6 +1641,24 @@ window.syncSmokePair = (() => {
       );
       await mark("await-original-client-file-integration");
       await channel.take("restoredReceived", 95000);
+      if (hosted) {
+        await mark("await-publisher-reply");
+        await channel.take("continued", 95000);
+        await wait(
+          async () => {
+            const result = await file(scope, "read", "continued.md");
+            return (
+              result.status === "ok" &&
+              result.document.version.text === afterResolution
+            );
+          },
+          "The publisher's reply did not reach the restored workspace",
+          { timeout: 90000, interval: 300 },
+        );
+        await quiet(sync);
+        await invoke("finish_smoke_test", { error: null });
+        return;
+      }
       await verifyDeviceActivation(scope, false);
       await channel.publish("binding", installed.bindingId);
       close();

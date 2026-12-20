@@ -1,0 +1,11 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-backend-dumps",
+      "Status": "Enabled",
+      "Prefix": "backend/",
+      "Expiration": { "Days": 7 },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 1 }
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+[[adr-0037]]
+= ADR-0037: Back up the hosted backend database
+:lang: en
+
+Status:: Accepted; replaces only the no-backup provision of <<adr-0032>>.
+Date:: 2026-12-20
+
+== Context
+
+Keeping PostgreSQL on a separate volume protects it during container and host replacement, but not against volume loss or accidental deletion.
+https://docs.hetzner.com/cloud/volumes/overview/[Hetzner server backups and snapshots] exclude attached volumes.
+A copy of live database files without a PostgreSQL backup protocol may be inconsistent.
+
+== Decision
+
+Take one consistent logical dump of the hosted database each night.
+Encrypt the stream to an operator-held recovery identity before uploading it to a private EU bucket in Hetzner Object Storage.
+Expire objects after seven days.
+Keep the private identity off the serving host and out of the bucket.
+
+A full dump includes account and authorization state as well as encrypted publications.
+It does not give the operator the workspace keys.
+A physical base backup with continuous WAL archiving could recover more recent writes, but requires managing and testing a continuous archive.
+The pilot accepts the gap between successful daily dumps.
+
+== Consequences
+
+The interval is not a recovery guarantee. Repeated failures can outlast the retention period.
+A deletion can remain in older dumps until expiry.
+A restored database can reintroduce revoked sessions, old recovery attachments or deleted copies and omit later publications.
+Restore only in isolation. Keep traffic closed unless independent evidence establishes a safe current state.
+Never restore a database as part of an image rollback.
+
+See <<synchronization-service-deployment>> for the operational boundary and restore rehearsal.

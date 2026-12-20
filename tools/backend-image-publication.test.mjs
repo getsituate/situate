@@ -13,9 +13,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { planPaths } from "./pipeline-plan.mjs";
 
-const path = ".github/workflows/publish-backend-image.yml";
+const path = ".github/workflows/deploy-backend.yml";
 const workflow = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const [verify, publish] = workflow.split(/^ {2}publish:$/m);
+const [, verify, publish] = workflow.split(/^ {2}(?:verify|publish|deploy):$/m);
 const source = "a".repeat(40);
 const imageId = `sha256:${"b".repeat(64)}`;
 const image = "ghcr.io/getsituate/situate-backend";
@@ -54,11 +54,11 @@ function fixture(t) {
   const env = {
     IMAGE: image,
     PLATFORM: "linux/amd64",
-    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_EVENT_NAME: "push",
     GITHUB_REPOSITORY: "getsituate/situate",
     GITHUB_REF: "refs/heads/main",
     GITHUB_WORKFLOW_REF:
-      "getsituate/situate/.github/workflows/publish-backend-image.yml@refs/heads/main",
+      "getsituate/situate/.github/workflows/deploy-backend.yml@refs/heads/main",
     GITHUB_SHA: source,
     REF_PROTECTED: "true",
     WORKFLOW_SHA: source,
@@ -98,28 +98,33 @@ const gh = `gh() {
       [[ -n "$PROTECTION" ]] && printf '%s' "$PROTECTION";;
     'api --hostname github.com repos/getsituate/situate/environments/backend-image-publication/deployment-branch-policies')
       [[ -n "$POLICIES" ]] && printf '%s' "$POLICIES";;
-    'api --hostname github.com repos/getsituate/situate/actions/runs/123/approvals')
-      [[ -n "$REVIEWS" ]] && printf '%s' "$REVIEWS";;
     *) return 99;;
   esac
 }`;
 
-test("publication is manual, approval-gated and separate from macOS delivery", () => {
-  assert.match(workflow, /^on:\n {2}workflow_dispatch:\n\npermissions: \{\}$/m);
+test("protected main automatically tests, publishes and deploys in one run", () => {
+  assert.match(
+    workflow,
+    /^on:\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:/m,
+  );
+  assert.doesNotMatch(
+    workflow,
+    /approvals|required_reviewers|BACKEND_REVIEW|BACKEND_PUBLICATION/,
+  );
   assert.doesNotMatch(
     verify,
-    /packages:|docker (login|image push)|environment:/,
+    /packages: write|docker (?:image )?push|environment:/,
   );
+  assert.match(verify, /packages: read/);
   assert.match(
     verify,
-    /^ {4}permissions:\n {6}actions: read\n {6}contents: read$/m,
+    /needs\.plan\.outputs\.needed == 'true' && inputs\.operation != 'rollback'/,
   );
   assert.match(publish, /^ {4}needs: verify$/m);
-  assert.doesNotMatch(workflow, /vars\./);
   assert.match(verify, /&publication_policy[\s\S]*actions\/checkout/);
   assert.match(
     publish,
-    /\*publication_policy[\s\S]*Verify the publication approval[\s\S]*actions\/download-artifact/,
+    /\*publication_policy[\s\S]*Verify the publication environment identity[\s\S]*actions\/download-artifact/,
   );
   assert.match(
     publish,
@@ -150,7 +155,7 @@ test("publication is manual, approval-gated and separate from macOS delivery", (
 });
 
 test(
-  "source selection refuses stale, unprotected and forged dispatches",
+  "source selection refuses stale, unprotected and forged events",
   { skip: !shellAvailable },
   (t) => {
     const { env } = fixture(t);
@@ -158,8 +163,9 @@ test(
       run("Validate source", { ...env, ...overrides }, gh);
     const valid = check();
     assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(check({ GITHUB_EVENT_NAME: "workflow_dispatch" }).status, 0);
     for (const invalid of [
-      { GITHUB_EVENT_NAME: "push" },
+      { GITHUB_EVENT_NAME: "pull_request" },
       { GITHUB_SERVER_URL: "https://github.example.com" },
       { GITHUB_REPOSITORY: "fork/situate" },
       { GITHUB_REF: "refs/tags/main" },
@@ -181,15 +187,10 @@ test(
   { skip: !shellAvailable },
   (t) => {
     const { env, output } = fixture(t);
-    const reviewer = {
-      type: "required_reviewers",
-      prevent_self_review: true,
-      reviewers: [{ type: "Team", reviewer: { id: 8 } }],
-    };
     const environment = {
       id: 42,
       name: "backend-image-publication",
-      protection_rules: [reviewer],
+      protection_rules: [{ type: "branch_policy" }],
       deployment_branch_policy: {
         protected_branches: false,
         custom_branch_policies: true,
@@ -212,19 +213,6 @@ test(
     for (const invalid of [
       { PROTECTION: "", PUBLICATION_ENABLED: "true" },
       { PROTECTION: JSON.stringify({ ...environment, name: "other" }) },
-      { PROTECTION: JSON.stringify({ ...environment, protection_rules: [] }) },
-      {
-        PROTECTION: JSON.stringify({
-          ...environment,
-          protection_rules: [{ ...reviewer, reviewers: [] }],
-        }),
-      },
-      {
-        PROTECTION: JSON.stringify({
-          ...environment,
-          protection_rules: [{ ...reviewer, prevent_self_review: false }],
-        }),
-      },
       {
         PROTECTION: JSON.stringify({
           ...environment,
@@ -251,45 +239,49 @@ test(
 );
 
 test(
-  "publisher requires a separate approval for the original environment",
+  "publication requires the original main-only environment",
   { skip: !shellAvailable },
   (t) => {
     const { env } = fixture(t);
-    const approval = {
-      state: "approved",
-      user: { id: 18 },
-      environments: [{ id: 42, name: "backend-image-publication" }],
-    };
-    const check = (overrides = {}) =>
+    const check = (id) =>
+      run("Verify the publication environment identity", {
+        ...env,
+        VERIFIED_ENVIRONMENT_ID: "42",
+        ENVIRONMENT_ID: id,
+      });
+    assert.equal(check("42").status, 0);
+    for (const id of ["41", ""]) assert.notEqual(check(id).status, 0);
+  },
+);
+
+test(
+  "upgrade rehearsal fetches only the installed package by digest",
+  { skip: !shellAvailable },
+  (t) => {
+    const { env, output } = fixture(t);
+    const ref = `${image}@sha256:${"f".repeat(64)}`;
+    const fetch = (previous) =>
       run(
-        "Verify the publication approval",
-        {
-          ...env,
-          VERIFIED_ENVIRONMENT_ID: "42",
-          ENVIRONMENT_ID: "42",
-          REVIEWS: JSON.stringify([approval]),
-          ...overrides,
-        },
-        gh,
+        "Fetch the installed backend by digest",
+        { ...env, PREVIOUS: previous, EXPECTED: ref, TEST_ID: imageId },
+        `docker() {
+        case "$1 $2" in
+          'login ghcr.io') [[ $(cat) == fixture-token ]];;
+          'pull --platform') [[ "$3" == linux/amd64 && "$4" == "$EXPECTED" && -z "\${GH_TOKEN+x}" ]];;
+          'image inspect') [[ "$5" == "$EXPECTED" ]] && printf '%s' "$TEST_ID";;
+          *) return 99;;
+        esac
+      }`,
       );
     for (const invalid of [
-      { VERIFIED_ENVIRONMENT_ID: "41" },
-      { REVIEWS: "" },
-      { REVIEWS: "[]" },
-      { REVIEWS: JSON.stringify([{ ...approval, state: "pending" }]) },
-      { REVIEWS: JSON.stringify([{ ...approval, user: { id: 17 } }]) },
-      {
-        REVIEWS: JSON.stringify([
-          {
-            ...approval,
-            environments: [{ id: 43, name: "backend-image-publication" }],
-          },
-        ]),
-      },
+      "",
+      image + ":latest",
+      ref.replace("getsituate", "other"),
     ])
-      assert.notEqual(check(invalid).status, 0, JSON.stringify(invalid));
-    const valid = check();
-    assert.equal(valid.status, 0, valid.stderr);
+      assert.notEqual(fetch(invalid).status, 0);
+    const result = fetch(ref);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(output, "utf8"), `image_id=${imageId}\n`);
   },
 );
 
@@ -300,23 +292,52 @@ test(
     const { scratch, output, env } = fixture(t);
     const build = `git() { [[ "$*" == "archive $GITHUB_SHA:services/backend" ]]; }
   bash() { [[ "$*" == "services/backend/docker-smoke.sh --image $TEST_ID" ]] && touch "$RUNNER_TEMP/smoked"; }
+  awk() { printf 'caddy@sha256:%064d' 0; }
+  python3() {
+    local expected="-B infrastructure/backend/hosted_smoke.py $TEST_ID"
+    if [[ "$BACKEND_ACTION" == rollout ]]; then expected+=" --previous $PREVIOUS_ID"; fi
+    [[ "$*" == "$expected" ]] || return 99
+    touch "$RUNNER_TEMP/hosted"
+    printf 'Passed.\\n{"postgres_version_num":170012}\\n'
+  }
   docker() {
     case "$1 $2" in
+      'pull --platform') [[ "$3" == "linux/amd64" && "$4" == caddy@sha256:* ]];;
       'buildx build') [[ "$*" == *' --platform linux/amd64 --load '* ]];;
       'image inspect') printf '%s' "$TEST_IDENTITY";;
-      'image save') [[ "$5" == "$TEST_ID" && -f "$RUNNER_TEMP/smoked" ]] && printf archive > "$4";;
+      'image save') [[ "$5" == "$TEST_ID" && -f "$RUNNER_TEMP/smoked" && -f "$RUNNER_TEMP/hosted" ]] && printf archive > "$4";;
       *) return 99;;
     esac
   }`;
+    const first = (action) =>
+      run(
+        "Build, smoke-test and save the image",
+        {
+          ...env,
+          GITHUB_OUTPUT: join(scratch, "first"),
+          TEST_ID: imageId,
+          BACKEND_ACTION: action,
+          PREVIOUS_ID: "",
+        },
+        build,
+      );
+    assert.notEqual(first("rollout").status, 0);
+    assert.notEqual(first("rollback").status, 0);
+    assert.equal(first("bootstrap").status, 0);
     const built = run(
       "Build, smoke-test and save the image",
-      { ...env, TEST_ID: imageId },
+      {
+        ...env,
+        TEST_ID: imageId,
+        BACKEND_ACTION: "rollout",
+        PREVIOUS_ID: `sha256:${"e".repeat(64)}`,
+      },
       build,
     );
     assert.equal(built.status, 0, built.stderr);
     assert.equal(
       readFileSync(output, "utf8"),
-      `image_id=${imageId}\narchive_sha256=${hash("archive")}\n`,
+      `format={"postgres_version_num":170012}\nimage_id=${imageId}\narchive_sha256=${hash("archive")}\n`,
     );
     mkdirSync(join(scratch, "backend-image"));
     const archive = join(scratch, "backend-image", "backend-image.tar");
@@ -435,10 +456,13 @@ test(
     assert.ok(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8").includes(tag));
     const result = check();
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(readFileSync(output, "utf8"), `image_ref=${reference}\n`);
     const provenance = readFileSync(
       join(scratch, "backend-image-provenance.json"),
       "utf8",
+    );
+    assert.equal(
+      readFileSync(output, "utf8"),
+      `receipt=sha256:${hash(provenance)}\nimage_ref=${reference}\n`,
     );
     assert.doesNotMatch(provenance, /fixture-token/);
     const { source_sha, platform, image_ref, image_id } =

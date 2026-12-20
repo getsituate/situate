@@ -1,0 +1,93 @@
+name: situate-backend
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    pull_policy: never
+    environment:
+      POSTGRES_DB: situate
+      POSTGRES_USER: situate
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    networks: [database]
+    volumes:
+      - type: bind
+        source: /srv/situate-backend/postgres
+        target: /var/lib/postgresql/data
+        bind: { create_host_path: false }
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, situate, -d, situate]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    stop_grace_period: 60s
+    mem_limit: 768m
+    shm_size: 128m
+  backend:
+    image: situate-backend-verified:${BACKEND_ID:?}
+    command: "--listen 0.0.0.0:8080 ${INITIALIZE:-}"
+    pull_policy: never
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    environment:
+      SITUATE_SYNC_DATABASE_URL: postgres://situate:${DB_PASSWORD:?}@postgres:5432/situate
+      SITUATE_SYNC_CODE_KEY: ${CODE_KEY:?}
+      SITUATE_SYNC_HOSTED_FILE: /run/hosted.json
+    volumes:
+      - type: bind
+        source: /srv/situate-backend/private/hosted.json
+        target: /run/hosted.json
+        read_only: true
+        bind: { create_host_path: false }
+    tmpfs: [/tmp]
+    networks:
+      database:
+      ingress:
+        ipv4_address: 172.30.94.3
+      smtp:
+    depends_on:
+      postgres: { condition: service_healthy }
+  gateway:
+    image: caddy@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    pull_policy: never
+    ports: ["127.0.0.1:25443:9443"]
+    read_only: true
+    cap_drop: [ALL]
+    # The pinned Caddy executable requires this file capability even on port 9443.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PROBE_KEY: ${PROBE_KEY:?}
+    mem_limit: 128m
+    networks:
+      tunnel:
+      ingress:
+        ipv4_address: 172.30.94.2
+    volumes:
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /srv/situate-backend/tls
+        target: /data
+        bind: { create_host_path: false }
+      - type: bind
+        source: /run/situate-backend
+        target: /gate
+        read_only: true
+        bind: { create_host_path: false }
+    tmpfs: [/tmp, /config]
+
+networks:
+  database:
+    internal: true
+  ingress:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.94.0/29
+  smtp:
+  tunnel:

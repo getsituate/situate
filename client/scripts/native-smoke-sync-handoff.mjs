@@ -19,13 +19,19 @@ export function syncSocketPaths(root) {
   return paths;
 }
 
-export function validateSyncHandoff(value) {
+export function validateSyncHandoff(value, hosted = false) {
   const invalid = () =>
     new Error("Invalid disposable synchronization handoff.");
   if (
     !value ||
     Object.keys(value).sort(compareCodeUnits).join(",") !==
-      "apiPort,ca,mailPort,namespace" ||
+      (hosted
+        ? "apiPort,ca,hostedToken,mailPort,namespace"
+        : "apiPort,ca,mailPort,namespace") ||
+    (hosted &&
+      (value.apiPort !== 25443 ||
+        typeof value.hostedToken !== "string" ||
+        !/^[0-9a-f]{64}$/u.test(value.hostedToken))) ||
     ![value.apiPort, value.mailPort].every(
       (port) => Number.isInteger(port) && port > 0 && port <= 65535,
     ) ||
@@ -47,7 +53,7 @@ export function validateSyncHandoff(value) {
   return value;
 }
 
-export async function readSyncHandoff(file) {
+export async function readSyncHandoff(file, hosted = false) {
   const handle = await open(
     file,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -72,7 +78,7 @@ export async function readSyncHandoff(file) {
     } catch {
       throw new Error("Invalid disposable synchronization handoff.");
     }
-    return validateSyncHandoff(value);
+    return validateSyncHandoff(value, hosted);
   } finally {
     await handle.close();
   }

@@ -6,6 +6,7 @@ const scripts = ["bake", "state", "verify-boot", "website-ssh"].map(
   (name) => `${immutable}/${name}.sh`,
 );
 const tests = [
+  "infrastructure/backend/verify-target.test.mjs",
   ...["continuous-rollout", "hosting-deployment"].map(
     (name) => `${hosting}/${name}.test.mjs`,
   ),
@@ -16,6 +17,17 @@ const tests = [
 const commands = [
   [process.execPath, "--test", ...tests],
   ["python3", "-B", "-m", "unittest", "discover", "-s", immutable],
+  [
+    "docker",
+    "compose",
+    "--env-file",
+    "/dev/null",
+    "-f",
+    "infrastructure/backend/host/compose.yaml",
+    "config",
+    "--no-interpolate",
+    "--quiet",
+  ],
   ["docker", "compose", "-f", `${immutable}/compose.yaml`, "config", "--quiet"],
   ["shellcheck", ...scripts],
 ];

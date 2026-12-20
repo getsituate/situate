@@ -64,13 +64,27 @@ main() {
   DEBIAN_FRONTEND=noninteractive dpkg --force-confold --configure -a
   [[ -z $(dpkg --audit) && $(package_hash) == "$final_hash" ]] || die 'Installed package inventory differs.'
   rm -- /etc/policy-rc.d
-  for file in docker python3 flock findmnt lsblk mount umount systemctl cloud-init; do
+  for file in docker python3 age curl flock findmnt lsblk mount umount systemctl cloud-init; do
     command -v "$file" >/dev/null || die "Missing runtime command: $file."
   done
 
+  python3 -I -c 'import boto3'
   install -d -m 0755 "$install_dir" /etc/docker
   install -d -m 0700 /opt/situate /srv/situate-state
   install -m 0644 "$here/"{compose.yaml,Caddyfile,qualification-nginx.conf,website.py,website_content.py,verify-state.py,freeze-release.py,host-enrollment.py} "$install_dir/"
+  local backend="$here/../../backend"
+  install -d -m 0755 "$install_dir/host"
+  install -d -m 0700 /srv/situate-backend
+  install -m 0755 "$backend/backend-host.py" "$install_dir/"
+  install -m 0644 "$backend/"{preflight.py,backup.py} "$install_dir/"
+  install -m 0644 "$backend/host/"{compose.yaml,Caddyfile,rollout.py,runtime.py} "$install_dir/host/"
+  install -m 0644 "$here/../../../services/backend/src/catalog.sql" "$install_dir/host/"
+  install -m 0644 "$backend/host/"{situate-backend-health.timer,situate-backend-health.service} /etc/systemd/system/
+  install -m 0644 "$backend/"{situate-backup.timer,situate-backup.service,situate-backup-alert.service} /etc/systemd/system/
+  for file in situate-rollout situate-sync; do
+    useradd --system --no-create-home --home-dir / --shell /bin/sh "$file"
+  done
+  install -m 0440 "$backend/host/backend.sudoers" /etc/sudoers.d/situate-backend
   install -m 0644 "$here/../../releases/remote.py" "$install_dir/release_storage.py"
   install -m 0755 "$here/"{state.sh,verify-boot.sh,website-ssh.sh} "$install_dir/"
   install -m 0644 "$here/"{situate-serving.service,situate-enrollment.service,situate-enrollment.path} /etc/systemd/system/
@@ -96,6 +110,10 @@ main() {
     docker pull --platform linux/amd64 "$image"
     [[ $(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}') == linux/amd64 ]] || die 'Wrong container architecture.'
   done <<< "$images"
+  image=$(awk '/^    image: postgres:/ {print $2}' host/compose.yaml)
+  [[ $image =~ ^postgres:17-alpine@sha256:[a-f0-9]{64}$ ]] || die 'Expected pinned PostgreSQL.'
+  docker pull --platform linux/amd64 "$image"
+  images+=$'\n'"$image"
   [[ -z $(docker ps -aq) && -z $(docker volume ls -q) ]] || die 'Builder must not contain containers or volumes.'
   printf 'source_revision=%s\nbase_image_id=%s\nbase_packages_sha256=%s\npackages_lock_sha256=%s\ninstalled_packages_sha256=%s\n%s\n' \
     "$revision" "$base_id" "$base_hash" "$lock_hash" "$final_hash" "$images" > image-provenance

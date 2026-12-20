@@ -1,0 +1,13 @@
+[Unit]
+Description=Report a failed Situate backend check or backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=true
+EnvironmentFile=/etc/situate/backup-alert.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/situate/backup.py notify
+TimeoutStartSec=30s
+ProtectHome=true
+NoNewPrivileges=true
+LimitCORE=0
