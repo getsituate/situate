@@ -352,7 +352,7 @@ pub(super) fn service(
     ) {
         let location = situate_core::workspaces::create(root, "Garden")?;
         let path = Path::new(&location.handle);
-        let _lease = crate::workspace_preparation::prepare(app, &location, false)?;
+        let _lease = crate::workspace_preparation::prepare(app, &location, false, Some("main"))?;
         if publisher() && aging::profile().is_some() {
             aging::install(root, path)?;
         }

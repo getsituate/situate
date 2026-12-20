@@ -847,6 +847,7 @@ export async function onboardingFixture(
             args.channel ? { ...args, channel: undefined } : args,
           ),
         });
+        if (command === "workspace_migrating") return false;
         if (command === "workspace_snapshot")
           return {
             ...((await original(command, args)) as object),

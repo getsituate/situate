@@ -89,11 +89,33 @@ pub fn inspect_provider(root: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+pub struct MigrationHooks<'a> {
+    pub plugin_history: Option<PluginHistoryMigration>,
+    pub workspace_history: Option<&'a WorkspaceHistoryMigration<'a>>,
+    /// Called once before migration or recovery work, never for a current workspace.
+    pub on_start: Option<&'a dyn Fn()>,
+}
+
+impl MigrationHooks<'_> {
+    pub fn prepare(&self, root: &Path) -> Result<WorkspaceLease> {
+        admit(root, registry::MIGRATIONS, false, self)
+    }
+
+    pub fn prepare_opened(&self, path: &Path, root: &Dir, managed: &Dir) -> Result<WorkspaceLease> {
+        let path = std::path::absolute(path)?;
+        validate_opened(&path, root, managed)?;
+        let lease = admit_opened(path, root, managed, registry::MIGRATIONS, false, self)?;
+        lease.validate()?;
+        Ok(lease)
+    }
+}
+
 /// Prepare an authorized workspace root before any normal managed-data access.
 /// Lock contention fails busy; this call never waits for another workspace owner.
 /// Existing metadata-free markers are legacy input, not empty workspaces.
 pub fn prepare(root: &Path) -> Result<WorkspaceLease> {
-    admit(root, registry::MIGRATIONS, false, None, None)
+    MigrationHooks::default().prepare(root)
 }
 
 /// Prepare a workspace with a history adapter for pinned plugin revisions.
@@ -102,7 +124,11 @@ pub fn prepare_with_plugin_history(
     root: &Path,
     migrate: PluginHistoryMigration,
 ) -> Result<WorkspaceLease> {
-    admit(root, registry::MIGRATIONS, false, Some(migrate), None)
+    MigrationHooks {
+        plugin_history: Some(migrate),
+        ..Default::default()
+    }
+    .prepare(root)
 }
 
 /// Prepare an existing workspace. Both adapters run under the same backup and exclusive lease.
@@ -111,13 +137,12 @@ pub fn prepare_with_history(
     plugin: PluginHistoryMigration,
     workspace: impl Fn(&Path) -> Result<()>,
 ) -> Result<WorkspaceLease> {
-    admit(
-        root,
-        registry::MIGRATIONS,
-        false,
-        Some(plugin),
-        Some(&workspace),
-    )
+    MigrationHooks {
+        plugin_history: Some(plugin),
+        workspace_history: Some(&workspace),
+        on_start: None,
+    }
+    .prepare(root)
 }
 
 /// Prepare the supplied workspace and marker rather than opening a new pair by name.
@@ -127,7 +152,11 @@ pub fn prepare_opened_with_plugin_history(
     managed: &Dir,
     migrate: PluginHistoryMigration,
 ) -> Result<WorkspaceLease> {
-    prepare_opened(path, root, managed, migrate, None)
+    MigrationHooks {
+        plugin_history: Some(migrate),
+        ..Default::default()
+    }
+    .prepare_opened(path, root, managed)
 }
 
 /// Prepare an already opened workspace with both history adapters.
@@ -138,29 +167,12 @@ pub fn prepare_opened_with_history(
     plugin: PluginHistoryMigration,
     workspace: impl Fn(&Path) -> Result<()>,
 ) -> Result<WorkspaceLease> {
-    prepare_opened(path, root, managed, plugin, Some(&workspace))
-}
-
-fn prepare_opened(
-    path: &Path,
-    root: &Dir,
-    managed: &Dir,
-    migrate: PluginHistoryMigration,
-    workspace: Option<&WorkspaceHistoryMigration<'_>>,
-) -> Result<WorkspaceLease> {
-    let path = std::path::absolute(path)?;
-    validate_opened(&path, root, managed)?;
-    let lease = admit_opened(
-        path,
-        root,
-        managed,
-        registry::MIGRATIONS,
-        false,
-        Some(migrate),
-        workspace,
-    )?;
-    lease.validate()?;
-    Ok(lease)
+    MigrationHooks {
+        plugin_history: Some(plugin),
+        workspace_history: Some(&workspace),
+        on_start: None,
+    }
+    .prepare_opened(path, root, managed)
 }
 
 #[cfg(test)]
@@ -168,33 +180,24 @@ pub(crate) fn prepare_with(
     root: &Path,
     migrations: &[MigrationDescriptor],
 ) -> Result<WorkspaceLease> {
-    admit(root, migrations, false, None, None)
+    admit(root, migrations, false, &MigrationHooks::default())
 }
 
 /// Admit a closed, already-current workspace with no pending migration or recovery.
 pub fn lock_current_exclusively(root: &Path) -> Result<WorkspaceLease> {
-    admit(root, registry::MIGRATIONS, true, None, None)
+    admit(root, registry::MIGRATIONS, true, &MigrationHooks::default())
 }
 
 fn admit(
     root: &Path,
     migrations: &[MigrationDescriptor],
     exclusive: bool,
-    plugin_history: Option<PluginHistoryMigration>,
-    workspace_history: Option<&WorkspaceHistoryMigration<'_>>,
+    hooks: &MigrationHooks<'_>,
 ) -> Result<WorkspaceLease> {
     let path = std::path::absolute(root)?;
     let root = Dir::open_ambient_dir(&path, ambient_authority())?;
     let managed = fs::child(&root, ".situate")?;
-    admit_opened(
-        path,
-        &root,
-        &managed,
-        migrations,
-        exclusive,
-        plugin_history,
-        workspace_history,
-    )
+    admit_opened(path, &root, &managed, migrations, exclusive, hooks)
 }
 
 fn admit_opened(
@@ -203,8 +206,7 @@ fn admit_opened(
     managed: &Dir,
     migrations: &[MigrationDescriptor],
     exclusive: bool,
-    plugin_history: Option<PluginHistoryMigration>,
-    workspace_history: Option<&WorkspaceHistoryMigration<'_>>,
+    hooks: &MigrationHooks<'_>,
 ) -> Result<WorkspaceLease> {
     registry::validate(migrations)?;
     if !fs::exists(managed, fs::CONTROL)?
@@ -238,10 +240,14 @@ fn admit_opened(
         managed: managed.try_clone()?,
         path,
     };
-    if fs::exists(&control, backup::RECOVERABLE)?
-        && let Some(value) = backup::verify(&control)?.metadata
-    {
-        metadata::require_reader(&value, migrations)?;
+    let mut notify = hooks.on_start;
+    if fs::exists(&control, backup::RECOVERABLE)? {
+        if let Some(start) = notify.take() {
+            start();
+        }
+        if let Some(value) = backup::verify(&control)?.metadata {
+            metadata::require_reader(&value, migrations)?;
+        }
     }
     if current(managed, &control, migrations)? {
         return Ok(lease);
@@ -258,11 +264,14 @@ fn admit_opened(
         .try_lock()
         .map_err(|_| MigrationError::new(MigrationErrorKind::Busy))?;
     if !current(managed, &control, migrations)? {
+        if let Some(start) = notify {
+            start();
+        }
         let workspace = MigrationWorkspace {
             managed,
             root: &lease.path,
-            plugin_history,
-            workspace_history,
+            plugin_history: hooks.plugin_history,
+            workspace_history: hooks.workspace_history,
         };
         run(&workspace, &lease.root, &control, migrations)?;
     }

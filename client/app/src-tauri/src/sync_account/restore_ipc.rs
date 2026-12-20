@@ -67,13 +67,17 @@ pub(crate) enum Reply {
 }
 
 #[tauri::command]
-pub(crate) async fn sync_restore(app: tauri::AppHandle, request: Action) -> Result<Reply, String> {
+pub(crate) async fn sync_restore(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    request: Action,
+) -> Result<Reply, String> {
     #[cfg(target_os = "macos")]
     {
         #[cfg(feature = "native-smoke")]
         let observe =
             crate::native_smoke::sync::active() && matches!(&request, Action::Download { .. });
-        let result = macos::restore(app, request).await;
+        let result = macos::restore(app, window.label().to_owned(), request).await;
         #[cfg(feature = "native-smoke")]
         if observe {
             let outcome = match &result {
@@ -98,7 +102,7 @@ pub(crate) async fn sync_restore(app: tauri::AppHandle, request: Action) -> Resu
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = app;
+        let _ = (app, window);
         match request {
             Action::Availability => Ok(Reply::Availability { available: false }),
             _ => Err("syncRestore.unavailable".into()),

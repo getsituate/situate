@@ -1,7 +1,62 @@
 use situate_core::ai_storage::ConversationDevice;
 use situate_core::workspaces::Location;
 use situate_migrations::{MigrationError, MigrationErrorKind, WorkspaceLease};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+
+// Startup restoration holds the workspace registry until all sessions are ready.
+// A webview that subscribes mid-migration must be able to read progress independently.
+#[derive(Default)]
+pub(crate) struct Migrations(std::sync::Mutex<Vec<String>>);
+
+#[tauri::command]
+pub(crate) fn workspace_migrating(
+    window: tauri::WebviewWindow,
+    active: tauri::State<'_, Migrations>,
+) -> bool {
+    active
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|label| label == window.label())
+}
+
+struct Progress<'a> {
+    app: &'a tauri::AppHandle,
+    window: &'a str,
+}
+
+impl<'a> Progress<'a> {
+    fn start(app: &'a tauri::AppHandle, window: Option<&'a str>) -> Self {
+        let label = window.unwrap_or("main");
+        app.state::<Migrations>()
+            .0
+            .lock()
+            .unwrap()
+            .push(label.to_owned());
+        let _ = app.emit_to(label, "workspace-migration", true);
+        if window.is_none()
+            && let Some(main) = app.get_webview_window(label)
+        {
+            let _ = main.show();
+        }
+        Self { app, window: label }
+    }
+}
+
+impl Drop for Progress<'_> {
+    fn drop(&mut self) {
+        let state = self.app.state::<Migrations>();
+        let mut active = state.0.lock().unwrap();
+        if let Some(index) = active.iter().position(|label| label == self.window) {
+            active.swap_remove(index);
+        }
+        if !active.iter().any(|label| label == self.window) {
+            drop(active);
+            let _ = self.app.emit_to(self.window, "workspace-migration", false);
+        }
+    }
+}
 
 pub(crate) struct PreparedWorkspace {
     _conversations: Option<ConversationDevice>,
@@ -118,6 +173,7 @@ pub(crate) fn prepare(
     app: &tauri::AppHandle,
     location: &Location,
     known_local: bool,
+    window: Option<&str>,
 ) -> Result<PreparedWorkspace, String> {
     let layout = app
         .path()
@@ -125,6 +181,8 @@ pub(crate) fn prepare(
         .map_err(|_| "native.layout.storage.failed")?;
     std::fs::create_dir_all(&layout).map_err(|_| "native.layout.storage.failed")?;
     let upgrade = LocalUpgrade {
+        app: app.clone(),
+        window: window.map(str::to_owned),
         profile: device_profile(app)?,
         layout: layout
             .canonicalize()
@@ -190,17 +248,22 @@ pub(crate) fn prepare(
 pub(crate) fn prepare_installation(
     profile: &std::path::Path,
     installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
+    origin: Option<(&tauri::AppHandle, &str)>,
 ) -> Result<PreparedWorkspace, String> {
+    let progress = std::cell::OnceCell::new();
     Ok(PreparedWorkspace {
         _conversations: Some(ConversationDevice::prepare(installed.path(), profile)?),
         _activation: None,
-        _lease: situate_migrations::prepare_opened_with_history(
-            installed.path(),
-            installed.root(),
-            installed.marker(),
-            situate_core::plugins::sources::migrate_manifest_revision,
-            situate_core::workspace_history::migrate,
-        )
+        _lease: situate_migrations::MigrationHooks {
+            plugin_history: Some(situate_core::plugins::sources::migrate_manifest_revision),
+            workspace_history: Some(&situate_core::workspace_history::migrate),
+            on_start: Some(&|| {
+                if let Some((app, label)) = origin {
+                    progress.get_or_init(|| Progress::start(app, Some(label)));
+                }
+            }),
+        }
+        .prepare_opened(installed.path(), installed.root(), installed.marker())
         .map_err(localized_error)?,
     })
 }
@@ -236,6 +299,8 @@ fn prepare_profile(
 }
 
 struct LocalUpgrade {
+    app: tauri::AppHandle,
+    window: Option<String>,
     profile: std::path::PathBuf,
     layout: std::path::PathBuf,
     known_local: bool,
@@ -245,10 +310,15 @@ fn prepare_root(
     root: &std::path::Path,
     upgrade: Option<&LocalUpgrade>,
 ) -> Result<WorkspaceLease, String> {
-    situate_migrations::prepare_with_history(
-        root,
-        situate_core::plugins::sources::migrate_manifest_revision,
-        |path| {
+    let progress = std::cell::OnceCell::new();
+    situate_migrations::MigrationHooks {
+        on_start: Some(&|| {
+            if let Some(upgrade) = upgrade {
+                progress.get_or_init(|| Progress::start(&upgrade.app, upgrade.window.as_deref()));
+            }
+        }),
+        plugin_history: Some(situate_core::plugins::sources::migrate_manifest_revision),
+        workspace_history: Some(&|path| {
             if let Some(upgrade) = upgrade {
                 situate_core::workspace_history::migrate_local(
                     path,
@@ -259,8 +329,9 @@ fn prepare_root(
             } else {
                 situate_core::workspace_history::migrate(path)
             }
-        },
-    )
+        }),
+    }
+    .prepare(root)
     .map_err(localized_error)
 }
 

@@ -69,6 +69,28 @@ fn existing_history_needs_an_adapter_and_reopens_without_replaying_it() {
 }
 
 #[test]
+fn migration_notification_precedes_backup_and_skips_current_workspaces() {
+    let root = legacy();
+    let marker = root.path().join(".situate");
+    let notified = std::cell::Cell::new(false);
+    let hooks = situate_migrations::MigrationHooks {
+        plugin_history: Some(plugin),
+        workspace_history: Some(&|path| {
+            assert!(notified.get());
+            convert(path)
+        }),
+        on_start: Some(&|| {
+            assert!(!notified.replace(true));
+            assert!(!marker.join(".migrations/backup.tar").exists());
+            assert_eq!(fs::read(marker.join("migrations.json")).unwrap(), BEFORE);
+        }),
+    };
+    drop(hooks.prepare(root.path()).unwrap());
+    assert!(notified.get());
+    drop(hooks.prepare(root.path()).unwrap());
+}
+
+#[test]
 fn an_existing_repository_cannot_be_initialized_as_fresh() {
     let root = legacy();
     let marker = root.path().join(".situate");
@@ -146,7 +168,18 @@ fn interrupted_history_restarts_from_the_pre_epoch_backup() {
             .unwrap();
         assert_eq!(status.code(), Some(73));
         check_epoch(root.path());
-        drop(prepare_with_history(root.path(), plugin, convert).unwrap());
+        let recovering = std::cell::Cell::new(false);
+        let hooks = situate_migrations::MigrationHooks {
+            plugin_history: Some(plugin),
+            workspace_history: Some(&convert),
+            on_start: Some(&|| {
+                assert!(!recovering.replace(true));
+                check_epoch(root.path());
+                assert!(marker.join(".migrations/backup.tar").is_file());
+            }),
+        };
+        drop(hooks.prepare(root.path()).unwrap());
+        assert!(recovering.get());
         check_epoch(root.path());
         assert!(!marker.join(".migrations/backup.tar").exists());
         drop(prepare_with_history(root.path(), plugin, |_| panic!("Already converted")).unwrap());

@@ -637,6 +637,8 @@
   "workspace.closeWorkspace": "Arbeitsbereich schließen",
   "workspace.closingWorkspace": "Arbeitsbereich wird geschlossen…",
   "workspace.openingWorkspace": "Arbeitsbereich wird geöffnet…",
+  "workspace.updatingWorkspace": "Arbeitsbereich wird aktualisiert",
+  "workspace.updateDuration": "Das kann einige Minuten dauern.",
   "workspace.creatingWorkspace": "Arbeitsbereich wird erstellt…",
   "workspace.removingFromList": "Arbeitsbereich wird aus deiner Liste entfernt…",
   "workspace.restoringAccess": "Zugriff auf den Arbeitsbereich wird wiederhergestellt…",

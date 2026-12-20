@@ -620,7 +620,15 @@ async function finishSetup(): Promise<void> {
   if (state.value?.current) await refreshWorkspaceChats(state.value.current.id);
 }
 const entry = useTemplateRef<InstanceType<typeof WorkspaceEntry>>("entry");
+const migrating = ref(false);
+const showMigration = computed(
+  () =>
+    migrating.value &&
+    !error.value &&
+    (!state.value?.error || workspaceAction.value === "reload"),
+);
 const workspaceProgress = computed(() => {
+  if (showMigration.value) return t("workspace.updatingWorkspace");
   if (closingWorkspace.value) return t("workspace.closingWorkspace");
   if (!entry.value || creationClock.active.value) return "";
   switch (workspaceAction.value) {
@@ -1063,6 +1071,26 @@ onMounted(async () => {
       return;
     }
     unlisten = stop;
+    let migrationChanged = false;
+    const stopMigration = await listenInWindow<boolean>(
+      "workspace-migration",
+      ({ payload }) => {
+        migrationChanged = true;
+        migrating.value = payload;
+      },
+    );
+    if (!alive) {
+      stopMigration();
+      return;
+    }
+    lifecycleListeners.push(stopMigration);
+    // Restoration can start before this webview subscribes, while snapshot() is blocked.
+    void invoke<boolean>("workspace_migrating").then(
+      (active) => {
+        if (alive && !migrationChanged) migrating.value = active;
+      },
+      (cause) => captureIncident("resource", cause, undefined, false),
+    );
     const stopClose = await listenInWindow<{
       scope: string;
       processes: boolean;
@@ -1404,6 +1432,7 @@ onBeforeUnmount(() => {
     </aside>
     <section
       v-if="!state?.ready || state.error"
+      v-show="!showMigration"
       class="startup"
       :inert="closingWorkspace"
       aria-labelledby="startup-title"
@@ -1413,7 +1442,7 @@ onBeforeUnmount(() => {
         {{ localizeError(state?.error || error) }}
       </p>
       <SituateLoading
-        v-else-if="!error && !state?.error"
+        v-else-if="!showMigration"
         placement="inline"
         pending
         :label="t('navigation.openingWorkspaces')"
@@ -1566,6 +1595,7 @@ onBeforeUnmount(() => {
     >
       <div
         class="workspace-progress__panel"
+        :class="{ 'workspace-progress__panel--migration': showMigration }"
         aria-live="polite"
         aria-atomic="true"
       >
@@ -1573,8 +1603,9 @@ onBeforeUnmount(() => {
           role="presentation"
           :label="workspaceProgress"
           :pending="!!workspaceProgress"
-          :immediate="closingWorkspace"
+          :immediate="showMigration || closingWorkspace"
         />
+        <p v-if="showMigration">{{ t("workspace.updateDuration") }}</p>
       </div>
     </div>
     <SyncCloseDialog
@@ -1627,6 +1658,25 @@ onBeforeUnmount(() => {
   border-radius: var(--situate-space-4);
   background: var(--situate-surface);
   box-shadow: var(--situate-shadow-popover);
+}
+.workspace-progress__panel--migration {
+  max-inline-size: min(100%, 22.5rem);
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.workspace-progress__panel--migration .situate-loading[data-pending] {
+  block-size: auto;
+  padding-block: var(--situate-space-6) var(--situate-space-1);
+  color: var(--situate-ink);
+  font-size: var(--situate-text-body);
+  font-weight: var(--situate-weight-emphasis);
+}
+.workspace-progress__panel--migration p {
+  margin: 0;
+  padding: 0 var(--situate-space-4) var(--situate-space-6);
+  color: var(--situate-muted);
+  font-size: var(--situate-text-small);
 }
 :global(body:has(:modal) .workspace-progress[data-pending]) {
   display: none;

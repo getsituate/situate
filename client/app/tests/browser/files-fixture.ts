@@ -227,6 +227,7 @@ export async function filesFixture(
               busy: false,
               owner: null,
             };
+          if (command === "workspace_migrating") return false;
           if (command === "workspace_snapshot") return structuredClone(state);
           if (command === "layout_load")
             return window.__layoutTest.load(String(args.workspaceId));

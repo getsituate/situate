@@ -637,6 +637,8 @@
   "workspace.closeWorkspace": "Close workspace",
   "workspace.closingWorkspace": "Closing workspace…",
   "workspace.openingWorkspace": "Opening workspace…",
+  "workspace.updatingWorkspace": "Updating your workspace",
+  "workspace.updateDuration": "This may take a few minutes.",
   "workspace.creatingWorkspace": "Creating workspace…",
   "workspace.removingFromList": "Removing workspace from your list…",
   "workspace.restoringAccess": "Restoring workspace access…",

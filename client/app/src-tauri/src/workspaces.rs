@@ -1081,27 +1081,17 @@ fn open(
     app: &tauri::AppHandle,
     location: Location,
     remember: bool,
-    creation_window: Option<&str>,
-) -> Result<(), String> {
-    open_with_accent(inner, app, location, remember, creation_window, None)
-}
-
-fn open_with_accent(
-    inner: &mut Inner,
-    app: &tauri::AppHandle,
-    location: Location,
-    remember: bool,
-    creation_window: Option<&str>,
-    accent: Option<situate_core::appearance::Accent>,
+    origin: Option<&str>,
 ) -> Result<(), String> {
     open_selected(
         inner,
         app,
         location,
         remember,
+        origin,
         OpenMode::Local {
-            creation_window,
-            accent,
+            creation_window: None,
+            accent: None,
         },
     )
 }
@@ -1121,6 +1111,7 @@ fn open_selected(
     app: &tauri::AppHandle,
     location: Location,
     remember: bool,
+    origin: Option<&str>,
     mode: OpenMode<'_>,
 ) -> Result<(), String> {
     let (creation_window, accent) = match mode {
@@ -1152,12 +1143,13 @@ fn open_selected(
                         && old.kind == location.kind
                         && old.handle == location.handle
                 });
-            crate::workspace_preparation::prepare(app, &location, known_local).map(Arc::new)
+            crate::workspace_preparation::prepare(app, &location, known_local, origin).map(Arc::new)
         }
         #[cfg(target_os = "macos")]
         OpenMode::Restored(installed) => crate::workspace_preparation::prepare_installation(
             &crate::workspace_preparation::device_profile(app)?,
             installed,
+            origin.map(|label| (app, label)),
         )?
         .with_device_activation(app, installed.path())
         .map(Arc::new),
@@ -1558,7 +1550,7 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             inner.error = setup_edit::recover(&app, &mut inner).err();
         }
         if inner.error.is_none() {
-            restore(&mut inner, &app);
+            restore(&mut inner, &app, None);
         }
         if inner.sessions.is_empty() || cfg!(mobile) {
             let _ = entry_window(&mut inner, &app);
@@ -1629,9 +1621,11 @@ fn onboarding_incomplete(app: &tauri::AppHandle, location: &Location) -> Result<
     onboarding_flow(app, location).map(|flow| flow.is_some())
 }
 
-fn restore(inner: &mut Inner, app: &tauri::AppHandle) {
+fn restore(inner: &mut Inner, app: &tauri::AppHandle, origin: Option<&str>) {
     for location in inner.registry.restore.clone() {
-        let result = inspect(app, &location).and_then(|l| open(inner, app, l, false, None));
+        let visible = inner.sessions.last().map(|session| session.window.clone());
+        let result = inspect(app, &location)
+            .and_then(|l| open(inner, app, l, false, visible.as_deref().or(origin)));
         if let Err(message) = result {
             inner.failures.push(Failure {
                 location: (&location).into(),
@@ -1749,6 +1743,7 @@ pub(crate) fn sync_restore_parent(
 #[cfg(target_os = "macos")]
 pub(crate) fn open_sync_restore(
     app: &tauri::AppHandle,
+    window: &str,
     installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
 ) -> Result<(), String> {
     installed
@@ -1768,6 +1763,7 @@ pub(crate) fn open_sync_restore(
         app,
         location,
         true,
+        Some(window),
         OpenMode::Restored(installed),
     )?;
     drop(inner);
@@ -1875,7 +1871,13 @@ pub async fn workspace_action(
                 return Err(error.clone());
             }
             let selected_id = selected.id.clone();
-            open(&mut inner, &app, selected, action == "pick", None)?;
+            open(
+                &mut inner,
+                &app,
+                selected,
+                action == "pick",
+                Some(window.label()),
+            )?;
             inner
                 .failures
                 .retain(|failure| failure.location.id != selected_id);
@@ -1917,7 +1919,7 @@ fn act(
         inner.registry = Registry::load(&inner.path)?;
         setup_edit::recover(app, inner)?;
         inner.error = None;
-        restore(inner, app);
+        restore(inner, app, Some(window));
         return Ok(true);
     }
     if let Some(error) = &inner.error {
@@ -1959,7 +1961,18 @@ fn act(
                 .ok_or("native.workspace.create.none")?;
             let display = created.display.clone();
             let creation_window = is_entry_window(inner, window).then_some(window);
-            open_with_accent(inner, app, created, true, creation_window, accent).map_err(|e| {
+            open_selected(
+                inner,
+                app,
+                created,
+                true,
+                Some(window),
+                OpenMode::Local {
+                    creation_window,
+                    accent,
+                },
+            )
+            .map_err(|e| {
                 situate_core::messages::error(
                     "native.workspace.create.openFailed",
                     serde_json::json!({"display":display, "error":e}),
@@ -1988,7 +2001,7 @@ fn act(
                     message: message.clone(),
                 });
             })?;
-            open(inner, app, checked, false, None)?;
+            open(inner, app, checked, false, Some(window))?;
             inner.failures.retain(|f| f.location.id != id);
             Ok(())
         }

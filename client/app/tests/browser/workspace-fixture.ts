@@ -2127,6 +2127,7 @@ export async function workspaceFixture(
               dictationEvent("dictation-changed", null);
               return;
             }
+            if (command === "workspace_migrating") return false;
             if (command === "workspace_snapshot") return structuredClone(state);
             if (command === "onboarding_load")
               return { record: null, revision: null, writable: true };

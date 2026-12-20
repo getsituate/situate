@@ -17,8 +17,8 @@ pub use migration::{
 };
 pub use registry::MIGRATIONS;
 pub use runner::{
-    WorkspaceLease, initialize_fresh, inspect_provider, lock_current_exclusively, prepare,
-    prepare_opened_with_history, prepare_opened_with_plugin_history, prepare_with_history,
+    MigrationHooks, WorkspaceLease, initialize_fresh, inspect_provider, lock_current_exclusively,
+    prepare, prepare_opened_with_history, prepare_opened_with_plugin_history, prepare_with_history,
     prepare_with_plugin_history,
 };
 
