@@ -270,7 +270,7 @@ def suspended_token():
     return digest.hexdigest()
 
 
-def fence(volume, scope):
+def fence(volume, scope, verified=None):
     pf.require(scope == rt.ingress_scope(), "Replacement backend configuration differs.")
     state = check(volume)
     with SUCCESS.with_name("transfer.lock").open("a") as lock:
@@ -280,7 +280,11 @@ def fence(volume, scope):
             raise pf.Refusal("A backup is in progress.") from None
         pf.require(rt.run("systemctl", "show", "-p", "ActiveState", "--value", "situate-backup.service")
                    == "inactive", "Inspect the running or failed backup before moving storage.")
-        rt.run("/usr/local/lib/situate/state.sh", "freeze")
+        if verified is None:
+            rt.run("/usr/local/lib/situate/state.sh", "freeze")
+            return
+        evidence = rt.run("/usr/local/lib/situate/state.sh", "evidence")
+        pf.require(pf.sha256(evidence.encode()) == verified, "Frozen publication changed after verification.")
         suspend(state)
 
 

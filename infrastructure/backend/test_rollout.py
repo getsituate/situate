@@ -215,14 +215,26 @@ class RolloutTest(unittest.TestCase):
                 fcntl.flock(backup, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
         def run(*args):
-            if args[-1] == "freeze":
+            if args[-1] in ("freeze", "evidence"):
                 assert_locked()
+                return "proof"
             return "inactive"
 
         with patch.object(rt, "run", side_effect=run) as commands, \
                 patch.object(rollout, "suspend", side_effect=assert_locked) as suspend:
-            rollout.fence(self.volume, rt.ingress_scope())
+            self.stack.observe.side_effect = [(self.state["current"]["container_id"], self.db)] * 4
+            scope = rt.ingress_scope()
+            rollout.fence(self.volume, scope)
             commands.assert_called_with("/usr/local/lib/situate/state.sh", "freeze")
+            with self.assertRaisesRegex(Refusal, "publication changed"):
+                rollout.fence(self.volume, scope, digest("f"))
+            with (self.root / "transfer.lock").open("a") as backup:
+                fcntl.flock(backup, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(Refusal, "backup"):
+                    rollout.fence(self.volume, scope, rollout.pf.sha256(b"proof"))
+            suspend.assert_not_called()
+            self.assertTrue(rollout.OPEN.exists())
+            rollout.fence(self.volume, scope, rollout.pf.sha256(b"proof"))
             suspend.assert_called_once_with(self.state)
 
     def test_stopped_store_survives_boot_and_handoff_until_explicit_start(self):

@@ -429,22 +429,30 @@ export function replacementSteps({
       };
       if (step === "fence") {
         await observe(previous);
+        let scope;
         if (backendVolumeId) {
-          const scope = runNew(`${backendTool} scope`);
+          scope = runNew(`${backendTool} scope`);
           ensure(
             /^sha256:[0-9a-f]{64}$/.test(scope),
             "Invalid backend configuration digest.",
           );
-          suspended = ssh(
+          ssh(
             previous.ipv4,
             `${backendTool} fence ${backendVolumeId} ${scope}`,
           );
-          ensure(sha.test(suspended), "Invalid backend suspension token.");
         } else {
           ssh(previous.ipv4, `${stateTool} freeze`);
         }
-        const proof = JSON.parse(ssh(previous.ipv4, `${stateTool} evidence`));
+        const evidence = ssh(previous.ipv4, `${stateTool} evidence`);
+        const proof = JSON.parse(evidence);
         await verifyHttps(previous, proof, candidate, true);
+        if (backendVolumeId) {
+          suspended = ssh(
+            previous.ipv4,
+            `${backendTool} suspend ${backendVolumeId} ${scope} sha256:${hash(evidence)}`,
+          );
+          ensure(sha.test(suspended), "Invalid backend suspension token.");
+        }
         const receipt = JSON.stringify({
           schemaVersion: 1,
           backendSuspension: suspended,

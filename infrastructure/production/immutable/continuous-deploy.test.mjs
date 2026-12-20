@@ -29,6 +29,13 @@ test("boot data contains only separate public keys and the per-host enrollment c
 const suspension = "d".repeat(64);
 const scope = `sha256:${"e".repeat(64)}`;
 const backend = "sudo -n /usr/local/lib/situate/backend-host.py";
+const digest = "f".repeat(64);
+const evidence = JSON.stringify({
+  siteSha256: digest,
+  downloadSha256: digest,
+  updateSha256: digest,
+});
+const suspend = `old ${backend} suspend 22 ${scope} sha256:${createHash("sha256").update(evidence).digest("hex")}`;
 
 function replacement({
   enabled = true,
@@ -59,18 +66,13 @@ function replacement({
     previous,
     revision: "a".repeat(40),
     observe: () => {},
-    verifyHttps: () => {},
+    verifyHttps(host) {
+      if (enabled && host === previous) record("verify old website");
+    },
     ssh(host, command, options) {
       const target = host === previous.ipv4 ? "old" : "new";
       if (options?.input) receipts.push(options.input);
-      if (command.includes("state.sh evidence")) {
-        const digest = "f".repeat(64);
-        return JSON.stringify({
-          siteSha256: digest,
-          downloadSha256: digest,
-          updateSha256: digest,
-        });
-      }
+      if (command.includes("state.sh evidence")) return evidence;
       if (command.startsWith("sudo -n sha256sum"))
         return createHash("sha256")
           .update(staleReceipt ? "stale" : receipts[1])
@@ -80,7 +82,7 @@ function replacement({
       if (command.startsWith(backend)) {
         record(`${target} ${command}`);
         if (command === `${backend} scope`) return candidateScope;
-        if (command.includes(" fence ")) return token;
+        if (command.includes(" suspend ")) return token;
       }
       if (command.startsWith("curl ")) return "204";
       return "";
@@ -141,6 +143,8 @@ test("suspension precedes detach and the restored backend passes checks before r
   assert.deepEqual(calls, [
     `new ${backend} scope`,
     `old ${backend} fence 22 ${scope}`,
+    "verify old website",
+    suspend,
     "detach",
     "attach",
     "new start website",
@@ -192,6 +196,8 @@ test("an invalid suspension result or failed backend operation leaves the deploy
   }
   for (const fail of [
     `old ${backend} fence 22 ${scope}`,
+    "verify old website",
+    suspend,
     `new ${backend} resume 22 ${suspension}`,
     `new ${backend} check 22`,
   ]) {

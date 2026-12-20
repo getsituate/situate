@@ -39,6 +39,8 @@ def main(args):
             print(rt.ingress_scope())
         elif len(args) == 3 and args[0] == "fence" and args[1] == rollout.VOLUME.read_text():
             rollout.fence(args[1], args[2])
+        elif len(args) == 4 and args[0] == "suspend" and args[1] == rollout.VOLUME.read_text():
+            rollout.fence(args[1], args[2], args[3])
         elif len(args) == 2 and args[0] == "prepare":
             rollout.prepare(args[1])
         elif len(args) == 3 and args[0] == "resume":
