@@ -11,6 +11,7 @@ on:
       - Diagnostics
       - Publish macOS
       - Release macOS
+      - Rotate hosting operator
       - SonarQube Cloud
       - Verify
       - Verify hosting
