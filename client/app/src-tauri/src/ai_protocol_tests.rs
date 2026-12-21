@@ -276,6 +276,33 @@ fn anthropic_adaptive_managed_and_budget_reasoning_payloads() {
 }
 
 #[test]
+fn openai_requests_use_plain_object_schemas_for_plugin_tools() {
+    let development = serde_json::from_value(json!({"version":2})).unwrap();
+    for mode in [None, Some(&development)] {
+        let tools =
+            crate::ai_plugin_tools::definitions(mode, "00000000-0000-4000-8000-000000000001", true);
+        for api in ["openai-completions", "openai-responses"] {
+            let request = build_request(api, &model(api), "off", &[user()], &tools, None).unwrap();
+            let wire = request.body["tools"].as_array().unwrap();
+            assert_eq!(wire.len(), tools.len());
+            for tool in wire {
+                let function = tool.get("function").unwrap_or(tool);
+                let schema = &function["parameters"];
+                assert_eq!(schema["type"], "object");
+                assert!(schema["properties"].is_object(), "{}", function["name"]);
+                for keyword in ["anyOf", "oneOf", "allOf", "not", "enum"] {
+                    assert!(
+                        schema.get(keyword).is_none(),
+                        "{}: {keyword}",
+                        function["name"]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn completions_custom_local_and_openrouter_requests_do_not_conflate_reasoning_shapes() {
     let api = "openai-completions";
     let mut model = model(api);

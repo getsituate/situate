@@ -195,42 +195,35 @@ fn definition(tool: AuthoringTool, description: &str, parameters: Value) -> Regi
         ),
     }
 }
-fn source_parameters() -> Value {
-    let mut variants = Vec::new();
-    let operations = ["create", "mkdir", "remove", "rename", "capture"];
-    for operation in &operations {
-        let mut properties = json!({"operation":{"const":operation}});
-        let mut required = vec!["operation", "pluginId"];
-        properties["pluginId"] = json!({"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"});
-        if ["mkdir", "remove", "rename"].contains(operation) {
-            properties["path"] = text(512);
-            required.push("path");
+
+// OpenAI rejects top-level unions in tool parameters. The tagged request types
+// still enforce which fields each operation requires and accepts.
+fn inspect_parameters(development: bool) -> Value {
+    let mut operations = vec!["list", "files", "read", "validate"];
+    let mut properties = json!({
+        "pluginId": {
+            "type":"string","minLength":1,"maxLength":64,
+            "pattern":"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+            "description":"Required for every operation except list."
+        },
+        "path": text(512)
+    });
+    if development {
+        operations.extend(["create", "mkdir", "remove", "rename", "capture"]);
+        properties["destination"] = text(512);
+        #[cfg(target_os = "macos")]
+        {
+            operations.push("restoreSource");
+            properties["incarnation"] = text(128);
+            let revision = json!({"type":"string","pattern":"^[a-f0-9]{40}$"});
+            properties["revision"] = revision.clone();
+            properties["expectedRevision"] = revision;
         }
-        if *operation == "rename" {
-            properties["destination"] = text(512);
-            required.push("destination");
-        }
-        variants.push(object(properties, &required));
     }
-    #[cfg(target_os = "macos")]
-    variants.push(object(
-        json!({
-            "operation":{"const":"restoreSource"},
-            "pluginId":text(64),
-            "incarnation":text(128),
-            "revision":{"type":"string","pattern":"^[a-f0-9]{40}$"},
-            "expectedRevision":{"type":"string","pattern":"^[a-f0-9]{40}$"}
-        }),
-        &[
-            "operation",
-            "pluginId",
-            "incarnation",
-            "revision",
-            "expectedRevision",
-        ],
-    ));
-    json!({"type":"object","anyOf":variants})
+    properties["operation"] = json!({"type":"string","enum":operations});
+    object(properties, &["operation"])
 }
+
 fn is_source_operation(args: &Value) -> bool {
     matches!(
         args["operation"].as_str(),
@@ -321,7 +314,7 @@ fn registrations(
         definition(
             AuthoringTool::Inspect,
             "Inspect plugin source as data without running it. Use list for the catalog, files or validate with pluginId, read with pluginId and a code-relative path. Validation covers the manifest and declared files. Credentials and runtime data stay private.",
-            json!({"type":"object","anyOf":[object(json!({"operation":{"const":"list"}}), &["operation"]),object(json!({"operation":{"enum":["files","validate"]},"pluginId":text(64)}), &["operation","pluginId"]),object(json!({"operation":{"const":"read"},"pluginId":text(64),"path":text(512)}), &["operation","pluginId","path"])]}),
+            inspect_parameters(development.is_some()),
         ),
         definition(
             AuthoringTool::Design,
@@ -361,17 +354,9 @@ fn registrations(
         ));
     } else {
         let inspect = &mut tools[0].definition;
-        inspect.description = "Inspect local plugins: list, files, read or validate. Validation is structural only. Development also supports create (new pluginId), mkdir/remove (code-relative path), rename (path and destination), and capture (record external source changes as uncertain observations). Use ordinary read/write/edit and history tools at .situate/plugins/<pluginId>/code/ for file contents. Source changes do not activate code. Credentials and runtime data are not exposed.".into();
+        inspect.description = "Inspect local plugins: list, files, read (path) or validate. Validation is structural only. Development also supports create (new pluginId), mkdir/remove (path), rename (path and destination), and capture (record external source changes as uncertain observations). Paths are relative to the plugin's code folder. Use ordinary read/write/edit and history tools at .situate/plugins/<pluginId>/code/ for file contents. Source changes do not activate code. Credentials and runtime data are not exposed.".into();
         #[cfg(target_os = "macos")]
         inspect.description.push_str(" Only when the user explicitly selects an earlier revision of an inactive plugin, restoreSource records its source as a new change. Supply pluginId, incarnation and expectedRevision from capture, and the selected history revision. Never resolve a synchronization conflict with this operation.");
-        let variants = inspect.parameters["anyOf"].as_array_mut().unwrap();
-        variants.extend(
-            source_parameters()["anyOf"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .cloned(),
-        );
         let mut checks = check_properties();
         checks["pluginId"] = text(64);
         let parameters = object(
