@@ -63,6 +63,48 @@ fn edit_source(root: &Path, text: &str) -> sources::PackageRevision {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn an_inactive_selection_follows_the_source_but_not_unrelated_settings() {
+    let (local, remote, _) = fork_sources();
+    let stage = temp();
+    for description in ["Second", "Third"] {
+        let next = edit_source(remote.path(), description);
+        plugins::device_setup::share_selection(remote.path(), &next).unwrap();
+        let before = capture_portable(local.path()).unwrap();
+        let incoming = capture_portable(remote.path()).unwrap();
+        let staged = reconstruct(&incoming, stage.path()).unwrap();
+        staged
+            .plan_portable_change(local.path(), &before)
+            .unwrap()
+            .unwrap()
+            .install(local.path())
+            .unwrap();
+        assert_eq!(capture_portable(local.path()).unwrap(), incoming);
+        assert!(plugins::device_setup::suggested(local.path(), &next).unwrap());
+        assert!(!runtime::list(local.path()).unwrap().plugins[0].enabled);
+    }
+    let next = edit_source(remote.path(), "Other");
+    plugins::device_setup::share_selection(remote.path(), &next).unwrap();
+    storage::write(
+        remote.path(),
+        ID,
+        storage::Area::Config,
+        "preferences.txt",
+        "unrelated",
+        None,
+    )
+    .unwrap();
+    let staged = reconstruct(&capture_portable(remote.path()).unwrap(), stage.path()).unwrap();
+    let before = capture_portable(local.path()).unwrap();
+    assert!(
+        staged
+            .plan_portable_change(local.path(), &before)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_portable_successor_does_not_replace_a_locally_running_revision() {
     let (local, remote, base) = fork_sources();
     let data = temp();

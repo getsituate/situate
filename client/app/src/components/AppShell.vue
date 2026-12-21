@@ -100,6 +100,10 @@ import {
 } from "../settings/workspace-context";
 import { workspaceSession } from "../files/sessions";
 import WorkspaceLoading from "../layout/components/WorkspaceLoading.vue";
+const PluginDeviceSetup = defineAsyncComponent(
+  () => import("../plugins/PluginDeviceSetup.vue"),
+);
+const setupRequest = ref<{ scope: string; id?: string }>();
 const WorkspaceLayout = defineAsyncComponent(
   () => import("../layout/components/WorkspaceLayout.vue"),
 );
@@ -472,6 +476,7 @@ watch(
   () => props.currentWorkspaceId,
   (scope) => {
     ++workspaceGeneration;
+    setupRequest.value = undefined;
     if (scope && supportsFirstDay(scope, props.mobile))
       void ensureFirstDayLoaded(scope).catch(() => undefined);
     composerFocus.value = undefined;
@@ -1552,12 +1557,35 @@ const sidebarActions = {
                 "
                 :ticket="ticket"
                 :on-develop="(id?: string) => developPlugin(ticket, id)"
+                :on-setup="
+                  conversations
+                    ? (id?: string) =>
+                        (setupRequest = { scope: ticket.workspaceId, id })
+                    : undefined
+                "
                 @opened="focusView"
               />
             </template>
           </ViewHost>
         </template>
       </WorkspaceLayout>
+      <PluginDeviceSetup
+        v-if="document && conversations && ui.plugins"
+        :key="ui.session.workspaceId"
+        :plugins="ui.plugins"
+        :linked="sync?.status === 'linked' || sync?.status === 'published'"
+        :request="
+          setupRequest?.scope === ui.session.workspaceId
+            ? setupRequest
+            : undefined
+        "
+        :develop="
+          (assignment: string) =>
+            developPlugin(ui!.session.capture(), undefined, assignment)
+        "
+        @close="setupRequest = undefined"
+        @error="operationError = $event"
+      />
       <span class="sr-only" role="status">{{
         visibleIncident ? t("diagnostics.newIncident") : ""
       }}</span>

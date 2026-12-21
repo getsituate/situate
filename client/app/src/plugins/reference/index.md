@@ -27,6 +27,7 @@ Use `agent-tools` for the native tools offered in the current chat, or `read_plu
 - `context.progress`
 - `context.ai`: `context.ai.startChat`, `context.ai.prompt`
 - `context.files`: `context.files.read`, `context.files.write`, `context.files.edit`, `context.files.list`, `context.files.search`, `context.files.readMany`
+- `context.deviceConfig`: `context.deviceConfig.read`
 - `context.config`: `context.config.read`, `context.config.write`
 - `context.data`: `context.data.read`, `context.data.write`
 - `context.credentials`: `context.credentials.get`, `context.credentials.set`, `context.credentials.remove`

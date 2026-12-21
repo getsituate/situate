@@ -26,7 +26,8 @@ export interface PluginManifest {
   dependencies?: string[];
   exports?: string[];
   components?: string[];
-  platforms?: ("macos" | "ios")[];
+  platforms?: ("macos" | "ios" | "windows")[];
+  deviceSetup?: { version: number; instructions: string };
   minimumAppVersion?: string;
 }
 export interface InstalledPlugin {
@@ -35,10 +36,24 @@ export interface InstalledPlugin {
   revision?: string;
   enabled: boolean;
   requiredAppVersion?: string;
+  activationPending?: boolean;
+  deviceSetupRequired?: boolean;
   manifest: PluginManifest | null;
   error: string | null;
 }
+export interface SetupPackage {
+  pluginId: string;
+  incarnation: string;
+  revision: string;
+}
+export interface SetupOffer {
+  revision: string;
+  suggested: boolean;
+  deferred?: boolean;
+}
 export interface PluginList {
+  trusted?: boolean;
+  offers?: Record<string, SetupOffer>;
   platform?: "macos" | "ios" | "windows";
   bundledGmailAvailable?: boolean | null;
   bundledGoogleAvailable?: boolean | null;
@@ -56,6 +71,13 @@ export type PluginRequest =
   | { operation: "list"; knownRevision?: string }
   | { operation: "load"; pluginId: string; revision?: string }
   | { operation: "check"; pluginId: string }
+  | { operation: "trust"; trusted?: boolean; deferred: readonly SetupPackage[] }
+  | {
+      operation: "adopt";
+      package: SetupPackage;
+      automatic: boolean;
+      expectedRevision: string;
+    }
   | {
       operation: "setEnabled";
       pluginId: string;
@@ -337,6 +359,7 @@ export interface PluginHostServices
   };
   readonly files: PluginWorkspaceFiles;
   readonly config: PluginFileService;
+  readonly deviceConfig: { read(key: string): Promise<string | null> };
   readonly data: PluginFileService;
   readonly credentials: {
     get(name: string): Promise<string>;
@@ -436,5 +459,5 @@ export interface PluginRuntimeOptions {
   shortcuts?: WorkspaceShortcuts;
   isCurrent: () => boolean;
   builtinToolNames?: readonly string[];
-  platform?: "macos" | "ios";
+  platform?: PluginList["platform"];
 }

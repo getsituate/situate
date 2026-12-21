@@ -110,6 +110,16 @@ fn manifest_optional_metadata_preserves_shapes_and_rejects_invalid_graph_declara
         ("platforms", json!(["android"])),
         ("platforms", json!(["macos", "macos"])),
         ("platforms", Value::Null),
+        ("deviceSetup", Value::Null),
+        (
+            "deviceSetup",
+            json!({"version":0,"instructions":"Verify access"}),
+        ),
+        ("deviceSetup", json!({"version":1,"instructions":"  "})),
+        (
+            "deviceSetup",
+            json!({"version":1,"instructions":"x".repeat(4097)}),
+        ),
     ] {
         let mut value_with_field = base.clone();
         value_with_field[field] = value;
@@ -121,10 +131,13 @@ fn manifest_optional_metadata_preserves_shapes_and_rejects_invalid_graph_declara
     extended["dependencies"] = json!(["other"]);
     extended["exports"] = json!(["connect", "$account", "_state2"]);
     extended["components"] = json!(["connect", "AccountPanel", "$view", "_view2"]);
-    extended["platforms"] = json!(["macos", "ios"]);
+    extended["platforms"] = json!(["macos", "ios", "windows"]);
+    extended["deviceSetup"] = json!({"version":1,"instructions":"Check the local converter."});
     manifest(&code, extended.clone());
     let parsed = validate(root.path(), "demo").unwrap();
     assert_eq!(parsed.kind, Some(PluginKind::Tool));
+    assert!(parsed.supports_platform("windows"));
+    assert!(!parsed.supports_platform("android"));
     assert_eq!(serde_json::to_value(parsed).unwrap(), extended);
 }
 

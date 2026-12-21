@@ -103,6 +103,34 @@ function definition(
 let definitions: ReturnType<typeof definition>[];
 let hosts: Map<string, PluginUiHost>;
 const instances: ReturnType<typeof createPluginRuntime>[] = [];
+
+it("pins each approved source with the preceding state revision, not the draft head", async () => {
+  const { runtime } = setup();
+  await runtime.ready;
+  const list = mocks.invoke.getMockImplementation()!;
+  const writes: string[] = [];
+  mocks.invoke.mockImplementation(async (command, args) => {
+    const request = args.request;
+    if (command === "plugin_runtime" && request.operation === "adopt") {
+      writes.push(request.expectedRevision);
+      return { revision: "next" };
+    }
+    return list(command, args);
+  });
+  await runtime.applySetup(
+    ["base", "feature"].map((pluginId) => ({
+      pluginId,
+      revision: "approved",
+      incarnation: "installation",
+    })),
+    false,
+  );
+  expect(writes).toEqual(["inventory", "next"]);
+  mocks.recovery = true;
+  await expect(runtime.applySetup([], false, true)).rejects.toThrow(
+    "native.plugins.recoveryBlocked",
+  );
+});
 function setup(shortcuts?: WorkspaceShortcuts) {
   const registry = createViewRegistry("scope");
   const coordinator = {

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-device-setup",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-device-setup",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Set up plugins on another Mac",
+          "paragraphs": [
+            "In Plugins, select the plugins you want to use on this Mac. If they need local software or changes to the code, you can start one development chat for the selection. You can also let Situate enable new compatible plugins automatically on this device."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-device-setup",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Plugins auf einem weiteren Mac einrichten",
+          "paragraphs": [
+            "Wähle unter „Plugins“ aus, welche Plugins du auf diesem Mac nutzen möchtest. Fehlen lokale Programme oder muss der Code angepasst werden, kannst du für die Auswahl einen gemeinsamen Entwicklungschat starten. Neue kompatible Plugins kannst du auf diesem Gerät automatisch aktivieren lassen."
+          ]
+        }
+      ]
+    }
+  }
+}

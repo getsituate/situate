@@ -46,6 +46,13 @@ pub enum Request {
         #[serde(rename = "expectedRevision")]
         expected_revision: String,
     },
+    ConfigureDevice {
+        #[serde(rename = "pluginId")]
+        plugin_id: String,
+        incarnation: String,
+        revision: String,
+        settings: std::collections::BTreeMap<String, String>,
+    },
     Capture {
         #[serde(rename = "pluginId")]
         plugin_id: String,
@@ -191,6 +198,20 @@ pub(crate) fn dispatch(root: &Path, request: Request) -> Result<Value, String> {
                 json!({"pluginId":plugin_id,"revision":after.revision,"comparisonUnavailable":comparison.is_none(),"changes":comparison.unwrap_or_else(||json!([]))}),
             )
         }
+        Request::ConfigureDevice {
+            plugin_id,
+            incarnation,
+            revision,
+            settings,
+        } => {
+            let package = sources::PackageRevision {
+                plugin_id,
+                incarnation: Some(incarnation),
+                revision,
+            };
+            situate_core::plugins::device_setup::configure(root, &package, &settings)?;
+            Ok(json!({"pluginId":package.plugin_id, "configured":true}))
+        }
         Request::Capture { plugin_id } => {
             let before = sources::head(root, &plugin_id).ok();
             let after = sources::snapshot(root, &plugin_id)?;
@@ -276,6 +297,41 @@ pub(crate) fn dispatch(root: &Path, request: Request) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_settings_require_the_captured_installation_and_do_not_activate_code() {
+        use situate_core::plugins::{device_activation::DeviceActivation, device_setup, runtime};
+        let profile = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = root.path();
+        std::fs::create_dir(root.join(".situate")).unwrap();
+        let _owner = DeviceActivation::prepare(root, profile.path()).unwrap();
+        sources::create(root, "sample").unwrap();
+        sources::write(root,"sample","plugin.json",r#"{"schemaVersion":3,"id":"sample","name":"Sample","description":"Example","skills":["SKILL.md"],"deviceSetup":{"version":1,"instructions":"Find the local executable."}}"#,None).unwrap();
+        sources::write(root, "sample", "SKILL.md", "Example", None).unwrap();
+        let mut args = dispatch(
+            root,
+            Request::Capture {
+                plugin_id: "sample".into(),
+            },
+        )
+        .unwrap();
+        let configure = |args: &Value| {
+            dispatch(root,serde_json::from_value(json!({"operation":"configureDevice","pluginId":"sample","incarnation":args["incarnation"],"revision":args["revision"],"settings":{"tool":"local-tool"}})).unwrap())
+        };
+        assert_eq!(
+            configure(&args).unwrap(),
+            json!({"pluginId":"sample","configured":true})
+        );
+        assert_eq!(
+            device_setup::read(root, "sample", args["revision"].as_str().unwrap(), "tool")
+                .unwrap()
+                .unwrap(),
+            "local-tool"
+        );
+        assert!(runtime::check_enabled(root, "sample").is_err());
+        args["incarnation"] = json!("replaced");
+        assert!(configure(&args).is_err());
+    }
     #[test]
     fn exact_source_requests_require_explicit_creation_or_read_revision() {
         for value in [

@@ -18,6 +18,7 @@ import {
 } from "@situate/ui";
 import type { NavigationTicket } from "../layout/session";
 import { recoveryMode } from "../recovery";
+import { canSetUp, needsSetup } from "./device-setup";
 import type { PluginRuntime, RuntimePlugin } from "./runtime";
 import {
   openPluginSettings,
@@ -42,6 +43,7 @@ const props = defineProps<{
   focusSources?: boolean;
   ticket?: NavigationTicket;
   onDevelop: (pluginId?: string) => Promise<void>;
+  onSetup?: (pluginId?: string) => void;
 }>();
 const emit = defineEmits<{ opened: [] }>();
 const runtime = shallowRef<PluginRuntime>();
@@ -301,6 +303,15 @@ function toggle(plugin: DeepReadonly<RuntimePlugin>, event: MouseEvent) {
     blockedVersion.value = plugin.requiredAppVersion;
     return;
   }
+  if (
+    !plugin.enabled &&
+    recoveryMode() === false &&
+    props.onSetup &&
+    needsSetup(plugin)
+  ) {
+    props.onSetup(plugin.id);
+    return;
+  }
   if (plugin.enabled) {
     invoker = event.currentTarget as HTMLElement;
     invoker.focus();
@@ -511,6 +522,19 @@ function settings(id: string) {
             <p v-if="!selected && plugins.length" class="plugin-intro">
               {{ t("pluginManagement.intro") }}
             </p>
+            <SituateButton
+              v-if="
+                !selected &&
+                onSetup &&
+                (runtime?.state.trusted || plugins.some(canSetUp)) &&
+                recoveryMode() === false
+              "
+              variant="secondary"
+              size="small"
+              :disabled="busy"
+              @click="onSetup()"
+              >{{ t("pluginManagement.deviceSetup") }}</SituateButton
+            >
           </div>
           <aside v-if="!selected && plugins.length" class="plugin-create-panel">
             <img :src="bend" alt="" width="88" height="96" />

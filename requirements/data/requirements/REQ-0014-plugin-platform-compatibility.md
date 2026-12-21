@@ -38,6 +38,15 @@ acceptanceCriteria:
     text: "Consumers use declared connection functions rather than depending on native implementation details; platform limitations and their reasons remain visible."
     milestone: Workspace-wide development with reusable connections
     status: implemented
+  - id: AC-10
+    text: "Users can set up several plugins in one development conversation, whether a local prerequisite is missing or the code needs to support another platform. Deferring setup starts no conversation."
+    status: in-progress
+  - id: AC-11
+    text: "Two devices on the same platform can use different local settings for one plugin. A changed setup version requires verification again; a code change alone does not."
+    status: in-progress
+  - id: AC-12
+    text: "Users can opt into automatic activation of compatible new plugins on this device. A local disable, an outstanding setup, an unavailable dependency or recovery mode prevents automatic activation."
+    status: in-progress
 ---
 
 ## Description
@@ -51,6 +60,12 @@ Cross-platform consistency is the default; restrictions must reflect unavailable
 Supported platforms and deliberate restrictions must be apparent. Creating and synchronizing a plugin must not suggest cross-platform usability that does not actually exist.
 
 The initial qualification criteria for workspace-wide development with reusable connections also applied to macOS only. Later function- and view-level portability remains approved, with effective availability constrained by required dependencies. The native access route and permissions for each concrete connection require verification; no Apple API, iOS equivalent or distribution eligibility is assumed.
+
+### Device setup
+
+Two Macs can have different software installed. Plugins that require a local program, mount or hardware device declare what to check and version those requirements separately from the code. The resulting settings belong to the local workspace installation. A path discovered on one computer must not replace the path on another.
+
+After synchronization, users can select plugins to use on this device and optionally trust future compatible additions. [Local activation](REQ-0032-manage-plugin-status-and-disabling.md#plugin-management-and-recovery) still requires a suitable source revision. Users can defer setup and return to it from Plugins. When a plugin needs work, one action starts a development conversation for the selection. The agent can check prerequisites, configure this device or adapt the shared code while preserving support for other devices. If the plugin cannot run here, it stays inactive here. An app update requirement remains distinct.
 
 ## Rationale
 
@@ -68,4 +83,3 @@ Private workspace-development platform clarification; date not recorded, not pub
 
 - How is stated platform compatibility checked before use?
 - How are partially available functions and views labeled without suggesting full plugin compatibility?
-- How are plugin installation, activation and execution handled on unsupported platforms?

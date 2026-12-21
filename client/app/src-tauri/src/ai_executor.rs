@@ -1852,6 +1852,7 @@ fn effectful(operation: Option<&str>) -> bool {
                 | "filesList"
                 | "filesSearch"
                 | "filesReadMany"
+                | "deviceConfigRead"
                 | "credentialGet"
                 | "documentFromHttp"
                 | "documentFromFile"
@@ -2437,15 +2438,7 @@ fn supports_current_platform(
     if verified_connection {
         return true;
     }
-    use situate_core::plugins::PluginPlatform;
-    manifest.platforms.as_ref().is_none_or(|platforms| {
-        let platform = match std::env::consts::OS {
-            "macos" => PluginPlatform::Macos,
-            "ios" => PluginPlatform::Ios,
-            _ => return false,
-        };
-        platforms.contains(&platform)
-    })
+    manifest.supports_platform(std::env::consts::OS)
 }
 
 fn supported_plugins(
@@ -3009,8 +3002,12 @@ pub(crate) async fn check_inner(
     let execute = async {
         let mut target_plugin = None;
         for source in sources {
-            #[cfg(target_os = "windows")]
-            if !source["manifest"]["platforms"].is_null() {
+            if source["manifest"]["platforms"]
+                .as_array()
+                .is_some_and(|platforms| {
+                    !platforms.iter().any(|entry| entry == std::env::consts::OS)
+                })
+            {
                 return Err(UNAVAILABLE.into());
             }
             let plugin = workspace

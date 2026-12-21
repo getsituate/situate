@@ -40,6 +40,10 @@ pub struct Summary {
     pub incarnation: Option<String>,
     #[serde(rename = "requiredAppVersion", skip_serializing_if = "Option::is_none")]
     pub required_app_version: Option<String>,
+    #[serde(rename = "deviceSetupRequired")]
+    pub device_setup_required: bool,
+    #[serde(rename = "activationPending")]
+    pub activation_pending: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -769,9 +773,21 @@ fn list_with(
                 .as_ref()
                 .and_then(PluginManifest::required_update)
                 .map(str::to_owned);
+            let device_setup_required =
+                match manifest.as_ref().map(|m| device_setup::required(root, m)) {
+                    Some(Ok(required)) => required,
+                    Some(Err(problem)) => {
+                        error.get_or_insert(problem);
+                        true
+                    }
+                    None => false,
+                };
             Summary {
+                activation_pending: retained.is_none() && error.is_none(),
+                device_setup_required,
                 id: package.id,
                 enabled: error.is_none()
+                    && !device_setup_required
                     && required_app_version.is_none()
                     && retained.is_some_and(|entry| entry.enabled),
                 manifest,
@@ -962,7 +978,7 @@ pub fn check_enabled(root: &Path, id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err(PluginError::InvalidPath.to_string());
     }
-    match enabled_state(root, id)?.revision {
+    let manifest = match enabled_state(root, id)?.revision {
         Some(revision) => sources::manifest_at_revision(root, id, &revision)?,
         None => {
             let code = code(root, id).map_err(|error| error.to_string())?;
@@ -970,8 +986,8 @@ pub fn check_enabled(root: &Path, id: &str) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
             parse_manifest(id, &bytes).map_err(|error| error.to_string())?
         }
-    }
-    .require_compatible_app()
+    };
+    device_setup::require_ready(root, &manifest)
 }
 
 impl Catalog {
@@ -1007,7 +1023,7 @@ impl Catalog {
                 Some(source) => source.manifest.clone(),
                 None => sources::at_revision(root, &package)?.manifest,
             };
-            manifest.require_compatible_app()?;
+            device_setup::require_ready(root, &manifest)?;
             pending.extend(manifest.dependencies.unwrap_or_default());
             active.insert(id, Some(revision));
         }
@@ -1060,7 +1076,7 @@ pub fn load(root: &Path, id: &str) -> Result<Sources, String> {
         ),
         None => Err(PluginError::Unavailable.to_string()),
     }?;
-    source.manifest.require_compatible_app()?;
+    device_setup::require_ready(root, &source.manifest)?;
     Ok(source)
 }
 
@@ -1122,6 +1138,48 @@ pub(super) fn collect_sources<'a>(
     })
 }
 
+/// Select only the presented immutable revision. A local disable or replacement
+/// invalidates the inventory token even if the package ID has not changed.
+pub fn adopt(
+    root: &Path,
+    package: &sources::PackageRevision,
+    automatic: bool,
+    expected: &str,
+) -> Result<String, String> {
+    let id = &package.plugin_id;
+    if package.incarnation.is_none() || sources::head(root, id)? != *package {
+        return Err(CONFLICT.into());
+    }
+    let listing = list(root)?;
+    if listing.revision.as_deref() != Some(expected)
+        || !listing.plugins.iter().any(|entry| {
+            entry.id == *id && entry.activation_pending && entry.incarnation == package.incarnation
+        })
+    {
+        return Err(CONFLICT.into());
+    }
+    if automatic && (!device_setup::trusted(root)? || !device_setup::suggested(root, package)?) {
+        return Err(CONFLICT.into());
+    }
+    let source = sources::at_revision(root, package)?;
+    if (automatic && device_setup::deferred(root, &source.manifest)?)
+        || !source.manifest.supports_platform(std::env::consts::OS)
+        || source
+            .manifest
+            .dependencies
+            .iter()
+            .flatten()
+            .any(|dependency| {
+                !listing.plugins.iter().any(|entry| {
+                    entry.id == *dependency && entry.enabled && entry.revision.is_some()
+                })
+            })
+    {
+        return Err(PluginError::Unavailable.to_string());
+    }
+    set_enabled_revision(root, id, true, Some(expected), Some(&package.revision))
+}
+
 pub fn set_enabled(
     root: &Path,
     id: &str,
@@ -1175,7 +1233,7 @@ pub(super) fn set_enabled_revision(
         } else {
             sources(root, id).map_err(|e| e.to_string())?
         };
-        source.manifest.require_compatible_app()?;
+        device_setup::require_ready(root, &source.manifest)?;
     }
     if !enabled {
         let mut consumers = Vec::new();

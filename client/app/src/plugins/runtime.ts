@@ -44,6 +44,8 @@ import type {
   PluginChatDraft,
   PluginChatDraftOptions,
   PluginList,
+  SetupPackage,
+  SetupOffer,
   PluginRequest,
   PluginRuntimeOptions,
   PluginUiContributions,
@@ -57,6 +59,7 @@ const recordFailure = createFailureReporter();
 export type PluginStatus = "disabled" | "suppressed" | "loaded" | "failed";
 export interface RuntimePlugin extends InstalledPlugin {
   status: PluginStatus;
+  offer?: SetupOffer;
   settingsId?: string;
   blockedBy?:
     | {
@@ -129,6 +132,8 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
     status: "idle" as "idle" | "loading" | "ready" | "failed" | "disposed",
     error: null as string | null,
     actionError: null as string | null,
+    trusted: false,
+    platform: options.platform ?? "macos",
     plugins: [] as RuntimePlugin[],
     disabling: null as PluginDisableState | null,
   });
@@ -390,8 +395,11 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
           block(plugin.id);
         enabled.set(plugin.id, plugin.enabled === true);
       }
+      state.trusted = result.trusted === true;
+      state.platform = result.platform ?? options.platform ?? "macos";
       const plugins: RuntimePlugin[] = result.plugins.map((plugin) => ({
         ...plugin,
+        offer: result.offers?.[plugin.id],
         enabled: plugin.enabled === true,
         error:
           plugin.error === null
@@ -1229,6 +1237,41 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
       flushRecoveryRefresh();
     }
   }
+  async function applySetup(
+    packages: readonly SetupPackage[],
+    automatic: boolean,
+    trust?: boolean,
+    deferred: readonly SetupPackage[] = [],
+  ) {
+    requireCurrent();
+    if (recoveryMode() !== false)
+      throw new Error("native.plugins.recoveryBlocked");
+    if (!listed || saving || quiescing || resuming || state.status !== "ready")
+      throw new Error("native.plugins.stateBusy");
+    saving = true;
+    ++generation;
+    try {
+      for (const entry of packages) {
+        requireCurrent();
+        if (!revision) throw new Error("native.plugins.stateConflict");
+        const saved = await request<{ revision: string }>({
+          operation: "adopt",
+          package: entry,
+          automatic,
+          expectedRevision: revision,
+        });
+        revision = saved.revision;
+      }
+      requireCurrent();
+      if (deferred.length || (trust !== undefined && trust !== state.trusted)) {
+        await request({ operation: "trust", trusted: trust, deferred });
+      }
+    } finally {
+      saving = false;
+      if (current()) await refresh(undefined, true);
+      flushRecoveryRefresh();
+    }
+  }
   async function synchronizeInventory() {
     requireCurrent();
     if (
@@ -1543,6 +1586,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
       return refresh(pluginId, preserve);
     },
     setEnabled,
+    applySetup,
     dismissActionError: () => {
       state.actionError = null;
     },

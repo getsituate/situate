@@ -309,6 +309,9 @@ pub enum Request {
         #[serde(rename = "expectedRevision", deserialize_with = "required_revision")]
         expected_revision: Option<String>,
     },
+    DeviceConfigRead {
+        key: String,
+    },
     CredentialGet {
         name: String,
     },
@@ -869,6 +872,25 @@ fn dispatch(
                 crate::plugin_file_queries::read_many(root, paths, token)
             })
         }
+        Request::DeviceConfigRead { key } => {
+            if host.test_id.is_some() {
+                let path = file_path(&format!("device/{key}"))?;
+                return Ok(Value::String(
+                    storage::read(root, &host.plugin, storage::Area::Config, &path)?.text,
+                ));
+            }
+            let revision = host
+                .revisions
+                .get(&host.plugin)
+                .and_then(Option::as_deref)
+                .ok_or(ERROR)?;
+            Ok(json!(situate_core::plugins::device_setup::read(
+                root,
+                &host.plugin,
+                revision,
+                &key
+            )?))
+        }
         Request::Read { area, path } => {
             let path = file_path(&path)?;
             if let Some(area) = area.storage() {
@@ -934,6 +956,11 @@ fn dispatch(
             }
             let path = file_path(&path)?;
             if let Some(area) = area.storage() {
+                if matches!(area, storage::Area::Config)
+                    && path.eq_ignore_ascii_case(situate_core::plugins::device_setup::SELECTION)
+                {
+                    return Err(INVALID.into());
+                }
                 let saved = storage::write(
                     root,
                     &host.plugin,

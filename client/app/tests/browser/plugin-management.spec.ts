@@ -773,6 +773,99 @@ test(
   },
 );
 
+test("device setup keeps the selection and actions in reach when filtering a long list", async ({
+  page,
+}) => {
+  const installedPlugins = Array.from({ length: 16 }, (_, index) => {
+    const id = "book-" + (index + 1);
+    return {
+      ...reading,
+      id,
+      activationPending: true,
+      deviceSetupRequired: index < 2,
+      manifest: { ...reading.manifest!, id, name: "Book " + (index + 1) },
+    };
+  });
+  const offers = Object.fromEntries(
+    installedPlugins.map(({ id }) => [id, { revision: id, suggested: true }]),
+  );
+  await workspaceFixture(page, shellState, {
+    installedPlugins,
+    pluginSetup: { offers },
+  });
+  await page.goto("/");
+  const dialog = page.getByRole("dialog", { name: "Plugins on this device" });
+  const search = dialog.getByRole("searchbox");
+  await expect(dialog.getByRole("status")).toHaveText("16 selected");
+  await dialog
+    .getByRole("group", { name: "Set up with AI (2)" })
+    .getByRole("button", { name: "Deselect all" })
+    .click();
+  const enable = dialog.getByRole("button", { name: "Enable", exact: true });
+  await expect(enable).toBeInViewport();
+  await page.setViewportSize({ width: 375, height: 720 });
+  await dialog.getByRole("checkbox", { name: "Book 16" }).uncheck();
+  await expect(search).toBeInViewport();
+  await expect(enable).toBeInViewport();
+  await search.fill("book 15");
+  await expect(dialog.getByRole("status")).toHaveText("13 selected");
+  await expect(dialog.getByRole("checkbox", { name: "Book 15" })).toBeChecked();
+  await search.clear();
+  await expect(
+    dialog.getByRole("checkbox", { name: "Book 16" }),
+  ).not.toBeChecked();
+  await expect(enable).toBeInViewport();
+  expect(await nativeRequests(page)).toHaveLength(0);
+});
+
+test("device setup opens one development chat for local prerequisites and platform support", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState, {
+    installedPlugins: [
+      {
+        ...reading,
+        deviceSetupRequired: true,
+        manifest: {
+          ...reading.manifest!,
+          deviceSetup: {
+            version: 1,
+            instructions: "Find the local book catalog.",
+          },
+        },
+      },
+      {
+        ...planning,
+        enabled: false,
+        manifest: { ...planning.manifest!, platforms: ["ios"] },
+      },
+    ],
+    aiConversationTitle: "Garden plans",
+    aiConnection: { provider: "custom", endpoint: "http://localhost:8888/v1" },
+    aiModel: "test-model",
+  });
+  await page.goto("/");
+  await settings(page);
+  const name = "Set up plugins on this device";
+  await page.getByRole("button", { name, exact: true }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Plugins on this device",
+    exact: true,
+  });
+  await expect(dialog).not.toContainText("Find the local book catalog.");
+  await dialog.getByRole("checkbox", { name: /Reading list/ }).check();
+  await dialog.getByRole("checkbox", { name: /Weekly planning/ }).check();
+  expect(await nativeRequests(page)).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Set up", exact: true }).click();
+  await expect(page.locator(".plugin-development")).toBeVisible();
+  await expect(
+    page.getByText("A streamed test response.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".messages")).toContainText("reading-list");
+  await expect(page.locator(".messages")).toContainText("weekly-plan");
+  expect(await nativeRequests(page)).toHaveLength(1);
+});
+
 test("further development creates one conversation on submission with the same pane and plugin context", async ({
   page,
 }) => {

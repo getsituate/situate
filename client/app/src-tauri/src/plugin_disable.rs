@@ -672,6 +672,8 @@ mod tests {
                     revision: None,
                     incarnation: Some(format!("{id}-installation")),
                     required_app_version: None,
+                    activation_pending: false,
+                    device_setup_required: false,
                 })
                 .collect(),
         }

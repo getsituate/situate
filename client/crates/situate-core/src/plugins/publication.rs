@@ -453,6 +453,10 @@ fn publish_inner(
         }
         return Ok(publication);
     }
+    for package in checked {
+        let manifest = sources::manifest_at_revision(root, &package.plugin_id, &package.revision)?;
+        device_setup::require_ready(root, &manifest)?;
+    }
     for entry in &mut state.plugins {
         if entry.enabled
             && entry.revision.is_none()

@@ -106,6 +106,10 @@ export function createInvocationContext(
         call({ operation: "filesReadMany", paths }),
     },
     config: files("config"),
+    deviceConfig: {
+      read: (key: string) =>
+        call<string | null>({ operation: "deviceConfigRead", key }),
+    },
     data: files("data"),
     credentials: {
       get: (name: string) => call<string>({ operation: "credentialGet", name }),

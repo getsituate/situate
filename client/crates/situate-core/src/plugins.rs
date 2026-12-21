@@ -10,6 +10,7 @@ pub mod action_store;
 pub mod activation;
 pub mod credentials;
 pub mod device_activation;
+pub mod device_setup;
 pub mod drafts;
 pub mod folder;
 pub(crate) mod portable;
@@ -101,10 +102,36 @@ pub struct PluginManifest {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "optional_value"
     )]
+    pub device_setup: Option<DeviceSetup>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_value"
+    )]
     pub minimum_app_version: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceSetup {
+    pub version: std::num::NonZeroU32,
+    pub instructions: String,
+}
+
 impl PluginManifest {
+    pub fn supports_platform(&self, platform: &str) -> bool {
+        self.platforms.as_ref().is_none_or(|allowed| {
+            allowed.iter().any(|entry| {
+                matches!(
+                    (entry, platform),
+                    (PluginPlatform::Macos, "macos")
+                        | (PluginPlatform::Ios, "ios")
+                        | (PluginPlatform::Windows, "windows")
+                )
+            })
+        })
+    }
+
     pub fn required_update(&self) -> Option<&str> {
         self.required_update_from(crate::application_version())
     }
@@ -144,6 +171,7 @@ pub enum PluginKind {
 pub enum PluginPlatform {
     Macos,
     Ios,
+    Windows,
 }
 
 fn optional_value<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -525,6 +553,9 @@ fn parse_manifest(id: &str, text: &[u8]) -> Result<PluginManifest, PluginError> 
         serde_json::from_slice(text).map_err(|_| PluginError::InvalidManifest)?;
     if manifest.schema_version != 3
         || manifest.id != id
+        || manifest.device_setup.as_ref().is_some_and(|setup| {
+            setup.instructions.trim().is_empty() || setup.instructions.len() > 4096
+        })
         || !valid_id(id)
         || manifest
             .minimum_app_version

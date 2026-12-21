@@ -209,15 +209,22 @@ fn inspect_parameters(development: bool) -> Value {
         "path": text(512)
     });
     if development {
-        operations.extend(["create", "mkdir", "remove", "rename", "capture"]);
+        operations.extend([
+            "create",
+            "mkdir",
+            "remove",
+            "rename",
+            "capture",
+            "configureDevice",
+        ]);
+        properties["settings"] = json!({"type":"object","maxProperties":64,"propertyNames":text(128),"additionalProperties":{"type":"string","maxLength":32768}});
+        properties["incarnation"] = text(128);
+        properties["revision"] = json!({"type":"string","pattern":"^[a-f0-9]{40}$"});
         properties["destination"] = text(512);
         #[cfg(target_os = "macos")]
         {
             operations.push("restoreSource");
-            properties["incarnation"] = text(128);
-            let revision = json!({"type":"string","pattern":"^[a-f0-9]{40}$"});
-            properties["revision"] = revision.clone();
-            properties["expectedRevision"] = revision;
+            properties["expectedRevision"] = properties["revision"].clone();
         }
     }
     properties["operation"] = json!({"type":"string","enum":operations});
@@ -227,7 +234,7 @@ fn inspect_parameters(development: bool) -> Value {
 fn is_source_operation(args: &Value) -> bool {
     matches!(
         args["operation"].as_str(),
-        Some("create" | "mkdir" | "remove" | "rename" | "capture")
+        Some("create" | "mkdir" | "remove" | "rename" | "capture" | "configureDevice")
     ) || (cfg!(target_os = "macos") && args["operation"] == "restoreSource")
 }
 
@@ -354,7 +361,7 @@ fn registrations(
         ));
     } else {
         let inspect = &mut tools[0].definition;
-        inspect.description = "Inspect local plugins: list, files, read (path) or validate. Validation is structural only. Development also supports create (new pluginId), mkdir/remove (path), rename (path and destination), and capture (record external source changes as uncertain observations). Paths are relative to the plugin's code folder. Use ordinary read/write/edit and history tools at .situate/plugins/<pluginId>/code/ for file contents. Source changes do not activate code. Credentials and runtime data are not exposed.".into();
+        inspect.description = "Inspect local plugins: list, files, read (path) or validate. Validation is structural only. Development also supports create (new pluginId), mkdir/remove (path), rename (path and destination), and capture (record external source changes as uncertain observations). Paths are relative to the plugin's code folder. Use ordinary read/write/edit and history tools at .situate/plugins/<pluginId>/code/ for file contents. Source changes do not activate code. After verifying deviceSetup, configureDevice saves non-secret string settings on this device only. Supply pluginId, incarnation and revision from capture and the full settings object. This does not activate code. Credentials and runtime data are not exposed.".into();
         #[cfg(target_os = "macos")]
         inspect.description.push_str(" Only when the user explicitly selects an earlier revision of an inactive plugin, restoreSource records its source as a new change. Supply pluginId, incarnation and expectedRevision from capture, and the selected history revision. Never resolve a synchronization conflict with this operation.");
         let mut checks = check_properties();
