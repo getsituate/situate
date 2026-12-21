@@ -98,6 +98,44 @@ async fn terminal_save_failure_keeps_its_run_identity_and_observed_effects() {
 }
 
 #[tokio::test]
+async fn pending_input_blocks_unattended_installation_but_consumed_input_does_not() {
+    let owner = Owner::open(Fixture::new()).await.unwrap();
+    {
+        let mut state = owner.state.lock().await;
+        state
+            .snapshot
+            .record
+            .runtime
+            .get_or_insert_default()
+            .pending
+            .push(situate_core::conversation_runtime::Pending {
+                id: "one".into(),
+                kind: "steering".into(),
+                state: "pending".into(),
+                text: "Next message".into(),
+                attachments: vec![],
+                references: vec![],
+                timestamp: 1,
+            });
+    }
+    let report = owner.quiescence().await;
+    assert_eq!(report.status, Quiescence::Idle);
+    assert!(report.awaiting_input);
+    owner
+        .state
+        .lock()
+        .await
+        .snapshot
+        .record
+        .runtime
+        .as_mut()
+        .unwrap()
+        .pending[0]
+        .state = "consumed".into();
+    assert!(!owner.quiescence().await.awaiting_input);
+}
+
+#[tokio::test]
 async fn captured_quiescence_remains_available_after_session_authorization_expires() {
     let host = Fixture::new();
     let owner = Owner::open(host.clone()).await.unwrap();

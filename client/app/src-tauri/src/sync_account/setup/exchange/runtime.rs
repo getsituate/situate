@@ -122,6 +122,7 @@ struct Check {
 
 struct State {
     status: Status,
+    checking: bool,
     generation: u64,
     requested: Option<u64>,
     follow_up: bool,
@@ -149,6 +150,7 @@ impl State {
                 known_pending: false,
             },
             generation: 0,
+            checking: false,
             requested: None,
             follow_up: false,
             paused,
@@ -202,8 +204,23 @@ impl State {
         Some(self.status)
     }
 
+    fn idle_for_update(&self) -> bool {
+        !self.checking
+            && !self.interrupted
+            && !self.status.known_pending
+            && self.requested.is_none()
+            && self.offer.is_none()
+            && self.choice.is_none()
+            && matches!(self.status.phase, Phase::Quiet | Phase::Paused)
+    }
+
     fn begin(&mut self) -> Option<Check> {
-        (!self.paused && !self.interrupted).then(|| Check {
+        if self.paused || self.interrupted {
+            return None;
+        }
+        // Routine polling keeps the previous visible phase until a result arrives.
+        self.checking = true;
+        Some(Check {
             generation: self.generation,
             ticket: self.requested.take(),
             follow_up: std::mem::take(&mut self.follow_up),
@@ -225,6 +242,7 @@ impl State {
     }
 
     fn finish(&mut self, check: Check, outcome: Outcome) -> Option<Status> {
+        self.checking = false;
         let old = self.status;
         if outcome.cursor_checked || outcome.at.is_some() {
             self.status.last_integrated_at = outcome.at;
@@ -332,6 +350,7 @@ pub(crate) fn observe_wake(app: &AppHandle) -> impl Drop + use<> {
 
     let app = app.clone();
     let wake = block2::RcBlock::new(move |_| {
+        crate::updates::activity(&app);
         reset_streams(&app);
     });
     // The center copies the block. The application owns the observer until run returns.
@@ -363,6 +382,28 @@ pub(crate) fn reset_streams(app: &AppHandle) {
 /// A close participant may read the cached observation without doing filesystem or network I/O.
 pub(crate) fn status<R: Runtime>(app: &AppHandle<R>, scope: &str) -> Option<Status> {
     current_task(app, scope)?.status()
+}
+
+pub(crate) fn ready_for_update<R: Runtime>(
+    app: &AppHandle<R>,
+    scope: &str,
+    window: &str,
+    authorization: &AuthorizationSession,
+) -> bool {
+    // Quit has detached the file stores. An active exchange can no longer
+    // recapture workspace history through the ordinary close probe.
+    match current_task(app, scope) {
+        Some(task) => {
+            task.window == window
+                && task.authorization.identity() == authorization.identity()
+                && !task.cancel.is_cancelled()
+                && task
+                    .state
+                    .try_lock()
+                    .is_ok_and(|state| state.idle_for_update())
+        }
+        None => close::check(app, scope, window, authorization).is_none(),
+    }
 }
 
 fn current_task<R: Runtime>(app: &AppHandle<R>, scope: &str) -> Option<Arc<Task>> {
@@ -668,6 +709,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
         }
         let admitted = if admits(&app, &task, true) {
             let worker = task.clone();
+            let handle = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let Ok(lease) = worker.binding.dispatch_lease() else {
                     if worker.binding.is_retired() {
@@ -675,7 +717,20 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                     }
                     return None;
                 };
-                let check = worker.state.lock().ok()?.begin()?;
+                let mut state = worker.state.lock().ok()?;
+                if handle
+                    .try_state::<crate::lifecycle::Quit>()
+                    .is_some_and(|quit| quit.approved.load(Ordering::Acquire))
+                {
+                    return None;
+                }
+                if crate::updates::admission_held(&handle) {
+                    return None;
+                }
+                let check = state.begin()?;
+                if check.ticket.is_some() {
+                    crate::updates::activity(&handle);
+                }
                 Some((lease, check))
             })
             .await
@@ -741,6 +796,14 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                 let Ok(mut state) = task.state.lock() else {
                     break;
                 };
+                // An unchanged periodic poll isn't user work. It still blocks
+                // installation while in flight, as does any unconfirmed result.
+                if outcome.phase != Phase::Quiet
+                    || state.status.phase != Phase::Quiet
+                    || check.ticket.is_some()
+                {
+                    crate::updates::activity(&app);
+                }
                 let (changed, retired) = state.update_offer(&check, &mut outcome);
                 let unused = outcome.offer.take();
                 let keep_cache = matches!(outcome.phase, Phase::Quiet | Phase::Pending)
@@ -1047,6 +1110,7 @@ async fn cycle<R: Runtime>(
                     remote_only,
                     manual: check.ticket.is_some(),
                     pending_work: &|| {
+                        crate::updates::activity(app);
                         let snapshot = task.state.lock().ok().and_then(|mut state| {
                             if state.status.known_pending {
                                 return None;
@@ -1608,6 +1672,22 @@ mod tests {
         for (error, phase) in cases {
             assert!(classify(&error) == phase, "unexpected phase for {error:?}");
         }
+    }
+
+    #[test]
+    fn a_quiet_phase_does_not_hide_an_active_poll_or_block_a_completed_manual_check() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        state.request(false, false).unwrap();
+        let manual = state.begin().unwrap();
+        state.finish(manual, Outcome::new(Phase::Quiet));
+        assert!(state.idle_for_update());
+        let poll = state.begin().unwrap();
+        assert!(state.status.phase == Phase::Quiet);
+        assert!(!state.idle_for_update());
+        state.finish(poll, Outcome::new(Phase::Pending));
+        assert!(!state.idle_for_update());
+        state.request(true, false).unwrap();
+        assert!(!state.idle_for_update());
     }
 
     #[test]

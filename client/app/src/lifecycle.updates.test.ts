@@ -9,11 +9,11 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("./files/api", () => ({ filesRequest }));
 vi.mock("./diagnostics", () => ({ flushDiagnostics: vi.fn() }));
 
-function setup(ids = ["one", "two"]) {
+function setup(ids = ["one", "two"], idleForReturn?: () => boolean) {
   let state: "pending" | "cancelled" | "installing" = "pending";
   invoke.mockImplementation(async (command, args) => {
     if (command === "updates_preparation_status")
-      return { state, workspaceIds: ids };
+      return { state, workspaceIds: ids, automatic: !!idleForReturn };
     if (command === "updates_prepare_ack") {
       if (!args.approved) state = "cancelled";
       return;
@@ -24,6 +24,7 @@ function setup(ids = ["one", "two"]) {
     prepareClose: vi.fn(),
     completeClose: vi.fn(),
     prepareQuit: vi.fn().mockResolvedValue(true),
+    prepareRecovery: vi.fn().mockResolvedValue(true),
     cancelQuit: vi.fn(),
   };
   const report = vi.fn();
@@ -36,6 +37,7 @@ function setup(ids = ["one", "two"]) {
     changed,
     conversation,
     dictation,
+    idleForReturn,
   );
   return {
     lifecycle,
@@ -52,6 +54,85 @@ function setup(ids = ["one", "two"]) {
 beforeEach(() => vi.resetAllMocks());
 
 describe("update preparation", () => {
+  it("uses only silent preparation on return and releases the sessions on cancellation", async () => {
+    const { lifecycle, files, conversation, dictation } = setup(
+      ["one"],
+      () => true,
+    );
+    await lifecycle.prepareUpdate("return");
+    expect(conversation).toHaveBeenCalledOnce();
+    expect(files.prepareRecovery).toHaveBeenCalledWith(["one"], "return");
+    expect(files.prepareQuit).not.toHaveBeenCalled();
+    expect(dictation).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenLastCalledWith("updates_prepare_ack", {
+      token: "return",
+      approved: true,
+    });
+    lifecycle.cancelUpdate("return");
+    expect(files.cancelQuit).toHaveBeenCalledWith("return");
+    expect(lifecycle.quitting).toBe(false);
+  });
+  it("resumes an explicit quit after a cancelled return releases its in-flight file preparation", async () => {
+    const { lifecycle, files } = setup(["one"], () => true);
+    let release!: (ready: boolean) => void;
+    vi.mocked(files.prepareRecovery!).mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const preparing = lifecycle.prepareUpdate("return");
+    await vi.waitFor(() =>
+      expect(files.prepareRecovery).toHaveBeenCalledOnce(),
+    );
+    invoke.mockResolvedValueOnce({
+      state: "pending",
+      sequence: 1,
+      workspaceIds: ["one"],
+    });
+    filesRequest.mockResolvedValue({ status: "ok" });
+    const quitting = lifecycle.quit("quit");
+    await vi.waitFor(() =>
+      expect(files.cancelQuit).toHaveBeenCalledWith("return"),
+    );
+    expect(files.prepareQuit).not.toHaveBeenCalled();
+    release(false);
+    await Promise.all([preparing, quitting]);
+    expect(files.prepareQuit).toHaveBeenCalledWith(["one"], "quit");
+    expect(filesRequest).toHaveBeenCalledWith({
+      operation: "quitReady",
+      token: "quit",
+      workspaceId: "one",
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "updates_prepare_ack",
+      expect.anything(),
+    );
+  });
+  it.each(["busy", "save", "files", "dialog"])(
+    "silently defers on a %s veto during a return",
+    async (veto) => {
+      let idle = veto !== "busy";
+      const { lifecycle, files, conversation, dictation, report } = setup(
+        ["one"],
+        () => idle,
+      );
+      if (veto === "save")
+        conversation.mockRejectedValue(new Error("save failed"));
+      vi.mocked(files.prepareRecovery!).mockImplementation(async () => {
+        if (veto === "dialog") idle = false;
+        return veto !== "files";
+      });
+      await lifecycle.prepareUpdate("return");
+      expect(invoke).toHaveBeenLastCalledWith(
+        "updates_prepare_ack",
+        expect.objectContaining({ token: "return", approved: false }),
+      );
+      expect(files.prepareQuit).not.toHaveBeenCalled();
+      expect(dictation).not.toHaveBeenCalled();
+      expect(report).not.toHaveBeenCalled();
+      expect(lifecycle.quitting).toBe(false);
+    },
+  );
   it("saves conversations and all workspace drafts before acknowledging without using ordinary quit IPC", async () => {
     const { lifecycle, files, conversation, dictation } = setup();
     await lifecycle.prepareUpdate("update-one");

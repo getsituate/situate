@@ -18,8 +18,131 @@ use tauri::Manager;
 #[cfg(windows)]
 pub(super) use windows::windows_installed_version;
 
+#[derive(Clone, Copy)]
+enum InstallMode {
+    Manual { forced: bool },
+    OnQuit,
+}
+
+#[cfg(target_os = "macos")]
+pub(super) struct ReturnTarget {
+    bundle: std::path::PathBuf,
+    lock: File,
+}
+#[cfg(windows)]
+type ReturnTarget = situate_host_windows::updater::PreparedInstaller;
+
+pub(super) struct Staged {
+    pub id: String,
+    version: String,
+    #[cfg(target_os = "macos")]
+    directory: tempfile::TempDir,
+    #[cfg(target_os = "macos")]
+    digest: [u8; 32],
+    #[cfg(windows)]
+    installer: windows::StagedInstaller,
+}
+
 const ERROR: &str = "native.updates.installFailed";
 impl Native {
+    pub(super) fn stage_return(&self, id: String) -> Result<Staged, String> {
+        let update = self.data.lock().map_err(|_| ERROR)?.confirmed(&id)?;
+        let record = self
+            .cache
+            .record()?
+            .filter(|r| r.version == update.version)
+            .ok_or(ERROR)?;
+        let bytes = self.cache.read(&record)?;
+        update.verify(&bytes).map_err(|_| ERROR)?;
+        #[cfg(target_os = "macos")]
+        let directory = unpack(&bytes, &update.version).map_err(|_| ERROR)?;
+        Ok(Staged {
+            id,
+            version: update.version,
+            #[cfg(windows)]
+            installer: windows::StagedInstaller::stage(&self.cache, &bytes)?,
+            #[cfg(target_os = "macos")]
+            digest: fingerprint(&directory.path().join("Situate.app")).map_err(|_| ERROR)?,
+            #[cfg(target_os = "macos")]
+            directory,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn return_target(
+        &self,
+        app: &tauri::AppHandle,
+        staged: &Staged,
+    ) -> Option<ReturnTarget> {
+        let bundle = super::cache::bundle_path(&std::env::current_exe().ok()?).ok()?;
+        let lock = File::open(bundle.parent()?).ok()?;
+        lock.try_lock().ok()?;
+        if bundle_version(&bundle).ok()? != app.package_info().version.to_string()
+            || fingerprint(&staged.directory.path().join("Situate.app")).ok()? != staged.digest
+        {
+            return None;
+        }
+        Some(ReturnTarget { bundle, lock })
+    }
+
+    pub(super) fn install_on_return(
+        &self,
+        app: &tauri::AppHandle,
+        token: &str,
+        staged: &Staged,
+        target: ReturnTarget,
+        activation: &super::on_return::Return,
+    ) -> bool {
+        let state = app.state::<Updates>();
+        if !activation.allowed(app, self, &staged.id) {
+            state.preparation.unchanged(app, token);
+            return false;
+        }
+        if self.cache.mark_installing(&staged.version).is_err()
+            || !self
+                .cache
+                .reserve_return(&staged.id, || activation.current(app))
+        {
+            if self.cache.clear_installing().is_err() {
+                self.recovery(app, false);
+            } else {
+                state.preparation.unchanged(app, token);
+            }
+            return false;
+        }
+        self.commit_return(app, token, staged, target)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn commit_return(
+        &self,
+        app: &tauri::AppHandle,
+        token: &str,
+        staged: &Staged,
+        target: ReturnTarget,
+    ) -> bool {
+        let state = app.state::<Updates>();
+        let ReturnTarget { bundle, lock } = target;
+        let source = staged.directory.path().join("Situate.app");
+        if swap(&bundle, &source).is_err() {
+            if self.cache.clear_installing().is_err() {
+                self.recovery(app, false);
+            } else {
+                state.preparation.unchanged(app, token);
+                self.failed(app, ERROR.into(), false);
+            }
+            return false;
+        }
+        if bundle_version(&bundle).as_deref() != Ok(staged.version.as_str())
+            || state.preparation.finalize(app, token).is_err()
+        {
+            self.recovery(app, false);
+            return false;
+        }
+        app.manage(lock);
+        true
+    }
+
     pub fn install(
         self: &Arc<Self>,
         app: tauri::AppHandle,
@@ -93,7 +216,11 @@ impl Native {
         forced: bool,
     ) {
         super::diagnostics::record(app, "prepare_started", None, forced);
-        let token = match app.state::<Updates>().preparation.begin(app, forced) {
+        let token = match app
+            .state::<Updates>()
+            .preparation
+            .begin(app, super::lifecycle::Restart::Manual { forced })
+        {
             Ok(token) => token,
             Err(error) => {
                 self.failed(app, error, forced);
@@ -202,7 +329,7 @@ impl Native {
         let owner = self.clone();
         let handle = app.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
-            owner.replace(&handle, &artifact_id, forced)
+            owner.replace(&handle, &artifact_id, InstallMode::Manual { forced })
         })
         .await;
         match outcome {
@@ -237,7 +364,20 @@ impl Native {
         });
     }
     #[cfg(target_os = "macos")]
-    fn replace(&self, app: &tauri::AppHandle, artifact_id: &str, forced: bool) -> InstallOutcome {
+    pub(super) fn replace_on_quit(&self, app: &tauri::AppHandle, id: &str) -> bool {
+        matches!(
+            self.replace(app, id, InstallMode::OnQuit),
+            InstallOutcome::Installed(_)
+        )
+    }
+    #[cfg(target_os = "macos")]
+    fn replace(
+        &self,
+        app: &tauri::AppHandle,
+        artifact_id: &str,
+        mode: InstallMode,
+    ) -> InstallOutcome {
+        let forced = matches!(mode, InstallMode::Manual { forced: true });
         super::diagnostics::record(app, "install_validate", None, forced);
         let before_mutation = (|| {
             let update = self
@@ -264,6 +404,7 @@ impl Native {
                 return Err("native.updates.recoveryRequired".into());
             }
             let digest = fingerprint(&bundle).map_err(|_| ERROR)?;
+            self.cache.record_attempt(artifact_id)?;
             self.cache.mark_installing(&update.version)?;
             Ok::<_, String>((update, bytes, bundle, lock, digest))
         })();
@@ -282,7 +423,13 @@ impl Native {
             s.error = None;
         });
         super::diagnostics::record(app, "install_replace", None, forced);
-        let result = update.install(&bytes);
+        let result = match mode {
+            InstallMode::Manual { .. } => update.install(&bytes),
+            InstallMode::OnQuit => swap_without_elevation(&bundle, &bytes, &update.version, || {
+                super::automatic::can_replace(app)
+            })
+            .map_err(tauri_plugin_updater::Error::Io),
+        };
         if let Err(error) = &result {
             let class = match error {
                 tauri_plugin_updater::Error::Io(_) => "bundle_io",
@@ -387,6 +534,70 @@ enum InstallOutcome {
     Uncertain,
 }
 
+// The plugin may request administrator credentials if a swap is denied.
+// For unattended installs, only allow an atomic, unprivileged exchange.
+#[cfg(target_os = "macos")]
+fn swap_without_elevation(
+    bundle: &Path,
+    verified: &[u8],
+    version: &str,
+    allowed: impl FnOnce() -> bool,
+) -> std::io::Result<()> {
+    let staging = unpack(verified, version)?;
+    if !allowed() {
+        return Err(std::io::Error::other(ERROR));
+    }
+    swap(bundle, &staging.path().join("Situate.app"))
+}
+
+#[cfg(target_os = "macos")]
+fn unpack(verified: &[u8], version: &str) -> std::io::Result<tempfile::TempDir> {
+    use std::{
+        io::{self, Write},
+        process::{Command, Stdio},
+    };
+    let staging = tempfile::tempdir()?;
+    let mut tar = Command::new("/usr/bin/tar")
+        .env_clear()
+        .args(["-xzf", "-", "-C"])
+        .arg(staging.path())
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = tar.stdin.take().unwrap().write_all(verified);
+    let status = tar.wait()?;
+    written?;
+    let staged = staging.path().join("Situate.app");
+    if !status.success()
+        || !staged.symlink_metadata()?.is_dir()
+        || bundle_version(&staged).as_deref() != Ok(version)
+    {
+        return Err(io::Error::other(ERROR));
+    }
+    Ok(staging)
+}
+
+#[cfg(target_os = "macos")]
+fn swap(bundle: &Path, staged: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, io, os::unix::ffi::OsStrExt};
+    let from = CString::new(staged.as_os_str().as_bytes())?;
+    let to = CString::new(bundle.as_os_str().as_bytes())?;
+    // Both NUL-terminated paths remain alive for the duration of the system call.
+    if unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn bundle_version(path: &Path) -> Result<String, String> {
     let value = plist::Value::from_file(path.join("Contents/Info.plist")).map_err(|_| ERROR)?;
@@ -459,6 +670,32 @@ fn fingerprint(root: &Path) -> std::io::Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unattended_swap_requires_the_expected_version_and_final_permission() {
+        let root = tempfile::tempdir().unwrap();
+        let write_bundle = |name: &str, version: &str| {
+            let path = root.path().join(name);
+            fs::create_dir_all(path.join("Contents")).unwrap();
+            let info = std::collections::BTreeMap::from([("CFBundleShortVersionString", version)]);
+            plist::to_file_xml(path.join("Contents/Info.plist"), &info).unwrap();
+            path
+        };
+        let original = write_bundle("Installed.app", "1.0.0");
+        write_bundle("Situate.app", "2.0.0");
+        let archive = std::process::Command::new("/usr/bin/tar")
+            .current_dir(root.path())
+            .args(["-czf", "-", "Situate.app"])
+            .output()
+            .unwrap();
+        assert!(archive.status.success());
+        assert!(swap_without_elevation(&original, &archive.stdout, "3.0.0", || true).is_err());
+        assert!(swap_without_elevation(&original, &archive.stdout, "2.0.0", || false).is_err());
+        assert_eq!(bundle_version(&original).unwrap(), "1.0.0");
+        swap_without_elevation(&original, &archive.stdout, "2.0.0", || true).unwrap();
+        assert_eq!(bundle_version(&original).unwrap(), "2.0.0");
+    }
+
     #[test]
     fn settled_persistence_failure_ends_preparation_only_after_other_native_work_settles() {
         use situate_agent::Quiescence;

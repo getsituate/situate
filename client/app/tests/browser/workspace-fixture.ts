@@ -1544,6 +1544,7 @@ export async function workspaceFixture(
         },
       );
       const updateListeners = new Set<number>();
+      const updateLifecycle = new Map<number, string>();
       const updates: UpdateSnapshot = {
         supported: false,
         installedVersion: "1.0.0",
@@ -1555,6 +1556,9 @@ export async function workspaceFixture(
         lastSuccessfulCheck: null,
         error: null,
         runningActions: false,
+        automaticInstall: true,
+        preferenceConfirmed: true,
+        preferenceRevision: 0,
         ...options.updates,
       };
       Object.defineProperty(window, "__updatesTest", {
@@ -1567,6 +1571,11 @@ export async function workspaceFixture(
                 id,
                 payload: structuredClone(updates),
               });
+          },
+          lifecycle(event: string, token: string) {
+            for (const [id, name] of updateLifecycle)
+              if (name === event)
+                callbacks.get(id)?.({ event, id, payload: token });
           },
           listenerCount: () => updateListeners.size,
         },
@@ -1960,7 +1969,24 @@ export async function workspaceFixture(
               modelFailureCapture = args.enabled === true;
               return;
             }
+            if (
+              command === "updates_window_activity" ||
+              command === "updates_restart_presented" ||
+              command === "updates_prepare_ack"
+            )
+              return;
+            if (command === "updates_preparation_status")
+              return {
+                state: "pending",
+                automatic: true,
+                workspaceIds: state.current ? [state.current.id] : [],
+              };
             if (command === "updates_snapshot") return structuredClone(updates);
+            if (command === "updates_set_automatic_install") {
+              updates.automaticInstall = args.enabled === true;
+              updates.preferenceRevision++;
+              return structuredClone(updates);
+            }
             if (command === "updates_check") {
               if (options.updateCheckError) throw options.updateCheckError;
               return structuredClone(updates);
@@ -2062,6 +2088,8 @@ export async function workspaceFixture(
                 conversationListeners.set(Number(args.handler), args.event);
               if (args.event === "updates-changed")
                 updateListeners.add(Number(args.handler));
+              else if (String(args.event).startsWith("updates-"))
+                updateLifecycle.set(Number(args.handler), String(args.event));
               if (args.event === "plug-in-schedules-changed")
                 scheduleListeners.add(Number(args.handler));
               if (String(args.event).startsWith("dictation-"))
@@ -2088,6 +2116,7 @@ export async function workspaceFixture(
             }
             if (command === "plugin:event|unlisten") {
               updateListeners.delete(Number(args.eventId));
+              updateLifecycle.delete(Number(args.eventId));
               scheduleListeners.delete(Number(args.eventId));
               conversationListeners.delete(Number(args.eventId));
               appearanceListeners.delete(Number(args.eventId));

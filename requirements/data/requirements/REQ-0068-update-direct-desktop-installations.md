@@ -1,7 +1,7 @@
 ---
 id: REQ-0068
 type: requirement
-title: Update direct desktop installations with user-controlled restart
+title: Update direct desktop installations without interrupting work
 status: approved
 priority: must
 area: Platforms and synchronization
@@ -11,6 +11,16 @@ goals: [GOAL-0001]
 ## Description
 
 Direct desktop installations must automatically check for app updates and download available updates in the background. Choosing Install and restart authorizes installation and restart without a second confirmation when no actions are running. Downloading an update must not itself interrupt ongoing work or initiate plugin migrations. Users must also be able to check for updates manually.
+
+Automatic installation is on by default for new and existing direct installations. A single device-local setting in Updates applies to all workspaces. Turning it off prevents automatic installation, including packages already downloaded. Checking, downloading, the ready indication and manual installation remain available in either mode.
+
+On a normal quit, install a ready update after all windows have finished closing safely. Do not reopen Situate. Cancelling quit cancels this opportunity. Skip installation during system shutdown or logout. Do not hold up quitting for a download, an unavailable service or a user decision about an update.
+
+When the user returns to Situate after at least 15 continuous minutes with the entire app in the background and no work pending, install the prepared update and restart without asking. Count from the later of losing foreground and finishing work. Elapsed time alone must never trigger a restart. Prepare the package in the background. Defer if preparation is incomplete, the user starts interacting, another app takes focus or work resumes before installation commits. Restore workspaces, windows, tabs, editing state and drafts without revealing other hidden or minimized windows or announcing success.
+
+Never interrupt work to install automatically. Check all windows and workspaces, including agents, queued messages, pending decisions, plugins, automation, dictation, transcription, file operations, unsaved edits, synchronization and open dialogs. Defer if readiness is unknown or a window does not respond. Only a manual request can authorize stopping actions or forcing an update.
+
+Before automatic installation, confirm that the feed still offers the exact verified package and that installation needs no elevation prompt. If this cannot be confirmed, skip the attempt. Do not retry a failed installation of the same package automatically, even after relaunch. Manual recovery and retry remain available as appropriate.
 
 Automatic checks use a rolling 24-hour interval from the last successful update check, retained across application restarts. If no successful check is recorded, a check is due. A due check runs in the background at application startup or while the application remains running. After device sleep, a due check runs when the application resumes; Situate does not wake the device for update checks. Checks neither block startup or interaction nor open a dialog. Manual checks remain available independently of the automatic interval.
 
@@ -58,6 +68,8 @@ Users can keep direct installations current without repeatedly downloading insta
 
 Private application-update and compatibility clarification; date not recorded, transcript not publicly available. The behavior and must-have priority were confirmed.
 
+Private automatic installation decision, 2026-12-20; transcript not publicly available. Automatic installation on quit and restart on return after inactivity replace the earlier requirement for confirmation on every update.
+
 Private update-control clarification; date not recorded, transcript not publicly available. A manual update-check action was confirmed in addition to automatic checks.
 
 Private update-check scheduling clarification; date not recorded, transcript not publicly available. A rolling 24-hour interval was selected to cover applications kept open for days without interrupting startup or interaction. Due checks run at startup, during use or after device sleep without waking the device. Failed checks do not reset the interval; connectivity restoration triggers retry, with waiting periods after repeated failures.
@@ -101,7 +113,12 @@ Private release-notes clarification; transcript not publicly available. The app 
 - The installed update package is removed after confirming a successful upgrade.
 - Direct desktop app-update downloads are not blocked solely because a connection is classified as mobile data or metered; dictation-model download restrictions are not applied to them.
 - Background download leaves running actions and the installed app version unchanged.
-- Installation and restart do not occur without user authorization. Choosing Install and restart starts preparation without a second confirmation when no actions are running.
+- New and existing direct installations default to automatic installation. Turning it off in any workspace persists across restarts and prevents installation even of an already cached package, without changing checks, downloads or manual controls.
+- A normal, approved quit installs an eligible package without relaunching. A cancelled quit, closing just one workspace, logout or system shutdown does not trigger installation.
+- Only a user return after at least 15 uninterrupted minutes both in the background and idle across all windows triggers an automatic restart. Startup, waking the device, switching Situate windows and closing a dialog do not qualify. Interaction or loss of focus during reversible preparation cancels the restart. The previous session is restored without revealing other hidden or minimized windows or announcing success.
+- Pending work, user decisions, dialogs, unsafe edits, active synchronization or an unresponsive window prevent automatic installation. It never forces closure or stops actions.
+- A failed feed recheck, withdrawn or superseded package, invalid signature, changed installation or need for elevated privileges prevents automatic replacement. Failed installations are not retried automatically on a later quit or restart.
+- With automatic installation off, only an explicit request can install an update. Choosing Install and restart starts preparation without a second confirmation when no actions are running.
 - If a failed installation leaves the bundle known unchanged, reversible preparation is released, the original installation remains usable and the verified package is retained for a later user-requested attempt.
 - Actions aborted for installation are not automatically replayed after an installation failure.
 - Uncertain replacement or relaunch outcomes are explained with recovery steps, without automatic installation retry or restart; another attempt requires explicit user action and renewed package/installation-state validation.

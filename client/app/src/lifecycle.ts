@@ -17,6 +17,7 @@ interface QuitStatus {
 type UpdatePreparationFailure =
   "conversation_save" | "files_pending" | "dictation_active" | "window_error";
 interface UpdateStatus {
+  automatic?: boolean;
   state: "pending" | "cancelled" | "installing";
   workspaceIds: string[];
 }
@@ -41,6 +42,7 @@ export class LifecycleCoordinator {
   private readonly recoveryChecking = new Set<string>();
   private readonly finishedRecoveries = new Set<string>();
   private updateToken: string | undefined;
+  private returnFiles: Promise<boolean> | undefined;
   private readonly updateChecking = new Set<string>();
   private readonly updateCancellationFailures = new Set<string>();
   private readonly cancelledUpdates = new Set<string>();
@@ -62,6 +64,7 @@ export class LifecycleCoordinator {
     private readonly prepareDictationClose: (
       scope?: string,
     ) => Promise<boolean> = async () => true,
+    private readonly idleForReturn: () => boolean = () => false,
   ) {}
 
   get quitting(): boolean {
@@ -125,6 +128,10 @@ export class LifecycleCoordinator {
         await this.cancelHostQuit(attempt);
         return;
       }
+      // A pending host quit supersedes a cancelled return even if its event was lost.
+      if (this.updateToken) this.cancelUpdate(this.updateToken);
+      if (this.returnFiles) await this.returnFiles;
+      if (this.attempt !== attempt) return;
       await this.prepareConversationQuit();
       if (this.attempt !== attempt) return;
       const files = this.files();
@@ -308,6 +315,20 @@ export class LifecycleCoordinator {
     if (!completed) this.recoveryCancelled?.(token);
   }
 
+  private async prepareReturnFiles(
+    files: FileParticipant | null,
+    ids: string[],
+    token: string,
+  ) {
+    const pending = files?.prepareRecovery?.(ids, token);
+    this.returnFiles = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.returnFiles === pending) this.returnFiles = undefined;
+    }
+  }
+
   async prepareUpdate(token: string): Promise<void> {
     if (
       this.cancelledUpdates.has(token) ||
@@ -316,11 +337,13 @@ export class LifecycleCoordinator {
     )
       return;
     this.updateChecking.add(token);
+    let automatic = false;
     let failureReason: UpdatePreparationFailure = "window_error";
     try {
       const status = await invoke<UpdateStatus>("updates_preparation_status", {
         token,
       });
+      automatic = status.automatic === true;
       if (this.cancelledUpdates.has(token)) return;
       if (status.state === "cancelled") {
         this.cancelUpdate(token);
@@ -333,6 +356,7 @@ export class LifecycleCoordinator {
       if (
         this.closing ||
         this.attempt ||
+        (automatic && !this.idleForReturn()) ||
         (this.updateToken && this.updateToken !== token)
       ) {
         await this.cancelHostUpdate(token);
@@ -346,14 +370,20 @@ export class LifecycleCoordinator {
       const files = this.files();
       const approved =
         status.workspaceIds.length === 0 ||
-        (!!files && (await files.prepareQuit(status.workspaceIds, token)));
+        (automatic
+          ? await this.prepareReturnFiles(files, status.workspaceIds, token)
+          : await files?.prepareQuit(status.workspaceIds, token));
       if (this.updateToken !== token) return;
       if (!approved) {
         await this.cancelHostUpdate(token, "files_pending");
         return;
       }
       failureReason = "dictation_active";
-      if (!(await this.prepareDictationClose())) {
+      if (
+        automatic
+          ? !this.idleForReturn()
+          : !(await this.prepareDictationClose())
+      ) {
         await this.cancelHostUpdate(token, "dictation_active");
         return;
       }
@@ -366,11 +396,18 @@ export class LifecycleCoordinator {
         this.cancelUpdate(token);
         return;
       }
+      if (automatic && !this.idleForReturn()) {
+        await this.cancelHostUpdate(token);
+        return;
+      }
       await invoke("updates_prepare_ack", { token, approved: true });
       flushDiagnostics();
     } catch (reason) {
       if (!this.cancelledUpdates.has(token)) {
-        this.report(reason instanceof Error ? reason.message : String(reason));
+        if (!automatic)
+          this.report(
+            reason instanceof Error ? reason.message : String(reason),
+          );
         await this.cancelHostUpdate(token, failureReason);
       }
     } finally {

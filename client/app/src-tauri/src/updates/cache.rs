@@ -67,6 +67,41 @@ impl Cache {
             Ok(Self { root, _lock: lock })
         }
     }
+    pub fn automatic_install(&self) -> Result<bool, String> {
+        match fs::read(self.root.join("automatic-install.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| ERROR.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(_) => Err(ERROR.into()),
+        }
+    }
+    pub fn save_automatic_install(&self, enabled: bool) -> Result<(), String> {
+        // Preferences can change while a package or its metadata is being published.
+        self.publish(
+            "preference.tmp",
+            "automatic-install.json",
+            if enabled { b"true" } else { b"false" },
+        )
+    }
+    pub fn may_attempt(&self, id: &str) -> bool {
+        match fs::read(self.root.join("last-attempt.json")) {
+            Ok(bytes) => serde_json::from_slice::<String>(&bytes).is_ok_and(|last| last != id),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+    pub fn record_attempt(&self, id: &str) -> Result<(), String> {
+        self.atomic("last-attempt.json", &id)
+    }
+    pub fn reserve_return(&self, id: &str, current: impl Fn() -> bool) -> bool {
+        if !current() || self.record_attempt(id).is_err() {
+            return false;
+        }
+        // Input can arrive while the durable attempt marker is being written.
+        if !current() {
+            let _ = self.remove("last-attempt.json");
+            return false;
+        }
+        true
+    }
     pub fn last_check(&self) -> Option<u64> {
         fs::read(self.root.join("check.json"))
             .ok()
@@ -156,7 +191,15 @@ impl Cache {
         Ok(self.root.join("installer.exe"))
     }
     #[cfg(windows)]
+    pub fn stage_return_installer(&self, bytes: &[u8]) -> Result<PathBuf, String> {
+        // Background staging must not race a manual download or installation.
+        self.publish("return-candidate", "return-installer.exe", bytes)?;
+        Ok(self.root.join("return-installer.exe"))
+    }
+    #[cfg(windows)]
     pub fn remove_installer(&self) -> Result<(), String> {
+        self.remove("return-candidate")?;
+        self.remove("return-installer.exe")?;
         self.remove("installer.exe")
     }
     fn remove(&self, name: &str) -> Result<(), String> {
@@ -176,7 +219,10 @@ impl Cache {
         self.atomic_bytes(name, &serde_json::to_vec(value).map_err(|_| ERROR)?)
     }
     fn atomic_bytes(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let candidate = self.root.join("candidate");
+        self.publish("candidate", name, bytes)
+    }
+    fn publish(&self, temp: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let candidate = self.root.join(temp);
         #[cfg(unix)]
         let mut file = {
             use std::os::unix::fs::OpenOptionsExt;
@@ -191,7 +237,7 @@ impl Cache {
         };
         #[cfg(windows)]
         let mut file = {
-            self.remove("candidate")?;
+            self.remove(temp)?;
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -229,6 +275,39 @@ pub fn bundle_path(executable: &std::path::Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_install_survives_package_cleanup_and_never_retries_a_failed_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Cache::open(dir.path().to_owned()).unwrap();
+        let cache = open();
+        cache.save_check(123).unwrap();
+        cache
+            .retain("2.0.0".into(), serde_json::json!({}), b"verified")
+            .unwrap();
+        assert!(cache.automatic_install().unwrap());
+        cache.save_automatic_install(false).unwrap();
+        cache.record_attempt("a").unwrap();
+        cache.clear().unwrap();
+        drop(cache);
+        let reopened = open();
+        assert!(!reopened.automatic_install().unwrap());
+        assert!(!reopened.may_attempt("a"));
+        assert!(reopened.may_attempt("b"));
+        reopened.save_automatic_install(true).unwrap();
+        drop(reopened);
+        assert!(open().automatic_install().unwrap());
+        std::fs::write(dir.path().join("automatic-install.json"), b"broken").unwrap();
+        assert!(open().automatic_install().is_err());
+    }
+    #[test]
+    fn interaction_during_reservation_does_not_consume_the_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path().to_owned()).unwrap();
+        assert!(!cache.reserve_return("ready", || cache.may_attempt("ready")));
+        assert!(cache.may_attempt("ready"));
+        assert!(cache.reserve_return("ready", || true));
+        assert!(!cache.may_attempt("ready"));
+    }
     #[test]
     fn cache_survives_restart_and_excludes_another_owner() {
         let dir = tempfile::tempdir().unwrap();

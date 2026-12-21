@@ -185,6 +185,7 @@ async function save() {
     <form
       v-if="editing"
       class="title-form"
+      data-unsubmitted
       @submit.prevent="save"
       :aria-busy="saving"
       @keydown="keyboard"

@@ -34,6 +34,7 @@ export async function resolveReference(
   scope: string,
   reference: ContentReference,
   render = false,
+  backgroundRefresh = false,
 ): Promise<FileDocument> {
   if (!validReference(reference) || reference.workspaceId !== scope)
     throw new Error("native.content.reference.invalid");
@@ -45,6 +46,7 @@ export async function resolveReference(
         path: reference.path,
         revision: reference.revision,
         exactPath: true,
+        ...(backgroundRefresh ? { backgroundRefresh } : {}),
       });
       if (
         reply.status !== "ok" ||
@@ -60,6 +62,7 @@ export async function resolveReference(
       operation: "resolveReference",
       reference,
       ...(render ? { render: true } : {}),
+      ...(backgroundRefresh ? { backgroundRefresh } : {}),
     });
     if (
       reply.status !== "ok" ||

@@ -4,6 +4,7 @@ import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { reactive } from "vue";
 import AppSidebar from "./AppSidebar.vue";
 import ConversationListItem from "./ConversationListItem.vue";
+import { automaticReady, updates } from "../updates/runtime";
 import { dictation } from "../dictation/runtime";
 const { renameTitle, deleteConversation } = vi.hoisted(() => ({
   renameTitle: vi.fn(async () => {}),
@@ -294,6 +295,23 @@ test("edits one line with no visible label and saves with Enter", async () => {
   expect(document.activeElement).toBe(
     wrapper.get(".conversation-actions").element,
   );
+});
+test("an unsubmitted title blocks an automatic restart even after focus moves away", async () => {
+  const wrapper = render();
+  try {
+    updates.supported = true;
+    expect(automaticReady()).toBe(true);
+    await edit(wrapper);
+    const field = wrapper.get<HTMLInputElement>("input");
+    await field.setValue("Unsaved title");
+    field.element.blur();
+    expect(automaticReady()).toBe(false);
+    await field.trigger("keydown", { key: "Escape" });
+    await flushPromises();
+    expect(automaticReady()).toBe(true);
+  } finally {
+    updates.supported = false;
+  }
 });
 test("does not open the conversation menu while editing the title", async () => {
   const wrapper = render();

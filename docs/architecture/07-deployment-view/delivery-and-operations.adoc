@@ -110,7 +110,7 @@ No package-manager identity needs to be selected or implemented for the MVP.
 
 ==== Direct updater
 
-Both desktop clients verify version-bound updater signatures. On macOS, the native Tauri updater plugin installs the application archive. On Windows, the native host verifies the downloaded installer before launching it.
+Both desktop clients verify version-bound updater signatures. On macOS, the Tauri updater plugin handles manual installation. Automatic installation exchanges the verified bundle atomically without the plugin's fallback to an administrator prompt. On Windows, the native host verifies the downloaded installer before launching it.
 Situate bounds feed metadata to 1 MiB and a 30-second deadline, enforces HTTPS redirects, and passes accepted metadata through the plugin's version and target validation.
 Situate handles scheduling, update state, UI and shutdown coordination.
 The host integration resides in `client/app/src-tauri/src/updates/`; the plugin and signing-tool pins must remain compatible with version-bound signatures.
@@ -119,15 +119,18 @@ Tauri documents a macOS application archive and a separate update signature; its
 For macOS, the release pipeline must create the updater container from the final signed, notarized and stapled direct-variant payload and verify that order before release publication.
 The direct update feed must publish only direct-variant payloads, preserving update authority across updates.
 
-Scheduling, quiet notification and user-confirmed restart follow REQ-0068.
-Installation confirmation is bound to the selected verified artifact and rechecked before replacement.
+Scheduling, automatic installation and manual restart follow REQ-0068.
+On an approved quit, the updater can install without relaunching after checking the device preference, application readiness and current feed against the verified artifact.
+For a running app, the updater tracks background time and readiness across all windows. After at least 15 uninterrupted minutes of both, only a user return to the foreground can start the restart path.
+The updater rechecks the offer, asks every window to save without prompting and checks foreground ownership and activity again before committing. A veto, timeout or new interaction releases preparation without stopping actions.
+Manual installation binds confirmation to the selected artifact and rechecks it before replacement.
 The native coordinator reserves the gate for application closure and installation, called link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-lifecycle-admission[Lifecycle Admission], so competing lifecycle operations cannot start during preparation.
 It prepares every application window, including windows without an open workspace.
 This gate is distinct from link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-operation-admission[Operation Admission], which validates individual requests for execution.
 
 If actions are running, the user must postpone installation or explicitly abort them.
 Each window prepares its file edits, drafts, layouts and dictation state; replacement can begin only after every participant confirms readiness.
-On macOS, file sessions are finally closed only after successful replacement. Cancellation or a failure known to leave the bundle unchanged restores prepared sessions without replaying aborted actions.
+For a restart on macOS, file sessions are finally closed only after successful replacement. Cancellation or a failure known to leave the bundle unchanged restores prepared sessions without replaying aborted actions.
 The workspace-only *Close anyway…* escape path is unavailable during update preparation.
 See link:{architecture-repository-root}/docs/architecture/index.adoc#current-application-quit[application quit coordination] for the related window-preparation protocol; update installation additionally validates the selected artifact and replacement outcome.
 Native lifecycle and signed two-version update qualification are release gates.

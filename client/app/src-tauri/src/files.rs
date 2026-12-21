@@ -58,6 +58,15 @@ struct ContentSession {
     revision: u64,
 }
 
+#[cfg(any(target_os = "macos", windows))]
+impl Session {
+    pub(crate) fn idle_for_update(&self) -> bool {
+        self.inner
+            .try_lock()
+            .is_ok_and(|content| ensure_secured(&content).is_ok())
+    }
+}
+
 impl ContentSession {
     fn record_write(&mut self) {
         self.revision = self.revision.wrapping_add(1);
@@ -185,6 +194,7 @@ pub async fn files_request(
     window: tauri::WebviewWindow,
     request: Request,
     diagnostic: Option<Value>,
+    background_refresh: Option<bool>,
 ) -> Result<replies::Reply, String> {
     #[cfg(feature = "native-smoke")]
     let diagnostic_started = std::time::Instant::now();
@@ -200,7 +210,14 @@ pub async fn files_request(
         crate::diagnostics::smoke::FileStage::DiagnosticStart,
         diagnostic_started.elapsed(),
     );
-    let result = execute_request(app, window, request).await;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = background_refresh;
+    #[cfg(any(target_os = "macos", windows))]
+    let _activity = request
+        .operation
+        .interrupts_idle(background_refresh == Some(true))
+        .then(|| crate::updates::file_activity(&app));
+    let result = execute_request(app.clone(), window, request).await;
     #[cfg(feature = "native-smoke")]
     let diagnostic_finished = std::time::Instant::now();
     if let Some(diagnostic) = diagnostic {
@@ -291,6 +308,17 @@ impl Operation {
                 | Self::Revert
                 | Self::RecoverDraftCopy
         )
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn interrupts_idle(self, background_refresh: bool) -> bool {
+        match self {
+            Self::QuitReady | Self::CancelQuit => false,
+            Self::Snapshot | Self::Read | Self::ResolveReference | Self::Revision => {
+                !background_refresh
+            }
+            _ => true,
+        }
     }
 
     fn diagnostic_action(self) -> &'static str {

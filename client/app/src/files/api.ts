@@ -509,11 +509,14 @@ const diagnosticActions: Record<FilesOperation, string> = {
   export: "save",
 };
 export function filesRequest<R extends FilesRequest>(
-  request: R,
+  request: R & { backgroundRefresh?: boolean },
   diagnostic?: Context,
 ): Promise<FilesReplyFor<R["operation"]>>;
 export async function filesRequest(
-  request: FilesRequest,
+  {
+    backgroundRefresh,
+    ...request
+  }: FilesRequest & { backgroundRefresh?: boolean },
   diagnostic?: Context,
 ): Promise<FilesReply> {
   if (request.operation === "stage")
@@ -533,6 +536,7 @@ export async function filesRequest(
       request.operation,
       await invoke<unknown>("files_request", {
         request,
+        ...(backgroundRefresh ? { backgroundRefresh } : {}),
         ...(operation.context ? { diagnostic: operation.context } : {}),
       }),
     );

@@ -13,6 +13,7 @@ fn attempt() -> (Quit, Arc<Session>, Arc<Session>) {
             ready: HashSet::new(),
         })),
         approved: AtomicBool::new(false),
+        installing_on_quit: AtomicBool::new(false),
         records: Mutex::new(HashMap::from([(
             "current".into(),
             QuitRecord {

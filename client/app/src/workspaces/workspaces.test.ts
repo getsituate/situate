@@ -2,6 +2,7 @@ import "../ui/popover-test-environment";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { chooseParent, preflight, nameError, type Snapshot } from "./api";
+import { automaticReady, updates } from "../updates/runtime";
 import WorkspaceCreateForm from "./WorkspaceCreateForm.vue";
 import WorkspaceEntry from "./WorkspaceEntry.vue";
 import WorkspaceRow from "./WorkspaceRow.vue";
@@ -54,6 +55,21 @@ beforeEach(() => {
 });
 
 describe("creation", () => {
+  it("keeps an unfinished workspace form from being lost to an automatic restart", async () => {
+    const wrapper = mount(WorkspaceCreateForm, {
+      attachTo: document.body,
+      props: { busy: false },
+    });
+    try {
+      updates.supported = true;
+      await wrapper.get("form input").setValue("Garden project");
+      expect(automaticReady()).toBe(false);
+      wrapper.unmount();
+      expect(automaticReady()).toBe(true);
+    } finally {
+      updates.supported = false;
+    }
+  });
   it("locks accent selection during creation without reporting a read-only workspace", async () => {
     const view = mount(WorkspaceCreateForm, { props: { busy: true } });
     await flushPromises();

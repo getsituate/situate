@@ -37,6 +37,14 @@ pub(crate) struct Scheduling {
     device: Mutex<Option<Device>>,
     changes: Arc<AtomicI64>,
 }
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn idle(app: &tauri::AppHandle) -> bool {
+    app.state::<Scheduling>()
+        .active
+        .try_lock()
+        .is_ok_and(|jobs| jobs.is_empty())
+}
+
 type ActiveJobs = HashMap<Key, ActiveJob>;
 type KnownSchedules = HashMap<(String, String), String>;
 
@@ -369,6 +377,7 @@ fn running_run(at: i64, definition: &Definition) -> Run {
 }
 
 fn launch(context: &Context, active: &mut ActiveJobs, job: Job) {
+    crate::updates::activity(&context.app);
     active.insert(
         job.key.clone(),
         ActiveJob {

@@ -97,6 +97,7 @@ pub enum Quiescence {
 
 #[derive(Clone, Debug)]
 pub struct QuiescenceSnapshot {
+    pub awaiting_input: bool,
     pub status: Quiescence,
     pub action_id: Option<String>,
 }
@@ -239,6 +240,16 @@ impl<H: Host> Owner<H> {
     pub async fn quiescence(&self) -> QuiescenceSnapshot {
         let state = self.state.lock().await;
         QuiescenceSnapshot {
+            awaiting_input: questions::pending(&state.snapshot.record).is_some()
+                || questions::action_pending(&state.snapshot.record).is_some()
+                || state
+                    .snapshot
+                    .record
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| {
+                        runtime.pending.iter().any(|entry| entry.state == "pending")
+                    }),
             status: self.quiescence_for(&state),
             action_id: state.snapshot.action_id.clone(),
         }

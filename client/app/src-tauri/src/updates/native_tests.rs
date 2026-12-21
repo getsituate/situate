@@ -22,20 +22,8 @@ fn recovery_preserves_live_install_barriers_without_freezing_a_new_process() {
         let directory = tempfile::tempdir().unwrap();
         let cache = Cache::open(directory.path().into()).unwrap();
         cache.mark_installing("2.0.0").unwrap();
-        let service = Native {
-            cache,
-            data: Mutex::new(Data {
-                verified: None,
-                verified_bytes: 0,
-                candidate: None,
-                check_retry: Retry::default(),
-                download_retry: Retry::default(),
-                discovery_needed: false,
-            }),
-            working: AtomicBool::new(false),
-            disabled: AtomicBool::new(false),
-            initialized: AtomicBool::new(true),
-        };
+        let service = Native::new(cache);
+        service.initialized.store(true, Ordering::Release);
         service.recovery(app.handle(), false);
         assert!(service.disabled.load(Ordering::Acquire));
         assert!(service.cache.interrupted());
@@ -57,6 +45,66 @@ fn recovery_preserves_live_install_barriers_without_freezing_a_new_process() {
             live_install
         );
     }
+}
+
+#[test]
+fn preference_is_shared_and_rejects_external_installations_and_late_writes() {
+    use super::super::{updates_set_automatic_install, updates_snapshot};
+    let app = host();
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Arc::new(Native::new(Cache::open(dir.path().into()).unwrap()));
+    owner.initialized.store(true, Ordering::Release);
+    let state = app.state::<Updates>();
+    *state.native.lock().unwrap() = Some(owner.clone());
+    let set = |enabled| updates_set_automatic_install(app.handle().clone(), enabled);
+    state.snapshot.lock().unwrap().supported = false;
+    assert!(set(false).is_err());
+    assert!(owner.cache.automatic_install().unwrap());
+    state.snapshot.lock().unwrap().supported = true;
+    let saved = set(false).unwrap();
+    assert!(!saved.automatic_install);
+    assert!(
+        !updates_snapshot(app.handle().clone())
+            .unwrap()
+            .automatic_install
+    );
+    assert!(!owner.cache.automatic_install().unwrap());
+    state.preparation.held.store(true, Ordering::Release);
+    assert!(set(true).is_err());
+    assert!(!owner.cache.automatic_install().unwrap());
+    state.preparation.held.store(false, Ordering::Release);
+    assert!(set(true).unwrap().preference_revision > saved.preference_revision);
+    assert!(owner.cache.automatic_install().unwrap());
+}
+
+#[test]
+fn an_unreadable_preference_cannot_confirm_an_opt_out_or_authorize_an_install() {
+    use super::super::{automatic::candidate, updates_set_automatic_install, updates_snapshot};
+    let app = host();
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Arc::new(Native::new(Cache::open(dir.path().into()).unwrap()));
+    owner.initialized.store(true, Ordering::Release);
+    let state = app.state::<Updates>();
+    *state.native.lock().unwrap() = Some(owner);
+    state.change(app.handle(), |s| {
+        s.supported = true;
+        s.artifact_id = Some("verified".into());
+        s.phase = Phase::Ready;
+    });
+    let path = dir.path().join("automatic-install.json");
+    std::fs::create_dir(&path).unwrap();
+    assert!(updates_set_automatic_install(app.handle().clone(), false).is_err());
+    let snapshot = updates_snapshot(app.handle().clone()).unwrap();
+    assert!(!snapshot.preference_confirmed);
+    assert!(snapshot.automatic_install);
+    assert!(candidate(&snapshot).is_none());
+    std::fs::remove_dir(path).unwrap();
+    let retried = updates_set_automatic_install(app.handle().clone(), false).unwrap();
+    assert!(retried.preference_confirmed);
+    assert!(!retried.automatic_install);
+    state.native.lock().unwrap().take();
+    let reopened = Cache::open(dir.path().into()).unwrap();
+    assert!(!reopened.automatic_install().unwrap());
 }
 
 #[test]
@@ -227,20 +275,7 @@ fn pending_download_damage_never_discards_a_verified_installable_package() {
                 cache.save_pending(&release).unwrap();
             }
         }
-        let service = Native {
-            cache,
-            data: Mutex::new(Data {
-                verified: None,
-                verified_bytes: 0,
-                candidate: None,
-                check_retry: Retry::default(),
-                download_retry: Retry::default(),
-                discovery_needed: false,
-            }),
-            working: AtomicBool::new(false),
-            disabled: AtomicBool::new(false),
-            initialized: AtomicBool::new(false),
-        };
+        let service = Native::new(cache);
         service.restore(app.handle()).unwrap();
         let record = service.cache.record().unwrap().unwrap();
         assert_eq!(record.version, "2.0.0");
@@ -280,6 +315,8 @@ fn confirmation_rejects_changes_to_version_signature_or_source() {
         discovery_needed: false,
     };
     assert!(data.confirmed(&id).is_ok());
+    assert!(offer_matches(Some(&verified), &id));
+    assert!(!offer_matches(None, &id));
     for field in ["version", "signature", "source"] {
         let mut replacement = verified.clone();
         match field {
@@ -287,6 +324,7 @@ fn confirmation_rejects_changes_to_version_signature_or_source() {
             "signature" => replacement.signature.push('x'),
             _ => replacement.download_url = "https://example.invalid/replacement".parse().unwrap(),
         }
+        assert!(!offer_matches(Some(&replacement), &id));
         data.verified = Some(replacement);
         assert!(matches!(data.confirmed(&id), Err(error) if error == "native.updates.changed"));
     }

@@ -70,7 +70,16 @@ test(
     );
     await page.getByRole("heading", { name: "Ready when you are" }).click();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
+    const automatic = page.getByRole("switch", {
+      name: "Install updates automatically",
+    });
+    await expect(automatic).toBeChecked();
     await visual.capture("updates.settings.ready");
+    await automatic.uncheck();
+    await expect(automatic).not.toBeChecked();
+    expect(
+      (await calls(page, "updates_set_automatic_install"))[0].args,
+    ).toEqual({ enabled: false });
     const install = page.getByRole("button", {
       name: "Install and restart",
       exact: true,
@@ -96,6 +105,69 @@ test(
       artifactId: "artifact-b",
       abortRunning: true,
     });
+  },
+);
+
+test(
+  "automatic restart explains the update only after installation commits",
+  { tag: "@visual-desktop" },
+  async ({ page, visual }) => {
+    await workspaceFixture(page, shellState, {
+      updates: {
+        supported: true,
+        phase: "ready",
+        artifactId: "artifact-b",
+        availableVersion: "1.1.0",
+      },
+    });
+    await page.goto("/");
+    const notice = page.getByRole("button", {
+      name: "Update available",
+      exact: true,
+    });
+    await expect(notice).toBeVisible();
+    const progress = page.locator('.workspace-progress [aria-live="polite"]');
+    const signal = (event: string, token: string) =>
+      page.evaluate(
+        ({ event, token }) =>
+          Reflect.get(window, "__updatesTest").lifecycle(event, token),
+        { event, token },
+      );
+
+    for (const token of ["postponed", "return"]) {
+      await signal("updates-prepare-requested", token);
+      await expect
+        .poll(
+          async () => (await calls(page, "updates_prepare_ack")).at(-1)?.args,
+        )
+        .toEqual({ token, approved: true });
+      await expect(progress).toBeEmpty();
+      if (token === "postponed") {
+        await signal("updates-preparation-cancelled", token);
+        await expect(
+          page.getByRole("textbox", { name: "Message", exact: true }),
+        ).toBeEditable();
+      }
+    }
+    expect(await calls(page, "updates_restart_presented")).toHaveLength(0);
+    await signal("updates-restarting", "return");
+    await expect(progress.locator(".situate-loading")).toHaveText(
+      "Updating Situate",
+    );
+    await expect(progress.locator("p")).toHaveText(
+      "The app will restart shortly.",
+    );
+    await expect(progress.locator(".loading-symbol")).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(notice).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        (await calls(page, "updates_restart_presented")).map(
+          (call) => call.args,
+        ),
+      )
+      .toEqual([{ token: "return" }]);
+    await visual.capture("updates.restart.automatic");
   },
 );
 

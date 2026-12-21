@@ -72,6 +72,9 @@ const WorkspaceEntry = defineAsyncComponent(
 import FileLifecycle from "./files/FileLifecycle.vue";
 import { LifecycleCoordinator } from "./lifecycle";
 import {
+  answerQuitProbe,
+  automaticReady,
+  observeReturnActivity,
   initializeUpdates,
   stopUpdatesListeners,
   updates,
@@ -667,6 +670,17 @@ async function grantAccess(workspace: Workspace) {
   else if (!openingError.value) entry.value?.focusOpenOrigin();
 }
 const closeFailure = ref("");
+const restartingForUpdate = ref(false);
+function showUpdateRestart(token: string): void {
+  restartingForUpdate.value = true;
+  // Allow the panel to paint before the host closes the window.
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (alive)
+        void invoke("updates_restart_presented", { token }).catch(() => {});
+    });
+  });
+}
 const migrating = ref(false);
 const showMigration = computed(
   () =>
@@ -674,7 +688,13 @@ const showMigration = computed(
     !error.value &&
     (!state.value?.error || workspaceAction.value === "reload"),
 );
+const progressDetail = computed(() => {
+  if (restartingForUpdate.value) return t("updates.restartingDetail");
+  if (showMigration.value) return t("workspace.updateDuration");
+  return "";
+});
 const workspaceProgress = computed(() => {
+  if (restartingForUpdate.value) return t("updates.restarting");
   if (showMigration.value) return t("workspace.updatingWorkspace");
   if (closingWorkspace.value) return t("workspace.closingWorkspace");
   if (!entry.value || creationClock.active.value) return "";
@@ -700,6 +720,32 @@ const fileLifecycle =
   useTemplateRef<InstanceType<typeof FileLifecycle>>("fileLifecycle");
 const quitCancellationPending = ref(false);
 const chatQuitPending = ref(false);
+function idleForReturn(): boolean {
+  return (
+    !!state.value?.ready &&
+    !state.value.error &&
+    !error.value &&
+    !openingError.value &&
+    !closeFailure.value &&
+    !dictation.busy &&
+    !busy.value &&
+    !workspaceProgress.value &&
+    !closingWorkspace.value &&
+    !celebration.value &&
+    !localeSaving.value &&
+    !appearanceSaving.value &&
+    !recoveryPreparing.value &&
+    !quitCancellationPending.value &&
+    retainedWorkspaces().every(
+      (session) =>
+        !session.error &&
+        Object.values(session.files).every(
+          (file) => !file.dirty && !file.error,
+        ),
+    )
+  );
+}
+observeReturnActivity(idleForReturn);
 const lifecycle = new LifecycleCoordinator(
   () => fileLifecycle.value,
   (message) => {
@@ -744,6 +790,7 @@ const lifecycle = new LifecycleCoordinator(
     }
   },
   confirmDiscardDictation,
+  () => idleForReturn() && automaticReady(),
 );
 const lifecycleListeners: UnlistenFn[] = [];
 let stopRecoveryLifecycle: (() => void) | undefined;
@@ -1304,6 +1351,13 @@ onMounted(async () => {
       ["dictation-close-requested", continueClose],
       ["files-close-requested", continueClose],
       [
+        "updates-quit-probe",
+        (token: string) => {
+          void answerQuitProbe(token, dictation.busy);
+        },
+        listen,
+      ],
+      [
         "updates-prepare-requested",
         (token: string) => {
           chatQuitPending.value = true;
@@ -1312,6 +1366,7 @@ onMounted(async () => {
           });
         },
       ],
+      ["updates-restarting", showUpdateRestart],
       [
         "updates-preparation-cancelled",
         (token: string) => {
@@ -1478,6 +1533,7 @@ onBeforeUnmount(() => {
     <UpdateNotice
       v-if="
         updates.supported &&
+        !restartingForUpdate &&
         state?.ready &&
         (!state.current ||
           entryVisible ||
@@ -1525,7 +1581,7 @@ onBeforeUnmount(() => {
     </aside>
     <section
       v-if="!state?.ready || state.error"
-      v-show="!showMigration"
+      v-show="!progressDetail"
       class="startup"
       :inert="closingWorkspace"
       aria-labelledby="startup-title"
@@ -1535,7 +1591,7 @@ onBeforeUnmount(() => {
         {{ localizeError(state?.error || error) }}
       </p>
       <SituateLoading
-        v-else-if="!showMigration"
+        v-else-if="!progressDetail"
         placement="inline"
         pending
         :label="t('navigation.openingWorkspaces')"
@@ -1679,12 +1735,15 @@ onBeforeUnmount(() => {
     />
     <div
       class="workspace-progress"
-      :class="{ 'workspace-closing': closingWorkspace }"
+      :class="{
+        'workspace-closing': closingWorkspace,
+        'workspace-restarting': restartingForUpdate,
+      }"
       :data-pending="!!workspaceProgress || null"
     >
       <div
         class="workspace-progress__panel"
-        :class="{ 'workspace-progress__panel--migration': showMigration }"
+        :class="{ 'workspace-progress__panel--detailed': !!progressDetail }"
         aria-live="polite"
         aria-atomic="true"
       >
@@ -1692,9 +1751,9 @@ onBeforeUnmount(() => {
           role="presentation"
           :label="workspaceProgress"
           :pending="!!workspaceProgress"
-          :immediate="showMigration || closingWorkspace"
+          :immediate="!!progressDetail || closingWorkspace"
         />
-        <p v-if="showMigration">{{ t("workspace.updateDuration") }}</p>
+        <p v-if="progressDetail">{{ progressDetail }}</p>
       </div>
     </div>
     <SyncCloseDialog
@@ -1736,6 +1795,9 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: var(--situate-space-4);
 }
+.workspace-progress.workspace-restarting {
+  background: var(--situate-surface);
+}
 .workspace-progress:has(.situate-loading:not(:empty))::before {
   content: "";
   position: absolute;
@@ -1751,20 +1813,20 @@ onBeforeUnmount(() => {
   background: var(--situate-surface);
   box-shadow: var(--situate-shadow-popover);
 }
-.workspace-progress__panel--migration {
+.workspace-progress__panel--detailed {
   max-inline-size: min(100%, 22.5rem);
   text-align: center;
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
-.workspace-progress__panel--migration .situate-loading[data-pending] {
+.workspace-progress__panel--detailed .situate-loading[data-pending] {
   block-size: auto;
   padding-block: var(--situate-space-6) var(--situate-space-1);
   color: var(--situate-ink);
   font-size: var(--situate-text-body);
   font-weight: var(--situate-weight-emphasis);
 }
-.workspace-progress__panel--migration p {
+.workspace-progress__panel--detailed p {
   margin: 0;
   padding: 0 var(--situate-space-4) var(--situate-space-6);
   color: var(--situate-muted);
@@ -1774,7 +1836,7 @@ onBeforeUnmount(() => {
   display: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .workspace-progress[data-pending]::before {
+  .workspace-progress[data-pending]:not(.workspace-restarting)::before {
     animation: workspace-scrim-in var(--situate-duration-feedback)
       var(--situate-ease-settle);
   }

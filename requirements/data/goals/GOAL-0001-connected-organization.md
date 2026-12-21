@@ -36,7 +36,7 @@ Private document-management elicitation and prioritization conversation; date no
 ## Related requirements
 
 - [Provide Situate on desktop and mobile platforms](../requirements/REQ-0012-platform-availability.md)
-- [Update direct desktop installations with user-controlled restart](../requirements/REQ-0068-update-direct-desktop-installations.md)
+- [Update direct desktop installations without interrupting work](../requirements/REQ-0068-update-direct-desktop-installations.md)
 - [Preserve workspace compatibility across app versions](../requirements/REQ-0069-preserve-workspace-version-compatibility.md)
 - [Preserve plugin interfaces and expose minimum app versions](../requirements/REQ-0070-preserve-plugin-api-compatibility.md)
 - [Support suitable desktop package managers](../requirements/REQ-0071-support-desktop-package-managers.md)

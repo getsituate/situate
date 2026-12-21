@@ -88,6 +88,10 @@ macro_rules! application_handler {
             crate::analytics::analytics_daily_activity,
             crate::updates::updates_snapshot,
             crate::updates::updates_check,
+            crate::updates::updates_set_automatic_install,
+            crate::updates::updates_quit_ready,
+            crate::updates::updates_window_activity,
+            crate::updates::updates_restart_presented,
             crate::updates::updates_install,
             crate::updates::updates_prepare_ack,
             crate::updates::updates_preparation_status,
@@ -252,6 +256,18 @@ pub fn run() {
         return;
     }
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = if option_env!("SITUATE_DISTRIBUTION") == Some("direct") {
+        builder
+            .menu(lifecycle::application_menu)
+            .on_menu_event(|app, event| {
+                if event.id() == "situate-quit" {
+                    app.exit(0);
+                }
+            })
+    } else {
+        builder
+    };
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(display_division::init());
     #[cfg(any(target_os = "macos", windows))]
@@ -290,6 +306,10 @@ pub fn run() {
         .plugin(tauri_plugin_executor_platform::init())
         .on_window_event(|window, event| {
             // Notify the closing window before saving its placement on this thread.
+            #[cfg(any(target_os = "macos", windows))]
+            if let tauri::WindowEvent::Focused(focused) = event {
+                updates::focus_changed(window, *focused);
+            }
             workspaces::window_event(window, event);
             #[cfg(any(target_os = "macos", windows))]
             window_placement::window_event(window, event);
@@ -386,6 +406,8 @@ pub fn run() {
     let app = builder.build(context).expect("could not run Situate");
     #[cfg(target_os = "macos")]
     let _wake = sync_account::setup::exchange::runtime::observe_wake(app.handle());
+    #[cfg(target_os = "macos")]
+    let _shutdown = updates::observe_shutdown(app.handle());
     app.run(|app, event| {
         if let tauri::RunEvent::ExitRequested { ref api, .. } = event {
             lifecycle::exit_requested(app, api);
