@@ -1,5 +1,15 @@
 #[cfg(any(target_os = "macos", windows))]
+mod automatic;
+#[cfg(any(target_os = "macos", windows))]
+mod on_return;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use on_return::focus_changed;
+#[cfg(any(target_os = "macos", windows))]
 mod cache;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use automatic::install_on_quit;
+#[cfg(target_os = "macos")]
+pub(crate) use automatic::observe_shutdown;
 #[cfg(any(target_os = "macos", windows))]
 mod install;
 #[cfg(any(target_os = "macos", windows))]
@@ -51,7 +61,9 @@ mod tests {
         for name in ["availableVersion", "artifactId", "totalBytes", "error"] {
             assert!(response[name].is_null());
         }
-        assert_eq!(response.as_object().unwrap().len(), 10);
+        assert_eq!(response["automaticInstall"], true);
+        assert_eq!(response["preferenceRevision"], 0);
+        assert_eq!(response.as_object().unwrap().len(), 12);
     }
 }
 
@@ -76,6 +88,8 @@ pub(crate) struct Snapshot {
     last_successful_check: Option<u64>,
     error: Option<String>,
     running_actions: bool,
+    automatic_install: bool,
+    preference_revision: u64,
 }
 pub(crate) struct Updates {
     snapshot: Mutex<Snapshot>,
@@ -83,6 +97,10 @@ pub(crate) struct Updates {
     native: Mutex<Option<std::sync::Arc<native::Native>>>,
     #[cfg(any(target_os = "macos", windows))]
     preparation: lifecycle::Preparation,
+    #[cfg(any(target_os = "macos", windows))]
+    returns: on_return::Monitor,
+    #[cfg(target_os = "macos")]
+    shutting_down: std::sync::atomic::AtomicBool,
 }
 impl Updates {
     fn new(version: String) -> Self {
@@ -101,11 +119,17 @@ impl Updates {
                 last_successful_check: None,
                 error: None,
                 running_actions: false,
+                automatic_install: true,
+                preference_revision: 0,
             }),
             #[cfg(any(target_os = "macos", windows))]
             native: Mutex::new(None),
             #[cfg(any(target_os = "macos", windows))]
             preparation: lifecycle::Preparation::default(),
+            #[cfg(any(target_os = "macos", windows))]
+            returns: on_return::Monitor::default(),
+            #[cfg(target_os = "macos")]
+            shutting_down: std::sync::atomic::AtomicBool::new(false),
         }
     }
     fn change<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, f: impl FnOnce(&mut Snapshot)) {
@@ -126,6 +150,8 @@ pub(crate) fn window_changed(app: &tauri::AppHandle, window: &str) {
     #[cfg(any(target_os = "macos", windows))]
     if let Some(state) = app.try_state::<Updates>() {
         state.preparation.window_changed(app, window);
+        automatic::window_changed(app);
+        state.returns.forget(window);
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (app, window);
@@ -193,6 +219,74 @@ pub(crate) fn updates_snapshot<R: tauri::Runtime>(
         .clone();
     snapshot.running_actions = crate::ai::has_running_actions(&app).unwrap_or(true);
     Ok(snapshot)
+}
+pub(crate) fn activity<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(state) = app.try_state::<Updates>() {
+        state.returns.interrupt();
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = app;
+}
+
+#[tauri::command]
+pub(crate) fn updates_window_activity(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    idle: bool,
+) {
+    #[cfg(any(target_os = "macos", windows))]
+    app.state::<Updates>().returns.report(window.label(), idle);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = (app, window, idle);
+}
+
+#[tauri::command]
+pub(crate) fn updates_restart_presented(window: tauri::WebviewWindow, token: String) {
+    #[cfg(any(target_os = "macos", windows))]
+    on_return::presented(window.app_handle(), window.label(), &token);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = (window, token);
+}
+
+#[tauri::command]
+pub(crate) fn updates_quit_ready(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    token: String,
+    ready: bool,
+) {
+    #[cfg(any(target_os = "macos", windows))]
+    automatic::acknowledge(&app, window.label(), &token, ready);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = (app, window, token, ready);
+}
+#[tauri::command]
+pub(crate) fn updates_set_automatic_install<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    enabled: bool,
+) -> Result<Snapshot, String> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let owner = native::service(&app)?;
+        let state = app.state::<Updates>();
+        let mut snapshot = state.snapshot.lock().map_err(|_| "native.updates.busy")?;
+        if admission_held(&app) || crate::lifecycle::ordinary_quit_pending(&app) {
+            return Err("native.updates.busy".into());
+        }
+        state.returns.interrupt();
+        let saved = owner.cache.save_automatic_install(enabled);
+        snapshot.automatic_install = owner.cache.automatic_install().unwrap_or(false);
+        snapshot.preference_revision += 1;
+        let _ = app.emit("updates-changed", &*snapshot);
+        saved?;
+        Ok(snapshot.clone())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (app, enabled);
+        Err("native.updates.unsupported".into())
+    }
 }
 #[tauri::command]
 pub(crate) fn updates_check(app: tauri::AppHandle) -> Result<Snapshot, String> {

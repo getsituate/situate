@@ -24,6 +24,7 @@ pub struct Native {
     pub disabled: AtomicBool,
     initialized: AtomicBool,
 }
+#[derive(Default)]
 pub struct Data {
     pub verified: Option<Update>,
     verified_bytes: u64,
@@ -41,6 +42,10 @@ pub(super) fn artifact_id(update: &Update) -> String {
     digest.update(update.download_url.as_str().as_bytes());
     format!("{:x}", digest.finalize())
 }
+fn offer_matches(offer: Option<&Update>, id: &str) -> bool {
+    offer.is_some_and(|update| artifact_id(update) == id)
+}
+
 impl Data {
     pub(super) fn confirmed(&self, id: &str) -> Result<Update, String> {
         self.verified
@@ -171,7 +176,7 @@ pub fn updater<R: tauri::Runtime>(
         .build()
         .map_err(|_| "native.updates.invalidConfiguration".into())
 }
-pub fn service(app: &tauri::AppHandle) -> Result<Arc<Native>, String> {
+pub fn service<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<Arc<Native>, String> {
     let state = app.state::<Updates>();
     if !state
         .snapshot
@@ -218,20 +223,7 @@ pub fn setup(app: &tauri::AppHandle) {
                 .map_err(|_| "native.updates.cacheFailed")?
                 .join("updates"),
         )?;
-        Ok::<_, String>(Arc::new(Native {
-            cache,
-            data: Mutex::new(Data {
-                verified: None,
-                verified_bytes: 0,
-                candidate: None,
-                check_retry: Retry::default(),
-                download_retry: Retry::default(),
-                discovery_needed: false,
-            }),
-            working: AtomicBool::new(false),
-            disabled: AtomicBool::new(false),
-            initialized: AtomicBool::new(false),
-        }))
+        Ok::<_, String>(Arc::new(Native::new(cache)))
     })();
     let service = match result {
         Ok(service) => service,
@@ -244,6 +236,9 @@ pub fn setup(app: &tauri::AppHandle) {
             return;
         }
     };
+    app.state::<Updates>().change(app, |snapshot| {
+        snapshot.automatic_install = service.cache.automatic_install().unwrap_or(false);
+    });
     diagnostics::record(app, "setup", None, false);
     *app.state::<Updates>().native.lock().unwrap() = Some(service.clone());
     let app = app.clone();
@@ -286,11 +281,22 @@ pub fn setup(app: &tauri::AppHandle) {
         service.initialized.store(true, Ordering::Release);
         loop {
             service.tick(&app).await;
+            super::on_return::observe(&app, &service).await;
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
 }
 impl Native {
+    fn new(cache: Cache) -> Self {
+        Self {
+            cache,
+            data: Mutex::default(),
+            working: AtomicBool::new(false),
+            disabled: AtomicBool::new(false),
+            initialized: AtomicBool::new(false),
+        }
+    }
+
     fn report<R: tauri::Runtime>(
         &self,
         app: &tauri::AppHandle<R>,
@@ -469,30 +475,40 @@ impl Native {
             owner.working.store(false, Ordering::Release);
         });
     }
+    async fn offered(
+        app: &tauri::AppHandle,
+    ) -> Result<Option<Update>, (String, bool, &'static str)> {
+        let updater = updater(app, false).map_err(|e| (e, false, "configuration"))?;
+        let client = secure_client(reqwest::Client::builder())
+            .build()
+            .map_err(|e| {
+                (
+                    "native.updates.checkFailed".into(),
+                    false,
+                    diagnostics::request_error(&e),
+                )
+            })?;
+        let checked =
+            bounded_check(client, endpoint().map_err(|e| (e, false, "configuration"))?).await?;
+        let checked = checked
+            .map(|raw| release(updater, raw))
+            .transpose()
+            .map_err(|(e, class)| (e, false, class))?
+            .flatten();
+        Ok(checked)
+    }
+    pub(super) async fn still_offered(app: &tauri::AppHandle, id: &str) -> bool {
+        match Self::offered(app).await {
+            Ok(offer) => offer_matches(offer.as_ref(), id),
+            Err((_, _, error)) => {
+                diagnostics::record(app, "install_validate", Some(error), false);
+                false
+            }
+        }
+    }
     async fn discover(&self, app: &tauri::AppHandle) {
         diagnostics::record(app, "check_started", None, false);
-        let result = async {
-            let updater = updater(app, false).map_err(|e| (e, false, "configuration"))?;
-            let client = secure_client(reqwest::Client::builder())
-                .build()
-                .map_err(|e| {
-                    (
-                        "native.updates.checkFailed".into(),
-                        false,
-                        diagnostics::request_error(&e),
-                    )
-                })?;
-            let checked =
-                bounded_check(client, endpoint().map_err(|e| (e, false, "configuration"))?).await?;
-            let checked = checked
-                .map(|raw| release(updater, raw))
-                .transpose()
-                .map_err(|(e, class)| (e, false, class))?
-                .flatten();
-            Ok::<_, (String, bool, &'static str)>(checked)
-        }
-        .await;
-        match result {
+        match Self::offered(app).await {
             Ok(update) => {
                 let time = now();
                 let persisted = match &update {

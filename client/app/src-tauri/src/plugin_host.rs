@@ -142,6 +142,17 @@ pub(crate) async fn abort_for_update(app: &tauri::AppHandle) -> Result<(), Strin
     }
     Ok(())
 }
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn idle_for_update(app: &tauri::AppHandle) -> bool {
+    app.state::<Hosts>().0.try_lock().is_ok_and(|hosts| {
+        hosts.values().all(|host| {
+            host.requests
+                .try_lock()
+                .is_ok_and(|requests| requests.is_empty())
+        })
+    })
+}
+
 pub(crate) fn has_processes<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<bool, String> {
     app.state::<Hosts>().1.has_active()
 }
@@ -592,6 +603,8 @@ async fn execute_request(
     request: Request,
     original: Option<Arc<OriginalSlot>>,
 ) -> Result<Value, String> {
+    crate::updates::activity(&app);
+    crate::updates::ensure_mutation_admitted(&app)?;
     let host = cleanup.host.clone();
     if let Request::Ai { request } = request {
         let _cleanup = cleanup;

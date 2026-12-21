@@ -308,6 +308,7 @@ pub(crate) fn dictation_start(
     crate::workspaces::with_open_storage(&app, window.label(), &scope, |_| Ok(()))?;
     let capability = app.state::<Dictation>();
     let mut state = capability.0.lock().map_err(|_| "dictation.failed")?;
+    crate::updates::activity(&app);
     state.reserve(Owner {
         id: id.clone(),
         window: window.label().into(),

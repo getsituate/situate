@@ -1034,6 +1034,7 @@ fn entry_window(inner: &mut Inner, app: &tauri::AppHandle) -> Result<(), String>
         config.label = format!("workspace-{}", inner.next);
         crate::windows::build(app, config).map_err(|_| "native.workspace.window.openFailed")?
     };
+    crate::updates::activity(app);
     main.set_title(&app.package_info().name)
         .and_then(|_| main.show())
         .map_err(|_| "native.workspace.window.entryShowFailed")?;
@@ -1313,6 +1314,7 @@ fn open_selected(
     });
     #[cfg(desktop)]
     {
+        crate::updates::activity(app);
         if creation_window.is_none()
             && window
                 .show()
@@ -2040,6 +2042,7 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     #[cfg(desktop)]
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         let app = window.app_handle();
+        crate::updates::activity(app);
         let Some(state) = app.try_state::<Workspaces>() else {
             return;
         };
@@ -2183,6 +2186,66 @@ pub fn with_file_participants<T>(
     operation: impl FnOnce(HashMap<String, Vec<Arc<super::files::Session>>>) -> T,
 ) -> T {
     with_lifecycle_participants(app, |participants, _| operation(participants))
+}
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn with_idle_update_sessions(app: &tauri::AppHandle, seal: impl FnOnce()) -> bool {
+    let state = app.state::<Workspaces>();
+    let Ok(inner) = state.inner.try_lock() else {
+        return false;
+    };
+    if inner.error.is_some() || !inner.ready || !inner.failures.is_empty() {
+        return false;
+    }
+    // Do not wait for workspace operations to finish for an automatic update.
+    let Ok(_leases) = inner
+        .sessions
+        .iter()
+        .map(|session| session.operations.try_lock())
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    if inner
+        .sessions
+        .iter()
+        .any(|session| !session.files.idle_for_update())
+        || crate::ai::has_running_actions(app).unwrap_or(true)
+        || !crate::plugin_host::idle_for_update(app)
+        || !crate::plugin_scheduling::idle(app)
+    {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    for session in &inner.sessions {
+        if !crate::sync_account::setup::exchange::runtime::ready_for_update(
+            app,
+            &session.location.id,
+            &session.window,
+            &AuthorizationSession(session.clone()),
+        ) {
+            return false;
+        }
+    }
+    seal();
+    true
+}
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn restorable_windows_visible(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<Workspaces>();
+    let Ok(inner) = state.inner.try_lock() else {
+        return false;
+    };
+    let labels: Vec<_> = inner
+        .sessions
+        .iter()
+        .map(|session| session.window.clone())
+        .collect();
+    drop(inner);
+    labels.iter().all(|label| {
+        app.get_webview_window(label).is_some_and(|window| {
+            matches!(window.is_visible(), Ok(true)) && matches!(window.is_minimized(), Ok(false))
+        })
+    })
 }
 pub(crate) fn with_lifecycle_participants<R: tauri::Runtime, T>(
     app: &tauri::AppHandle<R>,

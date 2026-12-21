@@ -19,6 +19,7 @@ fn preparation() -> (Preparation, Arc<Session>, Arc<Session>) {
         cancelled: false,
         installing: false,
         forced: false,
+        automatic: false,
         stopping: false,
     };
     (
@@ -184,6 +185,30 @@ fn capture_app() -> tauri::App<tauri::test::MockRuntime> {
     app.manage(crate::ai_executor::Executors::default());
     app.manage(crate::plugin_host::Hosts::default());
     app
+}
+
+#[test]
+fn return_veto_releases_only_the_update_barriers_without_cancelling_other_closures() {
+    let app = capture_app();
+    let (preparation, first, second) = preparation();
+    crate::ai_executor::prepare_close(app.handle(), "one").unwrap();
+    {
+        let mut pending = preparation.attempt.lock().unwrap();
+        let attempt = pending.as_mut().unwrap();
+        attempt.automatic = true;
+        attempt.pause("main").unwrap();
+        attempt.pause("workspace-2").unwrap();
+    }
+    assert!(preparation.status("main", "update-one").unwrap().automatic);
+    assert!(!preparation.ready("update-one").unwrap());
+    preparation
+        .acknowledge(app.handle(), "workspace-empty", "update-one", false, None)
+        .unwrap();
+    assert!(preparation.ready("update-one").is_err());
+    assert!(!preparation.held.load(Ordering::Acquire));
+    assert!(!first.detached.load(Ordering::Acquire));
+    assert!(!second.detached.load(Ordering::Acquire));
+    assert!(crate::ai_executor::ensure_capture_available(app.handle(), "one").is_err());
 }
 
 #[test]
@@ -359,6 +384,7 @@ fn status_recovers_a_missed_cancellation_without_exposing_other_windows() {
             Status {
                 state: "cancelled",
                 workspace_ids: vec!["older".into()],
+                automatic: false,
             },
         )]),
     );

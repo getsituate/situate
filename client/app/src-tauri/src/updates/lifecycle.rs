@@ -19,6 +19,7 @@ mod tests;
 pub struct Status {
     pub state: &'static str,
     pub workspace_ids: Vec<String>,
+    pub automatic: bool,
 }
 struct Attempt {
     token: String,
@@ -28,6 +29,7 @@ struct Attempt {
     cancelled: bool,
     installing: bool,
     forced: bool,
+    automatic: bool,
     stopping: bool,
 }
 #[derive(Default)]
@@ -64,8 +66,15 @@ impl Attempt {
         self.cancelled = true;
     }
 }
+pub(super) enum Restart {
+    Manual { forced: bool },
+    OnReturn,
+}
+
 impl Preparation {
-    pub fn begin(&self, app: &tauri::AppHandle, forced: bool) -> Result<String, String> {
+    pub(super) fn begin(&self, app: &tauri::AppHandle, restart: Restart) -> Result<String, String> {
+        let automatic = matches!(restart, Restart::OnReturn);
+        let forced = matches!(restart, Restart::Manual { forced: true });
         crate::workspaces::with_lifecycle_participants(app, |mut sessions, mut workspaces| {
             let mut pending = self.attempt.lock().map_err(|_| ERROR)?;
             if crate::lifecycle::ordinary_quit_pending(app)
@@ -92,6 +101,7 @@ impl Preparation {
                             Status {
                                 state: "cancelled",
                                 workspace_ids: ids.clone(),
+                                automatic: previous.automatic,
                             },
                         )
                     })
@@ -111,7 +121,8 @@ impl Preparation {
                 cancelled: false,
                 installing: false,
                 forced,
-                stopping: true,
+                automatic,
+                stopping: !automatic,
             });
             Ok(token)
         })
@@ -138,6 +149,7 @@ impl Preparation {
                 "pending"
             },
             workspace_ids,
+            automatic: attempt.automatic,
         })
     }
     pub fn acknowledge<R: tauri::Runtime>(
@@ -238,6 +250,14 @@ impl Preparation {
         }
         Ok(false)
     }
+    pub fn ready(&self, token: &str) -> Result<bool, String> {
+        let pending = self.attempt.lock().map_err(|_| ERROR)?;
+        let attempt = pending
+            .as_ref()
+            .filter(|a| a.token == token && !a.cancelled)
+            .ok_or(ERROR)?;
+        Ok(attempt.ready.len() == attempt.sessions.len())
+    }
     pub fn seal_for_install<R: tauri::Runtime>(
         &self,
         app: &tauri::AppHandle<R>,
@@ -279,8 +299,10 @@ impl Preparation {
     fn release<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, attempt: &mut Attempt) {
         attempt.resume();
         if !attempt.stopping {
-            for scope in attempt.workspaces.values().flatten() {
-                crate::ai::cancel_close(app, scope);
+            if !attempt.automatic {
+                for scope in attempt.workspaces.values().flatten() {
+                    crate::ai::cancel_close(app, scope);
+                }
             }
             self.sealed.store(false, Ordering::Release);
             self.held.store(false, Ordering::Release);

@@ -526,9 +526,11 @@ it("routes update preparation and cancellation through the shared lifecycle and 
     vi
       .mocked(listen)
       .mock.results.filter((_, index) =>
-        ["updates-prepare-requested", "updates-preparation-cancelled"].includes(
-          vi.mocked(listen).mock.calls[index]![0],
-        ),
+        [
+          "updates-prepare-requested",
+          "updates-preparation-cancelled",
+          "updates-restarting",
+        ].includes(vi.mocked(listen).mock.calls[index]![0]),
       )
       .map((result) => result.value),
   );

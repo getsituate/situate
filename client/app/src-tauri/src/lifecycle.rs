@@ -62,6 +62,7 @@ pub(crate) fn close_workspace(
 pub(crate) struct Quit {
     pub(crate) pending: Mutex<Option<QuitAttempt>>,
     pub(crate) approved: AtomicBool,
+    pub(crate) installing_on_quit: AtomicBool,
     records: Mutex<HashMap<String, QuitRecord>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -240,7 +241,32 @@ pub(crate) fn ordinary_quit_pending<R: tauri::Runtime>(app: &tauri::AppHandle<R>
 pub fn approve_smoke_exit(app: &tauri::AppHandle) {
     app.state::<Quit>().approved.store(true, Ordering::Release);
 }
+#[cfg(target_os = "macos")]
+pub(crate) fn application_menu(
+    app: &tauri::AppHandle,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+
+    // AppKit's predefined Quit invokes terminate: directly, bypassing ExitRequested.
+    let menu = Menu::default(app)?;
+    let quit = PredefinedMenuItem::quit(app, None)?.text()?;
+    if let Some(MenuItemKind::Submenu(application)) = menu.items()?.first() {
+        for (index, item) in application.items()?.iter().enumerate() {
+            if let MenuItemKind::Predefined(native) = item
+                && native.text()? == quit
+            {
+                let action = MenuItem::with_id(app, "situate-quit", &quit, true, Some("Cmd+Q"))?;
+                application.remove(native)?;
+                application.insert(&action, index)?;
+                break;
+            }
+        }
+    }
+    Ok(menu)
+}
+
 pub fn request_quit(app: &tauri::AppHandle) {
+    crate::updates::activity(app);
     if crate::updates::admission_held(app) {
         return;
     }
@@ -286,7 +312,7 @@ pub fn request_quit(app: &tauri::AppHandle) {
         return;
     };
     if windows.is_empty() {
-        app.exit(0);
+        finish_quit(app);
         return;
     }
     for window in windows {
@@ -299,8 +325,20 @@ pub fn request_quit(app: &tauri::AppHandle) {
         }
     }
 }
+fn finish_quit(app: &tauri::AppHandle) {
+    #[cfg(any(target_os = "macos", windows))]
+    if crate::updates::install_on_quit(app) {
+        return;
+    }
+    crate::workspaces::exiting(app);
+    app.exit(0);
+}
+
 pub fn exit_requested(app: &tauri::AppHandle, api: &tauri::ExitRequestApi) {
-    if app.state::<Quit>().approved.load(Ordering::Acquire) {
+    let quit = app.state::<Quit>();
+    if quit.installing_on_quit.load(Ordering::Acquire) {
+        api.prevent_exit();
+    } else if quit.approved.load(Ordering::Acquire) {
         #[cfg(any(target_os = "macos", windows))]
         crate::window_placement::remember_on_exit(app);
         crate::workspaces::exiting(app);
@@ -354,8 +392,7 @@ pub(crate) fn quit_ready(
         let _ = app.emit("files-quit-cancelled", token);
     }
     if result? == QuitOutcome::Approved {
-        crate::workspaces::exiting(app);
-        app.exit(0);
+        finish_quit(app);
     }
     Ok(json!({"status":"ok"}))
 }

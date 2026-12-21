@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { useId, computed, shallowRef, watch } from "vue";
-import { SituateButton, SituateDialog, SituateProgress } from "@situate/ui";
+import {
+  SituateButton,
+  SituateDialog,
+  SituateProgress,
+  SituateSwitch,
+} from "@situate/ui";
 import {
   t,
   localizeError,
@@ -10,6 +15,10 @@ import {
 } from "@situate/localization";
 import {
   updates,
+  automaticInstall,
+  preferenceFailed,
+  unconfirmedPreference,
+  setAutomaticInstall,
   updateReady,
   updateRequestError,
   updateRequestPending,
@@ -17,6 +26,7 @@ import {
   installUpdate,
   type UpdatePhase,
 } from "./runtime";
+import ErrorDialog from "../errors/ErrorDialog.vue";
 import UpdateSymbol from "./UpdateSymbol.vue";
 import ReleaseHistoryAccess from "./ReleaseHistoryAccess.vue";
 const id = useId();
@@ -143,6 +153,36 @@ async function install(
       <span>{{ t("updates.installed") }}</span
       ><strong>{{ updates.installedVersion }}</strong>
     </div>
+    <label class="automatic-install" :for="`${id}-automatic`">
+      {{ t("updates.automatic") }}
+      <SituateSwitch
+        :id="`${id}-automatic`"
+        :aria-describedby="`${id}-automatic-detail`"
+        :model-value="automaticInstall"
+        @update:model-value="setAutomaticInstall"
+      />
+    </label>
+    <p :id="`${id}-automatic-detail`" class="automatic-detail">
+      {{ t("updates.automaticDetail") }}
+    </p>
+    <ErrorDialog
+      :open="preferenceFailed"
+      :message="
+        unconfirmedPreference === undefined
+          ? t('updates.preferenceFailed')
+          : t('updates.preferenceUnknown')
+      "
+      @dismiss="preferenceFailed = false"
+    >
+      <template #actions>
+        <SituateButton
+          v-if="unconfirmedPreference !== undefined"
+          @click="setAutomaticInstall(unconfirmedPreference)"
+        >
+          {{ t("updates.retryPreference") }}
+        </SituateButton>
+      </template>
+    </ErrorDialog>
     <section class="update-status" :aria-label="t('updates.title')">
       <div class="status-symbol"><UpdateSymbol /></div>
       <div class="status-body">
@@ -302,6 +342,18 @@ async function install(
   color: var(--situate-ink);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+}
+.automatic-install {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--situate-space-3);
+  margin-top: var(--situate-space-5);
+}
+.automatic-detail {
+  margin: var(--situate-space-2) 0 0;
+  color: var(--situate-muted);
+  font-size: var(--situate-text-small);
 }
 .update-status {
   display: flex;

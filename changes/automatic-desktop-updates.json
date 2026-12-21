@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "automatic-desktop-updates",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "automatic-desktop-updates",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Automatic updates",
+          "paragraphs": [
+            "Situate installs downloaded updates when you quit and stays closed. If Situate has been idle in the background for at least 15 minutes, it can also restart to update when you return. To choose when to install them, turn off Install updates automatically in Settings → Updates. Updates will still download in the background."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "automatic-desktop-updates",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Automatische Updates",
+          "paragraphs": [
+            "Situate installiert heruntergeladene Updates beim Beenden und bleibt geschlossen. War Situate mindestens 15 Minuten im Hintergrund und hatte nichts zu tun, kann die App auch bei deiner Rückkehr für ein Update neu starten. Wenn du den Zeitpunkt selbst bestimmen möchtest, schalte unter Einstellungen → Updates die Option „Updates automatisch installieren“ aus. Situate lädt Updates weiterhin im Hintergrund herunter."
+          ]
+        }
+      ]
+    }
+  }
+}

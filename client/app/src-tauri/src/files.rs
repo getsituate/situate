@@ -58,6 +58,15 @@ struct ContentSession {
     revision: u64,
 }
 
+#[cfg(any(target_os = "macos", windows))]
+impl Session {
+    pub(crate) fn idle_for_update(&self) -> bool {
+        self.inner
+            .try_lock()
+            .is_ok_and(|content| ensure_secured(&content).is_ok())
+    }
+}
+
 impl ContentSession {
     fn record_write(&mut self) {
         self.revision = self.revision.wrapping_add(1);
@@ -422,6 +431,7 @@ fn dispatch(
     let mut content = session.inner.lock().map_err(err)?;
     require_active(&session, &content)?;
     if request.operation.writes_content() {
+        crate::updates::activity(app);
         content.record_write();
     }
     if let Some(plugin_id) = &request.plugin_id {

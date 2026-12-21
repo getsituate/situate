@@ -524,6 +524,7 @@ impl Host for NativeHost {
         self.context.validate()
     }
     fn activity_changed(&self) {
+        crate::updates::activity(&self.context.app);
         let _ = self.context.app.emit_to(
             &self.context.window,
             "ai-conversation-activity-changed",
@@ -1698,12 +1699,14 @@ pub(crate) struct Conversations {
     changed: Notify,
 }
 pub(crate) struct UpdateQuiescence {
+    pub(crate) awaiting_input: bool,
     pub(crate) status: situate_agent::Quiescence,
     failed_runs: HashMap<RunKey, String>,
 }
 impl Default for UpdateQuiescence {
     fn default() -> Self {
         Self {
+            awaiting_input: false,
             status: situate_agent::Quiescence::Idle,
             failed_runs: HashMap::new(),
         }
@@ -2168,6 +2171,7 @@ impl Conversations {
             match entry.owner.get() {
                 Some(Ok(owner)) => {
                     let state = owner.quiescence().await;
+                    report.awaiting_input |= state.awaiting_input;
                     match state.status {
                         Quiescence::Active => {
                             report.status = Quiescence::Active;

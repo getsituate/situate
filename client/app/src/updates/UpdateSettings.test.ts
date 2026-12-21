@@ -21,10 +21,49 @@ beforeEach(() => {
     lastSuccessfulCheck: null,
     error: null,
     runningActions: false,
+    automaticInstall: true,
+    preferenceRevision: 0,
   });
   updateRequestError.value = null;
   updateRequestPending.value = false;
   vi.mocked(invoke).mockImplementation(async () => ({ ...updates }));
+});
+it("restores the saved switch and reports a rejected change in the error dialog", async () => {
+  vi.mocked(invoke).mockRejectedValueOnce("native.updates.cacheFailed");
+  const wrapper = mount(UpdateSettings);
+  const toggle = wrapper.get<HTMLInputElement>('[role="switch"]');
+  expect(toggle.element.checked).toBe(true);
+  await toggle.setValue(false);
+  await flushPromises();
+  expect(toggle.element.checked).toBe(true);
+  expect(wrapper.get(".error-dialog").text()).toContain(
+    "Couldn’t save the update setting",
+  );
+  await wrapper.get(".error-dialog button").trigger("click");
+  wrapper.unmount();
+});
+it("retries the requested value after both write and readback fail", async () => {
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("lost")
+    .mockRejectedValueOnce("offline")
+    .mockResolvedValueOnce({
+      ...updates,
+      automaticInstall: false,
+      preferenceRevision: 1,
+    });
+  const wrapper = mount(UpdateSettings);
+  const toggle = wrapper.get<HTMLInputElement>('[role="switch"]');
+  await toggle.setValue(false);
+  await flushPromises();
+  expect(wrapper.get(".error-dialog").text()).toContain("Couldn’t confirm");
+  await wrapper.get(".error-dialog button:last-child").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("updates_set_automatic_install", {
+    enabled: false,
+  });
+  expect(toggle.element.checked).toBe(false);
+  expect(wrapper.find(".error-dialog").exists()).toBe(false);
+  wrapper.unmount();
 });
 it("shows megabytes with an indeterminate bar until the total is known", async () => {
   updates.phase = "downloading";

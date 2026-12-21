@@ -188,7 +188,7 @@ fn command_line(request: &CommandRequest) -> Result<Vec<u16>, ShellError> {
     Ok(line)
 }
 
-fn owned_job() -> Result<OwnedHandle, ShellError> {
+pub(crate) fn owned_job() -> Result<OwnedHandle, ShellError> {
     // The unnamed job handle is not inheritable. Its last close terminates the job.
     let raw = unsafe { CreateJobObjectW(null(), null()) };
     if raw.is_null() {

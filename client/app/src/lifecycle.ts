@@ -17,6 +17,7 @@ interface QuitStatus {
 type UpdatePreparationFailure =
   "conversation_save" | "files_pending" | "dictation_active" | "window_error";
 interface UpdateStatus {
+  automatic?: boolean;
   state: "pending" | "cancelled" | "installing";
   workspaceIds: string[];
 }
@@ -62,6 +63,7 @@ export class LifecycleCoordinator {
     private readonly prepareDictationClose: (
       scope?: string,
     ) => Promise<boolean> = async () => true,
+    private readonly idleForReturn: () => boolean = () => false,
   ) {}
 
   get quitting(): boolean {
@@ -316,11 +318,13 @@ export class LifecycleCoordinator {
     )
       return;
     this.updateChecking.add(token);
+    let automatic = false;
     let failureReason: UpdatePreparationFailure = "window_error";
     try {
       const status = await invoke<UpdateStatus>("updates_preparation_status", {
         token,
       });
+      automatic = status.automatic === true;
       if (this.cancelledUpdates.has(token)) return;
       if (status.state === "cancelled") {
         this.cancelUpdate(token);
@@ -333,6 +337,7 @@ export class LifecycleCoordinator {
       if (
         this.closing ||
         this.attempt ||
+        (automatic && !this.idleForReturn()) ||
         (this.updateToken && this.updateToken !== token)
       ) {
         await this.cancelHostUpdate(token);
@@ -346,14 +351,20 @@ export class LifecycleCoordinator {
       const files = this.files();
       const approved =
         status.workspaceIds.length === 0 ||
-        (!!files && (await files.prepareQuit(status.workspaceIds, token)));
+        (automatic
+          ? await files?.prepareRecovery?.(status.workspaceIds, token)
+          : await files?.prepareQuit(status.workspaceIds, token));
       if (this.updateToken !== token) return;
       if (!approved) {
         await this.cancelHostUpdate(token, "files_pending");
         return;
       }
       failureReason = "dictation_active";
-      if (!(await this.prepareDictationClose())) {
+      if (
+        automatic
+          ? !this.idleForReturn()
+          : !(await this.prepareDictationClose())
+      ) {
         await this.cancelHostUpdate(token, "dictation_active");
         return;
       }
@@ -366,11 +377,18 @@ export class LifecycleCoordinator {
         this.cancelUpdate(token);
         return;
       }
+      if (automatic && !this.idleForReturn()) {
+        await this.cancelHostUpdate(token);
+        return;
+      }
       await invoke("updates_prepare_ack", { token, approved: true });
       flushDiagnostics();
     } catch (reason) {
       if (!this.cancelledUpdates.has(token)) {
-        this.report(reason instanceof Error ? reason.message : String(reason));
+        if (!automatic)
+          this.report(
+            reason instanceof Error ? reason.message : String(reason),
+          );
         await this.cancelHostUpdate(token, failureReason);
       }
     } finally {
