@@ -54,6 +54,14 @@ expected_state() {
     die 'Publication state does not match the independently captured handoff receipt.'
 }
 
+disarm() {
+  local binding=/etc/situate/serving-boot.json
+  if [[ -e $binding || -L $binding ]]; then
+    rm -- "$binding"
+    sync -f /etc/situate
+  fi
+}
+
 empty_mountpoint() {
   [[ -d $1 && ! -L $1 && $(stat -c '%u:%a' "$1") == 0:700 ]] || die 'Invalid root-disk mountpoint.'
   if findmnt -rn -M "$1" >/dev/null; then die 'Mountpoint is already mounted.'; fi
@@ -132,6 +140,7 @@ main() {
       ;;
     freeze)
       bound
+      disarm
       python3 /usr/local/lib/situate/freeze-release.py
       read_only
       ;;
@@ -152,6 +161,7 @@ main() {
         read_only
         umount "$DIST"
       fi
+      disarm
       umount "$ROOT"
       empty_mountpoint "$ROOT"
       empty_mountpoint "$DIST"

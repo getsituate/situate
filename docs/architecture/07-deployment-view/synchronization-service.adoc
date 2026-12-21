@@ -37,6 +37,8 @@ Under <<adr-0038>>, the link:{architecture-repository-root}/infrastructure/backe
 |Deployment |Protected `main` → forced SSH command |A dedicated key authorizes only the deployment receiver. The host checks the target, image and running store under a lock.
 |===
 
+On reboot, only the previously authorized serving VM can resume the same volumes automatically. It checks the website and database before allowing publication. A fenced host or an interrupted transfer requires operator review (<<adr-0040>>).
+
 Under <<adr-0037>>, a host timer streams a nightly PostgreSQL dump through age and uploads the ciphertext to a separate private EU bucket in Hetzner Object Storage. Objects expire after seven days. The decryption identity stays off the host. The link:{architecture-repository-root}/infrastructure/backend/backups.md[backup runbook] covers installation, failure alerts and isolated restore checks.
 
 The <<adr-0035,notification stream>> uses the same HTTPS origin and backend process as the records API. Open streams hold neither a database connection nor a transfer slot. Restarting the process discards listeners, not publications. Clients check the signed log again on reconnect. A second active backend would need a way to share notifications as well as a change to the single-writer deployment.
