@@ -122,7 +122,7 @@ function checkSyncJourney(kind, args, modes, sync) {
   if (selected) {
     if (args.length !== 1 || modes.handoff || modes.process)
       throw new Error("Invalid synchronization VM journey.");
-    validateSyncHandoff(sync);
+    validateSyncHandoff(sync, args[0] === "--sync-workspace-hosted");
   } else if (sync !== undefined) {
     throw new Error("Unexpected synchronization handoff.");
   }

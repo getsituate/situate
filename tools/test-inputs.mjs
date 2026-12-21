@@ -315,7 +315,8 @@ const rules = {
   "backend-docker": backendSource,
   "backend-preflight": (file) =>
     backendPreflight(file) ||
-    file === ".github/workflows/publish-backend-image.yml",
+    file === ".github/workflows/deploy-backend.yml" ||
+    file === "services/backend/src/catalog.sql",
   "dev-tui-unit": dev,
   "dev-tui-macos": dev,
   "dev-tui-format": (file) => file.startsWith("tools/dev-tui/"),
@@ -330,6 +331,7 @@ const rules = {
     onboarding.test(file) ||
     capabilityCatalog.test(file) ||
     productionInfrastructure.test(file) ||
+    file.startsWith("infrastructure/backend/verify-target.") ||
     file === "client/workshop/src/ai/assets/providers/LICENSE.txt",
   "design-website-unit": (file) =>
     guideBuildInput(file) ||

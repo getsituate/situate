@@ -1,0 +1,1 @@
+situate-rollout ALL=(root) NOPASSWD: /usr/local/lib/situate/backend-host.py deploy

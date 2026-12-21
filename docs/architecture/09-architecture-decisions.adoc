@@ -82,7 +82,7 @@
 |Accepted; <<encrypted-git-synchronization,transition from the pilot>>
 |link:09-architecture-decisions/ADR-0032-host-rust-synchronization-service-on-hetzner.adoc[ADR-0032]
 |Package the official Rust synchronization service as a Docker image and run it independently of the website and direct releases in the existing EU Hetzner environment.
-|<<synchronization-service-deployment,Deployment and state>>
+|Accepted; backup policy replaced by <<adr-0037>>
 |link:09-architecture-decisions/ADR-0033-use-hpke-for-sync-device-grants.adoc[ADR-0033]
 |Use authenticated HPKE for workspace device grants and separate workspace recovery wrapping.
 |<<authorizing-a-synchronization-device,Device authorization>>
@@ -95,6 +95,12 @@
 |link:09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc[ADR-0036]
 |Support transactional email across mail clients with three tiers and a plain text alternative.
 |Accepted; <<synchronization-service-deployment,Deployment and state>>
+|link:09-architecture-decisions/ADR-0037-back-up-the-hosted-backend.adoc[ADR-0037]
+|Encrypt nightly PostgreSQL dumps and expire them after seven days in separate EU object storage.
+|Accepted; amends <<adr-0032>>
+|link:09-architecture-decisions/ADR-0038-isolate-the-internal-backend-on-the-hosting-vm.adoc[ADR-0038]
+|Run the private backend on the hosting VM and transfer its protected volume with the publication volume.
+|Accepted for internal testing; extends <<adr-0027>>
 |===
 
 :architecture-repository-root: ../..
@@ -161,6 +167,10 @@ include::09-architecture-decisions/ADR-0034-store-portable-workspace-records.ado
 include::09-architecture-decisions/ADR-0035-wake-sync-with-server-sent-events.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0037-back-up-the-hosted-backend.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0038-isolate-the-internal-backend-on-the-hosting-vm.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

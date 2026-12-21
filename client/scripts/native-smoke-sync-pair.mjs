@@ -24,6 +24,7 @@ import { runSmokePhase } from "./native-smoke-runtime.mjs";
 import {
   compareCodeUnits,
   syncSocketPaths,
+  readSyncHandoff,
   validateSyncHandoff,
 } from "./native-smoke-sync-handoff.mjs";
 import {
@@ -104,6 +105,7 @@ export async function pairBridge(
     measureChat,
     scale,
     reconnectOnly,
+    hosted = false,
     verifyDenied,
     verifyOffline,
     verifyOfflineClose,
@@ -352,7 +354,11 @@ export async function pairBridge(
       publisherEdited: "publisherOnline",
       conflictOnline: "publisherEdited",
       resolutionSent: "conflictOnline",
-      continued: reconnectOnly ? "binding" : "resolutionSent",
+      continued: hosted
+        ? "restoredReceived"
+        : reconnectOnly
+          ? "binding"
+          : "resolutionSent",
       firstMixOffline: "continued",
       firstMixNote: "firstMixOffline",
       firstMixChat: "firstMixNote",
@@ -398,6 +404,8 @@ export async function pairBridge(
     };
     if (Object.hasOwn(requires, key) && !messages.has(requires[key]))
       return "!";
+    if (hosted && (key === "restoredOffline" || key === "restoredOnline"))
+      publisher.setOnline(key === "restoredOnline");
     if (["restoredOffline", "closeOffline", "offline"].includes(key))
       receiver.setOnline(false);
     if (key === "offlineClosed") await verifyOfflineClose();
@@ -874,7 +882,7 @@ export function authorizationObservations(root) {
 }
 
 export async function runSyncPairSmoke(executable, { syncPair, signal }) {
-  const { root, owner, sync, authorization, reconnectOnly, aging } = syncPair;
+  const { root, owner, hosted, authorization, reconnectOnly, aging } = syncPair;
   const scale = ["calibration", "extreme"].includes(aging) ? aging : undefined;
   if (aging !== undefined) {
     assert.ok(
@@ -883,7 +891,11 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
         (scale || ["small", "chat", "five-years"].includes(aging)),
     );
   }
-  validateSyncHandoff(sync);
+  let sync = hosted
+    ? await readSyncHandoff(join(root, "hosted.json"), true)
+    : validateSyncHandoff(syncPair.sync);
+  if (hosted && (authorization || reconnectOnly || aging))
+    throw new Error("Hosted synchronization requires the ongoing journey.");
   const paths = syncSocketPaths(join(root, ".."));
   const resources = [];
   const relay = async (path) => {
@@ -916,6 +928,7 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
           ? authorizationObservations(root)
           : undefined,
         reconnectOnly,
+        hosted,
         measureChat: aging === "chat",
         scale,
         observeReconnect: reconnectOnly ? reconnect.observe : undefined,
@@ -991,6 +1004,16 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     await Promise.all(
       [publisher, receiver].map(({ port }) => checkTls(port, sync.ca)),
     );
+    if (hosted) {
+      const response = await fetch(`http://127.0.0.1:${mail.port}/email`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sync.hostedToken}` },
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) throw new Error("Missing hosted test inbox.");
+      sync = { ...sync, email: await response.text() };
+    }
     const profiles = await Promise.all([
       createSyncProfile({ root, owner }, "publisher", publisher, mail, sync),
       createSyncProfile({ root, owner }, "receiver", receiver, mail, sync),
@@ -1025,12 +1048,12 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
           TMPDIR: join(directory, "scratch"),
         },
         phase: `synchronization ${role}`,
-        timeout: aging ? 1500000 : 390000,
+        timeout: aging || hosted ? 1500000 : 390000,
         signal: lifetime,
         expectedBlockingStage,
       });
     const receive = async () => {
-      if (authorization || reconnectOnly)
+      if (authorization || reconnectOnly || hosted)
         return launch("receiver", profiles[1]);
       await launch(
         "receiver",
@@ -1062,6 +1085,18 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
         await readFile(join(workspace, restoredFile), "utf8"),
         expected,
       );
+    }
+    if (hosted) {
+      for (const workspace of [source, await receiverWorkspace(root)]) {
+        assert.equal(
+          await readFile(join(workspace, "continued.md"), "utf8"),
+          "A new note after the conflict.\n",
+        );
+      }
+      console.log(
+        "Both profiles received the other device's edit after reconnecting.",
+      );
+      return;
     }
     if (reconnectOnly) {
       await reconnect.verify();

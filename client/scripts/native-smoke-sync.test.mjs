@@ -15,9 +15,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { operatorBridge } from "./hosted-vm-workspace-smoke.mjs";
 import { syncForwardArguments } from "../../tools/native-vm.mjs";
 import { parseSmokeOptions } from "./native-smoke-runtime.mjs";
-import { validateSyncHandoff } from "./native-smoke-sync-handoff.mjs";
+import {
+  readSyncHandoff,
+  validateSyncHandoff,
+} from "./native-smoke-sync-handoff.mjs";
 import { loopbackRelay, syncWorkspaceSteps } from "./native-smoke-sync.mjs";
 import {
   authorizationObservations,
@@ -25,7 +29,7 @@ import {
   verifyPairResolution,
 } from "./native-smoke-sync-pair.mjs";
 import { readPackage, stagePackage } from "./native-vm-package.mjs";
-import { main as nativeMain } from "./test-native.mjs";
+import { main as nativeMain, runNative } from "./test-native.mjs";
 
 const run = {
   id: "12345678-1234-4234-8234-123456789abc",
@@ -114,6 +118,131 @@ async function temporary(t, path = tmpdir()) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
+
+const hostedFlag = "--sync-workspace-hosted";
+const hostedSync = { ...sync, apiPort: 25443, hostedToken: "ab".repeat(32) };
+
+test("only the hosted VM journey accepts the pinned loopback handoff", async (t) => {
+  const directory = await temporary(t);
+  const file = join(directory, "handoff.json");
+  await writeFile(file, JSON.stringify(hostedSync), { mode: 0o600 });
+  const options = {
+    environment: { SITUATE_NATIVE_EXECUTOR: "vm" },
+    transport: { nativeVmConfiguration: () => ({}) },
+    local: () => assert.fail("host desktop"),
+    remote: async (_, args, { sync }) => {
+      assert.deepEqual(args, [hostedFlag]);
+      assert.equal(parseSmokeOptions(args).syncOngoing, true);
+      assert.deepEqual(sync, hostedSync);
+      return 0;
+    },
+  };
+  assert.equal(await nativeMain([hostedFlag, file], options), 0);
+  await assert.rejects(
+    nativeMain([hostedFlag, file], { ...options, environment: {} }),
+    /explicit VM/,
+  );
+  await assert.rejects(
+    nativeMain(["--sync-workspace-ongoing", file], options),
+    /Invalid/,
+  );
+  for (const invalid of [
+    sync,
+    { ...hostedSync, apiPort: 443 },
+    { ...hostedSync, hostedToken: "" },
+    { ...hostedSync, code: "123456" },
+  ])
+    assert.throws(() => validateSyncHandoff(invalid, true), /Invalid/);
+});
+
+test(
+  "the guest keeps the operator token out of coordinated phase arguments",
+  {
+    skip: process.platform !== "darwin",
+  },
+  async (t) => {
+    const root = await temporary(t);
+    let paired = false;
+    await runNative([hostedFlag], {
+      sync: hostedSync,
+      environment: {},
+      desktop: () => {},
+      isolate: (execute) => execute({ root, owner: run.id, env: {} }),
+      build: async () => "fixture",
+      phase: async (_, { syncPair }) => {
+        assert.deepEqual(JSON.parse(JSON.stringify(syncPair)), {
+          root,
+          owner: run.id,
+          hosted: true,
+        });
+        assert.deepEqual(
+          await readSyncHandoff(join(root, "hosted.json"), true),
+          hostedSync,
+        );
+        paired = true;
+      },
+    });
+    assert.ok(paired);
+  },
+);
+
+test("operator input is authenticated, ordered, single-use and gated on readiness", async (t) => {
+  const answers = ["001234", "987654", "resume"];
+  let checks = 0;
+  const bridge = await operatorBridge(
+    hostedSync.hostedToken,
+    "test@example.test",
+    async () => {
+      checks++;
+    },
+    async () => answers.shift(),
+  );
+  t.after(() => bridge.close());
+  const post = (path, token = hostedSync.hostedToken) =>
+    fetch(`http://127.0.0.1:${bridge.port}/${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  assert.equal((await post("email", "wrong")).status, 403);
+  assert.equal(await (await post("email")).text(), "test@example.test");
+  assert.equal((await post("receiver")).status, 403);
+  assert.equal(await (await post("publisher")).text(), "001234");
+  assert.equal((await post("publisher")).status, 403);
+  assert.equal(await (await post("receiver")).text(), "987654");
+  assert.equal(checks, 0);
+  assert.equal(await (await post("upgrade")).text(), "ready");
+  assert.equal(checks, 1);
+  assert.equal((await post("upgrade")).status, 403);
+});
+
+test("a rejected code or failed readiness check stops the operator exchange without echoing input", async (t) => {
+  for (const invalidCode of [true, false]) {
+    const answers = [invalidCode ? "not-a-code" : "000001", "000002", "resume"];
+    const bridge = await operatorBridge(
+      hostedSync.hostedToken,
+      "test@example.test",
+      async () => {
+        throw new Error("private readiness detail");
+      },
+      async () => answers.shift(),
+    );
+    t.after(() => bridge.close());
+    const post = (path) =>
+      fetch(`http://127.0.0.1:${bridge.port}/${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${hostedSync.hostedToken}` },
+      });
+    await post("email");
+    if (!invalidCode) {
+      await post("publisher");
+      await post("receiver");
+    }
+    const failed = await post(invalidCode ? "publisher" : "upgrade");
+    assert.equal(failed.status, 400);
+    assert.equal(await failed.text(), "");
+    assert.equal((await post("receiver")).status, 403);
+  }
+});
 
 const syncFlags = [
   "--sync-workspace",
@@ -250,6 +379,20 @@ test("the guest package carries only bounded public trust inputs for the selecte
     }),
     /Invalid synchronization/,
   );
+  await assert.rejects(
+    stagePackage(staging, {
+      ...options,
+      sync: hostedSync,
+      args: ["--sync-workspace-ongoing"],
+    }),
+    /Invalid/,
+  );
+  await stagePackage(staging, {
+    ...options,
+    sync: hostedSync,
+    args: [hostedFlag],
+  });
+  assert.deepEqual((await readPackage(staging)).sync, hostedSync);
   for (const flag of syncFlags) {
     const target = join(directory, flag);
     await stagePackage(target, { ...options, args: [flag] });
@@ -443,22 +586,25 @@ test("a gated relay cut ignores earlier traffic and allows the next request", as
   }
 });
 
-for (const [matches, authorization, reconnectOnly, measureChat] of [
+for (const [matches, authorization, reconnectOnly, measureChat, hosted] of [
+  [true, false, false, false, true],
   [true, false, false],
   [false, false, false],
   [true, true, false],
   [true, true, false, true],
   [true, false, true],
 ]) {
-  const scenario = authorization
-    ? measureChat
-      ? "measuring chat exchange after authorization"
-      : "enabling only authorization checkpoints"
-    : reconnectOnly
-      ? "reconnecting a stopped copy without the crash journey"
-      : matches
-        ? "accepting identical fresh code displays"
-        : "rejecting different fresh code displays";
+  const scenario = hosted
+    ? "disconnecting both devices for a hosted upgrade"
+    : authorization
+      ? measureChat
+        ? "measuring chat exchange after authorization"
+        : "enabling only authorization checkpoints"
+      : reconnectOnly
+        ? "reconnecting a stopped copy without the crash journey"
+        : matches
+          ? "accepting identical fresh code displays"
+          : "rejecting different fresh code displays";
   test(`pair bridge requires a denied request before ${scenario}`, async (t) => {
     const path = join(await temporary(t, "/tmp"), "pair.sock");
     const gate = [];
@@ -487,6 +633,7 @@ for (const [matches, authorization, reconnectOnly, measureChat] of [
           ? async (stage) => checkpoints.push(stage)
           : undefined,
         reconnectOnly,
+        hosted,
         measureChat,
         verifyDenied: async () => assert.ok(restoreAbsent),
         verifyOffline: async () => gate.push("checked"),
@@ -662,11 +809,21 @@ for (const [matches, authorization, reconnectOnly, measureChat] of [
       assert.equal(await send("publisher restoredOffline 1"), "!");
       assert.equal(await send("receiver restoredOffline 1"), "");
       assert.equal(await send("receiver restoredOnline 1"), "");
-      assert.deepEqual(gate.splice(0), [false, true]);
+      assert.deepEqual(
+        gate.splice(0),
+        hosted
+          ? ["publisher false", false, "publisher true", true]
+          : [false, true],
+      );
       assert.equal(await send(`receiver restoredUpload ${restoredAnchor}`), "");
       assert.equal(await send("publisher restoredUpload"), restoredAnchor);
       assert.equal(await send("receiver restoredReceived 1"), "!");
       assert.equal(await send("publisher restoredReceived 1"), "");
+      if (hosted) {
+        assert.equal(await send("publisher continued 1"), "");
+        assert.equal(await send("receiver continued"), "1");
+        return;
+      }
       if (reconnectOnly) {
         assert.equal(await send(`receiver binding ${peerBinding}`), "");
         assert.equal(await send("receiver stopped 1"), "!");

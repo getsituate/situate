@@ -6,6 +6,7 @@ ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
 
+Status:: Accepted; <<adr-0037>> replaces the decision not to back up server copies.
 Date:: 2026-11-25
 
 == Context
@@ -20,4 +21,4 @@ A dedicated host would improve resource and failure isolation but add an environ
 
 == Consequences
 
-Container replacement must not discard or rewind ciphertext, authorization state or the publication catalog. Keep durable state outside the container's writable layer. The pilot has no server-copy backups; operational recovery from a failed rollout must preserve existing state and is not restoration of lost data. Shared infrastructure still creates shared capacity and failure risks. See <<synchronization-service-deployment>> for delivery and runtime boundaries.
+Container replacement must not discard or rewind ciphertext, authorization state or the publication catalog. Keep durable state outside the container's writable layer. The original decision excluded server-copy backups. Under <<adr-0037>>, operational recovery from a failed rollout must still preserve existing state and is not restoration of lost data. Shared infrastructure still creates shared capacity and failure risks. See <<synchronization-service-deployment>> for delivery and runtime boundaries.

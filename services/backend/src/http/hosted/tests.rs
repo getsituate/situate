@@ -1,0 +1,126 @@
+use axum::{body::Body, routing::get};
+use tower::ServiceExt;
+
+use super::*;
+
+fn app() -> Router {
+    let router = [
+        "/healthz",
+        "/readyz",
+        "/v1/account/email-code",
+        "/v1/account/sessions",
+        "/v1/sync/records",
+        "/v1/sync/events",
+    ]
+    .into_iter()
+    .fold(Router::new(), |router, path| {
+        router.route(path, get(|| async { StatusCode::OK }))
+    });
+    Ingress::new("172.30.94.2".parse().unwrap())
+        .unwrap()
+        .protect(router)
+}
+
+const PEER: &str = "172.30.94.2:30000";
+const SOURCE: &str = "192.0.2.1";
+
+async fn status(app: &Router, path: &str, peer: &str, sources: &[&str]) -> StatusCode {
+    let mut request = Request::get(path)
+        .header("Forwarded", "for=192.0.2.9")
+        .header("X-Forwarded-For", "192.0.2.9")
+        .header("X-Real-IP", "192.0.2.9");
+    if let Ok(peer) = peer.parse() {
+        request = request.extension(ConnectInfo(Peer(peer)));
+    }
+    for value in sources {
+        request = request.header("X-Situate-Source", *value);
+    }
+    app.clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn the_plain_listener_uses_the_tcp_peer_even_when_forwarded_headers_disagree() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+    for (peer, expected) in [("127.0.0.1", "200"), ("172.30.94.2", "403")] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Ingress::new(peer.parse().unwrap())
+            .unwrap()
+            .protect(Router::new().route("/healthz", get(|| async { StatusCode::OK })));
+        let server = axum::serve(
+            WriteDeadline::new(listener, Duration::from_secs(2)),
+            router.into_make_service_with_connect_info::<Peer>(),
+        );
+        let task = tokio::spawn(async move { server.await.unwrap() });
+        let mut socket = TcpStream::connect(address).await.unwrap();
+        socket.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 172.30.94.2\r\nX-Situate-Source: 192.0.2.1\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(2), socket.read_to_string(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        task.abort();
+        assert!(response.starts_with(&format!("HTTP/1.1 {expected} ")));
+    }
+}
+
+#[tokio::test]
+async fn only_the_socket_peer_and_one_source_address_admit_requests() {
+    let app = app();
+    for path in [
+        "/healthz",
+        "/readyz",
+        "/v1/account/email-code",
+        "/v1/sync/records",
+        "/v1/sync/events",
+    ] {
+        assert_eq!(status(&app, path, PEER, &[SOURCE]).await, StatusCode::OK);
+        for peer in ["", "172.30.94.3:30000"] {
+            assert_eq!(
+                status(&app, path, peer, &[SOURCE]).await,
+                StatusCode::FORBIDDEN
+            );
+        }
+        for sources in [
+            &[][..],
+            &[SOURCE, SOURCE],
+            &["192.0.2.1, 192.0.2.2"],
+            &["192.0.2.1:123"],
+            &["::"],
+        ] {
+            assert_eq!(
+                status(&app, path, PEER, sources).await,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn account_attempts_share_a_source_budget_without_throttling_sync_or_probes() {
+    let app = app();
+    for _ in 0..60 {
+        assert_eq!(
+            status(&app, "/v1/account/email-code", PEER, &[SOURCE]).await,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        status(&app, "/v1/account/sessions", PEER, &["::ffff:192.0.2.1"]).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        status(&app, "/v1/account/sessions", PEER, &["2001:db8::1"]).await,
+        StatusCode::OK
+    );
+    for path in ["/readyz", "/v1/sync/records", "/v1/sync/events"] {
+        assert_eq!(status(&app, path, PEER, &[SOURCE]).await, StatusCode::OK);
+    }
+}

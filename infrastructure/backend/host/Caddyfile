@@ -1,0 +1,47 @@
+{
+	admin off
+	persist_config off
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni 127.0.0.1
+	servers {
+		protocols h1 h2
+	}
+}
+
+(upstream) {
+	reverse_proxy 172.30.94.3:8080 {
+		header_up -X-Situate-Probe
+		header_up X-Situate-Source {remote_host}
+		transport http {
+			compression off
+		}
+	}
+}
+
+https://127.0.0.1:9443 {
+	tls internal
+	header Cache-Control no-store
+
+	@probe {
+		method GET
+		path /healthz /readyz
+		header X-Situate-Probe {$PROBE_KEY}
+	}
+	@admitted {
+		path /v1/* /readyz
+		file {
+			root /gate
+			try_files /admitted
+		}
+	}
+	handle @probe {
+		import upstream
+	}
+	handle @admitted {
+		import upstream
+	}
+	handle {
+		respond 403
+	}
+}

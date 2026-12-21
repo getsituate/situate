@@ -1,0 +1,31 @@
+[[adr-0038]]
+= ADR-0038: Isolate the internal backend on the hosting VM
+:lang: en
+
+Status:: Accepted for internal testing; extends the volume handoff in <<adr-0027>>.
+Date:: 2026-12-20
+
+== Context
+
+The website VM is replaceable. A Docker volume on its system disk would lose the synchronization database on replacement.
+The publication volume belongs to the website and release publishers. Neither needs database or test-account access.
+
+== Decision
+
+Run one private Compose project beside public hosting. Give PostgreSQL, the deployment journal, the last verified image archive, private configuration and TLS state their own protected volume.
+Before activation, the host has only the publication volume. Once configured, require both exact attachments and one writer.
+Stop the service and backup schedule before moving storage. Verify the journal, database identity, namespace, latest publication hashes and CA on the new host before routing public traffic.
+An uncertain transfer stops the operation under <<adr-0020>>.
+
+Use the same pinned Caddy image in a separate container. Bind HTTPS to host loopback only.
+A dedicated SSH account can forward that port but cannot open a shell. The backend trusts only its gateway peer on the isolated ingress network and checks an explicit list of test addresses.
+Use protected `main` as the authorization boundary for automatic backend updates. A separate approval for every image would delay delivery after merge.
+Test the candidate against the installed image, publish it by digest and deploy it in the same workflow under the hosting concurrency group and a host lock.
+Keep first installation and rollback explicit. Do not initialize a store on update or roll back the database with an image.
+
+== Consequences
+
+The service can stop or change images without restarting public hosting. A VM replacement interrupts both services.
+They share CPU, storage bandwidth and the host administrator's trust boundary. The separate volume does not replace <<adr-0037,backups>>.
+A dedicated VM would reduce contention but require another host to operate. Sharing the public proxy would tie private routing and TLS changes to public delivery.
+The tunnel does not distinguish individual network sources. It is not a public admission mechanism.

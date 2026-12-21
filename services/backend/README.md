@@ -109,6 +109,22 @@ When initializing a new store with the image or `local-stack.sh`, set `SITUATE_S
 
 `GET /healthz` checks liveness; `GET /readyz` checks readiness. If startup refuses a store, verify the database connection before attempting recovery. Normal startup does not upgrade or replace an incompatible store.
 
+### Closed hosted mode
+
+By default the backend serves only probes. To enable accounts, sync records and the event stream behind Caddy, set `SITUATE_SYNC_DATABASE_URL`, `SITUATE_SYNC_CODE_KEY` (32 random bytes as 64 hex digits) and `SITUATE_SYNC_HOSTED_FILE`. Keep the code key stable across restarts. Leave all `SITUATE_SYNC_LOCAL_*` settings unset and omit `--allow-local-http`.
+
+Point `SITUATE_SYNC_HOSTED_FILE` at a private JSON file of at most 64 KiB. Mount it read-only and restrict access to the service user. The file requires these fields:
+
+- `trusted_peer`: Caddy’s direct socket IP, for example `172.30.94.2`. Reserve that address exclusively for Caddy.
+- `allowed_emails`: a nonempty array of email addresses. Only the domain is case-insensitive.
+- `smtp`: an object with `host`, numeric `port`, `ca_der_base64` (one DER trust anchor encoded in standard Base64), `sender`, `username` and `password`. Use authenticated implicit TLS, not STARTTLS. Invalid configuration stops startup. Delivery failures never fall back to plaintext or Mailpit.
+
+Terminate HTTPS at Caddy and keep the backend’s plain HTTP listener private. Caddy must replace any incoming `X-Situate-Source` headers with one verified client IP, without a port or list. Every request, including `/healthz` and `/readyz`, requires both the configured peer and that header. Other forwarding headers do not establish identity. Restrict probe access at the edge.
+
+Each source gets 60 attempts per 60-second window across account routes and verification requests for copy deletion and sync restart. The backend tracks up to 4,096 sources per window and returns HTTP 429 when the budget is exhausted. Ordinary record transfers, streams and probes do not spend this budget.
+
+After changing the allowlist, stop the old process completely before starting the replacement. This closes existing streams. Removed addresses cannot use outstanding codes, creation tickets or existing sessions, including for records or stream reconnects. Removal does not delete accounts or revoke stored sessions; adding an address back can restore access through a still-valid session.
+
 ### Database layout
 
 [The initial schema](src/schema.sql) separates account access from synchronization:
@@ -135,14 +151,10 @@ The service also sweeps up to 64 eligible payloads per pass. It releases ciphert
 
 ## Publishing the image
 
-**Publish backend image** publishes a `linux/amd64` image to `ghcr.io/getsituate/situate-backend`. It runs the backend's Cargo checks and tests, then runs the Compose smoke test with the image it will publish. It does not verify client synchronization, deploy the image, or authorize a hosted pilot.
+[Deploy backend](../../.github/workflows/deploy-backend.yml) publishes and deploys a `linux/amd64` image when backend build inputs change on protected `main`. See [first installation and automatic updates](../../infrastructure/backend/README.md#deploy-and-test) for setup and recovery.
 
-Before enabling publication in `getsituate/situate`:
+Only the publisher gets `packages: write`. If `ghcr.io/getsituate/situate-backend` already exists, grant this repository write access under **Manage Actions access**. Verify the intended package visibility. The verification job needs read access to pull the installed image for the [upgrade and rollback rehearsal](../../infrastructure/backend/README.md#private-ingress-verification).
 
-- Keep `main` as the protected default branch. Require review of changes to the workflow and service, and disallow force pushes.
-- Create the `backend-image-publication` environment. Under **Deployment branches and tags**, choose **Selected branches and tags** and add one branch rule for `main`, with no tag rules. Require at least one reviewer, enable **Prevent self-review**, and disallow administrator bypass. The workflow checks the environment and branch rules through GitHub's API before and after the build, and requires a recorded approval from someone other than the dispatcher. It does not use a configuration variable to enable publication.
-- The workflow's `GITHUB_TOKEN` uses `actions: read` to inspect environment rules and approval history and `contents: read` to verify the source. Only the publisher gets `packages: write`. If the dedicated GHCR package already exists, grant this repository write access under **Manage Actions access**. Confirm the intended package visibility separately. No additional token, registry secret, or host credentials are needed.
+The workflow runs Cargo checks and tests, then exercises the exact image in Compose and behind the private gateway with an isolated TLS relay. The publisher loads the tested archive without checking out or rebuilding the source. It checks the registry manifest and records the source SHA, platform, tested image ID and immutable digest in `backend-image-provenance-<run-id>-1`. This receipt is a workflow record, not a signed attestation.
 
-Dispatch **Publish backend image** on `main` and review the source SHA and successful verification job before approving `backend-image-publication`. GitHub's **Re-run jobs** actions cannot publish; dispatch a fresh run if you need to try again. The tag `sha-<source-sha>-<run-id>-<attempt>` identifies the attempt. Use the immutable `ghcr.io/getsituate/situate-backend@sha256:…` reference from the successful run's summary. The `backend-image-provenance` artifact (named with the run ID and attempt) records the source SHA, target platform, tested image ID, registry digest, and checks. This is a workflow record, not a signed attestation.
-
-If the push or subsequent verification fails, inspect the attempt tag printed in the job log and summary. Compare its registry digest with the Docker push receipt in the log, if one is available, before dispatching again. A tag alone does not establish that publication verification completed.
+If publication stops after a possible push, inspect `sha-<source-sha>-<run-id>-1` and compare the registry digest with the Docker push receipt in the log. A tag alone does not establish that verification or deployment completed.

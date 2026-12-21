@@ -58,20 +58,29 @@ impl IngressAdmission {
         self.admit_at(connection_peer, verified_source, Instant::now())
     }
 
+    /// Validate ingress for requests that do not spend the account budget.
+    pub fn verify_source(
+        &self,
+        connection_peer: Option<SocketAddr>,
+        verified_source: Option<IpAddr>,
+    ) -> Result<IpAddr, AdmissionDenied> {
+        let budget = self.0.as_ref().ok_or(AdmissionDenied::UntrustedSource)?;
+        if connection_peer.map(|peer| peer.ip().to_canonical()) != Some(budget.trusted_peer) {
+            return Err(AdmissionDenied::UntrustedSource);
+        }
+        verified_source
+            .and_then(usable_ip)
+            .ok_or(AdmissionDenied::UntrustedSource)
+    }
+
     fn admit_at(
         &mut self,
         connection_peer: Option<SocketAddr>,
         verified_source: Option<IpAddr>,
         now: Instant,
     ) -> Result<(), AdmissionDenied> {
+        let source = self.verify_source(connection_peer, verified_source)?;
         let budget = self.0.as_mut().ok_or(AdmissionDenied::UntrustedSource)?;
-        if connection_peer.map(|peer| peer.ip().to_canonical()) != Some(budget.trusted_peer) {
-            return Err(AdmissionDenied::UntrustedSource);
-        }
-        let source = verified_source
-            .and_then(usable_ip)
-            .ok_or(AdmissionDenied::UntrustedSource)?;
-
         let started = *budget.started.get_or_insert(now);
         let age = now
             .checked_duration_since(started)

@@ -1,4 +1,4 @@
-//! Account safety primitives. The service does not expose a hosted account mode.
+//! Ingress admission and authenticated mail for hosted accounts.
 
 mod ingress;
 mod smtp;

@@ -73,7 +73,7 @@ function checkWorkflowBootstrap(name, workflow) {
       continue;
     }
     assert.ok(steps, context);
-    if (name === "publish-backend-image.yml") {
+    if (name === "deploy-backend.yml" && ["verify", "publish"].includes(id)) {
       assert.doesNotMatch(steps, /\b(?:node|npm|volta)\b/, context);
       if (id === "verify") {
         assert.match(
@@ -266,6 +266,12 @@ function checkWorkflowBootstrap(name, workflow) {
                   /^node tools\/hosting-checks\.mjs$/,
                 "deploy-hosting.yml: hetzner-rehearsal":
                   /^(?:timeout --signal=TERM --kill-after=30s 24m )?python3 -B infrastructure\/production\/immutable\/github-rehearsal\.py(?: cleanup)?$/,
+                "deploy-backend.yml: inventory":
+                  /^node (?:tools\/wait-for-hosting\.mjs|infrastructure\/backend\/verify-target\.mjs --inventory)$/,
+                "deploy-backend.yml: plan":
+                  /^(?:node infrastructure\/backend\/verify-target\.mjs|python3 -B infrastructure\/backend\/deploy\.py plan)$/,
+                "deploy-backend.yml: deploy":
+                  /^(?:node infrastructure\/backend\/verify-target\.mjs|python3 -B infrastructure\/backend\/deploy\.py deploy)$/,
                 "deploy-hosting.yml: production":
                   /^node (?:infrastructure\/production\/immutable\/continuous-deploy\.mjs|tools\/wait-for-hosting\.mjs --select)$/,
                 "publish-macos.yml: publish":

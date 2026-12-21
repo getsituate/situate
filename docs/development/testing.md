@@ -409,6 +409,20 @@ Each journey publishes a synthetic workspace and signs in from a separate profil
 
 The service uses a fresh database, local CA, and Mailpit inbox. The pinned SSH connection carries traffic from guest loopback through private Unix sockets to host loopback. The run does not change the guest trust store, forward an SSH agent, or use a hosted account. The dedicated guest must allow SSH Unix-socket forwarding; if it does not, the journey fails without running on the host.
 
+#### Private service upgrade with two VM profiles
+
+Use a dedicated, authorized test inbox with no existing Garden copy. This run sends real sign-in emails and leaves the account, device registrations and encrypted test copy on the service. It does not save a recovery key. Do not use a personal account or workspace.
+
+Start the native test VM and establish the private SSH forward on the host at `127.0.0.1:25443`. The HTTPS certificate must cover the IP address `127.0.0.1`. Obtain the CA certificate and store namespace independently. From the repository root in an interactive macOS terminal, run:
+
+```sh
+bash services/backend/hosted-vm-workspace-smoke.sh --ongoing /path/to/ca.crt
+```
+
+Enter the namespace (64 lowercase hexadecimal digits) and email address at the hidden prompts. Enter each six-digit code within two minutes when prompted, first for the publisher and then for the receiver. The receiver waits out the one-minute resend limit. The runner uses the supplied CA without changing system trust. It needs neither local containers nor database or administrator access.
+
+After pairing, the runner disconnects both profiles and edits a note on the receiver. At the pause, upgrade the service separately, restore the forward if needed, and type `resume` within ten minutes. The runner checks HTTPS readiness again, reconnects the same profiles and verifies that the publisher receives the offline edit and the receiver gets the publisher’s reply automatically. The check verifies continuity, not which backend version is running. Treat retained VM runs as private.
+
 ### Windows installer preview
 
 Build the unsigned, per-user NSIS installer in a dedicated Windows x64 checkout with the pinned Volta and Rust toolchains, Visual Studio C++ build tools, and the Windows SDK. Download the pinned [Sherpa-ONNX archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.2/sherpa-onnx-v2.0.2-win-x64-shared-MT-Release.tar.bz2) and its matching [ONNX Runtime archive](https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-win-x64-MT-Release-1.28.2.tar.bz2), then run:

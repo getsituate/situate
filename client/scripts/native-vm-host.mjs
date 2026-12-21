@@ -64,7 +64,7 @@ export async function runNativeVm(
   if (kind === "agent" && options.provider !== "fixture")
     throw new Error("Native VM journeys require the fixture provider.");
   if (options.syncWorkspaceOnly) {
-    validateSyncHandoff(sync);
+    validateSyncHandoff(sync, args[0] === "--sync-workspace-hosted");
     if (
       environment.SITUATE_NATIVE_EXECUTOR !== "vm" ||
       environment.SITUATE_ONBOARDING_HANDOFF_ONLY === "1" ||

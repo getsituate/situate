@@ -1,0 +1,20 @@
+[Unit]
+Description=Back up the Situate backend database
+After=docker.service network-online.target
+Wants=network-online.target
+OnFailure=situate-backup-alert.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/situate/backup.env
+ExecStart=/usr/bin/flock -n /var/lib/situate-backup/transfer.lock /usr/bin/python3 -I /usr/local/lib/situate/backup.py
+StateDirectory=situate-backup
+ExecStartPost=/usr/bin/touch /var/lib/situate-backup/last-success
+TimeoutStartSec=2h
+UMask=0077
+PrivateTmp=true
+Environment=TMPDIR=/var/tmp
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+LimitCORE=0

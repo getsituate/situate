@@ -25,6 +25,7 @@ const RESTART_SUBJECT: &str = "Situate sync restart code";
 const COPY_DELETION_SUBJECT: &str = "Situate synced copy deletion code";
 const ACCOUNT_DELETION_SUBJECT: &str = "Situate account deletion code";
 static STEP: OnceLock<&str> = OnceLock::new();
+static HOSTED: OnceLock<()> = OnceLock::new();
 static VAULT: OnceLock<Mutex<SecKeychain>> = OnceLock::new();
 static NO_DIALOGS: OnceLock<KeychainUserInteractionLock> = OnceLock::new();
 static LEGACY_SIGN_IN_LEASE: Mutex<Option<fs::File>> = Mutex::new(None);
@@ -86,6 +87,7 @@ struct Handoff {
     ca: String,
     namespace: String,
     email: String,
+    hosted_token: Option<String>,
 }
 
 pub(crate) fn reuses_profile() -> bool {
@@ -158,7 +160,7 @@ pub(crate) fn publication_trace(stage: &'static str) {
 }
 
 pub(crate) fn watchdog_seconds() -> u64 {
-    if aging::profile().is_some() {
+    if aging::profile().is_some() || HOSTED.get().is_some() {
         return 1480;
     }
     if matches!(
@@ -287,11 +289,20 @@ pub(super) fn service(
         serde_json::from_str(&read_private(&root.join("sync-smoke.json"), 8192)?)
             .map_err(|_| INVALID)?;
     let owner = read_private(&root.join(".smoke-owner"), 36)?;
-    if handoff.api_port == 0
-        || handoff.mail_port == 0
-        || handoff.api_port == handoff.mail_port
-        || handoff.email != format!("workspace-{owner}@example.test")
-    {
+    if handoff.api_port == 0 || handoff.mail_port == 0 || handoff.api_port == handoff.mail_port {
+        return Err(INVALID.into());
+    }
+    if let Some(token) = &handoff.hosted_token {
+        if !matches!(STEP.get().copied(), Some("publisher" | "receiver"))
+            || token.len() != 64
+            || !token.bytes().all(|b| b.is_ascii_hexdigit())
+            || handoff.email.len() > 254
+            || !handoff.email.contains('@')
+        {
+            return Err(INVALID.into());
+        }
+        HOSTED.set(()).map_err(|_| INVALID)?;
+    } else if handoff.email != format!("workspace-{owner}@example.test") {
         return Err(INVALID.into());
     }
     let http = LocalHttp::from_handoff(
@@ -635,11 +646,44 @@ pub(crate) fn with_vault<T>(
     })
 }
 
+async fn operator_input(handoff: &Handoff, step: &str) -> Result<String, &'static str> {
+    let token = handoff.hosted_token.as_ref().ok_or(INVALID)?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(if step == "upgrade" {
+            620
+        } else {
+            130
+        }))
+        .build()
+        .map_err(|_| MAIL)?
+        .post(format!("http://127.0.0.1:{}/{step}", handoff.mail_port))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| MAIL)?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(MAIL);
+    }
+    let value = response.text().await.map_err(|_| MAIL)?;
+    let valid = if step == "upgrade" {
+        value == "ready"
+    } else {
+        value.len() == 6 && value.bytes().all(|b| b.is_ascii_digit())
+    };
+    valid.then_some(value).ok_or(MAIL)
+}
+
 async fn code(
     handoff: &Handoff,
     expected: usize,
     subject: Option<&str>,
 ) -> Result<String, &'static str> {
+    if handoff.hosted_token.is_some() {
+        let role = STEP.get().copied().ok_or(INVALID)?;
+        return operator_input(handoff, role).await;
+    }
     code_for(handoff, &handoff.email, expected, subject).await
 }
 
@@ -1038,6 +1082,9 @@ pub(super) async fn invoke(
     let recovery = exchange.join("recovery-key");
     let handoff = app.try_state::<Handoff>().ok_or(INVALID)?;
     match (STEP.get().copied(), window.label(), action) {
+        (Some("receiver"), label, "upgrade") if label.starts_with("workspace-") => {
+            operator_input(&handoff, "upgrade").await
+        }
         (Some("publisher" | "receiver"), _, "hostname") => {
             crate::sync_account::records::labels::hostname().ok_or_else(|| INVALID.into())
         }
@@ -1626,7 +1673,8 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
         )
     });
     webview.eval(format!(
-        "window.syncSmokeStep = '{view}';\n{aging}\n{pair}\n{restart}\n{deletion}\n{}\n{}",
+        "window.syncSmokeHosted = {};\nwindow.syncSmokeStep = '{view}';\n{aging}\n{pair}\n{restart}\n{deletion}\n{}\n{}",
+        HOSTED.get().is_some(),
         include_str!("sync-smoke-publication.js"),
         include_str!("sync-smoke.js")
     ))

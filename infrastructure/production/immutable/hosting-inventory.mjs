@@ -173,11 +173,43 @@ async function list(api, kind) {
 
 export class MultipleProductionHostsError extends Error {}
 
-export function discoverProduction(api) {
-  return readProduction(api);
+export function discoverProduction(api, backendVolumeId) {
+  return readProduction(api, { backendVolumeId });
 }
 
-async function readProduction(api, { retiring, absentId } = {}) {
+function volumeIds(volumeId, backendVolumeId) {
+  return backendVolumeId === undefined
+    ? { volumeId }
+    : { volumeId, backendVolumeId };
+}
+
+export function requireAttachments(server, ids) {
+  require(Array.isArray(server.volumes) &&
+    server.volumes.length === ids.length &&
+    ids.every((id) =>
+      server.volumes.includes(Number(id)),
+    ), "Unexpected server volume attachments.");
+}
+
+export function requireVolume(volume, id, role, owner) {
+  const prefix = `getsituate-${role}-`;
+  require(numeric(volume?.id) &&
+    String(volume.id) === id &&
+    volume.server === owner &&
+    managed(volume) &&
+    volume.name?.startsWith(prefix) &&
+    volume.name.length > prefix.length &&
+    volume.location?.name === "nbg1" &&
+    volume.protection?.delete ===
+      true, `The protected production ${role} volume or its attachment changed.`);
+}
+
+async function readProduction(api, { retiring, absentId, backendVolumeId }) {
+  require(backendVolumeId === undefined ||
+    (typeof backendVolumeId === "string" &&
+      /^[1-9][0-9]{0,14}$/.test(
+        backendVolumeId,
+      )), "Invalid backend volume ID.");
   await settled(api);
   const [{ zone }, { firewall }, { ssh_key: key }, servers, volumes, sets] =
     await Promise.all([
@@ -209,7 +241,10 @@ async function readProduction(api, { retiring, absentId } = {}) {
     const { previous, expectProtection } = retiring;
     const old = servers.find((s) => String(s.id) === previous.serverId);
     require(isDeepStrictEqual(
-      { ...hostInfo(old, expectProtection), volumeId: previous.volumeId },
+      {
+        ...hostInfo(old, expectProtection),
+        ...volumeIds(previous.volumeId, backendVolumeId),
+      },
       previous,
     ) &&
       Array.isArray(old.volumes) &&
@@ -243,17 +278,29 @@ async function readProduction(api, { retiring, absentId } = {}) {
     sets,
     host,
   ), "Production DNS does not point exclusively to the protected host.");
+  const backendStores = volumes.filter(
+    (v) => managed(v) && v.name?.startsWith("getsituate-backend-"),
+  );
+  require(isDeepStrictEqual(
+    backendStores.map((v) => String(v.id)),
+    backendVolumeId ? [backendVolumeId] : [],
+  ), "Reconcile the production backend volume before replacing the host.");
   const attached = volumes.filter(
     (volume) => volume.server === Number(host.serverId),
   );
-  require(attached.length ===
+  const publication = attached.filter((v) => String(v.id) !== backendVolumeId);
+  require(publication.length ===
     1, "Expected one publication volume on the production host.");
-  const [volume] = attached;
-  require(numeric(volume.id) &&
-    managed(volume) &&
-    volume.name.startsWith("getsituate-publication-") &&
-    volume.protection?.delete ===
-      true, "The production publication volume is not protected.");
+  const volumeId = String(publication[0].id);
+  requireVolume(publication[0], volumeId, "publication", owned[0].id);
+  const ids = volumeIds(volumeId, backendVolumeId);
+  if (backendVolumeId !== undefined) {
+    const backend = attached.find((v) => String(v.id) === backendVolumeId);
+    requireVolume(backend, backendVolumeId, "backend", owned[0].id);
+  }
+  require(attached.length ===
+    Object.keys(ids).length, "Unexpected production volumes.");
+  requireAttachments(owned[0], Object.values(ids));
   const members = firewall.applied_to;
   const expected = [Number(host.serverId)];
   if (retiring) expected.push(Number(retiring.previous.serverId));
@@ -265,40 +312,82 @@ async function readProduction(api, { retiring, absentId } = {}) {
     ), "The production firewall has unexpected live members.");
   await settled(api);
   return {
-    host: { ...host, volumeId: String(volume.id) },
+    host: { ...host, ...ids },
     publisherPublic: key.public_key.split(/\s+/).slice(0, 2).join(" "),
   };
 }
 
 export function productionHandoff(api, previous) {
   let staged;
-  async function liveVolume() {
-    const { volume } = await api.get(`volumes/${previous.volumeId}`);
-    require(volume?.id === Number(previous.volumeId) &&
-      managed(volume) &&
-      volume.protection?.delete ===
-        true, "The protected production publication volume changed.");
-    return volume.server === null ? null : String(volume.server);
+  const { backendVolumeId } = previous;
+  const ids = volumeIds(previous.volumeId, backendVolumeId);
+  const volumes = Object.values(ids);
+  const ownersOn = (host) => volumes.map(() => Number(host.serverId));
+
+  function requireStaged(candidate) {
+    require(staged &&
+      isDeepStrictEqual(
+        candidate,
+        staged,
+      ), "Expected the replacement staged by this handoff.");
   }
-  async function unchangedOld(expectedOwner) {
+
+  async function checkVolumes(owners) {
     await settled(api);
-    const [sets, owner] = await Promise.all([dns(api), liveVolume()]);
-    require(owner === expectedOwner &&
-      onHost(
-        sets,
+    const [inventory, servers] = await Promise.all([
+      list(api, "volumes"),
+      list(api, "servers"),
+    ]);
+    for (const [index, id] of volumes.entries()) {
+      requireVolume(
+        inventory.find((v) => String(v.id) === id),
+        id,
+        index === 0 ? "publication" : "backend",
+        owners[index],
+      );
+    }
+    for (const host of [previous, staged]) {
+      const server = servers.find((s) => String(s.id) === host.serverId);
+      require(isDeepStrictEqual(
+        { ...hostInfo(server), ...ids },
+        host,
+      ), "The production hosts changed during the handoff.");
+      const expected = volumes.filter((_, i) => owners[i] === server.id);
+      requireAttachments(server, expected);
+      require(inventory.filter((v) => v.server === server.id).length ===
+        expected.length, "Unexpected production volume attachment.");
+    }
+  }
+
+  async function transfer(action, from, to) {
+    const owners = volumes.map(() => from);
+    async function check() {
+      await checkVolumes(owners);
+      require(onHost(
+        await dns(api),
         previous,
-      ), "Production volume attachment or DNS changed before the handoff.");
+      ), "Production DNS changed before the handoff.");
+    }
+    await check();
+    for (const [index, id] of volumes.entries()) {
+      await api.post(
+        `volumes/${id}/actions/${action}`,
+        to === null ? {} : { server: to, automount: false },
+      );
+      owners[index] = to;
+      await check();
+    }
   }
   return {
     async stage({ revision, imageId, digest, userData, qualificationScope }) {
       require(sha.test(revision) &&
         /^[1-9][0-9]{0,14}$/.test(imageId) &&
         /^[0-9a-f]{64}$/.test(digest), "Invalid image qualification.");
-      const live = await discoverProduction(api);
-      require(JSON.stringify(live.host) ===
-        JSON.stringify(
-          previous,
-        ), "The production generation changed before staging.");
+      const live = await discoverProduction(api, backendVolumeId);
+      require(isDeepStrictEqual(
+        live.host,
+        previous,
+      ), "The production generation changed before staging.");
       const generation = `g${revision.slice(0, 15)}`;
       require(generation !==
         previous.generation, "The new generation must have a different identity.");
@@ -340,43 +429,41 @@ export function productionHandoff(api, previous) {
         checked.sourceRevision === revision &&
         checked.generation ===
           generation, "The staged host does not match the reviewed image.");
-      await unchangedOld(previous.serverId);
-      staged = { ...checked, volumeId: previous.volumeId };
+      staged = { ...checked, ...ids };
+      await checkVolumes(ownersOn(previous));
+      require(onHost(
+        await dns(api),
+        previous,
+      ), "Production DNS changed before the handoff.");
       return { ...staged };
     },
     async detach() {
-      await unchangedOld(previous.serverId);
-      await api.post(`volumes/${previous.volumeId}/actions/detach`, {});
-      await unchangedOld(null);
+      require(staged, "No replacement staged by this handoff.");
+      await transfer("detach", Number(previous.serverId), null);
       return { volumeDetached: true };
     },
     async attach(candidate) {
-      await unchangedOld(null);
-      await api.post(`volumes/${previous.volumeId}/actions/attach`, {
-        server: Number(candidate.serverId),
-        automount: false,
-      });
-      await unchangedOld(candidate.serverId);
+      requireStaged(candidate);
+      await transfer("attach", null, Number(candidate.serverId));
       return { attached: true };
     },
     async route(candidate) {
-      await settled(api);
-      const [old, owner] = await Promise.all([dns(api), liveVolume()]);
-      require(owner === candidate.serverId &&
-        onHost(
-          old,
-          previous,
-        ), "Expected the candidate volume and the old apex before switching DNS.");
+      requireStaged(candidate);
+      const old = await dns(api);
+      require(onHost(
+        old,
+        previous,
+      ), "Expected the old apex before switching DNS.");
       const addresses = [candidate.ipv4, candidate.ipv6];
       for (const [index, type] of ["A", "AAAA"].entries()) {
+        await checkVolumes(ownersOn(candidate));
         const before = await dns(api);
-        require((await liveVolume()) === candidate.serverId &&
-          before.every(({ record }, i) =>
-            sameAddress(
-              record.value,
-              i < index ? addresses[i] : old[i].record.value,
-            ),
-          ), "Production changed during the DNS handoff.");
+        require(before.every(({ record }, i) =>
+          sameAddress(
+            record.value,
+            i < index ? addresses[i] : old[i].record.value,
+          ),
+        ), "Production changed during the DNS handoff.");
         await api.post(`${rrPath(type)}/actions/set_records`, {
           records: [
             {
@@ -395,12 +482,10 @@ export function productionHandoff(api, previous) {
       return { routed: true };
     },
     async retire(candidate, checkFenced) {
-      require(staged &&
-        isDeepStrictEqual(candidate, staged) &&
-        candidate.serverId !==
-          previous.serverId, "Retirement requires the replacement staged by this handoff.");
+      requireStaged(candidate);
       async function check(expectProtection) {
         const live = await readProduction(api, {
+          backendVolumeId,
           retiring: { previous, expectProtection },
         });
         require(isDeepStrictEqual(
@@ -416,7 +501,10 @@ export function productionHandoff(api, previous) {
       });
       await check(false);
       await api.deleteServer(previous.serverId);
-      const live = await readProduction(api, { absentId: previous.serverId });
+      const live = await readProduction(api, {
+        absentId: previous.serverId,
+        backendVolumeId,
+      });
       require(isDeepStrictEqual(
         live.host,
         staged,
@@ -424,12 +512,12 @@ export function productionHandoff(api, previous) {
       return { retired: true };
     },
     async verify(candidate) {
-      await settled(api);
-      require((await liveVolume()) === candidate.serverId &&
-        onHost(
-          await dns(api),
-          candidate,
-        ), "The production attachment and DNS do not agree after cutover.");
+      requireStaged(candidate);
+      await checkVolumes(ownersOn(candidate));
+      require(onHost(
+        await dns(api),
+        candidate,
+      ), "The production attachment and DNS do not agree after cutover.");
     },
   };
 }

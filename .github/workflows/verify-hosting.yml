@@ -3,6 +3,9 @@ name: Verify hosting
 on:
   pull_request:
     paths:
+      - "infrastructure/backend/**"
+      - "services/backend/src/catalog.sql"
+      - ".github/workflows/deploy-backend.yml"
       - "infrastructure/production/**"
       - "infrastructure/releases/remote.py"
       - "infrastructure/website/config.mjs"
@@ -15,6 +18,9 @@ on:
   push:
     branches: [main]
     paths:
+      - "infrastructure/backend/**"
+      - "services/backend/src/catalog.sql"
+      - ".github/workflows/deploy-backend.yml"
       - "infrastructure/production/**"
       - "infrastructure/releases/remote.py"
       - "infrastructure/website/config.mjs"

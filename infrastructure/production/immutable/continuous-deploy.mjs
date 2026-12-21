@@ -26,6 +26,7 @@ const systemPath = "/usr/bin:/bin:/usr/sbin:/sbin";
 const domain = "getsituate.com";
 const stateTool = "sudo -n /usr/local/lib/situate/state.sh";
 const enrollUnits = "situate-enrollment.path situate-enrollment.service";
+const backendTool = "sudo -n /usr/local/lib/situate/backend-host.py";
 const hostingService = "situate-serving.service";
 const id = /^[1-9][0-9]{0,14}$/;
 const sha = /^[a-f0-9]{64}$/;
@@ -167,7 +168,7 @@ export function bootstrapData(operator, publisher, enrollment) {
 function liveDriver(root, revision, inventory, credentials, event, api) {
   const { host: previous } = inventory;
   const handoff = productionHandoff(api, previous);
-  const receiptPath = `/var/lib/situate-handoffs/${revision}.json`;
+  const token = credentials.env.HCLOUD_TOKEN;
   const operatorKey = credentials.operatorKey;
   const publisherKey = credentials.publisherKey;
   const ca = credentials.ca;
@@ -354,6 +355,15 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
     ssh(candidate.ipv4, "true", { key: publisherKey, login: "deploy" });
   }
 
+  const replacement = replacementSteps({
+    previous,
+    revision,
+    handoff,
+    ssh,
+    publisherKey,
+    verifyHttps,
+    observe: (host) => observeHost(host, { token }),
+  });
   return {
     async preflight() {
       writeFileSync(caHosts, `@cert-authority ${domain} ${caPublic}\n`, {
@@ -362,21 +372,14 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
       });
     },
     async perform(step, j, files) {
-      const candidate = j.completed.stage?.candidate;
-      const runNew = (command) => ssh(candidate.ipv4, command);
       if (step === "qualify") {
-        await observeHost(previous, { token: credentials.env.HCLOUD_TOKEN });
+        await observeHost(previous, { token });
         ssh(previous.ipv4, `${stateTool} writable`);
         ssh(previous.ipv4, "true", { key: publisherKey, login: "deploy" });
         return { previous };
       }
       if (step === "rehearse") {
-        const qualification = qualifyImage(
-          files,
-          revision,
-          credentials.env.HCLOUD_TOKEN,
-          event,
-        );
+        const qualification = qualifyImage(files, revision, token, event);
         requireCurrentMain(revision);
         return qualification;
       }
@@ -392,19 +395,67 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
         return { candidate };
       }
       if (step === "prepare") {
+        const candidate = j.completed.stage.candidate;
         const hostOnly = { ...candidate };
         delete hostOnly.volumeId;
-        await observeHost(hostOnly, { token: credentials.env.HCLOUD_TOKEN });
+        delete hostOnly.backendVolumeId;
+        await observeHost(hostOnly, { token });
         await enroll(candidate, enrollment, files);
         return { ready: true };
       }
+      return replacement.perform(step, j);
+    },
+  };
+}
+
+export function replacementSteps({
+  previous,
+  revision,
+  handoff,
+  ssh,
+  publisherKey,
+  verifyHttps,
+  observe,
+}) {
+  const receiptPath = `/var/lib/situate-handoffs/${revision}.json`;
+  const { backendVolumeId } = previous;
+  let suspended;
+  return {
+    async perform(step, j) {
+      const candidate = j.completed.stage.candidate;
+      const runNew = (command) => ssh(candidate.ipv4, command);
+      const checkBackend = () => {
+        if (backendVolumeId) runNew(`${backendTool} check ${backendVolumeId}`);
+      };
       if (step === "fence") {
-        await observeHost(previous, { token: credentials.env.HCLOUD_TOKEN });
-        ssh(previous.ipv4, `${stateTool} freeze`);
-        const proof = JSON.parse(ssh(previous.ipv4, `${stateTool} evidence`));
+        await observe(previous);
+        let scope;
+        if (backendVolumeId) {
+          scope = runNew(`${backendTool} scope`);
+          ensure(
+            /^sha256:[0-9a-f]{64}$/.test(scope),
+            "Invalid backend configuration digest.",
+          );
+          ssh(
+            previous.ipv4,
+            `${backendTool} fence ${backendVolumeId} ${scope}`,
+          );
+        } else {
+          ssh(previous.ipv4, `${stateTool} freeze`);
+        }
+        const evidence = ssh(previous.ipv4, `${stateTool} evidence`);
+        const proof = JSON.parse(evidence);
         await verifyHttps(previous, proof, candidate, true);
+        if (backendVolumeId) {
+          suspended = ssh(
+            previous.ipv4,
+            `${backendTool} suspend ${backendVolumeId} ${scope} sha256:${hash(evidence)}`,
+          );
+          ensure(sha.test(suspended), "Invalid backend suspension token.");
+        }
         const receipt = JSON.stringify({
           schemaVersion: 1,
+          backendSuspension: suspended,
           operationId: j.operationId,
           previous,
           candidate,
@@ -443,6 +494,11 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
         runNew(
           `${stateTool} mount ${candidate.volumeId} && ${stateTool} bind ${proof.siteSha256} ${proof.downloadSha256} ${proof.updateSha256} && sudo -n systemctl start ${hostingService}`,
         );
+        if (backendVolumeId) {
+          ensure(sha.test(suspended), "Missing backend suspension token.");
+          runNew(`${backendTool} resume ${backendVolumeId} ${suspended}`);
+          checkBackend();
+        }
         await verifyHttps(candidate, proof, previous);
         const privateStatus = ssh(
           candidate.ipv4,
@@ -458,6 +514,7 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
       if (step === "route") {
         ssh(previous.ipv4, `${stateTool} fenced`);
         await verifyHttps(candidate, j.completed.fence.proof, previous);
+        checkBackend();
         return handoff.route(candidate);
       }
       if (step === "verifyPublic") {
@@ -470,7 +527,8 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
         return { publicEndpointsVerified: true, publisherTargetVerified: true };
       }
       if (step === "resume") {
-        await observeHost(candidate, { token: credentials.env.HCLOUD_TOKEN });
+        await observe(candidate);
+        checkBackend();
         await handoff.verify(candidate);
         ssh(previous.ipv4, `${stateTool} fenced`);
         runNew(`${stateTool} enable --confirm-publication`);
@@ -490,9 +548,10 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
           digest === j.completed.fence.receiptHash,
           "The replacement does not hold the verified handoff receipt.",
         );
-        return handoff.retire(candidate, () =>
-          ssh(previous.ipv4, `${stateTool} fenced`),
-        );
+        return handoff.retire(candidate, () => {
+          ssh(previous.ipv4, `${stateTool} fenced`);
+          checkBackend();
+        });
       }
       throw new Error("Unknown production rollout step.");
     },
@@ -534,7 +593,10 @@ async function main() {
 async function deploy(root, env, revision, gate) {
   const { HCLOUD_TOKEN } = configuration(["HCLOUD_TOKEN"]);
   const api = hetzner(HCLOUD_TOKEN);
-  const inventory = await discoverProduction(api);
+  const inventory = await discoverProduction(
+    api,
+    env.BACKEND_VOLUME_ID || undefined,
+  );
   const websiteKey = env.WEBSITE_CONTENT_PUBLIC_KEY?.trim();
   ensure(
     (!websiteKey && env.WEBSITE_DEPLOY_ENABLED !== "true") ||

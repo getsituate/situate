@@ -10,6 +10,14 @@ const inputs = [
   "infrastructure/production/docker/nginx.conf",
   "infrastructure/production/immutable",
   "infrastructure/releases/remote.py",
+  "infrastructure/backend/host",
+  "infrastructure/backend/backend-host.py",
+  "infrastructure/backend/preflight.py",
+  "infrastructure/backend/backup.py",
+  "infrastructure/backend/situate-backup.timer",
+  "infrastructure/backend/situate-backup.service",
+  "infrastructure/backend/situate-backup-alert.service",
+  "services/backend/src/catalog.sql",
 ];
 const runnerOnly =
   /\/(?:[^/]+\.(?:test\.mjs|md|example)|test_[^/]+\.py|(?:continuous-deploy|enrollment|hosting-inventory|probe)\.mjs|(?:api_rollout|github-rehearsal|rehearsal_fixture)\.py)$/;

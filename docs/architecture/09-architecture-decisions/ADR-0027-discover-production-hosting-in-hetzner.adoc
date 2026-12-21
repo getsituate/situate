@@ -6,7 +6,7 @@ ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
 
-Status:: accepted
+Status:: Accepted; <<adr-0038>> extends the handoff to a second protected volume for internal synchronization.
 Date:: 2026-12-11
 Amended:: 2026-12-18
 

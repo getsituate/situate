@@ -22,10 +22,26 @@ A reservation identifies the creator of a server copy. Reading published content
 
 The default stack captures email codes locally without sending them to real inboxes. An optional local SMTP configuration sends codes to allowlisted addresses over verified TLS; it does not turn the local stack into a public service. See the link:{architecture-repository-root}/services/backend/compose.yaml[Compose topology] and link:{architecture-repository-root}/services/backend/src/mail.rs[mail delivery modes].
 
-*Hosted design.* <<adr-0032>> places Situate Backend in one Rust container in the existing EU Hetzner environment. Synchronization runs in this deployment unit today; the deferred plugin marketplace is planned for the same unit. Keep the PostgreSQL data outside the service container: it holds accounts, grants, the signed publication catalog, outcomes and ciphertext. Replacing the container must not rewind the database or restore revoked access. The server-copy store and its rollout are separate from website and app-release publication. The pilot design does not include server-copy backups.
+*Hosted design.* <<adr-0032>> places Situate Backend in one Rust container in the existing EU Hetzner environment. Synchronization runs in this deployment unit today; the deferred plugin marketplace is planned for the same unit. Keep the PostgreSQL data outside the service container: it holds accounts, grants, the signed publication catalog, outcomes and ciphertext. Replacing the container must not rewind the database or restore revoked access. The server-copy store and its rollout are separate from website and app-release publication.
+
+Under <<adr-0038>>, the link:{architecture-repository-root}/infrastructure/backend/host/compose.yaml[private Compose project] shares the website VM but not its network or publication volume.
+
+[cols="1,2,3",options="header"]
+|===
+|Connection |Route |Boundary
+|Native test profiles |VM → SSH forward → host loopback HTTPS on port 25443 |The client pins the private CA and checks the store namespace. The tunnel account can forward only this port.
+|Gateway |Private Caddy → Rust service |Only Caddy supplies the source address. The service checks its peer and the test-address list.
+|Persistence |Rust service → PostgreSQL 17 |No published database port. The protected backend volume follows the single writer during host replacement.
+|Mail |Rust service → authenticated SMTP relay |Implicit TLS with a configured trust anchor. No plaintext fallback.
+|Deployment |Protected `main` → forced SSH command |A dedicated key authorizes only the deployment receiver. The host checks the target, image and running store under a lock.
+|===
+
+Under <<adr-0037>>, a host timer streams a nightly PostgreSQL dump through age and uploads the ciphertext to a separate private EU bucket in Hetzner Object Storage. Objects expire after seven days. The decryption identity stays off the host. The link:{architecture-repository-root}/infrastructure/backend/backups.md[backup runbook] covers installation, failure alerts and isolated restore checks.
 
 The <<adr-0035,notification stream>> uses the same HTTPS origin and backend process as the records API. Open streams hold neither a database connection nor a transfer slot. Restarting the process discards listeners, not publications. Clients check the signed log again on reconnect. A second active backend would need a way to share notifications as well as a change to the single-writer deployment.
 
-The link:{architecture-repository-root}/infrastructure/backend/README.md[backend preflight guide] covers readiness, image provenance and PostgreSQL format checks under a deployment fence. A planned image rollback does not roll back database state. Hosted admission belongs at the service boundary, not in the desktop experimental-feature preference.
+When delivery is enabled, the link:{architecture-repository-root}/.github/workflows/deploy-backend.yml[backend workflow] waits for verified hosting and compares image inputs with the delivery revision in the host journal.
+Changed inputs trigger an isolated upgrade and rollback rehearsal, publication and deployment by digest without a separate approval.
+The link:{architecture-repository-root}/infrastructure/backend/README.md[backend guide] covers first installation, image provenance and PostgreSQL format checks. A planned image rollback does not roll back database state. Hosted admission belongs at the service boundary, not in the desktop experimental-feature preference.
 
-*Qualification limits.* The implemented macOS path uses the local HTTPS service. Windows synchronization, a deployed external service or pilot, and qualification of a clean release build are not established. Local SMTP delivery and a locally qualified exchange do not establish hosted readiness.
+*Qualification limits.* The native macOS test can use either the local stack or the private tunnel. Windows synchronization, a deployed external service or pilot, and qualification of a clean release build are not established. Local SMTP delivery and a locally qualified exchange do not establish hosted readiness.
