@@ -2,6 +2,15 @@
 
 [Deploy backend](../../.github/workflows/deploy-backend.yml) builds, tests and installs the backend on the existing hosting VM when its image inputs change on protected `main`. Regular apps do not enable synchronization. Keep access private and use synthetic workspaces only.
 
+## Create the public package before the first installation
+
+GitHub creates container packages as private. If `ghcr.io/getsituate/situate-backend` does not exist, create it before attaching storage so the host can pull it without registry credentials.
+
+1. Restrict `backend-image-publication` to the branch `main` only. Leave `BACKEND_VOLUME_ID` and `BACKEND_DEPLOY_ENABLED` unset.
+2. Set repository variable `BACKEND_PACKAGE_SETUP_SHA` to the full current protected `main` commit. Dispatch **Deploy backend** on `main` with `prepare-package`. This runs the normal image checks and publisher without contacting the hosting VM.
+3. Remove `BACKEND_PACKAGE_SETUP_SHA` after the run. Check the [publication receipt](../../services/backend/README.md#publishing-the-image) and all package versions before [making the package public](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility). GitHub does not allow reversing this change.
+4. Verify an anonymous pull of the recorded digest with an empty Docker configuration. The later `bootstrap` run tests and publishes its own image before installing it.
+
 ## Prepare the host
 
 1. Before merging changes to [hosting inputs](../production/hosting-inputs.mjs), check `HOSTING_PRODUCTION_ENABLED`. A push to main can replace the VM. Qualify the [immutable host](../production/immutable/README.md) and obtain separate cutover approval first. The image contains the receiver, pinned PostgreSQL and Caddy images, but no backend keys, database or active timer.

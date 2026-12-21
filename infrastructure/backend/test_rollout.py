@@ -394,6 +394,9 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(deploy.plan(self.env, self.status)["needed"], "false")
         self.assertEqual([call.args[4] for call in self.execute.call_args_list],
                          [rev * 40 + ":services/backend" for rev in ("c", "a")])
+        for call in self.execute.call_args_list:
+            self.assertIn("LICENSE", call.args)
+            self.assertIn("image-notices.sh", call.args)
         self.execute.side_effect = [b"installed tree", b"new tree"]
         self.assertEqual(deploy.plan(self.env, self.status)["needed"], "true")
         self.assertEqual(deploy.plan(dict(self.env, BACKEND_ACTION="bootstrap"),

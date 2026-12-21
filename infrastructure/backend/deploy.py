@@ -18,7 +18,7 @@ import preflight as pf
 REPO = "getsituate/situate"
 DEPLOY = ".github/workflows/deploy-backend.yml"
 IMAGE_INPUTS = ("Dockerfile", ".dockerignore", "Cargo.toml", "Cargo.lock", "src",
-                "sync-protocol/Cargo.toml", "sync-protocol/src")
+                "LICENSE", "image-notices.sh", "sync-protocol/Cargo.toml", "sync-protocol/src")
 
 
 def execute(*command, data=None, github=False, docker_config=None):

@@ -41,6 +41,8 @@ test("the backend image uses pinned bases and an allowlisted build context", () 
     "**",
     "!Cargo.toml",
     "!Cargo.lock",
+    "!LICENSE",
+    "!image-notices.sh",
     "!src/",
     "!src/**",
     "!sync-protocol/",
@@ -48,6 +50,19 @@ test("the backend image uses pinned bases and an allowlisted build context", () 
     "!sync-protocol/src/",
     "!sync-protocol/src/**",
   ]);
+});
+
+test("the backend image carries the project and dependency notices", () => {
+  assert.equal(read("LICENSE"), read("../../LICENSE"));
+  const dockerfile = read("Dockerfile");
+  assert.match(
+    dockerfile,
+    /^COPY LICENSE image-notices\.sh \.\/\nRUN bash image-notices\.sh$/m,
+  );
+  assert.match(
+    dockerfile,
+    /^COPY --from=build \/build\/notices\/ \/usr\/share\/doc\/situate-backend\/$/m,
+  );
 });
 
 test("Compose runs the read-only backend with one retained store and only loopback HTTP ports", () => {
