@@ -1,6 +1,6 @@
 # Prepare changelog declarations
 
-Add a versionless declaration in `changes/` when a pull request changes the client. CI checks changed paths, including app code, bundled assets, localization and client dependency files. Documentation, tests and developer tooling alone need no declaration. CI still validates any declaration a PR adds.
+Add a versionless declaration in `changes/` when a pull request changes the client. CI checks changed paths, including app code, bundled assets, localization and client dependency files. Documentation, tests and developer tooling alone need no declaration. Dependabot PRs from this repository need no declaration if they change only supported npm or Cargo manifests and lockfiles. CI checks each PR separately in the merge queue and validates any declaration a PR adds.
 
 A declaration contains reviewed public entries in every language from `client/packages/localization/locales.json`, or an empty entry list with an internal reason. An empty changelog does not mean that the application needs no release.
 
