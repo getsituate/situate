@@ -415,7 +415,13 @@ impl Records {
                         .is_some_and(|p| {
                             p.plugin_id == id
                                 && p.incarnation.as_deref() == Some(incarnation)
-                                && p.revision == head.to_string()
+                                && sources::valid_revision(&p.revision)
+                                && git2::Oid::from_str(&p.revision).is_ok_and(|published| {
+                                    published == head
+                                        || repo
+                                            .graph_descendant_of(head, published)
+                                            .unwrap_or(false)
+                                })
                         })
                 {
                     return Ok(());

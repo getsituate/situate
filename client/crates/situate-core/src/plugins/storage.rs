@@ -52,7 +52,7 @@ fn location(root: &Path, plugin: &str, area: Area) -> PathBuf {
         .join(plugin)
         .join(area.directory())
 }
-fn open(root: &Path, plugin: &str, area: Area, create: bool) -> Result<Dir, String> {
+fn open(root: &Path, plugin: &str, area: Area, create: bool) -> Result<Option<Dir>, String> {
     if !valid_id(plugin) {
         return Err(INVALID.into());
     }
@@ -62,10 +62,10 @@ fn open(root: &Path, plugin: &str, area: Area, create: bool) -> Result<Dir, Stri
     if let Some(dir) = optional_child(&plugin_dir, area.directory()).map_err(|_| INVALID)? {
         let marker = child(&dir, ".situate").map_err(|_| ERROR)?;
         child(&marker, "history.git").map_err(|_| ERROR)?;
-        return Ok(dir);
+        return Ok(Some(dir));
     }
     if !create {
-        return Err(ERROR.into());
+        return Ok(None);
     }
     // An interrupted bootstrap remains damaged; existing areas never recreate missing history.
     plugin_dir.create_dir(area.directory()).map_err(|_| ERROR)?;
@@ -73,22 +73,37 @@ fn open(root: &Path, plugin: &str, area: Area, create: bool) -> Result<Dir, Stri
     ensure(&dir, ".situate")?;
     drop(ContentStore::open(&location(root, plugin, area)).map_err(|_| ERROR)?);
     sync_directory(&plugin_dir).map_err(|_| ERROR)?;
-    Ok(dir)
+    Ok(Some(dir))
 }
 pub fn read(root: &Path, plugin: &str, area: Area, path: &str) -> Result<TextVersion, String> {
+    read_optional(root, plugin, area, path)?.ok_or_else(|| ERROR.into())
+}
+pub fn read_optional(
+    root: &Path,
+    plugin: &str,
+    area: Area,
+    path: &str,
+) -> Result<Option<TextVersion>, String> {
     content::validate_portable_path(path).map_err(|_| INVALID)?;
-    let dir = open(root, plugin, area, false)?;
+    let Some(dir) = open(root, plugin, area, false)? else {
+        return Ok(None);
+    };
     let parts: Vec<_> = path.split('/').collect();
     let mut parent = dir;
     for part in &parts[..parts.len() - 1] {
-        parent = child(&parent, part).map_err(|_| INVALID)?;
+        let Some(next) = optional_child(&parent, part).map_err(|_| INVALID)? else {
+            return Ok(None);
+        };
+        parent = next;
     }
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     situate_host::fs::nonblocking_file_options(&mut options);
-    let file = parent
-        .open_with(parts.last().ok_or(INVALID)?, &options)
-        .map_err(|_| ERROR)?;
+    let file = match parent.open_with(parts.last().ok_or(INVALID)?, &options) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(ERROR.into()),
+    };
     if !file.metadata().map_err(|_| ERROR)?.is_file() {
         return Err(INVALID.into());
     }
@@ -101,7 +116,7 @@ pub fn read(root: &Path, plugin: &str, area: Area, path: &str) -> Result<TextVer
     }
     let text = String::from_utf8(bytes).map_err(|_| ERROR)?;
     let revision = content::revision_for_text(&text).map_err(|_| ERROR)?;
-    Ok(TextVersion { text, revision })
+    Ok(Some(TextVersion { text, revision }))
 }
 pub fn write(
     root: &Path,
@@ -115,7 +130,7 @@ pub fn write(
     if text.len() as u64 > LIMIT {
         return Err("native.plugins.tooLarge".into());
     }
-    let dir = open(root, plugin, area, true)?;
+    let dir = open(root, plugin, area, true)?.ok_or(ERROR)?;
     let mut store = ContentStore::open(&location(root, plugin, area)).map_err(|_| ERROR)?;
     let parts: Vec<_> = path.split('/').collect();
     let mut parent = dir;

@@ -794,6 +794,12 @@ fn file_path(path: &str) -> Result<String, String> {
     }
     Ok(path.into())
 }
+fn device_fixture(root: &Path, plugin: &str, key: &str) -> Result<Value, String> {
+    let path = file_path(&format!("device/{key}"))?;
+    let value = storage::read_optional(root, plugin, storage::Area::Config, &path)?;
+    Ok(json!(value.map(|fixture| fixture.text)))
+}
+
 impl Area {
     fn storage(self) -> Option<storage::Area> {
         match self {
@@ -874,10 +880,7 @@ fn dispatch(
         }
         Request::DeviceConfigRead { key } => {
             if host.test_id.is_some() {
-                let path = file_path(&format!("device/{key}"))?;
-                return Ok(Value::String(
-                    storage::read(root, &host.plugin, storage::Area::Config, &path)?.text,
-                ));
+                return device_fixture(root, &host.plugin, &key);
             }
             let revision = host
                 .revisions

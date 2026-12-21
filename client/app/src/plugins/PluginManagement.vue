@@ -303,13 +303,14 @@ function toggle(plugin: DeepReadonly<RuntimePlugin>, event: MouseEvent) {
     blockedVersion.value = plugin.requiredAppVersion;
     return;
   }
-  if (
-    !plugin.enabled &&
-    recoveryMode() === false &&
-    props.onSetup &&
-    needsSetup(plugin)
-  ) {
-    props.onSetup(plugin.id);
+  if (!plugin.enabled && (plugin.activationPending || needsSetup(plugin))) {
+    if (recoveryMode() === false && props.onSetup) props.onSetup(plugin.id);
+    else
+      error.value = new Error(
+        recoveryMode() === true
+          ? "native.plugins.recoveryBlocked"
+          : "native.plugins.unavailable",
+      );
     return;
   }
   if (plugin.enabled) {

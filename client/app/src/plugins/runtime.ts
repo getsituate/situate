@@ -1248,12 +1248,37 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
       throw new Error("native.plugins.recoveryBlocked");
     if (!listed || saving || quiescing || resuming || state.status !== "ready")
       throw new Error("native.plugins.stateBusy");
+    resuming = true;
     saving = true;
     ++generation;
+    const pending = new Set<string>();
+    const grant = trust === true && !state.trusted;
+    let blocked = false;
     try {
+      if (trust === false && state.trusted) {
+        // Revocation must survive a stale adoption or deferral.
+        await request({ operation: "trust", trusted: false, deferred: [] });
+      }
       for (const entry of packages) {
         requireCurrent();
+        const dependencies =
+          state.plugins.find((p) => p.id === entry.pluginId)?.manifest
+            ?.dependencies ?? [];
+        if (dependencies.some((id) => pending.has(id))) {
+          const expected = revision;
+          saving = false;
+          await refresh(undefined, true);
+          requireCurrent();
+          if (revision !== expected)
+            throw new Error("native.plugins.stateConflict");
+          pending.clear();
+        }
+        if (dependencies.some((id) => !loaded.has(id))) {
+          blocked = true;
+          continue;
+        }
         if (!revision) throw new Error("native.plugins.stateConflict");
+        saving = true;
         const saved = await request<{ revision: string }>({
           operation: "adopt",
           package: entry,
@@ -1261,15 +1286,27 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
           expectedRevision: revision,
         });
         revision = saved.revision;
+        pending.add(entry.pluginId);
       }
       requireCurrent();
-      if (deferred.length || (trust !== undefined && trust !== state.trusted)) {
-        await request({ operation: "trust", trusted: trust, deferred });
+      if (deferred.length || grant) {
+        saving = true;
+        await request({
+          operation: "trust",
+          trusted: grant ? true : undefined,
+          deferred,
+        });
       }
+      if (blocked) throw new Error("native.plugins.unavailable");
     } finally {
+      const needsRefresh = saving;
       saving = false;
-      if (current()) await refresh(undefined, true);
-      flushRecoveryRefresh();
+      try {
+        if (needsRefresh && current()) await refresh(undefined, true);
+      } finally {
+        resuming = false;
+        flushRecoveryRefresh();
+      }
     }
   }
   async function synchronizeInventory() {

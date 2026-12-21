@@ -236,6 +236,37 @@ it("never starts or prompts during recovery", async () => {
   expect(wrapper.find("dialog").exists()).toBe(false);
   expect(applySetup).not.toHaveBeenCalled();
 });
+it("requires a fresh choice if a draft changes after opening it from its card", async () => {
+  const draft = plugin("draft", {
+    offer: { revision: "first", suggested: false },
+  });
+  const { wrapper, state, applySetup, develop } = fixture([draft]);
+  await wrapper.setProps({ linked: false, request: { id: "draft" } });
+  await flushPromises();
+  const choice = wrapper.get('[role="group"] input');
+  expect(choice.element).toHaveProperty("checked", false);
+  await choice.setValue(true);
+  state.plugins = [
+    plugin("draft", { offer: { revision: "second", suggested: false } }),
+  ];
+  await wrapper.findAll("button").at(-1)!.trigger("click");
+  expect(wrapper.emitted("error")).toHaveLength(1);
+  expect(applySetup).not.toHaveBeenCalled();
+  expect(develop).not.toHaveBeenCalled();
+});
+
+it("still revokes trust when the selected plugin changes before submission", async () => {
+  const { wrapper, state, applySetup, develop } = fixture([local()], true);
+  await flushPromises();
+  await wrapper.findAll('input[type="checkbox"]').at(-1)!.setValue(false);
+  state.plugins = [{ ...local(), incarnation: "replacement" }];
+  await wrapper.findAll("button").at(-1)!.trigger("click");
+  await flushPromises();
+  expect(applySetup).toHaveBeenCalledExactlyOnceWith([], false, false);
+  expect(wrapper.emitted("error")).toHaveLength(1);
+  expect(develop).not.toHaveBeenCalled();
+});
+
 it("rejects a replaced installation while the dialog is open", async () => {
   const { wrapper, state, applySetup, develop } = fixture([local()]);
   await flushPromises();

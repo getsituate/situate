@@ -131,6 +131,93 @@ it("pins each approved source with the preceding state revision, not the draft h
     "native.plugins.recoveryBlocked",
   );
 });
+it.each(["adopt", "defer"])(
+  "revokes trust even if a stale package prevents %s",
+  async (failure) => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    let trusted = true;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      const { request } = args;
+      if (command === "plugin_runtime") {
+        if (request.operation === "list")
+          return { ...(await invoke(command, args)), trusted };
+        if (request.operation === "adopt" || request.deferred?.length)
+          throw new Error("native.plugins.stateConflict");
+        if (request.operation === "trust") {
+          trusted = request.trusted;
+          return { trusted };
+        }
+      }
+      return invoke(command, args);
+    });
+    const { runtime } = setup();
+    await runtime.ready;
+    const stale = [{ pluginId: "stale", incarnation: "old", revision: "old" }];
+    await expect(
+      runtime.applySetup(
+        failure === "adopt" ? stale : [],
+        false,
+        false,
+        failure === "defer" ? stale : [],
+      ),
+    ).rejects.toThrow("native.plugins.stateConflict");
+    expect(runtime.state.trusted).toBe(false);
+  },
+);
+
+it.each([true, false])(
+  "waits for a new dependency to start before automatic activation (fails: %s)",
+  async (fails) => {
+    definitions = [definition("provider"), definition("demo", ["provider"])];
+    const invoke = mocks.invoke.getMockImplementation()!;
+    const adopted: string[] = [];
+    mocks.invoke.mockImplementation(async (command, args) => {
+      const { request } = args;
+      if (command === "plugin_runtime" && request.operation === "adopt") {
+        adopted.push(request.package.pluginId);
+        return { revision: "inventory" };
+      }
+      const result = await invoke(command, args);
+      if (command === "plugin_runtime" && request.operation === "list") {
+        for (const entry of result.plugins)
+          entry.enabled = adopted.includes(entry.id);
+        result.trusted = true;
+      }
+      return result;
+    });
+    if (fails)
+      mocks.importModule.mockResolvedValueOnce({
+        default: () => {
+          throw new Error("Provider failed");
+        },
+      });
+    const { runtime } = setup();
+    await runtime.ready;
+    const applying = runtime.applySetup(
+      definitions.map(({ pluginId, revision, incarnation }) => ({
+        pluginId,
+        revision: revision!,
+        incarnation,
+      })),
+      true,
+    );
+    if (fails) {
+      await expect(applying).rejects.toThrow("native.plugins.unavailable");
+      expect(adopted).toEqual(["provider"]);
+      expect(mocks.importModule).toHaveBeenCalledTimes(1);
+      expect(runtime.state.plugins.find((p) => p.id === "demo")?.enabled).toBe(
+        false,
+      );
+    } else {
+      await applying;
+      expect(adopted).toEqual(["provider", "demo"]);
+      expect(runtime.state.plugins.every((p) => p.status === "loaded")).toBe(
+        true,
+      );
+    }
+  },
+);
+
 function setup(shortcuts?: WorkspaceShortcuts) {
   const registry = createViewRegistry("scope");
   const coordinator = {

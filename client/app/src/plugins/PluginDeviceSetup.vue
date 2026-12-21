@@ -136,6 +136,11 @@ async function apply(automatic: boolean, ids: Set<string>, later = false) {
   const platform = owner.state.platform;
   busy.value = true;
   try {
+    if (!automatic && selectionChanged(owner, ids)) {
+      if (!trusted.value && owner.state.trusted)
+        await owner.applySetup([], false, false);
+      throw new Error("native.plugins.stateConflict");
+    }
     const deferred = automatic
       ? []
       : rows.value.flatMap((p) =>
@@ -233,28 +238,20 @@ watchEffect(() => {
 function later() {
   if (!busy.value) void apply(false, new Set(), true);
 }
-function submit() {
-  if (
-    !runtime.value ||
-    rows.value.some(
-      (p) =>
-        selected.value.has(p.id) &&
-        !runtime.value!.state.plugins.some(
-          (next) =>
-            setupKey(next) === setupKey(p) &&
-            next.offer?.revision === p.offer?.revision &&
-            next.revision === p.revision &&
-            next.activationPending === p.activationPending &&
-            next.error === p.error &&
-            !next.requiredAppVersion,
-        ),
-    )
-  ) {
-    close();
-    emit("error", new Error("native.plugins.stateConflict"));
-    return;
-  }
-  void apply(false, selected.value);
+function selectionChanged(owner: PluginRuntime, ids: ReadonlySet<string>) {
+  return rows.value.some(
+    (p) =>
+      ids.has(p.id) &&
+      !owner.state.plugins.some(
+        (next) =>
+          setupKey(next) === setupKey(p) &&
+          next.offer?.revision === p.offer?.revision &&
+          next.revision === p.revision &&
+          next.activationPending === p.activationPending &&
+          next.error === p.error &&
+          !next.requiredAppVersion,
+      ),
+  );
 }
 </script>
 
@@ -351,7 +348,7 @@ function submit() {
         :disabled="
           busy || (!selected.size && trusted === runtime?.state.trusted)
         "
-        @click="submit"
+        @click="apply(false, selected)"
         >{{
           plan.development.length
             ? t("pluginManagement.setupAction")
