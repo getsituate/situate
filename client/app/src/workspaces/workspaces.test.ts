@@ -539,12 +539,7 @@ describe("entry and actions", () => {
       "requestAnimationFrame",
       vi.fn(() => 1),
     );
-    const run = vi.fn(async (): Promise<boolean> => {
-      await wrapper.setProps({
-        error: "native.workspace.migration.cleanupFailed",
-      });
-      return false;
-    });
+    const run = vi.fn().mockResolvedValue(false);
     const wrapper = mount(WorkspaceEntry, {
       attachTo: document.body,
       props: { state: state(), run, busy: false, error: "" },
@@ -560,19 +555,11 @@ describe("entry and actions", () => {
     await trigger.trigger("click");
     await flushPromises();
     expect(run).toHaveBeenCalledExactlyOnceWith("pick", undefined);
-    const dialog = wrapper
-      .findAll<HTMLDialogElement>("dialog")
-      .find((item) => item.element.open)!;
-    expect(dialog.text()).toContain("⟦workspace.couldntOpenTheWorkspace⟧");
+
     expect(wrapper.get(".creation-error").text()).toContain(
       "⟦workspace.thisFolderAlreadyExists⟧",
     );
-    expect(wrapper.get(".creation-error").text()).not.toContain(
-      "⟦native.workspace.migration.cleanupFailed⟧",
-    );
-    expect(wrapper.vm.back()).toBe(true);
-    await flushPromises();
-    expect(dialog.element.open).toBe(false);
+
     expect(document.activeElement).toBe(trigger.element);
     expect(wrapper.get<HTMLInputElement>("#workspace-name").element.value).toBe(
       "Existing",
@@ -588,26 +575,6 @@ describe("entry and actions", () => {
     await wrapper.findAll(".entry-action")[1]!.trigger("click");
     await flushPromises();
     expect(wrapper.find("dialog[open]").exists()).toBe(false);
-    expect(wrapper.emitted("opened")).toBeUndefined();
-  });
-  it("retains failed workspace recovery actions inside the review disclosure", async () => {
-    const run = vi.fn().mockResolvedValue(false);
-    const wrapper = mount(WorkspaceEntry, {
-      props: {
-        state: {
-          ...state(),
-          failures: [
-            { location: garden, message: "native.workspace.folder.exists" },
-          ],
-        },
-        run,
-        busy: false,
-        error: "",
-      },
-    });
-    expect(wrapper.get("summary").text()).toBe("⟦navigation.review⟧");
-    await button(wrapper, "⟦navigation.retry⟧").trigger("click");
-    expect(run).toHaveBeenCalledWith("open", "garden");
     expect(wrapper.emitted("opened")).toBeUndefined();
   });
   it("keeps open-but-unlisted workspaces reachable without duplicate rows", async () => {

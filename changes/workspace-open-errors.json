@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "workspace-open-errors",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "workspace-open-errors",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Workspace opening errors",
+          "paragraphs": [
+            "If a workspace can’t reopen at startup, you can dismiss the error and keep working. Situate skips that workspace on future starts until you open it successfully from the workspace list."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "workspace-open-errors",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Fehler beim Öffnen von Arbeitsbereichen",
+          "paragraphs": [
+            "Wenn ein Arbeitsbereich beim Start nicht geöffnet werden kann, kannst du die Meldung schließen und weiterarbeiten. Situate überspringt diesen Arbeitsbereich beim Start, bis du ihn wieder erfolgreich über die Übersicht öffnest."
+          ]
+        }
+      ]
+    }
+  }
+}

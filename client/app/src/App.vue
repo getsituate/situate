@@ -20,6 +20,7 @@ import {
   watch,
 } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import ErrorDialog from "./errors/ErrorDialog.vue";
 import RecoveryRoot from "./errors/RecoveryRoot.vue";
 import { trackDailyActivity } from "./analytics/runtime";
 import AnalyticsSettings from "./analytics/AnalyticsSettings.vue";
@@ -102,6 +103,7 @@ import {
   type Action,
   type RunAction,
   type Snapshot,
+  type Workspace,
 } from "./workspaces/api";
 
 const AiSetup = defineAsyncComponent(() => import("./ai/AiSetup.vue"));
@@ -620,6 +622,51 @@ async function finishSetup(): Promise<void> {
   if (state.value?.current) await refreshWorkspaceChats(state.value.current.id);
 }
 const entry = useTemplateRef<InstanceType<typeof WorkspaceEntry>>("entry");
+const openingError = shallowRef<{
+  failures: { location?: Workspace; message: unknown }[];
+  restoreSaveError?: string;
+}>();
+const openingMessage = computed(() => {
+  if (!openingError.value) return "";
+  const { failures, restoreSaveError } = openingError.value;
+  const messages = failures.map(({ location, message }) =>
+    location
+      ? `${t("workspace.nameLabel", { name: displayWorkspaceName(location) })}\n${localizeError(message)}`
+      : localizeError(message),
+  );
+  if (restoreSaveError)
+    messages.push(
+      localizeError(restoreSaveError),
+      t("workspace.restoreMayRepeat"),
+    );
+  return messages.join("\n\n");
+});
+const accessTarget = computed(() => {
+  if (openingError.value?.failures.length !== 1) return undefined;
+  const failure = openingError.value.failures[0]!;
+  const code =
+    failure.message instanceof Error
+      ? failure.message.message
+      : failure.message;
+  if (
+    code === "native.provider.access.grantAgain" ||
+    code === "native.provider.access.lost" ||
+    code === "native.provider.workspace.grantAgain"
+  )
+    return failure.location;
+  return undefined;
+});
+async function dismissOpeningError() {
+  openingError.value = undefined;
+  await nextTick();
+  entry.value?.focusOpenOrigin();
+}
+async function grantAccess(workspace: Workspace) {
+  openingError.value = undefined;
+  if (await run("regrant", workspace.id)) entryVisible.value = false;
+  else if (!openingError.value) entry.value?.focusOpenOrigin();
+}
+const closeFailure = ref("");
 const migrating = ref(false);
 const showMigration = computed(
   () =>
@@ -756,7 +803,12 @@ async function refresh(): Promise<void> {
 }
 async function readWorkspaceSnapshot(request: number): Promise<void> {
   try {
-    const value = await snapshot();
+    const value = await snapshot({ takeFailures: true });
+    // The native report is delivered once, even if a newer refresh supersedes this snapshot.
+    if (alive && value.failures.length) {
+      const { failures, restoreSaveError } = value;
+      openingError.value = { failures, restoreSaveError };
+    }
     if (alive && request === revision) {
       if (value.open.length) layoutRuntime ??= await import("./layout/runtime");
       if (value.current) {
@@ -958,7 +1010,12 @@ const run: RunAction = async (command, id, name, accent) => {
       skipPendingSyncFor = undefined;
       await invoke("ai_cancel_close", { scope: id }).catch(() => {});
     }
-    error.value = e;
+    if (command === "open" || command === "pick" || command === "regrant") {
+      const location =
+        state.value?.known.find((item) => item.id === id) ??
+        state.value?.open.find((item) => item.id === id);
+      openingError.value = { failures: [{ location, message: e }] };
+    } else error.value = e;
     return false;
   } finally {
     creationPending.value = false;
@@ -1231,6 +1288,12 @@ onMounted(async () => {
         },
       ],
       [
+        "workspace-close-failed",
+        (message: string) => {
+          closeFailure.value = message;
+        },
+      ],
+      [
         "workspace-window-close-progress",
         (phase: string) => {
           if (phase === "started") nativeCloseRequests.value++;
@@ -1332,6 +1395,36 @@ onBeforeUnmount(() => {
 
 <template>
   <RecoveryRoot :mobile="state?.mobile" :on-repair-opened="revealErrorRepair" />
+  <ErrorDialog
+    v-if="state?.ready && openingError"
+    class="workspace-open-error"
+    open
+    :title="
+      t(
+        openingError.failures.length > 1
+          ? 'navigation.someWorkspacesCouldntBeReopened'
+          : 'workspace.couldntOpenTheWorkspace',
+      )
+    "
+    :message="openingMessage"
+    @dismiss="dismissOpeningError"
+  >
+    <template #actions>
+      <SituateButton
+        v-if="accessTarget"
+        :disabled="busy"
+        @click="grantAccess(accessTarget)"
+      >
+        {{ t("workspace.grantAccess") }}
+      </SituateButton>
+    </template>
+  </ErrorDialog>
+  <ErrorDialog
+    v-if="closeFailure"
+    open
+    :message="localizeError(closeFailure)"
+    @dismiss="closeFailure = ''"
+  />
   <div
     ref="creationRoot"
     class="application"
@@ -1516,15 +1609,11 @@ onBeforeUnmount(() => {
         }}</SituateButton>
       </div>
       <div
-        v-if="!celebration && (error || state.failures.length)"
+        v-if="!celebration && error"
         :inert="closingWorkspace"
         class="workspace-notice"
       >
-        <span role="status">{{
-          error
-            ? localizeError(error)
-            : t("navigation.someWorkspacesCouldntBeReopened")
-        }}</span>
+        <span role="status">{{ localizeError(error) }}</span>
         <SituateButton
           variant="ghost"
           size="small"
@@ -1636,6 +1725,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.workspace-open-error :deep(p) {
+  white-space: pre-line;
+}
 .workspace-progress[data-pending] {
   position: fixed;
   inset: 0;

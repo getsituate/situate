@@ -632,7 +632,7 @@
   "syncClose.exchangeKeepLocal": "If you close now, your changes stay on this device. Synchronization stops until you reopen the workspace.",
   "workspace.couldntOpenTheWorkspace": "Couldn’t open the workspace.",
   "workspace.close": "Close",
-  "workspace.workspacesThatNeedAttention": "Workspaces that need attention",
+  "workspace.restoreMayRepeat": "Situate may try again the next time it starts.",
   "workspace.grantAccess": "Grant access…",
   "workspace.closeWorkspace": "Close workspace",
   "workspace.closingWorkspace": "Closing workspace…",

@@ -18,9 +18,8 @@ const initial = (): Snapshot => ({
 });
 
 for (const mobile of [false, true]) {
-  test(`failed workspace opening keeps modal focus and can be retried (${mobile ? "mobile" : "desktop"})`, async ({
+  test(`failed workspace opening returns focus for another attempt (${mobile ? "mobile" : "desktop"})`, async ({
     page,
-    browserName,
   }) => {
     await workspaceFixture(page, { ...initial(), mobile, open: [] });
     if (mobile) await page.setViewportSize({ width: 375, height: 812 });
@@ -48,26 +47,18 @@ for (const mobile of [false, true]) {
       name: keyLabel("workspace.couldntOpenTheWorkspace"),
     });
     const close = dialog.getByRole("button", {
-      name: keyLabel("workspace.close"),
+      name: keyLabel("errorRecovery.dismiss"),
       exact: true,
     });
-    const retry = dialog.getByRole("button", {
-      name: keyLabel("navigation.retry"),
-    });
+    await expect(dialog.getByRole("button")).toHaveCount(1);
     await expect(dialog).toBeVisible();
     await expect(close).toBeFocused();
     await expect(dialog).toContainText(
       keyLabel("native.workspace.migration.cleanupFailed"),
     );
     await expect(page.locator(".entry-error")).toHaveCount(0);
-    await page.keyboard.press(
-      process.platform === "darwin" && browserName === "webkit"
-        ? "Alt+Tab"
-        : "Tab",
-    );
-    await expect(retry).toBeFocused();
     await trigger.evaluate((element) => element.focus());
-    await expect(retry).toBeFocused();
+    await expect(close).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(trigger).toBeFocused();
@@ -81,8 +72,10 @@ for (const mobile of [false, true]) {
     await trigger.click();
     await expect(dialog).toBeVisible();
     await expect(close).toBeFocused();
-    await retry.click();
+    await close.click();
     await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await trigger.click();
     await expect(page.locator(".app-shell")).toBeVisible();
   });
 }

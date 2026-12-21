@@ -28,6 +28,7 @@ export interface Snapshot {
   onboarding?: boolean;
   onboardingFlow?: "firstDay" | "legacy";
   failures: { location: Workspace; message: string }[];
+  restoreSaveError?: string;
   error: string | null;
 }
 export type Action =
@@ -49,7 +50,9 @@ export type RunAction = (
   accent?: import("../settings/accents").Accent,
   closeWithPendingSync?: boolean,
 ) => Promise<boolean>;
-export const snapshot = (): Promise<Snapshot> => invoke("workspace_snapshot");
+export const snapshot = (options?: {
+  takeFailures: boolean;
+}): Promise<Snapshot> => invoke("workspace_snapshot", options);
 export const chooseParent = (pick: boolean): Promise<Workspace | null> =>
   invoke("workspace_parent", { pick });
 export interface SetupWorkspace {
