@@ -15,7 +15,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "npm run dev --workspace @situate/client -- --port 0",
+    "dev": "node scripts/dev-web.mjs",
     "design": "npm run design --workspace @situate/workshop",
     "build:design": "npm run build --workspace @situate/workshop",
     "dev:client": "node scripts/desktop-dev.mjs",
@@ -67,7 +67,7 @@
     "parse5": "8.1.1",
     "postcss": "8.5.28",
     "typescript": "5.9.3",
-    "vite": "8.3.5",
+    "vite": "8.4.4",
     "vitest": "5.0.3",
     "vue-tsc": "3.3.11"
   }

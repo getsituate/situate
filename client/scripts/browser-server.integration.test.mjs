@@ -290,7 +290,9 @@ test(
           output: new Writable({
             write(chunk, _, done) {
               output += stripVTControlCharacters(chunk.toString());
-              const url = output.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+              const url = output.match(
+                /Local:\s+(http:\/\/127\.0\.0\.1:\d+)\//,
+              )?.[1];
               if (url) ready(url);
               done();
             },

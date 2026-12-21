@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "concurrent-web-development",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Update Vite for the client and requirements viewer, preserve concurrent development servers and adjust the iOS smoke test for scheduler recovery."
+}

@@ -176,19 +176,28 @@
         const interval = occurrence.followingDue - occurrence.due;
         const lastMissed =
           due + Math.floor((foregroundSince - 1 - due) / interval) * interval;
-        await wait(async () => {
-          const row = rowById(await listSchedules());
-          const run = row?.runs.find(
-            (entry) => !entry.manual && entry.due === lastMissed,
-          );
-          if (run && run.status !== "skipped") {
-            stage = "schedule-background-ran";
-            throw new Error(
-              "An activity due in the background was not skipped",
+        // iOS stops plugin executors in the background. Allow a full 30-second
+        // scheduler reconciliation cycle before the usual observation deadline.
+        await window.nativeSmokeWait.wait(
+          async () => {
+            const row = rowById(await listSchedules());
+            const run = row?.runs.find(
+              (entry) => !entry.manual && entry.due === lastMissed,
             );
-          }
-          return run?.status === "skipped" && row.runVersion;
-        }, "background-activity-skipped");
+            if (run && run.status !== "skipped") {
+              stage = "schedule-background-ran";
+              throw new Error(
+                "An activity due in the background was not skipped",
+              );
+            }
+            stage = row?.runVersion
+              ? "schedule-background-observe"
+              : "schedule-interval-version";
+            return run?.status === "skipped" && row.runVersion;
+          },
+          "background-activity-skipped",
+          { timeout: 60000, interval: 250 },
+        );
         await progress("schedule-manual");
         await listSchedules({
           operation: "pause",
