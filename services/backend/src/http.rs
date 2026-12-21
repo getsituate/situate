@@ -106,7 +106,10 @@ pub(crate) fn serve(
         }
         Config::Hosted { key, settings } => {
             let account = LocalAccount {
-                store: store.with_allowed_emails(settings.allowed_emails),
+                store: match settings.allowed_emails {
+                    Some(emails) => store.with_allowed_emails(emails),
+                    None => store,
+                },
                 auth: AccountAuth::new(key),
                 mail: settings.smtp,
             };

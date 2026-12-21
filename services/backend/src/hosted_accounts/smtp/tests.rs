@@ -198,6 +198,21 @@ fn never_sends_plaintext_smtp_to_a_plaintext_relay() {
 }
 
 #[test]
+fn recipient_check_rejects_malformed_addresses_before_delivery() {
+    let (ca, _) = relay_cert(LOOPBACK);
+    let smtp = config(465, &ca).build().unwrap();
+    assert!(smtp.allows_recipient(RECIPIENT));
+    for invalid in [
+        "invalid",
+        "user@",
+        " user@example.test",
+        "user@exam\nple.test",
+    ] {
+        assert!(!smtp.allows_recipient(invalid), "{invalid:?}");
+    }
+}
+
+#[test]
 fn rejects_incomplete_and_malformed_relay_configuration() {
     use SmtpConfigError::*;
     let (ca, _) = relay_cert(LOOPBACK);

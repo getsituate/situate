@@ -3,6 +3,48 @@ use tower::ServiceExt;
 
 use super::*;
 
+#[test]
+fn hosted_access_requires_explicit_all_or_a_nonempty_valid_list() {
+    use serde_json::json;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let ca = rcgen::generate_simple_self_signed(vec!["relay.example.test".to_owned()]).unwrap();
+    let mut config = json!({
+        "trusted_peer": "172.30.94.2",
+        "smtp": {
+            "host": "relay.example.test", "port": 465, "ca_der_base64": STANDARD.encode(ca.cert.der()),
+            "sender": "sync@example.test", "username": "synthetic", "password": "synthetic"
+        }
+    });
+    let load = |config: &serde_json::Value| {
+        std::fs::write(file.path(), config.to_string()).unwrap();
+        Settings::load(file.path())
+    };
+    assert!(load(&config).is_err());
+    for invalid in [
+        json!(null),
+        json!(true),
+        json!(""),
+        json!("ALL"),
+        json!([]),
+        json!(["Owner@example.test", "all"]),
+    ] {
+        config["allowed_emails"] = invalid;
+        assert!(load(&config).is_err(), "{}", config["allowed_emails"]);
+    }
+
+    config["allowed_emails"] = json!(["Owner@EXAMPLE.test"]);
+    assert_eq!(
+        load(&config).unwrap().allowed_emails,
+        Some(HashSet::from(["Owner@example.test".to_owned()]))
+    );
+    config["allowed_emails"] = json!("all");
+    assert!(load(&config).unwrap().allowed_emails.is_none());
+
+    config["smtp"]["port"] = json!(0);
+    assert!(load(&config).is_err());
+}
+
 fn app() -> Router {
     let router = [
         "/healthz",

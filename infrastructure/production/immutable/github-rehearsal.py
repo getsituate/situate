@@ -378,6 +378,9 @@ def activate(host, receipt):
 
 def acceptance(host, ca, fixture, version, site):
     require(host.probe(ca, APEX, '/').stdout == (fixture / site / 'index.html').read_bytes(), 'Website bytes differ.')
+    for path, status in (('/readyz', b'404'), ('/v1/sync/events', b'503')):
+        response = host.probe(ca, f'sync.{APEX}', path, ('--no-fail', '-o', '/dev/null', '-w', '%{http_code}'))
+        require(response.stdout == status, 'Unexpected sync route before backend activation.')
     for alias in (f'www.{APEX}', f'reboot.{APEX}'):
         redirect = host.probe(ca, alias, '/probe?test=1', ('-o', '/dev/null', '-w', '%{http_code} %{redirect_url}')).stdout.decode()
         require(redirect == f'301 https://{APEX}/probe?test=1', 'Wrong HTTPS redirect.')

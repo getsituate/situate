@@ -12,7 +12,7 @@
 (upstream) {
 	reverse_proxy 172.30.94.3:8080 {
 		header_up -X-Situate-Probe
-		header_up X-Situate-Source {remote_host}
+		header_up X-Situate-Source {args[0]}
 		transport http {
 			compression off
 		}
@@ -36,12 +36,32 @@ https://127.0.0.1:9443 {
 		}
 	}
 	handle @probe {
-		import upstream
+		import upstream {remote_host}
 	}
 	handle @admitted {
-		import upstream
+		import upstream {remote_host}
 	}
 	handle {
 		respond 403
+	}
+}
+
+http://:9080 {
+	bind unix//run/sync/api.sock|0600
+	@public {
+		path /v1/account/* /v1/sync/records /v1/sync/events
+		file {
+			root /gate
+			try_files /public
+		}
+	}
+	handle @public {
+		import upstream {http.request.header.X-Situate-Source}
+	}
+	handle {
+		respond 503
+	}
+	handle_errors {
+		respond 503
 	}
 }
