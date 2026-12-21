@@ -272,8 +272,6 @@ function checkWorkflowBootstrap(name, workflow) {
                   /^(?:node infrastructure\/backend\/verify-target\.mjs|python3 -B infrastructure\/backend\/deploy\.py plan)$/,
                 "deploy-backend.yml: deploy":
                   /^(?:node infrastructure\/backend\/verify-target\.mjs|python3 -B infrastructure\/backend\/deploy\.py deploy)$/,
-                "rotate-hosting-operator.yml: rotate":
-                  /^node tools\/(?:wait-for-hosting\.mjs --check|rotate-hosting-operator\.mjs)$/,
                 "deploy-hosting.yml: production":
                   /^node (?:infrastructure\/production\/immutable\/continuous-deploy\.mjs|tools\/wait-for-hosting\.mjs --select)$/,
                 "publish-macos.yml: publish":

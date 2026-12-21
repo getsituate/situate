@@ -30,7 +30,6 @@ const pipelineWorkflows = [
   "diagnostics",
   "verify-hosting",
   "deploy-hosting",
-  "rotate-hosting-operator",
   "sonarcloud",
 ];
 function job(workflow, id) {
