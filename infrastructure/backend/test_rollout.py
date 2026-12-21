@@ -86,26 +86,6 @@ class RolloutTest(unittest.TestCase):
         self.assertNotIn(PROJECT_TOKEN, rollout.JOURNAL.read_text())
         self.assertNotIn(PROJECT_TOKEN, json.dumps(rollout.inspect(self.volume, "rollout")))
 
-    def test_missing_analytics_notice_keeps_current_service_and_configuration(self):
-        self.site.side_effect = Refusal("missing notice")
-        with self.assertRaisesRegex(Refusal, "missing notice"):
-            rollout.deploy(dict(self.req, posthog_token=PROJECT_TOKEN), self.volume)
-        self.site.assert_called_once_with(sync_analytics=True)
-        self.assertTrue(rollout.OPEN.exists())
-        self.stack.compose.assert_not_called()
-        self.assertFalse(self.staged.exists())
-        self.assertEqual(json.loads(self.hosted.read_bytes()), self.settings)
-
-    def test_notice_lost_after_switch_keeps_access_closed_pending_reconciliation(self):
-        self.site.side_effect = [["download", "update"], Refusal("missing notice")]
-        with self.assertRaisesRegex(Refusal, "missing notice"):
-            rollout.deploy(dict(self.req, posthog_token=PROJECT_TOKEN), self.volume)
-        self.stack.start.assert_called_once_with()
-        self.site.assert_called_with(sync_analytics=True)
-        self.assertFalse(rollout.OPEN.exists())
-        self.assertEqual(rollout.read("pending")["candidate"], self.req["review"]["image_ref"])
-        self.assertEqual(self.archive.read_bytes(), b"installed")
-
     def test_stopped_service_can_disable_analytics_without_replacing_the_image(self):
         self.write_hosted(posthog_token=PROJECT_TOKEN)
         with self.assertRaisesRegex(Refusal, "journal"):
@@ -426,21 +406,6 @@ class RolloutTest(unittest.TestCase):
 
 
 class RuntimeTest(unittest.TestCase):
-    def test_analytics_waits_for_the_published_notice_not_just_a_link(self):
-        old = '<a href="#sync-service-analytics">Analytics</a>'
-        new = '<h2 id="sync-service-analytics">Synchronization service analytics</h2>'
-        healthy = ["ok", "200", "301 https://getsituate.com/check", "301 https://getsituate.com/check",
-                   '{"version":"1"}', '{"version":"1"}']
-        with patch.object(rt, "run", side_effect=[old, new, *healthy]) as fetch, patch.object(rt.time, "sleep") as wait:
-            rt.site(sync_analytics=True)
-            self.assertEqual(fetch.call_args_list[0].args[-1], "https://getsituate.com/privacy.html")
-            wait.assert_called_once()
-        with patch.object(rt, "run", return_value=old), patch.object(rt.time, "monotonic", side_effect=[0, 181]):
-            with self.assertRaisesRegex(Refusal, "analytics notice"):
-                rt.site(sync_analytics=True)
-        with patch.object(rt, "run", side_effect=healthy):
-            rt.site()
-
     def test_binding_uses_the_installed_enrollment_identity_probe(self):
         with patch.object(rt, "mounted"), patch.object(Path, "read_text", side_effect=[
             "ssh-ed25519 " + "A" * 68, "project", "ssh-ed25519 " + "A" * 68,

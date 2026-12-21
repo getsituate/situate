@@ -290,8 +290,8 @@ def deploy(request, volume):
     archive = rt.cache_image(qualified["image_ref"], qualified["image_id"])
     try:
         pf.require(shutil.disk_usage(rt.ROOT).free >= 2_000_000_000, "Insufficient storage after image staging.")
-        before = rt.site(sync_analytics=token is not None)
         pf.require(rt.binding(volume) == target, "Target changed while staging the image.")
+        before = rt.site()
     except Exception:
         archive.unlink(missing_ok=True)
         raise
@@ -311,8 +311,7 @@ def deploy(request, volume):
     pf.target(bound)
     pf.require(take(db, FORMAT) == take(qualified, FORMAT) and target.items() <= bound.items()
                and (bootstrap or (bound == request["target"] and db["namespace"] == state["namespace"]
-                                   and ca == state["ca_sha256"]))
-               and rt.site(sync_analytics=token is not None) == before,
+                                   and ca == state["ca_sha256"])) and rt.site() == before,
                "Post-deployment checks failed; leave admission closed.")
     if state["previous"]:
         state["older"].append(state["previous"]["image_ref"])

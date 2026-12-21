@@ -39,8 +39,6 @@ The [PostHog events](../../services/backend/README.md#optional-posthog-analytics
 
 To enable delivery, set `BACKEND_POSTHOG_ENABLED=true` in the `backend-production` GitHub environment. The protected deploy step uses the existing `SITUATE_POSTHOG_TOKEN` repository variable for the Situate PostHog EU project. This is a public project token, not a personal API key. The step sends it over SSH to the host, which replaces the private `hosted.json` before starting the backend. The image build, publication and smoke tests do not need the token.
 
-When analytics is enabled, the host checks the live privacy page before switching images and again before reopening access. Each check allows three minutes for the synchronization analytics section to appear. If the first check fails, the current service stays in place. Verify the website deployment before starting a fresh `rollout`. If the second check fails, access stays closed and the deployment remains pending. Inspect the host and reconcile the journal before taking further action.
-
 Unset the flag to disable delivery. A change to either variable takes effect only at the next bootstrap or rollout that installs an image. Changing a variable alone does not trigger a deployment, and a rollout with unchanged image inputs skips installation. A rollback always removes the token before starting the previous image.
 
 To disable analytics without changing images, unset the flag first and wait for any active deployment to finish. On the serving host, run the following commands with the backend volume ID. This briefly interrupts synchronization. The `disable-analytics` command only works while the service is stopped and removes just the analytics token. If any step fails, inspect the host before proceeding.

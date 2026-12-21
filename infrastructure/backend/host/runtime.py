@@ -110,18 +110,12 @@ def binding(volume):
                 ingress_scope_sha256=ingress_scope())
 
 
-def site(*, sync_analytics=False):
+def site():
     def get(name, path, *options):
         return run("curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "12",
                    "--resolve", name + ":443:127.0.0.1", *options, "https://" + name + path)
 
     domain = "getsituate.com"
-    if sync_analytics:
-        # Website and backend deployments can race on the same push.
-        deadline = time.monotonic() + 180
-        while 'id="sync-service-analytics"' not in get(domain, "/privacy.html"):
-            require(time.monotonic() < deadline, "Missing synchronization analytics notice.")
-            time.sleep(5)
     require(get(domain, "/healthz") == "ok" and
             get(domain, "/", "-o", "/dev/null", "-w", "%{http_code}") == "200",
             "Website is unhealthy.")
