@@ -6,6 +6,7 @@ import { onBackButtonPress } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LifecycleCoordinator } from "./lifecycle";
+import { updates } from "./updates/runtime";
 import App from "./App.vue";
 import { SituatePopover } from "@situate/ui";
 import { retainWorkspaceUi } from "./layout/runtime";
@@ -498,6 +499,90 @@ it("binds the description and native file changes to the open workspace", async 
   expect(session.contentRevision).toBe(0);
   changed({ event, id: 2, payload: "garden" });
   expect(session.contentRevision).toBe(1);
+});
+
+function updateEvent(event: string, payload: string) {
+  const listener = vi
+    .mocked(listen)
+    .mock.calls.find(([name]) => name === event)![1];
+  listener({ event, id: 1, payload });
+}
+
+it("withdraws restart readiness while a retained file is dirty or has a save error", async () => {
+  vi.mocked(snapshot).mockResolvedValue({
+    ...(await snapshot()),
+    mobile: false,
+  });
+  mount(App, { attachTo: document.body });
+  await settleViews();
+  const session = workspaceSession("garden");
+  const path = "notes.md";
+  session.files[path] = {
+    path,
+    text: "draft",
+    base: null,
+    document: null,
+    dirty: true,
+    generation: 1,
+    saving: false,
+    recovery: "memory",
+    error: null,
+    outcome: null,
+  };
+  try {
+    updates.supported = true;
+    await flushPromises();
+    const file = session.files[path];
+    file.dirty = false;
+    file.error = new Error("save failed");
+    file.error = null;
+    const reports = vi
+      .mocked(invoke)
+      .mock.calls.filter(([name]) => name === "updates_window_activity");
+    expect(reports.map(([, args]) => args)).toEqual([
+      { idle: false },
+      { idle: true },
+      { idle: false },
+      { idle: true },
+    ]);
+    updateEvent("updates-quit-probe", "quit");
+    expect(invoke).toHaveBeenCalledWith("updates_quit_ready", {
+      token: "quit",
+      ready: true,
+    });
+  } finally {
+    updates.supported = false;
+  }
+});
+
+it("presents the restart panel before acknowledging the host and never acknowledges after unmount", async () => {
+  const wrapper = mount(App, { attachTo: document.body });
+  await settleViews();
+  vi.useFakeTimers({
+    toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+  });
+  updateEvent("updates-restarting", "restart");
+  await flushPromises();
+  const panel = wrapper.get('.workspace-progress [aria-live="polite"]');
+  expect(panel.get(".situate-loading").text()).toBe("⟦updates.restarting⟧");
+  expect(panel.get("p").text()).toBe("⟦updates.restartingDetail⟧");
+  expect(wrapper.findAll(".loading-symbol")).toHaveLength(1);
+  vi.advanceTimersToNextFrame();
+  expect(invoke).not.toHaveBeenCalledWith(
+    "updates_restart_presented",
+    expect.anything(),
+  );
+  vi.advanceTimersToNextFrame();
+  expect(invoke).toHaveBeenCalledWith("updates_restart_presented", {
+    token: "restart",
+  });
+  updateEvent("updates-restarting", "late");
+  wrapper.unmount();
+  vi.advanceTimersToNextFrame();
+  vi.advanceTimersToNextFrame();
+  expect(invoke).not.toHaveBeenCalledWith("updates_restart_presented", {
+    token: "late",
+  });
 });
 
 it("routes update preparation and cancellation through the shared lifecycle and removes its listeners", async () => {
