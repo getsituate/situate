@@ -6,6 +6,7 @@ defineProps<{
   name: string;
   enabled: boolean;
   canEnable: boolean;
+  needsSetup?: boolean;
   hasSettings: boolean;
   canOpenSettings: boolean;
   busy: boolean;
@@ -80,7 +81,9 @@ async function uninstall() {
           >{{
             enabled
               ? t("pluginManagement.disable")
-              : t("pluginManagement.enable")
+              : needsSetup
+                ? t("pluginManagement.setupAction")
+                : t("pluginManagement.enable")
           }}</SituateButton
         >
         <SituateIconButton

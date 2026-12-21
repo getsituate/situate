@@ -374,7 +374,25 @@ impl Records {
         let code = format!("{prefix}code/");
         let history = format!("{prefix}.situate/history.git/");
         let main = format!("{history}refs/heads/main");
+        let config = format!("{prefix}config");
+        let selection = format!("{config}/{}", device_setup::SELECTION);
+        let selected = changed.contains(selection.as_str());
+        if selected && !selection_successor(local, remote, &config, &selection)? {
+            return Ok(None);
+        }
+        let metadata = format!("{config}/.situate");
+        let config_main = format!("{metadata}/history.git/refs/heads/main");
         if changed.iter().any(|path| {
+            if selected
+                && (*path == selection
+                    || *path == config_main
+                    || (!local.contains_key(path)
+                        && (*path == config
+                            || *path == metadata
+                            || path.starts_with(&format!("{metadata}/")))))
+            {
+                return false;
+            }
             !path.starts_with(&code)
                 && (!path.starts_with(&history) || (*path != main && local.contains_key(path)))
         }) {
@@ -387,11 +405,31 @@ impl Records {
             .and_then(|value| git2::Oid::from_str(value.trim()).ok())
             .ok_or_else(|| invalid("Missing installed plugin history"))?;
         let mut successor = false;
-        self.validate_with_source_history(|plugin, _, repo, head| {
-            if plugin == id && head != old {
-                successor = repo
-                    .graph_descendant_of(head, old)
-                    .map_err(io::Error::other)?
+        self.validate_with_source_history(|plugin, incarnation, repo, head| {
+            if plugin == id && (selected || head != old) {
+                if selected
+                    && !remote[selection.as_str()]
+                        .and_then(|bytes| {
+                            serde_json::from_slice::<sources::PackageRevision>(bytes).ok()
+                        })
+                        .is_some_and(|p| {
+                            p.plugin_id == id
+                                && p.incarnation.as_deref() == Some(incarnation)
+                                && sources::valid_revision(&p.revision)
+                                && git2::Oid::from_str(&p.revision).is_ok_and(|published| {
+                                    published == head
+                                        || repo
+                                            .graph_descendant_of(head, published)
+                                            .unwrap_or(false)
+                                })
+                        })
+                {
+                    return Ok(());
+                }
+                successor = (head == old
+                    || repo
+                        .graph_descendant_of(head, old)
+                        .map_err(io::Error::other)?)
                     && matches_code_tree(repo, old, local, &code)?
                     && matches_code_tree(repo, head, remote, &code)?;
             }
@@ -743,6 +781,48 @@ impl Records {
         }
         Ok(())
     }
+}
+
+// The selection travels with its own config history. Never replace divergent
+// config history or local edits to the selection while installing a successor.
+#[cfg(target_os = "macos")]
+fn selection_successor(
+    local: &Entries<'_>,
+    remote: &Entries<'_>,
+    config: &str,
+    selection: &str,
+) -> io::Result<bool> {
+    let history_path = format!("{config}/.situate/history.git");
+    if !remote.contains_key(selection) || !remote.contains_key(history_path.as_str()) {
+        return Ok(false);
+    }
+    let (repo, head) =
+        history::validate(remote, &history_path, history::Scope::Text, None, &mut {
+            MAX_INFLATED
+        })?;
+    let matches = |entries: &Entries<'_>, revision: git2::Oid| -> io::Result<bool> {
+        let tree = repo
+            .find_commit(revision)
+            .and_then(|commit| commit.tree())
+            .map_err(io::Error::other)?;
+        let stored = tree.get_name(device_setup::SELECTION).map(|file| file.id());
+        let hash = entries
+            .get(selection)
+            .copied()
+            .flatten()
+            .map(|bytes| git2::Oid::hash_object(git2::ObjectType::Blob, bytes))
+            .transpose()
+            .map_err(io::Error::other)?;
+        Ok(stored == hash)
+    };
+    if !matches(remote, head)? {
+        return Ok(false);
+    }
+    if !local.contains_key(config) {
+        return Ok(true);
+    }
+    let old = history::validate_controls(local, &history_path)?;
+    Ok(repo.graph_descendant_of(head, old).unwrap_or(false) && matches(local, old)?)
 }
 
 fn matches_code_tree(

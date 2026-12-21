@@ -196,6 +196,13 @@ export const invocationApi = {
         "Read a bounded batch of text files and revisions in the requested order.",
     },
   },
+  deviceConfig: {
+    summary:
+      "Read this installation's settings for the declared deviceSetup version.",
+    members: {
+      read: "Read a non-secret string by key, or null for a missing key. During checks provide config fixtures at device/<key>; real device settings are unavailable.",
+    },
+  },
   config: {
     summary: "Access the plugin's versioned configuration store.",
     members: storageMembers,

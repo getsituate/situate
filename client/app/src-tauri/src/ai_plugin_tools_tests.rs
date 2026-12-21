@@ -255,15 +255,23 @@ fn source_structure_operations_are_advertised_only_in_development() {
         assert_eq!(fields["pluginId"]["maxLength"], 64);
         assert_eq!(fields["path"]["maxLength"], 512);
         assert_eq!(fields.get("destination").is_some(), expected);
-        for operation in ["create", "mkdir", "remove", "rename", "capture"] {
+        for operation in [
+            "create",
+            "mkdir",
+            "remove",
+            "rename",
+            "capture",
+            "configureDevice",
+        ] {
             assert_eq!(operations.contains(&json!(operation)), expected);
             assert!(is_source_operation(&json!({"operation":operation})));
         }
         assert!(!operations.contains(&json!("write")));
         let restore = expected && cfg!(target_os = "macos");
         assert_eq!(operations.contains(&json!("restoreSource")), restore);
-        for field in ["incarnation", "revision", "expectedRevision"] {
-            assert_eq!(fields.get(field).is_some(), restore);
+        assert_eq!(fields.get("expectedRevision").is_some(), restore);
+        for field in ["incarnation", "revision", "settings"] {
+            assert_eq!(fields.get(field).is_some(), expected);
         }
     }
 }

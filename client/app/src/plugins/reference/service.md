@@ -108,6 +108,18 @@ Operate on versioned workspace content.
 
   Read a bounded batch of text files and revisions in the requested order.
 
+## `context.deviceConfig`
+
+Read this installation's settings for the declared deviceSetup version.
+
+- `context.deviceConfig.read`
+
+  ```text
+  (key: string) => Promise<string | null>
+  ```
+
+  Read a non-secret string by key, or null for a missing key. During checks provide config fixtures at device/<key>; real device settings are unavailable.
+
 ## `context.config`
 
 Access the plugin's versioned configuration store.

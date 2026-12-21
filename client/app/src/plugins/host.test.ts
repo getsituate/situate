@@ -20,6 +20,22 @@ it("exposes only the registered view and check members, including nested groups"
   expect(service).not.toHaveProperty("chat");
 });
 
+it("reads local settings without exposing a write or choosing a different plugin", async () => {
+  const request = vi.fn().mockResolvedValue("/local/tool");
+  const host = createInvocationContext(
+    "task",
+    new AbortController().signal,
+    request,
+    vi.fn(),
+  );
+  expect(await host.deviceConfig.read("executable")).toBe("/local/tool");
+  expect(request).toHaveBeenCalledExactlyOnceWith({
+    operation: "deviceConfigRead",
+    key: "executable",
+  });
+  expect(host.deviceConfig).not.toHaveProperty("write");
+});
+
 it("returns the saved workspace version without a follow-up read and scopes edits to files", async () => {
   const saved = {
     isError: true,

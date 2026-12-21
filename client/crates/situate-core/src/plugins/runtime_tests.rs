@@ -17,6 +17,123 @@ fn fixture() -> tempfile::TempDir {
 }
 
 #[test]
+fn shared_selection_requires_local_trust_and_cannot_override_a_disable_or_adopt_draft_edits() {
+    let source = fixture();
+    let package = sources::capture(source.path(), "sample").unwrap();
+    let target = temporary();
+    let data = temporary();
+    device_setup::share_selection(source.path(), &package).unwrap();
+    let bytes = crate::sync_portable_plugins::capture_portable(source.path()).unwrap();
+    let stage = crate::sync_portable_plugins::reconstruct(&bytes, data.path()).unwrap();
+    let root = target.path();
+    fs::create_dir(root.join(".situate")).unwrap();
+    fs::rename(stage.path().join("plugins"), root.join(".situate/plugins")).unwrap();
+    let guard = device_activation::DeviceActivation::prepare(root, data.path()).unwrap();
+    let revision = list(root).unwrap().revision.unwrap();
+    assert!(adopt(root, &package, true, &revision).is_err());
+    device_setup::set_trusted(root, true).unwrap();
+    drop(guard);
+    let _guard = device_activation::DeviceActivation::prepare(root, data.path()).unwrap();
+    let active = adopt(root, &package, true, &revision).unwrap();
+    assert!(check_enabled(root, "sample").is_ok());
+    let disabled = set_enabled(root, "sample", false, Some(&active)).unwrap();
+    assert!(adopt(root, &package, true, &disabled).is_err());
+    assert!(check_enabled(root, "sample").is_err());
+    fs::write(
+        root.join(".situate/plugins/sample/code/entry.js"),
+        "// draft",
+    )
+    .unwrap();
+    let draft = sources::capture(root, "sample").unwrap();
+    assert!(!device_setup::suggested(root, &draft).unwrap());
+    assert!(adopt(root, &package, false, &disabled).is_err());
+}
+
+#[test]
+fn postponing_does_not_transfer_or_grant_consent_and_can_be_revisited() {
+    let workspace = fixture();
+    let data = temporary();
+    let root = workspace.path();
+    let package = sources::capture(root, "sample").unwrap();
+    device_setup::share_selection(root, &package).unwrap();
+    let before = crate::sync_portable_plugins::capture_portable(root).unwrap();
+    let bind = || device_activation::DeviceActivation::prepare(root, data.path()).unwrap();
+    let guard = bind();
+    device_setup::set_trusted(root, true).unwrap();
+    device_setup::defer(root, &package).unwrap();
+    drop(guard);
+    let _guard = bind();
+    let revision = list(root).unwrap().revision.unwrap();
+    assert!(adopt(root, &package, true, &revision).is_err());
+    assert_eq!(
+        before,
+        crate::sync_portable_plugins::capture_portable(root).unwrap()
+    );
+    adopt(root, &package, false, &revision).unwrap();
+    assert!(check_enabled(root, "sample").is_ok());
+}
+
+#[test]
+fn setup_is_local_to_the_installation_and_version_and_never_grants_execution() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let first = temporary();
+    let second = temporary();
+    let code = root.join(".situate/plugins/sample/code/plugin.json");
+    let declare = |version| {
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&code).unwrap()).unwrap();
+        manifest["deviceSetup"] = json!({"version":version,"instructions":"Locate the converter."});
+        fs::write(&code, manifest.to_string()).unwrap();
+        sources::capture(root, "sample").unwrap()
+    };
+    let bind = |data: &tempfile::TempDir| {
+        device_activation::DeviceActivation::prepare(root, data.path()).unwrap()
+    };
+    let installation = bind(&first);
+    let package = declare(1);
+    let listing = list(root).unwrap();
+    assert!(listing.plugins[0].activation_pending);
+    assert!(listing.plugins[0].device_setup_required);
+    assert!(set_enabled(root, "sample", true, listing.revision.as_deref()).is_err());
+    let portable = crate::sync_portable_plugins::capture_portable(root).unwrap();
+    device_setup::configure(
+        root,
+        &package,
+        &[("tool".into(), "/local/tool".into())].into(),
+    )
+    .unwrap();
+    assert!(!list(root).unwrap().plugins[0].device_setup_required);
+    assert!(check_enabled(root, "sample").is_err());
+    assert_eq!(
+        portable,
+        crate::sync_portable_plugins::capture_portable(root).unwrap()
+    );
+    set_enabled(root, "sample", true, listing.revision.as_deref()).unwrap();
+    prepare(root).unwrap();
+    drop(installation);
+    let peer = bind(&second);
+    assert!(list(root).unwrap().plugins[0].device_setup_required);
+    assert!(device_setup::read(root, "sample", &package.revision, "tool").is_err());
+    drop(peer);
+    let _reopened = bind(&first);
+    assert!(check_enabled(root, "sample").is_ok());
+    let next = declare(2);
+    assert!(device_setup::configure(root, &package, &Default::default()).is_err());
+    assert!(device_setup::read(root, "sample", &next.revision, "tool").is_err());
+    device_setup::configure(root, &next, &Default::default()).unwrap();
+    assert_eq!(
+        device_setup::read(root, "sample", &package.revision, "tool")
+            .unwrap()
+            .as_deref(),
+        Some("/local/tool")
+    );
+    let listing = list(root).unwrap();
+    set_enabled(root, "sample", false, listing.revision.as_deref()).unwrap();
+    assert!(!list(root).unwrap().plugins[0].activation_pending);
+}
+
+#[test]
 fn minimum_app_version_blocks_a_received_revision_without_editing_workspace_state() {
     let root = fixture();
     let root = root.path();

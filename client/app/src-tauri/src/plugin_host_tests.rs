@@ -1,4 +1,30 @@
 use super::*;
+
+#[test]
+fn device_fixtures_distinguish_absent_settings_from_invalid_reads() {
+    let root = crate::plugin_checks::synthetic_root(&["sample"]).unwrap();
+    let root = root.path();
+    let read = |key| device_fixture(root, "sample", key);
+    assert_eq!(read("tool").unwrap(), Value::Null);
+    storage::write(
+        root,
+        "sample",
+        storage::Area::Config,
+        "device/tool",
+        "fixture",
+        None,
+    )
+    .unwrap();
+    assert_eq!(read("tool").unwrap(), "fixture");
+    assert_eq!(read("optional").unwrap(), Value::Null);
+    assert!(read("../tool").is_err());
+    std::fs::write(
+        root.join(".situate/plugins/sample/config/device/tool"),
+        [0xff],
+    )
+    .unwrap();
+    assert!(read("tool").is_err());
+}
 #[derive(Default)]
 struct Keys(Mutex<HashMap<String, Vec<u8>>>);
 impl KeyStore for Keys {

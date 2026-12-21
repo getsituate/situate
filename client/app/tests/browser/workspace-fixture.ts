@@ -135,6 +135,7 @@ import type { LocalizationSnapshot } from "@situate/localization";
 import type { AppearanceSnapshot } from "../../src/settings/accents";
 import type {
   InstalledPlugin,
+  PluginList,
   PluginSource,
   PluginDisableRequest,
   PluginDisableSnapshot,
@@ -219,6 +220,7 @@ interface FixtureOptions {
   aiArchivedConversations?: string[];
   aiArchiveReadFailures?: number;
   installedPlugins?: InstalledPlugin[];
+  pluginSetup?: Pick<PluginList, "offers" | "trusted">;
   pluginSources?: Record<string, PluginSource>;
   pluginExportResults?: Record<string, Record<string, unknown>>;
   documentOriginals?: Record<string, string>;
@@ -447,6 +449,7 @@ export async function workspaceFixture(
       function pluginsFor(scope: string) {
         if (!pluginStates.has(scope))
           pluginStates.set(scope, {
+            ...options.pluginSetup,
             plugins: structuredClone(options.installedPlugins ?? []).map(
               (plugin, index) => ({
                 ...plugin,

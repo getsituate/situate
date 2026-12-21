@@ -126,6 +126,12 @@ Required dependencies expose the affected consumers before confirmation and bloc
 The dependency graph therefore serves both development impact analysis and operational visibility.
 See link:{strategy-requirements-root}/data/requirements/REQ-0032-manage-plugin-status-and-disabling.md[REQ-0032].
 
+After checked development activation, the host records the package identity and suggested source revision in the plugin's portable configuration (`situate-plugin-selection-v1.json`). The suggestion is neither a signature nor proof of local checks.
+Automatic activation requires local opt-in, an exact match to the installed package and source head, satisfied dependencies and no previous local activation decision. It does not replace a running revision, assign schedules or run an agent.
+Older packages without a suggestion need an explicit selection. The device profile stores trust for the workspace installation and deferrals and settings for each plugin installation and setup version.
+Changing the setup version leaves the previous revision's settings intact. A development conversation can configure the device or adapt the shared source through the ordinary checked workflow.
+See link:{strategy-requirements-root}/data/requirements/REQ-0014-plugin-platform-compatibility.md#device-setup[device setup].
+
 [[strategy-plugin-recovery-start]]
 === Recovery mode
 

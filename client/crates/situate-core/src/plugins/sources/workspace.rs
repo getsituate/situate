@@ -44,6 +44,14 @@ fn repository(package: &Path) -> Result<Repository, String> {
     Ok(repo)
 }
 
+pub(crate) fn package_tip(root: &Path, id: &str) -> Result<String, String> {
+    let repo = repository(&history_path(root, id)?)?;
+    repo.head()
+        .and_then(|head| head.peel_to_commit())
+        .map(|commit| commit.id().to_string())
+        .map_err(unavailable)
+}
+
 pub(crate) fn checkpoint(root: &Path) -> Result<Option<(Repository, Oid)>, String> {
     let marker = crate::durable_storage::open_workspace_marker(root).map_err(unavailable)?;
     if optional_child(&marker, "history.git")

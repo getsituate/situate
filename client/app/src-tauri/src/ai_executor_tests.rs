@@ -1545,6 +1545,8 @@ fn native_tool_capture_respects_platforms_and_complete_acyclic_dependencies() {
             revision: None,
             incarnation: None,
             required_app_version: None,
+            activation_pending: false,
+            device_setup_required: false,
         });
     }
     let excluded = if cfg!(target_os = "ios") {
@@ -1552,7 +1554,7 @@ fn native_tool_capture_respects_platforms_and_complete_acyclic_dependencies() {
     } else {
         "ios"
     };
-    entries.push(Summary{id:"other-platform".into(),enabled:true,manifest:Some(serde_json::from_value(json!({"schemaVersion":3,"id":"other-platform","name":"Other","description":"Fixture","serviceEntry":"service.js","platforms":[excluded]})).unwrap()),error:None,revision:None,incarnation:None,required_app_version:None});
+    entries.push(Summary{id:"other-platform".into(),enabled:true,manifest:Some(serde_json::from_value(json!({"schemaVersion":3,"id":"other-platform","name":"Other","description":"Fixture","serviceEntry":"service.js","platforms":[excluded]})).unwrap()),error:None,revision:None,incarnation:None,required_app_version:None,activation_pending:false,device_setup_required:false});
     let manifest=serde_json::from_value(json!({"schemaVersion":3,"id":"platform-consumer","name":"Consumer","description":"Fixture","serviceEntry":"service.js","dependencies":["other-platform"]})).unwrap();
     entries.push(Summary {
         id: "platform-consumer".into(),
@@ -1562,6 +1564,8 @@ fn native_tool_capture_respects_platforms_and_complete_acyclic_dependencies() {
         revision: None,
         incarnation: None,
         required_app_version: None,
+        activation_pending: false,
+        device_setup_required: false,
     });
     assert_eq!(
         supported_plugins(

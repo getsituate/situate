@@ -24,6 +24,16 @@ pub enum Request {
         #[serde(rename = "expectedRevision", deserialize_with = "required_revision")]
         expected_revision: Option<String>,
     },
+    Trust {
+        trusted: Option<bool>,
+        deferred: Vec<situate_core::plugins::sources::PackageRevision>,
+    },
+    Adopt {
+        package: situate_core::plugins::sources::PackageRevision,
+        automatic: bool,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: String,
+    },
     SetEnabled {
         #[serde(rename = "pluginId")]
         plugin_id: String,
@@ -44,13 +54,21 @@ impl Request {
     fn mutates(&self) -> bool {
         matches!(
             self,
-            Self::Load { revision: None, .. } | Self::SetEnabled { .. } | Self::Uninstall { .. }
+            Self::Load { revision: None, .. }
+                | Self::Trust { .. }
+                | Self::Adopt { .. }
+                | Self::SetEnabled { .. }
+                | Self::Uninstall { .. }
         )
     }
     fn requires_plugins(&self) -> bool {
         matches!(
             self,
-            Self::Load { .. } | Self::Check { .. } | Self::SetEnabled { enabled: true, .. }
+            Self::Load { .. }
+                | Self::Check { .. }
+                | Self::Adopt { .. }
+                | Self::Trust { .. }
+                | Self::SetEnabled { enabled: true, .. }
         )
     }
 }
@@ -61,7 +79,12 @@ pub enum Reply {
     Unchanged {
         unchanged: bool,
     },
+    Trust {
+        trusted: bool,
+    },
     List {
+        trusted: bool,
+        offers: std::collections::BTreeMap<String, Offer>,
         #[serde(flatten)]
         listing: Listing,
         platform: &'static str,
@@ -80,6 +103,13 @@ pub enum Reply {
     Uninstall {
         revision: Option<String>,
     },
+}
+
+#[derive(Debug, Serialize)]
+pub struct Offer {
+    revision: String,
+    suggested: bool,
+    deferred: bool,
 }
 
 fn retry_inventory_admission<T>(prepare: impl FnMut() -> Result<T, String>) -> Result<T, String> {
@@ -165,6 +195,27 @@ pub(super) fn dispatch(
                     .map(Reply::Load)
             }
         }
+        Request::Trust { trusted, deferred } => {
+            use situate_core::plugins::device_setup;
+            if deferred.len() > 128 {
+                return Err("native.plugins.tooLarge".into());
+            }
+            for package in deferred {
+                device_setup::defer(root, &package)?;
+            }
+            if let Some(value) = trusted {
+                device_setup::set_trusted(root, value)?;
+            }
+            Ok(Reply::Trust {
+                trusted: device_setup::trusted(root)?,
+            })
+        }
+        Request::Adopt {
+            package,
+            automatic,
+            expected_revision,
+        } => runtime::adopt(root, &package, automatic, &expected_revision)
+            .map(|revision| Reply::SetEnabled { revision }),
         Request::Check { plugin_id } => {
             runtime::check_enabled(root, &plugin_id).map(|_| Reply::Check { enabled: true })
         }
@@ -194,7 +245,28 @@ pub(super) fn listing_or_prepare(
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", test))]
 fn listing_reply(root: &std::path::Path, listing: Listing) -> Reply {
+    use situate_core::plugins::device_setup;
+    let offers = listing
+        .plugins
+        .iter()
+        .filter_map(|plugin| {
+            let package = device_setup::offer(root, plugin)?;
+            let manifest = plugin.manifest.as_ref()?;
+            let deferred = device_setup::deferred(root, manifest).unwrap_or(true);
+            let suggested = device_setup::suggested(root, &package).unwrap_or(false);
+            Some((
+                plugin.id.clone(),
+                Offer {
+                    revision: package.revision,
+                    suggested,
+                    deferred,
+                },
+            ))
+        })
+        .collect();
     Reply::List {
+        offers,
+        trusted: device_setup::trusted(root).unwrap_or(false),
         bundled_gmail_available: crate::gmail::installation::bundled_platform_override(
             crate::gmail::Connection::Gmail,
             root,
@@ -375,6 +447,9 @@ pub async fn plugin_runtime(
             }
             let execute = |root: &std::path::Path| {
                 let recovery = match &request {
+                    Request::Adopt { .. } | Request::Trust { .. } => {
+                        crate::plugin_recovery::plugin_recovery_mode(tauri::Manager::state(&app))
+                    }
                     Request::Load { plugin_id, .. } | Request::Check { plugin_id } => {
                         crate::plugin_recovery::blocked(&app, &scope, plugin_id)
                     }
@@ -568,10 +643,55 @@ mod tests {
     }
 
     #[test]
+    fn setup_admits_only_the_reviewed_revision_and_persists_local_consent() {
+        use situate_core::plugins::{device_activation::DeviceActivation, device_setup, sources};
+        let profile = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = workspace.path();
+        std::fs::create_dir(root.join(".situate")).unwrap();
+        let _owner = DeviceActivation::prepare(root, profile.path()).unwrap();
+        sources::create(root, "sample").unwrap();
+        sources::write(root,"sample","plugin.json",r#"{"schemaVersion":3,"id":"sample","name":"Sample","description":"Example","skills":["SKILL.md"]}"#,None).unwrap();
+        sources::write(root, "sample", "SKILL.md", "Example", None).unwrap();
+        let package = sources::capture(root, "sample").unwrap();
+        device_setup::share_selection(root, &package).unwrap();
+        let call = |value| -> Result<serde_json::Value, String> {
+            let request = serde_json::from_value(value).unwrap();
+            Ok(serde_json::to_value(dispatch(root, false, request)?).unwrap())
+        };
+        let list = || call(json!({"operation":"list"})).unwrap();
+        let first = list();
+        assert_eq!(first["offers"]["sample"]["revision"], package.revision);
+        assert_eq!(first["offers"]["sample"]["suggested"], true);
+        assert_eq!(first["trusted"], false);
+        let adopt = json!({"operation":"adopt","package":package,"automatic":true,"expectedRevision":first["revision"]});
+        assert!(call(adopt.clone()).is_err());
+        call(json!({"operation":"trust","trusted":true,"deferred":[]})).unwrap();
+        call(adopt).unwrap();
+        let result = list();
+        assert_eq!(result["plugins"][0]["enabled"], true);
+        assert_eq!(result["plugins"][0]["revision"], package.revision);
+        assert_eq!(result["offers"], json!({}));
+    }
+
+    #[test]
     fn recovery_denies_sources_and_enabling_before_filesystem_access() {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let missing = root.path().join("missing");
         for request in [
+            Request::Trust {
+                trusted: Some(true),
+                deferred: vec![],
+            },
+            Request::Adopt {
+                package: situate_core::plugins::sources::PackageRevision {
+                    plugin_id: "sample".into(),
+                    incarnation: None,
+                    revision: "stale".into(),
+                },
+                automatic: true,
+                expected_revision: "stale".into(),
+            },
             Request::Load {
                 plugin_id: "sample".into(),
                 revision: None,

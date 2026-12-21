@@ -172,6 +172,20 @@ test("waits for lazy runtime initialization then renders icon-free cards includi
   expect(wrapper.get('[data-plugin-id="broken"] h3').text()).toBe("broken");
   expect(wrapper.find(".plugin-card-artwork").exists()).toBe(false);
 });
+test("reviews an unactivated draft instead of enabling the current working source", async () => {
+  const draft = plugin("draft", false);
+  draft.activationPending = true;
+  draft.offer = { revision: "snapshot", suggested: false };
+  const fixture = setup([draft]);
+  const wrapper = fixture.render();
+  const onSetup = vi.fn();
+  await wrapper.setProps({ onSetup });
+  await flushPromises();
+  await action(wrapper, "enable").trigger("click");
+  expect(onSetup).toHaveBeenCalledExactlyOnceWith("draft");
+  expect(fixture.runtime.setEnabled).not.toHaveBeenCalled();
+});
+
 test.each(["inventory", "activation"] as const)(
   "shows a minimum version from %s in the error dialog only after Enable",
   async (source) => {

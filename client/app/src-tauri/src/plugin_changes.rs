@@ -630,6 +630,11 @@ async fn request_inner(
                     let mut outcome=json!({"publication":publication,"plugins":s.publish,"activated":publication.status == publication::PublicationStatus::Published});
                     s.passed=false;
                     if outcome["activated"] == true {
+                        for package in &s.publish {
+                            if situate_core::plugins::device_setup::share_selection(&root, package).is_err() {
+                                outcome["followUpError"]=json!("plugins.activationFollowUpFailed");
+                            }
+                        }
                         if crate::plugin_scheduling::remember_activation(&app, &root, &s.publish).is_err() {
                             outcome["followUpError"]=json!("plugins.activationFollowUpFailed");
                         }

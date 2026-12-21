@@ -356,11 +356,19 @@ pub fn smoke_plugin_check_prepare(
             write_source(&root, PLUGIN, "SKILL.md", "Count synthetic interactions.")?;
             fs::write(root.join("check-retained.txt"), "original workspace")
                 .map_err(|e| e.to_string())?;
-            for area in ["config", "data"] {
-                let dir = root.join(".situate/plugins").join(PLUGIN).join(area);
-                fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                fs::write(dir.join("retained.txt"), format!("original {area}"))
-                    .map_err(|e| e.to_string())?;
+            use situate_core::plugins::storage::{self, Area};
+            for (area, text) in [
+                (Area::Config, "original config"),
+                (Area::Data, "original data"),
+            ] {
+                if storage::read_optional(&root, PLUGIN, area, "retained.txt")?.is_none()
+                    && !matches!(
+                        storage::write(&root, PLUGIN, area, "retained.txt", text, None)?,
+                        situate_core::content::SaveOutcome::Saved { .. }
+                    )
+                {
+                    return Err("Could not initialize retained plugin data".into());
+                }
             }
             let before = situate_core::plugins::runtime::list(&root)?;
             situate_core::plugins::runtime::set_enabled(

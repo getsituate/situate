@@ -64,13 +64,16 @@ const emit = defineEmits<{
             ? t("native.plugins.requiresAppVersion", {
                 version: plugin.requiredAppVersion,
               })
-            : plugin.status === "loaded"
-              ? t("pluginManagement.enabled")
-              : plugin.status === "failed"
-                ? t("pluginManagement.failed")
-                : plugin.status === "suppressed"
-                  ? t("pluginManagement.suppressed")
-                  : t("pluginManagement.disabled")
+            : plugin.deviceSetupRequired ||
+                plugin.blockedBy?.reason === "platform"
+              ? t("pluginManagement.needsSetup")
+              : plugin.status === "loaded"
+                ? t("pluginManagement.enabled")
+                : plugin.status === "failed"
+                  ? t("pluginManagement.failed")
+                  : plugin.status === "suppressed"
+                    ? t("pluginManagement.suppressed")
+                    : t("pluginManagement.disabled")
         }}</span
       >
     </div>
@@ -112,6 +115,9 @@ const emit = defineEmits<{
       @uninstall="emit('uninstall')"
       :enabled="plugin.enabled"
       :can-enable="canEnable"
+      :needs-setup="
+        plugin.deviceSetupRequired || plugin.blockedBy?.reason === 'platform'
+      "
       :has-settings="!!plugin.settingsId"
       :can-open-settings="!!pluginSettingsId(plugin)"
       :busy="busy"
