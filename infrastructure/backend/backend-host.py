@@ -49,12 +49,14 @@ def main(args):
             action, volume = args
             if action == "check":
                 rollout.check(volume)
+            elif action == "open-public":
+                rollout.open_public(volume)
             elif action == "stop":
                 rt.mounted(volume)
                 state = rollout.read("settled")
                 rollout.save(state, "stopping")
                 rollout.close()
-                rt.Stack(state["current"]["image_id"]).compose("stop", "gateway", "backend")
+                rt.Stack(state["current"]).compose("stop", "gateway", "backend")
                 rollout.check_stopped(state, rt.binding(volume))
                 rollout.save(state, "stopped")
             elif action == "boot":

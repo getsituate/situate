@@ -2,7 +2,7 @@
 = ADR-0038: Isolate the internal backend on the hosting VM
 :lang: en
 
-Status:: Accepted for internal testing; extends the volume handoff in <<adr-0027>>.
+Status:: Accepted for internal testing; extends the volume handoff in <<adr-0027>>. See <<adr-0039>> for public access and registration.
 Date:: 2026-12-20
 
 == Context

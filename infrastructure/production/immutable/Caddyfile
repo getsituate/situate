@@ -4,6 +4,8 @@
 	persist_config off
 }
 
+import sync.caddy
+
 www.getsituate.com, reboot.getsituate.com {
 	redir https://getsituate.com{uri} permanent
 }

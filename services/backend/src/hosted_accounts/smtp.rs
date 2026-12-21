@@ -72,6 +72,10 @@ pub struct HostedSmtp {
 }
 
 impl MailDelivery for HostedSmtp {
+    fn allows_recipient(&self, email: &str) -> bool {
+        address(email).is_some()
+    }
+
     fn deliver(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
         self.send(email, code.expose(), CodeEmail::SignIn)
     }

@@ -77,7 +77,7 @@ main() {
   install -d -m 0700 /srv/situate-backend
   install -m 0755 "$backend/backend-host.py" "$install_dir/"
   install -m 0644 "$backend/"{preflight.py,backup.py} "$install_dir/"
-  install -m 0644 "$backend/host/"{compose.yaml,Caddyfile,rollout.py,runtime.py} "$install_dir/host/"
+  install -m 0644 "$backend/host/"{compose.yaml,Caddyfile,sync.caddy,rollout.py,runtime.py} "$install_dir/host/"
   install -m 0644 "$here/../../../services/backend/src/catalog.sql" "$install_dir/host/"
   install -m 0644 "$backend/host/"{situate-backend-health.timer,situate-backend-health.service} /etc/systemd/system/
   install -m 0644 "$backend/"{situate-backup.timer,situate-backup.service,situate-backup-alert.service} /etc/systemd/system/

@@ -1,4 +1,4 @@
-"""Exercise a local Linux backend image behind the private gateway, without external mail."""
+"""Exercise a local Linux backend image through the public and private gateways, without external mail."""
 
 import argparse
 import base64
@@ -30,7 +30,11 @@ COMPOSE = {
     "template": ["config", "--format", "json", "--no-interpolate"],
     "render": ["config", "--format", "json"],
     "stop": ["stop", "gateway", "backend"],
-    "dependencies": [*UP, "postgres", "mailpit"],
+    "dependencies": ["up", "--wait", "--wait-timeout", "90", "--pull", "never", "--no-build",
+                     "postgres", "mailpit", "edge"],
+    "socket-mode": ["exec", "-T", "gateway", "stat", "-c", "%u:%a", "/run/sync/api.sock"],
+    "edge-port": ["port", "edge", "9443"],
+    "edge-ca": ["exec", "-T", "edge", "cat", "/data/caddy/pki/authorities/local/root.crt"],
     "start": [*UP, "--no-deps", "backend", "gateway"],
     "backend-id": ["ps", "--quiet", "--no-trunc", "backend"],
     "postgres-id": ["ps", "--quiet", "--no-trunc", "postgres"],
@@ -72,7 +76,7 @@ def fixtures(directory):
     (directory / "auth").write_text(f"smoke:{password}\n")
     hosted = directory / "hosted.json"
     hosted.write_text(json.dumps({
-        "trusted_peer": GATEWAY_IP, "allowed_emails": [EMAIL],
+        "trusted_peer": GATEWAY_IP, "allowed_emails": "all",
         "smtp": {"host": "mailpit", "port": 1025, "sender": SENDER,
                  "username": "smoke", "password": password,
                  "ca_der_base64": base64.b64encode(ca).decode()},
@@ -91,6 +95,22 @@ def mailpit(directory):
         "command": ["--smtp-require-tls", "--smtp-tls-cert", "/smtp.pem",
                     "--smtp-tls-key", "/smtp.key", "--smtp-auth-file", "/auth"],
         "volumes": [f"{directory / name}:/{name}:ro" for name in ("auth", "smtp.key", "smtp.pem")],
+    }
+
+
+def public_edge(directory, image):
+    # Exercise the production handlers on loopback with a disposable trust anchor.
+    routes = (HOST / "sync.caddy").read_text()
+    site = "https://sync.getsituate.com {"
+    require(routes.count(site) == 1, "Missing public HTTPS site.")
+    edge = directory / "edge.caddy"
+    edge.write_text("{\n admin off\n auto_https disable_redirects\n skip_install_trust\n"
+                    " default_sni 127.0.0.1\n}\n" +
+                    routes.replace(site, "https://127.0.0.1:9443 {\n tls internal"))
+    edge.chmod(0o644)
+    return {
+        "image": image, "pull_policy": "never", "ports": ["127.0.0.1::9443"],
+        "volumes": ["./edge.caddy:/etc/caddy/Caddyfile:ro", "socket:/run/sync:ro", "edge-tls:/data"],
     }
 
 
@@ -145,8 +165,9 @@ class Stack:
         caddyfile.write_bytes((HOST / "Caddyfile").read_bytes())
         caddyfile.chmod(0o644)
         gateway["volumes"] = ["./Caddyfile:/etc/caddy/Caddyfile:ro", "tls:/data",
-                              f"{self.directory}/gate:/gate:ro"]
-        config["volumes"] = {"pgdata": {}, "tls": {}}
+                              f"{self.directory}/gate:/gate:ro", "socket:/run/sync"]
+        config["volumes"] = {"pgdata": {}, "tls": {}, "socket": {}, "edge-tls": {}}
+        services["edge"] = public_edge(self.directory, gateway["image"])
         config["networks"]["smtp"]["internal"] = True
         services["mailpit"] = mailpit(self.directory)
         for name in DEPENDENCIES:
@@ -164,6 +185,8 @@ class Stack:
     def replace(self, image):
         identity = self.docker("image", image)
         require(identity == "linux:" + image, "Expected the reviewed local Linux image.")
+        (self.directory / "gate/public").unlink()
+        self.request("/v1/sync/events", expected=503)
         (self.directory / "gate/admitted").unlink()
         config = json.loads(self.file.read_text())
         config["services"]["backend"]["image"] = image
@@ -232,11 +255,22 @@ class Stack:
         (self.directory / "gate/admitted").touch()
         self.request("/readyz")
         self.request("/healthz", expected=403)
-        self.request("/v1/sync/events", expected=401)
+        require(self.docker("socket-mode") == "0:600", "Unexpected public socket permissions.")
+        address = self.docker("edge-port")
+        require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address), "Expected a loopback test edge.")
+        self.port = int(address.split(":")[1])
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.context.load_verify_locations(cadata=self.docker("edge-ca"))
+        self.account("email-code", {"email": EMAIL}, 503)
+        (self.directory / "gate/public").touch()
+        for path in ("/healthz", "/readyz", "/v1/local/mail"):
+            self.request(path, headers={"X-Situate-Probe": self.env["PROBE_KEY"]}, expected=404)
+        self.request("/v1/sync/events", headers={"X-Situate-Source": "invalid"}, expected=401)
+        for _ in range(2):
+            self.account("email-code", {"email": "invalid"}, 403)
 
     def sign_in(self):
         self.admit()
-        self.account("email-code", {"email": "denied@example.test"}, 403)
         require(self.inbox("messages")["total"] == 0, "A denied request sent mail.")
         challenge = self.account("email-code", {"email": EMAIL})["challengeId"]
         for _ in range(10):
@@ -255,6 +289,14 @@ class Stack:
         bearer = self.account("confirm-creation", {**device, "ticket": verified["ticket"]})["bearer"]
         require(matches(bearer, HEX_256), "Unexpected session credential.")
         return {"Authorization": "Bearer " + bearer}
+
+    def source_budget(self):
+        # Both malformed requests and the three sign-in calls spend source attempts.
+        for index in range(6, 62):
+            source = f"192.0.2.{index}"
+            self.request("/v1/account/sessions", b"",
+                         {"X-Situate-Source": source, "X-Forwarded-For": source},
+                         expected=401 if index <= 60 else 429)
 
     def identity(self, namespace, session):
         envelope = bytes.fromhex("8401835820" + namespace + "f6f61834")
@@ -289,6 +331,7 @@ def main():
         try:
             namespace = stack.start(initialize=True)
             session = stack.sign_in()
+            stack.source_budget()
             identity = stack.identity(namespace, session)
             for image in images:
                 stack.replace(image)

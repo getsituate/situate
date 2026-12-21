@@ -23,7 +23,7 @@ def fixtures(work, run):
     tls = root / 'tls/caddy'
     (tls / 'acme/rehearsal').mkdir(parents=True)
     (tls / 'acme/rehearsal/test-account').touch()
-    for domain in (APEX, f'www.{APEX}', f'reboot.{APEX}'):
+    for domain in (APEX, f'www.{APEX}', f'reboot.{APEX}', f'sync.{APEX}'):
         directory = tls / 'certificates/acme-v02.api.letsencrypt.org-directory' / domain
         directory.mkdir(parents=True)
         csr = work / 'lab.csr'

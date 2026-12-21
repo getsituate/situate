@@ -94,10 +94,49 @@ class RolloutTest(unittest.TestCase):
         self.assertEqual(self.stack.start.call_args_list[1].kwargs, {})
         self.backup.assert_called_once_with(self.db["namespace"])
         self.assertTrue(rollout.OPEN.exists())
+        self.assertFalse((self.root / "public").exists())
         self.assertEqual(rollout.read("settled")["current"]["target"]["database_oid"], "1004")
         with self.assertRaises(Refusal):
             rollout.deploy(self.req, self.volume)
         self.cache.assert_called_once()
+
+    def test_public_activation_checks_backup_and_preserves_the_gate_on_replacement(self):
+        marker = self.root / "public"
+        self.assertFalse(marker.exists())
+        with patch.object(rt, "run"), patch.object(rt, "public_probe") as probe, \
+                patch.object(rollout, "monitor", side_effect=Refusal("missing backup")), \
+                self.assertRaisesRegex(Refusal, "missing backup"):
+            rollout.open_public(self.volume)
+        self.assertFalse(marker.exists())
+        probe.assert_not_called()
+        self.stack.observe.side_effect = [(self.state["current"]["container_id"], self.db)] * 2 + [
+            (self.new_cid, self.db)]
+        with patch.object(rt, "run"), patch.object(rt, "public_probe") as probe, patch.object(rollout, "monitor"):
+            rollout.open_public(self.volume)
+            self.assertEqual([call.args for call in probe.call_args_list], [("503",), ("401",)])
+            self.assertTrue(marker.exists())
+            self.stack.compose.side_effect = lambda *args: self.assertFalse(marker.exists())
+            rollout.deploy(self.req, self.volume)
+            self.assertTrue(marker.is_file())
+            rollout.close()
+            self.assertFalse(marker.exists())
+
+    def test_public_probe_failure_closes_both_routes_and_blocks_updates(self):
+        with patch.object(rt, "public_probe", side_effect=[None, Refusal("wrong route")]), \
+                self.assertRaisesRegex(Refusal, "wrong route"):
+            rollout.publish(dict(self.state, public=True))
+        self.assertFalse((self.root / "public").exists())
+        self.assertFalse(rollout.OPEN.exists())
+        with self.assertRaisesRegex(Refusal, "unresolved"):
+            rollout.inspect(self.volume, "rollout")
+
+    def test_failed_certificate_check_preserves_the_unpublished_state(self):
+        with patch.object(rt, "run"), patch.object(rt, "public_probe", side_effect=Refusal("TLS")), \
+                patch.object(rollout, "monitor"), self.assertRaisesRegex(Refusal, "TLS"):
+            rollout.open_public(self.volume)
+        self.assertNotIn("public", rollout.read("settled"))
+        self.assertFalse((self.root / "public").exists())
+        self.assertTrue(rollout.OPEN.is_file())
 
     def test_bootstrap_refuses_retained_database(self):
         self.req.update(action="bootstrap", target=self.target, expected={"target": self.target})
@@ -315,9 +354,59 @@ class RuntimeTest(unittest.TestCase):
                 self.assertEqual(json.loads(path.read_bytes()), invalid)
             path.write_text(json.dumps(keys))
             for image in ("1", "2"):
-                env = rt.Stack("sha256:" + image * 64).env
+                env = rt.Stack({"image_id": "sha256:" + image * 64,
+                                "image_ref": deploy.pf.IMAGE + "@sha256:" + "f" * 64}).env
                 self.assertEqual(rollout.take(env, keys), keys)
             self.assertEqual(json.loads(path.read_bytes()), keys)
+
+    def test_image_store_identity_preserves_the_qualified_config_tag(self):
+        req, _ = request()
+        record = req["review"]["qualification"]
+        ref, config = record["image_ref"], record["image_id"]
+        tag = "situate-backend-verified:" + config[7:]
+        with patch.object(rt, "runtime_keys", return_value={}):
+            stack = rt.Stack(record)
+        self.assertEqual(stack.env["BACKEND_ID"], config[7:])
+        for identity in (config, deploy.pf.image_digest(ref)):
+            with self.subTest(identity=identity), patch.object(rt, "run", return_value=identity + " linux/amd64") as run:
+                self.assertEqual(rt.cache_image(ref, config), rt.ROOT / "candidate.tar")
+                self.assertEqual(stack.engine_id(), identity)
+                self.assertEqual(run.call_args.args[-1], tag)
+                self.assertIn(("docker", "tag", ref, tag), [call.args for call in run.call_args_list])
+
+    def test_wrong_digest_architecture_or_changed_tag_cannot_be_archived(self):
+        req, _ = request()
+        record = req["review"]["qualification"]
+        ref, config = record["image_ref"], record["image_id"]
+        manifest = deploy.pf.image_digest(ref)
+        valid = manifest + " linux/amd64"
+        for pulled, tagged in [
+            ("sha256:" + "0" * 64 + " linux/amd64", valid),
+            (manifest + " linux/arm64", valid),
+            (valid, config + " linux/amd64"),
+            (valid, "sha256:" + "0" * 64 + " linux/amd64"),
+        ]:
+            with patch.object(rt, "run", side_effect=["", pulled, "", tagged]) as run, self.assertRaises(Refusal):
+                rt.cache_image(ref, config)
+            self.assertFalse(any("save" in call.args for call in run.call_args_list))
+
+    def test_only_the_gateway_can_write_to_the_shared_socket_directory(self):
+        def mount(source, destination, writable=False):
+            return dict(Type="bind", Source=str(source), Destination=destination, RW=writable)
+
+        edge = dict(Image="caddy", Mounts=[mount(rt.HERE / "sync.caddy", "/etc/caddy/sync.caddy"),
+                                          mount(rt.SOCKET.parent, "/run/sync")])
+        gateway = dict(Image="caddy", Mounts=[mount(rt.SOCKET.parent, "/run/sync", True),
+                                             mount(rt.GATE, "/gate")])
+        with patch.object(rt, "container", return_value=edge), patch.object(Path, "is_socket", return_value=True), \
+                patch.object(Path, "stat", return_value=Mock(st_uid=0, st_mode=0o600)):
+            rt.verify_edge(gateway)
+            for service in (edge, gateway):
+                for mountpoint in service["Mounts"]:
+                    with patch.dict(mountpoint, RW=not mountpoint["RW"]), self.assertRaisesRegex(Refusal, "mount"):
+                        rt.verify_edge(gateway)
+            with patch.dict(edge, Image="other"), self.assertRaisesRegex(Refusal, "proxy"):
+                rt.verify_edge(gateway)
 
     def test_checks_gateway_route_and_both_pinned_image_ids(self):
         pg = {"Image": "pg"}
