@@ -173,7 +173,11 @@ test("PR planning excludes declarations merged into main after the event base", 
   writeFileSync(
     event,
     JSON.stringify({
-      pull_request: { base: { sha: base }, head: { sha: alpha } },
+      pull_request: {
+        user: { login: "dependabot[bot]" },
+        base: { sha: base },
+        head: { sha: alpha, repo: { full_name: "getsituate/situate" } },
+      },
     }),
   );
   let plannedBase;
@@ -190,6 +194,7 @@ test("PR planning excludes declarations merged into main after the event base", 
       plannedBase = args[args.indexOf("--base") + 1];
       assert.equal(args[args.indexOf("--source") + 1], source);
       assert.equal(args[args.indexOf("--declaration-head") + 1], alpha);
+      assert.equal(args[args.indexOf("--dependabot-head") + 1], alpha);
       return JSON.stringify({
         schemaVersion: 1,
         source,
@@ -209,6 +214,46 @@ test("PR planning excludes declarations merged into main after the event base", 
   assert.deepEqual(
     declarations.fragments.map(({ id }) => id),
     ["alpha"],
+  );
+});
+
+test("Dependabot exemptions apply only to dependency-only heads", async (t) => {
+  const { root, git, base } = declarationFixture(t);
+  const review = (source, dependabotHeads, heads = [source]) =>
+    validateDeclarations(root, { source, base, heads, dependabotHeads });
+  function commit(...files) {
+    for (const file of files) writeFileSync(join(root, file), "{}");
+    git("add", ".");
+    git("commit", "-qm", "test: update dependencies");
+    return git("rev-parse", "HEAD");
+  }
+  mkdirSync(join(root, "requirements"), { recursive: true });
+  const npm = commit(
+    "client/package.json",
+    "client/package-lock.json",
+    "requirements/package.json",
+    "requirements/package-lock.json",
+  );
+  const missing = /Client changes require a new declaration/;
+  await assert.rejects(review(npm, []), missing);
+  assert.deepEqual((await review(npm, [npm])).fragments, []);
+
+  const mixed = commit("notes.md");
+  await assert.rejects(review(mixed, [mixed]), missing);
+  git("checkout", "-qb", "rust", base);
+  const cargo = commit("client/Cargo.toml", "client/Cargo.lock");
+  assert.deepEqual((await review(cargo, [cargo])).fragments, []);
+  mkdirSync(join(root, "client/app"), { recursive: true });
+  const code = commit("client/app/index.ts");
+  await assert.rejects(review(code, [code]), missing);
+
+  git("checkout", "-qb", "queue", cargo);
+  git("merge", "--no-ff", npm, "-m", "test: integrate updates");
+  const source = git("rev-parse", "HEAD");
+  await assert.rejects(review(source, [npm], [npm, cargo]), missing);
+  assert.deepEqual(
+    (await review(source, [npm, cargo], [npm, cargo])).fragments,
+    [],
   );
 });
 

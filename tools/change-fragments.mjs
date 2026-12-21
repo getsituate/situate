@@ -140,12 +140,22 @@ function isLegacyUpgrade(root, base, head, file, before, after) {
   );
 }
 
+function isDependencyFile(file) {
+  return (
+    /^(?:client\/|requirements\/)?package(?:-lock)?\.json$/u.test(file) ||
+    /^client\/(?:app|workshop|packages\/[^/]+)\/package\.json$/u.test(file) ||
+    /^(?:client|tools\/dev-tui)\/Cargo\.(?:toml|lock)$/u.test(file) ||
+    /^client\/(?:app\/src-tauri|crates\/[^/]+)\/Cargo\.toml$/u.test(file)
+  );
+}
+
 export function validateFragmentRange(
   root,
   {
     base,
     head,
     requireForClientChanges = true,
+    dependabot = false,
     allowLegacyFragments = false,
     allowMigrationMetadata = false,
   } = {},
@@ -222,7 +232,7 @@ export function validateFragmentRange(
       };
     });
   if (!fragments.length && requireForClientChanges) {
-    const clientChange = git(root, [
+    const files = git(root, [
       "diff",
       "--name-only",
       "--no-renames",
@@ -232,9 +242,10 @@ export function validateFragmentRange(
       "--",
     ])
       .split("\0")
-      .find(requiresChangelog);
+      .filter(Boolean);
+    const clientChange = files.find(requiresChangelog);
     assert(
-      !clientChange,
+      !clientChange || (dependabot && files.every(isDependencyFile)),
       `Client changes require a new declaration in changes/ (changed input: ${JSON.stringify(clientChange)})`,
     );
   }

@@ -296,6 +296,27 @@ const pullRequest = (number, overrides = {}) => ({
   ...overrides,
 });
 
+test("only same-repository Dependabot PRs identify a dependency update head", () => {
+  const local = environment.GITHUB_REPOSITORY;
+  for (const [login, repo, expected] of [
+    ["dependabot[bot]", local, [source]],
+    ["dependabot[bot]", "other/situate", undefined],
+    ["contributor", local, undefined],
+  ]) {
+    const selection = eventSelection(
+      { ...environment, GITHUB_EVENT_NAME: "pull_request" },
+      {
+        pull_request: {
+          user: { login },
+          base: { sha: base },
+          head: { sha: source, repo: { full_name: repo } },
+        },
+      },
+    );
+    assert.deepEqual(selection.dependabotHeads, expected);
+  }
+});
+
 test("merge groups resolve complete open-PR membership and fetch exact heads without changing checkout", () => {
   const calls = [];
   let selected;
@@ -303,7 +324,16 @@ test("merge groups resolve complete open-PR membership and fetch exact heads wit
     Array.from({ length: 100 }, (_, index) =>
       pullRequest(index + 1, { state: "closed" }),
     ),
-    [pullRequest(102), pullRequest(101)],
+    [
+      pullRequest(102, {
+        user: { login: "dependabot[bot]" },
+        head: {
+          sha: pullRequest(102).head.sha,
+          repo: { full_name: environment.GITHUB_REPOSITORY },
+        },
+      }),
+      pullRequest(101),
+    ],
   ];
   const heads = resolveMergeGroupHeads(source, environment, (command, args) => {
     calls.push([command, args]);
@@ -316,10 +346,10 @@ test("merge groups resolve complete open-PR membership and fetch exact heads wit
     if (args[0] === "cat-file") return "commit";
     assert.fail("Unexpected Git operation");
   });
-  assert.deepEqual(heads, [
-    pullRequest(101).head.sha,
-    pullRequest(102).head.sha,
-  ]);
+  assert.deepEqual(heads, {
+    declarationHeads: [pullRequest(101).head.sha, pullRequest(102).head.sha],
+    dependabotHeads: [pullRequest(102).head.sha],
+  });
   assert.equal(calls.filter(([command]) => command === "gh").length, 2);
   assert.match(calls[0][1][1], /per_page=100&page=1$/);
   assert.match(calls[1][1][1], /per_page=100&page=2$/);

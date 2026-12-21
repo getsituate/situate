@@ -67,7 +67,10 @@ function assertSource(root, source) {
   );
 }
 
-export async function validateDeclarations(root, { source, base, heads }) {
+export async function validateDeclarations(
+  root,
+  { source, base, heads, dependabotHeads = [] },
+) {
   assert(
     [source, base].every(
       (commit) => typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit),
@@ -90,6 +93,7 @@ export async function validateDeclarations(root, { source, base, heads }) {
     const fragments = validateFragmentRange(root, {
       base: ancestor,
       head,
+      dependabot: dependabotHeads.includes(head),
     });
     for (const { id, sha256 } of fragments) {
       assert(
@@ -239,6 +243,7 @@ export async function planWorkflow(root, workflow, options, adapters = {}) {
     declaration = await validateDeclarations(root, {
       source: options.source,
       base: options.base,
+      dependabotHeads: options.dependabotHeads,
       heads: options.declarationHeads ?? [
         options.declarationHead ?? options.source,
       ],
@@ -964,6 +969,7 @@ export async function main(
           "restore-directory",
         ].map((name) => [name, { type: "string" }]),
       ),
+      "dependabot-head": { type: "string", multiple: true },
       json: { type: "boolean" },
       help: { type: "boolean" },
     },
@@ -996,6 +1002,7 @@ export async function main(
     repository: values.repository,
     releaseId: values["release-id"],
     configuration: values.configuration,
+    dependabotHeads: values["dependabot-head"],
     declarationHead: values["declaration-head"],
     declarationHeads: values["declaration-heads"]
       ? JSON.parse(values["declaration-heads"])
