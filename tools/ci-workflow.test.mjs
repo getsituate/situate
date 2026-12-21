@@ -737,6 +737,10 @@ test("Verify runs selected ARM64 lanes on one runner with independent step resul
       ),
     );
     assert.ok(execution.includes(`lane --workflow verify --lane ${id}`));
+    assert.equal(
+      execution.includes("CARGO_PROFILE_TEST_DEBUG: line-tables-only"),
+      id === "macos-code",
+    );
     assert.doesNotMatch(execution, /continue-on-error/);
   }
   assert.match(

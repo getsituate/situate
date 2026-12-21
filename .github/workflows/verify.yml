@@ -118,6 +118,8 @@ jobs:
         if: ${{ !cancelled() && steps.setup-macos-code.outcome == 'success' }}
         timeout-minutes: 120
         run: node tools/actions-adapter.mjs lane --workflow verify --lane macos-code
+        env:
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
       - id: desktop
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && contains(fromJSON(needs.plan.outputs.lanes), 'macos-native') }}
         run: node tools/actions-adapter.mjs desktop
