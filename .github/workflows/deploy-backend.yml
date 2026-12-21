@@ -8,7 +8,7 @@ on:
       operation:
         type: choice
         required: true
-        options: [rollout, rollback, bootstrap]
+        options: [rollout, rollback, bootstrap, prepare-package]
         default: rollout
 
 permissions: {}
@@ -25,6 +25,7 @@ env:
 jobs:
   inventory:
     if: >-
+      inputs.operation != 'prepare-package' &&
       github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.workflow_sha == github.sha &&
       github.run_attempt == 1 && vars.HOSTING_PRODUCTION_ENABLED == 'true' &&
@@ -93,7 +94,15 @@ jobs:
 
   verify:
     needs: plan
-    if: needs.plan.outputs.needed == 'true' && inputs.operation != 'rollback'
+    if: >-
+      !cancelled() && (
+        (needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' && inputs.operation != 'rollback') ||
+        (needs.plan.result == 'skipped' && github.event_name == 'workflow_dispatch' &&
+         inputs.operation == 'prepare-package' && github.repository == 'getsituate/situate' &&
+         github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
+         github.run_attempt == 1 && vars.BACKEND_PACKAGE_SETUP_SHA == github.sha &&
+         vars.BACKEND_VOLUME_ID == '' && vars.BACKEND_DEPLOY_ENABLED == '')
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -221,7 +230,7 @@ jobs:
             [[ "$PREVIOUS_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
             args+=(--previous "$PREVIOUS_ID")
           else
-            [[ "$BACKEND_ACTION" == bootstrap && -z "$PREVIOUS_ID" ]]
+            [[ ( "$BACKEND_ACTION" == bootstrap || "$BACKEND_ACTION" == prepare-package ) && -z "$PREVIOUS_ID" ]]
           fi
           python3 -B infrastructure/backend/hosted_smoke.py "$image_id" "${args[@]}" | tee "$RUNNER_TEMP/qualification"
           printf 'format=%s\n' "$(tail -n 1 "$RUNNER_TEMP/qualification")" >> "$GITHUB_OUTPUT"
@@ -238,6 +247,7 @@ jobs:
 
   publish:
     needs: verify
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: backend-image-publication
@@ -363,7 +373,8 @@ jobs:
   deploy:
     needs: [inventory, plan, verify, publish]
     if: >-
-      !cancelled() && needs.inventory.result == 'success' && needs.plan.result == 'success' &&
+      !cancelled() && inputs.operation != 'prepare-package' &&
+      needs.inventory.result == 'success' && needs.plan.result == 'success' &&
       needs.plan.outputs.needed == 'true' &&
       ((inputs.operation == 'rollback' && needs.verify.result == 'skipped' && needs.publish.result == 'skipped') ||
        (inputs.operation != 'rollback' && needs.verify.result == 'success' && needs.publish.result == 'success')) &&
