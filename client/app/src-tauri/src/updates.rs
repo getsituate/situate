@@ -63,7 +63,8 @@ mod tests {
         }
         assert_eq!(response["automaticInstall"], true);
         assert_eq!(response["preferenceRevision"], 0);
-        assert_eq!(response.as_object().unwrap().len(), 12);
+        assert_eq!(response["preferenceConfirmed"], true);
+        assert_eq!(response.as_object().unwrap().len(), 13);
     }
 }
 
@@ -89,7 +90,17 @@ pub(crate) struct Snapshot {
     error: Option<String>,
     running_actions: bool,
     automatic_install: bool,
+    preference_confirmed: bool,
     preference_revision: u64,
+}
+#[cfg(any(target_os = "macos", windows))]
+impl Snapshot {
+    fn read_preference(&mut self, cache: &cache::Cache) -> Result<(), String> {
+        let saved = cache.automatic_install();
+        self.preference_confirmed = saved.is_ok();
+        self.automatic_install = saved?;
+        Ok(())
+    }
 }
 pub(crate) struct Updates {
     snapshot: Mutex<Snapshot>,
@@ -120,6 +131,7 @@ impl Updates {
                 error: None,
                 running_actions: false,
                 automatic_install: true,
+                preference_confirmed: true,
                 preference_revision: 0,
             }),
             #[cfg(any(target_os = "macos", windows))]
@@ -220,6 +232,18 @@ pub(crate) fn updates_snapshot<R: tauri::Runtime>(
     snapshot.running_actions = crate::ai::has_running_actions(&app).unwrap_or(true);
     Ok(snapshot)
 }
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn file_activity(app: &tauri::AppHandle) -> Option<impl Drop + '_> {
+    app.try_state::<Updates>()
+        .map(|state| state.inner().returns.file_activity())
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn blocks_quit(app: &tauri::AppHandle) -> bool {
+    app.try_state::<Updates>()
+        .is_some_and(|state| state.preparation.blocks_quit())
+}
+
 pub(crate) fn activity<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     #[cfg(any(target_os = "macos", windows))]
     if let Some(state) = app.try_state::<Updates>() {
@@ -276,10 +300,11 @@ pub(crate) fn updates_set_automatic_install<R: tauri::Runtime>(
         }
         state.returns.interrupt();
         let saved = owner.cache.save_automatic_install(enabled);
-        snapshot.automatic_install = owner.cache.automatic_install().unwrap_or(false);
+        let confirmed = snapshot.read_preference(&owner.cache);
         snapshot.preference_revision += 1;
         let _ = app.emit("updates-changed", &*snapshot);
         saved?;
+        confirmed?;
         Ok(snapshot.clone())
     }
     #[cfg(not(any(target_os = "macos", windows)))]

@@ -30,16 +30,29 @@ pub fn foreground() -> Option<bool> {
     (thread != 0 && pid != 0).then_some(pid == std::process::id())
 }
 
-pub fn recent_input() -> bool {
+pub fn switch_shortcut_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU, VK_TAB};
+    unsafe { GetAsyncKeyState(VK_MENU.into()) < 0 && GetAsyncKeyState(VK_TAB.into()) < 0 }
+}
+
+pub fn activating_click() -> bool {
     use windows_sys::Win32::{
-        System::SystemInformation::GetTickCount,
-        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        Foundation::POINT,
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+            WindowsAndMessaging::{
+                GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, WindowFromPoint,
+            },
+        },
     };
-    let mut info = LASTINPUTINFO {
-        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-        dwTime: 0,
-    };
-    unsafe { GetLastInputInfo(&mut info) != 0 && GetTickCount().wrapping_sub(info.dwTime) < 1000 }
+    let mut point = POINT::default();
+    unsafe {
+        let active = GetForegroundWindow();
+        !active.is_null()
+            && GetAsyncKeyState(VK_LBUTTON.into()) < 0
+            && GetCursorPos(&mut point) != 0
+            && GetAncestor(WindowFromPoint(point), GA_ROOT) == active
+    }
 }
 
 pub fn shutting_down() -> bool {

@@ -22,6 +22,7 @@ beforeEach(() => {
     error: null,
     runningActions: false,
     automaticInstall: true,
+    preferenceConfirmed: true,
     preferenceRevision: 0,
   });
   updateRequestError.value = null;
@@ -40,6 +41,31 @@ it("restores the saved switch and reports a rejected change in the error dialog"
     "Couldn’t save the update setting",
   );
   await wrapper.get(".error-dialog button").trigger("click");
+  wrapper.unmount();
+});
+it("does not mistake an unreadable saved preference for a confirmed opt-out", async () => {
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("native.updates.cacheFailed")
+    .mockResolvedValueOnce({
+      ...updates,
+      preferenceConfirmed: false,
+      preferenceRevision: 1,
+    })
+    .mockResolvedValueOnce({
+      ...updates,
+      automaticInstall: false,
+      preferenceRevision: 2,
+    });
+  const wrapper = mount(UpdateSettings);
+  const toggle = wrapper.get<HTMLInputElement>('[role="switch"]');
+  await toggle.setValue(false);
+  await flushPromises();
+  expect(toggle.element.checked).toBe(true);
+  expect(wrapper.get(".error-dialog").text()).toContain("Couldn’t confirm");
+  await wrapper.get(".error-dialog button:last-child").trigger("click");
+  await flushPromises();
+  expect(toggle.element.checked).toBe(false);
+  expect(wrapper.find(".error-dialog").exists()).toBe(false);
   wrapper.unmount();
 });
 it("retries the requested value after both write and readback fail", async () => {

@@ -72,6 +72,42 @@ describe("update preparation", () => {
     expect(files.cancelQuit).toHaveBeenCalledWith("return");
     expect(lifecycle.quitting).toBe(false);
   });
+  it("resumes an explicit quit after a cancelled return releases its in-flight file preparation", async () => {
+    const { lifecycle, files } = setup(["one"], () => true);
+    let release!: (ready: boolean) => void;
+    vi.mocked(files.prepareRecovery!).mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const preparing = lifecycle.prepareUpdate("return");
+    await vi.waitFor(() =>
+      expect(files.prepareRecovery).toHaveBeenCalledOnce(),
+    );
+    invoke.mockResolvedValueOnce({
+      state: "pending",
+      sequence: 1,
+      workspaceIds: ["one"],
+    });
+    filesRequest.mockResolvedValue({ status: "ok" });
+    const quitting = lifecycle.quit("quit");
+    await vi.waitFor(() =>
+      expect(files.cancelQuit).toHaveBeenCalledWith("return"),
+    );
+    expect(files.prepareQuit).not.toHaveBeenCalled();
+    release(false);
+    await Promise.all([preparing, quitting]);
+    expect(files.prepareQuit).toHaveBeenCalledWith(["one"], "quit");
+    expect(filesRequest).toHaveBeenCalledWith({
+      operation: "quitReady",
+      token: "quit",
+      workspaceId: "one",
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "updates_prepare_ack",
+      expect.anything(),
+    );
+  });
   it.each(["busy", "save", "files", "dialog"])(
     "silently defers on a %s veto during a return",
     async (veto) => {

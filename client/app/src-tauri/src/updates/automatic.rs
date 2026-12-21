@@ -85,6 +85,7 @@ pub(super) fn shutting_down(app: &tauri::AppHandle) -> bool {
 
 pub(super) fn candidate(snapshot: &Snapshot) -> Option<String> {
     if snapshot.supported
+        && snapshot.preference_confirmed
         && snapshot.automatic_install
         && matches!(snapshot.phase, Phase::Ready)
         && snapshot.error.is_none()

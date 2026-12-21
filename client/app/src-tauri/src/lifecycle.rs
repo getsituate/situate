@@ -267,7 +267,8 @@ pub(crate) fn application_menu(
 
 pub fn request_quit(app: &tauri::AppHandle) {
     crate::updates::activity(app);
-    if crate::updates::admission_held(app) {
+    #[cfg(any(target_os = "macos", windows))]
+    if crate::updates::blocks_quit(app) {
         return;
     }
     // File operations can hold workspace leases while waiting for a running process.
@@ -277,9 +278,12 @@ pub fn request_quit(app: &tauri::AppHandle) {
     let quit = app.state::<Quit>();
     let attempt =
         crate::workspaces::with_lifecycle_participants(app, |participants, workspaces| {
+            #[cfg(any(target_os = "macos", windows))]
+            if crate::updates::blocks_quit(app) {
+                return None;
+            }
             let mut pending = quit.pending.lock().ok()?;
             if quit.phase(&pending) != QuitPhase::Idle
-                || crate::updates::admission_held(app)
                 || crate::recovery::any_pending(app)
                 || crate::ai::ensure_quit(app).is_err()
             {

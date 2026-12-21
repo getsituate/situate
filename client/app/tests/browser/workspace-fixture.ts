@@ -1557,6 +1557,7 @@ export async function workspaceFixture(
         error: null,
         runningActions: false,
         automaticInstall: true,
+        preferenceConfirmed: true,
         preferenceRevision: 0,
         ...options.updates,
       };

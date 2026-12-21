@@ -466,6 +466,23 @@ describe("retained file sessions", () => {
     expect(session.selected).toBe("Notes/Two.md");
   });
 
+  it("distinguishes automatic viewer refreshes from an explicit open of the same file", async () => {
+    const { session } = await setup();
+    invoke.mockClear();
+    await pollWorkspace(session);
+    await openFile(session, "Notes/One.md");
+    expect(
+      invoke.mock.calls.map(([request]) => [
+        request.operation,
+        !!request.backgroundRefresh,
+      ]),
+    ).toEqual([
+      ["snapshot", true],
+      ["read", true],
+      ["read", false],
+    ]);
+  });
+
   it("ignores a clean polling read that returns after typing begins", async () => {
     const { session, file } = await setup();
     const response = deferred<FilesReply>();

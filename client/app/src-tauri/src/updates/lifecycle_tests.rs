@@ -20,6 +20,7 @@ fn preparation() -> (Preparation, Arc<Session>, Arc<Session>) {
         installing: false,
         forced: false,
         automatic: false,
+        quit_requested: false,
         stopping: false,
     };
     (
@@ -32,6 +33,27 @@ fn preparation() -> (Preparation, Arc<Session>, Arc<Session>) {
         first,
         second,
     )
+}
+
+#[test]
+fn an_explicit_quit_waits_for_return_cancellation_and_is_delivered_once() {
+    let app = capture_app();
+    let (preparation, first, _) = preparation();
+    {
+        let mut pending = preparation.attempt.lock().unwrap();
+        let attempt = pending.as_mut().unwrap();
+        attempt.automatic = true;
+        attempt.pause("main").unwrap();
+    }
+    assert!(preparation.blocks_quit());
+    assert!(preparation.blocks_quit());
+    assert!(!preparation.take_deferred_quit());
+    preparation.cancel(app.handle(), "update-one").unwrap();
+    assert!(!preparation.held.load(Ordering::Acquire));
+    assert!(!first.detached.load(Ordering::Acquire));
+    assert!(preparation.take_deferred_quit());
+    assert!(!preparation.take_deferred_quit());
+    assert!(!preparation.blocks_quit());
 }
 
 #[test]

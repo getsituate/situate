@@ -25,6 +25,7 @@ export interface UpdateSnapshot {
   error: string | null;
   runningActions: boolean;
   automaticInstall: boolean;
+  preferenceConfirmed: boolean;
   preferenceRevision: number;
 }
 export const updates = shallowReactive<UpdateSnapshot>({
@@ -39,6 +40,7 @@ export const updates = shallowReactive<UpdateSnapshot>({
   error: null,
   runningActions: false,
   automaticInstall: true,
+  preferenceConfirmed: true,
   preferenceRevision: 0,
 });
 export const updateRequestError = shallowRef<unknown>(null);
@@ -63,6 +65,7 @@ function confirmPreference(snapshot: UpdateSnapshot): void {
   if (snapshot.preferenceRevision < updates.preferenceRevision) return;
   updates.preferenceRevision = snapshot.preferenceRevision;
   updates.automaticInstall = snapshot.automaticInstall;
+  updates.preferenceConfirmed = snapshot.preferenceConfirmed;
 }
 
 export async function setAutomaticInstall(enabled: boolean): Promise<void> {
@@ -85,11 +88,10 @@ export async function setAutomaticInstall(enabled: boolean): Promise<void> {
         try {
           confirmPreference(await invoke<UpdateSnapshot>("updates_snapshot"));
         } catch {
-          unconfirmedPreference.value = desired.value;
-          preferenceFailed.value = true;
-          return;
+          return reportUnconfirmed(desired.value);
         }
       }
+      if (!updates.preferenceConfirmed) return reportUnconfirmed(desired.value);
       if (desired.value === target) {
         preferenceFailed.value = updates.automaticInstall !== target;
         return;
@@ -100,14 +102,22 @@ export async function setAutomaticInstall(enabled: boolean): Promise<void> {
   }
 }
 
-function automaticReady(): boolean {
+function reportUnconfirmed(target: boolean): void {
+  unconfirmedPreference.value = target;
+  preferenceFailed.value = true;
+}
+
+const blockers = 'dialog[open], [aria-modal="true"], [data-unsubmitted]';
+
+export function automaticReady(): boolean {
   return (
     updates.supported &&
+    updates.preferenceConfirmed &&
     automaticInstall.value &&
     desired.value === undefined &&
     !preferenceFailed.value &&
     unconfirmedPreference.value === undefined &&
-    !document.querySelector('dialog[open], [aria-modal="true"]')
+    !document.querySelector(blockers)
   );
 }
 
@@ -152,8 +162,7 @@ export function observeReturnActivity(idle: () => boolean): () => void {
               [...change.addedNodes, ...change.removedNodes].some(
                 (node) =>
                   node instanceof Element &&
-                  (node.matches('dialog, [aria-modal="true"]') ||
-                    node.querySelector('dialog, [aria-modal="true"]')),
+                  (node.matches(blockers) || node.querySelector(blockers)),
               ),
           )
         )
@@ -162,7 +171,7 @@ export function observeReturnActivity(idle: () => boolean): () => void {
       observer.observe(document.body, {
         childList: true,
         subtree: true,
-        attributeFilter: ["open", "aria-modal"],
+        attributeFilter: ["open", "aria-modal", "data-unsubmitted"],
       });
       const stopWatching = watch(
         () => idle() && automaticReady(),

@@ -30,6 +30,7 @@ struct Attempt {
     installing: bool,
     forced: bool,
     automatic: bool,
+    quit_requested: bool,
     stopping: bool,
 }
 #[derive(Default)]
@@ -122,6 +123,7 @@ impl Preparation {
                 installing: false,
                 forced,
                 automatic,
+                quit_requested: false,
                 stopping: !automatic,
             });
             Ok(token)
@@ -250,6 +252,27 @@ impl Preparation {
         }
         Ok(false)
     }
+    pub(super) fn blocks_quit(&self) -> bool {
+        let Ok(mut pending) = self.attempt.lock() else {
+            return true;
+        };
+        if !self.held.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Some(attempt) = pending.as_mut().filter(|a| a.automatic && !a.cancelled) {
+            attempt.quit_requested = true;
+        }
+        true
+    }
+
+    pub(super) fn take_deferred_quit(&self) -> bool {
+        self.attempt.lock().is_ok_and(|mut pending| {
+            pending.as_mut().is_some_and(|attempt| {
+                attempt.cancelled && std::mem::take(&mut attempt.quit_requested)
+            })
+        })
+    }
+
     pub fn ready(&self, token: &str) -> Result<bool, String> {
         let pending = self.attempt.lock().map_err(|_| ERROR)?;
         let attempt = pending

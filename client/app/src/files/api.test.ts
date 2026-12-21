@@ -24,6 +24,20 @@ it.each(fixtures.valid)(
   },
 );
 
+it("keeps viewer refresh metadata outside the file request contract", async () => {
+  const request = {
+    operation: "read",
+    workspaceId: "garden",
+    path: "note.md",
+  } as const;
+  vi.mocked(invoke).mockResolvedValueOnce({ status: "deleted" });
+  await filesRequest({ ...request, backgroundRefresh: true });
+  expect(invoke).toHaveBeenCalledWith("files_request", {
+    request,
+    backgroundRefresh: true,
+  });
+});
+
 it.each(fixtures.invalidReplies)(
   "rejects $name at the frontend boundary",
   async ({ operation, reply }) => {

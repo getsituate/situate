@@ -7,7 +7,7 @@ use std::{
     collections::HashSet,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -20,6 +20,7 @@ const PREPARATION: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct Monitor {
     generation: AtomicU64,
+    files: AtomicUsize,
     windows: Mutex<HashSet<String>>,
     interval: Mutex<Interval>,
     staged: Mutex<Option<Arc<Staged>>>,
@@ -30,6 +31,7 @@ pub(super) struct Monitor {
 struct Interval {
     seen_foreground: bool,
     away: Option<(Instant, SystemTime, u64)>,
+    switch: Option<(Instant, u64)>,
 }
 
 impl Interval {
@@ -54,6 +56,12 @@ impl Interval {
         }
     }
 
+    fn switching(&self, now: Instant, generation: u64) -> bool {
+        self.switch.is_some_and(|(last, seen)| {
+            generation == seen && now.saturating_duration_since(last) < Duration::from_millis(400)
+        })
+    }
+
     fn activate(&mut self, now: Instant, wall: SystemTime, generation: u64) -> bool {
         self.seen_foreground = true;
         let eligible = self.continuous(wall, generation)
@@ -65,7 +73,21 @@ impl Interval {
     }
 }
 
+struct FileActivity<'a>(&'a Monitor);
+impl Drop for FileActivity<'_> {
+    fn drop(&mut self) {
+        self.0.interrupt();
+        self.0.files.fetch_sub(1, Ordering::Release);
+    }
+}
+
 impl Monitor {
+    pub(super) fn file_activity(&self) -> impl Drop + '_ {
+        self.files.fetch_add(1, Ordering::AcqRel);
+        self.interrupt();
+        FileActivity(self)
+    }
+
     pub(super) fn interrupt(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
@@ -83,6 +105,9 @@ impl Monitor {
         self.interrupt();
     }
     fn windows_idle(&self, app: &AppHandle) -> bool {
+        if self.files.load(Ordering::Acquire) != 0 {
+            return false;
+        }
         let windows = app.webview_windows();
         !windows.is_empty()
             && self.windows.lock().is_ok_and(|ready| {
@@ -101,23 +126,63 @@ fn foreground() -> Option<bool> {
         .map(|app| app.processIdentifier() == std::process::id() as i32)
 }
 #[cfg(target_os = "macos")]
-fn recent_input() -> bool {
-    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
-    [
-        CGEventType::LeftMouseDown,
-        CGEventType::KeyDown,
-        CGEventType::FlagsChanged,
-    ]
-    .into_iter()
-    .any(|kind| {
-        (0.0..1.0).contains(&CGEventSource::seconds_since_last_event_type(
-            CGEventSourceStateID::CombinedSessionState,
-            kind,
-        ))
-    })
+fn switch_shortcut_down() -> bool {
+    use objc2_core_graphics::{CGEventFlags, CGEventSource, CGEventSourceStateID};
+    const TAB: u16 = 48;
+    let session = CGEventSourceStateID::CombinedSessionState;
+    CGEventSource::flags_state(session).contains(CGEventFlags::MaskCommand)
+        && CGEventSource::key_state(session, TAB)
 }
+
+#[cfg(target_os = "macos")]
+fn activating_click() -> bool {
+    use objc2_app_kit::{NSApplication, NSEvent, NSWindow};
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    NSEvent::pressedMouseButtons() & 1 != 0
+        && NSApplication::sharedApplication(main)
+            .keyWindow()
+            .is_some_and(|window| {
+                window.windowNumber()
+                    == NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                        NSEvent::mouseLocation(),
+                        0,
+                        main,
+                    )
+            })
+}
+
 #[cfg(windows)]
-use situate_host_windows::updater::{foreground, recent_input};
+use situate_host_windows::updater::{activating_click, foreground, switch_shortcut_down};
+
+// The switch shortcut is normally released before the app receives focus.
+// Only check that chord while a prepared package is close to an eligible return.
+pub(super) async fn wait_for_observation(app: &AppHandle) {
+    let period = Duration::from_secs(5);
+    let next = tokio::time::Instant::now() + period;
+    let state = app.state::<Updates>();
+    let monitor = &state.returns;
+    let generation = monitor.generation.load(Ordering::Acquire);
+    let armed = monitor.interval.lock().is_ok_and(|interval| {
+        interval
+            .away
+            .is_some_and(|(start, _, seen)| seen == generation && start.elapsed() >= IDLE - period)
+    }) && monitor.staged.lock().is_ok_and(|staged| staged.is_some());
+    if armed {
+        while tokio::time::Instant::now() < next
+            && generation == monitor.generation.load(Ordering::Acquire)
+        {
+            if switch_shortcut_down()
+                && let Ok(mut interval) = monitor.interval.lock()
+            {
+                interval.switch = Some((Instant::now(), generation));
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }
+    tokio::time::sleep_until(next).await;
+}
 
 async fn agents_idle(app: &AppHandle) -> bool {
     app.state::<crate::ai::conversations::Conversations>()
@@ -143,7 +208,10 @@ pub(super) async fn observe(app: &AppHandle, owner: &Arc<Native>) {
     {
         staged.take();
     }
-    if !snapshot.automatic_install || owner.disabled.load(Ordering::Acquire) {
+    if !snapshot.preference_confirmed
+        || !snapshot.automatic_install
+        || owner.disabled.load(Ordering::Acquire)
+    {
         return;
     }
     let background = foreground() == Some(false);
@@ -211,11 +279,10 @@ pub(crate) fn focus_changed(window: &tauri::Window, focused: bool) {
     let generation = monitor.generation.fetch_add(1, Ordering::AcqRel);
     let now = Instant::now();
     if !focused
-        || !monitor
-            .interval
-            .lock()
-            .is_ok_and(|mut interval| interval.activate(now, SystemTime::now(), generation))
-        || !recent_input()
+        || !monitor.interval.lock().is_ok_and(|mut interval| {
+            interval.activate(now, SystemTime::now(), generation)
+                && (interval.switching(now, generation) || activating_click())
+        })
     {
         return;
     }
@@ -241,7 +308,11 @@ pub(crate) fn focus_changed(window: &tauri::Window, focused: bool) {
             return;
         }
         change.install(&app, &owner, staged).await;
+        let quit = app.state::<Updates>().preparation.take_deferred_quit();
         owner.working.store(false, Ordering::Release);
+        if quit {
+            app.exit(0);
+        }
     });
 }
 
@@ -439,12 +510,41 @@ mod tests {
     }
 
     #[test]
+    fn finishing_overlapping_file_operations_restarts_the_idle_interval() {
+        let monitor = Monitor::default();
+        let first = monitor.file_activity();
+        let second = monitor.file_activity();
+        drop(first);
+        assert_eq!(monitor.files.load(Ordering::Acquire), 1);
+        let mut interval = Interval::default();
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let generation = || monitor.generation.load(Ordering::Acquire);
+        interval.activate(now, wall, generation());
+        interval.observe(now, wall, generation(), true);
+        let elapsed = Duration::from_secs(5);
+        drop(second);
+        assert_eq!(monitor.files.load(Ordering::Acquire), 0);
+        assert!(!interval.continuous(wall + elapsed, generation()));
+    }
+
+    #[test]
     fn only_the_first_return_after_fifteen_minutes_qualifies() {
         let (mut early, now, wall) = away(899);
         assert!(!early.activate(now, wall, 1));
         let (mut interval, now, wall) = away(900);
         assert!(interval.activate(now, wall, 1));
         assert!(!interval.activate(now, wall, 1));
+    }
+
+    #[test]
+    fn incidental_focus_or_an_old_switch_does_not_count_as_a_keyboard_return() {
+        let (mut interval, now, _) = away(900);
+        assert!(!interval.switching(now, 1));
+        interval.switch = Some((now, 1));
+        assert!(interval.switching(now + Duration::from_millis(100), 1));
+        assert!(!interval.switching(now, 2));
+        assert!(!interval.switching(now + Duration::from_secs(1), 1));
     }
 
     #[test]

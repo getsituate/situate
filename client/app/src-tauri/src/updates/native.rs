@@ -237,7 +237,7 @@ pub fn setup(app: &tauri::AppHandle) {
         }
     };
     app.state::<Updates>().change(app, |snapshot| {
-        snapshot.automatic_install = service.cache.automatic_install().unwrap_or(false);
+        let _ = snapshot.read_preference(&service.cache);
     });
     diagnostics::record(app, "setup", None, false);
     *app.state::<Updates>().native.lock().unwrap() = Some(service.clone());
@@ -282,7 +282,7 @@ pub fn setup(app: &tauri::AppHandle) {
         loop {
             service.tick(&app).await;
             super::on_return::observe(&app, &service).await;
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            super::on_return::wait_for_observation(&app).await;
         }
     });
 }

@@ -42,6 +42,7 @@ export class LifecycleCoordinator {
   private readonly recoveryChecking = new Set<string>();
   private readonly finishedRecoveries = new Set<string>();
   private updateToken: string | undefined;
+  private returnFiles: Promise<boolean> | undefined;
   private readonly updateChecking = new Set<string>();
   private readonly updateCancellationFailures = new Set<string>();
   private readonly cancelledUpdates = new Set<string>();
@@ -127,6 +128,10 @@ export class LifecycleCoordinator {
         await this.cancelHostQuit(attempt);
         return;
       }
+      // A pending host quit supersedes a cancelled return even if its event was lost.
+      if (this.updateToken) this.cancelUpdate(this.updateToken);
+      if (this.returnFiles) await this.returnFiles;
+      if (this.attempt !== attempt) return;
       await this.prepareConversationQuit();
       if (this.attempt !== attempt) return;
       const files = this.files();
@@ -310,6 +315,20 @@ export class LifecycleCoordinator {
     if (!completed) this.recoveryCancelled?.(token);
   }
 
+  private async prepareReturnFiles(
+    files: FileParticipant | null,
+    ids: string[],
+    token: string,
+  ) {
+    const pending = files?.prepareRecovery?.(ids, token);
+    this.returnFiles = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.returnFiles === pending) this.returnFiles = undefined;
+    }
+  }
+
   async prepareUpdate(token: string): Promise<void> {
     if (
       this.cancelledUpdates.has(token) ||
@@ -352,7 +371,7 @@ export class LifecycleCoordinator {
       const approved =
         status.workspaceIds.length === 0 ||
         (automatic
-          ? await files?.prepareRecovery?.(status.workspaceIds, token)
+          ? await this.prepareReturnFiles(files, status.workspaceIds, token)
           : await files?.prepareQuit(status.workspaceIds, token));
       if (this.updateToken !== token) return;
       if (!approved) {

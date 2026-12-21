@@ -1,5 +1,22 @@
 use super::*;
 
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn history_and_exports_interrupt_return_idle_but_viewer_refreshes_do_not() {
+    for operation in [Operation::History, Operation::Export, Operation::Save] {
+        assert!(operation.interrupts_idle(true), "{operation:?}");
+    }
+    for operation in [
+        Operation::Snapshot,
+        Operation::Read,
+        Operation::ResolveReference,
+        Operation::Revision,
+    ] {
+        assert!(operation.interrupts_idle(false), "{operation:?}");
+        assert!(!operation.interrupts_idle(true), "{operation:?}");
+    }
+}
+
 #[test]
 fn a_local_read_distinguishes_an_absent_document_from_empty_or_invalid_content() {
     let root = workspace();

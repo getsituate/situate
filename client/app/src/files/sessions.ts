@@ -88,16 +88,23 @@ async function sendRequest(
   session: WorkspaceSession,
   input: DistributiveOmit<FilesRequest, "workspaceId" | "pluginId">,
   diagnostic?: Context,
+  backgroundRefresh = false,
 ): Promise<FilesReply> {
   if (
     session.pluginId &&
     !["snapshot", "read", "openExternal"].includes(input.operation)
   )
     return Promise.reject(new Error("native.files.provider.readOnly"));
+  const refresh =
+    backgroundRefresh ||
+    (input.operation === "snapshot" &&
+      (session.closing || polling.has(session)) &&
+      !input.includeDeleted);
   const payload = {
     ...input,
     workspaceId: session.id,
     ...(session.pluginId ? { pluginId: session.pluginId } : {}),
+    ...(refresh ? { backgroundRefresh: true } : {}),
   };
   const reply = await (diagnostic
     ? filesRequest(payload, diagnostic)
@@ -278,9 +285,16 @@ async function readDocument(
   session: WorkspaceSession,
   path: string,
   reference?: ContentReference,
+  backgroundRefresh = false,
 ): Promise<FileDocument> {
-  if (reference) return resolveReference(session.id, reference, true);
-  const reply = await sendRequest(session, { operation: "read", path });
+  if (reference)
+    return resolveReference(session.id, reference, true, backgroundRefresh);
+  const reply = await sendRequest(
+    session,
+    { operation: "read", path },
+    undefined,
+    backgroundRefresh,
+  );
   if (reply.status === "binary") throw new BinaryFile();
   if (reply.status === "deleted")
     throw new Error("files.thisFileWasDeletedOutsideSituate");
@@ -759,6 +773,7 @@ export async function pollWorkspace(session: WorkspaceSession): Promise<void> {
             session,
             file.path,
             file.reference,
+            true,
           );
           if (file.dirty || file.generation !== generation || !current(session))
             return;

@@ -72,6 +72,7 @@ import FileLifecycle from "./files/FileLifecycle.vue";
 import { LifecycleCoordinator } from "./lifecycle";
 import {
   answerQuitProbe,
+  automaticReady,
   observeReturnActivity,
   initializeUpdates,
   stopUpdatesListeners,
@@ -740,9 +741,7 @@ const lifecycle = new LifecycleCoordinator(
     }
   },
   confirmDiscardDictation,
-  () =>
-    idleForReturn() &&
-    !document.querySelector('dialog[open], [aria-modal="true"]'),
+  () => idleForReturn() && automaticReady(),
 );
 const lifecycleListeners: UnlistenFn[] = [];
 let stopRecoveryLifecycle: (() => void) | undefined;

@@ -78,6 +78,36 @@ fn preference_is_shared_and_rejects_external_installations_and_late_writes() {
 }
 
 #[test]
+fn an_unreadable_preference_cannot_confirm_an_opt_out_or_authorize_an_install() {
+    use super::super::{automatic::candidate, updates_set_automatic_install, updates_snapshot};
+    let app = host();
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Arc::new(Native::new(Cache::open(dir.path().into()).unwrap()));
+    owner.initialized.store(true, Ordering::Release);
+    let state = app.state::<Updates>();
+    *state.native.lock().unwrap() = Some(owner);
+    state.change(app.handle(), |s| {
+        s.supported = true;
+        s.artifact_id = Some("verified".into());
+        s.phase = Phase::Ready;
+    });
+    let path = dir.path().join("automatic-install.json");
+    std::fs::create_dir(&path).unwrap();
+    assert!(updates_set_automatic_install(app.handle().clone(), false).is_err());
+    let snapshot = updates_snapshot(app.handle().clone()).unwrap();
+    assert!(!snapshot.preference_confirmed);
+    assert!(snapshot.automatic_install);
+    assert!(candidate(&snapshot).is_none());
+    std::fs::remove_dir(path).unwrap();
+    let retried = updates_set_automatic_install(app.handle().clone(), false).unwrap();
+    assert!(retried.preference_confirmed);
+    assert!(!retried.automatic_install);
+    state.native.lock().unwrap().take();
+    let reopened = Cache::open(dir.path().into()).unwrap();
+    assert!(!reopened.automatic_install().unwrap());
+}
+
+#[test]
 fn scheduler_reconciles_host_connectivity_without_skipping_server_cooldowns() {
     let mut data = Data {
         verified: None,

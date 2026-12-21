@@ -15,11 +15,13 @@ export async function resolveReference(
   scope: string,
   reference: ContentReference,
   render = false,
+  backgroundRefresh = false,
 ) {
   return (await import("./reference-runtime")).resolveReference(
     scope,
     reference,
     render,
+    backgroundRefresh,
   );
 }
 export async function resolveReferences(

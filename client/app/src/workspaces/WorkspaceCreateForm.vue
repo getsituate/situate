@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
         <h1 id="create-title" tabindex="-1">
           {{ t("workspace.createAWorkspace") }}
         </h1>
-        <form id="workspace-create" @submit.prevent="create">
+        <form id="workspace-create" data-unsubmitted @submit.prevent="create">
           <SituateField
             id="workspace-name"
             class="workspace-name-field"

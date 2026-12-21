@@ -31,6 +31,7 @@ const snapshot: UpdateSnapshot = {
   error: null,
   runningActions: false,
   automaticInstall: true,
+  preferenceConfirmed: true,
   preferenceRevision: 0,
 };
 let changed: (event: { payload: UpdateSnapshot }) => void;
