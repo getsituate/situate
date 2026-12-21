@@ -15,7 +15,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "npm run dev --workspace @situate/client -- --port 0",
+    "dev": "node scripts/dev-web.mjs",
     "design": "npm run design --workspace @situate/workshop",
     "build:design": "npm run build --workspace @situate/workshop",
     "dev:client": "node scripts/desktop-dev.mjs",
