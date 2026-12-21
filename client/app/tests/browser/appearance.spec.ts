@@ -180,6 +180,53 @@ async function themeFixture(
   await openAppearance(page);
 }
 
+test("enabling a synced plugin applies the workspace theme without saving a local fallback", async ({
+  page,
+}) => {
+  const plugin = themePlugin("Cool Paper", { "--situate-text-body": "18px" });
+  await workspaceFixture(page, shellState, {
+    pluginSources: plugin.pluginSources,
+    installedPlugins: plugin.installedPlugins.map((item) => ({
+      ...item,
+      enabled: false,
+      activationPending: true,
+    })),
+    pluginSetup: {
+      offers: { aurora: { revision: "incoming", suggested: true } },
+    },
+    appearance: {
+      accent: "sky",
+      theme: '["aurora","first-installation","paper"]',
+      revision: "synced",
+      writable: true,
+    },
+  });
+  await page.goto("/");
+  const dialog = page.getByRole("dialog", { name: "Plugins on this device" });
+  await expect(
+    dialog.getByRole("checkbox", { name: "Theme Lab" }),
+  ).toBeChecked();
+  const shell = page.locator(".app-shell");
+  await expect(shell).not.toHaveAttribute("data-theme-surface", "");
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-workspace-accent",
+    "sky",
+  );
+  await dialog.getByRole("button", { name: "Enable", exact: true }).click();
+  await expect(shell).toHaveCSS("font-size", "18px");
+  await openAppearance(page);
+  await expect(
+    page.getByRole("radio", { name: /Cool Paper.*Theme Lab/ }),
+  ).toBeChecked();
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "__ipcCalls") as { command: string }[]).some(
+        ({ command }) => command === "appearance_update",
+      ),
+    ),
+  ).toBe(false);
+});
+
 test("a plugin theme can set a separate navigation background", async ({
   page,
 }) => {
@@ -302,7 +349,7 @@ test("plugin themes appear under Theme and can be replaced by a built-in theme @
   await expect(swatch).toHaveCSS("color", "rgb(51, 118, 88)");
   await expect(choices.getByText(/Choose a theme for/)).toHaveCount(0);
   const info = choices.getByRole("button", { name: "About plugin themes" });
-  const deviceNote = page.getByText("Plugin themes apply only on this device.");
+  const deviceNote = page.getByText(/Your theme syncs with this workspace/);
   await expect(deviceNote).not.toBeVisible();
   await visual.capture("appearance.plugin-theme-available");
   await info.click();
@@ -375,7 +422,12 @@ test("plugin themes appear under Theme and can be replaced by a built-in theme @
   await expect(page.locator(".app-shell")).toHaveCSS("font-size", "16px");
   await openAppearance(page);
   await expect(custom).toHaveCount(0);
-  await expect(builtin).toBeChecked();
+  await expect(choices.getByText(/Using Cobalt/)).toBeVisible();
+  await expect(builtin).not.toBeChecked();
+  await visual.capture("appearance.plugin-theme-unavailable");
+  await page.locator(".desktop-sidebar .plugins-action").click();
+  await plugin.getByRole("button", { name: "Enable", exact: true }).click();
+  await expect(page.locator(".app-shell")).toHaveCSS("font-size", "18px");
 });
 
 test("dark theme selects legible brand artwork and restores the default artwork @visual-desktop", async ({
@@ -582,6 +634,34 @@ test.describe("German appearance", () => {
       },
     );
   }
+});
+
+test("a failed local theme import leaves the workspace color editable", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState, {
+    appearance: {
+      accent: "sky",
+      warning: "settings.appearance.themeImportFailed",
+      writable: true,
+      revision: "existing",
+    },
+  });
+  await page.goto("/");
+  await openAppearance(page);
+  const dialog = page.getByRole("dialog", { name: "Review appearance" });
+  await expect(dialog).toContainText("couldn’t read the previous theme");
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("radio", { name: "Sky", exact: true }),
+  ).toBeChecked();
+  const peach = page.getByRole("radio", { name: "Peach", exact: true });
+  await peach.click();
+  await expect(peach).toBeChecked();
+  await page.reload();
+  await openAppearance(page);
+  await expect(dialog).toBeHidden();
+  await expect(peach).toBeChecked();
 });
 
 test("read-only appearance never issues writes", async ({ page }) => {

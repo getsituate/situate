@@ -29,6 +29,8 @@ export const companionAccents = {
 
 export interface AppearanceSnapshot {
   accent: Accent;
+  theme?: string | null;
+  warning?: "settings.appearance.themeImportFailed";
   writable: boolean;
   revision: string | null;
 }
@@ -39,6 +41,11 @@ export function isAppearanceSnapshot(
   return (
     "accent" in value &&
     accents.some((accent) => accent === value.accent) &&
+    (!("theme" in value) ||
+      value.theme === null ||
+      (typeof value.theme === "string" && value.theme.length > 0)) &&
+    (!("warning" in value) ||
+      value.warning === "settings.appearance.themeImportFailed") &&
     "writable" in value &&
     typeof value.writable === "boolean" &&
     "revision" in value &&

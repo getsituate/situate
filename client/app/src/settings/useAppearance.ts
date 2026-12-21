@@ -15,6 +15,7 @@ export function useAppearance(
 ) {
   const snapshot = shallowRef<AppearanceSnapshot | null>(null);
   const accent = ref<Accent>("violet");
+  const theme = ref<string>();
   const loading = ref(false);
   const saving = ref(false);
   const error = ref<MessageKey | "">("");
@@ -22,13 +23,30 @@ export function useAppearance(
   let epoch = 0;
   let loadRequest = 0;
   let stop: UnlistenFn | undefined;
-  let queued: Accent | undefined;
+  let queued: { accent: Accent; theme?: string } | undefined;
   let pending: Promise<boolean> | undefined;
   let pendingReload = false;
 
   function current(generation: number, target: string | null): boolean {
     return alive && generation === epoch && target === scope.value;
   }
+  function apply(value: AppearanceSnapshot) {
+    snapshot.value = value;
+    if (!queued) {
+      accent.value = value.accent;
+      theme.value = value.theme ?? undefined;
+    }
+  }
+
+  async function read(target: string | null): Promise<AppearanceSnapshot> {
+    const value: unknown =
+      target && isTauri()
+        ? await invoke("appearance_snapshot", { scope: target })
+        : { accent: "violet", writable: false, revision: null };
+    if (!isAppearanceSnapshot(value)) throw new Error();
+    return value;
+  }
+
   async function reload(preserveError = false): Promise<void> {
     if (saving.value) {
       pendingReload = true;
@@ -40,14 +58,12 @@ export function useAppearance(
     loading.value = true;
     if (!preserveError) error.value = "";
     try {
-      const value: unknown =
-        target && isTauri()
-          ? await invoke("appearance_snapshot", { scope: target })
-          : { accent: "violet", writable: false, revision: null };
+      const value = await read(target);
       if (!current(generation, target) || request !== loadRequest) return;
-      if (!isAppearanceSnapshot(value)) throw new Error();
-      snapshot.value = value;
-      accent.value = value.accent;
+      if (!value.writable) queued = undefined;
+      apply(value);
+      if (value.warning && !error.value) error.value = value.warning;
+      if (queued && target) startSave(target);
     } catch {
       if (current(generation, target) && request === loadRequest) {
         snapshot.value = null;
@@ -59,6 +75,34 @@ export function useAppearance(
     }
   }
 
+  async function reconcileFailure(
+    target: string,
+    generation: number,
+    failure: unknown,
+  ): Promise<boolean> {
+    if (!current(generation, target)) return false;
+    pendingReload = false;
+    const saved = await read(target).catch(() => null);
+    if (!current(generation, target)) return false;
+    if (!saved) {
+      // A newer choice must wait for a confirmed revision before it can be written.
+      if (snapshot.value) apply(snapshot.value);
+      snapshot.value = null;
+      error.value = "settings.appearance.loadFailed";
+      return false;
+    }
+    if (!saved.writable) queued = undefined;
+    apply(saved);
+    if (queued) return true;
+    error.value =
+      typeof failure === "string" &&
+      failure.startsWith("native.appearance.") &&
+      isMessageKey(failure)
+        ? failure
+        : "settings.appearance.saveFailed";
+    return false;
+  }
+
   async function save(target: string, generation: number): Promise<boolean> {
     saving.value = true;
     error.value = "";
@@ -66,34 +110,26 @@ export function useAppearance(
       while (queued !== undefined && current(generation, target)) {
         const next = queued;
         queued = undefined;
-        if (snapshot.value?.accent === next) continue;
-        const value: unknown = await invoke("appearance_update", {
-          scope: target,
-          accent: next,
-          expectedRevision: snapshot.value?.revision ?? null,
-        });
-        if (!current(generation, target)) return false;
-        if (!isAppearanceSnapshot(value)) throw new Error();
-        snapshot.value = value;
-        if (queued === undefined) accent.value = value.accent;
+        if (
+          snapshot.value?.accent === next.accent &&
+          (snapshot.value.theme ?? undefined) === next.theme
+        )
+          continue;
+        try {
+          const value: unknown = await invoke("appearance_update", {
+            scope: target,
+            ...next,
+            expectedRevision: snapshot.value?.revision ?? null,
+          });
+          if (!current(generation, target)) return false;
+          if (!isAppearanceSnapshot(value)) throw new Error();
+          apply(value);
+        } catch (failure) {
+          if (!(await reconcileFailure(target, generation, failure)))
+            return false;
+        }
       }
       return true;
-    } catch (failure) {
-      if (current(generation, target)) {
-        queued = undefined;
-        accent.value = snapshot.value?.accent ?? "violet";
-        snapshot.value = null;
-        error.value =
-          typeof failure === "string" &&
-          failure.startsWith("native.appearance.") &&
-          isMessageKey(failure)
-            ? failure
-            : "settings.appearance.saveFailed";
-        saving.value = false;
-        pendingReload = false;
-        await reload(true);
-      }
-      return false;
     } finally {
       if (current(generation, target)) {
         saving.value = false;
@@ -105,21 +141,25 @@ export function useAppearance(
     }
   }
 
-  function update(value: Accent): void {
+  function update(value: Accent, key?: string): void {
     const target = scope.value;
     if (!target || !snapshot.value?.writable || loading.value) return;
     accent.value = value;
-    queued = value;
-    if (!saving.value) {
-      const task = save(target, epoch);
-      pending = task;
-      void task.finally(() => {
-        if (pending === task) pending = undefined;
-      });
-    }
+    theme.value = key;
+    queued = { accent: value, theme: key };
+    if (!saving.value) startSave(target);
+  }
+
+  function startSave(target: string) {
+    const task = save(target, epoch);
+    pending = task;
+    void task.finally(() => {
+      if (pending === task) pending = undefined;
+    });
   }
   async function flush(): Promise<void> {
-    if (pending && !(await pending))
+    if (queued && !pending) await reload();
+    if ((pending && !(await pending)) || queued)
       throw error.value || "settings.appearance.saveFailed";
   }
 
@@ -132,6 +172,7 @@ export function useAppearance(
       pendingReload = false;
       snapshot.value = null;
       accent.value = creationAccent?.value ?? "violet";
+      theme.value = undefined;
       saving.value = false;
       void reload();
     },
@@ -178,5 +219,15 @@ export function useAppearance(
     stop?.();
     clearStyle();
   });
-  return { snapshot, accent, loading, saving, error, reload, update, flush };
+  return {
+    snapshot,
+    accent,
+    theme,
+    loading,
+    saving,
+    error,
+    reload,
+    update,
+    flush,
+  };
 }

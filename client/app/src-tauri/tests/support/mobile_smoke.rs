@@ -7,6 +7,7 @@ use tauri::Manager;
 
 const INVALID: &str = "Native iOS smoke isolation is invalid";
 const PLUGIN: &str = "native-ios-worker";
+const LEGACY_THEME: &str = r#"["paper","first-installation","mist"]"#;
 const EFFECT: &str = "Synthetic iOS Worker effect\n";
 const NOTE: &str = "Synthetic native iOS note\n";
 const ATTACHED_TEXT: &str = "Synthetic iOS attachment: retained Unicode 🌍\n";
@@ -395,6 +396,16 @@ pub(crate) fn seed_workspace(
         file.write_all(bytes).map_err(|_| INVALID)?;
         file.sync_all().map_err(|_| INVALID)?;
     }
+    let themes = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| INVALID)?
+        .join("workspace-themes");
+    fs::create_dir_all(&themes).map_err(|_| INVALID)?;
+    crate::agent_e2e::write_private(
+        &themes.join(format!("{}.json", digest(location.id.as_bytes()))),
+        &serde_json::to_vec(&json!({"version":1,"selection":LEGACY_THEME})).map_err(|_| INVALID)?,
+    )?;
     registry.opened(location.clone(), true);
     registry.close(&location.id);
     Ok(())
@@ -885,6 +896,10 @@ pub(crate) async fn mobile_smoke_finish(
                     );
                 }
                 let root = owned_workspace(&verify_app, location, &workspace_name(run))?;
+                let appearance = situate_core::appearance::Storage::open(&root)?.snapshot()?;
+                if appearance.theme.as_deref() != Some(LEGACY_THEME) {
+                    return Err("Native iOS workspace did not retain the migrated theme".into());
+                }
                 let files = crate::workspaces::file_session(&verify_app, window.label(), &scope)?;
                 crate::files::with_content_store(&verify_app, &files, |content| {
                     let storage = Storage::open(&root, &scope)?;

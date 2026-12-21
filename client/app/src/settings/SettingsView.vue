@@ -107,7 +107,6 @@ const props = defineProps<{
   appearanceError?: MessageKey | "";
   themes?: readonly WorkspaceTheme[];
   selectedTheme?: string;
-  themeBusy?: boolean;
   snapshot: LocalizationSnapshot | null;
   loading: boolean;
   saving: boolean;
@@ -902,7 +901,6 @@ function change(field: "language" | keyof Formats, event: Event): void {
             workspace-themes
             :themes="themes"
             :selected-theme="selectedTheme"
-            :theme-busy="themeBusy"
             @select="emit('accent', $event)"
             @theme="emit('theme', $event)"
             @retry="emit('retryAppearance')"

@@ -32,6 +32,7 @@ pub enum Accent {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Snapshot {
     pub accent: Accent,
+    pub theme: Option<String>,
     pub writable: bool,
     pub revision: Option<String>,
 }
@@ -39,6 +40,7 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self {
             accent: Accent::Violet,
+            theme: None,
             writable: false,
             revision: None,
         }
@@ -130,6 +132,25 @@ impl Storage {
         accent: Accent,
         expected_revision: Option<&str>,
     ) -> Result<Snapshot, String> {
+        self.write(accent, None, expected_revision)
+    }
+
+    pub fn select(
+        &self,
+        accent: Accent,
+        theme: Option<&str>,
+        expected_revision: Option<&str>,
+    ) -> Result<Snapshot, String> {
+        let selection = theme.map(parse_theme).transpose()?;
+        self.write(accent, Some(json!(selection)), expected_revision)
+    }
+
+    fn write(
+        &self,
+        accent: Accent,
+        selection: Option<Value>,
+        expected_revision: Option<&str>,
+    ) -> Result<Snapshot, String> {
         if !self.writable() {
             return Err("native.appearance.readOnly".into());
         }
@@ -140,6 +161,11 @@ impl Storage {
             return Err("native.appearance.changed".into());
         }
         document["accent"] = json!(accent);
+        // Setup edits only change the accent. An explicit built-in choice records null
+        // so an older device-local theme cannot be imported again.
+        if let Some(selection) = selection {
+            document["pluginTheme"] = selection;
+        }
         document["generation"] = json!(uuid::Uuid::new_v4().to_string());
         let bytes = serde_json::to_vec_pretty(&document).map_err(|_| STORAGE)?;
         let (_, mut saved) = decode(Some(&bytes))?;
@@ -184,6 +210,20 @@ impl Storage {
     }
 }
 
+pub fn parse_theme(key: &str) -> Result<[String; 3], String> {
+    let parts: [String; 3] = serde_json::from_str(key).map_err(|_| INVALID)?;
+    if !parts.iter().all(|part| {
+        !part.is_empty()
+            && part.len() <= 128
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    }) {
+        return Err(INVALID.into());
+    }
+    Ok(parts)
+}
+
 pub fn decode(bytes: Option<&[u8]>) -> Result<(Value, Snapshot), String> {
     let Some(bytes) = bytes else {
         return Ok((json!({"version":1,"accent":"violet"}), Snapshot::default()));
@@ -196,6 +236,14 @@ pub fn decode(bytes: Option<&[u8]>) -> Result<(Value, Snapshot), String> {
         return Err(INVALID.into());
     }
     let accent = serde_json::from_value(document["accent"].clone()).map_err(|_| INVALID)?;
+    let theme = match &document["pluginTheme"] {
+        Value::Null => None,
+        value => {
+            let key = value.to_string();
+            parse_theme(&key)?;
+            Some(key)
+        }
+    };
     let mut hash = Sha1CD::default();
     hash.update(bytes);
     let digest = hash.finalize_cd().map_err(|_| INVALID)?;
@@ -204,6 +252,7 @@ pub fn decode(bytes: Option<&[u8]>) -> Result<(Value, Snapshot), String> {
         document,
         Snapshot {
             accent,
+            theme,
             writable: false,
             revision: Some(revision),
         },

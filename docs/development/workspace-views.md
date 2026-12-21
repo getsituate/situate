@@ -119,7 +119,7 @@ Workspace overrides are in `.situate/keyboard-shortcuts.json`. The version 1 `bi
 
 ## Plugin themes
 
-An enabled workspace plugin can offer themes alongside the built-in options in **Settings → Appearance → Theme**. Selection is per workspace and device. If the provider is disabled or Situate starts in recovery, it uses the last built-in theme.
+An enabled workspace plugin can offer themes alongside the built-in options in **Settings → Appearance → Theme**. The selection syncs with the workspace. Each device uses the last built-in color until the selected theme is available there. Enabling the plugin applies the selected theme. Disabling it or starting in recovery does not change the workspace selection.
 
 See the [theme registration example and rules](../../client/app/src/ai/plugin-design/themes.md) and the [public variable catalog](../../client/app/src/ai/plugin-design/theme-variables.json). In a plugin development chat, `read_plugin_design({ resource: "themes" })` returns both together, with the applicable [brand defaults](../../design/brand/tokens.json).
 

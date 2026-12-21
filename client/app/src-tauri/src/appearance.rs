@@ -5,15 +5,15 @@ use situate_core::{
 use tauri::Emitter;
 
 #[tauri::command]
-pub async fn appearance_snapshot(
+pub(crate) async fn appearance_snapshot(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     scope: Option<String>,
-) -> Result<Snapshot, String> {
+) -> Result<crate::theme_selection::LoadedAppearance, String> {
     let diagnostic_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let Some(scope) = scope else {
-            return Ok(Snapshot::default());
+            return Ok(Default::default());
         };
         super::workspaces::with_current(&app, window.label(), &scope, |location| {
             snapshot(&app, location)
@@ -24,15 +24,26 @@ pub async fn appearance_snapshot(
         .map_err(|_| "native.appearance.storage".to_owned())?
 }
 
-fn snapshot(app: &tauri::AppHandle, location: &Location) -> Result<Snapshot, String> {
-    if let Some(root) =
-        super::files::local_root(app, location).map_err(|_| "native.appearance.storage")?
-    {
-        return Storage::open(&root)?.snapshot();
-    }
-    let (_, snapshot) =
-        situate_core::appearance::decode(provider_bytes(app, location)?.as_deref())?;
-    Ok(snapshot)
+fn snapshot(
+    app: &tauri::AppHandle,
+    location: &Location,
+) -> Result<crate::theme_selection::LoadedAppearance, String> {
+    use tauri::Manager;
+    let store = super::files::local_root(app, location)
+        .map_err(|_| "native.appearance.storage")?
+        .as_deref()
+        .map(Storage::open)
+        .transpose()?;
+    let bytes = match &store {
+        Some(store) => store.bytes()?,
+        None => provider_bytes(app, location)?,
+    };
+    let legacy = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "native.appearance.storage")?
+        .join("workspace-themes");
+    crate::theme_selection::snapshot(store.as_ref(), bytes.as_deref(), &legacy, &location.id)
 }
 
 fn provider_bytes(app: &tauri::AppHandle, location: &Location) -> Result<Option<Vec<u8>>, String> {
@@ -67,6 +78,7 @@ pub async fn appearance_update(
     window: tauri::WebviewWindow,
     scope: String,
     accent: String,
+    theme: Option<String>,
     expected_revision: Option<String>,
 ) -> Result<Snapshot, String> {
     let diagnostic_app = app.clone();
@@ -77,7 +89,11 @@ pub async fn appearance_update(
             let root = super::files::local_root(&app, location)
                 .map_err(|_| "native.appearance.storage")?
                 .ok_or("native.appearance.readOnly")?;
-            let saved = Storage::open(&root)?.update(accent, expected_revision.as_deref())?;
+            let saved = Storage::open(&root)?.select(
+                accent,
+                theme.as_deref(),
+                expected_revision.as_deref(),
+            )?;
             let _ = app.emit("appearance-changed", serde_json::json!({"scope":scope}));
             Ok(saved)
         })

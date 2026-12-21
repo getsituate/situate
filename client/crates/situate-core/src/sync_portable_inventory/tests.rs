@@ -227,7 +227,7 @@ fn installs_a_verified_setting_without_replacing_local_state() {
     let root = receiver.path().canonicalize().unwrap();
     fs::write(root.join(".situate/layout.json"), b"local layout").unwrap();
     let base = capture_header(&root).unwrap();
-    let incoming = br#"{"version":1,"accent":"cobalt","preserved":{"contrast":true}}"#;
+    let incoming = br#"{"version":1,"accent":"cobalt","pluginTheme":["paper","first","mist"],"preserved":{"contrast":true}}"#;
     fs::write(source.path().join(".situate/appearance.json"), incoming).unwrap();
     let expected = capture_header(source.path()).unwrap();
     let staging = tempfile::tempdir().unwrap();
@@ -254,6 +254,14 @@ fn installs_a_verified_setting_without_replacing_local_state() {
         .unwrap();
     confirm_settings(&root, &expected).unwrap();
     assert_eq!(fs::read(&file).unwrap(), incoming);
+    let restored = appearance::Storage::open(&root)
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert_eq!(
+        restored.theme.as_deref(),
+        Some(r#"["paper","first","mist"]"#)
+    );
     assert_eq!(
         fs::read(root.join(".situate/layout.json")).unwrap(),
         b"local layout"
