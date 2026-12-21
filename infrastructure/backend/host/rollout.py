@@ -14,6 +14,7 @@ import preflight as pf
 from . import runtime as rt
 
 
+HOSTED_OWNER = (65532, 65532)
 JOURNAL = rt.ROOT / "deployment.json"
 OPEN = rt.GATE / "admitted"
 VOLUME = Path("/etc/situate/backend-volume")
@@ -137,7 +138,7 @@ def prepare(volume):
     pf.require(settings["trusted_peer"] == rt.GATEWAY_IP and settings.get("allowed_emails") == "all",
                "Expected the trusted gateway and open email registration.")
     rt.runtime_keys()
-    os.chown(hosted, 65532, 65532)
+    os.chown(hosted, *HOSTED_OWNER)
     hosted.chmod(0o400)
     for directory in ("tls", "postgres"):
         (rt.ROOT / directory).mkdir(mode=0o700)
@@ -245,17 +246,52 @@ def precheck(request, state, target):
     return qualified
 
 
+def hosted_update(token):
+    path = rt.PRIVATE / "hosted.json"
+    pf.require(path.is_file() and not path.is_symlink(), "Missing or unsafe hosted configuration.")
+    info = path.stat()
+    pf.require((info.st_uid, info.st_gid) == HOSTED_OWNER and info.st_mode & 0o777 == 0o400,
+               "Unexpected hosted configuration permissions.")
+    settings = pf.parse_json(pf.read_bytes(path))
+    pf.require(isinstance(settings, dict), "Invalid hosted configuration.")
+    if token is None:
+        if "posthog_token" not in settings:
+            return None
+        del settings["posthog_token"]
+    elif settings.get("posthog_token") == token:
+        return None
+    else:
+        settings["posthog_token"] = token
+    data = json.dumps(settings, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    pf.require(len(data) <= pf.MAX_JSON_BYTES, "Hosted configuration exceeds 64 KiB.")
+    return data
+
+
+def install_hosted(data):
+    if data is not None:
+        rt.write(rt.PRIVATE / "hosted.json", data, 0o400, owner=HOSTED_OWNER)
+
+
+def disable_analytics(volume):
+    check_stopped(read("stopped"), rt.binding(volume))
+    install_hosted(hosted_update(None))
+
+
 def deploy(request, volume):
     bootstrap = request["action"] == "bootstrap"
     state = read("prepared" if bootstrap else "settled")
     target = rt.binding(volume)
     qualified = precheck(request, state, target)
+    token = request.get("posthog_token")
+    pf.require(token is None or (request["action"] != "rollback" and pf.matches(token, pf.POSTHOG_TOKEN)),
+               "Invalid PostHog configuration for this operation.")
+    hosted = hosted_update(token)
     pf.require(shutil.disk_usage(rt.ROOT).free >= 2_000_000_000, "Insufficient backend storage reserve.")
     archive = rt.cache_image(qualified["image_ref"], qualified["image_id"])
     try:
         pf.require(shutil.disk_usage(rt.ROOT).free >= 2_000_000_000, "Insufficient storage after image staging.")
+        before = rt.site(sync_analytics=token is not None)
         pf.require(rt.binding(volume) == target, "Target changed while staging the image.")
-        before = rt.site()
     except Exception:
         archive.unlink(missing_ok=True)
         raise
@@ -263,6 +299,7 @@ def deploy(request, volume):
     save(state, "pending")
     close()
     stack = rt.Stack(qualified)
+    install_hosted(hosted)
     if bootstrap:
         stack.start(initialize=True)
     else:
@@ -274,7 +311,8 @@ def deploy(request, volume):
     pf.target(bound)
     pf.require(take(db, FORMAT) == take(qualified, FORMAT) and target.items() <= bound.items()
                and (bootstrap or (bound == request["target"] and db["namespace"] == state["namespace"]
-                                   and ca == state["ca_sha256"])) and rt.site() == before,
+                                   and ca == state["ca_sha256"]))
+               and rt.site(sync_analytics=token is not None) == before,
                "Post-deployment checks failed; leave admission closed.")
     if state["previous"]:
         state["older"].append(state["previous"]["image_ref"])

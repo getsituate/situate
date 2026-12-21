@@ -127,6 +127,24 @@ Each source gets 60 attempts per 60-second window across account routes and veri
 
 After changing `allowed_emails`, stop the old process completely before starting the replacement. This closes existing streams. Removed addresses cannot use outstanding codes, creation tickets or existing sessions, including for records or stream reconnects. Removal does not delete accounts or revoke stored sessions; adding an address back can restore access through a still-valid session.
 
+### Optional PostHog analytics
+
+Hosted mode sends no analytics by default. On the [Situate production host](../../infrastructure/backend/README.md#synchronization-analytics), the deployment workflow manages this setting.
+
+For a standalone deployment, add `posthog_token` to the private hosted JSON file, set it to the public project token (`phc_…`) for the intended PostHog EU project and restart the service. A personal API key or malformed token stops startup. Remove the field and restart to disable delivery. Remove it before rolling back to a version that rejects the field.
+
+The setting applies to the whole service, independently of app and website preferences.
+
+The backend sends these events to the [PostHog EU capture endpoint](https://posthog.com/docs/api/capture) after the database commits a new outcome. Reading a receipt or replaying a recorded operation does not count again.
+
+- `sync_account_created`: registration confirmed for a new account.
+- `sync_copy_published`: first successful publication of an ordinary copy. Reservations and restarts do not count.
+- `sync_device_admitted`: a device joined through pairing. This does not confirm that the device downloaded or applied any changes.
+- `sync_pairing_rejected`: the service recorded a pairing admission rejection. The `reason` is `stale_state` or `unusable_proof`.
+- `sync_publication_rejected`: the service recorded a publication rejection. The `phase` is `initial` or `update`; the `reason` is `stale_state`, `missing_material`, `capacity` or `invalid_transition`.
+
+Count events, not unique users. All events use the same service identity, `situate-sync-service`, with person profiles and GeoIP enrichment disabled. The backend sends no client IP addresses, account, device or workspace identifiers, content or logs. Delivery uses a bounded in-memory queue without retries. A full queue, shutdown or delivery failure can lower the counts without interrupting synchronization.
+
 ### Database layout
 
 [The initial schema](src/schema.sql) separates account access from synchronization:

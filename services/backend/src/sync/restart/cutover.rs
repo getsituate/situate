@@ -11,7 +11,7 @@ use super::{
 use crate::{
     Digest, Error, Result, Session, Store, read_digest,
     sync::genesis::OrdinaryReservation,
-    sync::publication::{V1PublicationRejection, admit, retain},
+    sync::publication::{admit, retain},
     sync::quota::account_usage,
 };
 
@@ -126,7 +126,7 @@ impl Store {
                 now,
                 &mut material_deadline,
             )?
-            .map(publication_rejection)
+            .map(ReservationRejection::from)
         };
         if reason.is_none() {
             let (total, staged) = account_usage(&mut tx, &session.account, Some(&old_copy))?;
@@ -268,13 +268,4 @@ pub(super) fn cutover_receipt(
         Ok((read_digest(&row, 0)?, receipt))
     })
     .transpose()
-}
-
-fn publication_rejection(reason: V1PublicationRejection) -> ReservationRejection {
-    match reason {
-        V1PublicationRejection::StaleState => ReservationRejection::StaleState,
-        V1PublicationRejection::MissingMaterial => ReservationRejection::MissingMaterial,
-        V1PublicationRejection::Capacity => ReservationRejection::Capacity,
-        V1PublicationRejection::InvalidTransition => ReservationRejection::InvalidTransition,
-    }
 }

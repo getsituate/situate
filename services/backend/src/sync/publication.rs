@@ -6,8 +6,8 @@ use situate_sync_protocol::{
 };
 
 use crate::{
-    Digest, Error, Result, Session, Store, read_digest, sync::genesis::OrdinaryReservation,
-    sync::recovery::member, sync::reservations::observe_time,
+    AnalyticsEvent, Digest, Error, Result, Session, Store, read_digest,
+    sync::genesis::OrdinaryReservation, sync::recovery::member, sync::reservations::observe_time,
 };
 
 const MAX_REJECTIONS_PER_DEVICE: i64 = 8;
@@ -25,6 +25,17 @@ pub enum V1PublicationRejection {
     MissingMaterial = 2,
     Capacity = 3,
     InvalidTransition = 4,
+}
+
+impl From<V1PublicationRejection> for situate_sync_protocol::ReservationRejection {
+    fn from(reason: V1PublicationRejection) -> Self {
+        match reason {
+            V1PublicationRejection::StaleState => Self::StaleState,
+            V1PublicationRejection::MissingMaterial => Self::MissingMaterial,
+            V1PublicationRejection::Capacity => Self::Capacity,
+            V1PublicationRejection::InvalidTransition => Self::InvalidTransition,
+        }
+    }
 }
 
 impl Store {
@@ -189,7 +200,15 @@ impl Store {
             }
         }
         tx.commit()?;
-        if rejection.is_none() {
+        if let Some(reason) = rejection {
+            self.track(AnalyticsEvent::PublicationRejected {
+                first,
+                reason: reason.into(),
+            });
+        } else {
+            if first {
+                self.track(AnalyticsEvent::CopyPublished);
+            }
             // Publication changes the head, not the verified membership.
             self.notify_peers(session, log);
         }

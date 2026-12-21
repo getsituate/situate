@@ -299,6 +299,14 @@
         ]
       },
       {
+        "id": "sync-service-analytics",
+        "headingKey": "privacy.sync.analytics.title",
+        "blocks": [
+          { "type": "paragraph", "key": "privacy.sync.analytics.purpose" },
+          { "type": "paragraph", "key": "privacy.sync.analytics.provider" }
+        ]
+      },
+      {
         "id": "cookies-and-external-content",
         "headingKey": "privacy.browser.title",
         "blocks": [

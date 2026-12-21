@@ -38,13 +38,20 @@ def run(*args, env=ENV, timeout=120):
         raise Refusal(f"{args[0]} operation failed; inspect the host before retrying.") from None
 
 
-def write(path, data, mode=0o600):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
-        os.fchmod(file.fileno(), mode)
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(file.name, path)
+def write(path, data, mode=0o600, *, owner=None):
+    file = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with file:
+            file.write(data)
+            file.flush()
+            if owner is not None:
+                os.fchown(file.fileno(), *owner)
+            os.fchmod(file.fileno(), mode)
+            os.fsync(file.fileno())
+        os.replace(file.name, path)
+    except Exception:
+        Path(file.name).unlink(missing_ok=True)
+        raise
     fd = os.open(path.parent, os.O_DIRECTORY)
     try:
         os.fsync(fd)
@@ -103,12 +110,18 @@ def binding(volume):
                 ingress_scope_sha256=ingress_scope())
 
 
-def site():
+def site(*, sync_analytics=False):
     def get(name, path, *options):
         return run("curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "12",
                    "--resolve", name + ":443:127.0.0.1", *options, "https://" + name + path)
 
     domain = "getsituate.com"
+    if sync_analytics:
+        # Website and backend deployments can race on the same push.
+        deadline = time.monotonic() + 180
+        while 'id="sync-service-analytics"' not in get(domain, "/privacy.html"):
+            require(time.monotonic() < deadline, "Missing synchronization analytics notice.")
+            time.sleep(5)
     require(get(domain, "/healthz") == "ok" and
             get(domain, "/", "-o", "/dev/null", "-w", "%{http_code}") == "200",
             "Website is unhealthy.")

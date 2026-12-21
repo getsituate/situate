@@ -102,6 +102,21 @@ const gh = `gh() {
   esac
 }`;
 
+test("only the production deploy step can pass the public analytics token", () => {
+  const [before, delivery] = workflow.split(
+    "      - run: python3 -B infrastructure/backend/deploy.py deploy\n",
+  );
+  assert.doesNotMatch(before, /POSTHOG/);
+  assert.match(
+    delivery,
+    /BACKEND_POSTHOG_ENABLED: \$\{\{ vars\.BACKEND_POSTHOG_ENABLED \}\}/,
+  );
+  assert.match(
+    delivery,
+    /SITUATE_POSTHOG_TOKEN: \$\{\{ vars\.BACKEND_POSTHOG_ENABLED == 'true' && env\.BACKEND_ACTION != 'rollback' && vars\.SITUATE_POSTHOG_TOKEN \|\| '' \}\}/,
+  );
+});
+
 test("protected main automatically tests, publishes and deploys in one run", () => {
   assert.match(
     workflow,

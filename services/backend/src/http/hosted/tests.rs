@@ -39,7 +39,25 @@ fn hosted_access_requires_explicit_all_or_a_nonempty_valid_list() {
         Some(HashSet::from(["Owner@example.test".to_owned()]))
     );
     config["allowed_emails"] = json!("all");
-    assert!(load(&config).unwrap().allowed_emails.is_none());
+    let settings = load(&config).unwrap();
+    assert!(settings.allowed_emails.is_none());
+    assert!(settings.posthog_token.is_none());
+
+    for invalid in [
+        "",
+        "phx_abcdefghijklmnopqrst",
+        "phc_tooShort",
+        "phc_abcdefghijklmnopqrst!",
+    ] {
+        config["posthog_token"] = json!(invalid);
+        assert_eq!(
+            load(&config).err(),
+            Some("invalid SITUATE_SYNC_HOSTED_FILE")
+        );
+    }
+    let token = "phc_abcdefghijklmnopqrst";
+    config["posthog_token"] = json!(token);
+    assert_eq!(load(&config).unwrap().posthog_token.as_deref(), Some(token));
 
     config["smtp"]["port"] = json!(0);
     assert!(load(&config).is_err());

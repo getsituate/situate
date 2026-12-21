@@ -1,6 +1,7 @@
 mod account_deletion;
 mod events;
 mod hosted;
+mod posthog;
 mod request_log;
 mod reservations;
 #[cfg(all(test, feature = "postgres-tests"))]
@@ -102,7 +103,7 @@ pub(crate) fn serve(
                 auth: AccountAuth::new(key),
                 mail: *mail,
             };
-            serve_accounts(listener, account, tls, None, url, announce)
+            serve_accounts(listener, account, tls, None, None, url, announce)
         }
         Config::Hosted { key, settings } => {
             let account = LocalAccount {
@@ -118,6 +119,7 @@ pub(crate) fn serve(
                 account,
                 None,
                 Some(settings.ingress),
+                settings.posthog_token,
                 url,
                 announce,
             )
@@ -127,19 +129,23 @@ pub(crate) fn serve(
 
 fn serve_accounts<M: MailDelivery + Send + 'static>(
     listener: TcpListener,
-    account: LocalAccount<M>,
+    mut account: LocalAccount<M>,
     tls: Option<tokio_rustls::TlsAcceptor>,
     ingress: Option<hosted::Ingress>,
+    posthog_token: Option<String>,
     url: &str,
     announce: impl FnOnce(&TcpListener) -> io::Result<()>,
 ) -> io::Result<()> {
     listener.set_nonblocking(true)?;
-    // Keep an owner outside the runtime: dropping a synchronous Store can also block.
-    let state = ServiceState::open(account, url)
-        .map_err(|error| io::Error::other(error.diagnostic_code()))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    if let Some(token) = posthog_token {
+        account.store.set_analytics(posthog::start(&runtime, token));
+    }
+    // Keep an owner outside the runtime: dropping a synchronous Store can also block.
+    let state = ServiceState::open(account, url)
+        .map_err(|error| io::Error::other(error.diagnostic_code()))?;
     announce(&listener)?;
     runtime.block_on(async {
         let listener = tokio::net::TcpListener::from_std(listener)?;
