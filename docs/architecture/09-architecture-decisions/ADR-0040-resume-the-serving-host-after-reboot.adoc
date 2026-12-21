@@ -1,0 +1,32 @@
+[[adr-0040]]
+= ADR-0040: Resume the serving host after a reboot
+:lang: en
+
+Status:: Accepted; extends <<adr-0027>> and <<adr-0038>>.
+Date:: 2026-12-21
+
+== Context
+
+A reboot clears the mount records and access gates under `/run`.
+The website, direct updates and backend would stay offline until an operator restored the mounts.
+An automatic Docker restart cannot tell the active VM from a fenced predecessor or verify the database before admitting requests.
+
+== Decision
+
+Authorize restart on the serving VM only after the workflow confirms retirement of its predecessor.
+Keep the instance and volume IDs on the root disk, outside both transferable volumes.
+Revoke that permission before freezing publication.
+A cold start consumes it before mounting and renews it only after successful recovery.
+
+On the same instance and storage, verify the latest settled publication rather than the hashes from the last transfer.
+Start the website with publisher writes blocked, check HTTPS and resume the configured backend from its journal.
+Preserve an intentional stop and the public access decision in <<adr-0039>>.
+Enable publication only after the checks pass.
+
+== Consequences
+
+Routine restarts need no cloud credentials on the VM.
+Recovery relies on exclusive provider attachment and the integrity of the original volumes and local journals.
+It cannot recover lost storage or detect an out-of-band rewind of an entire volume.
+A failed recovery or an interrupted transfer still requires an operator to reconcile ownership and publication evidence.
+See the link:{architecture-repository-root}/infrastructure/production/immutable/README.md#restart-the-serving-vm[restart procedure].

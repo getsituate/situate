@@ -86,8 +86,8 @@ main() {
   done
   install -m 0440 "$backend/host/backend.sudoers" /etc/sudoers.d/situate-backend
   install -m 0644 "$here/../../releases/remote.py" "$install_dir/release_storage.py"
-  install -m 0755 "$here/"{state.sh,verify-boot.sh,website-ssh.sh} "$install_dir/"
-  install -m 0644 "$here/"{situate-serving.service,situate-enrollment.service,situate-enrollment.path} /etc/systemd/system/
+  install -m 0755 "$here/"{state.sh,verify-boot.sh,website-ssh.sh,recover.py} "$install_dir/"
+  install -m 0644 "$here/"{situate-serving.service,situate-enrollment.service,situate-enrollment.path,situate-recover.service} /etc/systemd/system/
   useradd --system --home-dir /var/lib/situate-website --shell /bin/sh situate-website
   install -d -m 0755 -o root -g root /var/lib/situate-website{,/.ssh}
   install -m 0440 "$here/website.sudoers" /etc/sudoers.d/situate-website
@@ -100,7 +100,7 @@ main() {
     "$here/../docker/nginx.conf" > "$install_dir/nginx.conf"
   cd -- "$install_dir"
   systemctl daemon-reload
-  systemctl enable situate-enrollment.path
+  systemctl enable situate-enrollment.path situate-recover.service
   systemctl enable --now docker.service
   docker compose config --quiet
   images=$(docker compose config --images)

@@ -376,6 +376,25 @@ def activate(host, receipt):
     host.ssh(f'{STATE} bind {" ".join(digests)} && sudo -n systemctl start {SERVICE}')
 
 
+def reboot_restored_host(host, volume, ca):
+    # Only the disposable restore VM trusts this run's synthetic issuer.
+    host.ssh('sudo -n tee /usr/local/share/ca-certificates/situate-fixture.crt >/dev/null && '
+             'sudo -n update-ca-certificates >/dev/null', ca.read_bytes())
+    host.ssh(f'{STATE} enable --confirm-publication && '
+             f'sudo -n /usr/local/lib/situate/recover.py arm {host.id} {volume}')
+    boot_id = 'cat /proc/sys/kernel/random/boot_id'
+    before = host.ssh(boot_id).stdout
+    host.ssh('sudo -n systemctl reboot', allowed=(0, 255))
+
+    def ready():
+        after = host.ssh(boot_id).stdout
+        require(after != before, 'Waiting for the restored host to reboot.')
+        host.ssh(f'{STATE} writable && sudo -n test -s /etc/situate/serving-boot.json && '
+                 'systemctl is-active --quiet situate-serving.service')
+
+    retry(ready, 'same-instance boot with restored storage')
+
+
 def acceptance(host, ca, fixture, version, site):
     require(host.probe(ca, APEX, '/').stdout == (fixture / site / 'index.html').read_bytes(), 'Website bytes differ.')
     for path, status in (('/readyz', b'404'), ('/v1/sync/events', b'503')):
@@ -688,6 +707,11 @@ def exercise(cloud, work, revision, *, api_handoff=False, retain=False):
     activate(replacement, second)
     acceptance(replacement, ca, fixture, '1.2.4', 'site-next')
     require(receipt(replacement, True) == second, 'Independent restore evidence differs.')
+    reboot_restored_host(replacement, restored, ca)
+    acceptance(replacement, ca, fixture, '1.2.4', 'site-next')
+    replacement.ssh(f'{STATE} freeze && sudo -n test ! -e /etc/situate/serving-boot.json')
+    require(receipt(replacement, True) == second, 'Reboot changed the restored publication.')
+    print('Restored host reboot and boot permission revocation verified.', flush=True)
     fence(old)
     cloud.action('volumes', publication, 'detach')
     cloud.drop('servers', old.id)

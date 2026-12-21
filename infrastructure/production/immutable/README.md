@@ -71,6 +71,16 @@ journal and both content digests before retrying. After a settled failure,
 dispatch **Deploy website** against `main` to publish the checked build again.
 Neither website deployment nor rollback changes the app update feed.
 
+## Restart the serving VM
+
+After retirement, the workflow records the verified instance and volume IDs in the root-only `/etc/situate/serving-boot.json`. Freezing publication revokes this permission before the handoff. A new VM has no permission to mount storage on boot.
+
+After a reboot, check `systemctl status situate-recover.service` and `journalctl -b -u situate-recover.service`. A successful one-shot service exits. Confirm the new boot ID, the same provider instance and attachments, `state.sh writable`, the reissued boot permission and HTTPS for the website and feeds. With a backend, also check `backend-host.py check ID`, both timers and the expected public access state.
+
+The service consumes its permission before mounting. It verifies the current website and release journals on the original volume, since publication can advance after a handoff. It starts serving with publication frozen, checks HTTPS, resumes any configured backend and verifies the store before enabling writes. An intentionally stopped backend stays stopped.
+
+If recovery stops, do not reboot again or recreate the permission file. Check the last hosting operation, actual attachments, DNS, mounts, publication evidence and backend journal. Reconcile any interrupted operation before manual recovery. After verifying the sole serving host and its writable publication as below, an operator can run `sudo /usr/local/lib/situate/recover.py arm SERVER PUBLICATION [BACKEND]` with the verified IDs to authorize the next boot.
+
 ## Replace, fail back or restore
 
 With a [synchronization backend](../../backend/README.md), set repository variable `BACKEND_VOLUME_ID` before resuming hosting changes. Before freezing publication, the workflow checks the replacement's backend Compose file, gateway and public sync routes against the installed configuration and takes the backup lock. A changed configuration needs a separately qualified transition; do not override the stored binding. An active or failed backup blocks the transfer. With both protected volumes present, the workflow suspends the backend, stops its timers and includes the suspension digest in the private receipt. Verify both attachments after each transfer. Confirm the same backend namespace, publication heads and CA before switching DNS or retiring the predecessor. A deliberately stopped backend stays stopped. Verify the replacement's SSH certificate against the hosting CA and refresh any separate test tunnel pin. For manual observation include `backendVolumeId` alongside `volumeId`. Without a configured backend only the publication volume may be attached.

@@ -548,10 +548,20 @@ export function replacementSteps({
           digest === j.completed.fence.receiptHash,
           "The replacement does not hold the verified handoff receipt.",
         );
-        return handoff.retire(candidate, () => {
+        const ids = [candidate.serverId, candidate.volumeId];
+        if (backendVolumeId) ids.push(backendVolumeId);
+        ensure(
+          ids.every((value) => id.test(value)),
+          "Invalid boot identity.",
+        );
+        const result = await handoff.retire(candidate, () => {
           ssh(previous.ipv4, `${stateTool} fenced`);
           checkBackend();
         });
+        runNew(
+          `sudo -n /usr/local/lib/situate/recover.py arm ${ids.join(" ")}`,
+        );
+        return result;
       }
       throw new Error("Unknown production rollout step.");
     },

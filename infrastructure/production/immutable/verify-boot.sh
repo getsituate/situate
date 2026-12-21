@@ -37,7 +37,10 @@ visudo -cf /etc/sudoers.d/situate-website
 visudo -cf /etc/sudoers.d/situate-backend
 [[ -x $root/backend-host.py && -s $root/host/catalog.sql && ! -e /etc/situate/backend-volume &&
    ! -e /etc/ssh/situate-sync.pub && ! -e /etc/ssh/situate-rollout.pub ]] || fail 'Unexpected backend bootstrap state.'
-systemd-analyze verify situate-backup.service situate-backup-alert.service situate-backup.timer \
+[[ -x $root/recover.py && ! -e /etc/situate/serving-boot.json ]] || fail 'Unexpected boot recovery state.'
+systemctl is-enabled --quiet situate-recover.service || fail 'Missing hosting recovery service.'
+systemctl is-active --quiet cloud-init.target || fail 'Missing cloud bootstrap target.'
+systemd-analyze verify situate-recover.service situate-backup.service situate-backup-alert.service situate-backup.timer \
   situate-backend-health.service situate-backend-health.timer
 [[ ! -e /var/lib/situate-website/.ssh/authorized_keys ]] || fail 'The image contains a website publication key.'
 cd -- "$root"

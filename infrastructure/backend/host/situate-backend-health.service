@@ -1,6 +1,6 @@
 [Unit]
 Description=Check backend readiness, storage and backup freshness
-After=docker.service
+After=docker.service situate-recover.service
 OnFailure=situate-backup-alert.service
 
 [Service]

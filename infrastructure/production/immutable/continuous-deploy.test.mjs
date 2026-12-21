@@ -50,7 +50,7 @@ function replacement({
     ? { volumeId: "21", backendVolumeId: "22" }
     : { volumeId: "21" };
   const previous = { ipv4: "192.0.2.1", ...ids };
-  const candidate = { ipv4: "192.0.2.2", ...ids };
+  const candidate = { ipv4: "192.0.2.2", serverId: "20", ...ids };
   const record = (event) => {
     calls.push(event);
     if (
@@ -84,6 +84,8 @@ function replacement({
         if (command === `${backend} scope`) return candidateScope;
         if (command.includes(" suspend ")) return token;
       }
+      if (command.includes("recover.py arm"))
+        record(`${target} ${command.split("recover.py ")[1]}`);
       if (command.startsWith("curl ")) return "204";
       return "";
     },
@@ -131,6 +133,7 @@ test("single-volume replacements need no backend commands or receipt fields", as
     "verify",
     "unlock",
     "delete",
+    "new arm 20 21",
     "success",
   ]);
   assert.doesNotMatch(receipts[0], /backendVolumeId/);
@@ -158,6 +161,7 @@ test("suspension precedes detach and the restored backend passes checks before r
     "unlock",
     check,
     "delete",
+    "new arm 20 21 22",
     "success",
   ]);
   assert.equal(receipts.length, 2);
@@ -168,6 +172,12 @@ test("suspension precedes detach and the restored backend passes checks before r
     assert.equal(host.volumeId, "21");
     assert.equal(host.backendVolumeId, "22");
   }
+});
+
+test("an uncertain retirement never authorizes recovery on either host", async () => {
+  const { run, calls } = replacement({ fail: "delete" });
+  await assert.rejects(run(), /stopped at retire/);
+  assert.equal(calls.at(-1), "delete");
 });
 
 test("a stale receipt or lost backend health blocks predecessor deletion", async () => {

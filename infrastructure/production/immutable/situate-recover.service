@@ -1,0 +1,16 @@
+[Unit]
+Description=Resume verified Situate hosting on the same instance
+ConditionPathExists=/etc/situate/serving-boot.json
+Requires=docker.service
+Wants=network-online.target
+After=cloud-final.service docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/situate/recover.py boot
+TimeoutStartSec=20min
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=cloud-init.target
