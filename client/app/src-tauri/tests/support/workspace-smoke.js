@@ -104,16 +104,16 @@
         restored.open.length === 1 && restored.known.length === 1,
         "Restart restored a closed or unlisted workspace",
       );
-      assert(
-        restored.failures.length === (phase.picker ? 0 : 1),
-        "Unexpected restore failures",
-      );
-      if (!phase.picker) {
+      if (restored.mobile && !phase.picker) {
+        const dialog = await wait(() =>
+          document.querySelector("dialog.error-dialog[open]"),
+        );
         assert(
-          restored.failures[0].location.name === "Unavailable test folder",
+          dialog.textContent.includes("Unavailable test folder"),
           "Wrong location failed restoration",
         );
-        await act("close", restored.failures[0].location.id);
+        dialog.querySelector("button[autofocus]").click();
+        await wait(() => !dialog.open);
       }
       const b = restored.open[0];
       assert(b.id === restored.known[0].id, "Wrong workspace restored");

@@ -632,7 +632,7 @@
   "syncClose.exchangeKeepLocal": "Wenn du jetzt schließt, bleiben deine Änderungen auf diesem Gerät. Die Synchronisierung stoppt, bis du den Arbeitsbereich wieder öffnest.",
   "workspace.couldntOpenTheWorkspace": "Der Arbeitsbereich konnte nicht geöffnet werden.",
   "workspace.close": "Schließen",
-  "workspace.workspacesThatNeedAttention": "Arbeitsbereiche mit Handlungsbedarf",
+  "workspace.restoreMayRepeat": "Beim nächsten Start versucht Situate es möglicherweise erneut.",
   "workspace.grantAccess": "Zugriff erlauben…",
   "workspace.closeWorkspace": "Arbeitsbereich schließen",
   "workspace.closingWorkspace": "Arbeitsbereich wird geschlossen…",

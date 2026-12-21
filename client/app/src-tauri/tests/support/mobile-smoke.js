@@ -65,6 +65,19 @@
     stage = "workspace-open";
     const workspace = await opened();
     const scope = workspace.id;
+    if (info.phase === "reopen") {
+      const dialog = await wait(
+        () => document.querySelector("dialog.workspace-open-error[open]"),
+        "restore-error",
+      );
+      assert(
+        dialog.textContent.includes("Unavailable test folder"),
+        "restore-location",
+      );
+      dialog.querySelector("button[autofocus]").click();
+      await wait(() => !dialog.open, "dismiss-restore-error");
+      assert((await opened()).id === scope, "restored-workspace");
+    }
     await progress("workspace-prepare");
     await invoke("mobile_smoke_prepare", { scope });
     stage = "migration";
@@ -935,6 +948,7 @@
         const incident = await scriptIncident();
         return incident && incident.latestOccurrenceId !== previous;
       }, "recorded-script-incident");
+      await invoke("smoke_unavailable_restore");
     } else {
       assert(await scriptIncident(), "retained-script-incident");
     }

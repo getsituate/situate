@@ -21,6 +21,16 @@
 
   try {
     await invoke("smoke_progress", { stage: "shell-script" });
+    const phase = await invoke("smoke_phase");
+    if (phase.restart && !phase.picker && !phase.pluginChecksMode) {
+      const dialog = await waitFor(() =>
+        document.querySelector("dialog.error-dialog[open]"),
+      );
+      if (!dialog.textContent.includes("Unavailable test folder"))
+        throw new Error("Wrong location failed restoration");
+      dialog.querySelector("button[autofocus]").click();
+      await waitFor(() => !dialog.open);
+    }
     await window.prepareOrdinaryWorkspaceSmoke();
     await waitFor(
       () =>
@@ -66,7 +76,6 @@
     await invoke("smoke_progress", { stage: "layout-start" });
     if (await window.runLayoutSmoke()) return;
     await invoke("smoke_progress", { stage: "layout-restored" });
-    const phase = await invoke("smoke_phase");
     if (!phase.restart) {
       const start = await waitFor(() =>
         activeTab(".view-chooser .new-conversation"),

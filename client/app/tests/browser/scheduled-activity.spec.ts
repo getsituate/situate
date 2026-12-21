@@ -227,6 +227,7 @@ test(
     await expectCentered();
     for (const width of [1040, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 812 });
+      await expect(page.locator(".desktop-sidebar")).toHaveCount(0);
       await expectAligned();
     }
     const [title, time] = await Promise.all([
