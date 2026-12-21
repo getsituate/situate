@@ -154,6 +154,34 @@ test("protected main automatically tests, publishes and deploys in one run", () 
   }
 });
 
+test("initial package creation cannot access or deploy to a host", () => {
+  const inventory = workflow.split("  inventory:\n")[1].split("  plan:\n")[0];
+  const deploy = workflow.split("\n  deploy:\n")[1];
+  for (const job of [inventory, deploy])
+    assert.match(
+      job,
+      /if: >-\s+(?:!cancelled\(\) && )?inputs\.operation != 'prepare-package' &&/,
+    );
+  const gate = verify.split("    runs-on:")[0].replace(/\s+/g, " ");
+  assert.ok(
+    gate.includes(
+      "(needs.plan.result == 'skipped' && github.event_name == 'workflow_dispatch' && " +
+        "inputs.operation == 'prepare-package' && github.repository == 'getsituate/situate' && " +
+        "github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && " +
+        "github.run_attempt == 1 && vars.BACKEND_PACKAGE_SETUP_SHA == github.sha && " +
+        "vars.BACKEND_VOLUME_ID == '' && vars.BACKEND_DEPLOY_ENABLED == '')",
+    ),
+  );
+  assert.match(
+    publish,
+    /if: \$\{\{ !cancelled\(\) && needs\.verify\.result == 'success' \}\}/,
+  );
+  assert.doesNotMatch(
+    verify,
+    /secrets\.|backend-production|hosting-production/,
+  );
+});
+
 test(
   "source selection refuses stale, unprotected and forged events",
   { skip: !shellAvailable },
@@ -324,6 +352,7 @@ test(
     assert.notEqual(first("rollout").status, 0);
     assert.notEqual(first("rollback").status, 0);
     assert.equal(first("bootstrap").status, 0);
+    assert.equal(first("prepare-package").status, 0);
     const built = run(
       "Build, smoke-test and save the image",
       {

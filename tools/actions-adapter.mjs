@@ -225,6 +225,13 @@ function output(values, env) {
         `${name}=${typeof value === "string" ? value : JSON.stringify(value)}\n`,
       );
 }
+function isDependabotPull(pull) {
+  return (
+    pull.user?.login === "dependabot[bot]" &&
+    pull.head?.repo?.full_name === repository
+  );
+}
+
 export function eventSelection(env, event) {
   if (env.GITHUB_REPOSITORY !== repository)
     throw new Error("Unexpected workflow repository.");
@@ -259,7 +266,14 @@ export function eventSelection(env, event) {
   }
   if (!sha.test(source ?? "") || !sha.test(base ?? "") || /^0+$/.test(base))
     throw new Error("Complete source and base history is required.");
-  return { source, base, ...(declarationHead ? { declarationHead } : {}) };
+  return {
+    source,
+    base,
+    ...(declarationHead ? { declarationHead } : {}),
+    ...(declarationHead && isDependabotPull(event.pull_request)
+      ? { dependabotHeads: [declarationHead] }
+      : {}),
+  };
 }
 export function resolvePullRequestBase(source, base, head, execute = run) {
   if (
@@ -366,7 +380,12 @@ export function resolveMergeGroupHeads(source, env, execute = run) {
         "Fetched pull request head differs from the listed commit.",
       );
   }
-  return selected.map(({ head }) => head.sha);
+  return {
+    declarationHeads: selected.map(({ head }) => head.sha),
+    dependabotHeads: selected
+      .filter(isDependabotPull)
+      .map(({ head }) => head.sha),
+  };
 }
 export async function diagnosticPlan(selection, target) {
   if (
@@ -680,19 +699,16 @@ export async function main(
     );
   if (command === "plan") {
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-    const {
-      source,
-      base: eventBase,
-      declarationHead,
-    } = eventSelection(env, event);
+    const selection = eventSelection(env, event);
+    const { source, base: eventBase, declarationHead } = selection;
     const base =
       env.GITHUB_EVENT_NAME === "pull_request"
         ? resolvePullRequestBase(source, eventBase, declarationHead, execute)
         : eventBase;
-    const declarationHeads =
+    const { declarationHeads, dependabotHeads = [] } =
       env.GITHUB_EVENT_NAME === "merge_group"
         ? resolveMergeGroupHeads(source, env, execute)
-        : undefined;
+        : selection;
     const plan = validatePlan(
       JSON.parse(
         execute(
@@ -709,6 +725,7 @@ export async function main(
             ...(declarationHeads
               ? ["--declaration-heads", JSON.stringify(declarationHeads)]
               : []),
+            ...dependabotHeads.flatMap((head) => ["--dependabot-head", head]),
           ],
           { stdio: ["ignore", "pipe", "inherit"] },
         ),
