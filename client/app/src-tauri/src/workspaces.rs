@@ -3017,7 +3017,7 @@ mod scope_tests {
         finish_restore(&mut inner);
         let mut saved = Registry::load(&inner.path).unwrap();
         assert_eq!(saved.known, [failed.clone(), open.clone()]);
-        assert_eq!(saved.restore, [open.clone()]);
+        assert_eq!(saved.restore, std::slice::from_ref(&open));
         assert!(recovery_locations(&inner).is_some());
         for window in ["main", "workspace-1"] {
             assert!(take_restore_report(&mut inner, window).failures.is_empty());
