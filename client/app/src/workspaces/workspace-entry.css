@@ -436,31 +436,6 @@
   font-size: var(--situate-text-small);
   overflow-wrap: anywhere;
 }
-.restore-failures {
-  margin-top: var(--situate-space-6);
-  padding: var(--situate-space-4);
-  border: 1px solid var(--situate-line);
-  border-radius: var(--situate-radius-control);
-  font-size: var(--situate-text-small);
-  overflow-wrap: anywhere;
-}
-.restore-failures h2 {
-  font-size: var(--situate-text-body);
-}
-.restore-failures summary {
-  min-height: 44px;
-  padding-block: var(--situate-space-2-5);
-  cursor: pointer;
-}
-.restore-failure {
-  padding-block: var(--situate-space-4);
-}
-.restore-failure .location {
-  font-size: var(--situate-text-label);
-}
-.restore-failure button {
-  margin: var(--situate-space-1);
-}
 @media (max-width: 850px) {
   .entry-layout {
     grid-template-columns: 270px minmax(0, 1fr);

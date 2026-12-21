@@ -13,13 +13,14 @@ import subprocess
 import tempfile
 import time
 
-from preflight import Refusal, matches, parse_json, require, sha256
+from preflight import DEPLOYED_IMAGE_REF, DIGEST, Refusal, image_digest, matches, parse_json, require, sha256
 
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path("/srv/situate-backend")
 PRIVATE = ROOT / "private"
 GATE = Path("/run/situate-backend")
+SOCKET = Path("/run/situate-sync/api.sock")
 CA = ROOT / "tls/caddy/pki/authorities/local/root.crt"
 PROJECT = "situate-backend"
 INGRESS = IPv4Network("172.30.94.0/29")
@@ -77,7 +78,16 @@ def mount(volume):
 
 
 def ingress_scope():
-    return sha256((HERE / "Caddyfile").read_bytes() + (HERE / "compose.yaml").read_bytes())
+    return sha256(b"\0".join((HERE / name).read_bytes() for name in ("Caddyfile", "compose.yaml", "sync.caddy")))
+
+
+def public_probe(expected):
+    domain = "sync.getsituate.com"
+    for path, code in (("/readyz", "404"), ("/v1/sync/events", expected)):
+        status = run("curl", "-q", "--noproxy", "*", "-sS", "--max-time", "12",
+                     "--resolve", domain + ":443:127.0.0.1", "-o", "/dev/null", "-w", "%{http_code}",
+                     "https://" + domain + path)
+        require(status == code, "Unexpected public sync response or certificate.")
 
 
 def binding(volume):
@@ -110,20 +120,24 @@ def site():
     return [sha256(feed.encode()) for feed in feeds]
 
 
-def checked_image(image_id):
-    require(matches(image_id, "sha256:" + HEX), "Invalid image ID.")
-    tag = "situate-backend-verified:" + image_id[7:]
-    require(run("docker", "image", "inspect", "-f", "{{.Id}} {{.Os}}/{{.Architecture}}", tag)
-            == image_id + " linux/amd64", "Image ID or architecture mismatch.")
-    return tag
+def checked_image(source, ref, image_id):
+    require(matches(ref, DEPLOYED_IMAGE_REF) and matches(image_id, DIGEST), "Invalid image reference.")
+    identity, _, platform = run("docker", "image", "inspect", "-f", "{{.Id}} {{.Os}}/{{.Architecture}}",
+                                source).partition(" ")
+    # Preflight binds the single-platform manifest to its config. Docker's
+    # containerd store reports the former as the ID, the classic store the latter.
+    require(platform == "linux/amd64" and identity in (image_id, image_digest(ref)),
+            "Image ID or architecture mismatch.")
+    return identity
 
 
 def cache_image(ref, image_id):
+    require(matches(ref, DEPLOYED_IMAGE_REF) and matches(image_id, DIGEST), "Invalid image reference.")
     run("docker", "--config", PRIVATE, "pull", "--platform", "linux/amd64", ref, timeout=420)
-    require(run("docker", "image", "inspect", "-f", "{{.Id}}", ref) == image_id,
-            "Pulled image differs from the publication.")
-    run("docker", "tag", ref, "situate-backend-verified:" + image_id[7:])
-    tag = checked_image(image_id)
+    pulled = checked_image(ref, ref, image_id)
+    tag = "situate-backend-verified:" + image_id[7:]
+    run("docker", "tag", ref, tag)
+    require(checked_image(tag, ref, image_id) == pulled, "Image changed while tagging.")
     archive = ROOT / "candidate.tar"
     try:
         run("docker", "image", "save", "-o", archive, tag, timeout=300)
@@ -142,9 +156,9 @@ def stopped_store():
     return store(container("postgres"))
 
 
-def container(service):
+def container(service, project=PROJECT):
     cid = run("docker", "ps", "-q", "--no-trunc", "--filter",
-              f"label=com.docker.compose.project={PROJECT}", "--filter",
+              f"label=com.docker.compose.project={project}", "--filter",
               f"label=com.docker.compose.service={service}")
     require(matches(cid, HEX), f"Expected exactly one running {service} container.")
     return json.loads(run("docker", "inspect", cid))[0]
@@ -168,6 +182,21 @@ def verify_dependencies(pg, gateway):
     require(set(gateway["HostConfig"]["PortBindings"]) == {"9443/tcp"}
             and gateway["NetworkSettings"]["Ports"]["9443/tcp"] ==
             [{"HostIp": "127.0.0.1", "HostPort": "25443"}], "Unexpected gateway port binding.")
+
+
+def verify_edge(gateway):
+    edge = container("caddy", "situate-immutable")
+    require(edge["Image"] == gateway["Image"] and SOCKET.is_socket()
+            and SOCKET.stat().st_uid == 0 and SOCKET.stat().st_mode & 0o777 == 0o600,
+            "Unexpected public proxy or socket.")
+    for service, source, destination, writable in (
+        (edge, HERE / "sync.caddy", "/etc/caddy/sync.caddy", False),
+        (edge, SOCKET.parent, "/run/sync", False),
+        (gateway, SOCKET.parent, "/run/sync", True),
+        (gateway, GATE, "/gate", False),
+    ):
+        require(any(m["Type"] == "bind" and m["Source"] == str(source) and m["Destination"] == destination
+                    and m["RW"] == writable for m in service["Mounts"]), "Unexpected public ingress mount.")
 
 
 def store(pg):
@@ -208,9 +237,14 @@ def runtime_keys():
 
 
 class Stack:
-    def __init__(self, image_id):
-        self.image_id = image_id
-        self.env = {**ENV, **runtime_keys(), "BACKEND_ID": image_id[7:]}
+    def __init__(self, deployment):
+        self.image_id = deployment["image_id"]
+        self.image_ref = deployment["image_ref"]
+        self.env = {**ENV, **runtime_keys(), "BACKEND_ID": self.image_id[7:]}
+
+    def engine_id(self):
+        tag = "situate-backend-verified:" + self.env["BACKEND_ID"]
+        return checked_image(tag, self.image_ref, self.image_id)
 
     def compose(self, *args, initialize=False):
         run("docker", "compose", "--env-file", "/dev/null", "-f", HERE / "compose.yaml", *args,
@@ -228,7 +262,7 @@ class Stack:
                     "Initialization requires an empty database.")
 
     def start(self, initialize=False):
-        checked_image(self.image_id)
+        self.engine_id()
         self.start_database(initialize)
         self.compose("up", "--wait", "--no-deps", "--force-recreate", "--pull", "never",
                      "--no-build", "backend", "gateway", initialize=initialize)
@@ -259,9 +293,10 @@ class Stack:
     def observe(self):
         app, pg, gateway = [container(name) for name in ("backend", "postgres", "gateway")]
         verify_dependencies(pg, gateway)
+        verify_edge(gateway)
         ingress = PROJECT + "_ingress"
         url = f"postgres://situate:{self.env['DB_PASSWORD']}@postgres:5432/situate"
-        require(app["Image"] == self.image_id
+        require(app["Image"] == self.engine_id()
                 and f"SITUATE_SYNC_DATABASE_URL={url}" in app["Config"]["Env"]
                 and "SITUATE_SYNC_HOSTED_FILE=/run/hosted.json" in app["Config"]["Env"]
                 and "--initialize" not in app["Args"]

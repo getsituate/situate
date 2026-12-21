@@ -69,10 +69,17 @@ fn workspace_display_does_not_expose_verbatim_prefix_on_short_drive_paths() {
     assert_eq!(location.handle, handle);
 }
 
-#[derive(Clone, Serialize)]
-pub struct Failure {
-    pub location: Entry,
-    pub message: String,
+#[derive(Serialize)]
+struct Failure {
+    location: Entry,
+    message: String,
+}
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreReport {
+    failures: Vec<Failure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restore_save_error: Option<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,7 +96,8 @@ pub struct Snapshot {
     onboarding: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     onboarding_flow: Option<OnboardingFlow>,
-    failures: Vec<Failure>,
+    #[serde(flatten)]
+    restore_report: RestoreReport,
     error: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -311,7 +319,7 @@ struct Inner {
     parents: HashMap<String, Location>,
     ready: bool,
     error: Option<String>,
-    failures: Vec<Failure>,
+    restore_report: RestoreReport,
     #[cfg(desktop)]
     next: u64,
 }
@@ -1508,10 +1516,11 @@ fn commit_close(inner: &mut Inner, app: &tauri::AppHandle, id: &str) -> Result<(
         if let Some(window) = app.get_webview_window(&session.window)
             && window.destroy().is_err()
         {
-            inner.failures.push(Failure {
-                location: (&session.location).into(),
-                message: "native.workspace.window.dismissFailed".into(),
-            });
+            let _ = app.emit_to(
+                &session.window,
+                "workspace-close-failed",
+                "native.workspace.window.dismissFailed",
+            );
         }
     }
     Ok(())
@@ -1521,7 +1530,6 @@ fn close_record(inner: &mut Inner, id: &str) -> Result<Option<Session>, String> 
     let mut next = inner.registry.clone();
     next.close(id);
     persist(inner, next)?;
-    inner.failures.retain(|failure| failure.location.id != id);
     Ok(inner
         .sessions
         .iter()
@@ -1549,7 +1557,7 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             parents: HashMap::new(),
             ready: false,
             error,
-            failures: vec![],
+            restore_report: RestoreReport::default(),
             #[cfg(desktop)]
             next: 0,
         }),
@@ -1642,11 +1650,34 @@ fn restore(inner: &mut Inner, app: &tauri::AppHandle, origin: Option<&str>) {
         let result = inspect(app, &location)
             .and_then(|l| open(inner, app, l, false, visible.as_deref().or(origin)));
         if let Err(message) = result {
-            inner.failures.push(Failure {
+            inner.restore_report.failures.push(Failure {
                 location: (&location).into(),
                 message,
             });
         }
+    }
+    finish_restore(inner);
+}
+
+fn finish_restore(inner: &mut Inner) {
+    if inner.restore_report.failures.is_empty() {
+        return;
+    }
+    for failure in &inner.restore_report.failures {
+        inner.registry.close(&failure.location.id);
+    }
+    inner.restore_report.restore_save_error = inner.registry.save(&inner.path).err();
+}
+
+fn take_restore_report(inner: &mut Inner, window: &str) -> RestoreReport {
+    let owner = inner
+        .sessions
+        .last()
+        .map_or("main", |session| &session.window);
+    if window == owner {
+        std::mem::take(&mut inner.restore_report)
+    } else {
+        RestoreReport::default()
     }
 }
 
@@ -1654,13 +1685,19 @@ fn restore(inner: &mut Inner, app: &tauri::AppHandle, origin: Option<&str>) {
 pub async fn workspace_snapshot(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
+    take_failures: Option<bool>,
 ) -> Result<Snapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Workspaces>();
-        let inner = state
+        let mut inner = state
             .inner
             .lock()
             .map_err(|_| "native.workspace.state.unavailable")?;
+        let restore_report = if take_failures == Some(true) {
+            take_restore_report(&mut inner, window.label())
+        } else {
+            RestoreReport::default()
+        };
         let current = if cfg!(mobile) {
             inner.sessions.last()
         } else {
@@ -1697,7 +1734,7 @@ pub async fn workspace_snapshot(
             ai_setup: current.is_some_and(|s| s.ai_setup),
             onboarding,
             onboarding_flow,
-            failures: inner.failures.clone(),
+            restore_report,
             error: inner.error.clone(),
         })
     })
@@ -1885,7 +1922,6 @@ pub async fn workspace_action(
             if let Some(error) = &inner.error {
                 return Err(error.clone());
             }
-            let selected_id = selected.id.clone();
             open(
                 &mut inner,
                 &app,
@@ -1893,9 +1929,6 @@ pub async fn workspace_action(
                 action == "pick",
                 Some(window.label()),
             )?;
-            inner
-                .failures
-                .retain(|failure| failure.location.id != selected_id);
             drop(inner);
             emit(&app);
             return Ok(true);
@@ -2009,16 +2042,8 @@ fn act(
                 .find(|l| l.id == id)
                 .cloned()
                 .ok_or("native.workspace.notListed")?;
-            let checked = inspect(app, &location).inspect_err(|message| {
-                inner.failures.retain(|f| f.location.id != id);
-                inner.failures.push(Failure {
-                    location: (&location).into(),
-                    message: message.clone(),
-                });
-            })?;
-            open(inner, app, checked, false, Some(window))?;
-            inner.failures.retain(|f| f.location.id != id);
-            Ok(())
+            let checked = inspect(app, &location)?;
+            open(inner, app, checked, false, Some(window))
         }
         "remove" => {
             let mut next = inner.registry.clone();
@@ -2078,19 +2103,8 @@ fn close_window(app: &tauri::AppHandle, label: &str) {
     let has_sessions = !inner.sessions.is_empty();
     drop(inner);
     if let Some(id) = id {
-        if let Err(message) = close_session(app, label, &id)
-            && let Ok(mut inner) = state.inner.lock()
-        {
-            if let Some(location) = inner
-                .sessions
-                .iter()
-                .find(|session| session.location.id == id)
-                .map(|session| Entry::from(&session.location))
-            {
-                inner.failures.retain(|failure| failure.location.id != id);
-                inner.failures.push(Failure { location, message });
-            }
-            let _ = entry_window(&mut inner, app);
+        if let Err(message) = close_session(app, label, &id) {
+            let _ = app.emit_to(label, "workspace-close-failed", message);
         }
     } else if has_sessions {
         if let Some(window) = app.get_webview_window(label) {
@@ -2193,7 +2207,7 @@ pub(crate) fn with_idle_update_sessions(app: &tauri::AppHandle, seal: impl FnOnc
     let Ok(inner) = state.inner.try_lock() else {
         return false;
     };
-    if inner.error.is_some() || !inner.ready || !inner.failures.is_empty() {
+    if inner.error.is_some() || !inner.ready || !inner.restore_report.failures.is_empty() {
         return false;
     }
     // Do not wait for workspace operations to finish for an automatic update.
@@ -2798,7 +2812,7 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
             parents: HashMap::new(),
             ready: true,
             error: None,
-            failures: vec![],
+            restore_report: RestoreReport::default(),
             #[cfg(desktop)]
             next: 0,
         }),
@@ -3049,6 +3063,69 @@ mod scope_tests {
             preparation: None,
         }
     }
+    #[test]
+    fn failed_restore_is_reported_once_and_skipped_until_manually_opened() {
+        let (_root, state) = workspaces();
+        let mut inner = state.inner.lock().unwrap();
+        let failed = inner.sessions.remove(0).location;
+        let open = inner.sessions[0].location.clone();
+        let unlisted = session("unlisted", "other").location;
+        inner.registry.opened(unlisted.clone(), false);
+        for location in [&failed, &unlisted] {
+            inner.restore_report.failures.push(Failure {
+                location: location.into(),
+                message: "native.workspace.migration.failed".into(),
+            });
+        }
+        finish_restore(&mut inner);
+        let mut saved = Registry::load(&inner.path).unwrap();
+        assert_eq!(saved.known, [failed.clone(), open.clone()]);
+        assert_eq!(saved.restore, std::slice::from_ref(&open));
+        assert!(recovery_locations(&inner).is_some());
+        for window in ["main", "workspace-1"] {
+            assert!(take_restore_report(&mut inner, window).failures.is_empty());
+        }
+        let shown = take_restore_report(&mut inner, "workspace-2");
+        assert_eq!(shown.failures.len(), 2);
+        assert!(shown.restore_save_error.is_none());
+        assert!(
+            take_restore_report(&mut inner, "workspace-2")
+                .failures
+                .is_empty()
+        );
+        saved.opened(failed.clone(), false);
+        saved.save(&inner.path).unwrap();
+        assert_eq!(Registry::load(&inner.path).unwrap().restore, [open, failed]);
+    }
+
+    #[test]
+    fn entry_reports_restore_and_registry_write_failures_together() {
+        let (root, state) = workspaces();
+        let mut inner = state.inner.lock().unwrap();
+        inner.sessions.clear();
+        inner.path = root.path().to_owned();
+        let known = inner.registry.known.clone();
+        for location in &known {
+            inner.restore_report.failures.push(Failure {
+                location: location.into(),
+                message: "native.workspace.folder.accessFailed".into(),
+            });
+        }
+        finish_restore(&mut inner);
+        assert_eq!(inner.registry.known, known);
+        assert!(inner.registry.restore.is_empty());
+        let shown = take_restore_report(&mut inner, "main");
+        assert_eq!(shown.failures.len(), 2);
+        assert_eq!(
+            shown.failures[0].message,
+            "native.workspace.folder.accessFailed"
+        );
+        assert_eq!(
+            shown.restore_save_error.as_deref(),
+            Some("native.workspace.registry.saveFailed")
+        );
+    }
+
     #[test]
     fn plugin_recovery_defers_unadmitted_restore_inventory() {
         let (_root, state) = workspaces();
@@ -3369,7 +3446,7 @@ mod scope_tests {
                 parents: HashMap::new(),
                 ready: true,
                 error: None,
-                failures: vec![],
+                restore_report: RestoreReport::default(),
                 #[cfg(desktop)]
                 next: 2,
             }),

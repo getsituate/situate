@@ -40,12 +40,40 @@ def read(*operations):
 
 
 def close():
+    (rt.GATE / "public").unlink(missing_ok=True)
     OPEN.unlink(missing_ok=True)
 
 
 def publish(state):
+    public = state.get("public") is True
+    if public:
+        rt.public_probe("503")
     save(state, "settled")
     rt.write(OPEN, b"ready\n", 0o644)
+    if public:
+        try:
+            rt.write(rt.GATE / "public", b"ready\n", 0o644)
+            rt.public_probe("401")
+        except Exception:
+            close()
+            raise
+
+
+def check_admission(state):
+    public = state.get("public") is True
+    pf.require(OPEN.is_file() and (rt.GATE / "public").exists() == public,
+               "Backend admission is closed or inconsistent.")
+    if public:
+        rt.public_probe("401")
+
+
+def open_public(volume):
+    state = check(volume)
+    pf.require(state["operation"] == "settled" and "public" not in state,
+               "Expected a running backend awaiting its first public activation.")
+    monitor()
+    state["public"] = True
+    publish(state)
 
 
 def install_access(volume):
@@ -75,8 +103,8 @@ def monitor():
     if state["operation"] == "stopped":
         check_stopped(state, rt.binding(volume))
     else:
-        pf.require(OPEN.is_file(), "Backend admission is closed.")
-        rt.Stack(state["current"]["image_id"]).ready()
+        check_admission(state)
+        rt.Stack(state["current"]).ready()
     pf.require(shutil.disk_usage(rt.ROOT).free >= 2_000_000_000, "Database storage reserve is low.")
     usage = rt.sql(rt.container("postgres")["Id"], """
         SELECT ciphertext_bytes < 0.9 * 8589934592 AND NOT EXISTS (
@@ -105,8 +133,9 @@ def prepare(volume):
     pf.require((rt.PRIVATE / "sync.pub").read_bytes().strip() != (rt.PRIVATE / "rollout.pub").read_bytes().strip(),
                "Tunnel and rollout keys must differ.")
     hosted = rt.PRIVATE / "hosted.json"
-    pf.require(pf.parse_json(hosted.read_bytes())["trusted_peer"] == rt.GATEWAY_IP,
-               "Unexpected trusted ingress.")
+    settings = pf.parse_json(hosted.read_bytes())
+    pf.require(settings["trusted_peer"] == rt.GATEWAY_IP and settings.get("allowed_emails") == "all",
+               "Expected the trusted gateway and open email registration.")
     rt.runtime_keys()
     os.chown(hosted, 65532, 65532)
     hosted.chmod(0o400)
@@ -119,7 +148,7 @@ def prepare(volume):
 
 def live(state, target):
     current = state["current"]
-    cid, db = rt.Stack(current["image_id"]).observe()
+    cid, db = rt.Stack(current).observe()
     bound = {**target, **take(db, DB_IDS)}
     pf.require(bound == current["target"] and cid == current["container_id"]
                and db["namespace"] == state["namespace"] and
@@ -130,7 +159,7 @@ def live(state, target):
 
 
 def check_stopped(state, target):
-    pf.require(not OPEN.exists(), "Stopped backend admission must be closed.")
+    pf.require(not OPEN.exists() and not (rt.GATE / "public").exists(), "Stopped backend admission must be closed.")
     db = rt.stopped_store()
     current = state["current"]
     bound = {**target, **take(db, DB_IDS)}
@@ -145,7 +174,7 @@ def check(volume):
     if state["operation"] == "stopped":
         check_stopped(state, target)
     else:
-        pf.require(OPEN.is_file(), "Backend admission is closed.")
+        check_admission(state)
         live(state, target)
     for timer in (TIMER, MONITOR):
         rt.run("systemctl", "is-active", timer)
@@ -156,6 +185,7 @@ def description(state):
     if state["operation"] == "prepared":
         return {"target": state["target"]}
     pf.require(state["operation"] == "settled" and OPEN.is_file(), "A backend operation is unresolved.")
+    check_admission(state)
     current = state["current"]
     return dict(target=current["target"], image=current["image_ref"],
                 generation=current["journal_generation"], revision=state["delivery_revision"],
@@ -232,7 +262,7 @@ def deploy(request, volume):
     state["candidate"] = qualified["image_ref"]
     save(state, "pending")
     close()
-    stack = rt.Stack(qualified["image_id"])
+    stack = rt.Stack(qualified)
     if bootstrap:
         stack.start(initialize=True)
     else:
@@ -293,7 +323,7 @@ def suspend(state):
     save(state, "suspending")
     close()
     rt.run("systemctl", "disable", "--now", MONITOR, TIMER)
-    stack = rt.Stack(state["current"]["image_id"])
+    stack = rt.Stack(state["current"])
     if not state["stay_stopped"]:
         stack.compose("stop", "gateway", "backend")
     pg = rt.container("postgres")
@@ -333,7 +363,7 @@ def reopen(state, volume, handoff=False, activate=False):
     if handoff:
         install_access(volume)
         rt.run("docker", "image", "load", "-i", rt.ROOT / "backend.tar", timeout=300)
-    stack = rt.Stack(current["image_id"])
+    stack = rt.Stack(current)
     if stopped:
         stack.start_database()
         db = rt.stopped_store()

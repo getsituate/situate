@@ -9,6 +9,7 @@ Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/usr/local/lib/situate
 ExecStartPre=/usr/local/lib/situate/state.sh check
+ExecStartPre=/usr/bin/install -d -o root -g root -m 0700 /run/situate-sync
 ExecStart=/usr/bin/docker compose up --wait --wait-timeout 90 --pull never --no-build
 ExecStopPost=/usr/bin/docker compose down --timeout 15
 TimeoutStartSec=120

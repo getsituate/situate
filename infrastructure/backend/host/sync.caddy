@@ -1,0 +1,26 @@
+http://sync.getsituate.com {
+	respond 404
+}
+
+https://sync.getsituate.com {
+	header Cache-Control no-store
+	header Strict-Transport-Security max-age=31536000
+
+	@api path /v1/account/* /v1/sync/records /v1/sync/events
+	handle @api {
+		reverse_proxy unix//run/sync/api.sock {
+			header_up -X-Situate-Probe
+			header_up X-Situate-Source {remote_host}
+			transport http {
+				compression off
+				response_header_timeout 30s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+	handle_errors {
+		respond 503
+	}
+}

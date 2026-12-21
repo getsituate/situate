@@ -251,7 +251,7 @@ impl Test {
 }
 
 async fn snapshot(app: &tauri::AppHandle, window: &WebviewWindow) -> Stage<Value> {
-    let state = crate::workspaces::workspace_snapshot(app.clone(), window.clone())
+    let state = crate::workspaces::workspace_snapshot(app.clone(), window.clone(), None)
         .await
         .map_err(|_| "workspace-snapshot")?;
     serde_json::to_value(state).map_err(|_| "workspace-snapshot")

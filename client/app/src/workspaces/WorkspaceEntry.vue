@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t, localizeError, localizeProvidedText } from "@situate/localization";
+import { t, localizeError } from "@situate/localization";
 import {
   computed,
   defineAsyncComponent,
@@ -17,7 +17,6 @@ import {
   SituateDialogActions,
   SituateIconButton,
   SituateMenu,
-  SituateDisclosure,
 } from "@situate/ui";
 import wordmark from "../../../../design/brand/assets/wordmark.svg";
 import bend from "../../../../design/brand/bend/svg/wave-welcome.svg";
@@ -84,27 +83,9 @@ const createButtonControl = useTemplateRef<InstanceType<typeof SituateButton>>(
   "createButtonControl",
 );
 const createButton = computed(() => createButtonControl.value?.element);
-const openingFailure = shallowRef<{
-  error: unknown;
-  action: "pick" | "open" | "regrant";
-  id?: string;
-}>();
-const openingErrorOpen = ref(false);
-const openingErrorId = useId();
-watch(
-  () => props.error,
-  (error) => {
-    if (openingFailure.value && error !== openingFailure.value.error) {
-      openingErrorOpen.value = false;
-      openingFailure.value = undefined;
-    }
-  },
-);
 let openOrigin: HTMLElement | null = null;
-async function dismissOpeningError(): Promise<void> {
-  openingErrorOpen.value = false;
-  await nextTick();
-  if (openOrigin?.isConnected) openOrigin.focus();
+function focusOpenOrigin() {
+  if (openOrigin?.isConnected) openOrigin.focus({ preventScroll: true });
   else createButton.value?.focus();
 }
 const {
@@ -227,22 +208,17 @@ async function cancelCreation(): Promise<void> {
   createButton.value?.focus();
 }
 async function open(
-  action: "pick" | "open" | "regrant",
+  action: "pick" | "open",
   id?: string,
   origin: EventTarget | null = document.activeElement,
 ): Promise<void> {
   openOrigin = origin instanceof HTMLElement ? origin : null;
-  openingErrorOpen.value = false;
-  openingFailure.value = undefined;
   if (await props.run(action, id)) {
     creating.value = false;
     emit("opened");
-  } else if (props.error) {
-    openingFailure.value = { error: props.error, action, id };
-    openingErrorOpen.value = true;
   } else {
     await nextTick();
-    openOrigin?.focus({ preventScroll: true });
+    if (!document.querySelector("dialog[open]")) focusOpenOrigin();
   }
 }
 async function askRemoval(workspace: Workspace): Promise<void> {
@@ -284,10 +260,6 @@ function back(): boolean {
     void restoreView.value?.back();
     return true;
   }
-  if (openingErrorOpen.value) {
-    void dismissOpeningError();
-    return true;
-  }
   if (props.busy) return true;
   if (confirmation.value?.open) {
     cancelRemoval();
@@ -315,7 +287,7 @@ onMounted(async () => {
   await showCreation();
   emit("creation-started");
 });
-defineExpose({ back });
+defineExpose({ back, focusOpenOrigin });
 </script>
 
 <template>
@@ -329,7 +301,7 @@ defineExpose({ back });
     <WorkspaceCreateForm
       :run="run"
       :busy="busy"
-      :operation-error="openingFailure ? undefined : error"
+      :operation-error="error"
       @cancel="cancelCreation"
       @opened="
         creating = false;
@@ -559,7 +531,7 @@ defineExpose({ back });
               </p>
             </div>
             <img
-              v-if="empty && !error && !state.failures.length"
+              v-if="empty && !error"
               :src="bend"
               alt=""
               width="128"
@@ -620,62 +592,9 @@ defineExpose({ back });
               <span aria-hidden="true">→</span>
             </SituateButton>
           </div>
-          <p v-if="error && !openingFailure" role="alert" class="entry-error">
+          <p v-if="error" role="alert" class="entry-error">
             {{ localizeError(error) }}
           </p>
-          <section
-            v-if="state.failures.length"
-            class="restore-failures"
-            :aria-label="t('workspace.workspacesThatNeedAttention')"
-          >
-            <h2>{{ t("navigation.someWorkspacesCouldntBeReopened") }}</h2>
-            <SituateDisclosure :label="t('navigation.review')">
-              <div
-                v-for="failure in state.failures"
-                :key="failure.location.id"
-                class="restore-failure"
-              >
-                <strong data-localization-content="user">{{
-                  displayWorkspaceName(failure.location)
-                }}</strong>
-                <p class="location" data-localization-content="user">
-                  {{ localizeProvidedText(failure.location.display) }}
-                </p>
-                <p>{{ localizeError(failure.message) }}</p>
-                <SituateButton
-                  variant="secondary"
-                  size="small"
-                  type="button"
-                  :disabled="busy"
-                  @click="
-                    open('open', failure.location.id, $event.currentTarget)
-                  "
-                >
-                  {{ t("navigation.retry") }}
-                </SituateButton>
-                <SituateButton
-                  variant="secondary"
-                  size="small"
-                  type="button"
-                  :disabled="busy"
-                  @click="
-                    open('regrant', failure.location.id, $event.currentTarget)
-                  "
-                >
-                  {{ t("workspace.grantAccess") }}
-                </SituateButton>
-                <SituateButton
-                  variant="secondary"
-                  size="small"
-                  type="button"
-                  :disabled="busy"
-                  @click="run('close', failure.location.id)"
-                >
-                  {{ t("workspace.closeWorkspace") }}
-                </SituateButton>
-              </div>
-            </SituateDisclosure>
-          </section>
         </section>
       </div>
     </div>
@@ -725,33 +644,6 @@ defineExpose({ back });
       </template>
     </SituateDialog>
   </main>
-  <SituateDialog
-    v-if="openingFailure"
-    :open="openingErrorOpen"
-    :aria-labelledby="`${openingErrorId}-title`"
-    :aria-describedby="`${openingErrorId}-description`"
-    @cancel.prevent="dismissOpeningError"
-  >
-    <template #header>
-      <h2 :id="`${openingErrorId}-title`">
-        {{ t("workspace.couldntOpenTheWorkspace") }}
-      </h2>
-    </template>
-    <p :id="`${openingErrorId}-description`">
-      {{ localizeError(openingFailure.error) }}
-    </p>
-    <template #actions>
-      <SituateButton variant="secondary" autofocus @click="dismissOpeningError">
-        {{ t("workspace.close") }}
-      </SituateButton>
-      <SituateButton
-        :disabled="busy"
-        @click="open(openingFailure.action, openingFailure.id, openOrigin)"
-      >
-        {{ t("navigation.retry") }}
-      </SituateButton>
-    </template>
-  </SituateDialog>
 </template>
 
 <style scoped>

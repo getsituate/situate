@@ -1,0 +1,34 @@
+[[adr-0039]]
+= ADR-0039: Publish the synchronization API through Caddy
+:lang: en
+
+Status:: Accepted; amends the access boundary in <<adr-0038>>.
+Date:: 2026-12-21
+
+== Context
+
+Clients need a stable HTTPS address without an SSH tunnel or a list of invited accounts.
+Anyone can call the API directly, even when released apps do not offer synchronization.
+The VM already serves the website and direct updates on ports 80 and 443.
+
+== Decision
+
+Terminate HTTPS for `sync.getsituate.com` at the existing public Caddy.
+Route only account requests, records and events through a root-only Unix socket to the backend gateway.
+The public proxy replaces the source header with the connection address and removes the private probe header.
+Only the gateway can forward the source to the Rust service on its isolated network.
+Keep the loopback listener for probes and native tests.
+
+Use the same account service on both routes. Accept any valid email address, require proof of inbox access and explicit account creation, and enforce source, mail and storage limits.
+Keep the public route closed through bootstrap and the first restore check.
+An operator opens it once. Updates and host transfers close admission before replacing the writer and verify the HTTPS route when reopening it.
+
+== Consequences
+
+The website container cannot reach the gateway socket, application network or database.
+The public proxy handles credentials in transit and is now part of the service's trust boundary.
+A separate public listener would need another address or port; a shared Docker network would require managing proxy addresses and network lifetime across both projects.
+The socket avoids both dependencies, but requires both proxies on the same host.
+
+A DNS alias follows the website's address changes. Certificate issuance, source address preservation on IPv4 and IPv6, relay capacity and recovery must be verified before opening access.
+The app's release schedule does not determine when account data starts arriving.

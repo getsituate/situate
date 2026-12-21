@@ -371,24 +371,116 @@ it("restores removal confirmation with the error after a slow failure", async ()
   expect(document.activeElement).toBe(wrapper.get(".row-actions").element);
 });
 
-it("distinguishes restoring workspace access from opening a workspace", async () => {
+it.each([false, true])(
+  "shows one restore dialog and keeps the remaining view usable (restored: %s)",
+  async (restored) => {
+    const initial = await snapshot();
+    const first = { id: "one", name: "One", display: "/One" };
+    const second = { id: "two", name: "Two", display: "/Two" };
+    const current = {
+      ...initial,
+      known: [...initial.known, first, second],
+      current: restored ? initial.current : null,
+      open: restored ? initial.open : [],
+    };
+    vi.mocked(snapshot)
+      .mockResolvedValue(current)
+      .mockResolvedValueOnce({
+        ...current,
+        failures: [
+          { location: first, message: "native.workspace.migration.failed" },
+          { location: second, message: "native.workspace.folder.notWorkspace" },
+        ],
+      });
+    const wrapper = mount(App, { attachTo: document.body });
+    await settleViews();
+    expect(snapshot).toHaveBeenLastCalledWith({ takeFailures: true });
+    expect(wrapper.findAll("dialog.error-dialog[open]")).toHaveLength(1);
+    const dialog = wrapper.get("dialog.error-dialog");
+    expect(dialog.text()).toContain("One");
+    expect(dialog.text()).toContain("⟦native.workspace.migration.failed⟧");
+    expect(dialog.text()).toContain("Two");
+    expect(dialog.text()).toContain("⟦native.workspace.folder.notWorkspace⟧");
+    expect(dialog.findAll("button")).toHaveLength(1);
+    await dialog.get("button").trigger("click");
+    const changed = vi
+      .mocked(listen)
+      .mock.calls.find(([event]) => event === "workspaces-changed")![1];
+    changed({ event: "workspaces-changed", id: 1, payload: null });
+    await settleViews();
+    expect(
+      wrapper.find(restored ? ".app-shell" : ".workspace-entry").exists(),
+    ).toBe(true);
+    expect(
+      wrapper
+        .find("dialog[open], .workspace-notice, .restore-failures")
+        .exists(),
+    ).toBe(false);
+    if (!restored)
+      expect(wrapper.get(".workspace-entry").text()).toContain("One");
+  },
+);
+
+it("warns when the next startup may retry a failed restore", async () => {
   const initial = await snapshot();
-  vi.mocked(snapshot).mockResolvedValue({
+  vi.mocked(snapshot).mockResolvedValueOnce({
     ...initial,
     current: null,
     open: [],
     failures: [
       {
         location: initial.known[0]!,
-        message: "native.workspace.folder.accessFailed",
+        message: "native.workspace.migration.failed",
       },
     ],
+    restoreSaveError: "native.workspace.registry.saveFailed",
   });
   const wrapper = mount(App, { attachTo: document.body });
   await settleViews();
-  await wrapper.get("summary").trigger("click");
+  const dialog = wrapper.get("dialog.error-dialog[open]");
+  expect(dialog.text()).toContain("⟦native.workspace.migration.failed⟧");
+  expect(dialog.text()).toContain("⟦native.workspace.registry.saveFailed⟧");
+  expect(dialog.text()).toContain("⟦workspace.restoreMayRepeat⟧");
+  await dialog.trigger("cancel");
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.find(".workspace-select").exists()).toBe(true);
+});
+
+it("reports a rejected window close without offering workspace opening actions", async () => {
+  const wrapper = mount(App, { attachTo: document.body });
+  await settleViews();
+  const event = "workspace-close-failed";
+  const listener = vi
+    .mocked(listen)
+    .mock.calls.find(([name]) => name === event)![1];
+  listener({ event, id: 1, payload: "native.workspace.registry.saveFailed" });
+  await settleViews();
+  const dialog = wrapper.get("dialog.error-dialog[open]");
+  expect(dialog.text()).toContain("⟦native.workspace.registry.saveFailed⟧");
+  expect(dialog.text()).not.toContain("⟦workspace.couldntOpenTheWorkspace⟧");
+  await dialog.trigger("cancel");
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.find(".app-shell").exists()).toBe(true);
+});
+
+it("distinguishes restoring workspace access from opening a workspace", async () => {
+  const initial = await snapshot();
+  const entry = { ...initial, current: null, open: [] };
+  vi.mocked(snapshot)
+    .mockResolvedValue(entry)
+    .mockResolvedValueOnce({
+      ...entry,
+      failures: [
+        {
+          location: initial.known[0]!,
+          message: "native.provider.access.grantAgain",
+        },
+      ],
+    });
+  const wrapper = mount(App, { attachTo: document.body });
+  await settleViews();
   const grant = wrapper
-    .get(".restore-failure")
+    .get("dialog.error-dialog[open]")
     .findAll("button")
     .find((button) => button.text() === "⟦workspace.grantAccess⟧")!;
   const { finish } = holdWorkspaceAction();
@@ -400,11 +492,18 @@ it("distinguishes restoring workspace access from opening a workspace", async ()
   finish(false);
   await flushPromises();
   expect(wrapper.get(".workspace-progress").text()).toBe("");
-  expect(document.activeElement).toBe(grant.element);
+  expect(action).toHaveBeenLastCalledWith(
+    "regrant",
+    "garden",
+    undefined,
+    undefined,
+  );
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.find(".workspace-entry").exists()).toBe(true);
 });
 
 it.each([false, true])(
-  "shows failed workspace opening in a dismissible, retryable dialog (mobile: %s)",
+  "allows another opening attempt after dismissal (mobile: %s)",
   async (mobile) => {
     const empty = {
       ready: true,
@@ -449,10 +548,11 @@ it.each([false, true])(
     await settleViews();
     expect(action).toHaveBeenCalledTimes(2);
     dialog = openingDialog();
-    const retry = dialog
-      .findAll("button")
-      .find((button) => button.text() === "⟦navigation.retry⟧")!;
     expect(dialog.element.open).toBe(true);
+    expect(dialog.findAll("button")).toHaveLength(1);
+    await dialog.get("button").trigger("click");
+    await settleViews();
+    expect(document.activeElement).toBe(trigger.element);
     const garden = {
       id: "garden",
       name: "Garden",
@@ -465,7 +565,7 @@ it.each([false, true])(
       open: [garden],
       current: garden,
     });
-    await retry.trigger("click");
+    await trigger.trigger("click");
     await settleViews();
     expect(action).toHaveBeenLastCalledWith(
       "pick",
@@ -1433,9 +1533,12 @@ describe("workspace navigation", () => {
     await wrapper.get('[aria-current="true"]').trigger("click");
     await settleViews();
     expect(wrapper.get(".workspace-name").text()).toBe("Garden");
-    expect(wrapper.get('[role="status"]').text()).toContain(
-      "⟦localization.unknownError⟧",
-    );
+    const dialog = wrapper.get("dialog.error-dialog[open]");
+    expect(dialog.text()).toContain("Garden");
+    expect(dialog.text()).toContain("⟦localization.unknownError⟧");
+    await dialog.trigger("cancel");
+    expect(wrapper.find(".workspace-notice").exists()).toBe(false);
+    expect(wrapper.find("dialog.error-dialog").exists()).toBe(false);
     expect(action).toHaveBeenCalledExactlyOnceWith(
       "open",
       "garden",

@@ -30,8 +30,15 @@ use super::{HttpError, HttpResult, write_deadline::WriteDeadline};
 #[serde(deny_unknown_fields)]
 struct HostedFile {
     trusted_peer: IpAddr,
-    allowed_emails: Vec<String>,
+    allowed_emails: AllowedEmails,
     smtp: Smtp,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AllowedEmails {
+    Mode(String),
+    List(Vec<String>),
 }
 
 #[derive(Deserialize)]
@@ -47,7 +54,7 @@ struct Smtp {
 
 pub(crate) struct Settings {
     pub(super) ingress: Ingress,
-    pub(super) allowed_emails: HashSet<String>,
+    pub(super) allowed_emails: Option<HashSet<String>>,
     pub(super) smtp: HostedSmtp,
 }
 
@@ -72,15 +79,19 @@ impl Settings {
             smtp,
         } = serde_json::from_slice(&bytes).map_err(|_| ERROR)?;
         let ingress = Ingress::new(trusted_peer).ok_or(ERROR)?;
-        let mut allowed = HashSet::new();
-        for raw in allowed_emails {
-            let email = canonical_account_email(&raw).ok_or(ERROR)?;
-            email.parse::<lettre::Address>().map_err(|_| ERROR)?;
-            allowed.insert(email);
-        }
-        if allowed.is_empty() {
-            return Err(ERROR);
-        }
+        let allowed_emails = match allowed_emails {
+            AllowedEmails::Mode(mode) if mode == "all" => None,
+            AllowedEmails::List(emails) if !emails.is_empty() => {
+                let mut allowed = HashSet::new();
+                for raw in emails {
+                    let email = canonical_account_email(&raw).ok_or(ERROR)?;
+                    email.parse::<lettre::Address>().map_err(|_| ERROR)?;
+                    allowed.insert(email);
+                }
+                Some(allowed)
+            }
+            _ => return Err(ERROR),
+        };
         let ca_der = STANDARD.decode(smtp.ca_der_base64).map_err(|_| ERROR)?;
         let smtp = HostedSmtpConfig {
             host: &smtp.host,
@@ -94,7 +105,7 @@ impl Settings {
         .map_err(|_| ERROR)?;
         Ok(Self {
             ingress,
-            allowed_emails: allowed,
+            allowed_emails,
             smtp,
         })
     }

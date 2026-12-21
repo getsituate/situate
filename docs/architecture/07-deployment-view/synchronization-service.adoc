@@ -29,8 +29,9 @@ Under <<adr-0038>>, the link:{architecture-repository-root}/infrastructure/backe
 [cols="1,2,3",options="header"]
 |===
 |Connection |Route |Boundary
+|Public API |HTTPS on `sync.getsituate.com` → hosting Caddy → Unix socket → backend gateway |Under <<adr-0039>>, the public proxy replaces the source address. Only account, records and event routes cross the socket.
 |Native test profiles |VM → SSH forward → host loopback HTTPS on port 25443 |The client pins the private CA and checks the store namespace. The tunnel account can forward only this port.
-|Gateway |Private Caddy → Rust service |Only Caddy supplies the source address. The service checks its peer and the test-address list.
+|Gateway |Private Caddy → Rust service |The service checks the gateway peer and source address. Any valid email address can request a code, subject to rate limits.
 |Persistence |Rust service → PostgreSQL 17 |No published database port. The protected backend volume follows the single writer during host replacement.
 |Mail |Rust service → authenticated SMTP relay |Implicit TLS with a configured trust anchor. No plaintext fallback.
 |Deployment |Protected `main` → forced SSH command |A dedicated key authorizes only the deployment receiver. The host checks the target, image and running store under a lock.

@@ -75,6 +75,10 @@ services:
         target: /data
         bind: { create_host_path: false }
       - type: bind
+        source: /run/situate-sync
+        target: /run/sync
+        bind: { create_host_path: false }
+      - type: bind
         source: /run/situate-backend
         target: /gate
         read_only: true
