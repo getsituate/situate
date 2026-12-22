@@ -949,10 +949,7 @@ test("backend delivery serializes with hosting and verifies the target before de
     body,
     /needs\.verify\.result == 'success' && needs\.publish\.result == 'success'/,
   );
-  assert.match(
-    body,
-    /inputs\.operation == 'rollback' && needs\.verify\.result == 'skipped' && needs\.publish\.result == 'skipped'/,
-  );
+  assert.doesNotMatch(body, /'skipped'/);
   for (const field of [
     "plan.outputs.state",
     "verify.outputs.format",

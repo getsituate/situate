@@ -189,12 +189,11 @@ def description(state):
     check_admission(state)
     current = state["current"]
     return dict(target=current["target"], image=current["image_ref"],
-                generation=current["journal_generation"], revision=state["delivery_revision"],
-                previous=state.get("previous_publication"))
+                generation=current["journal_generation"], revision=state["delivery_revision"])
 
 
 def inspect(volume, action):
-    pf.require(action in ("bootstrap", "rollout", "rollback"), "Unknown deployment action.")
+    pf.require(action in ("bootstrap", "rollout"), "Unknown deployment action.")
     target = rt.binding(volume)
     if action == "rollout":
         state = read("settled", "stopped")
@@ -203,7 +202,7 @@ def inspect(volume, action):
             current = state["current"]
             return dict(target=current["target"], image=current["image_ref"], paused=True)
     else:
-        state = read("prepared" if action == "bootstrap" else "settled")
+        state = read("prepared")
     info = description(state)
     pf.require(target.items() <= info["target"].items(), "Target changed since the last deployment.")
     return info
@@ -211,14 +210,13 @@ def inspect(volume, action):
 
 def precheck(request, state, target):
     action = request["action"]
-    pf.require(action in ("bootstrap", "rollout", "rollback"), "Unknown deployment action.")
+    pf.require(action in ("bootstrap", "rollout"), "Unknown deployment action.")
     review = request["review"]
     pf.require(request["expected"] == description(state), "Deployment changed since selection.")
     pf.require(pf.matches(request["revision"], pf.SOURCE_SHA) and
-               (review == state.get("previous_publication") if action == "rollback"
-                else request["revision"] == review["source_sha"]), "Unexpected publication source.")
+               request["revision"] == review["source_sha"], "Unexpected publication source.")
     receipt, manifest = (base64.b64decode(request[key], validate=True) for key in ("receipt", "manifest"))
-    image_id = pf.publication_matches_review(receipt, manifest, review, action)
+    image_id = pf.publication_matches_review(receipt, manifest, review)
     qualified = review["qualification"]
     pf.fields(qualified, "qualification", "image_ref", "image_id", *FORMAT)
     pf.require(qualified["image_ref"] == review["image_ref"] and qualified["image_id"] == image_id,
@@ -283,7 +281,7 @@ def deploy(request, volume):
     target = rt.binding(volume)
     qualified = precheck(request, state, target)
     token = request.get("posthog_token")
-    pf.require(token is None or (request["action"] != "rollback" and pf.matches(token, pf.POSTHOG_TOKEN)),
+    pf.require(token is None or pf.matches(token, pf.POSTHOG_TOKEN),
                "Invalid PostHog configuration for this operation.")
     hosted = hosted_update(token)
     pf.require(shutil.disk_usage(rt.ROOT).free >= 2_000_000_000, "Insufficient backend storage reserve.")
