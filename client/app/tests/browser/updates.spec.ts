@@ -74,7 +74,17 @@ test(
       name: "Install updates automatically",
     });
     await expect(automatic).toBeChecked();
+    const detail = page.getByText(/updates still download automatically/);
+    await expect(detail).not.toBeVisible();
     await visual.capture("updates.settings.ready");
+    await page
+      .getByRole("button", { name: "About automatic installation" })
+      .click();
+    await expect(detail).toBeVisible();
+    await expect(automatic).toBeChecked();
+    await visual.capture("updates.settings.automatic-info");
+    await page.keyboard.press("Escape");
+    await expect(detail).not.toBeVisible();
     await automatic.uncheck();
     await expect(automatic).not.toBeChecked();
     expect(

@@ -45,6 +45,7 @@ Situate is developed as a public, open-source project. Treat every tracked file,
 - Prefer diagrams over long prose when documenting architecture, workflows, or relationships. Use short accompanying text for rationale, constraints, and exceptions; follow the [diagramming skill](.pi/role-mode/skill-library/diagramming-best-practices/SKILL.md).
 - Keep links and examples working when files move. Write for readers who do not have access to private conversations or notes.
 - Do not record task narration, compliance claims, or conversation history in product copy, comments, or documentation.
+- Put optional explanations behind the standard `SituateInfoButton` beside the relevant label or heading. Do not add explanatory subtitles or paragraphs below controls. Keep required instructions, warnings, status and validation visible. See [contextual help](design/brand/docs/layout-and-components.md#contextual-help).
 - In an otherwise usable view, show rejected or failed actions, including capacity limits, in the standard error dialog after the attempt. Do not put the error inline in a view or another dialog, or disable an action solely because a capacity limit was reached. If a view or workspace cannot be opened, show the general error screen with recovery and exit actions; dismissal must not expose an empty, unusable view. Keep field validation beside its field and retain recovery access for unresolved failures. Follow [error placement and recovery](design/brand/docs/layout-and-components.md#error-placement-and-recovery).
 
 ## Development plans

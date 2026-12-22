@@ -77,6 +77,12 @@ Use native input, textarea, and select controls with explicit labels. Put instru
 
 Reserve rounded rectangles for input fields; pill-shaped fields can be confused with actions. A 6–12 px radius works for compact choices. Long editable content needs a flatter, stable surface with generous line height, not a decorative paper fold covering the text.
 
+### Contextual help
+
+Omit explanations that repeat the label or heading. For optional details, place the shared `SituateInfoButton` beside the label or heading instead of adding a subtitle or a paragraph below the control. For example, the automatic update switch names the action. Its info popover explains when installation starts and what still downloads when the switch is off.
+
+Give the button a localized name that identifies the topic. Keep it outside the control’s label so opening help cannot change the setting. Keep instructions needed to complete the task, warnings, current status and field validation visible without opening help.
+
 ### Related material
 
 Use a restrained tint such as `#f5f0fd`, a 12 px radius, and 16–18 px padding. State why the link matters: “From Bookshop shortlist” or “Related note.” Keep a source link available when a result depends on it. Do not treat a small source label as permission to make the rest of an AI action opaque.
