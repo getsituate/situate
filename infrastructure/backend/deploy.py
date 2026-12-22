@@ -168,17 +168,21 @@ def evidence(env, status):
 
 def deploy(env, status):
     pf.require(pf.predecessor_hash(status) == env["BACKEND_STATE"], "Deployment changed since selection.")
+    action = env["BACKEND_ACTION"]
+    token = None
+    if action != "rollback" and env.get("BACKEND_POSTHOG_ENABLED") == "true":
+        token = env.get("SITUATE_POSTHOG_TOKEN")
+        pf.require(pf.matches(token, pf.POSTHOG_TOKEN), "Expected a public PostHog project token.")
     review, receipt = evidence(env, status)
     with tempfile.TemporaryDirectory() as directory:
         auth = base64.b64encode(f"{env['GITHUB_ACTOR']}:{env['GH_TOKEN']}".encode()).decode()
         (Path(directory) / "config.json").write_text(json.dumps({"auths": {"ghcr.io": {"auth": auth}}}))
         manifest = execute("docker", "buildx", "imagetools", "inspect", "--raw", review["image_ref"],
                            docker_config=directory)
-    action = env["BACKEND_ACTION"]
     image_id = pf.publication_matches_review(receipt, manifest, review, action)
     pf.require(image_id == review["qualification"]["image_id"], "Unexpected qualification image.")
     authenticate(env)
-    send(dict(action=action, review=review, target=status["target"], expected=status,
+    send(dict(action=action, review=review, target=status["target"], expected=status, posthog_token=token,
               revision=env["GITHUB_SHA"], receipt=base64.b64encode(receipt).decode(),
               manifest=base64.b64encode(manifest).decode()),
          env["BACKEND_HOST_CA"].strip(), env["BACKEND_DEPLOY_KEY"])

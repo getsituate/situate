@@ -2,7 +2,7 @@
 
 ## Scope and operator
 
-The notices cover `getsituate.com`, the preview at `reboot.getsituate.com`, direct downloads for macOS and Windows, and the macOS, Windows and iOS clients. [messages.en.json](messages.en.json) contains the wording; [pages.json](pages.json) defines sections and links. Source evidence does not establish independent legal review, account-specific agreements or live distribution availability.
+The notices cover `getsituate.com`, the preview at `reboot.getsituate.com`, direct downloads for macOS and Windows, the macOS, Windows and iOS clients, and analytics for the hosted synchronization service. [messages.en.json](messages.en.json) contains the wording; [pages.json](pages.json) defines sections and links. Source evidence does not establish independent legal review, account-specific agreements or live distribution availability.
 
 Marcus Held remains the operator and contracting party for the existing services. Operator particulars come from the published [legal notice](https://getsituate.com/legal-notice.html); no company entity, register entry or data-protection officer is inferred from the brand. Contact uses the existing Google Workspace mailbox and telephone, without a separate ticketing or support platform.
 
@@ -17,6 +17,12 @@ The new notice does not describe earlier prototype apps. Preserve versioned noti
 - The optional EmailOctopus form loads on request and contacts EmailOctopus and Google, including reCAPTCHA and form fonts. Its availability and subscription consent are independent of analytics. A successful form callback is not double-opt-in confirmation. Existing subscribers do not acquire beta interest by default.
 - Website downloads use same-origin metadata. Both desktop apps check getsituate.com for updates. The macOS app downloads updates from the same host; the Windows app downloads them from GitHub Releases. Apple manages iOS installation and updates. Disclosures must match the released channels and actual availability.
 
+## Synchronization service analytics
+
+The [hosted backend](../../services/backend/README.md#optional-posthog-analytics) can report individual events to the Situate PostHog EU project using a shared service identifier. Event timing and rejection categories can still be informative, especially at low volumes. Do not promise anonymity. Browser consent and app preferences do not apply to this server-side flow.
+
+Revisit the notice if the purpose, data categories, identifiers, recipients or retention change. The analytics section does not cover operating the service itself. Before opening the service to the public, review account processing, verification emails, storage, logs and backups against the [deployment checklist](../../infrastructure/backend/README.md#deploy-and-test).
+
 ## Client processing evidence
 
 - Workspaces, Git history, conversations, checkpoints and drafts can retain content locally. Removing a workspace from the list does not delete its files; there is no secure-erasure or uninstall-cleanup promise.
@@ -24,7 +30,7 @@ The new notice does not describe earlier prototype apps. Preserve versioned noti
 - Provider requests can include conversation history, files, tool results and activity context, not only the latest message. OpenAI, Anthropic, OpenRouter and compatible endpoints are implemented; Codex uses a separate ChatGPT backend. OpenRouter can route to downstream providers. Custom endpoints can be local/LAN or acknowledged HTTP.
 - Remote images and tools can contact other services or access additional files. Do not describe the application as a filesystem or network sandbox.
 - Local diagnostics use a 256 MiB logical budget, 4 MiB segments and eviction. Pseudonymous device/workspace/session identifiers are not anonymous. Configured macOS builds can send one daily activity event by default, unless sharing is turned off to the existing PostHog project. Confirm the applicable legal basis and end-device access requirements for the app data flow before release. Local diagnostics are not uploaded by app analytics; voluntary sharing and OS/store reports are separate.
-- Official synchronization, dictation and managed AI are unavailable. Workshop/plugin work does not establish a released marketplace. See [provider qualification](../../docs/development/provider-qualification.md) for source-versus-release evidence limits.
+- The presence of server-side analytics does not establish that synchronization is available in released clients. Dictation and managed AI are unavailable. Workshop/plugin work does not establish a released marketplace. See [provider qualification](../../docs/development/provider-qualification.md) for source-versus-release evidence limits.
 
 ## Publication accuracy
 

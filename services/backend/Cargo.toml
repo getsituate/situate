@@ -16,6 +16,8 @@ getrandom = "0.4.3"
 hex = "0.4.3"
 hmac = "0.13.0"
 httparse = "1.10.1"
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
+hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "ring", "rustls", "smtp-transport", "webpki-roots"] }
 postgres = "0.19"
 ring = "0.17"

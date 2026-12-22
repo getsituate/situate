@@ -10,7 +10,7 @@ use axum::{
 };
 use situate_backend::{
     Error, MemberLogPoll, Session, Store, V1AccountScope, V1GenesisOutcome, V1PublicationOutcome,
-    V1PublicationRejection, account::MailDelivery,
+    account::MailDelivery,
 };
 use situate_sync_protocol::{
     AccountScope, CopyCatalogRequest, CopyManagementReply, CopyManagementRequest,
@@ -419,14 +419,7 @@ fn dispatch(
             Some(V1PublicationOutcome::Committed(entry_hash)) => {
                 EntryReceipt::Committed { entry_hash }
             }
-            Some(V1PublicationOutcome::Rejected(reason)) => EntryReceipt::Rejected(match reason {
-                V1PublicationRejection::StaleState => ReservationRejection::StaleState,
-                V1PublicationRejection::MissingMaterial => ReservationRejection::MissingMaterial,
-                V1PublicationRejection::Capacity => ReservationRejection::Capacity,
-                V1PublicationRejection::InvalidTransition => {
-                    ReservationRejection::InvalidTransition
-                }
-            }),
+            Some(V1PublicationOutcome::Rejected(reason)) => EntryReceipt::Rejected(reason.into()),
             None => EntryReceipt::NotRecorded,
         };
         entry_receipt(reply);
@@ -621,13 +614,17 @@ fn entry_receipt(receipt: EntryReceipt) {
 
 fn rejection(cause: ReservationRejection) {
     outcome("rejected");
-    reason(match cause {
+    reason(rejection_code(cause));
+}
+
+pub(super) fn rejection_code(cause: ReservationRejection) -> &'static str {
+    match cause {
         ReservationRejection::StaleState => "stale_state",
         ReservationRejection::UnusableProof => "unusable_proof",
         ReservationRejection::MissingMaterial => "missing_material",
         ReservationRejection::Capacity => "capacity",
         ReservationRejection::InvalidTransition => "invalid_transition",
-    });
+    }
 }
 
 fn require_deployment(store: &Store, service: [u8; 32]) -> HttpResult<()> {

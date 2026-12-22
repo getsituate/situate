@@ -463,6 +463,57 @@ async fn reopen(state: &AccountState<Inbox>, url: &str) {
 }
 
 #[test]
+fn analytics_counts_new_account_copy_and_pairing_outcomes_but_not_replays() {
+    use situate_backend::AnalyticsEvent::*;
+    for stale in [false, true] {
+        fixture_with_limits(Limits::default(), async |state, url| {
+            let (sender, mut events) = tokio::sync::mpsc::channel(16);
+            state.lock().await.store.set_analytics(sender);
+            let copy = CopyFixture::publish(&state, url).await;
+            let replay = PublicationRequest::publish(copy.scope, copy.first.clone()).unwrap();
+            let receipt = PublicationRequest::read_receipt(copy.scope, replay.operation());
+            for request in [replay, receipt] {
+                assert!(matches!(
+                    publication_reply(&copy.app, &copy.owner, &request).await,
+                    EntryReceipt::Committed { .. }
+                ));
+            }
+            // The owner and candidate share an account; the outsider has a separate one.
+            for expected in [AccountCreated, AccountCreated, CopyPublished] {
+                assert_eq!(events.try_recv().unwrap(), expected);
+            }
+
+            let (entry, _) = copy.prepare_admission(copy.open().await).await;
+            if stale {
+                copy.advance_after(&copy.first).await;
+            }
+            let admit = Action::Admit(Box::new(entry.clone()));
+            let lookup = Action::AdmissionReceipt {
+                operation: entry.body().operation,
+            };
+            for action in [admit.clone(), admit, lookup] {
+                let reply = pairing_reply(&copy.app, &copy.candidate, copy.scope, action).await;
+                let expected = if stale {
+                    EntryReceipt::Rejected(ReservationRejection::StaleState)
+                } else {
+                    EntryReceipt::Committed {
+                        entry_hash: entry.hash(&copy.scope),
+                    }
+                };
+                assert_eq!(reply, Reply::Admission(expected));
+            }
+            let expected = if stale {
+                PairingRejected(ReservationRejection::StaleState)
+            } else {
+                DeviceAdmitted
+            };
+            assert_eq!(events.try_recv().unwrap(), expected);
+            assert!(events.is_empty());
+        });
+    }
+}
+
+#[test]
 fn events_wake_only_current_peers_for_a_newly_committed_publication() {
     use futures_util::{FutureExt, StreamExt};
     fixture_with_limits(Limits::default(), async |state, url| {

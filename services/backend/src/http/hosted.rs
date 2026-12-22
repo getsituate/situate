@@ -31,6 +31,7 @@ use super::{HttpError, HttpResult, write_deadline::WriteDeadline};
 struct HostedFile {
     trusted_peer: IpAddr,
     allowed_emails: AllowedEmails,
+    posthog_token: Option<String>,
     smtp: Smtp,
 }
 
@@ -56,6 +57,7 @@ pub(crate) struct Settings {
     pub(super) ingress: Ingress,
     pub(super) allowed_emails: Option<HashSet<String>>,
     pub(super) smtp: HostedSmtp,
+    pub(super) posthog_token: Option<String>,
 }
 
 impl Settings {
@@ -76,8 +78,17 @@ impl Settings {
         let HostedFile {
             trusted_peer,
             allowed_emails,
+            posthog_token,
             smtp,
         } = serde_json::from_slice(&bytes).map_err(|_| ERROR)?;
+        if let Some(token) = &posthog_token {
+            let suffix = token.strip_prefix("phc_").ok_or(ERROR)?;
+            if !(20..=200).contains(&suffix.len())
+                || !suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                return Err(ERROR);
+            }
+        }
         let ingress = Ingress::new(trusted_peer).ok_or(ERROR)?;
         let allowed_emails = match allowed_emails {
             AllowedEmails::Mode(mode) if mode == "all" => None,
@@ -106,6 +117,7 @@ impl Settings {
         Ok(Self {
             ingress,
             allowed_emails,
+            posthog_token,
             smtp,
         })
     }

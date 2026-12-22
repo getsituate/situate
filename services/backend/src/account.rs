@@ -262,7 +262,7 @@ impl AccountAuth {
         let allowed = store.allowed_emails.clone();
         let digest = token_digest(ticket)?;
         let device_digest = device_digest(device_credential)?;
-        self.timed_decision(store, |tx, now| {
+        let bearer = self.timed_decision(store, |tx, now| {
             let email: String = tx.query_opt(
                 "SELECT email FROM creation_tickets WHERE digest = $1 AND device_digest = $2 AND expires_at > $3",
                 &[&digest.as_slice(), &device_digest.as_slice(), &now],
@@ -284,7 +284,9 @@ impl AccountAuth {
             let bearer = issue_session(tx, &account, &device, hostname)?;
             tx.execute("DELETE FROM creation_tickets WHERE email = $1", &[&email])?;
             Ok(bearer)
-        })
+        })?;
+        store.track(crate::AnalyticsEvent::AccountCreated);
+        Ok(bearer)
     }
 
     /// Run during idle periods if request-driven cleanup is not sufficient.

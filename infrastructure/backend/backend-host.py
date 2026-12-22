@@ -59,6 +59,9 @@ def main(args):
                 rt.Stack(state["current"]).compose("stop", "gateway", "backend")
                 rollout.check_stopped(state, rt.binding(volume))
                 rollout.save(state, "stopped")
+            elif action == "disable-analytics":
+                rt.mounted(volume)
+                rollout.disable_analytics(volume)
             elif action == "boot":
                 rt.mount(volume)
                 rt.GATE.mkdir(mode=0o700, exist_ok=True)

@@ -14,6 +14,9 @@ from preflight import Refusal
 from test_preflight import inputs, digest
 
 
+PROJECT_TOKEN = "phc_" + "a" * 24
+
+
 def request(action="rollout"):
     receipt, manifest, evidence = inputs("rollback" if action == "rollback" else "rollout")
     result = {k: evidence[k] for k in ("review", "target")}
@@ -28,7 +31,14 @@ class RolloutTest(unittest.TestCase):
         (self.root / "postgres").mkdir()
         ca = self.root / "root.crt"
         ca.write_bytes(b"synthetic ca")
-        self.enterContext(patch.multiple(rt, ROOT=self.root, CA=ca, GATE=self.root))
+        private = self.root / "private"
+        private.mkdir(mode=0o700)
+        self.hosted = private / "hosted.json"
+        self.settings = {"trusted_peer": rt.GATEWAY_IP, "allowed_emails": "all",
+                         "smtp": {"password": "synthetic", "sender": "sync@example.test"}}
+        self.enterContext(patch.object(rollout, "HOSTED_OWNER", (os.geteuid(), os.getegid())))
+        self.write_hosted()
+        self.enterContext(patch.multiple(rt, ROOT=self.root, PRIVATE=private, CA=ca, GATE=self.root))
         self.enterContext(patch.multiple(rollout, OPEN=self.root / "admit", JOURNAL=self.root / "state"))
         self.req, fixture = request()
         target = self.req["target"]
@@ -55,6 +65,74 @@ class RolloutTest(unittest.TestCase):
         self.backup = self.enterContext(patch.object(rollout, "configure_backup"))
         rollout.publish(self.state)
         self.req.update(expected=rollout.inspect(self.volume, "rollout"), revision=self.req["review"]["source_sha"])
+
+    def write_hosted(self, **overrides):
+        data = json.dumps(dict(self.settings, **overrides), separators=(",", ":")).encode()
+        rt.write(self.hosted, data, 0o400, owner=rollout.HOSTED_OWNER)
+        return data
+
+    def test_installs_posthog_only_in_private_settings_before_start(self):
+        def starting():
+            self.assertFalse(rollout.OPEN.exists())
+            self.assertEqual(json.loads(self.hosted.read_bytes()), dict(self.settings, posthog_token=PROJECT_TOKEN))
+            self.assertEqual(self.hosted.stat().st_mode & 0o777, 0o400)
+            self.assertNotIn(PROJECT_TOKEN, rollout.JOURNAL.read_text())
+
+        self.stack.start.side_effect = starting
+        with patch.object(os, "fchown", wraps=os.fchown) as owner:
+            rollout.deploy(dict(self.req, posthog_token=PROJECT_TOKEN), self.volume)
+            owner.assert_called_once()
+            self.assertEqual(owner.call_args.args[1:], rollout.HOSTED_OWNER)
+        self.assertNotIn(PROJECT_TOKEN, rollout.JOURNAL.read_text())
+        self.assertNotIn(PROJECT_TOKEN, json.dumps(rollout.inspect(self.volume, "rollout")))
+
+    def test_stopped_service_can_disable_analytics_without_replacing_the_image(self):
+        self.write_hosted(posthog_token=PROJECT_TOKEN)
+        with self.assertRaisesRegex(Refusal, "journal"):
+            rollout.disable_analytics(self.volume)
+        self.assertIn("posthog_token", json.loads(self.hosted.read_bytes()))
+        rollout.close()
+        rollout.save(self.state, "stopped")
+        with patch.object(rt, "stopped_store", return_value=self.db):
+            rollout.disable_analytics(self.volume)
+            rollout.disable_analytics(self.volume)
+        self.assertEqual(json.loads(self.hosted.read_bytes()), self.settings)
+        self.assertEqual(rollout.read("stopped"), self.state)
+        self.assertFalse(rollout.OPEN.exists())
+        self.stack.start.assert_not_called()
+
+    def test_disabled_delivery_removes_only_the_token(self):
+        self.write_hosted(posthog_token=PROJECT_TOKEN)
+        rollout.deploy(dict(self.req, posthog_token=None), self.volume)
+        self.assertEqual(json.loads(self.hosted.read_bytes()), self.settings)
+        self.assertEqual(self.hosted.stat().st_mode & 0o777, 0o400)
+
+    def test_receiver_refuses_invalid_token_before_staging_or_closing(self):
+        for token in ("phx_" + "a" * 24, "phc_short", True):
+            with self.assertRaisesRegex(Refusal, "PostHog"):
+                rollout.deploy(dict(self.req, posthog_token=token), self.volume)
+            self.stack.observe.side_effect = [(self.state["current"]["container_id"], self.db)]
+        self.cache.assert_not_called()
+        self.assertTrue(rollout.OPEN.exists())
+        self.assertEqual(json.loads(self.hosted.read_bytes()), self.settings)
+
+    def test_oversized_hosted_update_cannot_interrupt_the_running_service(self):
+        size = len(self.write_hosted(smtp={"password": ""}))
+        original = self.write_hosted(smtp={"password": "x" * (rollout.pf.MAX_JSON_BYTES - size)})
+        with self.assertRaisesRegex(Refusal, "64 KiB"):
+            rollout.deploy(dict(self.req, posthog_token=PROJECT_TOKEN), self.volume)
+        self.cache.assert_not_called()
+        self.assertTrue(rollout.OPEN.exists())
+        self.assertEqual(self.hosted.read_bytes(), original)
+
+    def test_failed_config_install_preserves_file_and_keeps_admission_closed(self):
+        original = self.hosted.read_bytes()
+        with patch.object(os, "fchown", side_effect=OSError("ownership")), self.assertRaises(OSError):
+            rollout.deploy(dict(self.req, posthog_token=PROJECT_TOKEN), self.volume)
+        self.assertEqual(self.hosted.read_bytes(), original)
+        self.assertEqual(list(self.hosted.parent.iterdir()), [self.hosted])
+        self.assertFalse(rollout.OPEN.exists())
+        self.stack.start.assert_not_called()
 
     def test_selection_is_fenced_against_concurrent_changes(self):
         for change in ({"generation": "other"}, {"revision": "b" * 40}, {"image": "unrelated"}):
@@ -149,7 +227,8 @@ class RolloutTest(unittest.TestCase):
     def test_failed_image_staging_does_not_interrupt_the_running_service(self):
         self.cache.side_effect = Refusal("registry")
         with self.assertRaisesRegex(Refusal, "registry"):
-            rollout.deploy(self.req, self.volume)
+            rollout.deploy(dict(self.req, posthog_token=PROJECT_TOKEN), self.volume)
+        self.assertEqual(json.loads(self.hosted.read_bytes()), self.settings)
         self.stack.compose.assert_not_called()
         self.assertEqual(rollout.read("settled"), self.state)
         self.assertEqual(self.archive.read_bytes(), b"installed")
@@ -189,7 +268,9 @@ class RolloutTest(unittest.TestCase):
         self.state.update(previous=fixture["previous"], previous_publication=req["review"])
         rollout.publish(self.state)
         req.update(expected=rollout.inspect(self.volume, "rollback"), revision="d" * 40)
+        self.write_hosted(posthog_token=PROJECT_TOKEN)
         rollout.deploy(req, self.volume)
+        self.assertEqual(json.loads(self.hosted.read_bytes()), self.settings)
         self.assertEqual(rollout.inspect(self.volume, "rollout")["revision"], "d" * 40)
         self.assertEqual(rollout.read("settled")["current"]["image_id"], fixture["previous"]["image_id"])
         self.stack.start.assert_called_once_with()
@@ -510,6 +591,26 @@ class DeliveryTest(unittest.TestCase):
                 with self.assertRaises(Refusal):
                     deploy.deploy(dict(self.env, **changes), self.status)
             send.assert_called_once()
+
+    def test_posthog_token_is_only_delivered_when_enabled_and_never_on_rollback(self):
+        for enabled, action, expected in [("", "rollout", None), ("true", "rollout", PROJECT_TOKEN),
+                                          ("true", "bootstrap", PROJECT_TOKEN), ("true", "rollback", None)]:
+            env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", BACKEND_ACTION=action,
+                       BACKEND_POSTHOG_ENABLED=enabled, SITUATE_POSTHOG_TOKEN=PROJECT_TOKEN)
+            self.execute.side_effect = [base64.b64decode(self.req["manifest"]), self.env["GITHUB_SHA"].encode()]
+            with patch.object(deploy, "send") as send:
+                deploy.deploy(env, self.status)
+                request = send.call_args.args[0]
+                self.assertEqual(request.pop("posthog_token"), expected)
+                self.assertNotIn(PROJECT_TOKEN, json.dumps(request))
+
+    def test_enabled_posthog_refuses_missing_or_private_tokens_before_delivery(self):
+        with patch.object(deploy, "send") as send:
+            for token in ("", "phx_" + "a" * 24, "phc_short", PROJECT_TOKEN + "\n"):
+                env = dict(self.env, BACKEND_POSTHOG_ENABLED="true", SITUATE_POSTHOG_TOKEN=token)
+                with self.assertRaisesRegex(Refusal, "^Expected a public PostHog project token[.]$"):
+                    deploy.deploy(env, self.status)
+            send.assert_not_called()
 
     def test_rollback_requires_successful_original_workflow(self):
         env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", BACKEND_ACTION="rollback", GITHUB_RUN_ID="51")

@@ -470,6 +470,7 @@ test("privacy notice covers production delivery and app processing without a leg
     "app-tools-and-remote-content",
     "app-diagnostics",
     "app-usage-analytics",
+    "sync-service-analytics",
     "platform-updates",
     "your-rights",
     "right-to-object",
@@ -498,13 +499,21 @@ test("privacy notice covers production delivery and app processing without a leg
   assert.doesNotMatch(html, /prototype|new Situate client|new Situate app/i);
   assert.match(
     messages["privacy.controller.body"],
-    /website, waitlist, release delivery and contact processing we operate/,
+    /website, waitlist, release delivery, synchronization service analytics and correspondence/,
   );
   assert.doesNotMatch(
     messages["privacy.controller.body"],
     /processing described in this notice/,
   );
   assert.ok(!("privacy.scope.link" in messages));
+  const sync = sections
+    .get("sync-service-analytics")
+    .blocks.map(({ key }) => messages[key])
+    .join(" ");
+  assert.match(sync, /PostHog Cloud EU/);
+  assert.match(sync, /usage and error events/);
+  assert.match(sync, /single identifier for the entire service/);
+  assert.match(sync, /Website and app analytics settings do not control/);
   for (const section of privacy.sections) {
     assert.ok(html.includes(messages[section.headingKey]));
     for (const block of section.blocks) {

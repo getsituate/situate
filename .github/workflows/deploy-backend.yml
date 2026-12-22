@@ -413,6 +413,8 @@ jobs:
           BACKEND_TARGET: ${{ secrets.BACKEND_TARGET }}
           BACKEND_HOST_CA: ${{ secrets.BACKEND_HOST_CA }}
           BACKEND_DEPLOY_KEY: ${{ secrets.BACKEND_DEPLOY_KEY }}
+          BACKEND_POSTHOG_ENABLED: ${{ vars.BACKEND_POSTHOG_ENABLED }}
+          SITUATE_POSTHOG_TOKEN: ${{ vars.BACKEND_POSTHOG_ENABLED == 'true' && env.BACKEND_ACTION != 'rollback' && vars.SITUATE_POSTHOG_TOKEN || '' }}
           BACKEND_STATE: ${{ needs.plan.outputs.state }}
           BACKEND_IMAGE: ${{ needs.publish.outputs.image_ref }}
           BACKEND_RECEIPT_SHA256: ${{ needs.publish.outputs.receipt }}

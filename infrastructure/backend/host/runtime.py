@@ -38,13 +38,20 @@ def run(*args, env=ENV, timeout=120):
         raise Refusal(f"{args[0]} operation failed; inspect the host before retrying.") from None
 
 
-def write(path, data, mode=0o600):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
-        os.fchmod(file.fileno(), mode)
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(file.name, path)
+def write(path, data, mode=0o600, *, owner=None):
+    file = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with file:
+            file.write(data)
+            file.flush()
+            if owner is not None:
+                os.fchown(file.fileno(), *owner)
+            os.fchmod(file.fileno(), mode)
+            os.fsync(file.fileno())
+        os.replace(file.name, path)
+    except Exception:
+        Path(file.name).unlink(missing_ok=True)
+        raise
     fd = os.open(path.parent, os.O_DIRECTORY)
     try:
         os.fsync(fd)

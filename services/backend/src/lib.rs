@@ -119,9 +119,22 @@ impl Default for Limits {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalyticsEvent {
+    AccountCreated,
+    CopyPublished,
+    DeviceAdmitted,
+    PublicationRejected {
+        first: bool,
+        reason: situate_sync_protocol::ReservationRejection,
+    },
+    PairingRejected(situate_sync_protocol::ReservationRejection),
+}
+
 pub struct Store {
     db: RefCell<Client>,
     events: events::Registry,
+    analytics: Option<tokio::sync::mpsc::Sender<AnalyticsEvent>>,
     allowed_emails: Option<Arc<HashSet<String>>>,
     limits: Limits,
     namespace: Digest,
@@ -178,12 +191,23 @@ impl Store {
         Ok(Self {
             db: RefCell::new(db),
             events: events::Registry::default(),
+            analytics: None,
             allowed_emails: None,
             limits,
             namespace,
             published_cleanup_after: String::new(),
             retired_cleanup_after: String::new(),
         })
+    }
+
+    pub fn set_analytics(&mut self, sender: tokio::sync::mpsc::Sender<AnalyticsEvent>) {
+        self.analytics = Some(sender);
+    }
+
+    fn track(&self, event: AnalyticsEvent) {
+        if let Some(sender) = &self.analytics {
+            let _ = sender.try_send(event);
+        }
     }
 
     /// Apply the startup policy before opening readers or accepting sessions.

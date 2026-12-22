@@ -7,7 +7,7 @@ use situate_sync_protocol::{
 };
 
 use crate::{
-    Digest, Error, Result, Session, Store, read_digest,
+    AnalyticsEvent, Digest, Error, Result, Session, Store, read_digest,
     sync::genesis::OrdinaryReservation,
     sync::recovery::{member, proof_time},
     sync::restart::copy_text,
@@ -26,9 +26,13 @@ impl Store {
     ) -> Result<PairingResponse> {
         let namespace = self.namespace;
         let mut tx = self.write()?;
-        let copy = PairingCopy::load(&mut tx, session, request.scope, namespace)?;
+        let mut copy = PairingCopy::load(&mut tx, session, request.scope, namespace)?;
         let reply = copy.handle(&mut tx, request);
-        finish(tx, reply)
+        let reply = finish(tx, reply)?;
+        if let Some(event) = copy.new_admission {
+            self.track(event);
+        }
+        Ok(reply)
     }
 
     pub fn read_v1_pairing_log(
@@ -85,6 +89,7 @@ struct PairingCopy<'a> {
     published: std::sync::Arc<member::Index>,
     session: &'a Session,
     caller: SessionIdentity,
+    new_admission: Option<AnalyticsEvent>,
 }
 
 impl<'a> PairingCopy<'a> {
@@ -105,10 +110,15 @@ impl<'a> PairingCopy<'a> {
             published,
             session,
             caller,
+            new_admission: None,
         })
     }
 
-    fn handle(self, tx: &mut Transaction<'_>, request: &PairingRequest) -> Result<PairingResponse> {
+    fn handle(
+        &mut self,
+        tx: &mut Transaction<'_>,
+        request: &PairingRequest,
+    ) -> Result<PairingResponse> {
         use {PairingAction as A, PairingResponse as R};
         match &request.action {
             A::Open {
@@ -437,7 +447,7 @@ impl<'a> PairingCopy<'a> {
         Ok(receipt.cancellation())
     }
 
-    fn admit(&self, tx: &mut Transaction<'_>, entry: &SignedEntry) -> Result<EntryReceipt> {
+    fn admit(&mut self, tx: &mut Transaction<'_>, entry: &SignedEntry) -> Result<EntryReceipt> {
         let Transition::PairingAdmission {
             previous, approval, ..
         } = &entry.body().transition
@@ -536,6 +546,7 @@ impl<'a> PairingCopy<'a> {
         let observed = proof_time(&mut admission)?;
         if observed.is_some_and(|now| now < deadline) {
             admission.commit()?;
+            self.new_admission = Some(AnalyticsEvent::DeviceAdmitted);
             return Ok(EntryReceipt::Committed { entry_hash: digest });
         }
         admission.rollback()?;
@@ -559,7 +570,7 @@ impl<'a> PairingCopy<'a> {
     }
 
     fn reject_admission(
-        &self,
+        &mut self,
         tx: &mut Transaction<'_>,
         attempt: Digest,
         operation: Digest,
@@ -576,6 +587,7 @@ impl<'a> PairingCopy<'a> {
                 reason: Some(reason),
             },
         )?;
+        self.new_admission = Some(AnalyticsEvent::PairingRejected(reason));
         Ok(EntryReceipt::Rejected(reason))
     }
 

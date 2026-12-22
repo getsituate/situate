@@ -787,6 +787,60 @@ fn member_log_pages_bound_bytes_without_skipping_publications() {
 }
 
 #[test]
+fn analytics_counts_each_publication_rejection_once_and_never_blocks_a_commit() {
+    use situate_backend::AnalyticsEvent::PublicationRejected;
+    use situate_sync_protocol::ReservationRejection;
+
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let (sender, mut events) = tokio::sync::mpsc::channel(2);
+    store.set_analytics(sender);
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    let missing = copy.entry(1, copy.head());
+    for _ in 0..2 {
+        assert_eq!(
+            store.publish_v1(&owner, copy.scope, &missing).unwrap(),
+            Rejected(MissingMaterial)
+        );
+    }
+    assert_eq!(
+        events.try_recv().unwrap(),
+        PublicationRejected {
+            first: true,
+            reason: ReservationRejection::MissingMaterial,
+        }
+    );
+    assert!(events.is_empty());
+
+    copy.stage(&mut store, &owner, &copy.manifest);
+    copy.stage(&mut store, &owner, &copy.payload);
+    let valid = copy.entry(2, copy.head());
+    assert_eq!(
+        store.publish_v1(&owner, copy.scope, &valid).unwrap(),
+        Committed(valid.hash(&copy.scope))
+    );
+    for operation in [3, 4] {
+        let stale = copy.entry(operation, copy.head());
+        assert_eq!(
+            store.publish_v1(&owner, copy.scope, &stale).unwrap(),
+            Rejected(StaleState)
+        );
+    }
+    assert_eq!(
+        events.try_recv().unwrap(),
+        situate_backend::AnalyticsEvent::CopyPublished
+    );
+    assert_eq!(
+        events.try_recv().unwrap(),
+        PublicationRejected {
+            first: false,
+            reason: ReservationRejection::StaleState,
+        }
+    );
+}
+
+#[test]
 fn unresolved_material_is_bound_as_rejected_without_pinning_or_deleting_staging() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
@@ -1142,6 +1196,8 @@ fn receipt_write_failure_rolls_back_retention() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
     let owner = support::register(&mut store, OWNER);
+    let (sender, mut events) = tokio::sync::mpsc::channel(2);
+    store.set_analytics(sender);
     let copy = CopyFixture::new(&mut store, &owner, 1);
     copy.stage(&mut store, &owner, &copy.manifest);
     copy.stage(&mut store, &owner, &copy.payload);
@@ -1155,6 +1211,7 @@ fn receipt_write_failure_rolls_back_retention() {
         store.publish_v1(&owner, copy.scope, &entry),
         Err(Error::Database(_))
     ));
+    assert!(events.is_empty());
     pg.batch_execute("ALTER TABLE workspace_log DROP CONSTRAINT refuse_receipt")
         .unwrap();
     assert_eq!(
@@ -1172,6 +1229,10 @@ fn receipt_write_failure_rolls_back_retention() {
     assert_eq!(
         store.publish_v1(&owner, copy.scope, &entry).unwrap(),
         Committed(entry.hash(&copy.scope))
+    );
+    assert_eq!(
+        events.try_recv().unwrap(),
+        situate_backend::AnalyticsEvent::CopyPublished
     );
 }
 

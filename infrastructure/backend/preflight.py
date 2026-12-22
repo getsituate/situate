@@ -28,6 +28,7 @@ COMPOSE = ("compose_project", "compose_service")
 STORE = ("volume_id", "storage_mount", "pg_system_id", "database_oid")
 INGRESS = ("ingress_scope_sha256",)
 MAX_JSON_BYTES = 64 * 1024
+POSTHOG_TOKEN = r"phc_[A-Za-z0-9]{20,200}"
 
 
 class Refusal(ValueError):

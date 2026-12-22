@@ -33,6 +33,23 @@ Restrict both `backend-image-publication` and `backend-production` to the branch
 
 With hosting enabled and the empty target prepared, set repository variable `BACKEND_DEPLOY_ENABLED=true`. Run **Deploy backend** on current `main` with `bootstrap`. Only this operation initializes an empty store. It restarts the backend without initialization. Verify `sudo /usr/local/lib/situate/backend-host.py check ID`, update `BACKEND_TARGET` and verify the [first backup and isolated restore](backups.md). Ordinary pushes cannot initialize a store and will fail until the complete binding is in place.
 
+### Synchronization analytics
+
+The [PostHog events](../../services/backend/README.md#optional-posthog-analytics) are off by default. Before enabling them, publish the privacy notice for [server-side analytics](../../website/legal/review.md#synchronization-service-analytics) and verify that the [hosting image](../production/immutable/README.md) includes the deployment receiver that updates `hosted.json`.
+
+To enable delivery, set `BACKEND_POSTHOG_ENABLED=true` in the `backend-production` GitHub environment. The protected deploy step uses the existing `SITUATE_POSTHOG_TOKEN` repository variable for the Situate PostHog EU project. This is a public project token, not a personal API key. The step sends it over SSH to the host, which replaces the private `hosted.json` before starting the backend. The image build, publication and smoke tests do not need the token.
+
+Unset the flag to disable delivery. A change to either variable takes effect only at the next bootstrap or rollout that installs an image. Changing a variable alone does not trigger a deployment, and a rollout with unchanged image inputs skips installation. A rollback always removes the token before starting the previous image.
+
+To disable analytics without changing images, unset the flag first and wait for any active deployment to finish. On the serving host, run the following commands with the backend volume ID. This briefly interrupts synchronization. The `disable-analytics` command only works while the service is stopped and removes just the analytics token. If any step fails, inspect the host before proceeding.
+
+```sh
+sudo /usr/local/lib/situate/backend-host.py stop ID
+sudo /usr/local/lib/situate/backend-host.py disable-analytics ID
+sudo /usr/local/lib/situate/backend-host.py start ID
+sudo /usr/local/lib/situate/backend-host.py check ID
+```
+
 ### Open the public route once
 
 Bootstrap leaves the public route closed. Complete the [delivery gates](#delivery-gates) and obtain approval for production DNS and public access before proceeding.
