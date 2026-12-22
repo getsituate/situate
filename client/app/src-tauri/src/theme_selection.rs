@@ -11,9 +11,15 @@ const LIMIT: u64 = 1024;
 #[serde(deny_unknown_fields)]
 struct LegacyRecord {
     version: u8,
-    // A built-in choice was stored as explicit null, never as a missing field.
-    #[serde(deserialize_with = "Option::deserialize")]
-    selection: Option<String>,
+    selection: LegacySelection,
+}
+
+// A built-in choice was stored as explicit null, never as a missing field.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LegacySelection {
+    BuiltIn,
+    Plugin(String),
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -40,8 +46,9 @@ pub(crate) fn snapshot(
         return Ok(loaded);
     }
 
-    let record = match read_legacy(directory, scope) {
-        Ok(Some(record)) => record,
+    let selection = match read_legacy(directory, scope) {
+        Ok(Some(LegacySelection::BuiltIn)) => None,
+        Ok(Some(LegacySelection::Plugin(key))) => Some(key),
         Ok(None) => return Ok(loaded),
         Err(_) => {
             loaded.warning = Some("settings.appearance.themeImportFailed");
@@ -52,17 +59,17 @@ pub(crate) fn snapshot(
     if let Some(store) = store.filter(|_| current.writable) {
         *current = store.select(
             current.accent,
-            record.selection.as_deref(),
+            selection.as_deref(),
             current.revision.as_deref(),
         )?;
     } else {
         // Keep the old choice until the workspace becomes writable.
-        current.theme = record.selection;
+        current.theme = selection;
     }
     Ok(loaded)
 }
 
-fn read_legacy(directory: &Path, scope: &str) -> Result<Option<LegacyRecord>, String> {
+fn read_legacy(directory: &Path, scope: &str) -> Result<Option<LegacySelection>, String> {
     let name = format!("{:x}.json", Sha256::digest(scope.as_bytes()));
     let file = match File::open(directory.join(name)) {
         Ok(file) => file,
@@ -80,10 +87,10 @@ fn read_legacy(directory: &Path, scope: &str) -> Result<Option<LegacyRecord>, St
     if record.version != 1 {
         return Err(INVALID.into());
     }
-    if let Some(key) = &record.selection {
+    if let LegacySelection::Plugin(key) = &record.selection {
         appearance::parse_theme(key)?;
     }
-    Ok(Some(record))
+    Ok(Some(record.selection))
 }
 
 #[cfg(test)]
@@ -145,6 +152,22 @@ mod tests {
         let (document, _) = appearance::decode(store.bytes().unwrap().as_deref()).unwrap();
         assert_eq!(document["retained"], true);
         assert_eq!(fs::read(file).unwrap(), LEGACY);
+    }
+
+    #[test]
+    fn imports_an_explicit_null_as_a_builtin_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        fs::create_dir(root.join(".situate")).unwrap();
+        let store = Storage::open(&root).unwrap();
+        let file = root.join(format!("{:x}.json", Sha256::digest(b"one")));
+        fs::write(file, br#"{"version":1,"selection":null}"#).unwrap();
+
+        let loaded = snapshot(Some(&store), None, &root, "one").unwrap();
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.snapshot.theme, None);
+        let (document, _) = appearance::decode(store.bytes().unwrap().as_deref()).unwrap();
+        assert_eq!(document.get("pluginTheme"), Some(&serde_json::Value::Null));
     }
 
     #[test]
