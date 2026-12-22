@@ -17,10 +17,10 @@ from test_preflight import inputs, digest
 PROJECT_TOKEN = "phc_" + "a" * 24
 
 
-def request(action="rollout"):
-    receipt, manifest, evidence = inputs("rollback" if action == "rollback" else "rollout")
+def request():
+    receipt, manifest, evidence = inputs()
     result = {k: evidence[k] for k in ("review", "target")}
-    result.update(action=action, receipt=base64.b64encode(receipt).decode(),
+    result.update(action="rollout", receipt=base64.b64encode(receipt).decode(),
                   manifest=base64.b64encode(manifest).decode())
     return result, evidence
 
@@ -244,6 +244,12 @@ class RolloutTest(unittest.TestCase):
         self.assertEqual(self.archive.read_bytes(), b"installed")
 
     def test_rollout_stages_before_closing_and_records_predecessor(self):
+        current = rollout.take(self.state["current"], ("image_ref", "image_id"))
+        self.state["publication"] = dict(self.req["review"], source_sha=self.state["delivery_revision"],
+                                         image_ref=current["image_ref"],
+                                         qualification=dict(self.req["review"]["qualification"], **current))
+        rollout.publish(self.state)
+
         def stop(*args):
             self.cache.assert_called_once()
             self.assertEqual(self.archive.read_bytes(), b"installed")
@@ -259,21 +265,29 @@ class RolloutTest(unittest.TestCase):
         self.assertEqual(result["previous"], self.state["current"])
         self.assertEqual(result["delivery_revision"], self.req["revision"])
         self.assertEqual(result["publication"], self.req["review"])
+        self.assertEqual(result["previous_publication"], self.state["publication"])
         self.assertEqual(result["older"], [self.state["previous"]["image_ref"]])
         self.stack.start.assert_called_once_with()
         self.backup.assert_not_called()
 
-    def test_rollback_uses_only_the_previous_image_without_initializing(self):
-        req, fixture = request("rollback")
-        self.state.update(previous=fixture["previous"], previous_publication=req["review"])
+    def test_rejects_rollback_before_staging_even_with_saved_publication(self):
+        self.state["previous_publication"] = self.req["review"]
+        self.state["previous"].update(rollout.take(self.req["review"]["qualification"], ("image_ref", "image_id")))
         rollout.publish(self.state)
-        req.update(expected=rollout.inspect(self.volume, "rollback"), revision="d" * 40)
-        self.write_hosted(posthog_token=PROJECT_TOKEN)
-        rollout.deploy(req, self.volume)
-        self.assertEqual(json.loads(self.hosted.read_bytes()), self.settings)
-        self.assertEqual(rollout.inspect(self.volume, "rollout")["revision"], "d" * 40)
-        self.assertEqual(rollout.read("settled")["current"]["image_id"], fixture["previous"]["image_id"])
-        self.stack.start.assert_called_once_with()
+        hosted = self.write_hosted(posthog_token=PROJECT_TOKEN)
+        with self.assertRaisesRegex(Refusal, "Unknown deployment action"):
+            rollout.inspect(self.volume, "rollback")
+        with self.assertRaisesRegex(Refusal, "Unknown deployment action"):
+            rollout.deploy(dict(self.req, action="rollback"), self.volume)
+        self.cache.assert_not_called()
+        self.assertEqual(rollout.read("settled"), self.state)
+        self.assertEqual(self.hosted.read_bytes(), hosted)
+        self.assertTrue(rollout.OPEN.exists())
+
+    def test_rollout_requires_publication_from_the_delivery_revision(self):
+        with self.assertRaisesRegex(Refusal, "publication source"):
+            rollout.deploy(dict(self.req, revision="d" * 40), self.volume)
+        self.cache.assert_not_called()
 
     def test_target_or_store_drift_prevents_mutation(self):
         for change in ({"namespace": "x"}, {"catalog_fingerprint": "x"}, {"pg_system_id": "99"}):
@@ -527,13 +541,10 @@ class DeliveryTest(unittest.TestCase):
                         BACKEND_VOLUME_ID=self.req["target"]["volume_id"], BACKEND_TARGET=json.dumps(self.req["target"]),
                         BACKEND_HOST_CA="ssh-ed25519 " + "A" * 68, BACKEND_DEPLOY_KEY="synthetic",
                         GITHUB_ACTOR="synthetic", GH_TOKEN="synthetic")
-        self.status = dict(target=self.req["target"], revision="c" * 40, image=review["image_ref"], previous=review)
+        self.status = dict(target=self.req["target"], revision="c" * 40, image=review["image_ref"])
         self.env["BACKEND_STATE"] = deploy.pf.predecessor_hash(self.status)
         self.data = {
             "branches/main": {"protected": True, "commit": {"sha": self.env["GITHUB_SHA"]}},
-            "actions/runs/42": dict(path=deploy.DEPLOY, event="push", head_branch="main",
-                                    head_sha=review["source_sha"], head_repository={"full_name": deploy.REPO},
-                                    run_attempt=1, status="completed", conclusion="success"),
             "environments/backend-production": dict(name="backend-production", id=1,
                 deployment_branch_policy=dict(protected_branches=False, custom_branch_policies=True)),
             "environments/backend-production/deployment-branch-policies": dict(
@@ -546,9 +557,10 @@ class DeliveryTest(unittest.TestCase):
 
     def test_push_is_rollout_only_from_current_protected_main(self):
         deploy.authenticate(self.env)
-        for action in ("bootstrap", "rollback", "rollout"):
+        for action in ("bootstrap", "rollout"):
             deploy.authenticate(dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", BACKEND_ACTION=action))
         for change in (dict(BACKEND_ACTION="bootstrap"), dict(BACKEND_ACTION="rollback"),
+                       dict(GITHUB_EVENT_NAME="workflow_dispatch", BACKEND_ACTION="rollback"),
                        dict(GITHUB_RUN_ATTEMPT="2"), dict(GITHUB_EVENT_NAME="pull_request"),
                        dict(GITHUB_SHA="d" * 40), dict(GITHUB_WORKFLOW_REF="other")):
             with self.assertRaises(Refusal):
@@ -571,8 +583,6 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(deploy.plan(self.env, self.status)["needed"], "true")
         self.assertEqual(deploy.plan(dict(self.env, BACKEND_ACTION="bootstrap"),
                                      {"target": self.status["target"]})["needed"], "true")
-        with self.assertRaises(Refusal):
-            deploy.plan(dict(self.env, BACKEND_ACTION="rollback"), dict(self.status, previous=None))
 
     def test_paused_service_cannot_trigger_an_image_build(self):
         self.assertEqual(deploy.plan(self.env, dict(self.status, paused=True))["needed"], "false")
@@ -592,9 +602,9 @@ class DeliveryTest(unittest.TestCase):
                     deploy.deploy(dict(self.env, **changes), self.status)
             send.assert_called_once()
 
-    def test_posthog_token_is_only_delivered_when_enabled_and_never_on_rollback(self):
+    def test_posthog_token_is_only_delivered_when_enabled(self):
         for enabled, action, expected in [("", "rollout", None), ("true", "rollout", PROJECT_TOKEN),
-                                          ("true", "bootstrap", PROJECT_TOKEN), ("true", "rollback", None)]:
+                                          ("true", "bootstrap", PROJECT_TOKEN)]:
             env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", BACKEND_ACTION=action,
                        BACKEND_POSTHOG_ENABLED=enabled, SITUATE_POSTHOG_TOKEN=PROJECT_TOKEN)
             self.execute.side_effect = [base64.b64decode(self.req["manifest"]), self.env["GITHUB_SHA"].encode()]
@@ -611,14 +621,6 @@ class DeliveryTest(unittest.TestCase):
                 with self.assertRaisesRegex(Refusal, "^Expected a public PostHog project token[.]$"):
                     deploy.deploy(env, self.status)
             send.assert_not_called()
-
-    def test_rollback_requires_successful_original_workflow(self):
-        env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", BACKEND_ACTION="rollback", GITHUB_RUN_ID="51")
-        self.assertEqual(deploy.evidence(env, self.status)[0], self.req["review"])
-        self.publication.assert_called_once_with("42")
-        for change in (dict(run_attempt=2), dict(path="unrelated"), dict(conclusion="failure"), dict(event="pull_request")):
-            with patch.dict(self.data["actions/runs/42"], change), self.assertRaises(Refusal):
-                deploy.evidence(env, self.status)
 
     def test_handoff_accepts_a_new_certified_host_but_not_a_new_database(self):
         for field in ("server_id", "host_key_sha256", "database_oid", "volume_id", "ingress_scope_sha256"):

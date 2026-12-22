@@ -8,7 +8,7 @@ on:
       operation:
         type: choice
         required: true
-        options: [rollout, rollback, bootstrap, prepare-package]
+        options: [rollout, bootstrap, prepare-package]
         default: rollout
 
 permissions: {}
@@ -96,7 +96,7 @@ jobs:
     needs: plan
     if: >-
       !cancelled() && (
-        (needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' && inputs.operation != 'rollback') ||
+        (needs.plan.result == 'success' && needs.plan.outputs.needed == 'true') ||
         (needs.plan.result == 'skipped' && github.event_name == 'workflow_dispatch' &&
          inputs.operation == 'prepare-package' && github.repository == 'getsituate/situate' &&
          github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
@@ -376,8 +376,7 @@ jobs:
       !cancelled() && inputs.operation != 'prepare-package' &&
       needs.inventory.result == 'success' && needs.plan.result == 'success' &&
       needs.plan.outputs.needed == 'true' &&
-      ((inputs.operation == 'rollback' && needs.verify.result == 'skipped' && needs.publish.result == 'skipped') ||
-       (inputs.operation != 'rollback' && needs.verify.result == 'success' && needs.publish.result == 'success')) &&
+      needs.verify.result == 'success' && needs.publish.result == 'success' &&
       github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.workflow_sha == github.sha &&
       github.run_attempt == 1 && vars.HOSTING_PRODUCTION_ENABLED == 'true' &&
@@ -414,7 +413,7 @@ jobs:
           BACKEND_HOST_CA: ${{ secrets.BACKEND_HOST_CA }}
           BACKEND_DEPLOY_KEY: ${{ secrets.BACKEND_DEPLOY_KEY }}
           BACKEND_POSTHOG_ENABLED: ${{ vars.BACKEND_POSTHOG_ENABLED }}
-          SITUATE_POSTHOG_TOKEN: ${{ vars.BACKEND_POSTHOG_ENABLED == 'true' && env.BACKEND_ACTION != 'rollback' && vars.SITUATE_POSTHOG_TOKEN || '' }}
+          SITUATE_POSTHOG_TOKEN: ${{ vars.BACKEND_POSTHOG_ENABLED == 'true' && vars.SITUATE_POSTHOG_TOKEN || '' }}
           BACKEND_STATE: ${{ needs.plan.outputs.state }}
           BACKEND_IMAGE: ${{ needs.publish.outputs.image_ref }}
           BACKEND_RECEIPT_SHA256: ${{ needs.publish.outputs.receipt }}

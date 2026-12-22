@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -58,7 +57,7 @@ def authenticate(env):
                and pf.matches(env["GITHUB_RUN_ID"], pf.DECIMAL_ID)
                and env["GITHUB_RUN_ATTEMPT"] == "1"
                and ((event == "push" and action == "rollout") or
-                    (event == "workflow_dispatch" and action in ("bootstrap", "rollout", "rollback"))),
+                    (event == "workflow_dispatch" and action in ("bootstrap", "rollout"))),
                "Unexpected backend delivery event.")
     main_only("backend-production")
     main = api("branches/main")
@@ -125,8 +124,6 @@ def inspect(env):
 
 def plan(env, status):
     action = env["BACKEND_ACTION"]
-    if action == "rollback":
-        pf.require(status["previous"], "No previous publication available.")
     if status.get("paused") is True:
         pf.require(action == "rollout", "Expected an active installation.")
         print("Backend delivery is paused while the service is stopped.")
@@ -140,25 +137,13 @@ def plan(env, status):
                 state=pf.predecessor_hash(status))
 
 
-def evidence(env, status):
-    if env["BACKEND_ACTION"] == "rollback":
-        review = status["previous"]
-        match = re.fullmatch(pf.RUN, review["run"])
-        pf.require(match, "Missing predecessor run.")
-        run_id = match[1]
-        run = api(f"actions/runs/{run_id}")
-        pf.require(run["path"] == DEPLOY and run["event"] in ("push", "workflow_dispatch")
-                   and run["head_branch"] == "main" and run["head_sha"] == review["source_sha"]
-                   and run["head_repository"]["full_name"] == REPO and run["run_attempt"] == 1
-                   and run["status"] == "completed" and run["conclusion"] == "success",
-                   "Unexpected predecessor run.")
-    else:
-        run_id = env["GITHUB_RUN_ID"]
-        review = dict(run=f"https://github.com/{REPO}/actions/runs/{run_id}/attempts/1",
-                      image_ref=env["BACKEND_IMAGE"], source_sha=env["GITHUB_SHA"],
-                      receipt_sha256=env["BACKEND_RECEIPT_SHA256"],
-                      qualification=dict(image_ref=env["BACKEND_IMAGE"], image_id=env["BACKEND_IMAGE_ID"],
-                                         **pf.parse_json(env["BACKEND_FORMAT"].encode())))
+def evidence(env):
+    run_id = env["GITHUB_RUN_ID"]
+    review = dict(run=f"https://github.com/{REPO}/actions/runs/{run_id}/attempts/1",
+                  image_ref=env["BACKEND_IMAGE"], source_sha=env["GITHUB_SHA"],
+                  receipt_sha256=env["BACKEND_RECEIPT_SHA256"],
+                  qualification=dict(image_ref=env["BACKEND_IMAGE"], image_id=env["BACKEND_IMAGE_ID"],
+                                     **pf.parse_json(env["BACKEND_FORMAT"].encode())))
     pf.require(pf.matches(review["image_ref"], pf.IMAGE_REF), "Unexpected registry reference.")
     pf.observed_format(review["qualification"], "qualification")
     receipt = publication(run_id)
@@ -170,16 +155,16 @@ def deploy(env, status):
     pf.require(pf.predecessor_hash(status) == env["BACKEND_STATE"], "Deployment changed since selection.")
     action = env["BACKEND_ACTION"]
     token = None
-    if action != "rollback" and env.get("BACKEND_POSTHOG_ENABLED") == "true":
+    if env.get("BACKEND_POSTHOG_ENABLED") == "true":
         token = env.get("SITUATE_POSTHOG_TOKEN")
         pf.require(pf.matches(token, pf.POSTHOG_TOKEN), "Expected a public PostHog project token.")
-    review, receipt = evidence(env, status)
+    review, receipt = evidence(env)
     with tempfile.TemporaryDirectory() as directory:
         auth = base64.b64encode(f"{env['GITHUB_ACTOR']}:{env['GH_TOKEN']}".encode()).decode()
         (Path(directory) / "config.json").write_text(json.dumps({"auths": {"ghcr.io": {"auth": auth}}}))
         manifest = execute("docker", "buildx", "imagetools", "inspect", "--raw", review["image_ref"],
                            docker_config=directory)
-    image_id = pf.publication_matches_review(receipt, manifest, review, action)
+    image_id = pf.publication_matches_review(receipt, manifest, review)
     pf.require(image_id == review["qualification"]["image_id"], "Unexpected qualification image.")
     authenticate(env)
     send(dict(action=action, review=review, target=status["target"], expected=status, posthog_token=token,

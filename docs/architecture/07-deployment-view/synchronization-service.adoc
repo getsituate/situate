@@ -45,6 +45,6 @@ The <<adr-0035,notification stream>> uses the same HTTPS origin and backend proc
 
 When delivery is enabled, the link:{architecture-repository-root}/.github/workflows/deploy-backend.yml[backend workflow] waits for verified hosting and compares image inputs with the delivery revision in the host journal.
 Changed inputs trigger an isolated upgrade and rollback rehearsal, publication and deployment by digest without a separate approval.
-The link:{architecture-repository-root}/infrastructure/backend/README.md[backend guide] covers first installation, image provenance and PostgreSQL format checks. A planned image rollback does not roll back database state. Hosted admission belongs at the service boundary, not in the desktop experimental-feature preference.
+The link:{architecture-repository-root}/infrastructure/backend/README.md[backend guide] covers first installation, image provenance and PostgreSQL format checks. To correct a deployed change, merge a fix or revert into `main`. The workflow does not redeploy historical digests. Hosted admission belongs at the service boundary, not in the desktop experimental-feature preference.
 
 *Qualification limits.* The native macOS test can use either the local stack or the private tunnel. Windows synchronization, a deployed external service or pilot, and qualification of a clean release build are not established. Local SMTP delivery and a locally qualified exchange do not establish hosted readiness.

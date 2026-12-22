@@ -109,7 +109,7 @@ def predecessor_hash(record):
     return sha256(encoded.encode("ascii"))
 
 
-def publication_matches_review(receipt_bytes, manifest_bytes, review, action):
+def publication_matches_review(receipt_bytes, manifest_bytes, review):
     fields(review, "review", "image_ref", "source_sha", "run", "receipt_sha256", "qualification")
     require(review["receipt_sha256"] == sha256(receipt_bytes),
             "Publication receipt bytes do not match the reviewed SHA-256.")
@@ -122,13 +122,10 @@ def publication_matches_review(receipt_bytes, manifest_bytes, review, action):
             and publication["platform"] == PLATFORM
             and publication["checks"] == CHECKS
             and matches(publication["run"], RUN), "Invalid backend image publication record.")
-    allowed_ref = DEPLOYED_IMAGE_REF if action == "rollback" else IMAGE_REF
-    require(matches(publication["image_ref"], allowed_ref),
-            "The publication image repository is not allowed for this action.")
-    repository = publication["image_ref"].split("@", 1)[0]
+    require(matches(publication["image_ref"], IMAGE_REF), "The publication image repository is not allowed.")
     run_id = re.fullmatch(RUN, publication["run"])[1]
-    require(publication["tag"] == f"{repository}:sha-{publication['source_sha']}-{run_id}-1"
-            and publication["image_ref"] == f"{repository}@{publication['digest']}",
+    require(publication["tag"] == f"{IMAGE}:sha-{publication['source_sha']}-{run_id}-1"
+            and publication["image_ref"] == f"{IMAGE}@{publication['digest']}",
             "Publication tag, run, source or digest disagree.")
     require(all(review[key] == publication[key] for key in ("image_ref", "source_sha", "run")),
             "Publication does not match the reviewed digest, source and run.")
@@ -178,15 +175,15 @@ def image_digest(ref):
 def check(receipt_bytes, manifest_bytes, evidence):
     """Compare local bytes and evidence without authenticating or acting on them."""
     fields(evidence, "preflight input", "action", "review", "target", "fence", "live", "current", "previous")
-    action, review, live = (evidence[key] for key in ("action", "review", "live"))
+    review, live = evidence["review"], evidence["live"]
     current, previous, fence = (evidence[key] for key in ("current", "previous", "fence"))
-    require(action in ("rollout", "rollback"), "Expected rollout or rollback.")
+    require(evidence["action"] == "rollout", "Expected rollout.")
     fields(fence, "deployment fence", "observation_id", "journal_generation")
     require(all(matches(value, ID) for value in fence.values()), "Invalid deployment fence.")
     expected_target = evidence["target"]
     target(expected_target)
     live_format = live_observation(live, expected_target, fence)
-    tested_image_id = publication_matches_review(receipt_bytes, manifest_bytes, review, action)
+    tested_image_id = publication_matches_review(receipt_bytes, manifest_bytes, review)
     current_format = deployment(current, "current deployment", expected_target)
     require(current["journal_generation"] == fence["journal_generation"],
             "The current deployment does not match the observed journal generation.")
@@ -194,7 +191,7 @@ def check(receipt_bytes, manifest_bytes, evidence):
             "Running container, image ID or digest does not match the settled deployment.")
     require(live_format == current_format, "Live PostgreSQL version or schema does not match the settled deployment.")
     if previous is not None:
-        previous_format = deployment(previous, "previous deployment", expected_target)
+        deployment(previous, "previous deployment", expected_target)
         require(image_digest(previous["image_ref"]) != image_digest(current["image_ref"]),
                 "Current and previous digests are identical.")
     journal = live["journal"]
@@ -203,16 +200,10 @@ def check(receipt_bytes, manifest_bytes, evidence):
     candidate = review["image_ref"]
     require(image_digest(candidate) != image_digest(current["image_ref"]),
             "The reviewed image is already running.")
-    selects_previous = previous is not None and candidate == previous["image_ref"]
-    if action == "rollback":
-        require(selects_previous, "Rollback requires the recorded previous digest.")
-        require(tested_image_id == previous["image_id"] and previous_format == live_format,
-                "Previous deployment image or store format does not match the reviewed image and live store.")
-    else:
-        require(previous is None or image_digest(candidate) != image_digest(previous["image_ref"]),
-                "Use rollback to select the previous digest.")
-        require(not any(image_digest(candidate) == image_digest(ref) for ref in journal["older_image_refs"]),
-                "An older deployment is not eligible for rollout or planned rollback.")
+    require(previous is None or image_digest(candidate) != image_digest(previous["image_ref"]),
+            "The previous deployment is not eligible for rollout.")
+    require(not any(image_digest(candidate) == image_digest(ref) for ref in journal["older_image_refs"]),
+            "An older deployment is not eligible for rollout.")
     qualification = review["qualification"]
     fields(qualification, "qualification", "image_ref", "image_id", "postgres_version_num", "schema",
            "catalog_fingerprint")

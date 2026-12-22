@@ -32,7 +32,7 @@ def seal(publication, evidence):
     return receipt
 
 
-def inputs(action="rollout", *, manifest_config=None, index=False, package=PACKAGE):
+def inputs(*, manifest_config=None, index=False, package=PACKAGE):
     target = {
         "project_id": "synthetic-rehearsal",
         "server_id": "1001",
@@ -71,8 +71,6 @@ def inputs(action="rollout", *, manifest_config=None, index=False, package=PACKA
     current_runtime = {"image_ref": image("c"), "image_id": digest("b"), "container_id": "3" * 64}
     fence = {"observation_id": "lease-1", "journal_generation": "gen-2"}
     previous_identity = {"image_ref": image("d"), "image_id": digest("d")}
-    if action == "rollback":
-        previous_identity = {key: publication[key] for key in previous_identity}
     previous = {"target": target.copy(), **previous_identity, **copy.deepcopy(db_format),
                 "container_id": "4" * 64, "journal_generation": "gen-1"}
 
@@ -80,7 +78,7 @@ def inputs(action="rollout", *, manifest_config=None, index=False, package=PACKA
         return {"fence": fence.copy(), **{key: target[key] for key in binding}, **extra}
 
     evidence = {
-        "action": action,
+        "action": "rollout",
         "review": {
             **{key: publication[key] for key in ("image_ref", "source_sha", "run")},
             "qualification": {"image_ref": publication["image_ref"], "image_id": image_id,
@@ -106,9 +104,7 @@ def inputs(action="rollout", *, manifest_config=None, index=False, package=PACKA
 
 
 class PreflightTests(unittest.TestCase):
-    def test_legacy_image_is_only_eligible_as_the_exact_rollback_predecessor(self):
-        receipt, manifest, evidence = inputs("rollback", package=LEGACY_PACKAGE)
-        check(receipt, manifest, evidence)
+    def test_refuses_publications_from_the_legacy_repository(self):
         receipt, manifest, evidence = inputs(package=LEGACY_PACKAGE)
         with self.assertRaisesRegex(Refusal, "image repository is not allowed"):
             check(receipt, manifest, evidence)
@@ -126,13 +122,22 @@ class PreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "already running"):
             check(receipt, manifest, evidence)
 
-    def test_rollout_and_planned_rollback_accept_matching_inputs_without_mutating_them(self):
-        for action in ("rollout", "rollback"):
-            with self.subTest(action=action):
-                original = inputs(action)
-                supplied = copy.deepcopy(original)
-                check(*supplied)
-                self.assertEqual(original, supplied)
+    def test_accepts_matching_rollout_without_mutating_inputs(self):
+        original = inputs()
+        supplied = copy.deepcopy(original)
+        check(*supplied)
+        self.assertEqual(original, supplied)
+
+    def test_refuses_rollback_and_reuse_of_predecessor_as_rollout(self):
+        receipt, manifest, evidence = inputs()
+        previous = evidence["previous"]
+        previous.update({k: evidence["review"]["qualification"][k] for k in ("image_ref", "image_id")})
+        evidence["live"]["journal"]["previous_sha256"] = predecessor_hash(previous)
+        with self.assertRaisesRegex(Refusal, "previous deployment is not eligible"):
+            check(receipt, manifest, evidence)
+        evidence["action"] = "rollback"
+        with self.assertRaisesRegex(Refusal, "Expected rollout"):
+            check(receipt, manifest, evidence)
 
     def test_receipt_pin_is_over_exact_original_bytes(self):
         receipt, manifest, evidence = inputs()
@@ -183,7 +188,7 @@ class PreflightTests(unittest.TestCase):
                         check(receipt, manifest, evidence)
         for section in ("current", "previous"):
             with self.subTest(section=section):
-                receipt, manifest, evidence = inputs("rollback")
+                receipt, manifest, evidence = inputs()
                 evidence[section]["target"]["database_oid"] = "1234"
                 with self.assertRaisesRegex(Refusal, f"binding does not match in {section}"):
                     check(receipt, manifest, evidence)
@@ -216,18 +221,17 @@ class PreflightTests(unittest.TestCase):
                 with self.assertRaisesRegex(Refusal, "does not match the settled deployment"):
                     check(receipt, manifest, evidence)
 
-    def test_refuses_pending_unknown_or_unreported_operation_for_both_actions(self):
-        for action in ("rollout", "rollback"):
-            for operation in ("pending", "failed-readiness", "unknown", None, False):
-                with self.subTest(action=action, operation=operation):
-                    receipt, manifest, evidence = inputs(action)
-                    evidence["live"]["journal"]["operation"] = operation
-                    with self.assertRaisesRegex(Refusal, "unresolved operation"):
-                        check(receipt, manifest, evidence)
-            receipt, manifest, evidence = inputs(action)
-            del evidence["live"]["journal"]["operation"]
-            with self.assertRaisesRegex(Refusal, "Invalid fields in journal observation"):
-                check(receipt, manifest, evidence)
+    def test_refuses_pending_unknown_or_unreported_operation(self):
+        for operation in ("pending", "failed-readiness", "unknown", None, False):
+            with self.subTest(operation=operation):
+                receipt, manifest, evidence = inputs()
+                evidence["live"]["journal"]["operation"] = operation
+                with self.assertRaisesRegex(Refusal, "unresolved operation"):
+                    check(receipt, manifest, evidence)
+        receipt, manifest, evidence = inputs()
+        del evidence["live"]["journal"]["operation"]
+        with self.assertRaisesRegex(Refusal, "Invalid fields in journal observation"):
+            check(receipt, manifest, evidence)
 
     def test_requires_exact_digest_postgres_and_catalog_qualification(self):
         for key, value, reason in (
@@ -258,34 +262,8 @@ class PreflightTests(unittest.TestCase):
                 with self.assertRaisesRegex(Refusal, reason):
                     check(receipt, manifest, evidence)
 
-    def test_refuses_planned_rollback_after_format_change_even_with_matching_review(self):
-        changed_formats = (
-            {"postgres_version_num": 180003},
-            {"schema": {"version": 2, "fingerprint": "e" * 64}},
-            {"schema": {"version": 1, "fingerprint": "1" * 64}, "catalog_fingerprint": "1" * 64},
-        )
-        for changed in changed_formats:
-            with self.subTest(changed=changed):
-                receipt, manifest, evidence = inputs("rollback")
-                for section in (evidence["live"]["store"], evidence["review"]["qualification"]):
-                    section.update(changed)
-                evidence["current"].update({key: value for key, value in changed.items()
-                                            if key != "catalog_fingerprint"})
-                with self.assertRaisesRegex(Refusal, "Previous deployment image or store format"):
-                    check(receipt, manifest, evidence)
-                evidence["action"] = "rollout"
-                with self.assertRaisesRegex(Refusal, "Use rollback"):
-                    check(receipt, manifest, evidence)
-
-    def test_rollback_requires_previous_config_image_id(self):
-        receipt, manifest, evidence = inputs("rollback")
-        evidence["previous"]["image_id"] = digest("7")
-        evidence["live"]["journal"]["previous_sha256"] = predecessor_hash(evidence["previous"])
-        with self.assertRaisesRegex(Refusal, "Previous deployment image or store format"):
-            check(receipt, manifest, evidence)
-
     def test_refuses_older_record_substituted_for_journal_predecessor(self):
-        receipt, manifest, evidence = inputs("rollback")
+        receipt, manifest, evidence = inputs()
         older = {**evidence["previous"], "journal_generation": "gen-0"}
         immediate = {**evidence["previous"], "image_ref": image("5"), "image_id": digest("5")}
         journal = evidence["live"]["journal"]
@@ -295,24 +273,11 @@ class PreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "predecessor does not match the fenced journal"):
             check(receipt, manifest, evidence)
 
-    def test_refuses_unrelated_or_older_rollback_and_older_rollout(self):
+    def test_accepts_rollout_without_a_predecessor(self):
         receipt, manifest, evidence = inputs()
-        journal = evidence["live"]["journal"]
-        previous = evidence["previous"]
         evidence["previous"] = None
-        journal["previous_sha256"] = None
+        evidence["live"]["journal"]["previous_sha256"] = None
         check(receipt, manifest, evidence)
-        evidence["action"] = "rollback"
-        with self.assertRaisesRegex(Refusal, "recorded previous digest"):
-            check(receipt, manifest, evidence)
-        evidence["previous"] = previous
-        journal["previous_sha256"] = predecessor_hash(previous)
-        journal["older_image_refs"].append(evidence["review"]["image_ref"])
-        with self.assertRaisesRegex(Refusal, "recorded previous digest"):
-            check(receipt, manifest, evidence)
-        evidence["action"] = "rollout"
-        with self.assertRaisesRegex(Refusal, "An older deployment"):
-            check(receipt, manifest, evidence)
 
     def test_cli_with_workflow_record_and_duplicate_or_invalid_local_input(self):
         receipt_bytes, manifest_bytes, evidence = inputs()

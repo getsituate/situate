@@ -113,7 +113,7 @@ test("only the production deploy step can pass the public analytics token", () =
   );
   assert.match(
     delivery,
-    /SITUATE_POSTHOG_TOKEN: \$\{\{ vars\.BACKEND_POSTHOG_ENABLED == 'true' && env\.BACKEND_ACTION != 'rollback' && vars\.SITUATE_POSTHOG_TOKEN \|\| '' \}\}/,
+    /SITUATE_POSTHOG_TOKEN: \$\{\{ vars\.BACKEND_POSTHOG_ENABLED == 'true' && vars\.SITUATE_POSTHOG_TOKEN \|\| '' \}\}/,
   );
 });
 
@@ -131,10 +131,8 @@ test("protected main automatically tests, publishes and deploys in one run", () 
     /packages: write|docker (?:image )?push|environment:/,
   );
   assert.match(verify, /packages: read/);
-  assert.match(
-    verify,
-    /needs\.plan\.outputs\.needed == 'true' && inputs\.operation != 'rollback'/,
-  );
+  assert.doesNotMatch(workflow, /rollback/);
+  assert.match(verify, /needs\.plan\.outputs\.needed == 'true'/);
   assert.match(publish, /^ {4}needs: verify$/m);
   assert.match(verify, /&publication_policy[\s\S]*actions\/checkout/);
   assert.match(
