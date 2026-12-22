@@ -61,13 +61,15 @@ pub(crate) async fn sync_pilot_preference(
         }
         let error = "syncPilot.saveFailed";
         let dir = app.path().app_local_data_dir().map_err(|_| error)?;
+        static CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _change = CHANGES.lock().await;
         let saved = tauri::async_runtime::spawn_blocking(move || preference(&dir, enabled))
             .await
             .map_err(|_| error)?
             .map_err(|_| error)?;
         if enabled.is_some() {
             #[cfg(target_os = "macos")]
-            crate::sync_account::setup::exchange::runtime::reset_streams(&app);
+            crate::sync_account::setup::exchange::runtime::preference_changed(&app, saved);
             let _ = app.emit("sync-pilot-preference-changed", saved);
         }
         Ok(Some(saved))

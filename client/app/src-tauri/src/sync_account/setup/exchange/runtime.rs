@@ -319,11 +319,36 @@ impl Task {
 }
 
 #[derive(Default)]
-pub(crate) struct Sessions(Mutex<HashMap<String, Arc<Task>>>);
+pub(crate) struct Sessions {
+    tasks: Mutex<HashMap<String, Arc<Task>>>,
+    lifetime: Mutex<CancellationToken>,
+}
 
 impl Sessions {
+    fn lifetime(&self) -> std::sync::MutexGuard<'_, CancellationToken> {
+        self.lifetime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn exchange_token(&self) -> CancellationToken {
+        self.lifetime().child_token()
+    }
+
+    fn disable(&self) {
+        std::mem::take(&mut *self.lifetime()).cancel();
+    }
+
+    fn subscribe_if_active(&self, cancel: &CancellationToken, subscribe: impl FnOnce()) {
+        // Serialize the last cancellation check and stream registration with opt-out.
+        let _guard = self.lifetime();
+        if !cancel.is_cancelled() {
+            subscribe();
+        }
+    }
+
     pub(crate) fn close(&self, scope: &str) {
-        if let Ok(mut tasks) = self.0.lock()
+        if let Ok(mut tasks) = self.tasks.lock()
             && let Some(task) = tasks.remove(scope)
         {
             task.cancel.cancel();
@@ -366,13 +391,22 @@ pub(crate) fn observe_wake(app: &AppHandle) -> impl Drop + use<> {
     })
 }
 
-pub(crate) fn reset_streams(app: &AppHandle) {
+pub(crate) fn preference_changed(app: &AppHandle, enabled: bool) {
+    if !enabled {
+        app.state::<Sessions>().disable();
+        app.state::<crate::sync_account::setup::product::Sessions>()
+            .stop_all();
+    }
+    reset_streams(app);
+}
+
+fn reset_streams(app: &AppHandle) {
     if let Some(service) = app.try_state::<Service>()
         && let Some(client) = &service.client
     {
         client.streams.reset();
     }
-    if let Ok(tasks) = app.state::<Sessions>().0.lock() {
+    if let Ok(tasks) = app.state::<Sessions>().tasks.lock() {
         for task in tasks.values() {
             task.wake.notify_one();
         }
@@ -408,10 +442,11 @@ pub(crate) fn ready_for_update<R: Runtime>(
 
 fn current_task<R: Runtime>(app: &AppHandle<R>, scope: &str) -> Option<Arc<Task>> {
     app.try_state::<Sessions>()?
-        .0
+        .tasks
         .lock()
         .ok()?
         .get(scope)
+        .filter(|task| !task.cancel.is_cancelled())
         .cloned()
 }
 
@@ -440,7 +475,7 @@ pub(in crate::sync_account::setup) fn retired<R: Runtime>(
     binding: Uuid,
 ) {
     if let Some(sessions) = app.try_state::<Sessions>()
-        && let Ok(mut tasks) = sessions.0.lock()
+        && let Ok(mut tasks) = sessions.tasks.lock()
         && tasks
             .get(scope)
             .is_some_and(|task| task.binding.id() == binding)
@@ -478,13 +513,16 @@ fn ensure<R: Runtime>(
         .path()
         .app_local_data_dir()
         .map_err(|_| "native.unavailable")?;
+    // Capture the lifetime before checking the preference so opt-out also revokes
+    // starts that are still resolving their workspace binding.
+    let cancel = sessions.exchange_token();
     if !crate::sync_pilot::preference(&data, None).map_err(|_| "native.unavailable")? {
         return Ok(None);
     }
     let authorization = workspaces::authorization_session(app, window, scope)?;
     if !refresh
         && let Some(task) = sessions
-            .0
+            .tasks
             .lock()
             .map_err(|_| "native.unavailable")?
             .get(scope)
@@ -511,7 +549,10 @@ fn ensure<R: Runtime>(
     let binding_id = binding.id();
     let (task, created) = workspaces::with_authorized_control(app, window, &authorization, || {
         authorization.check_sync_capture_open()?;
-        let mut tasks = sessions.0.lock().map_err(|_| "native.unavailable")?;
+        let mut tasks = sessions.tasks.lock().map_err(|_| "native.unavailable")?;
+        if cancel.is_cancelled() {
+            return Err("native.unavailable".into());
+        }
         if let Some(current) = tasks.get(scope)
             && current.authorization.identity() == authorization.identity()
             && current.binding.id() == binding_id
@@ -525,7 +566,7 @@ fn ensure<R: Runtime>(
             authorization: authorization.clone(),
             window: window.into(),
             scope: scope.into(),
-            cancel: CancellationToken::new(),
+            cancel,
             wake: Notify::new(),
             state: Mutex::new(State::new(binding_id, !binding_enabled)),
         });
@@ -694,6 +735,16 @@ fn emit<R: Runtime>(app: &AppHandle<R>, task: &Task, status: Status) {
     }
 }
 
+async fn run_exchange<T>(
+    cancel: &CancellationToken,
+    exchange: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! { biased;
+        _ = cancel.cancelled() => None,
+        result = exchange => Some(result),
+    }
+}
+
 async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
     let mut cache = Caches::default();
     let mut local_checked = None;
@@ -751,10 +802,18 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                 && local_check_remaining(local_checked) > Duration::ZERO;
             let outcome = tauri::async_runtime::spawn_blocking(move || {
                 runtime.block_on(async {
-                    let result = tokio::select! { biased;
-                        _ = worker_task.cancel.cancelled() => None,
-                        value = check_cycle(&worker_app, &worker_task, &mut checked_out, check, worker_lease, remote_only) => Some(value),
-                    };
+                    let result = run_exchange(
+                        &worker_task.cancel,
+                        check_cycle(
+                            &worker_app,
+                            &worker_task,
+                            &mut checked_out,
+                            check,
+                            worker_lease,
+                            remote_only,
+                        ),
+                    )
+                    .await;
                     result.map(|value| (value, checked_out))
                 })
             })
@@ -874,7 +933,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
         tauri::async_runtime::spawn_blocking(move || drop(offer));
     }
     if let Some(sessions) = app.try_state::<Sessions>()
-        && let Ok(mut tasks) = sessions.0.lock()
+        && let Ok(mut tasks) = sessions.tasks.lock()
         && tasks
             .get(&task.scope)
             .is_some_and(|current| Arc::ptr_eq(&task, current))
@@ -1230,7 +1289,10 @@ async fn cycle<R: Runtime>(
         && let Some(locator) = locator
         && let Some(client) = &app.state::<Service>().client
     {
-        client.subscribe(data, locator, &mut cache.events);
+        app.state::<Sessions>()
+            .subscribe_if_active(&task.cancel, || {
+                client.subscribe(data, locator, &mut cache.events);
+            });
     }
     if outcome.phase != Phase::Quiet && !(published && outcome.phase == Phase::Pending) {
         cache.log = None;
@@ -1375,6 +1437,26 @@ fn classify(error: &ExchangeError) -> Phase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn disabling_sync_interrupts_exchanges_and_blocks_late_subscriptions() {
+        let sessions = Sessions::default();
+        let running = sessions.exchange_token();
+        let starting = sessions.exchange_token();
+        let exchange = run_exchange(&running, tokio::time::sleep(QUIET_INTERVAL));
+        let disable = async {
+            tokio::task::yield_now().await;
+            sessions.disable();
+        };
+        let (result, ()) = tokio::join!(biased; exchange, disable);
+        assert!(result.is_none());
+        assert!(starting.is_cancelled());
+        let next = sessions.exchange_token();
+        sessions.subscribe_if_active(&running, || panic!("stale subscription"));
+        let mut subscribed = false;
+        sessions.subscribe_if_active(&next, || subscribed = true);
+        assert!(subscribed);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn checkpoint_wakes_a_waiting_local_check_without_a_delay() {

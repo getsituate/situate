@@ -76,6 +76,16 @@ impl Sessions {
             .map(|(_, transfer)| *transfer)
     }
 
+    pub(crate) fn stop_all(&self) {
+        let mut sessions = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (_, session) in sessions.drain() {
+            session.stopped.cancel();
+        }
+    }
+
     pub(crate) fn close(&self, scope: &str) {
         if let Ok(mut sessions) = self.0.lock()
             && let Some(session) = sessions.remove(scope)
@@ -238,6 +248,11 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
     })?;
     if let Request::UseLocal(previous) = request {
         return use_local(native, store, session, previous).await;
+    }
+    if !matches!(request, Request::Cancel { .. })
+        && !crate::sync_pilot::preference(&native.data, None).map_err(|_| failure)?
+    {
+        return Err(failure.into());
     }
     let result = tokio::select! {
         biased;
@@ -1094,6 +1109,17 @@ mod tests {
         ] {
             assert_eq!(setup_record_error(error), FAILED);
         }
+    }
+
+    #[test]
+    fn disabling_sync_stops_setup_in_every_workspace() {
+        let sessions = Sessions::default();
+        let first = sessions.select("first").unwrap();
+        let second = sessions.select("second").unwrap();
+        sessions.stop_all();
+        assert!(first.stopped.is_cancelled());
+        assert!(second.stopped.is_cancelled());
+        assert!(!sessions.select("first").unwrap().stopped.is_cancelled());
     }
 
     #[test]
