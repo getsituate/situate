@@ -514,6 +514,12 @@ test("privacy notice covers production delivery and app processing without a leg
   assert.match(messages["privacy.scope.body"], /sync\.getsituate\.com/);
   assert.match(service, /Mailgun, our email delivery provider/);
   assert.match(service, /names of your devices and synced workspaces/);
+  assert.match(service, /three log files of 10 MiB each/);
+  assert.match(service, /while your account is active/);
+  assert.match(
+    service,
+    /During the pilot, we may reset or delete online copies/,
+  );
   assert.match(service, /Deleting your account/);
   assert.match(service, /encrypted nightly backups/);
   assert.match(service, /scheduled to expire after seven days/);
