@@ -284,7 +284,7 @@ async function developPlugin(
   ticket: NavigationTicket,
   pluginId?: string,
   assignment?: string,
-  deviceTask?: "setup" | "review",
+  requireModel = false,
 ) {
   const owner = ui.value;
   const chats = conversations.value;
@@ -320,7 +320,7 @@ async function developPlugin(
           await settings.refresh();
         modelReady = true;
       }
-      if (deviceTask && !modelReady)
+      if (requireModel && !modelReady)
         throw new Error("native.ai.access.required");
     }
     if (!current()) return;
@@ -337,11 +337,9 @@ async function developPlugin(
       !chat.state.running &&
       !chat.state.transcript.length
     ) {
-      void chat
-        .send(deviceTask === "review" ? "pluginReview" : "steering")
-        .catch((error) => {
-          chat.state.error = error;
-        });
+      void chat.send().catch((error) => {
+        chat.state.error = error;
+      });
     }
     await focusView();
   } finally {
@@ -1580,8 +1578,8 @@ const sidebarActions = {
             : undefined
         "
         :develop="
-          (assignment, task) =>
-            developPlugin(ui!.session.capture(), undefined, assignment, task)
+          (assignment) =>
+            developPlugin(ui!.session.capture(), undefined, assignment, true)
         "
         @close="setupRequest = undefined"
         @error="operationError = $event"

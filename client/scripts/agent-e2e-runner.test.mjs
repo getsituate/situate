@@ -285,9 +285,7 @@ test("onboarding selection reaches both native launches without enabling paid ac
 test("plugins controller checks sources, chat handoffs and scheduled runs without replaying effects", async () => {
   const scenarios = [
     "model-check",
-    ...Array(7).fill("device-review"),
-    "device-enable",
-    "device-enable",
+    ...Array(8).fill("device-setup"),
     ...Array(4).fill("plugins"),
     ...Array(3).fill("source-chat"),
     "handoff-development-tool",
@@ -724,6 +722,8 @@ test("native bootstrap and bounded OS status codes remain actionable without arb
     "observation-snapshot-failed",
     "onboarding-access-not-rendered",
     "onboarding-access-model-ready",
+    "device-unconfirmed-plugins",
+    "device-setup-ready",
   ])
     assert.deepEqual(safeNativeStage(stage), { stage });
   for (const stage of [

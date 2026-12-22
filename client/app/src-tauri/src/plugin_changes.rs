@@ -384,18 +384,24 @@ struct PreparedChanges {
     required: Vec<String>,
 }
 impl PreparedChanges {
-    fn missing_declarations(&self) -> Vec<Value> {
-        self.snapshots
-            .iter()
-            .filter(|s| {
-                self.publish.iter().any(|p| p.plugin_id == s.plugin_id)
-                    && !self.restore.contains(&s.plugin_id)
-            })
-            .filter_map(|s| {
-                let missing = s.source.manifest.missing_declarations();
-                (!missing.is_empty()).then(|| json!({"pluginId":s.plugin_id,"missing":missing}))
-            })
-            .collect()
+    fn missing_declarations(&self, root: &Path) -> Result<Vec<Value>, String> {
+        let mut issues = Vec::new();
+        for package in &self.publish {
+            let snapshot = self
+                .snapshots
+                .iter()
+                .find(|s| s.plugin_id == package.plugin_id)
+                .ok_or(INVALID)?;
+            let missing = snapshot.source.manifest.missing_declarations();
+            if missing.is_empty()
+                || (self.restore.contains(&package.plugin_id)
+                    && situate_core::plugins::runtime::previously_published(root, package)?)
+            {
+                continue;
+            }
+            issues.push(json!({"pluginId":package.plugin_id,"missing":missing}));
+        }
+        Ok(issues)
     }
 }
 
@@ -566,7 +572,7 @@ async fn request_inner(
                     if cancel.is_cancelled() { return Err("native.ai.response.stopped".into()); }
                     let root = crate::files::local_root(&app, location)?.ok_or("native.plugins.unavailable")?;
                     let prepared = prepare(&root, &changes)?;
-                    let missing = prepared.missing_declarations();
+                    let missing = prepared.missing_declarations(&root)?;
                     if !missing.is_empty() {
                         return Ok(json!({"passed":false,"needsManifest":missing}));
                     }
@@ -1108,6 +1114,12 @@ mod tests {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let root = root.path();
         std::fs::create_dir(root.join(".situate")).unwrap();
+        let profile = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let _activation = situate_core::plugins::device_activation::DeviceActivation::prepare(
+            root,
+            profile.path(),
+        )
+        .unwrap();
         let old = package(root, "sample", &[]);
         let check = |revision| {
             prepare(
@@ -1118,7 +1130,8 @@ mod tests {
                 }],
             )
             .unwrap()
-            .missing_declarations()
+            .missing_declarations(root)
+            .unwrap()
         };
         assert_eq!(
             check(None),
@@ -1135,6 +1148,35 @@ mod tests {
         manifest["deviceSetup"] = json!(false);
         std::fs::write(&path, manifest.to_string()).unwrap();
         assert!(check(None).is_empty());
+        assert_eq!(
+            check(Some(old.revision.clone())),
+            vec![json!({"pluginId":"sample","missing":["platforms","deviceSetup"]})]
+        );
+        let selected = std::slice::from_ref(&old);
+        assert_eq!(
+            publication::publish(root, selected, selected, &["sample".into()])
+                .unwrap()
+                .status,
+            publication::PublicationStatus::Published
+        );
+        assert!(check(Some(old.revision.clone())).is_empty());
+        use situate_core::plugins::scheduling::store::{ActivationOrigin, remember_activation};
+        remember_activation(
+            root,
+            "sample",
+            &old.revision,
+            &ActivationOrigin {
+                device: uuid::Uuid::new_v4(),
+                time_zone: None,
+            },
+        )
+        .unwrap();
+        let latest = sources::snapshot(root, "sample").unwrap();
+        let next = std::slice::from_ref(&latest);
+        assert_eq!(
+            publication::publish(root, next, next, &[]).unwrap().status,
+            publication::PublicationStatus::Published
+        );
         assert!(check(Some(old.revision)).is_empty());
     }
 
@@ -1179,7 +1221,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            prepared.missing_declarations(),
+            prepared.missing_declarations(root.path()).unwrap(),
             vec![json!({"pluginId":"mail","missing":["platforms","deviceSetup"]})]
         );
         let PreparedChanges {
@@ -1216,6 +1258,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(restored.restore, vec!["mail"]);
+        assert!(
+            restored
+                .missing_declarations(root.path())
+                .unwrap()
+                .is_empty()
+        );
     }
     #[test]
     fn description_distinguishes_observed_publication_from_pending_native_refresh() {

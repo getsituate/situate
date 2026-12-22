@@ -1475,7 +1475,19 @@
       );
       await invoke("agent_e2e_connect_device");
       await click("Check and continue");
-      await wait("device-plugin-selection", () => button("Review with AI"));
+      await wait("device-plugin-selection", () =>
+        query(".device-setup .setup-list input"),
+      );
+      const choices = document.querySelectorAll(
+        ".device-setup .setup-list input",
+      );
+      assert(
+        choices.length === ids.length &&
+          [...choices].every((choice) => !choice.checked),
+        "device-unconfirmed-plugins",
+      );
+      for (const choice of choices) choice.click();
+      await wait("device-setup-ready", () => button("Check and enable"));
       const initial = await list();
       assert(
         ids.every(
@@ -1487,14 +1499,14 @@
         ),
         "device-legacy-offers",
       );
-      await click("Review with AI");
-      const review = await completed(ids[0]);
-      const checks = review.messages.filter(
+      await click("Check and enable");
+      const setup = await completed(ids[0]);
+      const checks = setup.messages.filter(
         (m) => m.toolName === "check_plugin_changes",
       );
       assert(
-        review.development?.version === 2 &&
-          review.messages.some(
+        setup.development?.version === 2 &&
+          setup.messages.some(
             (m) =>
               m.role === "user" && ids.every((id) => userText(m).includes(id)),
           ) &&
@@ -1509,29 +1521,9 @@
             ),
           ) &&
           checks[1].details.passed === true &&
-          checks[1].details.checkId &&
-          !review.messages.some(
-            (m) => m.toolName === "activate_plugin_changes",
-          ),
-        "device-review-checks",
+          checks[1].details.checkId,
+        "device-setup-checks",
       );
-      const reviewed = await list();
-      assert(
-        ids.every((id) =>
-          reviewed.plugins.some(
-            (p) =>
-              p.id === id &&
-              !p.enabled &&
-              p.manifest.platforms.includes("macos") &&
-              p.manifest.deviceSetup === false,
-          ),
-        ),
-        "device-review-inactive",
-      );
-      await send(
-        `[e2e:device-enable] Enable both checked plugins. Check: ${checks[1].details.checkId}`,
-      );
-      await completed("[e2e:device-enable]");
     }
     await wait("plugins-secondary-ready", () => query(".topic-window"));
     assert(
@@ -1543,7 +1535,7 @@
     const record = findRecord(state, ids[0]);
     assert(
       state.conversations.length === 1 &&
-        allRuns(record).length === 2 &&
+        allRuns(record).length === 1 &&
         record.messages.some(
           (m) =>
             m.toolName === "activate_plugin_changes" &&
@@ -1555,7 +1547,12 @@
     assert(
       ids.every((id) =>
         active.plugins.some(
-          (p) => p.id === id && p.enabled && !p.activationPending,
+          (p) =>
+            p.id === id &&
+            p.enabled &&
+            !p.activationPending &&
+            p.manifest.platforms.includes("macos") &&
+            p.manifest.deviceSetup === false,
         ),
       ),
       "device-plugins-disabled",

@@ -5,6 +5,7 @@
   "description": "Connect Gmail accounts for other plugins in this workspace.",
   "kind": "connection",
   "platforms": ["macos"],
+  "deviceSetup": false,
   "serviceEntry": "service.js",
   "uiEntry": "ui.js",
   "exports": [

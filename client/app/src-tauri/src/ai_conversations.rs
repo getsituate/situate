@@ -24,16 +24,6 @@ pub(crate) const START_CHAT: &str = "start_chat";
 pub(crate) const PROMPT_MAX_BYTES: usize = 16_384;
 const PREPARED_RUN_PREFIX: &str = "start-";
 
-fn restrict_run_tools(run: &str, tools: &mut Vec<Value>) {
-    if is_prepared_run(run) {
-        tools.retain(|tool| tool["name"] != START_CHAT);
-    }
-    if run.starts_with("plugin-review-") {
-        tools
-            .retain(|tool| tool["name"] != "activate_plugin_changes" && tool["name"] != START_CHAT);
-    }
-}
-
 pub(crate) fn is_prepared_run(id: &str) -> bool {
     id.starts_with(PREPARED_RUN_PREFIX)
 }
@@ -863,7 +853,9 @@ impl Host for NativeHost {
         self.context.validate()?;
         let mut state = self.state.lock().map_err(|_| NETWORK_ERROR)?;
         let captured = state.captured.as_mut().ok_or(NETWORK_ERROR)?;
-        restrict_run_tools(&captured.run_id, &mut tools);
+        if is_prepared_run(&captured.run_id) {
+            tools.retain(|tool| tool["name"] != START_CHAT);
+        }
         captured.development = development;
         state.tools = tools;
         state.importing = role.as_deref() == Some("import");

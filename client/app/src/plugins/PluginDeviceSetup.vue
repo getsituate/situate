@@ -24,7 +24,7 @@ const props = defineProps<{
   plugins: Promise<PluginRuntime | undefined>;
   request?: { id?: string };
   linked?: boolean;
-  develop: (assignment: string, task: "setup" | "review") => Promise<void>;
+  develop: (assignment: string) => Promise<void>;
 }>();
 const emit = defineEmits<{ close: []; error: [error: unknown] }>();
 const runtime = shallowRef<PluginRuntime>();
@@ -47,11 +47,7 @@ type Plugin = DeepReadonly<RuntimePlugin>;
 const rows = shallowRef<readonly Plugin[]>([]);
 const many = computed(() => rows.value.length > 6);
 function unconfirmed(p: Plugin) {
-  return (
-    p.activationPending &&
-    !p.offer?.suggested &&
-    (!needsReview(p) || !p.offer || p.offer.draft)
-  );
+  return p.activationPending && !p.offer?.suggested;
 }
 const query = ref("");
 const selected = ref(new Set<string>());
@@ -61,7 +57,7 @@ const plan = computed(() =>
 );
 const canEnableWithoutAI = computed(
   () =>
-    plan.value.review &&
+    plan.value.development.length > 0 &&
     !setupPlan(runtime.value?.state.plugins ?? [], selected.value, "enable")
       .development.length,
 );
@@ -143,7 +139,7 @@ async function apply(
   const later = mode === "later";
   const owner = runtime.value;
   if (!owner || busy.value || recoveryMode() !== false) return;
-  const { packages, development, review } = setupPlan(
+  const { packages, development } = setupPlan(
     owner.state.plugins,
     ids,
     later ? "setup" : mode,
@@ -187,16 +183,10 @@ async function apply(
     if (!current || recoveryMode() !== false) return;
     if (!automatic && development.length) {
       await props.develop(
-        t(
-          review
-            ? "pluginManagement.reviewAssignment"
-            : "pluginManagement.setupAssignment",
-          {
-            platform,
-            plugins: development.join(", "),
-          },
-        ),
-        review ? "review" : "setup",
+        t("pluginManagement.setupAssignment", {
+          platform,
+          plugins: development.join(", "),
+        }),
       );
     }
   } catch (error) {
@@ -367,11 +357,7 @@ function selectionChanged(owner: PluginRuntime, ids: ReadonlySet<string>) {
       <span>{{ t("pluginManagement.trustDevice") }}</span>
     </label>
     <p v-if="plan.development.length" data-dialog-help>
-      {{
-        plan.review
-          ? t("pluginManagement.reviewChat")
-          : t("pluginManagement.setupChat")
-      }}
+      {{ t("pluginManagement.setupChat") }}
     </p>
     <template #actions>
       <SituateButton variant="secondary" :disabled="busy" @click="later">{{
@@ -392,15 +378,11 @@ function selectionChanged(owner: PluginRuntime, ids: ReadonlySet<string>) {
         "
         @click="apply('setup', selected)"
         >{{
-          plan.review
-            ? plan.packages.length
-              ? t("pluginManagement.enableAndReview")
-              : t("pluginManagement.reviewAction")
-            : plan.development.length
-              ? t("pluginManagement.setupAction")
-              : selected.size
-                ? t("pluginManagement.enable")
-                : t("pluginManagement.setupApply")
+          plan.development.length
+            ? t("pluginManagement.checkAndEnable")
+            : selected.size
+              ? t("pluginManagement.enable")
+              : t("pluginManagement.setupApply")
         }}</SituateButton
       >
     </template>

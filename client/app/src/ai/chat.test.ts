@@ -585,22 +585,6 @@ test.each([false, true])("receipt fails, remote read: %s", async (read) => {
   expect(chat.unreadReply).toBeUndefined();
 });
 
-test("limits the plugin review to its initial run", async () => {
-  const chat = await ready();
-  chat.state.draft = "Check the selected plugins";
-  const review = chat.send("pluginReview");
-  await started(review);
-  expect(ensure().actionId).toMatch(/^plugin-review-/);
-  finish();
-  await review;
-  chat.state.draft = "Enable the checked versions";
-  const reply = chat.send();
-  await started(reply);
-  expect(ensure().actionId).not.toMatch(/^plugin-review-/);
-  finish();
-  await reply;
-});
-
 test("a local completion sounds once and a delayed list cannot undo a read", async () => {
   const chat = await ready();
   const list = workspaceConversations("scope");

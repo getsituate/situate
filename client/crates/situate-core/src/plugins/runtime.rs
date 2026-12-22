@@ -974,6 +974,30 @@ pub(crate) fn may_be_active(root: &Path, id: &str) -> Result<bool, String> {
         }))
 }
 
+pub fn previously_published(
+    root: &Path,
+    package: &sources::PackageRevision,
+) -> Result<bool, String> {
+    let id = &package.plugin_id;
+    let local = local_state(root, id)?;
+    if package.incarnation.as_ref() != Some(&local.incarnation) {
+        return Err(CONFLICT.into());
+    }
+    if let Some(attempt) = &local.state.publication
+        && local
+            .state
+            .plugins
+            .iter()
+            .any(|entry| entry.revision.as_ref() == Some(&package.revision))
+    {
+        return Ok(
+            publication::status(root, attempt)?.status == publication::PublicationStatus::Published
+        );
+    }
+    // The activation origin is recorded per revision only after successful publication.
+    Ok(scheduling::store::activation_origin(root, id, &package.revision)?.is_some())
+}
+
 pub fn check_enabled(root: &Path, id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err(PluginError::InvalidPath.to_string());

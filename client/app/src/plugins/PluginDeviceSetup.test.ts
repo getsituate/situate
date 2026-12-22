@@ -76,7 +76,7 @@ function older(id: string) {
   return p;
 }
 
-it("reviews a local copy in one chat without activating old plugins, disabled plugins or drafts", async () => {
+it("requests activation in one chat only for the selected legacy plugins", async () => {
   const first = older("old");
   const second = older("other");
   delete second.manifest!.platforms;
@@ -85,6 +85,7 @@ it("reviews a local copy in one chat without activating old plugins, disabled pl
     [
       first,
       second,
+      older("unpublished"),
       { ...older("off"), activationPending: false },
       {
         ...older("draft"),
@@ -99,20 +100,35 @@ it("reviews a local copy in one chat without activating old plugins, disabled pl
     false,
   );
   await flushPromises();
-  expect(wrapper.findAll('[role="group"] input:checked')).toHaveLength(2);
+  const choices = wrapper.findAll('[role="group"] input');
+  expect(choices).toHaveLength(3);
+  expect(wrapper.findAll('[role="group"] input:checked')).toHaveLength(0);
+  await choices[0].setValue(true);
+  await choices[1].setValue(true);
   expect(develop).not.toHaveBeenCalled();
   await wrapper.findAll("button").at(-1)!.trigger("click");
   await flushPromises();
-  expect(applySetup).not.toHaveBeenCalled();
+  expect(applySetup).toHaveBeenCalledExactlyOnceWith([], false, true, [
+    {
+      pluginId: "unpublished",
+      incarnation: "inc-unpublished",
+      revision: "unpublished",
+    },
+  ]);
+  expect(develop.mock.calls[0][0]).not.toContain("unpublished");
   expect(develop).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining("old, other"),
-    "review",
   );
 });
 
 it("does not bypass missing prerequisites when enabling without AI", async () => {
   const { wrapper } = fixture([older("legacy"), local()], false, false);
   await flushPromises();
+  await wrapper
+    .findAll("label")
+    .find((label) => label.text() === "legacy")!
+    .get("input")
+    .setValue(true);
   const manual = t("pluginManagement.enableWithoutAI");
   expect(wrapper.text()).not.toContain(manual);
   await wrapper

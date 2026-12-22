@@ -78,9 +78,5 @@ export function setupPlan(
       pending.delete(id);
     }
   } while (pending.size < previous);
-  return {
-    packages,
-    development: [...pending.keys()],
-    review: [...pending.values()].some(needsReview),
-  };
+  return { packages, development: [...pending.keys()] };
 }

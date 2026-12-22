@@ -774,11 +774,11 @@ test(
 );
 
 test(
-  "device setup checks AI before reviewing a local copy in a single chat",
+  "device setup checks AI before requesting activation of a local copy in one chat",
   { tag: ["@visual-desktop", "@visual-mobile"] },
   async ({ page, visual, isMobile }) => {
-    const recommendation =
-      "Reading list and Weekly planning both passed their checks. Would you like to enable them?";
+    const result =
+      "I enabled Reading list and Weekly planning. Connect your calendar to see events in Weekly planning.";
     await workspaceFixture(
       page,
       { ...shellState, mobile: isMobile, deviceSetup: true },
@@ -798,7 +798,7 @@ test(
           },
         },
         aiConversationTitle: "Garden plans",
-        aiResponseText: recommendation,
+        aiResponseText: result,
       },
     );
     await page.goto("/");
@@ -837,21 +837,27 @@ test(
       (await calls(page)).filter((c) => c.command === "ai_model_check"),
     ).toHaveLength(1);
     expect(await nativeRequests(page)).toHaveLength(0);
+    await expect(dialog.getByRole("checkbox", { checked: true })).toHaveCount(
+      0,
+    );
+    await visual.capture("workspace.device.unconfirmed-plugins");
     for (const name of ["Reading list", "Weekly planning"])
-      await expect(dialog.getByRole("checkbox", { name })).toBeChecked();
+      await dialog.getByRole("checkbox", { name }).check();
     await visual.capture("workspace.device.plugin-review");
-    await dialog.getByRole("button", { name: "Review with AI" }).click();
+    await dialog.getByRole("button", { name: "Check and enable" }).click();
     await expect(page.locator(".messages")).toContainText("reading-list");
     await expect(page.locator(".messages")).toContainText("weekly-plan");
-    await expect(page.locator(".messages")).toContainText(
-      "Wait for my decision",
+    const messages = page.locator(".messages");
+    await expect(messages).toContainText("Check and enable these plugins");
+    await expect(messages).toContainText("without asking again");
+    await expect(messages).toContainText("sign-in or permissions");
+    await expect(messages).toContainText(
+      "a separate development chat for each",
     );
-    await expect(page.getByText(recommendation, { exact: true })).toBeVisible();
+    await expect(page.getByText(result, { exact: true })).toBeVisible();
     await expect(dialog).toHaveCount(0);
     await expect(page.locator(".plugin-development")).toBeVisible();
-    expect(await nativeRequests(page)).toMatchObject([
-      { actionId: expect.stringMatching(/^plugin-review-/) },
-    ]);
+    expect(await nativeRequests(page)).toHaveLength(1);
     await visual.capture("workspace.device.review-chat");
     expect(
       (await calls(page)).filter(
@@ -899,7 +905,7 @@ test(
 );
 
 test(
-  "device setup leaves no review draft when AI is unavailable",
+  "device setup leaves no activation draft when AI is unavailable",
   { tag: "@visual-desktop" },
   async ({ page, visual }) => {
     await workspaceFixture(
@@ -916,7 +922,8 @@ test(
     );
     await page.goto("/");
     await page.getByRole("button", { name: "Continue without AI" }).click();
-    await page.getByRole("button", { name: "Review with AI" }).click();
+    await page.getByRole("checkbox", { name: "Weekly planning" }).check();
+    await page.getByRole("button", { name: "Check and enable" }).click();
     await expect(
       page.getByText(
         "Connect AI access for this workspace before sending a message.",
@@ -953,6 +960,7 @@ test("device setup allows explicit activation of a compatible older plugin witho
   await page.goto("/");
   await page.getByRole("button", { name: "Continue without AI" }).click();
   const dialog = page.getByRole("dialog", { name: "Plugins on this device" });
+  await dialog.getByRole("checkbox", { name: "Weekly planning" }).check();
   await dialog.getByRole("button", { name: "Enable without AI" }).click();
   await expect(dialog).toHaveCount(0);
   expect(
@@ -1066,7 +1074,9 @@ test("device setup opens one development chat for local prerequisites and platfo
   await dialog.getByRole("checkbox", { name: /Reading list/ }).check();
   await dialog.getByRole("checkbox", { name: /Weekly planning/ }).check();
   expect(await nativeRequests(page)).toHaveLength(0);
-  await dialog.getByRole("button", { name: "Set up", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Check and enable", exact: true })
+    .click();
   await expect(page.locator(".plugin-development")).toBeVisible();
   await expect(
     page.getByText("A streamed test response.", { exact: true }),

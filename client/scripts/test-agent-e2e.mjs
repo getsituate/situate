@@ -228,8 +228,7 @@ export async function runAgent(
         const compareScenario = (a, b) => a.localeCompare(b);
         const ordered = [
           "model-check",
-          ...Array(7).fill("device-review"),
-          ...Array(2).fill("device-enable"),
+          ...Array(8).fill("device-setup"),
           ...Array(4).fill("plugins"),
           ...Array(3).fill("source-chat"),
         ];

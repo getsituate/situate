@@ -11,7 +11,7 @@
           "platforms": ["macos"],
           "title": "Set up an existing workspace on this device",
           "paragraphs": [
-            "When you open a workspace for the first time on this device, you can connect AI or continue without it. You can review older plugins together in one chat before deciding which to enable."
+            "When you open a workspace for the first time on this device, you can connect AI or continue without it. You can check and enable selected plugins in one chat and see which connections still need setting up."
           ]
         }
       ]
@@ -25,7 +25,7 @@
           "platforms": ["macos"],
           "title": "Bestehenden Arbeitsbereich auf diesem Gerät einrichten",
           "paragraphs": [
-            "Wenn du einen Arbeitsbereich zum ersten Mal auf diesem Gerät öffnest, kannst du die KI einrichten oder ohne KI fortfahren. Ältere Plugins kannst du gemeinsam in einem Chat prüfen lassen und anschließend entscheiden, welche du aktivierst."
+            "Wenn du einen Arbeitsbereich zum ersten Mal auf diesem Gerät öffnest, kannst du die KI einrichten oder ohne KI fortfahren. In einem Chat kannst du die ausgewählten Plugins prüfen und aktivieren lassen. Du erfährst auch, welche Verbindungen du noch einrichten musst."
           ]
         }
       ]
