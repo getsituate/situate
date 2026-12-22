@@ -68,6 +68,50 @@ class QualificationTest(unittest.TestCase):
             host.pin.assert_called_once_with('fixture-key')
             host.ssh.assert_called_once()
 
+    def serving_host(self):
+        host = object.__new__(rehearsal.Host)
+        host.ip = '192.0.2.10'
+        host.ssh = Mock()
+        receipt = dict.fromkeys(('siteSha256', 'downloadSha256', 'updateSha256'), 'a' * 64)
+        return host, receipt
+
+    def test_activation_waits_for_the_pinned_https_listener_without_restarting(self):
+        host, receipt = self.serving_host()
+        with patch.object(rehearsal.subprocess, 'run', side_effect=[
+                Mock(returncode=7), Mock(returncode=0, stdout=b'ok\n200')]) as run, \
+                patch.object(rehearsal.time, 'sleep') as sleep:
+            rehearsal.activate(host, receipt, 'fixture.crt')
+        host.ssh.assert_called_once()
+        sleep.assert_called_once()
+        first, second = run.call_args_list
+        self.assertEqual(first, second)
+        args = first.args[0]
+        self.assertEqual(args[args.index('--cacert') + 1], 'fixture.crt')
+        self.assertEqual(args[args.index('--resolve') + 1], f'{rehearsal.APEX}:443:{host.ip}')
+        self.assertEqual(args[-1], f'https://{rehearsal.APEX}/healthz')
+
+    def test_activation_stops_on_persistent_connection_failure(self):
+        host, receipt = self.serving_host()
+        with patch.object(rehearsal.subprocess, 'run', return_value=Mock(returncode=7)) as run, \
+                patch.object(rehearsal.time, 'sleep') as sleep, \
+                self.assertRaisesRegex(rehearsal.RehearsalError, 'HTTPS.*exit 7'):
+            rehearsal.activate(host, receipt, 'fixture.crt')
+        self.assertEqual(run.call_count, 10)
+        self.assertEqual(sleep.call_count, 9)
+        host.ssh.assert_called_once()
+
+    def test_activation_never_retries_tls_http_or_content_failures(self):
+        for code, body in ((60, b''), (22, b''), (0, b'ok\n301'), (0, b'wrong response\n200')):
+            host, receipt = self.serving_host()
+            with self.subTest(code=code, body=body), patch.object(
+                    rehearsal.subprocess, 'run', return_value=Mock(returncode=code, stdout=body)) as run, \
+                    patch.object(rehearsal.time, 'sleep') as sleep, \
+                    self.assertRaises(rehearsal.RehearsalError):
+                rehearsal.activate(host, receipt, 'fixture.crt')
+            sleep.assert_not_called()
+            run.assert_called_once()
+            host.ssh.assert_called_once()
+
     def test_offline_firewall_allows_only_link_local_metadata_egress(self):
         cloud = Mock(scope='sit-prod-42-1')
         cloud.create.return_value = {'id': 42}
