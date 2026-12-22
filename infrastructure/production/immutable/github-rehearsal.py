@@ -260,8 +260,11 @@ class Host:
         self.ssh('sudo -n passwd -l root >/dev/null && sudo -n systemctl stop situate-enrollment.path situate-enrollment.service')
 
     def probe(self, ca, name, path, extra=(), allowed=(0,)):
-        return run(['curl', '-q', '--noproxy', '*', '--cacert', str(ca), '--resolve', f'{name}:443:{self.ip}',
-                    '-fsS', '--max-time', '8', *extra, f'https://{name}{path}'], allowed=allowed)
+        try:
+            return run(['curl', '-q', '--noproxy', '*', '--cacert', str(ca), '--resolve', f'{name}:443:{self.ip}',
+                        '-fsS', '--max-time', '8', *extra, f'https://{name}{path}'], allowed=allowed)
+        except RehearsalError as error:
+            raise RehearsalError(f'HTTPS probe {name}{path}: {error}') from None
 
 
 BAKE_PREP = r'''
@@ -370,10 +373,25 @@ umount /mnt
     host.ssh('sudo -n bash -s', command.encode())
 
 
-def activate(host, receipt):
+def bind_and_start(host, receipt):
     digests = [receipt[key] for key in ('siteSha256', 'downloadSha256', 'updateSha256')]
     require(all(re.fullmatch('[a-f0-9]{64}', digest) for digest in digests), 'Invalid frozen fixture receipt.')
     host.ssh(f'{STATE} bind {" ".join(digests)} && sudo -n systemctl start {SERVICE}')
+
+
+def activate(host, receipt, ca):
+    bind_and_start(host, receipt)
+    # Compose waits for nginx, but Caddy may not yet be listening on port 443.
+    for attempt in range(10):
+        reply = host.probe(ca, APEX, '/healthz', ('-w', '%{http_code}'), allowed=(0, 7))
+        if reply.returncode == 0:
+            require(reply.stdout == b'ok\n200', 'Unexpected HTTPS health response after startup.')
+            if attempt:
+                print(f'HTTPS ready on attempt {attempt + 1} after initial connection failure.', flush=True)
+            return
+        if attempt == 9:
+            raise RehearsalError('HTTPS listener unavailable after startup (curl exit 7).')
+        time.sleep(2)
 
 
 def reboot_restored_host(host, volume, ca):
@@ -439,7 +457,10 @@ def prepare_api_handoff(cloud, old, replacement, publication, image, frozen):
     return proof
 
 
-def advance_handoff(cloud, old, replacement, proof, accept, allowed):
+def advance_handoff(cloud, old, replacement, proof, ca, fixture, allowed):
+    def accept():
+        acceptance(replacement, ca, fixture, '1.2.3', 'site')
+
     def verify_fenced():
         old.ssh(f'{STATE} fenced')
 
@@ -447,16 +468,16 @@ def advance_handoff(cloud, old, replacement, proof, accept, allowed):
         # Only a completely unmounted candidate can be prepared after an interrupted attach.
         if replacement.ssh(f'{STATE} fenced', allowed=(0, 1)).returncode == 0:
             replacement.ssh(f'{STATE} mount {proof.volume}')
-            activate(replacement, expected)
+            activate(replacement, expected, ca)
         actual = receipt(replacement, True)
         require(all(actual[key] == value for key, value in expected.items()),
                 'Candidate does not contain the frozen publication.')
-        accept(replacement)
+        accept()
 
     def verify_routed(routes):
         # The test zone is deliberately undelegated. Check the RRSet targets and probe the host with test TLS.
         require(routes == tuple(proof.candidate_addresses), 'Rehearsal does not route both records to the candidate.')
-        accept(replacement)
+        accept()
 
     step = HetznerHandoff(cloud, proof).advance(verify_fenced, verify_candidate, verify_routed, allowed=allowed)
     print(f'Direct API handoff: {step}.', flush=True)
@@ -565,15 +586,12 @@ def resume_api_handoff(cloud, work, revision, mode):
     (fixture / 'site' / 'index.html').write_text('<html><body>Rehearsal site</body></html>\n')
     make_release(fixture / '1.2.3', '1.2.3')
 
-    def accept(host):
-        acceptance(host, ca, fixture, '1.2.3', 'site')
-
     if mode == 'advance':
-        advance_handoff(cloud, old, replacement, proof, accept, ('attached', 'routed-A'))
+        advance_handoff(cloud, old, replacement, proof, ca, fixture, ('attached', 'routed-A'))
     else:
-        step = advance_handoff(cloud, old, replacement, proof, accept, ('routed-AAAA', 'complete'))
+        step = advance_handoff(cloud, old, replacement, proof, ca, fixture, ('routed-AAAA', 'complete'))
         if step == 'routed-AAAA':
-            advance_handoff(cloud, old, replacement, proof, accept, ('complete',))
+            advance_handoff(cloud, old, replacement, proof, ca, fixture, ('complete',))
 
 
 def exercise(cloud, work, revision, *, api_handoff=False, retain=False):
@@ -619,7 +637,7 @@ def exercise(cloud, work, revision, *, api_handoff=False, retain=False):
     transfer(old, tar)
     seed(old)
     first = receipt(old)
-    activate(old, first)
+    activate(old, first, ca)
     acceptance(old, ca, fixture, '1.2.3', 'site')
     replacement = candidate('new')
     require(old.known.read_text().split()[2] != replacement.known.read_text().split()[2], 'SSH identity was cloned.')
@@ -634,12 +652,9 @@ def exercise(cloud, work, revision, *, api_handoff=False, retain=False):
             retain_handoff(cloud, old, replacement, proof, revision, ca)
         fence(old)
 
-        def accept(host):
-            acceptance(host, ca, fixture, '1.2.3', 'site')
-
         remaining = ('detached',) if retain else ('detached', 'attached', 'routed-A', 'routed-AAAA', 'complete')
         for step in remaining:
-            advance_handoff(cloud, old, replacement, Handoff.load(proof_path), accept, (step,))
+            advance_handoff(cloud, old, replacement, Handoff.load(proof_path), ca, fixture, (step,))
         if retain:
             return image
         print('Direct API handoff resumed from live volume and both apex records.', flush=True)
@@ -648,7 +663,8 @@ def exercise(cloud, work, revision, *, api_handoff=False, retain=False):
         cloud.action('volumes', publication, 'detach')
         attach(publication, replacement)
         replacement.ssh(f'{STATE} mount {publication}')
-        activate(replacement, first)
+        print('Verify the replacement HTTPS listener and transferred publication.', flush=True)
+        activate(replacement, first, ca)
         acceptance(replacement, ca, fixture, '1.2.3', 'site')
     replacement.ssh(f'{STATE} enable --confirm-publication')
     qualification = (f"curl -q -sS --noproxy '*' --max-time 10 --cacert /dev/stdin "
@@ -687,24 +703,24 @@ def exercise(cloud, work, revision, *, api_handoff=False, retain=False):
     attach(publication, old)
     old.ssh(f'{STATE} mount {publication}')
     try:
-        activate(old, first)
+        bind_and_start(old, first)
     except RehearsalError:
         pass
     else:
         raise RehearsalError('Failback accepted stale publication.')
-    activate(old, second)
+    activate(old, second, ca)
     acceptance(old, ca, fixture, '1.2.4', 'site-next')
     restored = volume('restore')
     attach(restored, replacement)
     prepare_volume(replacement, restored)
     try:
-        activate(replacement, second)
+        bind_and_start(replacement, second)
     except RehearsalError:
         pass
     else:
         raise RehearsalError('Serving stack accepted an empty volume.')
     replacement.ssh(f'sudo -n tar --numeric-owner -C {MOUNT} -xf -', backup)
-    activate(replacement, second)
+    activate(replacement, second, ca)
     acceptance(replacement, ca, fixture, '1.2.4', 'site-next')
     require(receipt(replacement, True) == second, 'Independent restore evidence differs.')
     reboot_restored_host(replacement, restored, ca)
