@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "automatic-update-help",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "automatic-update-help",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Automatic updates",
+          "paragraphs": [
+            "In Settings → Updates, select the info button next to “Install updates automatically” to see when Situate installs updates and what happens if you turn the setting off."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "automatic-update-help",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Automatische Updates",
+          "paragraphs": [
+            "Unter Einstellungen → Updates erfährst du über das Infosymbol neben „Updates automatisch installieren“, wann Situate Updates installiert und was passiert, wenn du die Option ausschaltest."
+          ]
+        }
+      ]
+    }
+  }
+}

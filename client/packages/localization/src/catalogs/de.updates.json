@@ -1,7 +1,7 @@
 {
   "updates.title": "Updates",
-  "updates.scope": "Für diese App, über alle Arbeitsbereiche hinweg",
   "updates.automatic": "Updates automatisch installieren",
+  "updates.automaticInfo": "Über die automatische Installation",
   "updates.automaticDetail": "Situate installiert Updates beim Beenden. War die App mindestens 15 Minuten im Hintergrund und untätig, startet sie beim Zurückkehren für das Update neu. Auch wenn du die Option ausschaltest, lädt Situate Updates automatisch herunter.",
   "updates.preferenceFailed": "Die Update-Einstellung konnte nicht gespeichert werden. Versuche es erneut.",
   "updates.preferenceUnknown": "Es ist unklar, ob die Update-Einstellung gespeichert wurde.",

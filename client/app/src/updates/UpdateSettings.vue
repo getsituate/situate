@@ -3,6 +3,7 @@ import { useId, computed, shallowRef, watch } from "vue";
 import {
   SituateButton,
   SituateDialog,
+  SituateInfoButton,
   SituateProgress,
   SituateSwitch,
 } from "@situate/ui";
@@ -148,23 +149,25 @@ async function install(
 </script>
 <template>
   <div v-if="updates.supported" class="update-settings">
-    <p class="update-scope">{{ t("updates.scope") }}</p>
     <div class="installed-version">
       <span>{{ t("updates.installed") }}</span
       ><strong>{{ updates.installedVersion }}</strong>
     </div>
-    <label class="automatic-install" :for="`${id}-automatic`">
-      {{ t("updates.automatic") }}
+    <div class="automatic-install">
+      <div class="automatic-label">
+        <label :for="`${id}-automatic`">{{ t("updates.automatic") }}</label>
+        <SituateInfoButton
+          :label="t('updates.automaticInfo')"
+          :text="t('updates.automaticDetail')"
+        />
+      </div>
       <SituateSwitch
         :id="`${id}-automatic`"
-        :aria-describedby="`${id}-automatic-detail`"
+        :aria-description="t('updates.automaticDetail')"
         :model-value="automaticInstall"
         @update:model-value="setAutomaticInstall"
       />
-    </label>
-    <p :id="`${id}-automatic-detail`" class="automatic-detail">
-      {{ t("updates.automaticDetail") }}
-    </p>
+    </div>
     <ErrorDialog
       :open="preferenceFailed"
       :message="
@@ -324,11 +327,6 @@ async function install(
 .update-settings {
   max-width: 700px;
 }
-.update-scope {
-  color: var(--situate-muted);
-  font-size: var(--situate-text-caption);
-  margin: calc(-1 * var(--situate-space-2)) 0 var(--situate-space-8);
-}
 .installed-version {
   display: flex;
   justify-content: space-between;
@@ -350,10 +348,10 @@ async function install(
   gap: var(--situate-space-3);
   margin-top: var(--situate-space-5);
 }
-.automatic-detail {
-  margin: var(--situate-space-2) 0 0;
-  color: var(--situate-muted);
-  font-size: var(--situate-text-small);
+.automatic-label {
+  display: flex;
+  align-items: center;
+  gap: var(--situate-space-1);
 }
 .update-status {
   display: flex;

@@ -1,7 +1,7 @@
 {
   "updates.title": "Updates",
-  "updates.scope": "For this app, across all workspaces",
   "updates.automatic": "Install updates automatically",
+  "updates.automaticInfo": "About automatic installation",
   "updates.automaticDetail": "Situate installs updates when you quit or restarts to update when you return after 15 minutes idle in the background. If you turn this off, updates still download automatically.",
   "updates.preferenceFailed": "Couldn’t save the update setting. Please try again.",
   "updates.preferenceUnknown": "Couldn’t confirm whether the update setting was saved.",
