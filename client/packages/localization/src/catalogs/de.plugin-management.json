@@ -1,6 +1,11 @@
 {
   "pluginManagement.deviceSetup": "Plugins auf diesem Gerät einrichten",
   "pluginManagement.needsSetup": "Einrichtung erforderlich",
+  "pluginManagement.enableWithoutAI": "Ohne KI aktivieren",
+  "pluginManagement.reviewAction": "Mit KI prüfen",
+  "pluginManagement.enableAndReview": "Bereite Plugins aktivieren und übrige prüfen",
+  "pluginManagement.reviewChat": "Bei einigen Plugins fehlen Angaben zu unterstützten Geräten oder Voraussetzungen. Ein KI-Chat prüft die Plugins, ergänzt die Angaben und fragt vor dem Aktivieren nach. Änderungen können auch andere Geräte betreffen.",
+  "pluginManagement.reviewAssignment": "Prüfe diese Plugins auf diesem Gerät ({platform}): {plugins}. Prüfe Abhängigkeiten und lokale Voraussetzungen. Ergänze fehlende Angaben zu Plattformen und zur Geräteeinrichtung. Erhalte die bisherige Unterstützung anderer Plattformen. Bestätige nur, was du hier prüfen kannst. Speichere Geräteeinstellungen nur hier. Lass andere Änderungen und unfertige Entwürfe unangetastet. Installiere keine Software, ändere keine Systemeinstellungen, führe keine geplanten Aktionen aus und aktiviere keine Plugins. Teste die Änderungen, erkläre, was noch fehlt, und empfehle mir, welche Plugins ich aktivieren sollte. Warte auf meine Entscheidung.",
   "pluginManagement.setupAction": "Einrichten",
   "pluginManagement.setupTitle": "Plugins auf diesem Gerät",
   "pluginManagement.setupHelp": "Plugins können auf deine Daten zugreifen und Programme ausführen.",

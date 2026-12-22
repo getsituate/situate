@@ -773,6 +773,207 @@ test(
   },
 );
 
+test(
+  "device setup checks AI before reviewing a local copy in a single chat",
+  { tag: ["@visual-desktop", "@visual-mobile"] },
+  async ({ page, visual, isMobile }) => {
+    const recommendation =
+      "Reading list and Weekly planning both passed their checks. Would you like to enable them?";
+    await workspaceFixture(
+      page,
+      { ...shellState, mobile: isMobile, deviceSetup: true },
+      {
+        installedPlugins: [
+          {
+            ...reading,
+            incarnation: "00000000-0000-4000-8000-000000000001",
+            activationPending: true,
+          },
+          { ...planning, enabled: false, activationPending: true },
+        ],
+        pluginSetup: {
+          offers: {
+            "reading-list": { revision: "books", suggested: false },
+            "weekly-plan": { revision: "plans", suggested: false },
+          },
+        },
+        aiConversationTitle: "Garden plans",
+        aiResponseText: recommendation,
+      },
+    );
+    await page.goto("/");
+    await expect(
+      page.getByRole("heading", { name: "Set up AI on this device" }),
+    ).toBeVisible();
+    const dialog = page.getByRole("dialog", { name: "Plugins on this device" });
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(".setup-steps")).toHaveCount(0);
+    await expect(page.locator(".ai-provider-grid button")).toHaveCount(4);
+    await visual.capture("workspace.device.providers");
+    await page
+      .locator(".ai-provider-grid")
+      .getByRole("button", { name: "OpenAI", exact: true })
+      .click();
+    const method = page
+      .locator(".ai-choices button")
+      .filter({ has: page.getByText("API key", { exact: true }) });
+    await expect(method).toBeVisible();
+    await visual.capture("workspace.device.connection-method");
+    await method.click();
+    const key = page.locator("input[id^=ai-key--]");
+    await expect(key).toBeEmpty();
+    await visual.capture("workspace.device.connection-form");
+    await key.fill("synthetic-test-key");
+    await page
+      .getByRole("button", { name: "Save AI access", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Choose a model" }),
+    ).toBeFocused();
+    await visual.capture("workspace.device.model");
+    await page.getByRole("button", { name: "Check and continue" }).click();
+    await expect(dialog).toBeVisible();
+    expect(
+      (await calls(page)).filter((c) => c.command === "ai_model_check"),
+    ).toHaveLength(1);
+    expect(await nativeRequests(page)).toHaveLength(0);
+    for (const name of ["Reading list", "Weekly planning"])
+      await expect(dialog.getByRole("checkbox", { name })).toBeChecked();
+    await visual.capture("workspace.device.plugin-review");
+    await dialog.getByRole("button", { name: "Review with AI" }).click();
+    await expect(page.locator(".messages")).toContainText("reading-list");
+    await expect(page.locator(".messages")).toContainText("weekly-plan");
+    await expect(page.locator(".messages")).toContainText(
+      "Wait for my decision",
+    );
+    await expect(page.getByText(recommendation, { exact: true })).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(".plugin-development")).toBeVisible();
+    expect(await nativeRequests(page)).toMatchObject([
+      { actionId: expect.stringMatching(/^plugin-review-/) },
+    ]);
+    await visual.capture("workspace.device.review-chat");
+    expect(
+      (await calls(page)).filter(
+        (c) =>
+          c.command === "plugin_runtime" &&
+          c.args.request?.operation === "adopt",
+      ),
+    ).toEqual([]);
+  },
+);
+
+test(
+  "device setup allows manual access on a narrow screen without a model request",
+  { tag: "@visual-mobile" },
+  async ({ page, visual }) => {
+    await page.setViewportSize({ width: 320, height: 480 });
+    await workspaceFixture(page, {
+      ...shellState,
+      deviceSetup: true,
+      mobile: true,
+    });
+    await page.goto("/");
+    const skip = page.getByRole("button", {
+      name: "Continue without AI",
+      exact: true,
+    });
+    await expect(skip).toBeInViewport();
+    await expect(page.locator(".ai-provider-grid button")).toHaveCount(4);
+    await visual.capture("workspace.device.providers");
+    await skip.click();
+    await expect(skip).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Open AI settings", exact: true }),
+    ).toBeVisible();
+    await visual.capture("workspace.device.without-ai");
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await expect(
+      page.getByRole("button", { name: "Files", exact: true }),
+    ).toBeVisible();
+    expect(
+      (await calls(page)).filter((c) => c.command === "ai_model_check"),
+    ).toEqual([]);
+    expect(await nativeRequests(page)).toHaveLength(0);
+  },
+);
+
+test(
+  "device setup leaves no review draft when AI is unavailable",
+  { tag: "@visual-desktop" },
+  async ({ page, visual }) => {
+    await workspaceFixture(
+      page,
+      { ...shellState, deviceSetup: true },
+      {
+        installedPlugins: [
+          { ...planning, enabled: false, activationPending: true },
+        ],
+        pluginSetup: {
+          offers: { "weekly-plan": { revision: "plans", suggested: false } },
+        },
+      },
+    );
+    await page.goto("/");
+    await page.getByRole("button", { name: "Continue without AI" }).click();
+    await page.getByRole("button", { name: "Review with AI" }).click();
+    await expect(
+      page.getByText(
+        "Connect AI access for this workspace before sending a message.",
+      ),
+    ).toBeVisible();
+    await expect(page.locator(".plugin-development")).toHaveCount(0);
+    await visual.capture("workspace.device.review-no-access");
+    expect(
+      (await calls(page)).filter((c) =>
+        ["plugin_development_create", "ai_create_conversation"].includes(
+          c.command,
+        ),
+      ),
+    ).toEqual([]);
+    expect(await nativeRequests(page)).toHaveLength(0);
+  },
+);
+
+test("device setup allows explicit activation of a compatible older plugin without AI", async ({
+  page,
+}) => {
+  await workspaceFixture(
+    page,
+    { ...shellState, deviceSetup: true },
+    {
+      installedPlugins: [
+        { ...planning, enabled: false, activationPending: true },
+      ],
+      pluginSetup: {
+        offers: { "weekly-plan": { revision: "plans", suggested: false } },
+      },
+    },
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Continue without AI" }).click();
+  const dialog = page.getByRole("dialog", { name: "Plugins on this device" });
+  await dialog.getByRole("button", { name: "Enable without AI" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(
+    (await calls(page)).filter(
+      (c) =>
+        c.command === "plugin_runtime" && c.args.request?.operation === "adopt",
+    ),
+  ).toMatchObject([
+    {
+      args: {
+        request: {
+          automatic: false,
+          package: { pluginId: "weekly-plan", revision: "plans" },
+        },
+      },
+    },
+  ]);
+  await expect(page.locator(".plugin-development")).toHaveCount(0);
+  expect(await nativeRequests(page)).toHaveLength(0);
+});
+
 test("device setup keeps the selection and actions in reach when filtering a long list", async ({
   page,
 }) => {
@@ -783,7 +984,16 @@ test("device setup keeps the selection and actions in reach when filtering a lon
       id,
       activationPending: true,
       deviceSetupRequired: index < 2,
-      manifest: { ...reading.manifest!, id, name: "Book " + (index + 1) },
+      manifest: {
+        ...reading.manifest!,
+        id,
+        name: "Book " + (index + 1),
+        platforms: ["macos" as const],
+        deviceSetup:
+          index < 2
+            ? { version: 1, instructions: "Verify local access" }
+            : (false as const),
+      },
     };
   });
   const offers = Object.fromEntries(

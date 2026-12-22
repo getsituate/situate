@@ -383,6 +383,22 @@ struct PreparedChanges {
     snapshots: Vec<SourceSnapshot>,
     required: Vec<String>,
 }
+impl PreparedChanges {
+    fn missing_declarations(&self) -> Vec<Value> {
+        self.snapshots
+            .iter()
+            .filter(|s| {
+                self.publish.iter().any(|p| p.plugin_id == s.plugin_id)
+                    && !self.restore.contains(&s.plugin_id)
+            })
+            .filter_map(|s| {
+                let missing = s.source.manifest.missing_declarations();
+                (!missing.is_empty()).then(|| json!({"pluginId":s.plugin_id,"missing":missing}))
+            })
+            .collect()
+    }
+}
+
 fn prepare(root: &Path, changes: &[Selection]) -> Result<PreparedChanges, String> {
     let mut publish = Vec::new();
     let mut restore = Vec::new();
@@ -549,7 +565,12 @@ async fn request_inner(
                 crate::workspaces::with_retained_session(&app, &label, &authorization, |location| {
                     if cancel.is_cancelled() { return Err("native.ai.response.stopped".into()); }
                     let root = crate::files::local_root(&app, location)?.ok_or("native.plugins.unavailable")?;
-                    let PreparedChanges{publish,checked,restore,snapshots,required}=prepare(&root,&changes)?;
+                    let prepared = prepare(&root, &changes)?;
+                    let missing = prepared.missing_declarations();
+                    if !missing.is_empty() {
+                        return Ok(json!({"passed":false,"needsManifest":missing}));
+                    }
+                    let PreparedChanges{publish,checked,restore,snapshots,required}=prepared;
                     let supplied:HashSet<_> = checks.iter().map(|c|c.plugin_id.as_str()).collect();
                     let missing:Vec<_> = required.iter().filter(|id| !supplied.contains(id.as_str())).collect();
                     if !missing.is_empty() { return Ok(json!({"needsChecks":missing,"requiredChecks":required})); }
@@ -761,7 +782,7 @@ async fn execute(
     )
     .await
     .inspect_err(|error| crate::ai_executor::check_diagnostic("begin", error))?;
-    if begun.get("needsChecks").is_some() {
+    if begun.get("needsChecks").is_some() || begun["passed"] == false {
         return Ok(begun);
     }
     let id = begun["checkId"].as_str().ok_or(INVALID)?.to_owned();
@@ -1083,6 +1104,41 @@ mod tests {
         sources::snapshot(root, id).unwrap()
     }
     #[test]
+    fn only_new_publications_require_explicit_compatibility() {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = root.path();
+        std::fs::create_dir(root.join(".situate")).unwrap();
+        let old = package(root, "sample", &[]);
+        let check = |revision| {
+            prepare(
+                root,
+                &[Selection {
+                    plugin_id: "sample".into(),
+                    revision,
+                }],
+            )
+            .unwrap()
+            .missing_declarations()
+        };
+        assert_eq!(
+            check(None),
+            vec![json!({"pluginId":"sample","missing":["platforms","deviceSetup"]})]
+        );
+        let path = root.join(".situate/plugins/sample/code/plugin.json");
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["platforms"] = json!(["macos"]);
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        assert_eq!(
+            check(None),
+            vec![json!({"pluginId":"sample","missing":["deviceSetup"]})]
+        );
+        manifest["deviceSetup"] = json!(false);
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        assert!(check(None).is_empty());
+        assert!(check(Some(old.revision)).is_empty());
+    }
+
+    #[test]
     fn discovery_checks_current_consumers_without_publishing_unactivated_dependency_or_consumer_edits()
      {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -1114,13 +1170,7 @@ mod tests {
             "unactivated",
         )
         .unwrap();
-        let PreparedChanges {
-            publish,
-            checked,
-            restore,
-            snapshots,
-            required,
-        } = prepare(
+        let prepared = prepare(
             root.path(),
             &[Selection {
                 plugin_id: "mail".into(),
@@ -1128,6 +1178,17 @@ mod tests {
             }],
         )
         .unwrap();
+        assert_eq!(
+            prepared.missing_declarations(),
+            vec![json!({"pluginId":"mail","missing":["platforms","deviceSetup"]})]
+        );
+        let PreparedChanges {
+            publish,
+            checked,
+            restore,
+            snapshots,
+            required,
+        } = prepared;
         assert_eq!(publish.len(), 1);
         assert_eq!(publish[0].plugin_id, "mail");
         assert_ne!(publish[0], connection);

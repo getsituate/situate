@@ -526,6 +526,13 @@
     }, "Native workspace window not ready");
     if (window.syncSmokeAging) await mark(`aging-ready-${step}`);
     await invoke("smoke_window_state", { focus: true });
+    if (state.deviceSetup) {
+      await click("Continue without AI");
+      await wait(
+        async () => !(await invoke("workspace_snapshot")).deviceSetup,
+        "Device setup did not finish",
+      );
+    }
     if (reopening) {
       const name =
         step === "open-restored"

@@ -36,6 +36,7 @@ function render(patch: Partial<OnboardingRecord> = {}, extra = {}) {
             "finaleTime",
             "initialFrom",
             "firstDay",
+            "hideProgress",
             "labelledby",
             "paused",
           ],
@@ -46,6 +47,11 @@ function render(patch: Partial<OnboardingRecord> = {}, extra = {}) {
     },
   });
 }
+function currentRecord(view: ReturnType<typeof render>) {
+  const record = view.props("state");
+  if (!record) throw new Error("Missing onboarding record");
+  return record;
+}
 function button(view: ReturnType<typeof render>, text: string) {
   const found = view
     .findAll("button")
@@ -54,6 +60,13 @@ function button(view: ReturnType<typeof render>, text: string) {
   return found!;
 }
 describe("first-day presentation", () => {
+  it("uses the access frame without creation steps for a device", () => {
+    const view = render({}, { state: null, deviceSetup: true, access: true });
+    expect(view.getComponent(SetupFrame).props("hideProgress")).toBe(true);
+    expect(view.text()).toContain(t("onboarding.device.modelDetail"));
+    expect(view.find("[data-access]").exists()).toBe(true);
+    expect(view.find("[data-first-day]").exists()).toBe(false);
+  });
   it("moves focus and the scroll position from connection setup to the model heading", async () => {
     const view = render(
       {},
@@ -113,7 +126,7 @@ describe("conversational setup presentation", () => {
     expect(view.find("[data-default-actions]").exists()).toBe(true);
     expect(view.find(".conversation-actions").exists()).toBe(false);
     await view.setProps({
-      state: { ...view.props("state"), instructionRevision: "a".repeat(40) },
+      state: { ...currentRecord(view), instructionRevision: "a".repeat(40) },
     });
     expect(view.find("[data-default-actions]").exists()).toBe(false);
     expect(view.find(".conversation-actions").exists()).toBe(true);
@@ -193,12 +206,12 @@ describe("conversational setup presentation", () => {
     });
     await view.get('input[type="checkbox"]').setValue(true);
     expect(view.emitted("patch")?.at(-1)).toEqual([{ fresh: true }]);
-    await view.setProps({ state: { ...view.props("state"), fresh: true } });
+    await view.setProps({ state: { ...currentRecord(view), fresh: true } });
     expect(view.findAll("textarea")).toHaveLength(1);
     expect(
       view.get<HTMLInputElement>('input[value="keep"]').element.checked,
     ).toBe(true);
-    expect(view.props("state").sourceDescription).toBe(
+    expect(currentRecord(view).sourceDescription).toBe(
       "Keep this source description.",
     );
     expect(
@@ -234,7 +247,7 @@ describe("conversational setup presentation", () => {
     expect(
       button(view, t("onboardingAgent.choice.support")).attributes("disabled"),
     ).toBeDefined();
-    await view.setProps({ state: { ...view.props("state"), step: "support" } });
+    await view.setProps({ state: { ...currentRecord(view), step: "support" } });
     expect(view.text()).not.toContain(t("onboardingAgent.choice.support"));
   });
   it("finishes setup independently of plugin selection and keeps chat visible", async () => {
@@ -263,7 +276,7 @@ describe("conversational setup presentation", () => {
     const frame = view.getComponent(SetupFrame).vm;
     expect(view.find("form").exists()).toBe(false);
     expect(view.getComponent(SetupFrame).props("step")).toBe(3);
-    await view.setProps({ state: { ...view.props("state"), step: "support" } });
+    await view.setProps({ state: { ...currentRecord(view), step: "support" } });
     expect(view.getComponent(SetupFrame).vm).toBe(frame);
     expect(view.getComponent(SetupFrame).props("step")).toBe(4);
     expect(view.find("[data-conversation]").exists()).toBe(true);
@@ -288,7 +301,7 @@ describe("conversational setup presentation", () => {
     expect(
       button(view, t("onboardingAgent.choice.finish")).attributes("disabled"),
     ).toBeDefined();
-    await view.setProps({ state: { ...view.props("state"), entered: true } });
+    await view.setProps({ state: { ...currentRecord(view), entered: true } });
     expect(
       button(view, t("onboardingAgent.choice.finish")).attributes("disabled"),
     ).toBeUndefined();

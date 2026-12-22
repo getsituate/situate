@@ -1,6 +1,11 @@
 {
   "pluginManagement.deviceSetup": "Set up plugins on this device",
   "pluginManagement.needsSetup": "Setup required",
+  "pluginManagement.enableWithoutAI": "Enable without AI",
+  "pluginManagement.reviewAction": "Review with AI",
+  "pluginManagement.enableAndReview": "Enable ready plugins and review the rest",
+  "pluginManagement.reviewChat": "Some plugins don’t specify which devices they support or what they need. One AI chat will check them, update their requirements and ask before enabling them. Changes can affect other devices.",
+  "pluginManagement.reviewAssignment": "Review these plugins on this device ({platform}): {plugins}. Check their dependencies and local requirements. Add missing platform and device setup declarations, preserving existing support. Verify only what you can on this device. Keep local settings here. Leave unrelated edits and unfinished drafts intact. Don’t install software, change system settings, run scheduled actions or activate plugins. Test the changes, explain what’s missing and recommend which plugins to enable. Wait for my decision.",
   "pluginManagement.setupAction": "Set up",
   "pluginManagement.setupTitle": "Plugins on this device",
   "pluginManagement.setupHelp": "Plugins can access your data and run programs.",

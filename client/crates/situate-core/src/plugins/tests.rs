@@ -111,6 +111,7 @@ fn manifest_optional_metadata_preserves_shapes_and_rejects_invalid_graph_declara
         ("platforms", json!(["macos", "macos"])),
         ("platforms", Value::Null),
         ("deviceSetup", Value::Null),
+        ("deviceSetup", json!(true)),
         (
             "deviceSetup",
             json!({"version":0,"instructions":"Verify access"}),
@@ -132,6 +133,11 @@ fn manifest_optional_metadata_preserves_shapes_and_rejects_invalid_graph_declara
     extended["exports"] = json!(["connect", "$account", "_state2"]);
     extended["components"] = json!(["connect", "AccountPanel", "$view", "_view2"]);
     extended["platforms"] = json!(["macos", "ios", "windows"]);
+    extended["deviceSetup"] = json!(false);
+    manifest(&code, extended.clone());
+    let portable = validate(root.path(), "demo").unwrap();
+    assert!(portable.setup_requirements().is_none());
+    assert_eq!(serde_json::to_value(portable).unwrap(), extended);
     extended["deviceSetup"] = json!({"version":1,"instructions":"Check the local converter."});
     manifest(&code, extended.clone());
     let parsed = validate(root.path(), "demo").unwrap();

@@ -1162,7 +1162,9 @@ pub fn adopt(
         return Err(CONFLICT.into());
     }
     let source = sources::at_revision(root, package)?;
-    if (automatic && device_setup::deferred(root, &source.manifest)?)
+    if (automatic
+        && (!source.manifest.missing_declarations().is_empty()
+            || device_setup::deferred(root, &source.manifest)?))
         || !source.manifest.supports_platform(std::env::consts::OS)
         || source
             .manifest

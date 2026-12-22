@@ -26,6 +26,7 @@ const manifests = ids.map((id, index) => ({
   description: "Public read-only repository brief",
   serviceEntry: "service.js",
   platforms: ["macos"],
+  deviceSetup: false,
   ...(index < 2
     ? {
         kind: "tool",

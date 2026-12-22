@@ -45,10 +45,16 @@ const props = defineProps<{
   created?: boolean;
   notice?: unknown;
   embedded?: boolean;
+  deviceSetup?: boolean;
   required?: boolean;
   connection?: Config;
 }>();
-const emit = defineEmits<{ done: []; connected: [status: Status]; back: [] }>();
+const emit = defineEmits<{
+  done: [];
+  skip: [];
+  connected: [status: Status];
+  back: [];
+}>();
 const origin =
   props.embedded || props.required
     ? "providers"
@@ -173,7 +179,9 @@ const title = computed(
     ({
       offer: t("ai.makeRoomForYourNextIdea"),
       settings: t("ai.aiAccess"),
-      providers: t("ai.chooseAProvider"),
+      providers: props.deviceSetup
+        ? t("onboarding.device.title")
+        : t("ai.chooseAProvider"),
       method: t("ai.connectProvider", { name: provider.value?.name ?? "" }),
       form:
         providerId.value === "custom"
@@ -191,6 +199,7 @@ const subtitle = computed(
   () =>
     ({
       offer: t("ai.connectAIToTurnYourNotesAndPlansInto"),
+      providers: props.deviceSetup ? t("onboarding.device.detail") : undefined,
       settings: t("ai.workspaceConnection", { name: props.workspaceName }),
     })[stage.value],
 );
@@ -722,9 +731,16 @@ function cancelSkip(): void {
     </div>
     <footer :class="{ 'setup-bottom-actions': embedded && required }">
       <SituateButton
+        v-if="stage === 'providers' && deviceSetup"
+        variant="secondary"
+        :disabled="busy"
+        @click="emit('skip')"
+        >{{ t("onboarding.device.skip") }}</SituateButton
+      >
+      <SituateButton
         variant="secondary"
         size="small"
-        v-if="stage === 'offer' && !required"
+        v-else-if="stage === 'offer' && !required"
         ref="skipButtonControl"
         type="button"
         @click="skipDialog?.showModal()"

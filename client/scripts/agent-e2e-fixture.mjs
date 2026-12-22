@@ -87,10 +87,18 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
     methodCopies !== 1
   )
     throw new Error("fixture_working_method_copies");
-  const scenario =
-    prompt.match(
-      /\[e2e:(greeting|create|edit|queue|consume|stop|comment|image|view|compaction|compact|long|settings|workspace|plugins|source-chat|scheduled|steering|followup|onboarding-method|onboarding-question|onboarding-sources|onboarding-import|onboarding-repeat|handoff-[a-z-]+)\]/,
-    )?.[1] ?? "unmarked";
+  const deviceIds = ["garden-notes", "garden-plans"];
+  const scenario = prompt.includes("[e2e:device-enable]")
+    ? "device-enable"
+    : deviceIds.every((id) => prompt.includes(id))
+      ? "device-review"
+      : prompt.includes(
+            "Reply briefly to confirm that this connection can answer.",
+          )
+        ? "model-check"
+        : (prompt.match(
+            /\[e2e:(greeting|create|edit|queue|consume|stop|comment|image|view|compaction|compact|long|settings|workspace|plugins|source-chat|scheduled|steering|followup|onboarding-method|onboarding-question|onboarding-sources|onboarding-import|onboarding-repeat|handoff-[a-z-]+)\]/,
+          )?.[1] ?? "unmarked");
   const chain = input.slice(userIndex + 1);
   const outputs = chain.filter((item) => item.type === "function_call_output");
   const call = (name, args) => ({
@@ -158,6 +166,8 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
           path: path + "plugin.json",
           text: JSON.stringify({
             schemaVersion: 3,
+            platforms: ["macos", "windows", "ios"],
+            deviceSetup: false,
             id,
             name: "Final artifact plugin",
             description: "Synthetic retained capability.",
@@ -257,6 +267,51 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
     if (input.length !== 1 || input[0]?.role !== "user" || body.tools?.length)
       throw new Error("fixture_one_shot_context");
     item = final("The garden plan has three tasks.");
+  } else if (scenario === "device-review" && kind === "main") {
+    const names = body.tools.map((tool) => tool.name);
+    if (
+      !names.includes("check_plugin_changes") ||
+      names.includes("activate_plugin_changes") ||
+      names.includes("start_chat")
+    )
+      throw new Error("fixture_device_review_tools");
+    if (step === 0 || step === 5) {
+      item = call("check_plugin_changes", {
+        changes: deviceIds.map((pluginId) => ({ pluginId })),
+        checks: deviceIds.map((pluginId) => ({
+          pluginId,
+          script: "assert.ok(Array.isArray(plugin.tools));",
+        })),
+      });
+    } else if (step < 5) {
+      const path = `.situate/plugins/${deviceIds[Math.floor((step - 1) / 2)]}/code/plugin.json`;
+      item =
+        step % 2
+          ? call("read", { path })
+          : call("edit", {
+              path,
+              expectedRevision: revision(),
+              edits: [
+                {
+                  oldText: '"schemaVersion":3',
+                  newText:
+                    '"schemaVersion":3,"platforms":["macos"],"deviceSetup":false',
+                },
+              ],
+            });
+    } else {
+      if (!latest().passed) throw new Error("fixture_device_check_failed");
+      item = final("Both plugins passed. Would you like to enable them?");
+    }
+  } else if (scenario === "device-enable" && kind === "main") {
+    if (!body.tools.some((tool) => tool.name === "activate_plugin_changes"))
+      throw new Error("fixture_device_activation_missing");
+    item =
+      step === 0
+        ? call("activate_plugin_changes", {
+            checkId: prompt.match(/Check: ([\w-]+)/)?.[1],
+          })
+        : final("Both plugins are enabled.");
   } else if (scenario === "plugins") {
     if (kind !== "main") throw new Error("fixture_plugins_auxiliary_request");
     const names = (body.tools ?? []).map((tool) => tool.name);

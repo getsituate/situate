@@ -426,6 +426,8 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             super::workspaces::failure_smoke::smoke_failed_creation,
             super::workspaces::failure_smoke::smoke_close_window,
             super::workspaces::failure_smoke::smoke_unavailable_restore,
+            super::workspaces::smoke::agent_e2e_open_copy,
+            crate::agent_e2e::agent_e2e_connect_device,
             crate::agent_e2e::agent_e2e_info,
             crate::agent_e2e::agent_e2e_snapshot,
             crate::agent_e2e::agent_e2e_prepare_schedule,

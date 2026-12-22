@@ -27,7 +27,7 @@ export interface PluginManifest {
   exports?: string[];
   components?: string[];
   platforms?: ("macos" | "ios" | "windows")[];
-  deviceSetup?: { version: number; instructions: string };
+  deviceSetup?: false | { version: number; instructions: string };
   minimumAppVersion?: string;
 }
 export interface InstalledPlugin {
@@ -49,6 +49,7 @@ export interface SetupPackage {
 export interface SetupOffer {
   revision: string;
   suggested: boolean;
+  draft?: boolean;
   deferred?: boolean;
 }
 export interface PluginList {

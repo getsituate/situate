@@ -226,14 +226,15 @@ export async function runAgent(
         )
           throw new AgentRunError("product", "plugins-http-effect-count");
         const compareScenario = (a, b) => a.localeCompare(b);
+        const ordered = [
+          "model-check",
+          ...Array(7).fill("device-review"),
+          ...Array(2).fill("device-enable"),
+          ...Array(4).fill("plugins"),
+          ...Array(3).fill("source-chat"),
+        ];
         const expected = [
-          "plugins",
-          "plugins",
-          "plugins",
-          "plugins",
-          "source-chat",
-          "source-chat",
-          "source-chat",
+          ...ordered,
           "handoff-development-tool",
           "handoff-development-tool",
           "handoff-development",
@@ -254,12 +255,9 @@ export async function runAgent(
           summary.requests !== expected.length ||
           actual?.length !== expected.length ||
           expected.some((scenario, index) => actual[index] !== scenario) ||
-          summary.records
-            .slice(0, 7)
-            .some(
-              ({ scenario }, index) =>
-                scenario !== (index < 4 ? "plugins" : "source-chat"),
-            )
+          ordered.some(
+            (scenario, index) => summary.records[index]?.scenario !== scenario,
+          )
         )
           throw new AgentRunError(
             "product",

@@ -693,7 +693,7 @@ export function suiteInventory(files, host = process.platform) {
       "--provider",
       "fixture",
       "--max-requests",
-      "16",
+      "26",
     ]);
   }
   node("client-docker-context", "client", "integration", [

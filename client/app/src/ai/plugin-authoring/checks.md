@@ -1,6 +1,6 @@
 # Checking and activating plugins
 
-Use check_plugin_changes({changes:[{pluginId}],checks:[{pluginId,script,fixtures?,responses?,processes?,timeoutMs?}]}). Publish only intended packages; include new dependencies with their consumers until active. Check targets and affected existing consumers even when those consumers are not being published. Follow needsChecks with focused checks. Omit revision for current prepared code; select an older revision only after an explicit restore request, checking against current dependencies. After all required checks pass, use activate_plugin_changes({checkId}). needsRecheck requires adapting/rechecking, never silently rolling back dependencies.
+Use check_plugin_changes({changes:[{pluginId}],checks:[{pluginId,script,fixtures?,responses?,processes?,timeoutMs?}]}). Publish only intended packages; include new dependencies with their consumers until active. Check targets and affected existing consumers even when those consumers are not being published. Follow needsChecks with focused checks. Omit revision for current prepared code; select an older revision only after an explicit restore request, checking against current dependencies. For a review, report the results and wait for the requested decision. To publish after all required checks pass, use activate_plugin_changes({checkId}). needsRecheck requires adapting/rechecking, never silently rolling back dependencies.
 
 ## Functional scripts and previews
 

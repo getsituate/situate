@@ -559,7 +559,8 @@ export async function workspaceFixture(
         options.aiConnections ??
         (options.aiConnection ? [options.aiConnection] : undefined);
       const defaultConnection: Config = { provider: "openai", endpoint: null };
-      const needsSetup = initial.onboarding || initial.aiSetup;
+      const needsSetup =
+        initial.onboarding || initial.aiSetup || initial.deviceSetup;
       const scopes =
         configured || needsSetup
           ? initial.current
@@ -3554,6 +3555,7 @@ export async function workspaceFixture(
               if (args.action === "pick") return false;
               if (args.action === "ai-setup-done") {
                 state.aiSetup = false;
+                state.deviceSetup = false;
                 return true;
               }
               if (args.action === "entry") {

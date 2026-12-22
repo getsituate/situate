@@ -15,6 +15,7 @@ const mock = vi.hoisted(() => ({
   loadFirstDay: vi.fn(),
   updateFirstDay: vi.fn(),
   check: vi.fn(),
+  deviceCheck: vi.fn(),
   update: vi.fn(),
   retry: vi.fn(),
   restore: vi.fn(),
@@ -62,6 +63,7 @@ vi.mock("./session", () => ({
     retry: mock.retry,
   }),
 }));
+vi.mock("./model-check", () => ({ checkModelAccess: mock.deviceCheck }));
 vi.mock("./agent", () => ({
   checkSetupAccess: mock.check,
   restoreSetupConversation: mock.restore,
@@ -151,7 +153,78 @@ beforeEach(() => {
     Object.assign(mock.state.record!, patch),
   );
 });
-async function host(flow?: "legacy" | "firstDay") {
+it("skips device setup for usable local access without restarting onboarding", async () => {
+  mock.state.record = null;
+  const wrapper = await host("device");
+  expect(wrapper.emitted("device-done")).toEqual([["test-workspace"]]);
+  expect(mock.deviceCheck).not.toHaveBeenCalled();
+  expect(mock.loadFirstDay).not.toHaveBeenCalled();
+  expect(mock.restore).not.toHaveBeenCalled();
+});
+
+it("checks a device connection without writing portable progress and allows retry", async () => {
+  mock.state.record = null;
+  mock.getStatus.mockResolvedValueOnce({
+    ...connectedStatus,
+    selectedModel: null,
+  });
+  mock.model.mockResolvedValue(connectedStatus);
+  mock.deviceCheck.mockRejectedValueOnce(
+    new Error("onboarding.modelCheckFailed"),
+  );
+  const wrapper = await host("device");
+  await wrapper.get("[data-alternate-model]").trigger("click");
+  await flushPromises();
+  await button(wrapper, "onboarding.access.check").trigger("click");
+  await flushPromises();
+  expect(wrapper.emitted("device-done")).toBeUndefined();
+  await button(wrapper, "onboarding.access.retry").trigger("click");
+  await flushPromises();
+  expect(mock.deviceCheck).toHaveBeenCalledTimes(2);
+  expect(wrapper.emitted("device-done")).toEqual([["test-workspace"]]);
+  expect(mock.check).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.updateFirstDay).not.toHaveBeenCalled();
+});
+
+it("ignores a late reply after stopping a device check and allows manual use", async () => {
+  mock.state.record = null;
+  mock.getStatus.mockResolvedValueOnce({
+    ...connectedStatus,
+    selectedModel: null,
+  });
+  mock.model.mockResolvedValue(connectedStatus);
+  let reply!: () => void;
+  mock.deviceCheck.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        reply = resolve;
+      }),
+  );
+  const wrapper = await host("device");
+  await wrapper.get("[data-alternate-model]").trigger("click");
+  await flushPromises();
+  await button(wrapper, "onboarding.access.check").trigger("click");
+  await flushPromises();
+  await button(wrapper, "onboarding.access.cancel").trigger("click");
+  expect(mock.deviceCheck.mock.calls[0][1].aborted).toBe(true);
+  reply();
+  await flushPromises();
+  expect(wrapper.emitted("device-done")).toBeUndefined();
+  await button(wrapper, "onboarding.device.skip").trigger("click");
+  expect(wrapper.emitted("device-done")).toEqual([["test-workspace"]]);
+});
+
+it("offers manual use after a failed device status read without treating it as missing access", async () => {
+  mock.getStatus.mockRejectedValueOnce(new Error("native.ai.storage.failed"));
+  const wrapper = await host("device");
+  expect(wrapper.emitted("device-done")).toBeUndefined();
+  await button(wrapper, "onboarding.device.skip").trigger("click");
+  expect(wrapper.emitted("device-done")).toEqual([["test-workspace"]]);
+  expect(mock.deviceCheck).not.toHaveBeenCalled();
+});
+
+async function host(flow?: "legacy" | "firstDay" | "device") {
   const wrapper = mount(OnboardingHost, {
     props: {
       scope: "test-workspace",

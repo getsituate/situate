@@ -284,6 +284,10 @@ test("onboarding selection reaches both native launches without enabling paid ac
 
 test("plugins controller checks sources, chat handoffs and scheduled runs without replaying effects", async () => {
   const scenarios = [
+    "model-check",
+    ...Array(7).fill("device-review"),
+    "device-enable",
+    "device-enable",
     ...Array(4).fill("plugins"),
     ...Array(3).fill("source-chat"),
     "handoff-development-tool",
@@ -306,7 +310,9 @@ test("plugins controller checks sources, chat handoffs and scheduled runs withou
   ]) {
     const observed =
       redispatch === "source-missing"
-        ? scenarios.filter((_, index) => index !== 6)
+        ? scenarios.filter(
+            (_, index) => index !== scenarios.indexOf("source-chat"),
+          )
         : scenarios;
     let requests = observed.length;
     const pluginEffects = {
@@ -325,7 +331,8 @@ test("plugins controller checks sources, chat handoffs and scheduled runs withou
             records: Array.from({ length: requests }, (_, index) => ({
               kind: "main",
               scenario:
-                redispatch === "wrong-graph" && index === 4
+                redispatch === "wrong-graph" &&
+                index === scenarios.indexOf("source-chat")
                   ? "plugins"
                   : observed[index],
               outcome: "completed",

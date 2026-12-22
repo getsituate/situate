@@ -3,6 +3,21 @@ use super::*;
 use situate_fixtures::FixtureConversations;
 
 #[test]
+fn plugin_review_can_check_but_not_activate_or_delegate_until_a_new_turn() {
+    let tools = vec![
+        json!({"name":"check_plugin_changes"}),
+        json!({"name":"activate_plugin_changes"}),
+        json!({"name":START_CHAT}),
+    ];
+    let mut review = tools.clone();
+    restrict_run_tools("plugin-review-123", &mut review);
+    assert_eq!(review, vec![json!({"name":"check_plugin_changes"})]);
+    let mut follow_up = tools.clone();
+    restrict_run_tools("next-turn", &mut follow_up);
+    assert_eq!(follow_up, tools);
+}
+
+#[test]
 fn chat_handoff_prepares_an_ordinary_reopenable_draft_without_submitting_it() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();

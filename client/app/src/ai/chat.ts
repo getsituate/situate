@@ -1452,12 +1452,12 @@ export function workspaceChat(
       signal.removeEventListener("abort", cancel);
     }
   }
-  async function submit(kind?: PendingKind): Promise<void> {
+  async function submit(kind?: PendingKind, review = false): Promise<void> {
     const version = current.draftVersion;
     const preparation = new AbortController();
     current.preparation = preparation;
     const captured = input();
-    const actionId = crypto.randomUUID();
+    const actionId = (review ? "plugin-review-" : "") + crypto.randomUUID();
     const timestamp = Date.now();
     if (!kind) {
       current.optimisticSubmit = true;
@@ -2040,7 +2040,7 @@ export function workspaceChat(
         state.switchingMode = false;
       }
     },
-    send(kind: PendingKind = "steering"): Promise<void> {
+    send(kind: PendingKind | "pluginReview" = "steering"): Promise<void> {
       const settings = aiSettings().state;
       if (
         blocked() ||
@@ -2057,10 +2057,15 @@ export function workspaceChat(
       if (current.state.submitting)
         return current.completion ?? Promise.resolve();
       const queued = current.state.running;
+      if (queued && kind === "pluginReview")
+        throw new Error("chat.developmentUnavailable");
       current.state.submitting = true;
       current.state.running = true;
       clearTimeout(current.draftTimer);
-      const task = submit(queued ? kind : undefined);
+      const task = submit(
+        queued && kind !== "pluginReview" ? kind : undefined,
+        kind === "pluginReview",
+      );
       current.inputCompletion = task;
       if (!queued) current.completion = task;
       return task;

@@ -73,7 +73,7 @@ test("plugins fixture covers source chat, chat handoffs, and a scheduled run in 
     "--provider",
     "fixture",
     "--max-requests",
-    "16",
+    "26",
   ]);
   assert.equal(needsBuildLease(suite), false);
   for (const profile of ["quick", "unit", "feedback", "checks", "coverage"])

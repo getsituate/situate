@@ -1,3 +1,5 @@
+import "@situate/localization/onboarding";
+import { t } from "@situate/localization";
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, expect, test, vi } from "vitest";
 import AiSetup from "./AiSetup.vue";
@@ -51,6 +53,26 @@ beforeEach(() => {
   api.waitOpenAiLogin.mockReset().mockResolvedValue(signedIn);
   api.cancelOpenAiLogin.mockReset().mockResolvedValue(undefined);
 });
+test("offers direct manual use only on the device provider screen", async () => {
+  const wrapper = mount(AiSetup, {
+    props: {
+      scope: "one",
+      workspaceName: "Garden",
+      deviceSetup: true,
+      required: true,
+      embedded: true,
+    },
+  });
+  await flushPromises();
+  expect(wrapper.get("h1").text()).toBe(t("onboarding.device.title"));
+  expect(wrapper.get("footer button").text()).toBe(t("onboarding.device.skip"));
+  await wrapper.get("footer button").trigger("click");
+  expect(wrapper.emitted("skip")).toHaveLength(1);
+  expect(wrapper.emitted("done")).toBeUndefined();
+  expect(api.saveConnection).not.toHaveBeenCalled();
+  wrapper.unmount();
+});
+
 test("waits for complete provider metadata and retains the active language when it arrives", async () => {
   let finish!: (value: typeof modelCatalog) => void;
   api.loadModelCatalog.mockImplementationOnce(

@@ -25,6 +25,7 @@ export interface Snapshot {
   open: Workspace[];
   current: Workspace | null;
   aiSetup?: boolean;
+  deviceSetup?: boolean;
   onboarding?: boolean;
   onboardingFlow?: "firstDay" | "legacy";
   failures: { location: Workspace; message: string }[];
