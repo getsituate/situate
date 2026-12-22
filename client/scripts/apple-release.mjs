@@ -895,6 +895,10 @@ export async function buildAppleRelease(options) {
     throw new Error(
       "Blocked: a controlled-host durable notarization journal is required.",
     );
+  if (!/^[0-9a-f]{64}$/u.test(environment.SITUATE_SYNC_SERVICE_NAMESPACE ?? ""))
+    throw new Error(
+      "Set SITUATE_SYNC_SERVICE_NAMESPACE to the 64 lowercase hexadecimal digits from the verified backend deployment journal.",
+    );
   return withAppleCredentials(options, (settings) =>
     withSigningKeychain(
       {
@@ -980,6 +984,7 @@ async function buildResolvedAppleRelease({
   const buildEnv = {
     ...env,
     SITUATE_POSTHOG_TOKEN: environment.SITUATE_POSTHOG_TOKEN ?? "",
+    SITUATE_SYNC_SERVICE_NAMESPACE: environment.SITUATE_SYNC_SERVICE_NAMESPACE,
   };
   if (
     environment.GITHUB_ACTIONS === "true" &&

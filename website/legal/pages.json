@@ -299,6 +299,19 @@
         ]
       },
       {
+        "id": "synchronization",
+        "headingKey": "privacy.sync.title",
+        "blocks": [
+          { "type": "paragraph", "key": "privacy.sync.account" },
+          { "type": "paragraph", "key": "privacy.sync.mail" },
+          { "type": "paragraph", "key": "privacy.sync.security" },
+          { "type": "paragraph", "key": "privacy.sync.content" },
+          { "type": "paragraph", "key": "privacy.sync.metadata" },
+          { "type": "paragraph", "key": "privacy.sync.deletion" },
+          { "type": "paragraph", "key": "privacy.sync.backups" }
+        ]
+      },
+      {
         "id": "sync-service-analytics",
         "headingKey": "privacy.sync.analytics.title",
         "blocks": [

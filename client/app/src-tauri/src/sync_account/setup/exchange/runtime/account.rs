@@ -16,7 +16,7 @@ const LOCATORS: Store = Store::new(
 
 fn key(data: &Path, scope: Scope, device: UuidV4) -> String {
     let digest = Sha256::new()
-        .chain_update(env!("CARGO_MANIFEST_DIR").as_bytes())
+        .chain_update(crate::sync_account::CREDENTIAL_SCOPE)
         .chain_update(scope.service)
         .chain_update(scope.account.as_bytes())
         .chain_update(device.as_bytes())

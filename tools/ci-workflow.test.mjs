@@ -1501,6 +1501,14 @@ test("creator and publisher have gated execution paths with signing scoped to bu
     /SITUATE_POSTHOG_TOKEN: \$\{\{ vars\.SITUATE_POSTHOG_TOKEN \}\}/,
   );
   assert.equal((creator.match(/SITUATE_POSTHOG_TOKEN:/g) ?? []).length, 1);
+  assert.match(
+    build,
+    /SITUATE_SYNC_SERVICE_NAMESPACE: \$\{\{ vars\.SITUATE_SYNC_SERVICE_NAMESPACE \}\}/,
+  );
+  assert.equal(
+    (creator.match(/SITUATE_SYNC_SERVICE_NAMESPACE:/g) ?? []).length,
+    1,
+  );
   const afterQualification = creator
     .split("create-stage --stage qualify")[1]
     .replace(/\n {6}- id: ios-(?:build|upload)\n[\s\S]*?(?=\n {6}- |$)/g, "");

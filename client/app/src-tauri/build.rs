@@ -154,6 +154,7 @@ fn main() {
     );
     for key in [
         "SITUATE_DISTRIBUTION",
+        "SITUATE_SYNC_SERVICE_NAMESPACE",
         "SITUATE_DICTATION_MODEL_SOURCE",
         "SITUATE_UPDATER_PUBLIC_KEY",
         "SITUATE_UPDATER_ENDPOINT",
@@ -225,6 +226,19 @@ fn main() {
     let direct_release = std::env::var("SITUATE_DISTRIBUTION").as_deref() == Ok("direct")
         && std::env::var("PROFILE").as_deref() == Ok("release");
     let direct_macos_release = direct_release && target_os.as_deref() == Ok("macos");
+    println!("cargo:rustc-check-cfg=cfg(hosted_sync)");
+    if direct_macos_release && std::env::var_os("CARGO_FEATURE_NATIVE_SMOKE").is_none() {
+        assert!(
+            std::env::var("SITUATE_SYNC_SERVICE_NAMESPACE").is_ok_and(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            }),
+            "Direct macOS releases require SITUATE_SYNC_SERVICE_NAMESPACE (64 lowercase hex digits)"
+        );
+        println!("cargo:rustc-cfg=hosted_sync");
+    }
     if direct_release && matches!(target_os.as_deref(), Ok("macos" | "windows")) {
         assert!(
             std::env::var("SITUATE_UPDATER_PUBLIC_KEY").is_ok_and(|v| !v.trim().is_empty()),

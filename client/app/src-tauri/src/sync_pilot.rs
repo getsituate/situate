@@ -45,7 +45,7 @@ pub(crate) fn available() -> bool {
     #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     return crate::native_smoke::sync::active();
     #[cfg(not(all(feature = "native-smoke", target_os = "macos")))]
-    false
+    cfg!(hosted_sync)
 }
 
 #[tauri::command]
@@ -83,7 +83,21 @@ pub(crate) async fn sync_pilot_preference(
 mod tests {
     use super::*;
 
-    #[cfg(desktop)]
+    #[cfg(hosted_sync)]
+    #[test]
+    fn pilot_requires_explicit_opt_in_and_remembers_disabling_it() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(available());
+        let service = crate::sync_account::Service::capture();
+        assert!(service.local_http().is_some());
+        assert!(!preference(temp.path(), None).unwrap());
+        assert!(preference(temp.path(), Some(true)).unwrap());
+        assert!(preference(temp.path(), None).unwrap());
+        assert!(!preference(temp.path(), Some(false)).unwrap());
+        assert!(!preference(temp.path(), None).unwrap());
+    }
+
+    #[cfg(all(desktop, not(hosted_sync)))]
     #[test]
     fn normal_startup_ignores_saved_opt_in_and_cannot_enable_sync() {
         let temp = tempfile::tempdir().unwrap();

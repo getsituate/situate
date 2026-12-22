@@ -10,7 +10,7 @@ const CONFIRMED: [u8; 32] = [1; 32];
 fn key(data: &Path, scope: AccountScope) -> Result<String, Reason> {
     let data = private_data_root(data).map_err(|_| Reason::Storage)?;
     let digest = Sha256::new()
-        .chain_update(env!("CARGO_MANIFEST_DIR").as_bytes())
+        .chain_update(crate::sync_account::CREDENTIAL_SCOPE)
         .chain_update(scope.service)
         .chain_update(scope.account.as_bytes())
         .chain_update(data.as_os_str().as_encoded_bytes())

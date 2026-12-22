@@ -9,7 +9,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
     all(dev, debug_assertions),
     all(feature = "native-smoke", target_os = "macos")
 ))]
-use reqwest::{Certificate, ClientBuilder};
+use reqwest::Certificate;
 use reqwest::{Method, RequestBuilder, Url};
 #[cfg(any(
     test,
@@ -47,6 +47,26 @@ fn is_desktop_profile(profile: &str) -> bool {
 }
 
 impl LocalHttp {
+    #[cfg(hosted_sync)]
+    pub(super) fn capture() -> Option<Self> {
+        Self::hosted(env!("SITUATE_SYNC_SERVICE_NAMESPACE"))
+    }
+
+    #[cfg(any(test, hosted_sync))]
+    fn hosted(namespace: &str) -> Option<Self> {
+        Some(Self {
+            origin: Url::parse("https://sync.getsituate.com").ok()?,
+            service_namespace: decode_namespace(namespace)?,
+            profile: Some("hosted".into()),
+            http: client_builder()
+                .https_only(true)
+                .tls_backend_rustls()
+                .build()
+                .ok()?,
+        })
+    }
+
+    #[cfg(not(hosted_sync))]
     pub(super) fn capture() -> Option<Self> {
         #[cfg(all(dev, debug_assertions))]
         {
@@ -171,7 +191,8 @@ fn decode_ca(raw: &str) -> Option<Vec<u8>> {
 #[cfg(any(
     test,
     all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos")
+    all(feature = "native-smoke", target_os = "macos"),
+    hosted_sync
 ))]
 fn decode_namespace(raw: &str) -> Option<[u8; 32]> {
     if raw.len() != 64 || !raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -187,9 +208,10 @@ fn decode_namespace(raw: &str) -> Option<[u8; 32]> {
 #[cfg(any(
     test,
     all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos")
+    all(feature = "native-smoke", target_os = "macos"),
+    hosted_sync
 ))]
-fn client_builder() -> ClientBuilder {
+fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -296,6 +318,41 @@ mod tests {
             .unwrap();
         assert_eq!(request.timeout(), Some(&Duration::from_secs(12)));
         assert_eq!(http.events().build().unwrap().timeout(), None);
+    }
+
+    #[cfg(hosted_sync)]
+    #[test]
+    fn release_uses_stable_credentials_and_the_build_time_namespace() {
+        let client = LocalHttp::capture().unwrap();
+        assert_eq!(client.profile(), Some("hosted"));
+        assert_eq!(
+            super::super::CREDENTIAL_SCOPE,
+            b"com.getsituate.app.sync.v1"
+        );
+        assert_eq!(
+            client.service_namespace(),
+            decode_namespace(env!("SITUATE_SYNC_SERVICE_NAMESPACE")).unwrap()
+        );
+    }
+
+    #[test]
+    fn hosted_requests_use_the_official_origin_and_configured_namespace() {
+        assert!(LocalHttp::hosted("").is_none());
+        assert!(LocalHttp::hosted(&"AB".repeat(32)).is_none());
+        let client = LocalHttp::hosted(&"ab".repeat(32)).unwrap();
+        assert_eq!(client.service_namespace(), [0xab; 32]);
+        assert_eq!(client.profile(), Some("hosted"));
+        for path in [
+            "/v1/account/email-code",
+            "/v1/sync/records",
+            "/v1/sync/events",
+        ] {
+            let request = client.request(Method::GET, path).build().unwrap();
+            assert_eq!(
+                request.url().as_str(),
+                format!("https://sync.getsituate.com{path}")
+            );
+        }
     }
 
     #[test]

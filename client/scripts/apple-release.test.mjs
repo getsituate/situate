@@ -436,6 +436,7 @@ function buildFixture(t) {
       PATH: "/usr/bin",
       HOME: fixture.directory,
       SITUATE_UPDATER_PUBLIC_KEY: fixture.artifact.buildConfiguration.publicKey,
+      SITUATE_SYNC_SERVICE_NAMESPACE: "ab".repeat(32),
       TAURI_SIGNING_PRIVATE_KEY: "synthetic",
       APPLE_DEVELOPER_ID_P12_FILE: certificate,
       APPLE_DEVELOPER_ID_P12_PASSWORD: "synthetic-pass",
@@ -502,6 +503,10 @@ test("hosted builds register their isolated Keychain only for the build lifetime
           assert.equal(
             options.env.SITUATE_RELEASE_CARGO,
             "/synthetic/bin/cargo",
+          );
+          assert.equal(
+            options.env.SITUATE_SYNC_SERVICE_NAMESPACE,
+            "ab".repeat(32),
           );
           assert.equal(
             options.env.SITUATE_POSTHOG_TOKEN,
@@ -595,6 +600,30 @@ test("GitHub releases stop before compilation when the PostHog token is missing"
     /GitHub macOS releases require SITUATE_POSTHOG_TOKEN/,
   );
   assert.ok(!existsSync(join(fixture.root, "artifacts")));
+});
+
+test("rejects missing and malformed sync namespaces before signing or compilation", async (t) => {
+  for (const namespace of [
+    undefined,
+    "",
+    "a".repeat(63),
+    "AB".repeat(32),
+    "a".repeat(64) + "\n",
+  ]) {
+    const fixture = buildFixture(t);
+    await assert.rejects(
+      buildAppleRelease({
+        ...fixture,
+        environment: {
+          ...fixture.environment,
+          SITUATE_SYNC_SERVICE_NAMESPACE: namespace,
+        },
+      }),
+      /SITUATE_SYNC_SERVICE_NAMESPACE/,
+    );
+    assert.deepEqual(fixture.calls, []);
+    assert.ok(!existsSync(join(fixture.root, "artifacts")));
+  }
 });
 
 test("GitHub releases require both Google build inputs before signing or compilation", async (t) => {

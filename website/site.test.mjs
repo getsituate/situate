@@ -470,6 +470,7 @@ test("privacy notice covers production delivery and app processing without a leg
     "app-tools-and-remote-content",
     "app-diagnostics",
     "app-usage-analytics",
+    "synchronization",
     "sync-service-analytics",
     "platform-updates",
     "your-rights",
@@ -499,13 +500,23 @@ test("privacy notice covers production delivery and app processing without a leg
   assert.doesNotMatch(html, /prototype|new Situate client|new Situate app/i);
   assert.match(
     messages["privacy.controller.body"],
-    /website, waitlist, release delivery, synchronization service analytics and correspondence/,
+    /website, waitlist, release delivery, synchronization service \(including analytics\) and correspondence/,
   );
   assert.doesNotMatch(
     messages["privacy.controller.body"],
     /processing described in this notice/,
   );
   assert.ok(!("privacy.scope.link" in messages));
+  const service = sections
+    .get("synchronization")
+    .blocks.map(({ key }) => messages[key])
+    .join(" ");
+  assert.match(messages["privacy.scope.body"], /sync\.getsituate\.com/);
+  assert.match(service, /Mailgun, our email delivery provider/);
+  assert.match(service, /names of your devices and synced workspaces/);
+  assert.match(service, /Deleting your account/);
+  assert.match(service, /encrypted nightly backups/);
+  assert.match(service, /scheduled to expire after seven days/);
   const sync = sections
     .get("sync-service-analytics")
     .blocks.map(({ key }) => messages[key])

@@ -2,7 +2,7 @@
 
 ## Scope and operator
 
-The notices cover `getsituate.com`, the preview at `reboot.getsituate.com`, direct downloads for macOS and Windows, the macOS, Windows and iOS clients, and analytics for the hosted synchronization service. [messages.en.json](messages.en.json) contains the wording; [pages.json](pages.json) defines sections and links. Source evidence does not establish independent legal review, account-specific agreements or live distribution availability.
+The notices cover `getsituate.com`, the preview at `reboot.getsituate.com`, direct downloads for macOS and Windows, the macOS, Windows and iOS clients, and the hosted synchronization service, including its analytics. [messages.en.json](messages.en.json) contains the wording; [pages.json](pages.json) defines sections and links. Source evidence does not establish independent legal review, account-specific agreements or live distribution availability.
 
 Marcus Held remains the operator and contracting party for the existing services. Operator particulars come from the published [legal notice](https://getsituate.com/legal-notice.html); no company entity, register entry or data-protection officer is inferred from the brand. Contact uses the existing Google Workspace mailbox and telephone, without a separate ticketing or support platform.
 
@@ -17,11 +17,17 @@ The new notice does not describe earlier prototype apps. Preserve versioned noti
 - The optional EmailOctopus form loads on request and contacts EmailOctopus and Google, including reCAPTCHA and form fonts. Its availability and subscription consent are independent of analytics. A successful form callback is not double-opt-in confirmation. Existing subscribers do not acquire beta interest by default.
 - Website downloads use same-origin metadata. Both desktop apps check getsituate.com for updates. The macOS app downloads updates from the same host; the Windows app downloads them from GitHub Releases. Apple manages iOS installation and updates. Disclosures must match the released channels and actual availability.
 
+## Synchronization service
+
+- [Account verification](../../services/backend/src/account.rs) and [hosted admission](../../services/backend/README.md#hosted-mode) process requests even when the recipient never creates an account. Expiry ends code validity. The service prunes expired records during subsequent requests, not necessarily at expiry.
+- [Device and workspace labels](../../client/app/src-tauri/src/sync_account/records/labels.rs) and [service records](../../services/backend/src/schema.sql) distinguish readable names and identifiers from [encrypted history](../../docs/architecture/08-cross-cutting-concepts/encrypted-git-synchronization.adoc). [Copy deletion](../../services/backend/src/sync/management.rs) and [account deletion](../../services/backend/src/account/account_deletion.rs) have different effects. Neither rewrites existing backups.
+- Before publication, confirm the applicable legal bases for account processing, unsolicited code requests, abuse prevention, service analytics and disaster recovery. Verify Mailgun’s processing region, processor terms, transfer safeguards, log and message retention, support contact and effective [backup lifecycle](../../infrastructure/backend/backups.md) against the production configuration. Confirm the notice is live before [opening public access](../../infrastructure/backend/README.md#open-the-public-route-once).
+
 ## Synchronization service analytics
 
 The [hosted backend](../../services/backend/README.md#optional-posthog-analytics) can report individual events to the Situate PostHog EU project using a shared service identifier. Event timing and rejection categories can still be informative, especially at low volumes. Do not promise anonymity. Browser consent and app preferences do not apply to this server-side flow.
 
-Revisit the notice if the purpose, data categories, identifiers, recipients or retention change. The analytics section does not cover operating the service itself. Before opening the service to the public, review account processing, verification emails, storage, logs and backups against the [deployment checklist](../../infrastructure/backend/README.md#deploy-and-test).
+Revisit the notice if the purpose, data categories, identifiers, recipients or retention change.
 
 ## Client processing evidence
 
