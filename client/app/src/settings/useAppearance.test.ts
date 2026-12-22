@@ -166,6 +166,170 @@ it("persists a return to violet even when the earlier selection is still saving"
   expect(controller.accent.value).toBe("violet");
 });
 
+const mist = '["paper","installation-a","mist"]';
+
+it("loads a synchronized theme without writing and clears it even when the accent stays the same", async () => {
+  const { controller } = harness();
+  await flushPromises();
+  vi.mocked(invoke)
+    .mockClear()
+    .mockResolvedValue({ ...sky, theme: mist });
+  events.changed?.({ payload: { scope: "garden" } });
+  await flushPromises();
+  expect(controller.theme.value).toBe(mist);
+  expect(invoke).toHaveBeenCalledOnce();
+  vi.mocked(invoke).mockResolvedValueOnce({ ...sky, revision: "reset" });
+  controller.update("sky");
+  expect(controller.theme.value).toBeUndefined();
+  await controller.flush();
+  expect(invoke).toHaveBeenLastCalledWith("appearance_update", {
+    scope: "garden",
+    accent: "sky",
+    expectedRevision: "sky-1",
+  });
+  expect(controller.theme.value).toBeUndefined();
+});
+
+it("serializes theme and accent choices together and ignores late replies from another workspace", async () => {
+  const { controller, scope } = harness();
+  await flushPromises();
+  const first = deferred<AppearanceSnapshot>();
+  const last = deferred<AppearanceSnapshot>();
+  vi.mocked(invoke)
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(last.promise);
+  controller.update("violet", mist);
+  expect(controller.theme.value).toBe(mist);
+  controller.update("sky");
+  controller.update("sky", mist);
+  first.resolve({ ...violet, theme: mist, revision: "chosen" });
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("appearance_update", {
+    scope: "garden",
+    accent: "sky",
+    theme: mist,
+    expectedRevision: "chosen",
+  });
+  scope.value = "reading";
+  last.resolve({ ...sky, theme: mist });
+  await flushPromises();
+  expect(controller.theme.value).toBeUndefined();
+  expect(controller.accent.value).toBe("violet");
+});
+
+it("uses the readback revision for a newer choice after an uncertain theme save", async () => {
+  const { controller } = harness();
+  await flushPromises();
+  const first = deferred<AppearanceSnapshot>();
+  vi.mocked(invoke)
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ ...violet, theme: mist, revision: "saved" })
+    .mockResolvedValueOnce(sky);
+  controller.update("violet", mist);
+  controller.update("sky");
+  first.reject("uncertain");
+  await controller.flush();
+  expect(invoke).toHaveBeenLastCalledWith("appearance_update", {
+    scope: "garden",
+    accent: "sky",
+    expectedRevision: "saved",
+  });
+  expect(controller.snapshot.value).toEqual(sky);
+  expect(controller.theme.value).toBeUndefined();
+});
+
+it("keeps the workspace accent editable when importing a local theme fails", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    ...sky,
+    warning: "settings.appearance.themeImportFailed",
+  });
+  const { controller } = harness();
+  await flushPromises();
+  expect(controller.accent.value).toBe("sky");
+  expect(controller.error.value).toBe("settings.appearance.themeImportFailed");
+  vi.mocked(invoke).mockResolvedValueOnce(violet);
+  controller.update("violet");
+  await controller.flush();
+  expect(controller.snapshot.value).toEqual(violet);
+  expect(controller.error.value).toBe("");
+});
+
+it("retains a newer theme through failed readbacks and saves it against the recovered revision", async () => {
+  const { controller } = harness();
+  await flushPromises();
+  const first = deferred<AppearanceSnapshot>();
+  vi.mocked(invoke)
+    .mockClear()
+    .mockReturnValueOnce(first.promise)
+    .mockRejectedValueOnce("offline")
+    .mockRejectedValueOnce("still offline")
+    .mockResolvedValueOnce(sky)
+    .mockResolvedValueOnce({ ...sky, theme: mist, revision: "saved" });
+  controller.update("sky");
+  controller.update("sky", mist);
+  first.reject("unknown");
+  await expect(controller.flush()).rejects.toBe(
+    "settings.appearance.loadFailed",
+  );
+  await controller.reload();
+  expect(controller.theme.value).toBe(mist);
+  expect(controller.snapshot.value).toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(3);
+  await controller.reload();
+  await controller.flush();
+  expect(invoke).toHaveBeenLastCalledWith("appearance_update", {
+    scope: "garden",
+    accent: "sky",
+    theme: mist,
+    expectedRevision: "sky-1",
+  });
+  expect(controller.snapshot.value?.theme).toBe(mist);
+  expect(controller.error.value).toBe("");
+});
+
+it.each([false, true])(
+  "avoids replaying a queued theme after recovery (workspace changed: %s)",
+  async (switchScope) => {
+    const { controller, scope } = harness();
+    await flushPromises();
+    const first = deferred<AppearanceSnapshot>();
+    vi.mocked(invoke)
+      .mockClear()
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce("offline")
+      .mockResolvedValueOnce(switchScope ? sky : { ...sky, theme: mist });
+    controller.update("peach");
+    controller.update("sky", mist);
+    first.reject("unknown");
+    await expect(controller.flush()).rejects.toBe(
+      "settings.appearance.loadFailed",
+    );
+    if (switchScope) scope.value = "reading";
+    else await controller.reload();
+    await flushPromises();
+    expect(controller.theme.value).toBe(switchScope ? undefined : mist);
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([name]) => name === "appearance_update"),
+    ).toHaveLength(1);
+  },
+);
+
+it("restores the saved theme after an uncertain change", async () => {
+  const { controller } = harness();
+  await flushPromises();
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("uncertain")
+    .mockResolvedValueOnce({ ...sky, theme: mist });
+  controller.update("violet", mist);
+  await expect(controller.flush()).rejects.toBe(
+    "settings.appearance.saveFailed",
+  );
+  expect(controller.theme.value).toBe(mist);
+  expect(controller.accent.value).toBe("sky");
+});
+
 it("rolls back a failed save and reloads instead of assuming whether the write reached disk", async () => {
   const { controller } = harness();
   await flushPromises();

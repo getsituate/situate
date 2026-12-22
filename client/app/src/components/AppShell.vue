@@ -60,7 +60,6 @@ import {
 import type { ActionSource } from "../layout/workspace-shortcuts";
 import type { Accent, AppearanceSnapshot } from "../settings/accents";
 import { themeDefaults } from "../settings/theme-tokens";
-import { useThemeSelection } from "../settings/useThemeSelection";
 import { protectedThemeStyle } from "../settings/theme-context";
 import { isIosProviderWorkspace, type Workspace } from "../workspaces/api";
 import { workspaceUi } from "../layout/runtime";
@@ -124,6 +123,7 @@ const props = defineProps<{
   localizationSaving?: boolean;
   localizationError?: MessageKey | "";
   appearance?: AppearanceSnapshot | null;
+  selectedTheme?: string;
   accent?: Accent;
   appearanceLoading?: boolean;
   appearanceSaving?: boolean;
@@ -137,6 +137,7 @@ const emit = defineEmits<{
   preferences: [value: Preferences];
   retryLocalization: [];
   accent: [value: Accent];
+  theme: [key: string];
   retryAppearance: [];
 }>();
 const ui = computed(() =>
@@ -157,18 +158,13 @@ const placementError = computed(() => {
 });
 const themeOptions = computed(() => ui.value?.themes ?? []);
 const themeAccent = computed(() => props.accent ?? "violet");
-const theme = useThemeSelection(
-  computed(() => props.currentWorkspaceId),
-  themeOptions,
+const activeTheme = computed(() =>
+  themeOptions.value.find((option) => option.key === props.selectedTheme),
 );
-const { selected: selectedTheme, busy: themeBusy, error: themeError } = theme;
 const baseThemeStyle = computed(() =>
-  selectedTheme.value ? themeDefaults(themeAccent.value) : undefined,
+  activeTheme.value ? themeDefaults(themeAccent.value) : undefined,
 );
 provide(protectedThemeStyle, baseThemeStyle);
-async function chooseAccent(accent: Accent) {
-  if (await theme.select(null)) emit("accent", accent);
-}
 const conversations = computed(() =>
   props.currentWorkspaceId && !isIosProviderWorkspace(props.currentWorkspaceId)
     ? workspaceConversations(props.currentWorkspaceId)
@@ -980,7 +976,7 @@ function retryArchive() {
   if (failure) void changeArchive(failure.id, failure.archived);
 }
 const sidebar = computed(() => ({
-  brandAssets: selectedTheme.value?.brandAssets,
+  brandAssets: activeTheme.value?.brandAssets,
   workspaceName: props.workspaceName,
   openWorkspaces: props.openWorkspaces,
   currentWorkspaceId: props.currentWorkspaceId,
@@ -1319,9 +1315,9 @@ const sidebarActions = {
     ref="shell"
     class="app-shell"
     :class="{ 'sidebar-collapsed': wide && sidebarCollapsed }"
-    :data-theme-surface="selectedTheme ? '' : undefined"
-    :data-brand-assets="selectedTheme?.brandAssets"
-    :style="selectedTheme?.variables"
+    :data-theme-surface="activeTheme ? '' : undefined"
+    :data-brand-assets="activeTheme?.brandAssets"
+    :style="activeTheme?.variables"
   >
     <aside
       v-if="wide && !sidebarCollapsed"
@@ -1488,8 +1484,7 @@ const sidebarActions = {
                 :appearance-saving="appearanceSaving"
                 :appearance-error="appearanceError"
                 :themes="themeOptions"
-                :selected-theme="selectedTheme?.key"
-                :theme-busy="themeBusy"
+                :selected-theme="selectedTheme"
                 :snapshot="localization ?? null"
                 :loading="localizationLoading ?? false"
                 :saving="localizationSaving ?? false"
@@ -1510,8 +1505,8 @@ const sidebarActions = {
                 :sync="sync"
                 @sync-status="updateSyncStatus"
                 @presentation="retain"
-                @accent="chooseAccent"
-                @theme="theme.select($event)"
+                @accent="emit('accent', $event)"
+                @theme="emit('theme', $event)"
                 @retry-appearance="emit('retryAppearance')"
                 @plugins="showPlugins(undefined, ticket)"
                 @navigate="open($event, ticket)"
@@ -1616,11 +1611,6 @@ const sidebarActions = {
           }}</SituateButton>
         </template>
       </ErrorDialog>
-      <ErrorDialog
-        :open="!!themeError"
-        :message="themeError ? localizeError(themeError) : ''"
-        @dismiss="themeError = ''"
-      />
       <SituateDialog
         ref="reloadDialogControl"
         class="layout-confirmation"

@@ -136,6 +136,7 @@ import type { AppearanceSnapshot } from "../../src/settings/accents";
 import type {
   InstalledPlugin,
   PluginList,
+  SetupPackage,
   PluginSource,
   PluginDisableRequest,
   PluginDisableSnapshot,
@@ -2207,19 +2208,6 @@ export async function workspaceFixture(
               keyboardShortcuts.set(scope, next);
               return structuredClone(next);
             }
-            if (command === "workspace_theme_selection") {
-              const key = `theme-fixture:${String(args.scope)}`;
-              const request = args.request as {
-                operation: string;
-                selection?: string | null;
-              };
-              if (request.operation === "save") {
-                if (request.selection)
-                  sessionStorage.setItem(key, request.selection);
-                else sessionStorage.removeItem(key);
-              }
-              return sessionStorage.getItem(key);
-            }
             if (command === "appearance_snapshot") {
               if (options.appearanceLoadError)
                 throw "native.appearance.invalid";
@@ -2244,6 +2232,7 @@ export async function workspaceFixture(
                 throw "native.appearance.storage";
               const value: AppearanceSnapshot = {
                 accent: args.accent as AppearanceSnapshot["accent"],
+                theme: (args.theme as string | undefined) ?? null,
                 writable: true,
                 revision: `${current.revision ?? "initial"}-next`,
               };
@@ -2596,6 +2585,7 @@ export async function workspaceFixture(
               const request = args.request as {
                 operation: string;
                 pluginId?: string;
+                package?: SetupPackage;
                 enabled?: boolean;
                 expectedRevision?: string | null;
               };
@@ -2604,10 +2594,24 @@ export async function workspaceFixture(
                 if (options.pluginListError) throw options.pluginListError;
                 return structuredClone(state);
               }
+              const entry = request.package;
               const plugin = state.plugins.find(
-                (item) => item.id === request.pluginId,
+                (item) => item.id === (entry?.pluginId ?? request.pluginId),
               );
               if (!plugin) throw "native.plugins.unavailable";
+              if (request.operation === "adopt" && entry) {
+                if (
+                  request.expectedRevision !== state.revision ||
+                  entry.incarnation !== plugin.incarnation ||
+                  entry.revision !==
+                    options.pluginSetup?.offers?.[plugin.id]?.revision
+                )
+                  throw "native.plugins.stateConflict";
+                plugin.activationPending = false;
+                plugin.enabled = true;
+                state.revision = `plugins-${++pluginRevision}`;
+                return { revision: state.revision };
+              }
               if (request.operation === "setEnabled") {
                 if (request.expectedRevision !== state.revision)
                   throw "native.plugins.stateConflict";

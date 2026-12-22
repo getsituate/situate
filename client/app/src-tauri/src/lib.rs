@@ -135,7 +135,6 @@ macro_rules! application_handler {
             crate::gmail::installation::google_install,
             crate::appearance::appearance_snapshot,
             crate::appearance::appearance_update,
-            crate::theme_selection::workspace_theme_selection,
             crate::keyboard_shortcuts::keyboard_shortcuts_snapshot,
             crate::keyboard_shortcuts::keyboard_shortcuts_update,
             crate::keyboard_shortcuts::keyboard_shortcuts_plugins,

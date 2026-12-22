@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-workspace-theme",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "sync-workspace-theme",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Plugin themes follow your workspace",
+          "paragraphs": [
+            "Situate saves your current theme in the workspace. On another device, the theme appears when you enable its plugin. Until then, Situate uses your last built-in color without changing the theme on other devices."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "sync-workspace-theme",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Plugin-Themes im Arbeitsbereich",
+          "paragraphs": [
+            "Situate speichert dein aktuelles Theme im Arbeitsbereich. Auf einem anderen Gerät erscheint das Theme, sobald du das zugehörige Plugin aktivierst. Bis dahin verwendet Situate deine letzte integrierte Akzentfarbe, ohne das Theme auf anderen Geräten zu ändern."
+          ]
+        }
+      ]
+    }
+  }
+}

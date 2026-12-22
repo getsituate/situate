@@ -272,7 +272,7 @@ it("shows plugin previews without selecting their theme before the saved choice 
   expect(
     wrapper.get<HTMLInputElement>('[value="violet"]').element.checked,
   ).toBe(true);
-  await wrapper.setProps({ selectedTheme: dusk.key, themeBusy: true });
+  await wrapper.setProps({ selectedTheme: dusk.key, saving: true });
   expect(wrapper.get("fieldset").attributes("aria-busy")).toBe("true");
   expect(radio.element.checked).toBe(true);
   expect(
@@ -280,29 +280,42 @@ it("shows plugin previews without selecting their theme before the saved choice 
   ).toBe(false);
 });
 
-it("lets users clear the active plugin theme without writing a new accent in a read-only workspace", async () => {
+it("keeps plugin choices read-only with the rest of the workspace appearance", () => {
+  const wrapper = mount(AppearanceSettings, {
+    props: {
+      ...props,
+      workspaceThemes: true,
+      writable: false,
+      themes: [mist],
+      selectedTheme: mist.key,
+    },
+  });
+  expect(wrapper.get("fieldset").attributes("disabled")).toBeDefined();
+  expect(
+    wrapper.get<HTMLInputElement>(".appearance-plugin-option input").element
+      .checked,
+  ).toBe(true);
+});
+
+it("allows an explicit choice of the fallback without selecting it automatically", async () => {
   const wrapper = mount(AppearanceSettings, {
     props: {
       ...props,
       workspaceThemes: true,
       accent: "peach",
-      writable: false,
-      themes: [mist],
       selectedTheme: mist.key,
     },
     attachTo: document.body,
   });
-  const builtin = wrapper.get<HTMLInputElement>('[value="peach"]');
-  expect(builtin.element.disabled).toBe(false);
-  expect(
-    wrapper.get<HTMLInputElement>('[value="violet"]').element.disabled,
-  ).toBe(true);
-  await builtin.setValue();
+  expect(wrapper.text()).toContain("Using Peach");
+  expect(wrapper.emitted("select")).toBeUndefined();
+  const fallback = wrapper.get<HTMLInputElement>('[value="peach"]');
+  expect(fallback.element.checked).toBe(false);
+  await fallback.setValue();
   expect(wrapper.emitted("select")).toEqual([["peach"]]);
-  expect(builtin.element.checked).toBe(false);
   await wrapper.setProps({ selectedTheme: undefined });
-  expect(builtin.element.checked).toBe(true);
-  expect(builtin.element.disabled).toBe(true);
+  expect(fallback.element.checked).toBe(true);
+  expect(wrapper.text()).not.toContain("Using Peach");
 });
 
 it("keeps independent color groups and descriptions when used twice", async () => {

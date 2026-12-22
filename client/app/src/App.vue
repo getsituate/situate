@@ -219,6 +219,7 @@ trackDailyActivity(() => workspaceScope.value);
 const {
   snapshot: appearanceSnapshot,
   accent,
+  theme,
   loading: appearanceLoading,
   saving: appearanceSaving,
   error: appearanceError,
@@ -1707,11 +1708,13 @@ onBeforeUnmount(() => {
         :current-workspace-id="state.current.id"
         :mobile="state.mobile"
         :appearance="appearanceSnapshot"
+        :selected-theme="theme"
         :accent="accent"
         :appearance-loading="appearanceLoading"
         :appearance-saving="appearanceSaving"
         :appearance-error="appearanceError"
         @accent="updateAccent"
+        @theme="updateAccent(accent, $event)"
         @retry-appearance="reloadAppearance()"
         :localization="localeSnapshot"
         :localization-loading="localeLoading"

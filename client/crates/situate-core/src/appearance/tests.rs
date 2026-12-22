@@ -81,6 +81,8 @@ fn corrupt_unsupported_and_oversized_documents_are_preserved() {
         b"not json".to_vec(),
         br#"{"version":2,"accent":"cobalt"}"#.to_vec(),
         br#"{"version":1,"accent":"green"}"#.to_vec(),
+        br#"{"version":1,"accent":"sky","pluginTheme":["paper","mist"]}"#.to_vec(),
+        br#"{"version":1,"accent":"sky","pluginTheme":["paper","first","/"]}"#.to_vec(),
         br#"{"version":1}"#.to_vec(),
         br#"{"accent":"sky"}"#.to_vec(),
         b"null".to_vec(),

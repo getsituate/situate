@@ -47,13 +47,17 @@ const props = defineProps<{
   workspaceThemes?: boolean;
   themes?: readonly WorkspaceTheme[];
   selectedTheme?: string;
-  themeBusy?: boolean;
 }>();
 const emit = defineEmits<{
   select: [accent: Accent];
   theme: [key: string];
   retry: [];
 }>();
+const themeUnavailable = computed(
+  () =>
+    !!props.selectedTheme &&
+    !props.themes?.some((theme) => theme.key === props.selectedTheme),
+);
 const firstDay = computed(() =>
   props.workspaceScope ? firstDayState(props.workspaceScope) : undefined,
 );
@@ -228,10 +232,12 @@ function colorName(color: Accent): string {
     :class="{ compact, swatches }"
     :aria-labelledby="workspaceThemes ? `${id}-theme-title` : undefined"
     :aria-describedby="
-      workspaceThemes || swatches ? undefined : `${id}-accent-help`
+      themeUnavailable || (!workspaceThemes && !swatches)
+        ? `${id}-accent-help`
+        : undefined
     "
-    :disabled="loading || (!writable && !themes?.length)"
-    :aria-busy="themeBusy || undefined"
+    :disabled="loading || !writable"
+    :aria-busy="saving || undefined"
   >
     <legend v-if="workspaceThemes" class="appearance-theme-legend">
       <span class="appearance-theme-heading">
@@ -246,7 +252,16 @@ function colorName(color: Accent): string {
     </legend>
     <legend v-else>{{ t("settings.appearance.accentColor") }}</legend>
     <p
-      v-if="!workspaceThemes && !swatches"
+      v-if="themeUnavailable"
+      :id="`${id}-accent-help`"
+      class="settings-section-help"
+    >
+      {{
+        t("settings.appearance.themeUnavailable", { color: colorName(accent) })
+      }}
+    </p>
+    <p
+      v-else-if="!workspaceThemes && !swatches"
       :id="`${id}-accent-help`"
       class="settings-section-help"
     >
@@ -274,7 +289,6 @@ function colorName(color: Accent): string {
           type="radio"
           :name="`${id}-workspace-accent`"
           :value="color"
-          :disabled="!writable && (!selectedTheme || accent !== color)"
           :checked="!selectedTheme && accent === color"
           :aria-description="
             t('settings.appearance.companion', {
