@@ -1170,6 +1170,16 @@ pub fn adopt(
     automatic: bool,
     expected: &str,
 ) -> Result<String, String> {
+    adopt_on_platform(root, package, automatic, expected, std::env::consts::OS)
+}
+
+fn adopt_on_platform(
+    root: &Path,
+    package: &sources::PackageRevision,
+    automatic: bool,
+    expected: &str,
+    platform: &str,
+) -> Result<String, String> {
     let id = &package.plugin_id;
     if package.incarnation.is_none() || sources::head(root, id)? != *package {
         return Err(CONFLICT.into());
@@ -1189,7 +1199,7 @@ pub fn adopt(
     if (automatic
         && (!source.manifest.missing_declarations().is_empty()
             || device_setup::deferred(root, &source.manifest)?))
-        || !source.manifest.supports_platform(std::env::consts::OS)
+        || !source.manifest.supports_platform(platform)
         || source
             .manifest
             .dependencies

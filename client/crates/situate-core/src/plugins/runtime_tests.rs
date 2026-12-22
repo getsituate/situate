@@ -63,14 +63,24 @@ fn shared_selection_requires_local_trust_and_cannot_override_a_disable_or_adopt_
     fs::rename(stage.path().join("plugins"), root.join(".situate/plugins")).unwrap();
     let guard = device_activation::DeviceActivation::prepare(root, data.path()).unwrap();
     let revision = list(root).unwrap().revision.unwrap();
-    assert!(adopt(root, &package, true, &revision).is_err());
+    assert_eq!(
+        adopt_on_platform(root, &package, true, &revision, "macos").unwrap_err(),
+        "native.plugins.stateConflict"
+    );
     device_setup::set_trusted(root, true).unwrap();
     drop(guard);
     let _guard = device_activation::DeviceActivation::prepare(root, data.path()).unwrap();
-    let active = adopt(root, &package, true, &revision).unwrap();
+    assert_eq!(
+        adopt_on_platform(root, &package, true, &revision, "linux").unwrap_err(),
+        "native.plugins.unavailable"
+    );
+    let active = adopt_on_platform(root, &package, true, &revision, "macos").unwrap();
     assert!(check_enabled(root, "sample").is_ok());
     let disabled = set_enabled(root, "sample", false, Some(&active)).unwrap();
-    assert!(adopt(root, &package, true, &disabled).is_err());
+    assert_eq!(
+        adopt_on_platform(root, &package, true, &disabled, "macos").unwrap_err(),
+        "native.plugins.stateConflict"
+    );
     assert!(check_enabled(root, "sample").is_err());
     fs::write(
         root.join(".situate/plugins/sample/code/entry.js"),
@@ -79,7 +89,10 @@ fn shared_selection_requires_local_trust_and_cannot_override_a_disable_or_adopt_
     .unwrap();
     let draft = sources::capture(root, "sample").unwrap();
     assert!(!device_setup::suggested(root, &draft).unwrap());
-    assert!(adopt(root, &package, false, &disabled).is_err());
+    assert_eq!(
+        adopt_on_platform(root, &package, false, &disabled, "macos").unwrap_err(),
+        "native.plugins.stateConflict"
+    );
 }
 
 #[test]
