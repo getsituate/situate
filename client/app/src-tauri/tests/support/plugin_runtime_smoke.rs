@@ -402,6 +402,8 @@ pub fn smoke_plugin_runtime_source(
                     "SKILL.md",
                     "Inspect synthetic code without enabling it.",
                 )?;
+                let before = runtime::list(&root)?;
+                runtime::set_enabled(&root, "native-review", false, before.revision.as_deref())?;
             }
             if !plugin.exists() {
                 sources::create(&root, "native-counter")?;
