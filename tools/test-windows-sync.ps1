@@ -54,9 +54,10 @@ try {
     [IO.File]::WriteAllText((Join-Path $root '.smoke-owner'), $owner)
     $cleanup = New-Item -ItemType Directory -Path (Join-Path $root 'cleanup')
     [IO.File]::WriteAllText((Join-Path $cleanup.FullName '.smoke-owner'), $owner)
-    $release = volta run node client/scripts/local-sync-release-inputs.mjs $run | ConvertFrom-Json
+    $release = volta run node client/scripts/local-sync-release-inputs.mjs | ConvertFrom-Json
     $env:SITUATE_RELEASE_VERSION = $release.SITUATE_RELEASE_VERSION
-    $env:SITUATE_RELEASE_HISTORY_FILE = $release.SITUATE_RELEASE_HISTORY_FILE
+    $env:SITUATE_RELEASE_HISTORY_FILE = Join-Path $run 'sync-test-release-history.json'
+    New-Item -ItemType File -Path $env:SITUATE_RELEASE_HISTORY_FILE -Value $release.history | Out-Null
     $env:SITUATE_RELEASE_HISTORY_SHA256 = $release.SITUATE_RELEASE_HISTORY_SHA256
     $env:SITUATE_MIGRATION_MINIMUM_VERSIONS = $release.SITUATE_MIGRATION_MINIMUM_VERSIONS
     $config = Join-Path $run 'smoke.json'

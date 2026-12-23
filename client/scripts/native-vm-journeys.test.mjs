@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { main as nativeMain } from "./test-native.mjs";
 import { main as agentMain, runAgent } from "./test-agent-e2e.mjs";
 import { childEnvironment } from "./agent-e2e-runtime.mjs";
+import { localSyncReleaseInputs } from "./local-sync-release-inputs.mjs";
 import { readBuildReleaseHistory } from "./release-history.mjs";
 import { runNativeVm, verifyRuntimeDependencies } from "./native-vm-host.mjs";
 import {
@@ -332,18 +333,22 @@ test("VM native builds preserve native profile overrides without changing agent 
 test("the sync smoke build supplies history bound to its synthetic release version", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "situate-sync-smoke-build-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const result = spawnSync(
-    process.execPath,
-    [
-      fileURLToPath(
-        new URL("./local-sync-release-inputs.mjs", import.meta.url),
-      ),
-      root,
-    ],
-    { encoding: "utf8" },
+  const script = fileURLToPath(
+    new URL("./local-sync-release-inputs.mjs", import.meta.url),
   );
+  const run = (...args) =>
+    spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+  const rejected = run(root);
+  assert.notEqual(rejected.status, 0);
+  assert.match(rejected.stderr, /Expected no arguments/);
+  const result = run();
   assert.equal(result.status, 0, result.stderr);
-  const inputs = JSON.parse(result.stdout);
+  const inputs = await localSyncReleaseInputs(root);
+  const { SITUATE_RELEASE_HISTORY_FILE: file, ...environment } = inputs;
+  assert.deepEqual(JSON.parse(result.stdout), {
+    history: await readFile(file, "utf8"),
+    ...environment,
+  });
   const history = readBuildReleaseHistory("2026.12.42", inputs);
   assert.deepEqual(
     history.releases.map((release) => release.version),
