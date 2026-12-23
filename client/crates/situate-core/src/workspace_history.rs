@@ -158,7 +158,7 @@ pub struct WorkspaceSnapshot {
     sources: Vec<Oid>,
     repo: Repository,
     _stage: tempfile::TempDir,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     chats: Option<crate::sync_portable_conversations::ChatSnapshot>,
 }
 
@@ -170,12 +170,12 @@ impl WorkspaceSnapshot {
             root,
             scope,
             private_staging,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             None,
         )
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn capture_with_chats(
         root: &Path,
         scope: &str,
@@ -187,7 +187,7 @@ impl WorkspaceSnapshot {
 
     /// Checkpoint known writes in an open session. This does not certify that
     /// every external edit is present in the resulting Git tree.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn capture_known(
         root: &Path,
         scope: &str,
@@ -201,14 +201,14 @@ impl WorkspaceSnapshot {
         root: &Path,
         scope: &str,
         private_staging: &Path,
-        #[cfg(target_os = "macos")] trees: Option<(
+        #[cfg(target_vendor = "apple")] trees: Option<(
             &crate::sync_portable_conversations::ChatTrees,
             bool,
         )>,
     ) -> Result<Self> {
         let marker = same_file::Handle::from_path(root.join(".situate"))?;
         let parent = private_staging.canonicalize()?;
-        for ancestor in parent.ancestors() {
+        for ancestor in crate::durable_storage::storage_ancestors(&parent)? {
             match ancestor.join(".situate").symlink_metadata() {
                 Ok(_) => return Err(ContentError::InvalidPath),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -227,11 +227,11 @@ impl WorkspaceSnapshot {
         options.bare(true).external_template(false);
         let repo = Repository::init_opts(stage.path(), &options)?;
         let storage = Storage::open(root, scope).map_err(io::Error::other)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         const MAX_STAGED_BYTES: u64 = 1_000_000_000;
         // A migrated journal can be a valid local checkpoint without being
         // portable. Never make the local writer depend on export eligibility.
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let chats = trees.and_then(|(cache, known)| {
             if known {
                 cache.known_snapshot(&storage, MAX_STAGED_BYTES)
@@ -240,9 +240,9 @@ impl WorkspaceSnapshot {
             }
             .ok()
         });
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let projected = chats.as_ref().map(|snapshot| snapshot.tree);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let projected = None;
         let conversations = match projected {
             Some(tree) => tree,
@@ -262,7 +262,7 @@ impl WorkspaceSnapshot {
             sources,
             repo,
             _stage: stage,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             chats,
         })
     }
@@ -292,7 +292,7 @@ impl WorkspaceSnapshot {
         repo: &Repository,
         history: &Dir,
         head: Oid,
-        #[cfg(target_os = "macos")] installed: &std::cell::Cell<Option<(Oid, Oid)>>,
+        #[cfg(target_vendor = "apple")] installed: &std::cell::Cell<Option<(Oid, Oid)>>,
     ) -> Result<Oid> {
         if self.marker != same_file::Handle::from_path(self.root.join(".situate"))? {
             return Err(invalid());
@@ -322,7 +322,7 @@ impl WorkspaceSnapshot {
         let previous = checkpoint.map(|(commit, _)| commit);
         let source = self.repo.odb()?;
         let target = repo.odb()?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if let Some(chats) = &self.chats {
             // Only reuse a completed checkpoint installed through this open
             // store, never a loose tree left behind by an interrupted write.
@@ -359,7 +359,7 @@ impl WorkspaceSnapshot {
         let id = git_storage::write_object(repo, ObjectType::Commit, &bytes)?;
         git_storage::sync_loose_objects(history)?;
         advance(repo, history, head, previous.map(|old| old.id()), id)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         installed.set(self.chats.as_ref().map(|chats| (id, chats.tree)));
         Ok(id)
     }

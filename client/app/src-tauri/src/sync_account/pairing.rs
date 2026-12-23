@@ -31,7 +31,7 @@ use super::{
     },
 };
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_vendor = "apple", test))]
 pub(crate) mod actor;
 mod admission;
 mod cancellation;
@@ -132,11 +132,11 @@ struct Selection {
     email: String,
     target: PairingTarget,
     key_vault: Arc<dyn Vault>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     dispatch: Option<WorkspaceDispatch>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Clone)]
 struct WorkspaceDispatch {
     allowed: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -149,7 +149,7 @@ impl Selection {
             .client
             .records(&self.data, self.account_vault.clone(), &self.email)
             .map_err(|_| PairingError::Unavailable)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let records = match &self.dispatch {
             Some(dispatch) => records
                 .with_binding_lease(dispatch.lease.clone())
@@ -198,12 +198,12 @@ impl Service {
             email: email.to_owned(),
             target,
             key_vault: Arc::new(key_handoff::KEY_VAULT),
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             dispatch: None,
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn workspace_pairing(
         &self,
         data: &Path,
@@ -249,10 +249,10 @@ impl Service {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(super) struct WorkspacePairing(Selection);
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl WorkspacePairing {
     pub(super) async fn records(&self) -> Result<Records<'_>, PairingError> {
         self.0.records().await

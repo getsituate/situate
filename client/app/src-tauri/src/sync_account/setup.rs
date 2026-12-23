@@ -12,17 +12,46 @@ use situate_sync_protocol::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(in crate::sync_account) mod binding;
 pub(crate) mod creator;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[allow(
     dead_code,
     reason = "Some reconciliation details are not yet exposed by the workspace interface."
 )]
 pub(crate) mod exchange;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) mod product;
+
+#[cfg(all(feature = "native-smoke", target_os = "ios"))]
+pub(crate) fn check_ios_storage(
+    data: &std::path::Path,
+    location: &situate_core::workspaces::Location,
+    root: &std::path::Path,
+) -> std::io::Result<()> {
+    use binding::{BindingStore, Source};
+
+    if location.sync_root()? != root
+        || situate_core::workspaces::sync_destination(root)
+            .map_err(std::io::Error::other)?
+            .id
+            != location.id
+    {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    situate_core::sync_portable_inventory::capture_header(root)?;
+    situate_core::sync_portable_inventory::NewWorkspaceFolder::select(
+        root.parent().ok_or(std::io::ErrorKind::InvalidInput)?,
+        "Restored",
+    )?;
+    let staging = super::portable::staging_dir(data, "smoke-")?;
+    let store = BindingStore::new(staging.path(), &location.id, Source::read(root)?, [1; 32])?;
+    if store.load()?.is_some() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    staging.close()
+}
 
 pub(crate) struct SetupDraft {
     recovery: RecoveryKey,

@@ -145,7 +145,7 @@ impl LocalHttp {
             .timeout(Duration::from_secs(12))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn events(&self) -> RequestBuilder {
         self.build_request(Method::GET, "/v1/sync/events")
     }
@@ -308,7 +308,7 @@ mod tests {
         assert!(LocalHttp::from_handoff(url, Some("YWJjZA=="), namespace).is_none());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn only_the_event_stream_has_no_total_request_deadline() {
         let http = LocalHttp::test_plaintext(1234);

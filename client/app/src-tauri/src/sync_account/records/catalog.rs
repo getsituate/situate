@@ -4,7 +4,7 @@ use super::{RecordError, Records};
 
 impl Records<'_> {
     #[cfg_attr(
-        not(any(test, target_os = "macos")),
+        not(any(test, target_vendor = "apple")),
         expect(
             dead_code,
             reason = "Copy selection is not connected to the app interface."

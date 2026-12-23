@@ -1,11 +1,13 @@
 use super::*;
-use situate_core::{content::ContentStore, workspace_history::WorkspaceSnapshot};
+#[cfg(desktop)]
+use situate_core::content::ContentStore;
+use situate_core::workspace_history::WorkspaceSnapshot;
 use std::time::Duration;
 
 #[derive(PartialEq, Eq)]
 struct Stamp {
     capture: SyncCaptureStamp,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     notifications: u64,
 }
 
@@ -14,9 +16,9 @@ struct Checkpoints {
     requested: bool,
     pending: Option<Stamp>,
     completed: Option<Stamp>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     next_pack: Option<std::time::Instant>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     packing: Option<situate_core::content::HistoryPacking>,
 }
 
@@ -49,11 +51,11 @@ impl Checkpoints {
         let window = &session.0.window;
         let stamp = Stamp {
             capture: state.checkpoint_stamp(window, session, &blocked)?,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             notifications: session.0.local_changes.load(Ordering::Acquire),
         };
         if !self.ready(stamp) {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             if self.pending.is_none()
                 && let Some(idle) = &self.completed
                 && let Some(packing) = self.packing.as_ref().filter(|p| p.is_open())
@@ -74,7 +76,7 @@ impl Checkpoints {
             return Ok(());
         }
         let root = session.sync_capture_root()?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let snapshot = WorkspaceSnapshot::capture_known(
             &root,
             session.workspace_id(),
@@ -82,7 +84,7 @@ impl Checkpoints {
             session.chat_trees(),
         )
         .map_err(PrepareError::Content)?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let snapshot = capture(session, &root, data)?;
         let operations = state.try_sync_admission(window, session, blocked)?;
         let expected = self.pending.as_ref().ok_or(PrepareError::SourceChanged)?;
@@ -92,12 +94,12 @@ impl Checkpoints {
         {
             return Err(PrepareError::SourceChanged);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if expected.notifications != session.0.local_changes.load(Ordering::Acquire) {
             return Err(PrepareError::SourceChanged);
         }
         crate::files::with_capture_store(&session.0.files, &root, |store| {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             {
                 self.packing = Some(store.history_packing());
             }
@@ -105,7 +107,7 @@ impl Checkpoints {
         })?
         .map_err(PrepareError::Content)?;
         self.completed = self.pending.take();
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if self.requested {
             session.sync_change().notify_one();
         }
@@ -114,7 +116,7 @@ impl Checkpoints {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn pack_history(
     state: &Workspaces,
     session: &AuthorizationSession,
@@ -255,7 +257,7 @@ fn start_observer(
 }
 
 pub(super) fn start(app: &tauri::AppHandle, session: &Session) {
-    if session.location.kind != "path" || session.preparation.is_none() {
+    if !session.location.supports_sync() || session.preparation.is_none() {
         return;
     }
     let generation = Arc::downgrade(&session.operations);
@@ -306,14 +308,14 @@ fn capture(
     root: &Path,
     data: &Path,
 ) -> Result<WorkspaceSnapshot, PrepareError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let snapshot = WorkspaceSnapshot::capture_with_chats(
         root,
         session.workspace_id(),
         data,
         session.chat_trees(),
     );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     let snapshot = WorkspaceSnapshot::capture(root, session.workspace_id(), data);
     snapshot.map_err(PrepareError::Content)
 }
@@ -333,8 +335,9 @@ pub(super) fn closing(session: &AuthorizationSession, data: &Path) -> Result<(),
 
 // The editor has released its store, but the prepared workspace still owns the
 // installation. A failed checkpoint leaves the owner records for the next open.
+#[cfg(desktop)]
 pub(super) fn detached(app: &tauri::AppHandle, session: &Session) -> Result<(), PrepareError> {
-    if !session.files.detached.load(Ordering::Acquire) || session.location.kind != "path" {
+    if !session.files.detached.load(Ordering::Acquire) || !session.location.supports_sync() {
         return Ok(());
     }
     let data = app
@@ -344,6 +347,7 @@ pub(super) fn detached(app: &tauri::AppHandle, session: &Session) -> Result<(), 
     finish(&AuthorizationSession(session.clone()), &data)
 }
 
+#[cfg(desktop)]
 fn finish(session: &AuthorizationSession, data: &Path) -> Result<(), PrepareError> {
     let root = session.sync_capture_root()?;
     let marker = root.join(".situate");

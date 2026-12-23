@@ -51,6 +51,7 @@ import {
 } from "../diagnostics/incidents";
 import { analyticsPreference } from "../analytics/runtime";
 import UpdateSymbol from "../updates/UpdateSymbol.vue";
+import { supportsWorkspaceSync } from "../workspaces/api";
 import { useSyncPilot } from "../synchronization/pilot";
 import { workspaceSyncReplacement } from "../synchronization/replacement";
 import { readSyncSetting } from "../synchronization/settings-read";
@@ -226,8 +227,8 @@ function updateShortcutSearch(search: string) {
   });
 }
 const aiVisited = ref(false);
-const { enabled: syncEnabled } = useSyncPilot(
-  () => !props.mobile && !!props.workspaceScope,
+const { enabled: syncEnabled } = useSyncPilot(() =>
+  supportsWorkspaceSync(props.workspaceScope, props.mobile),
 );
 const replacementAvailable = ref(false);
 const linked = computed(
@@ -800,7 +801,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             </div>
             <div v-if="recoveryAvailable" class="sync-utility-list">
               <SyncPairingApprover
-                v-if="!mobile && workspaceName && linked"
+                v-if="workspaceName && linked"
                 :key="`pairing:${workspaceScope}`"
                 :scope="workspaceScope"
                 :workspace="workspaceName"
@@ -829,7 +830,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
                 </template>
               </SyncRecoveryKeySettings>
               <SyncRestartSettings
-                v-if="!mobile && linked"
+                v-if="linked"
                 ref="restart"
                 :key="`restart:${workspaceScope}`"
                 :scope="workspaceScope"
@@ -845,9 +846,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             </div>
             <SyncManagementSettings
               v-if="
-                !mobile &&
-                recoveryAvailable &&
-                sync?.exchange?.phase !== 'signInRequired'
+                recoveryAvailable && sync?.exchange?.phase !== 'signInRequired'
               "
               ref="management"
               :key="`management:${workspaceScope}:${sync?.exchange?.bindingId ?? ''}`"

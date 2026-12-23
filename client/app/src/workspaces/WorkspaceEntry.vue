@@ -92,7 +92,7 @@ const {
   enabled: pilotEnabled,
   available: syncAvailable,
   setEnabled: setPilotEnabled,
-} = useSyncPilot(() => !props.state.mobile);
+} = useSyncPilot();
 const restoreAvailable = ref(false);
 const restoring = ref(false);
 const management = ref<"account" | "copy">();
@@ -340,7 +340,7 @@ defineExpose({ back, focusOpenOrigin });
             {{ t("workspace.back") }}
           </SituateButton>
           <SituateIconButton
-            v-if="!state.mobile"
+            v-if="!state.mobile || syncAvailable"
             ref="appMenuTrigger"
             class="entry-app-menu"
             icon="more"
@@ -354,7 +354,7 @@ defineExpose({ back, focusOpenOrigin });
             @keydown.up.prevent="showAppMenu(true)"
           />
           <SituateMenu
-            v-if="!state.mobile"
+            v-if="!state.mobile || syncAvailable"
             :id="appMenuId"
             :open="appMenuOpen"
             :anchor="appMenuTrigger?.element"
@@ -363,7 +363,7 @@ defineExpose({ back, focusOpenOrigin });
             @close="closeAppMenu"
           >
             <SituateButton
-              v-if="analyticsPreference !== null"
+              v-if="!state.mobile && analyticsPreference !== null"
               variant="plain"
               type="button"
               role="menuitem"
@@ -409,6 +409,7 @@ defineExpose({ back, focusOpenOrigin });
               >{{ t("syncSetup.title") }}</SituateButton
             >
             <SituateButton
+              v-if="!state.mobile"
               variant="plain"
               type="button"
               :disabled="busy"

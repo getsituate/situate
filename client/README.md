@@ -29,7 +29,7 @@ The assistant can read public HTML, plain-text and Markdown pages, with bounded 
 - The workspace menu in the sidebar opens **Workspaces…** and offers **Close workspace**. Selecting an open workspace focuses its desktop window or switches the active mobile session without closing the previous one.
 - **Remove from list** only removes a remembered location. It neither deletes files nor closes an open session. Switching and startup restoration do not re-list a removed workspace; explicitly opening it through the chooser does.
 - Closing a workspace removes it from startup restoration but leaves it listed. Quitting preserves the restore set. Closing all workspaces returns to Workspaces. An inaccessible restored location stays available for Retry or Grant access; other accessible workspaces can still open.
-- The [macOS sync pilot](#macos-sync-pilot) is off by default. Local workspace history works without a service.
+- The [sync pilot](#sync-pilot) is off by default. Local workspace history works without a service.
 
 Creation proposes the OS Documents folder when available. On iOS, **Documents — Situate** means application-owned Documents, not a shared provider folder. Application-owned data can be removed when the app is uninstalled. Choose another location through the native folder chooser when appropriate; no cache or temporary directory is substituted if Documents is unavailable. iOS application Documents is also exposed through Files.
 
@@ -467,11 +467,11 @@ For an interactive provider test, finish both ordinary smoke launches first, the
 
 To make Usage analytics available in a macOS build, supply `SITUATE_POSTHOG_TOKEN` in the build environment. Use the public project token for the website's EU PostHog project, not a PostHog personal API key. GitHub macOS release builds require the repository variable `SITUATE_POSTHOG_TOKEN` and stop if it is missing or blank. Local builds without the token do not offer analytics. In configured builds, sharing is on by default and can be switched off under Usage analytics. Use an isolated test project for live development checks.
 
-## macOS sync pilot
+## Sync pilot
 
-In the macOS direct release, open **Application actions → Experimental Features → Enable on this device** in the workspace chooser. Signing in does not upload a workspace. Choose **Settings → Synchronization → Set up synchronization** in each workspace you want to sync. Follow the [sync guide](app/src/user-guide/content/articles/synchronize-a-workspace.adoc) to save the recovery key and connect another Mac.
+In macOS direct releases and the internal iOS TestFlight beta, open **Application actions → Experimental Features → Enable on this device** in the workspace chooser. Signing in does not upload a workspace. Choose **Settings → Synchronization → Set up synchronization** in each workspace you want to sync. Follow the [sync guide](app/src/user-guide/content/articles/synchronize-a-workspace.adoc) to save the recovery key and connect another device. On iOS, use a folder in Situate’s Documents directory and keep the app in the foreground until transfers finish.
 
-For direct builds, set `SITUATE_SYNC_SERVICE_NAMESPACE` in the build environment. In GitHub Actions, set it as a variable in the `macos-release` environment. Obtain the 64 lowercase hexadecimal digits from the [verified deployment journal](../infrastructure/backend/README.md#test-the-private-connection). This public identifier binds the client to the existing store. Keep it unchanged across releases and host replacements.
+For macOS direct builds and TestFlight archives, set `SITUATE_SYNC_SERVICE_NAMESPACE` in the build environment. In GitHub Actions, set it as a variable in the `macos-release` environment. Obtain the 64 lowercase hexadecimal digits from the [verified deployment journal](../infrastructure/backend/README.md#test-the-private-connection). This public identifier binds the client to the existing store. Keep it unchanged across releases and host replacements.
 
 The app only connects to `https://sync.getsituate.com` for synchronization. Runtime environment variables cannot change the destination or namespace. Development builds and local test packages do not enable the hosted service.
 

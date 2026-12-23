@@ -203,6 +203,33 @@ describe("workspace restore", () => {
     expect(view.text()).toContain("/Documents/Notes");
   });
 
+  it.each([
+    ["ios-documents:", "ios-documents:Archive"],
+    ["ios-documents:Notes", "ios-documents:Notes/Archive"],
+  ])(
+    "confirms a container-relative download under %s",
+    async (id, destination) => {
+      native
+        .mockResolvedValueOnce({ kind: "access", unlocked: true })
+        .mockResolvedValueOnce({ ...folder, id });
+      const view = restore();
+      await flushPromises();
+      await view.get("input").setValue("Archive");
+      native.mockResolvedValueOnce({ kind: "opened" });
+      await click("Download and open");
+      expect(native).toHaveBeenLastCalledWith("sync_restore", {
+        request: {
+          action: "download",
+          email,
+          selected,
+          parent: id,
+          name: "Archive",
+          destination,
+        },
+      });
+    },
+  );
+
   it("preserves the destination after cancellation or failure and opens only on confirmed download", async () => {
     native
       .mockResolvedValueOnce({ kind: "access", unlocked: true })

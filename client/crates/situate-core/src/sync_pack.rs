@@ -55,7 +55,7 @@ pub(crate) const NETWORK_PREFLIGHT_CAPS: PackPreflightLimits = PackPreflightLimi
     inflated_bytes: 256 * 1024 * 1024,
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn clamp_network_limits(limits: PackPreflightLimits) -> PackPreflightLimits {
     PackPreflightLimits {
         pack_bytes: limits.pack_bytes.min(NETWORK_PREFLIGHT_CAPS.pack_bytes),
@@ -126,7 +126,7 @@ pub(crate) fn export_staging(
     .map(same_file::Handle::from_path)
     .collect::<io::Result<Vec<_>>>()?;
     // Compare directory identities so case aliases cannot bypass the check.
-    for ancestor in staging.ancestors() {
+    for ancestor in crate::durable_storage::storage_ancestors(&staging)? {
         if protected.contains(&same_file::Handle::from_path(ancestor)?) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { buildIosBetaArchive } from "../client/scripts/ios-release-archive.mjs";
+import {
+  buildIosBetaArchive,
+  iosSyncNamespace,
+} from "../client/scripts/ios-release-archive.mjs";
 import {
   exportVerifiedIosBeta,
   withIosDistributionSigning,
@@ -94,6 +97,7 @@ const environment = Object.fromEntries(
   ),
 );
 Object.assign(environment, releaseBuildEnvironment(manifest, catalogFile));
+environment.SITUATE_SYNC_SERVICE_NAMESPACE = iosSyncNamespace(env);
 const signal = AbortSignal.timeout(35 * 60_000);
 const build = { client, kit, version, build: buildNumber, environment, signal };
 mkdirSync(candidate, { mode: 0o700 });

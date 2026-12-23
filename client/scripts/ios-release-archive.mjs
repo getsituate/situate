@@ -110,6 +110,16 @@ export async function verifyIosBetaBundle(
   return worker;
 }
 
+export function iosSyncNamespace(environment) {
+  const value = environment.SITUATE_SYNC_SERVICE_NAMESPACE;
+  assert.match(
+    value ?? "",
+    /^[0-9a-f]{64}$/u,
+    "Invalid SITUATE_SYNC_SERVICE_NAMESPACE",
+  );
+  return value;
+}
+
 export async function buildIosBetaArchive({
   client,
   kit,
@@ -126,6 +136,7 @@ export async function buildIosBetaArchive({
     device: true,
   });
   env.SITUATE_IOS_SHELL_BETA = "app-store-connect";
+  env.SITUATE_SYNC_SERVICE_NAMESPACE = iosSyncNamespace(environment);
   const unlock = acquireIosProject(paths.root, "ios-release-archive");
   const archive = join(paths.apple, "build", "situate-client_iOS.xcarchive");
   const options = { cwd: paths.app, env, signal };
@@ -164,6 +175,7 @@ export async function buildIosBetaArchive({
     const bound = distribution.replace(phase, (_, indent, command) => {
       const bindings = [
         "SITUATE_IOS_SHELL_BETA",
+        "SITUATE_SYNC_SERVICE_NAMESPACE",
         "SITUATE_RELEASE_VERSION",
         "SITUATE_RELEASE_HISTORY_FILE",
         "SITUATE_RELEASE_HISTORY_SHA256",

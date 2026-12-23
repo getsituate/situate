@@ -9,9 +9,9 @@ use situate_sync_protocol::AuthenticatedPack;
 
 use super::{PackObjectKind, PackPreflightLimits};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod macos;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(super) use macos::decode_ranges;
 
 /// Private, unnamed staging for an ordinary Git pack. Pack framing, inflation
@@ -21,7 +21,7 @@ pub struct DecodedPack {
     file: File,
     objects: Vec<ObjectRecord>,
     inflated_bytes: u64,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     _slot: std::sync::Arc<macos::Slot>,
 }
 
@@ -108,11 +108,11 @@ pub fn decode_authenticated_pack(
     limits: PackPreflightLimits,
     private_staging: &Path,
 ) -> io::Result<DecodedPack> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         macos::decode_one(pack, limits, private_staging)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (pack, limits, private_staging);
         Err(io::Error::new(

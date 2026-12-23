@@ -23,7 +23,7 @@ use crate::sync_account::{
     recovery::{PinnedMemberLog, RecoveryError, verify_publication_log},
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[allow(
     dead_code,
     reason = "Native restart preparation owns staged first publications."

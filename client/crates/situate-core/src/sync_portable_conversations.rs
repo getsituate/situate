@@ -15,18 +15,18 @@ use std::{
 const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 
 mod addition;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod continuation;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod git_change;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub use git_change::ChatChange;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod fork;
 pub use addition::{ConversationAddition, confirm_conversation_addition};
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub use fork::ConversationFork;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub use stream::git_tree::incremental::{ChatSnapshot, ChatTrees};
 pub use stream::git_tree::{read_git_tree, write_git_tree};
 
@@ -79,7 +79,7 @@ impl StagedConversations {
         self.0.path()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn defer_cleanup(&mut self) {
         self.0.disable_cleanup(true);
     }
@@ -128,7 +128,7 @@ pub fn reconstruct_stream(
 
 fn fresh_stage(private_staging: &Path) -> io::Result<StagedConversations> {
     let parent = private_staging.canonicalize()?;
-    for ancestor in parent.ancestors() {
+    for ancestor in crate::durable_storage::storage_ancestors(&parent)? {
         match ancestor.join(".situate").symlink_metadata() {
             Ok(_) => {
                 return Err(io::Error::new(

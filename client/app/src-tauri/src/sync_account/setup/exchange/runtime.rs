@@ -356,6 +356,7 @@ impl Sessions {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn observe_wake(app: &AppHandle) -> impl Drop + use<> {
     use objc2::{rc::Retained, runtime::ProtocolObject};
     use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -400,7 +401,7 @@ pub(crate) fn preference_changed(app: &AppHandle, enabled: bool) {
     reset_streams(app);
 }
 
-fn reset_streams(app: &AppHandle) {
+pub(crate) fn reset_streams(app: &AppHandle) {
     if let Some(service) = app.try_state::<Service>()
         && let Some(client) = &service.client
     {
@@ -519,7 +520,12 @@ fn ensure<R: Runtime>(
     if !crate::sync_pilot::preference(&data, None).map_err(|_| "native.unavailable")? {
         return Ok(None);
     }
-    let authorization = workspaces::authorization_session(app, window, scope)?;
+    let authorization = if cfg!(target_os = "ios") && refresh {
+        // Startup can reopen several workspaces before their workers run.
+        workspaces::storage_authorization_session(app, window, scope)?
+    } else {
+        workspaces::authorization_session(app, window, scope)?
+    };
     if !refresh
         && let Some(task) = sessions
             .tasks
@@ -962,7 +968,7 @@ async fn wait_for_cycle(
         _ = request.notified() => Wake::Local,
         _ = checkpoint.notified(), if matches!(phase, Some(Phase::Quiet | Phase::Checking)) => Wake::Local,
         Some(()) = async { events?.changed().await.ok() }, if phase == Some(Phase::Quiet) => {
-            #[cfg(feature = "native-smoke")]
+            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
             crate::native_smoke::sync::returning_trace("sync-returning-exchange-event");
             Wake::Timer
         },
@@ -1185,7 +1191,7 @@ async fn cycle<R: Runtime>(
             )
             .await
             .map_err(|error| {
-                #[cfg(feature = "native-smoke")]
+                #[cfg(all(feature = "native-smoke", target_os = "macos"))]
                 trace_returning_exchange_error(&error);
                 Outcome {
                     reason: access_reason(&error),
@@ -1334,7 +1340,7 @@ fn contact<'a, R: Runtime>(
         .map_err(|_| (Phase::Unavailable, Failure::new("sync_session", "io")))
 }
 
-#[cfg(feature = "native-smoke")]
+#[cfg(all(feature = "native-smoke", target_os = "macos"))]
 fn trace_returning_exchange_error(error: &ExchangeError) {
     let stage = match error {
         _ if classify(error) == Phase::LocalStorageFull => "sync-returning-exchange-storage-full",

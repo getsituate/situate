@@ -26,7 +26,7 @@ use super::{
     recovery::RecoveryError,
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod cache;
 
 #[derive(Debug)]
@@ -63,16 +63,16 @@ impl From<AssemblyError> for DownloadError {
 pub(crate) struct StagedRevision {
     pub(super) scope: Scope,
     pub(super) checkpoint: LogPin,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) pin: Pin,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) head: situate_sync_protocol::Head,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) git_targets: Vec<[u8; 20]>,
     pub(super) manifest: Manifest,
     pub(super) packs: Vec<AuthenticatedPack>,
     pub(super) _staging: Arc<tempfile::TempDir>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) lease: Option<DownloadLease>,
 }
 
@@ -125,7 +125,7 @@ impl Protection {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(super) async fn release(records: &Records<'_>, lease: Option<DownloadLease>) {
     if let Some(lease) = lease {
         let _ = tokio::time::timeout(
@@ -209,7 +209,7 @@ pub(super) enum DownloadPurpose {
     NewFolder {
         max_staged_bytes: u64,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Exchange,
 }
 
@@ -217,9 +217,9 @@ struct DownloadStage {
     protection: Protection,
     budget: u64,
     staging: Arc<tempfile::TempDir>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     cache: Option<Arc<cache::UnitCache>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     purpose: DownloadPurpose,
 }
 
@@ -234,7 +234,7 @@ impl DownloadStage {
         let protection =
             Protection::acquire(records, *log.scope(), inventory.manifest().revision).await?;
         let data = data.to_owned();
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let cache = {
             let data = data.clone();
             records
@@ -253,13 +253,13 @@ impl DownloadStage {
                 DownloadPurpose::NewFolder { max_staged_bytes } => {
                     max_staged_bytes.min(MAX_STAGED_BYTES)
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(target_vendor = "apple")]
                 DownloadPurpose::Exchange => MAX_STAGED_BYTES,
             },
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             purpose,
             staging,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             cache,
         })
     }
@@ -282,7 +282,7 @@ impl DownloadStage {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(super) async fn stage_git_packs(
     records: &Records<'_>,
     data: &Path,
@@ -311,19 +311,19 @@ pub(in crate::sync_account) async fn stage_inventory(
     Ok(StagedRevision {
         scope: *log.scope(),
         checkpoint: LogPin { counter, hash },
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         pin: _pin,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         head: log
             .head()
             .ok_or(DownloadError::IncompleteInventory)?
             .clone(),
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         git_targets: log.git_targets().to_vec(),
         manifest: manifest.clone(),
         packs,
         _staging: stage.staging,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         lease: Some(stage.protection.lease),
     })
 }
@@ -336,14 +336,14 @@ async fn assemble(
 ) -> Result<AssembledPayload, DownloadError> {
     let directory = Arc::clone(&stage.staging);
     let epoch = log.record().epoch;
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let cache = stage.cache.as_ref();
     let mut assembly = records
         .prepare_selected(move || plan.begin(directory.path()))
         .await??;
     while let Some(&reference) = assembly.next_unit() {
         stage.protection.renew(records).await?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if let Some(cache) = cache.filter(|_| {
             matches!(stage.purpose, DownloadPurpose::NewFolder { .. })
                 || assembly.next_reuses_unit()
@@ -368,12 +368,12 @@ async fn assemble(
                 }
                 _ => error.into(),
             })?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let cache = cache.cloned();
         assembly = records
             .prepare_selected(move || {
                 let joined = assembly.append(&sealed)?;
-                #[cfg(target_os = "macos")]
+                #[cfg(target_vendor = "apple")]
                 if let Some(cache) = cache {
                     let _ = cache.remember(reference, &sealed);
                 }

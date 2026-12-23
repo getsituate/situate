@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, useTemplateRef } from "vue";
-import { localizeError, t } from "@situate/localization";
+import { localizeError, localizeProvidedText, t } from "@situate/localization";
 import {
   SituateButton,
   SituateDisclosure,
@@ -75,9 +75,16 @@ function copyName(copy: string) {
     ? initialCopy.name
     : workspaceLabel(copy, catalog.value ?? undefined);
 }
+const parentDisplay = computed(() => {
+  const folder = parent.value;
+  if (!folder) return "";
+  return folder.id.startsWith("ios-documents:")
+    ? localizeProvidedText(folder.display)
+    : folder.display;
+});
 const path = computed(() =>
   parent.value && name.value && !nameError(name.value)
-    ? `${parent.value.display.replace(/\/$/u, "")}/${name.value}`
+    ? `${parentDisplay.value.replace(/\/$/u, "")}/${name.value}`
     : "",
 );
 
@@ -225,7 +232,11 @@ async function download() {
       selected: selected.value,
       parent: parent.value.id,
       name: name.value,
-      destination: path.value,
+      destination: parent.value.id.startsWith("ios-documents:")
+        ? parent.value.id +
+          (parent.value.id === "ios-documents:" ? "" : "/") +
+          name.value
+        : path.value,
     });
     if (reply.kind !== "opened") throw new Error();
     emit("opened");
@@ -434,7 +445,7 @@ defineExpose({ back });
         <div>
           <strong>{{ t("syncRestore.saveIn") }}</strong>
           <p v-if="parent" data-localization-content="user">
-            {{ parent.display }}
+            {{ parentDisplay }}
           </p>
         </div>
         <SituateButton

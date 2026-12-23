@@ -1,10 +1,10 @@
-#[cfg(any(desktop, test))]
+#[cfg(any(desktop, target_os = "ios", test))]
 use std::{fs, io, io::Write, path::Path};
 
-#[cfg(any(desktop, test))]
+#[cfg(any(desktop, target_os = "ios", test))]
 const RECORD: &str = "sync-pilot-v1.json";
 
-#[cfg(any(desktop, test))]
+#[cfg(any(desktop, target_os = "ios", test))]
 pub(crate) fn preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
     if !available() {
         return Ok(false);
@@ -12,7 +12,7 @@ pub(crate) fn preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
     stored_preference(dir, update)
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(any(desktop, target_os = "ios", test))]
 fn stored_preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
     let path = dir.join(RECORD);
     let saved = match fs::read(&path) {
@@ -40,7 +40,7 @@ fn stored_preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
     Ok(enabled)
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(any(desktop, target_os = "ios", test))]
 pub(crate) fn available() -> bool {
     #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     return crate::native_smoke::sync::active();
@@ -53,7 +53,7 @@ pub(crate) async fn sync_pilot_preference(
     app: tauri::AppHandle,
     enabled: Option<bool>,
 ) -> Result<Option<bool>, &'static str> {
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     {
         use tauri::{Emitter, Manager};
         if !available() {
@@ -68,13 +68,13 @@ pub(crate) async fn sync_pilot_preference(
             .map_err(|_| error)?
             .map_err(|_| error)?;
         if enabled.is_some() {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             crate::sync_account::setup::exchange::runtime::preference_changed(&app, saved);
             let _ = app.emit("sync-pilot-preference-changed", saved);
         }
         Ok(Some(saved))
     }
-    #[cfg(not(desktop))]
+    #[cfg(not(any(desktop, target_os = "ios")))]
     {
         let _ = (app, enabled);
         Ok(None)
@@ -99,7 +99,7 @@ mod tests {
         assert!(!preference(temp.path(), None).unwrap());
     }
 
-    #[cfg(all(desktop, not(hosted_sync)))]
+    #[cfg(all(any(desktop, target_os = "ios"), not(hosted_sync)))]
     #[test]
     fn normal_startup_ignores_saved_opt_in_and_cannot_enable_sync() {
         let temp = tempfile::tempdir().unwrap();

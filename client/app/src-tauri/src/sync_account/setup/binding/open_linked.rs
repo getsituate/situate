@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::sync_account::portable::private_data_root;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 use situate_core::sync_pin::Pin;
 
 mod local_use;
@@ -104,12 +104,12 @@ impl OpenLinkedBinding {
         matches!(self.candidate.binding.origin, Origin::Creator { .. })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(in crate::sync_account::setup) fn workspace_path(&self) -> &Path {
         &self.candidate.workspace
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(in crate::sync_account::setup) fn pin_scope(&self) -> PinScope {
         PinScope {
             binding: self.id(),
@@ -120,7 +120,7 @@ impl OpenLinkedBinding {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(in crate::sync_account::setup) fn replace_after_restart(&self, pin: Pin) -> io::Result<()> {
         let old = self.pin_scope();
         if pin.scope.binding == old.binding

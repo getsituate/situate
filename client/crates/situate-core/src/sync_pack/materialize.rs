@@ -5,7 +5,7 @@ use std::{
 
 use super::DecodedPack;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod macos;
 
 /// A private bare repository with verified ordinary Git objects and no populated
@@ -13,9 +13,9 @@ mod macos;
 /// be used as a live repository or retained independently of this handle.
 pub struct MaterializedPack {
     path: PathBuf,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     stage: macos::Stage,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     basis: Box<macos::Basis>,
 }
 
@@ -30,20 +30,20 @@ impl MaterializedPack {
         limits: super::PackPreflightLimits,
         private: &Path,
     ) -> io::Result<Self> {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             let mut stage = macos::empty(private, super::WORKSPACE_STORAGE_BYTES)?;
             stage.extend_ranges(packs, roots, limits)?;
             Ok(stage)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         {
             let _ = (packs, roots, limits, private);
             Err(io::ErrorKind::Unsupported.into())
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn extend_ranges(
         &mut self,
         packs: Vec<situate_sync_protocol::AuthenticatedPack>,
@@ -53,17 +53,17 @@ impl MaterializedPack {
         self.basis.receive_ranges(&self.stage, packs, roots, limits)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn check_workspace(&self) -> io::Result<()> {
         self.basis.check_workspace(&self.stage)
     }
 
     pub(super) fn verified_graph(&self) -> io::Result<&super::graph::VerifiedGraph> {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             Ok(&self.basis.graph)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         {
             Err(io::ErrorKind::Unsupported.into())
         }
@@ -91,11 +91,11 @@ pub fn materialize_decoded_pack(
     roots: &[[u8; 20]],
     private_staging: &Path,
 ) -> io::Result<MaterializedPack> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         macos::materialize(pack, roots, private_staging)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (pack, roots, private_staging);
         Err(io::Error::new(

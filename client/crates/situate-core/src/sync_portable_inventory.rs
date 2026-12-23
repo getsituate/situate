@@ -21,11 +21,11 @@ use std::{
 mod settings;
 pub use settings::{ReadMerge, WorkspaceSettingsChange, confirm_settings, header_digests};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod assembly;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) use assembly::is_private_stage;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub use assembly::{
     CompleteWorkspace, InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder,
     WorkspaceReservation,
@@ -260,7 +260,7 @@ pub fn read_git_tree(repo: &git2::Repository, id: git2::Oid) -> io::Result<Vec<u
 #[derive(Debug)]
 pub struct StagedWorkspaceHeader {
     tree: tempfile::TempDir,
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, target_vendor = "apple"))]
     marker: Dir,
 }
 
@@ -269,12 +269,12 @@ impl StagedWorkspaceHeader {
         self.tree.path()
     }
 
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, target_vendor = "apple"))]
     pub fn workspace_identity(&self) -> io::Result<String> {
         WorkspaceHeader::read(&self.marker)?.validate(None)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn language(&self) -> io::Result<localization::Language> {
         let header = WorkspaceHeader::read(&self.marker)?;
         let defaults = localization::Preferences::initial("en", None, None, None);
@@ -295,7 +295,7 @@ fn decode_header(bytes: &[u8], recipient_app: &str) -> io::Result<(WorkspaceHead
     Ok((header, scope))
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_vendor = "apple"))]
 pub fn validate_header_identity(bytes: &[u8], recipient_app: &str) -> io::Result<String> {
     decode_header(bytes, recipient_app).map(|(_, scope)| scope)
 }
@@ -346,7 +346,7 @@ pub fn stage_header(
     durable_storage::sync_directory(&root)?;
     Ok(StagedWorkspaceHeader {
         tree: stage,
-        #[cfg(any(test, target_os = "macos"))]
+        #[cfg(any(test, target_vendor = "apple"))]
         marker,
     })
 }
@@ -471,7 +471,7 @@ pub fn reconstruct(
 
 fn create_stage(private_staging: &Path) -> io::Result<tempfile::TempDir> {
     let parent = private_staging.canonicalize()?;
-    for ancestor in parent.ancestors() {
+    for ancestor in crate::durable_storage::storage_ancestors(&parent)? {
         match ancestor.join(MARKER).symlink_metadata() {
             Ok(_) => return Err(invalid("Portable staging must be outside workspaces")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

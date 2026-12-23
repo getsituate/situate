@@ -562,6 +562,13 @@ pub(crate) async fn mobile_smoke_prepare(
         crate::workspaces::with_current(&app, window.label(), &scope, |location| {
             let root = owned_workspace(&app, location, &workspace_name(run))?;
             verify_migration(&root, &Storage::open(&root, &scope)?)?;
+            let vault = crate::device_secret::Store::new("dev.situate.smoke.sync", "Sync smoke");
+            if vault.get(&run.id) != Err(crate::device_secret::Error::Missing) {
+                return Err("Cannot query the isolated iOS sync keychain".into());
+            }
+            let data = app.path().app_local_data_dir().map_err(|_| INVALID)?;
+            crate::sync_account::setup::check_ios_storage(&data, location, &root)
+                .map_err(|_| "Cannot reopen iOS sync storage in the app container")?;
             crate::ai::e2e::configure(&app, location, "gpt-4.1-mini", &run.token, run.phase == "exercise")?;
             if run.phase == "exercise" {
                 use situate_core::plugins::{publication, runtime, sources};

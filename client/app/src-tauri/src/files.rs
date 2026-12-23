@@ -7,7 +7,7 @@ pub mod smoke;
 mod tests;
 
 use crate::external_links::web_url as remote_url;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 use crate::sync_account::upload::PrepareError;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -39,11 +39,11 @@ pub struct Session {
     inner: Mutex<ContentSession>,
     pub detached: AtomicBool,
     pub close_ready: AtomicBool,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) sync_dirty: tokio::sync::Notify,
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) checkpoint: Arc<tokio::sync::Notify>,
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) foreground: Arc<tokio::sync::Notify>,
 }
 #[derive(Default)]
@@ -379,14 +379,14 @@ async fn execute_request(
             crate::diagnostics::smoke::FileStage::DispatchQueue,
             queued.elapsed(),
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let persisted = request.operation.writes_content() && request.operation != Operation::Stage;
         let result = (|| {
             let operation = request.operation;
             let value = dispatch(&app, window.label(), request, authorization.as_ref())?;
             replies::Reply::validate(&operation, value)
         })();
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if persisted
             && matches!(
                 &result,
@@ -1513,7 +1513,7 @@ pub(crate) fn process_reply(
     )
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) fn with_capture_store<T>(
     session: &Session,
     root: &Path,
@@ -1548,7 +1548,7 @@ pub(crate) fn with_capture_store<T>(
     Ok(capture(&store))
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) fn record_observation(
     session: &Session,
     root: &Path,
@@ -1580,7 +1580,7 @@ pub(crate) fn record_observation(
     Ok(changed)
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) fn with_close_capture<T>(
     session: &Session,
     root: &Path,
@@ -1606,13 +1606,13 @@ pub(crate) fn with_close_capture<T>(
 }
 
 #[derive(PartialEq, Eq)]
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) struct FileCaptureStamp {
     revision: u64,
     pub(crate) pending_paths: HashSet<String>,
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) fn sync_capture_stamp(session: &Session) -> Result<FileCaptureStamp, PrepareError> {
     let content = active_sync_content(session)?;
     Ok(FileCaptureStamp {
@@ -1621,7 +1621,7 @@ pub(crate) fn sync_capture_stamp(session: &Session) -> Result<FileCaptureStamp, 
     })
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 fn active_sync_content(
     session: &Session,
 ) -> Result<std::sync::MutexGuard<'_, ContentSession>, PrepareError> {
@@ -1636,7 +1636,7 @@ fn active_sync_content(
     Ok(content)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn with_sync_writer<T>(
     session: &Session,
     root: &Path,

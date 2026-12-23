@@ -20,7 +20,7 @@ mod theme_selection;
 
 mod conversation_projection;
 mod device_locale;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 mod device_secret;
 mod diagnostic_incidents;
 mod diagnostics;
@@ -169,15 +169,15 @@ macro_rules! application_handler {
             crate::sync_account::management_ipc::workspace_sync_management,
             crate::sync_account::chooser_management_ipc::sync_chooser_management,
             crate::sync_account::replacement_ipc::workspace_sync_replacement,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             crate::sync_account::setup::exchange::runtime::workspace_sync_runtime,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             crate::sync_account::reconnect_ipc::workspace_sync_reconnect,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_offer,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_compare,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_choose_source,
             crate::workspaces::workspace_snapshot,
             crate::workspace_preparation::workspace_migrating,
@@ -271,7 +271,7 @@ pub fn run() {
     let builder = builder.plugin(display_division::init());
     #[cfg(any(target_os = "macos", windows))]
     let builder = builder.manage(window_placement::LastFocused::default());
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let builder = builder
         .manage(sync_account::setup::product::Sessions::default())
         .manage(sync_account::management_ipc::Sessions::default())
@@ -309,11 +309,15 @@ pub fn run() {
             if let tauri::WindowEvent::Focused(focused) = event {
                 updates::focus_changed(window, *focused);
             }
+            #[cfg(target_os = "ios")]
+            if matches!(event, tauri::WindowEvent::Resumed) {
+                sync_account::setup::exchange::runtime::reset_streams(window.app_handle());
+            }
             workspaces::window_event(window, event);
             #[cfg(any(target_os = "macos", windows))]
             window_placement::window_event(window, event);
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                #[cfg(target_os = "macos")]
+                #[cfg(target_vendor = "apple")]
                 window
                     .app_handle()
                     .state::<sync_account::pairing_ipc::Sessions>()
@@ -343,7 +347,7 @@ pub fn run() {
         .manage(sync_account::Service::capture())
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
-                #[cfg(target_os = "macos")]
+                #[cfg(target_vendor = "apple")]
                 webview
                     .app_handle()
                     .state::<sync_account::pairing_ipc::Sessions>()
@@ -375,7 +379,7 @@ pub fn run() {
                 document_thumbnails::setup(app.handle());
                 dictation::setup(app.handle());
                 ai::setup_model_metadata(app.handle());
-                #[cfg(desktop)]
+                #[cfg(any(desktop, target_os = "ios"))]
                 sync_account::resume_sign_outs(app.handle());
                 workspaces::setup(app.handle())?;
                 plugin_scheduling::start(app.handle().clone());

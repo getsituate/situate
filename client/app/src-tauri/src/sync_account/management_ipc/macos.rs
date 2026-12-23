@@ -133,13 +133,15 @@ pub(super) async fn dispatch<R: tauri::Runtime>(
     let binding =
         workspaces::with_authorization_session(&app, window, &authorization, |location| {
             authorization.check_sync_capture_open()?;
-            if location.kind != "path" {
+            if !location.supports_sync() {
                 return Ok(Err(io::ErrorKind::NotFound.into()));
             }
             Ok(OpenLinkedBinding::load(
                 &data,
                 &location.id,
-                Path::new(&location.handle),
+                &location
+                    .sync_root()
+                    .map_err(|_| "native.workspace.folder.accessFailed")?,
                 http.service_namespace(),
             ))
         })

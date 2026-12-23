@@ -11,7 +11,7 @@ pub(crate) struct Owner {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 #[serde(
     tag = "action",
     rename_all = "camelCase",
@@ -40,7 +40,7 @@ pub(crate) enum Request {
     },
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Serialize)]
 #[serde(
     tag = "kind",
@@ -65,9 +65,9 @@ pub(crate) enum CatalogReply {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum Reply {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Account(CatalogReply),
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Management(management::Reply),
 }
 
@@ -76,7 +76,7 @@ pub(crate) async fn sync_chooser_management(
     webview: tauri::Webview,
     request: Request,
 ) -> Result<Reply, management::Failure> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         use tauri::Manager;
         let app = webview.app_handle().clone();
@@ -88,14 +88,14 @@ pub(crate) async fn sync_chooser_management(
         .await
         .map_err(|_| management::Failure::Storage)?
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (webview, request);
         Err(management::Failure::Unavailable)
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod macos;
 
 #[cfg(test)]

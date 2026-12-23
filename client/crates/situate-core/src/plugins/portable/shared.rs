@@ -133,7 +133,7 @@ pub fn migrate_workspace_history(root: &Path) -> io::Result<()> {
     import(&open_workspace_marker(root)?, &root.join(".situate"), true)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn import_workspace_sources(marker: &Dir, path: &Path) -> io::Result<()> {
     import(marker, path, false)
 }

@@ -479,7 +479,7 @@ pub fn forget_window(app: &tauri::AppHandle, window: &str) {
     });
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn application_event<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     mut event: EventInput,

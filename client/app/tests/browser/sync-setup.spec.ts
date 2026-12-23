@@ -1,7 +1,13 @@
 import type { Page } from "@playwright/test";
 import type { ExchangeStatus } from "../../src/synchronization/exchange-status";
 import { expect, test } from "./test";
-import { garden, shellState, workspaceFixture } from "./workspace-fixture";
+import {
+  garden,
+  iosGarden,
+  iosShellState,
+  shellState,
+  workspaceFixture,
+} from "./workspace-fixture";
 
 type UploadOutcome = boolean | "fileHistoryUnavailable" | "snapshotTooLarge";
 
@@ -196,6 +202,41 @@ async function closes(page: Page) {
       )
       .map(({ args }) => args.closeWithPendingSync ?? false),
   );
+}
+
+for (const local of [true, false]) {
+  test(`iOS sync setup is ${local ? "available in Documents" : "hidden in a provider folder"}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const workspace = local ? iosGarden : { ...iosGarden, id: "ios:external" };
+    await workspaceFixture(page, {
+      ...iosShellState,
+      known: [workspace],
+      open: [workspace],
+      current: workspace,
+    });
+    await page.addInitScript(() => {
+      Reflect.set(window, "__syncPilotPreference", () => true);
+      Reflect.set(window, "__syncSetupInvoke", () => ({
+        kind: "status",
+        status: "local",
+      }));
+    });
+    await page.goto("/");
+    await button(page, "Open navigation").click();
+    await button(page, "Settings").click();
+    await expect(
+      page.getByRole("navigation", { name: "Settings categories" }),
+    ).toBeVisible();
+    if (local) {
+      await button(page, "Synchronization").click();
+      await expect(button(page, "Set up synchronization")).toBeVisible();
+    } else {
+      await expect(button(page, "Synchronization")).toHaveCount(0);
+      expect(await actions(page)).toEqual([]);
+    }
+  });
 }
 
 for (const outcome of ["available", "closed", "busy"] as const) {

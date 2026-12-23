@@ -23,7 +23,7 @@ use crate::sync_account::{
     reservation::ReservationOwner,
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 use crate::{
     device_secret::Store,
     sync_account::{Service, client::VAULT},
@@ -31,7 +31,7 @@ use crate::{
 
 use super::{ConfirmedSetup, SetupDraft};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 const DEVICE_VAULT: Store = Store::new(
     "dev.situate.sync-creator-device.local.v1",
     "Situate synchronization device key",
@@ -134,7 +134,7 @@ impl From<situate_sync_protocol::Error> for GenesisError {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl Service {
     /// Generates keys only for a reserved binding without a pending mutation or completed genesis.
     pub(crate) async fn prepare_creator_setup(
@@ -536,7 +536,7 @@ pub(in crate::sync_account) struct CreatorDeviceKeys {
 
 /// The verified creator pin identifies the initial device slots. A later content
 /// epoch does not identify those slots. The caller must check the verified roster.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[allow(dead_code, reason = "Pairing is not connected to workspace setup.")]
 pub(in crate::sync_account) fn lookup_creator_device_keys(
     pin: &Pin,

@@ -196,7 +196,7 @@ pub(super) async fn resume(
 }
 
 impl PairingTarget {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(in crate::sync_account) async fn lookup_admission(
         self,
         records: &Records<'_>,

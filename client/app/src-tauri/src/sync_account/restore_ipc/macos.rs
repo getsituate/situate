@@ -219,6 +219,12 @@ pub(super) async fn restore(
             let target = target(service, selected)?;
             let parent = sync_restore_parent(&app, &parent)?;
             let target_folder = confirm_destination(&parent, &name, &destination)?;
+            #[cfg(target_os = "ios")]
+            let destination = parent
+                .join(&name)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "syncRestore.destinationChanged")?;
             let records = state
                 .records(&data, &email)
                 .map_err(|_| FAILED)?
@@ -414,7 +420,12 @@ fn confirm_destination(
     confirmed: &str,
 ) -> Result<NewWorkspaceFolder, &'static str> {
     let changed = "syncRestore.destinationChanged";
-    if parent.join(name).as_os_str() != confirmed {
+    #[cfg(target_os = "ios")]
+    let matches = situate_core::workspaces::sync_destination(&parent.join(name))
+        .is_ok_and(|location| location.id == confirmed);
+    #[cfg(not(target_os = "ios"))]
+    let matches = parent.join(name).as_os_str() == confirmed;
+    if !matches {
         return Err(changed);
     }
     NewWorkspaceFolder::select(parent, name).map_err(|_| changed)

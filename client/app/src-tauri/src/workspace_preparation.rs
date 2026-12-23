@@ -143,19 +143,32 @@ impl PreparedWorkspace {
         Ok(self)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(desktop, target_os = "ios"))]
+    fn capture_lease(&self) -> Result<&WorkspaceLease, MigrationError> {
+        #[cfg(target_os = "ios")]
+        return self
+            .lease
+            .get()
+            .filter(|_| !self.provider)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        #[cfg(not(target_os = "ios"))]
+        Ok(&self._lease)
+    }
+
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn matches_installation(
         &self,
         installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
     ) -> Result<(), String> {
-        self._lease
+        self.capture_lease()
+            .map_err(localized_error)?
             .matches_opened(installed.root(), installed.marker())
             .map_err(localized_error)
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn validate_for_capture(&self) -> Result<(), MigrationError> {
-        self._lease.validate()
+        self.capture_lease()?.validate()
     }
 }
 

@@ -138,7 +138,7 @@ impl ValidatedGitHistory {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn checked_stage(&self) -> Result<bool> {
         let HistoryStage::Authenticated(stage) = &self.stage else {
             return Ok(false);

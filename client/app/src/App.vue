@@ -103,6 +103,7 @@ import {
   snapshot,
   displayWorkspaceName,
   isIosProviderWorkspace,
+  supportsWorkspaceSync,
   type Action,
   type RunAction,
   type Snapshot,
@@ -970,7 +971,11 @@ const run: RunAction = async (command, id, name, accent) => {
       return false;
     }
     const skipPendingSync = ownsClosingFiles && skipPendingSyncFor === id;
-    if (ownsClosingFiles && !skipPendingSync && !state.value?.mobile) {
+    if (
+      ownsClosingFiles &&
+      !skipPendingSync &&
+      supportsWorkspaceSync(id, state.value?.mobile)
+    ) {
       const observedPublication = syncPublication;
       const sync = await workspaceSyncSetup(id!, { action: "status" }).catch(
         () => null,

@@ -1,7 +1,7 @@
 use std::io;
 
 use situate_core::{content::ContentError, sync_git_snapshot::GitHistoryRoots};
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 use situate_core::{
     content::portable_drafts::{StagedDraftRecovery, stage_recovery},
     sync_pin::Pin,
@@ -14,10 +14,10 @@ use situate_core::{
 };
 #[cfg(all(test, target_os = "macos"))]
 use situate_sync_protocol::{LogPin, Scope};
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 use std::path::{Path, PathBuf};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 use super::{
     client::Vault,
     download::StagedRevision,
@@ -49,7 +49,7 @@ impl From<ContentError> for ReconstructionError {
 
 /// Validated, detached domains for one signed revision. No `.situate` workspace
 /// marker is published in the destination and no retrieved plugin can execute.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) struct DetachedWorkspace {
     #[cfg(test)]
     pub(crate) scope: Scope,
@@ -66,14 +66,14 @@ pub(crate) struct DetachedWorkspace {
     comparison_parent: Option<tempfile::TempDir>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) struct AssembledRevision {
     pin: Pin,
     integrated: Integrated,
     pub(super) workspace: CompleteWorkspace,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl AssembledRevision {
     // The device grant authenticates the download. Each installed folder gets
     // its own pin, key reference, journal and integration cursor.
@@ -123,7 +123,7 @@ impl AssembledRevision {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl DetachedWorkspace {
     pub(super) fn into_comparison(self) -> Option<(git::GitWorkspace, tempfile::TempDir)> {
         Some((self.git, self.comparison_parent?))
@@ -145,7 +145,7 @@ impl DetachedWorkspace {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl StagedRevision {
     /// Call on the reconstruction worker. Validation does not admit a workspace,
     /// link it to a local folder, resume actions or reattach detached drafts.
@@ -171,7 +171,7 @@ impl StagedRevision {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn history_staging(app_data: &Path) -> io::Result<PathBuf> {
     use std::{fs, os::unix::fs::DirBuilderExt};
 

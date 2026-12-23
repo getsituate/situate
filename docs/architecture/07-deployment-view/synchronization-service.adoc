@@ -9,7 +9,7 @@ endif::[]
 [[synchronization-service-deployment]]
 === Situate Backend deployment
 
-The link:{architecture-repository-root}/client/README.md#macos-sync-pilot[macOS direct release] offers experimental synchronization. Users enable it on each Mac and choose which workspaces to sync. The app binds the HTTPS origin to the deployment namespace at build time. Saved sign-ins survive changes to the build directory. Native smoke tests use separate profiles and a private service configuration. Local history works without the service.
+The link:{architecture-repository-root}/client/README.md#sync-pilot[sync pilot] is available in macOS direct releases and the internal iOS TestFlight beta. Users enable it on each device and choose which workspaces to sync. On iOS only workspaces in the app’s Documents directory qualify. The app binds the HTTPS origin to the deployment namespace at build time. Saved sign-ins survive changes to the build directory. Native smoke tests use separate profiles and a private service configuration. Local history works without the service.
 
 .Local synchronization test topology (default mail delivery)
 image::{architecture-diagrams-root}/local-synchronization-stack.svg["Situate connects to the Rust service over loopback HTTPS. Inside the Compose project, the service uses PostgreSQL on a named volume and sends codes to Mailpit. A browser opens the Mailpit inbox over loopback. PostgreSQL has no published host port."]

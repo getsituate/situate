@@ -1,4 +1,4 @@
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 mod local_history;
 #[cfg(test)]
 use situate_fixtures::FixtureConversations;
@@ -11,9 +11,9 @@ pub mod smoke;
 
 pub mod setup_edit;
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 use crate::sync_account::upload::PrepareError;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 use crate::sync_account::upload::{self, PreparedRevision, SealContext};
 use serde::Serialize;
 use situate_core::{workspace_registry::Registry, workspaces::Location};
@@ -116,9 +116,9 @@ struct Session {
     files: Arc<super::files::Session>,
     operations: Arc<Mutex<u64>>,
     plugin_catalog: Arc<Mutex<situate_core::plugins::runtime::Catalog>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     local_changes: Arc<std::sync::atomic::AtomicU64>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     chat_trees: situate_core::sync_portable_conversations::ChatTrees,
     model_check: Arc<Mutex<Option<String>>>,
     navigation: Arc<situate_core::ai_storage::ConversationCache>,
@@ -133,11 +133,11 @@ impl Session {
         self.files = Default::default();
         self.operations = Default::default();
         self.plugin_catalog = Default::default();
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             self.chat_trees = Default::default();
         }
-        #[cfg(desktop)]
+        #[cfg(any(desktop, target_os = "ios"))]
         local_history::start(_app, self);
     }
 }
@@ -145,18 +145,18 @@ impl Session {
 #[derive(Clone)]
 pub(crate) struct AuthorizationSession(Session);
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 #[derive(PartialEq, Eq)]
 pub(crate) struct SyncCaptureStamp {
     operations: u64,
     pub(crate) files: super::files::FileCaptureStamp,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Clone)]
 pub(crate) struct SessionGeneration(std::sync::Weak<Mutex<u64>>);
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl PartialEq for SessionGeneration {
     fn eq(&self, other: &Self) -> bool {
         self.0.ptr_eq(&other.0)
@@ -164,12 +164,12 @@ impl PartialEq for SessionGeneration {
 }
 
 impl AuthorizationSession {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn chat_trees(&self) -> &situate_core::sync_portable_conversations::ChatTrees {
         &self.0.chat_trees
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn generation(&self) -> SessionGeneration {
         SessionGeneration(Arc::downgrade(&self.0.operations))
     }
@@ -191,7 +191,7 @@ impl AuthorizationSession {
         &self.0.location.id
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn workspace_name(&self) -> &str {
         &self.0.location.name
     }
@@ -221,31 +221,31 @@ impl AuthorizationSession {
         (self.0.location.clone(), self.0.files.clone())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn note_sync_change(&self) {
         self.0.local_changes.fetch_add(1, Ordering::Release);
         self.0.files.checkpoint.notify_one();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn sync_change(&self) -> &tokio::sync::Notify {
         &self.0.files.sync_dirty
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn sync_capture_root(&self) -> Result<PathBuf, PrepareError> {
         let session = &self.0;
         session
             .preparation
             .as_ref()
-            .filter(|_| session.location.kind == "path")
+            .filter(|_| session.location.supports_sync())
             .ok_or_else(|| PrepareError::Session("native.workspace.migration.unavailable".into()))?
             .validate_for_capture()
             .map_err(PrepareError::Migration)?;
-        Ok(Path::new(&session.location.handle).canonicalize()?)
+        Ok(session.location.sync_root()?.canonicalize()?)
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn capture_at_close<T>(
         &self,
         capture: impl FnOnce(
@@ -258,11 +258,11 @@ impl AuthorizationSession {
         let preparation = session
             .preparation
             .as_ref()
-            .filter(|_| session.location.kind == "path")
+            .filter(|_| session.location.supports_sync())
             .ok_or_else(|| {
                 PrepareError::Session("native.workspace.migration.unavailable".into())
             })?;
-        let root = Path::new(&session.location.handle).canonicalize()?;
+        let root = session.location.sync_root()?.canonicalize()?;
         super::files::with_close_capture(&session.files, &root, |store| {
             preparation
                 .validate_for_capture()
@@ -276,7 +276,7 @@ impl AuthorizationSession {
         .map_err(PrepareError::Session)?
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn check_sync_capture_open(&self) -> Result<(), String> {
         if self.0.files.close_ready.load(Ordering::Acquire) {
             return Err("native.files.workspace.closing".into());
@@ -301,9 +301,9 @@ impl AuthorizationSession {
             files: Arc::new(super::files::Session::default()),
             operations: Arc::new(Mutex::new(0)),
             plugin_catalog: Default::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             local_changes: Default::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             chat_trees: Default::default(),
             model_check: Default::default(),
             navigation: Default::default(),
@@ -327,7 +327,7 @@ struct Inner {
     next: u64,
 }
 pub struct Workspaces {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     turns: crate::ai::TurnActivity,
     inner: Mutex<Inner>,
     quitting: AtomicBool,
@@ -486,10 +486,10 @@ impl Workspaces {
             }
             current.location.clone()
         };
-        #[cfg(desktop)]
+        #[cfg(any(desktop, target_os = "ios"))]
         let before = *lease;
         let result = operation(&location, &mut lease);
-        #[cfg(desktop)]
+        #[cfg(any(desktop, target_os = "ios"))]
         if before != *lease {
             candidate.files.checkpoint.notify_one();
         }
@@ -606,7 +606,7 @@ impl Workspaces {
         operation(&location, &mut lease)
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     fn try_sync_admission<'a>(
         &self,
         window: &str,
@@ -630,7 +630,7 @@ impl Workspaces {
         Ok(lease)
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn checkpoint_stamp(
         &self,
         window: &str,
@@ -640,14 +640,14 @@ impl Workspaces {
         let stamp = self.sync_capture_stamp(window, authorization, quit_pending)?;
         // A running turn saves several recoverable journal prefixes. A peer
         // opening one would treat it as an interrupted local execution.
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if !self.turns.idle(authorization.workspace_id()) {
             return Err(PrepareError::SourceBusy);
         }
         Ok(stamp)
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn sync_capture_stamp(
         &self,
         window: &str,
@@ -661,10 +661,10 @@ impl Workspaces {
         })
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     #[cfg_attr(
-        all(not(test), not(target_os = "macos")),
-        expect(dead_code, reason = "Open-workspace setup is currently macOS-only.")
+        all(not(test), not(target_vendor = "apple")),
+        expect(dead_code, reason = "Open-workspace setup requires an Apple client.")
     )]
     pub(crate) fn with_sync_capture<T>(
         &self,
@@ -682,12 +682,12 @@ impl Workspaces {
             let preparation = session
                 .preparation
                 .as_ref()
-                .filter(|_| location.kind == "path")
+                .filter(|_| location.supports_sync())
                 .ok_or("native.workspace.migration.unavailable")?;
             if let Err(error) = preparation.validate_for_capture() {
                 return Ok(Err(PrepareError::Migration(error)));
             }
-            let root = match Path::new(&location.handle).canonicalize() {
+            let root = match location.sync_root().and_then(|path| path.canonicalize()) {
                 Ok(root) => root,
                 Err(error) => return Ok(Err(error.into())),
             };
@@ -703,7 +703,7 @@ impl Workspaces {
         .map_err(PrepareError::Session)?
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn with_sync_writer<T>(
         &self,
         window: &str,
@@ -1059,12 +1059,17 @@ fn is_entry_window(inner: &Inner, window: &str) -> bool {
             .iter()
             .any(|session| session.window == window)
 }
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn is_sync_chooser(app: &tauri::AppHandle, window: &str) -> bool {
-    app.state::<Workspaces>()
-        .inner
-        .lock()
-        .is_ok_and(|inner| inner.error.is_none() && is_entry_window(&inner, window))
+    app.state::<Workspaces>().inner.lock().is_ok_and(|inner| {
+        // On iOS the chooser shares the main webview with all open workspaces.
+        inner.error.is_none()
+            && if cfg!(target_os = "ios") {
+                window == "main"
+            } else {
+                is_entry_window(&inner, window)
+            }
+    })
 }
 
 #[cfg(mobile)]
@@ -1126,7 +1131,7 @@ enum OpenMode<'a> {
         creation_window: Option<&'a str>,
         accent: Option<situate_core::appearance::Accent>,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Restored(&'a situate_core::sync_portable_inventory::InstalledAdmission<'a>),
 }
 
@@ -1138,12 +1143,13 @@ fn open_selected(
     origin: Option<&str>,
     mode: OpenMode<'_>,
 ) -> Result<(), String> {
+    #[cfg_attr(mobile, allow(unused_variables))]
     let (creation_window, accent) = match mode {
         OpenMode::Local {
             creation_window,
             accent,
         } => (creation_window, accent),
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         OpenMode::Restored(_) => (None, None),
     };
     if crate::lifecycle::quit_pending(app)
@@ -1167,6 +1173,15 @@ fn open_selected(
         OpenMode::Local { .. } => {
             crate::workspace_preparation::prepare(app, &location, known_local, origin).map(Arc::new)
         }
+        #[cfg(target_os = "ios")]
+        OpenMode::Restored(installed) => {
+            installed
+                .verify()
+                .map_err(|_| "syncRestore.destinationChanged")?;
+            let prepared = crate::workspace_preparation::prepare(app, &location, false, origin)?;
+            prepared.matches_installation(installed)?;
+            Ok(Arc::new(prepared))
+        }
         #[cfg(target_os = "macos")]
         OpenMode::Restored(installed) => crate::workspace_preparation::prepare_installation(
             &crate::workspace_preparation::device_profile(app)?,
@@ -1176,7 +1191,7 @@ fn open_selected(
         .with_device_activation(app, installed.path())
         .map(Arc::new),
     })?;
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let restored_identity = match mode {
         OpenMode::Restored(installed) => Some(
             installed
@@ -1242,7 +1257,7 @@ fn open_selected(
     let mut next = inner.registry.clone();
     next.opened(location.clone(), remember);
     let register = || -> Result<(), String> {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if let OpenMode::Restored(installed) = mode {
             preparation
                 .as_ref()
@@ -1268,11 +1283,11 @@ fn open_selected(
     window
         .set_title(&title)
         .map_err(|_| "native.workspace.window.presentFailed")?;
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let local_changes = existing
         .map(|index| inner.sessions[index].local_changes.clone())
         .unwrap_or_default();
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let chat_trees = existing
         .map(|index| inner.sessions[index].chat_trees.clone())
         .unwrap_or_default();
@@ -1307,7 +1322,7 @@ fn open_selected(
                         #[cfg(not(target_os = "ios"))]
                         admit_diagnostic_identity(app, &location)
                     }
-                    #[cfg(target_os = "macos")]
+                    #[cfg(target_vendor = "apple")]
                     OpenMode::Restored(_) => restored_identity,
                 },
                 crate::plugin_scheduling::now(),
@@ -1316,9 +1331,9 @@ fn open_selected(
     super::localization::initialize(app, &location);
     inner.sessions.push(Session {
         diagnostic_identity,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         local_changes,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         chat_trees,
         files,
         operations,
@@ -1358,7 +1373,7 @@ fn open_selected(
         }
     }
     if existing.is_none() {
-        #[cfg(desktop)]
+        #[cfg(any(desktop, target_os = "ios"))]
         if let Some(session) = inner.sessions.last() {
             local_history::start(app, session);
         }
@@ -1371,7 +1386,7 @@ fn open_selected(
             true,
         );
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     if let Some(session) = inner.sessions.last() {
         crate::sync_account::setup::exchange::runtime::start(
             app,
@@ -1435,9 +1450,9 @@ fn close_session_with_sync(
         return Ok(false);
     }
     use crate::lifecycle::CloseOutcome;
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     use crate::sync_account::setup::exchange::runtime::close as sync_close;
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let mut blocked = None;
     let result = state.with_close_session(window, id, cfg!(mobile), |participant| {
         if close_with_pending_sync && !participant.is_some_and(|session| session.window == window) {
@@ -1448,7 +1463,7 @@ fn close_session_with_sync(
             id,
             participant.map(|session| (session.window.as_str(), session.files.as_ref())),
             || {
-                #[cfg(target_os = "macos")]
+                #[cfg(target_vendor = "apple")]
                 if !close_with_pending_sync
                     && let Some(session) = participant
                     && let Some(reason) = sync_close::check(
@@ -1463,7 +1478,7 @@ fn close_session_with_sync(
                 }
                 // The entry window may reopen the workspace as soon as the
                 // session disappears. Finish using its store before that point.
-                #[cfg(desktop)]
+                #[cfg(any(desktop, target_os = "ios"))]
                 if let Some(session) = participant
                     && let Ok(data) = app.path().app_local_data_dir()
                 {
@@ -1488,7 +1503,7 @@ fn close_session_with_sync(
         )?;
         Ok(outcome == CloseOutcome::Closed && participant.is_some())
     });
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     if let Some((window, reason)) = blocked {
         reason.report(app, &window, id)?;
     }
@@ -1508,11 +1523,11 @@ fn commit_close(inner: &mut Inner, app: &tauri::AppHandle, id: &str) -> Result<(
         entry_window(inner, app)?;
     }
     if let Some(session) = close_record(inner, id)? {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if let Some(setup) = app.try_state::<crate::sync_account::setup::product::Sessions>() {
             setup.close(id);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if let Some(sync) =
             app.try_state::<crate::sync_account::setup::exchange::runtime::Sessions>()
         {
@@ -1563,7 +1578,7 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     };
     app.manage(crate::lifecycle::Quit::default());
     app.manage(Workspaces {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         turns: app.state::<crate::ai::Ai>().turn_activity(),
         inner: Mutex::new(Inner {
             registry,
@@ -1791,7 +1806,7 @@ pub async fn workspace_parent(app: tauri::AppHandle, pick: bool) -> Result<Optio
     .map_err(|_| "native.workspace.picker.unavailable".to_owned())?
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn sync_restore_parent(
     app: &tauri::AppHandle,
     id: &str,
@@ -1804,12 +1819,11 @@ pub(crate) fn sync_restore_parent(
     inner
         .parents
         .get(id)
-        .filter(|location| location.kind == "path")
-        .map(|location| std::path::PathBuf::from(&location.handle))
+        .and_then(|location| location.sync_root().ok())
         .ok_or_else(|| "native.workspace.parent.chooseAgain".into())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn open_sync_restore(
     app: &tauri::AppHandle,
     window: &str,
@@ -2164,7 +2178,7 @@ pub(crate) fn with_authorized_control<R: tauri::Runtime, T>(
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn authorize_sync_setup<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     window: &str,
@@ -2624,8 +2638,8 @@ pub(crate) async fn authorization_session_async<R: tauri::Runtime>(
 
 /// Blocking preparation only. Call off the UI thread with an already authorized
 /// session and a private application-data directory outside all workspaces.
-#[cfg(desktop)]
-#[cfg(target_os = "macos")]
+#[cfg(any(desktop, target_os = "ios"))]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn prepare_sync_revision<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     window: &str,
@@ -2810,7 +2824,7 @@ pub(crate) fn with_test_storage_root<T>(
 #[cfg(test)]
 pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
     Workspaces {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         turns: Default::default(),
         inner: Mutex::new(Inner {
             registry: Registry::default(),
@@ -2824,9 +2838,9 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
                     files: Arc::new(crate::files::Session::default()),
                     plugin_catalog: Default::default(),
                     operations: Arc::new(Mutex::new(0)),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(target_vendor = "apple")]
                     local_changes: Default::default(),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(target_vendor = "apple")]
                     chat_trees: Default::default(),
                     model_check: Default::default(),
                     navigation: Default::default(),
@@ -3080,9 +3094,9 @@ mod scope_tests {
             device_setup: false,
             opened_at: 0,
             files: Arc::new(crate::files::Session::default()),
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             local_changes: Default::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             chat_trees: Default::default(),
             operations: Arc::new(Mutex::new(0)),
             model_check: Default::default(),
@@ -3465,7 +3479,7 @@ mod scope_tests {
         let path = root.path().join("registry.json");
         registry.save(&path).unwrap();
         let state = Workspaces {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             turns: Default::default(),
             inner: Mutex::new(Inner {
                 registry,

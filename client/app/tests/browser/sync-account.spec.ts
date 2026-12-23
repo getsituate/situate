@@ -26,6 +26,7 @@ async function start(
   available: boolean,
   answers: Record<string, Answer[]> = {},
   failSave = false,
+  mobile = false,
 ) {
   let enabled = false;
   await page.exposeFunction(
@@ -41,7 +42,8 @@ async function start(
   );
   await workspaceFixture(page, {
     ready: true,
-    mobile: false,
+    mobile,
+    firstDayCreation: mobile,
     known: [],
     open: [],
     current: null,
@@ -322,6 +324,21 @@ async function enable(page: Page) {
   ).toBeVisible();
   await button(page, "Close").click();
 }
+
+test("offers iOS sign-in only after opt-in and keeps desktop actions hidden", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await start(page, true, {}, false, true);
+  await enable(page);
+  await menu(page).click();
+  await expect(
+    page.getByRole("menuitem", { name: "Quit Situate" }),
+  ).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Situate account" }).click();
+  await expect(button(page, "Sign in")).toBeVisible();
+  expect(await requests(page)).toEqual([]);
+});
 
 test(
   "discloses pilot risks before enabling on a supported build",

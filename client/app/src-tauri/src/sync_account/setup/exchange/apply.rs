@@ -126,7 +126,7 @@ pub(super) fn install_portable(
             ..checkpoint.old
         })?;
         install(root, id)?;
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if resolution.kind == ResolutionKind::ConversationAddition
             && resolution.partial_base.is_some()
         {

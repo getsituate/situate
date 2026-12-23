@@ -15,7 +15,7 @@ use super::{
     scheduling::store::{DEVICES_DIR, portable as schedules},
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod choice;
 mod git;
 pub(crate) mod shared;
@@ -96,7 +96,7 @@ struct Entry {
 pub(crate) struct Records(Vec<Entry>);
 
 pub(crate) enum ExistingPluginChange {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Source { id: String },
     Schedules {
         id: String,
@@ -355,14 +355,14 @@ impl Records {
             }));
         }
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         return Ok(None);
 
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         Self::source_successor(self, id, &prefix, &local, &remote, &changed)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn source_successor(
         &self,
         id: &str,
@@ -526,7 +526,7 @@ impl Records {
                 .eq(self.0.iter().filter(|e| e.path.starts_with(&prefix))))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn package_contains_only_portable_entries(
         &self,
         dir: &Dir,
@@ -785,7 +785,7 @@ impl Records {
 
 // The selection travels with its own config history. Never replace divergent
 // config history or local edits to the selection while installing a successor.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn selection_successor(
     local: &Entries<'_>,
     remote: &Entries<'_>,

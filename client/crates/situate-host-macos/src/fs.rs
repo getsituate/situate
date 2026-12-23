@@ -26,6 +26,15 @@ pub fn storage_root(
     Ok((home, tail))
 }
 
+// iOS denies access above the current app container, even for metadata probes.
+#[cfg(target_os = "ios")]
+pub fn storage_ancestors(
+    path: &std::path::Path,
+) -> io::Result<impl Iterator<Item = &std::path::Path>> {
+    let (_, tail) = storage_root(path)?;
+    Ok(path.ancestors().take(tail.count() + 1))
+}
+
 #[cfg(any(test, target_os = "ios"))]
 fn ios_storage_tail<'a>(
     home: &std::path::Path,

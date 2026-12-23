@@ -11,7 +11,7 @@ use std::{collections::btree_map::Entry, fmt, io};
 #[path = "conversation_history_portable/addition.rs"]
 mod addition;
 pub(crate) use addition::{Addition, conversation_addition};
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) use addition::{Continuation, history_extension};
 
 // Only the inline JSON bundle holds every payload in memory.
@@ -207,7 +207,7 @@ fn text(bytes: Vec<u8>) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| invalid())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[path = "conversation_history_portable/fork.rs"]
 pub(crate) mod fork;
 #[path = "conversation_history_portable/graph.rs"]

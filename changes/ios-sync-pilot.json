@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-sync-pilot",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "The synchronization pilot expands to the internal iOS beta only."
+}

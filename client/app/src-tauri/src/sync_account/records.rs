@@ -22,12 +22,12 @@ use situate_sync_protocol::{
 
 use super::{client::RecordSession, local_http::LocalHttp};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(super) mod account_deletion;
 mod catalog;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(in crate::sync_account) mod events;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) mod labels;
 #[allow(dead_code, reason = "Copy management has no app interface caller yet.")]
 mod management;
@@ -43,7 +43,7 @@ const MAX_REFERENCE_BYTES: usize = 256;
 pub(crate) enum RecordError {
     InvalidInput,
     Busy,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     AdmissionClosed,
     SessionExpired,
     /// The server refused the session, but local retirement was not confirmed.
@@ -59,7 +59,7 @@ pub(crate) enum RecordError {
     Indeterminate,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl RecordError {
     pub(super) fn diagnostic(self) -> (&'static str, Option<u16>) {
         let code = match self {
@@ -92,7 +92,7 @@ pub(crate) struct Records<'a> {
     session: RecordSession,
     selected: Option<tokio::sync::Mutex<Option<Admission>>>,
     binding_lease: Option<Arc<File>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     dispatch_allowed: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
 
@@ -169,12 +169,12 @@ impl<'a> Records<'a> {
             session,
             selected: None,
             binding_lease: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             dispatch_allowed: None,
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn with_binding_lease(mut self, lease: Arc<File>) -> Self {
         self.binding_lease = Some(lease);
         self
@@ -182,7 +182,7 @@ impl<'a> Records<'a> {
 
     /// Recheck before each HTTPS request, including session identification.
     /// The callback must release any workspace locks before returning.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn with_dispatch_check<'b>(
         self,
         check: &'b (dyn Fn() -> bool + Sync),
@@ -222,7 +222,7 @@ impl<'a> Records<'a> {
     }
 
     /// Local capture must not keep other account actions from reading their session.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) async fn prepare_unlocked<T, E>(
         &self,
         prepare: impl FnOnce() -> Result<T, E>,
@@ -348,7 +348,7 @@ impl<'a> Records<'a> {
             .await
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(in crate::sync_account) async fn submit_restart_genesis(
         &self,
         submission: GenesisSubmission<'_>,
@@ -758,7 +758,7 @@ impl<'a> Records<'a> {
         };
         let mut remaining = 128;
         loop {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             if self.dispatch_allowed.is_some_and(|check| !check()) {
                 return Err(RecordError::AdmissionClosed);
             }
