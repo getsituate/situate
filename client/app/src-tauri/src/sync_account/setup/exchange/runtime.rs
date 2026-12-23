@@ -998,7 +998,7 @@ impl RemoteTimer {
             Duration::from_secs(120)
         } else {
             let base = REMOTE_INTERVAL * (1 << self.backoff);
-            self.backoff = (self.backoff + 1).min(3);
+            self.backoff = (self.backoff + 1).min(2);
             base + rng.gen_range(Duration::ZERO..base / 4)
         };
         self.due = Some(Instant::now() + delay);
@@ -1649,16 +1649,49 @@ mod tests {
             if connected {
                 assert_eq!(polls, [Duration::from_secs(120)]);
             } else {
-                assert_eq!(polls.len(), 6);
+                assert_eq!(polls.len(), 9);
                 let mut previous = Duration::ZERO;
-                for (poll, min) in polls.into_iter().zip([3, 6, 12, 24, 24, 24]) {
+                for (poll, min) in polls
+                    .into_iter()
+                    .zip([3, 6].into_iter().chain(std::iter::repeat(12)))
+                {
                     let delay = poll - previous;
                     let base = Duration::from_secs(min);
                     assert!(delay > base && delay < base + base / 4);
+                    assert!(delay < Duration::from_secs(15));
                     previous = poll;
                 }
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_check_does_not_restart_the_other_deadline() {
+        use rand::{SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut timer = RemoteTimer::default();
+        let last = Some(Instant::now());
+        timer.schedule(false, true, &mut rng);
+        tokio::time::advance(timer.remaining()).await;
+        assert_eq!(timer.scan(Wake::Timer, last), Scan::Remote);
+
+        tokio::time::advance(Duration::from_secs(16)).await;
+        let last = Outcome::new(Phase::Quiet).local_checkpoint(last);
+        timer.schedule(false, false, &mut rng);
+        assert!(local_check_remaining(last).is_zero());
+        assert_eq!(timer.scan(Wake::Timer, last), Scan::Local);
+
+        tokio::time::advance(Duration::from_secs(8)).await;
+        let local = Outcome {
+            checked_local: true,
+            local_only: true,
+            ..Outcome::new(Phase::Quiet)
+        };
+        assert!(timer.remaining().is_zero());
+        assert_eq!(
+            timer.scan(Wake::Timer, local.local_checkpoint(last)),
+            Scan::Remote
+        );
     }
 
     #[tokio::test(start_paused = true)]

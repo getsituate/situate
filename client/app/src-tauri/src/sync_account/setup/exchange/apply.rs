@@ -65,7 +65,7 @@ pub(super) fn integrate(
     incoming: Integrated,
     capture: &WorkspaceCapture,
     plan: Option<FileIntegration<'_>>,
-) -> Result<(), ExchangeError> {
+) -> Result<Cursor, ExchangeError> {
     with_current(session, binding, &checkpoint, capture, |_, _, store| {
         if let Some(plan) = plan {
             plan.apply(store).map_err(apply_error)?;
@@ -86,12 +86,13 @@ impl Checkpoint<'_> {
         Ok(())
     }
 
-    fn integrate(&self, incoming: Integrated) -> Result<(), ExchangeError> {
+    fn integrate(&self, incoming: Integrated) -> Result<Cursor, ExchangeError> {
         let mut next = self.old;
         next.integrate(incoming);
         next.offered = None;
         next.resolution = None;
-        Ok(self.cursor.save(next)?)
+        self.cursor.save(next)?;
+        Ok(next)
     }
 }
 

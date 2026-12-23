@@ -484,11 +484,6 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
         retained(&mut tls, s.scope, &original, true).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
-    let (result, ()) = tokio::join!(run(&mut poll), async {
-        s.identify(&mut tls).await;
-        s.send_log(&mut tls, None).await;
-    });
-    assert!(matches!(result.unwrap(), Exchange::Unchanged));
     poll.scan = Scan::Local;
     for _ in 0..7 {
         assert!(matches!(
@@ -846,11 +841,6 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         s.identify(&mut tls).await;
         s.send_log(&mut tls, None).await;
         retained(&mut tls, s.scope, &original, true).await;
-    });
-    assert!(matches!(result.unwrap(), Exchange::Unchanged));
-    let (result, ()) = tokio::join!(run(false, &mut poll), async {
-        s.identify(&mut tls).await;
-        s.send_log(&mut tls, None).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
     let (result, ()) = tokio::join!(run(false, &mut poll), async {

@@ -24,7 +24,10 @@ use crate::{
         recipient_keys,
         reconstruct::{DetachedWorkspace, ReconstructionError},
         records::{RecordError, Records},
-        recovery::{RecoveryError, RecoveryTarget, key_handoff::KEY_VAULT, load_exchange_member},
+        recovery::{
+            PinnedMemberLog, RecoveryError, RecoveryTarget, key_handoff::KEY_VAULT,
+            load_exchange_member,
+        },
         upload::{
             CaptureBasis, PrepareError, SealContext, WorkspaceCapture, capture_with_history,
             publication::{
@@ -527,27 +530,37 @@ async fn exchange_bound(
         (poll.pending_work)();
     }
     let local = fingerprint::capture(&capture.snapshot);
-    if state.is_settled()
-        && poll.choice.is_none()
-        && state.integrated
-            == Some(Integrated {
-                head: remote,
-                domains: local,
-            })
-    {
-        if PinStore::open(data, pin.scope)?.load()? != pin || cursor.load()? != state {
+    let exact = Integrated {
+        head: remote,
+        domains: local,
+    };
+    let finish = async |cache: &mut Caches, member: PinnedMemberLog, saved: cursor::Cursor| {
+        // Acknowledging an incoming history can leave a local branch to publish.
+        if saved.integrated != Some(exact) {
+            return Ok(Exchange::Integrated);
+        }
+        if PinStore::open(data, pin.scope)?.load()? != pin || cursor.load()? != saved {
             return Err(ExchangeError::Recovery(RecoveryError::PinMismatch));
         }
         if !check() {
             return Err(ExchangeError::Closed);
         }
-        poll.cache.idle = Some(Idle {
-            owner: verified::Owner { ..owner },
-            pin,
-            session: records.selected_binding().await?,
-        });
-        poll.cache.log = verified::Cache::retain(owner, member);
-        return Ok(Exchange::Unchanged);
+        let owner = verified::Owner {
+            cursor: saved,
+            ..owner
+        };
+        if saved.is_settled() {
+            cache.idle = Some(Idle {
+                owner: verified::Owner { ..owner },
+                pin,
+                session: records.selected_binding().await?,
+            });
+        }
+        cache.log = verified::Cache::retain(owner, member);
+        Ok(Exchange::Unchanged)
+    };
+    if state.is_settled() && poll.choice.is_none() && state.integrated == Some(exact) {
+        return finish(poll.cache, member, state).await;
     }
     let bytes = read_manifest_unit(&records, log)
         .await
@@ -643,22 +656,7 @@ async fn exchange_bound(
     }
     let publish_resolution = state.can_publish_resolution(incoming, local);
     if state.integrated == Some(incoming) && local == incoming.domains && !publish_resolution {
-        if let Some(cache) = verified::Cache::retain(
-            verified::Owner {
-                cursor: state,
-                ..owner
-            },
-            member,
-        ) {
-            if PinStore::open(data, pin.scope)?.load()? != pin || cursor.load()? != state {
-                return Err(ExchangeError::Recovery(RecoveryError::PinMismatch));
-            }
-            if !check() {
-                return Err(ExchangeError::Closed);
-            }
-            poll.cache.log = Some(cache);
-        }
-        return Ok(Exchange::Unchanged);
+        return finish(poll.cache, member, state).await;
     }
 
     let stage = git.ok_or(ExchangeError::ApplyInterrupted)?;
@@ -699,7 +697,7 @@ async fn exchange_bound(
             {
                 return Err(ExchangeError::WorkspaceMismatch);
             }
-            apply::integrate(
+            let saved = apply::integrate(
                 &session,
                 binding,
                 apply::Checkpoint {
@@ -711,11 +709,7 @@ async fn exchange_bound(
                 None,
             )?;
             poll.cache.workspace = stage.retain();
-            return Ok(if local == incoming.domains {
-                Exchange::Unchanged
-            } else {
-                Exchange::Integrated
-            });
+            return finish(poll.cache, member, saved).await;
         }
         if state.is_settled()
             && let Some(base) = state.integrated
@@ -891,14 +885,9 @@ async fn exchange_bound(
                     if !same_history {
                         receive.history = None;
                     }
-                    apply::integrate(&session, binding, receive, incoming, &capture, None)?;
-                    // A local branch can still need publication after we have
-                    // acknowledged the incoming history.
-                    return Ok(if local == incoming.domains {
-                        Exchange::Unchanged
-                    } else {
-                        Exchange::Integrated
-                    });
+                    let saved =
+                        apply::integrate(&session, binding, receive, incoming, &capture, None)?;
+                    return finish(poll.cache, member, saved).await;
                 }
                 for intent in fingerprint::receive_steps(base, local, incoming, merged) {
                     let result = match intent.kind {
@@ -1016,12 +1005,9 @@ async fn exchange_bound(
         }
         if same_non_file_state && state.receiving.is_none() {
             if same_history {
-                apply::integrate(&session, binding, checkpoint(), incoming, &capture, None)?;
-                return Ok(if local == incoming.domains {
-                    Exchange::Unchanged
-                } else {
-                    Exchange::Integrated
-                });
+                let saved =
+                    apply::integrate(&session, binding, checkpoint(), incoming, &capture, None)?;
+                return finish(poll.cache, member, saved).await;
             }
             if state.integrated.is_some_and(|base| base.domains == local) {
                 match prepare_fast_forward(
