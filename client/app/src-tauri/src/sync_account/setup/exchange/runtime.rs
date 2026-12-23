@@ -111,6 +111,7 @@ pub(crate) enum Request {
     Resume { email: Option<String> },
     DismissConflictNotice { id: Uuid },
     SyncNow,
+    SyncForClose,
 }
 
 #[derive(Clone, Copy)]
@@ -489,7 +490,7 @@ pub(in crate::sync_account::setup) fn retired<R: Runtime>(
 pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, window: &str, scope: &str) {
     let (app, window, scope) = (app.clone(), window.to_owned(), scope.to_owned());
     tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(Some(task)) = ensure(&app, &window, &scope, true) {
+        if let Ok(Some(task)) = ensure(&app, &window, &scope, None) {
             task.wake.notify_one();
         }
     });
@@ -499,7 +500,7 @@ fn ensure<R: Runtime>(
     app: &AppHandle<R>,
     window: &str,
     scope: &str,
-    refresh: bool,
+    request: Option<&Request>,
 ) -> Result<Option<Arc<Task>>, String> {
     let Some(sessions) = app.try_state::<Sessions>() else {
         return Ok(None);
@@ -520,13 +521,21 @@ fn ensure<R: Runtime>(
     if !crate::sync_pilot::preference(&data, None).map_err(|_| "native.unavailable")? {
         return Ok(None);
     }
-    let authorization = if cfg!(target_os = "ios") && refresh {
-        // Startup can reopen several workspaces before their workers run.
+    let authorization = if cfg!(target_os = "ios")
+        && matches!(
+            request,
+            None | Some(Request::Status | Request::SyncForClose)
+        ) {
+        // The iOS chooser can close an open workspace without making it current.
+        if crate::lifecycle::quit_pending(app) || crate::recovery::admission_held(app, Some(scope))
+        {
+            return Err("native.workspace.quitting".into());
+        }
         workspaces::storage_authorization_session(app, window, scope)?
     } else {
         workspaces::authorization_session(app, window, scope)?
     };
-    if !refresh
+    if request.is_some()
         && let Some(task) = sessions
             .tasks
             .lock()
@@ -603,7 +612,7 @@ pub(crate) async fn workspace_sync_runtime(
     let window = window.label().to_owned();
     let handle = tauri::async_runtime::handle();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(task) = ensure(&app, &window, &scope, false)? else {
+        let Some(task) = ensure(&app, &window, &scope, Some(&request))? else {
             return Ok(Reply {
                 scope,
                 status: None,

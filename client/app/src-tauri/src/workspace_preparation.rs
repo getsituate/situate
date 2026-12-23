@@ -188,63 +188,9 @@ pub(crate) fn prepare(
     known_local: bool,
     window: Option<&str>,
 ) -> Result<PreparedWorkspace, String> {
-    let layout = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "native.layout.storage.failed")?;
-    std::fs::create_dir_all(&layout).map_err(|_| "native.layout.storage.failed")?;
-    let upgrade = LocalUpgrade {
-        app: app.clone(),
-        window: window.map(str::to_owned),
-        profile: device_profile(app)?,
-        layout: layout
-            .canonicalize()
-            .map_err(|_| "native.layout.storage.failed")?,
-        known_local,
-    };
+    let upgrade = local_upgrade(app, known_local, window)?;
     #[cfg(target_os = "ios")]
-    {
-        let access = tauri_plugin_workspace_access::SessionAccess::begin(
-            app,
-            serde_json::to_value(location)
-                .map_err(|_| "native.workspace.provider.invalidResponse")?,
-        )?;
-        let provider = location.kind == "ios-bookmark";
-        let (lease, provider_identity, conversations, activation) =
-            access.coordinate(!provider, &[], |root, _| {
-                let conversations = ConversationDevice::prepare(root, &upgrade.profile)?;
-                if provider {
-                    situate_migrations::inspect_provider(root).map_err(localized_error)?;
-                    Ok((
-                        None,
-                        situate_core::workspace_identity::read(root),
-                        conversations,
-                        None,
-                    ))
-                } else {
-                    let lease = prepare_root(root, Some(&upgrade))?;
-                    let activation =
-                        situate_core::plugins::device_activation::DeviceActivation::prepare(
-                            root,
-                            &upgrade.profile,
-                        )?;
-                    Ok((Some(lease), None, conversations, Some(activation)))
-                }
-            })?;
-        Ok(PreparedWorkspace {
-            _conversations: Some(conversations),
-            lease: lease.map(std::sync::OnceLock::from).unwrap_or_default(),
-            provider,
-            upgrade,
-            activation: activation
-                .map(std::sync::OnceLock::from)
-                .unwrap_or_default(),
-            access,
-            provider_identity: provider_identity
-                .map(std::sync::OnceLock::from)
-                .unwrap_or_default(),
-        })
-    }
+    return prepare_ios(app, location, upgrade, None);
     #[cfg(not(target_os = "ios"))]
     {
         let root = crate::files::local_root(app, location)?
@@ -257,28 +203,141 @@ pub(crate) fn prepare(
     }
 }
 
+fn local_upgrade(
+    app: &tauri::AppHandle,
+    known_local: bool,
+    window: Option<&str>,
+) -> Result<LocalUpgrade, String> {
+    let layout = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "native.layout.storage.failed")?;
+    std::fs::create_dir_all(&layout).map_err(|_| "native.layout.storage.failed")?;
+    Ok(LocalUpgrade {
+        app: app.clone(),
+        window: window.map(str::to_owned),
+        profile: device_profile(app)?,
+        layout: layout
+            .canonicalize()
+            .map_err(|_| "native.layout.storage.failed")?,
+        known_local,
+    })
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn prepare_ios_installation(
+    app: &tauri::AppHandle,
+    location: &Location,
+    installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
+    window: Option<&str>,
+) -> Result<PreparedWorkspace, String> {
+    if !location.supports_sync() || location.id != installed.location()?.id {
+        return Err("syncRestore.destinationChanged".into());
+    }
+    prepare_ios(
+        app,
+        location,
+        local_upgrade(app, false, window)?,
+        Some(installed),
+    )
+}
+
+#[cfg(target_os = "ios")]
+fn prepare_ios(
+    app: &tauri::AppHandle,
+    location: &Location,
+    upgrade: LocalUpgrade,
+    installed: Option<&situate_core::sync_portable_inventory::InstalledAdmission<'_>>,
+) -> Result<PreparedWorkspace, String> {
+    let access = tauri_plugin_workspace_access::SessionAccess::begin(
+        app,
+        serde_json::to_value(location).map_err(|_| "native.workspace.provider.invalidResponse")?,
+    )?;
+    let provider = location.kind == "ios-bookmark";
+    let (lease, provider_identity, conversations, activation) =
+        access.coordinate(!provider, &[], |root, _| {
+            if let Some(installed) = installed {
+                installed
+                    .verify()
+                    .map_err(|_| "syncRestore.destinationChanged")?;
+                if root
+                    .canonicalize()
+                    .map_err(|_| "syncRestore.destinationChanged")?
+                    != installed.path()
+                {
+                    return Err("syncRestore.destinationChanged".into());
+                }
+            }
+            let conversations = ConversationDevice::prepare(root, &upgrade.profile)?;
+            if provider {
+                situate_migrations::inspect_provider(root).map_err(localized_error)?;
+                Ok((
+                    None,
+                    situate_core::workspace_identity::read(root),
+                    conversations,
+                    None,
+                ))
+            } else {
+                let lease = match installed {
+                    Some(installed) => installed_lease(
+                        installed,
+                        upgrade.window.as_deref().map(|label| (app, label)),
+                    )?,
+                    None => prepare_root(root, Some(&upgrade))?,
+                };
+                let activation =
+                    situate_core::plugins::device_activation::DeviceActivation::prepare(
+                        root,
+                        &upgrade.profile,
+                    )?;
+                Ok((Some(lease), None, conversations, Some(activation)))
+            }
+        })?;
+    Ok(PreparedWorkspace {
+        _conversations: Some(conversations),
+        lease: lease.map(std::sync::OnceLock::from).unwrap_or_default(),
+        provider,
+        upgrade,
+        activation: activation
+            .map(std::sync::OnceLock::from)
+            .unwrap_or_default(),
+        access,
+        provider_identity: provider_identity
+            .map(std::sync::OnceLock::from)
+            .unwrap_or_default(),
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn prepare_installation(
     profile: &std::path::Path,
     installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
     origin: Option<(&tauri::AppHandle, &str)>,
 ) -> Result<PreparedWorkspace, String> {
-    let progress = std::cell::OnceCell::new();
     Ok(PreparedWorkspace {
         _conversations: Some(ConversationDevice::prepare(installed.path(), profile)?),
         _activation: None,
-        _lease: situate_migrations::MigrationHooks {
-            plugin_history: Some(situate_core::plugins::sources::migrate_manifest_revision),
-            workspace_history: Some(&situate_core::workspace_history::migrate),
-            on_start: Some(&|| {
-                if let Some((app, label)) = origin {
-                    progress.get_or_init(|| Progress::start(app, Some(label)));
-                }
-            }),
-        }
-        .prepare_opened(installed.path(), installed.root(), installed.marker())
-        .map_err(localized_error)?,
+        _lease: installed_lease(installed, origin)?,
     })
+}
+
+#[cfg(target_vendor = "apple")]
+fn installed_lease(
+    installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
+    origin: Option<(&tauri::AppHandle, &str)>,
+) -> Result<WorkspaceLease, String> {
+    let progress = std::cell::OnceCell::new();
+    situate_migrations::MigrationHooks {
+        plugin_history: Some(situate_core::plugins::sources::migrate_manifest_revision),
+        workspace_history: Some(&situate_core::workspace_history::migrate),
+        on_start: Some(&|| {
+            if let Some((app, label)) = origin {
+                progress.get_or_init(|| Progress::start(app, Some(label)));
+            }
+        }),
+    }
+    .prepare_opened(installed.path(), installed.root(), installed.marker())
+    .map_err(localized_error)
 }
 
 #[cfg(all(test, unix, desktop))]

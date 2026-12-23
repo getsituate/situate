@@ -417,6 +417,22 @@ describe("exchange actions", () => {
 });
 
 describe("reconnecting a paused copy", () => {
+  it("shows the iOS Documents label when confirming a folder", async () => {
+    const view = exchange({ phase: "paused" });
+    const path = "Notes/Garden";
+    const folder = JSON.stringify({
+      key: "native.provider.documents.path",
+      params: { path },
+    });
+    ipc
+      .mockResolvedValueOnce(saved)
+      .mockResolvedValueOnce({ ...candidate, folder });
+    await click("syncReconnect.action");
+    expect(view.get("dialog[open] dd").text()).toBe(
+      t("native.provider.documents.path", { path }),
+    );
+  });
+
   it("requires review of the prepared folder and prevents cancellation during confirmation", async () => {
     const view = exchange({ phase: "paused" });
     ipc.mockResolvedValueOnce(saved).mockResolvedValueOnce(candidate);

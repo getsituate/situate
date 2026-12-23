@@ -95,7 +95,22 @@ mod os {
         }) {
             return result;
         }
-        set_generic_password_options(key, options(service, account)).map_err(error)
+        let options = options(service, account);
+        #[cfg(target_os = "ios")]
+        let options = {
+            use security_framework::access_control::{ProtectionMode, SecAccessControl};
+            // Excluding iCloud Keychain alone still permits transfer via encrypted backups.
+            let mut options = options;
+            options.set_access_control(
+                SecAccessControl::create_with_protection(
+                    Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+                    0,
+                )
+                .map_err(error)?,
+            );
+            options
+        };
+        set_generic_password_options(key, options).map_err(error)
     }
     pub(super) fn delete(service: &str, account: &str) -> Result<(), Error> {
         #[cfg(all(feature = "native-smoke", target_os = "macos"))]

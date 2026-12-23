@@ -40,12 +40,13 @@ pub(crate) fn check_ios_storage(
     {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    situate_core::sync_portable_inventory::capture_header(root)?;
+    let staging = super::portable::staging_dir(data, "smoke-")?;
+    super::upload::WorkspaceRecords::capture(root, &location.id, staging.path())
+        .map_err(|_| std::io::Error::other("Cannot capture the open workspace"))?;
     situate_core::sync_portable_inventory::NewWorkspaceFolder::select(
         root.parent().ok_or(std::io::ErrorKind::InvalidInput)?,
         "Restored",
     )?;
-    let staging = super::portable::staging_dir(data, "smoke-")?;
     let store = BindingStore::new(staging.path(), &location.id, Source::read(root)?, [1; 32])?;
     if store.load()?.is_some() {
         return Err(std::io::ErrorKind::AlreadyExists.into());

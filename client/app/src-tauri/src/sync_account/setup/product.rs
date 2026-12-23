@@ -199,7 +199,11 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
             Err(failure.into())
         };
     }
-    let authorization = Arc::new(workspaces::authorization_session(&app, window, scope)?);
+    let authorization = Arc::new(if cfg!(target_os = "ios") && status {
+        workspaces::storage_authorization_session(&app, window, scope)?
+    } else {
+        workspaces::authorization_session(&app, window, scope)?
+    });
     let data = local_io(move || private_data_root(&data))
         .await
         .map_err(|_| failure)?;

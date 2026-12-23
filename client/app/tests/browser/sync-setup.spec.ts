@@ -204,6 +204,74 @@ async function closes(page: Page) {
   );
 }
 
+test("iOS closes a pending workspace from the chooser after its own check completes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const current = {
+    id: "ios-documents:Reading room",
+    name: "Reading room",
+    display: "Documents — Situate/Reading room",
+  };
+  await workspaceFixture(page, {
+    ...iosShellState,
+    current,
+    known: [current, iosGarden],
+    open: [current, iosGarden],
+  });
+  await page.addInitScript(() => {
+    let checked = false;
+    Reflect.set(window, "__syncPilotPreference", () => true);
+    Reflect.set(window, "__syncSetupInvoke", () => ({
+      kind: "status",
+      status: "linked",
+    }));
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      ({ scope, request }: { scope: string; request: { action: string } }) => {
+        if (request.action === "syncForClose") checked = true;
+        return {
+          scope,
+          status: {
+            bindingId: "garden",
+            phase: checked ? "quiet" : "pending",
+            checkId: checked ? 7 : null,
+            lastIntegratedAt: checked ? 1234 : null,
+            knownPending: !checked,
+          },
+        };
+      },
+    );
+  });
+  await page.goto("/");
+  await button(page, "Open navigation").click();
+  await button(page, "Workspace menu").click();
+  await page
+    .getByRole("menuitem", { name: "Create or open workspace…" })
+    .click();
+  await button(page, "Actions for Garden notes").click();
+  await page.getByRole("menuitem", { name: "Close workspace" }).click();
+  await expect.poll(() => closes(page)).toEqual([false]);
+  await expect(button(page, "Actions for Reading room")).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, "__ipcCalls"))).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        command: "workspace_sync_runtime",
+        args: { scope: iosGarden.id, request: { action: "syncForClose" } },
+      }),
+      expect.objectContaining({
+        command: "ai_prepare_close",
+        args: { scope: iosGarden.id },
+      }),
+      expect.objectContaining({
+        command: "workspace_action",
+        args: expect.objectContaining({ action: "close", id: iosGarden.id }),
+      }),
+    ]),
+  );
+});
+
 for (const local of [true, false]) {
   test(`iOS sync setup is ${local ? "available in Documents" : "hidden in a provider folder"}`, async ({
     page,

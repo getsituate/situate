@@ -845,18 +845,24 @@ impl Workspaces {
         control()
     }
 
-    fn with_process_control<T>(
+    fn with_close_control<T>(
         &self,
         window: &str,
         scope: &str,
         mobile: bool,
+        blocked: impl FnOnce() -> bool,
         control: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let inner = self
             .inner
             .lock()
             .map_err(|_| "native.workspace.state.unavailable")?;
-        scoped_session(&inner.sessions, window, scope, mobile)?;
+        // The chooser can close a different session in the same mobile window.
+        // Keep the registry locked through control so a reopen cannot replace it.
+        storage_session(&inner.sessions, window, scope, mobile)?;
+        if mobile && (self.quitting.load(Ordering::SeqCst) || blocked()) {
+            return Err("native.workspace.close.quitting".into());
+        }
         control()
     }
 
@@ -1174,14 +1180,10 @@ fn open_selected(
             crate::workspace_preparation::prepare(app, &location, known_local, origin).map(Arc::new)
         }
         #[cfg(target_os = "ios")]
-        OpenMode::Restored(installed) => {
-            installed
-                .verify()
-                .map_err(|_| "syncRestore.destinationChanged")?;
-            let prepared = crate::workspace_preparation::prepare(app, &location, false, origin)?;
-            prepared.matches_installation(installed)?;
-            Ok(Arc::new(prepared))
-        }
+        OpenMode::Restored(installed) => crate::workspace_preparation::prepare_ios_installation(
+            app, &location, installed, origin,
+        )
+        .map(Arc::new),
         #[cfg(target_os = "macos")]
         OpenMode::Restored(installed) => crate::workspace_preparation::prepare_installation(
             &crate::workspace_preparation::device_profile(app)?,
@@ -2201,14 +2203,19 @@ pub(crate) fn authorize_sync_setup<R: tauri::Runtime>(
     )
 }
 
-pub(crate) fn with_process_control<T>(
+pub(crate) fn with_close_control<T>(
     app: &tauri::AppHandle,
     window: &str,
     scope: &str,
     control: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    app.state::<Workspaces>()
-        .with_process_control(window, scope, cfg!(mobile), control)
+    app.state::<Workspaces>().with_close_control(
+        window,
+        scope,
+        cfg!(mobile),
+        || crate::lifecycle::quit_pending(app) || crate::recovery::admission_held(app, Some(scope)),
+        control,
+    )
 }
 
 pub fn file_session(
@@ -3284,6 +3291,28 @@ mod scope_tests {
         );
     }
     #[test]
+    fn mobile_close_control_only_targets_an_owned_open_session() {
+        let (_root, state) = workspaces();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            for session in &mut inner.sessions {
+                session.window = "main".into();
+            }
+        }
+        let control =
+            |window, id, blocked| state.with_close_control(window, id, true, || blocked, || Ok(()));
+        assert!(state.current_session("main", "two", true).is_ok());
+        assert!(state.current_session("main", "one", true).is_err());
+        assert!(control("main", "one", false).is_ok());
+        assert!(control("other", "one", false).is_err());
+        assert!(control("main", "missing", false).is_err());
+        assert!(control("main", "one", true).is_err());
+        assert!(state.current_session("main", "two", true).is_ok());
+        state.quitting.store(true, Ordering::SeqCst);
+        assert!(control("main", "one", false).is_err());
+    }
+
+    #[test]
     fn process_controls_validate_ownership_without_waiting_for_workspace_operations() {
         let (_root, state) = workspaces();
         let operations = state.inner.lock().unwrap().sessions[0].operations.clone();
@@ -3291,9 +3320,13 @@ mod scope_tests {
         let worker = state.clone();
         let (send, receive) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
-            send.send(
-                worker.with_process_control("workspace-1", "one", false, || Ok("controlled")),
-            )
+            send.send(worker.with_close_control(
+                "workspace-1",
+                "one",
+                false,
+                || false,
+                || Ok("controlled"),
+            ))
             .unwrap();
         });
         assert_eq!(
@@ -3305,16 +3338,24 @@ mod scope_tests {
         );
         assert!(
             state
-                .with_process_control("workspace-2", "one", false, || -> Result<(), String> {
-                    panic!("foreign control")
-                })
+                .with_close_control(
+                    "workspace-2",
+                    "one",
+                    false,
+                    || false,
+                    || -> Result<(), String> { panic!("foreign control") }
+                )
                 .is_err()
         );
         assert!(
             state
-                .with_process_control("workspace-1", "missing", false, || -> Result<(), String> {
-                    panic!("closed control")
-                })
+                .with_close_control(
+                    "workspace-1",
+                    "missing",
+                    false,
+                    || false,
+                    || -> Result<(), String> { panic!("closed control") }
+                )
                 .is_err()
         );
         drop(held);

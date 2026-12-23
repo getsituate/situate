@@ -45,7 +45,7 @@ export type ExchangeReply = {
 export const exchangeChanged = "workspace-sync-runtime-changed";
 
 type Request =
-  | { action: "status" | "syncNow" | "pause" }
+  | { action: "status" | "syncNow" | "syncForClose" | "pause" }
   | { action: "dismissConflictNotice"; id: string }
   | { action: "resume"; email?: string };
 

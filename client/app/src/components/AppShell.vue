@@ -3,6 +3,7 @@ import { dictationSettingsRequested } from "../dictation/runtime";
 import {
   t,
   localizeError,
+  localizeProvidedText,
   type LocalizationSnapshot,
   type MessageKey,
   type Preferences,
@@ -237,6 +238,12 @@ const sidebarCollapsed = ref(false);
 const sidebarWidth = ref(300);
 const sidebarId = useId();
 const navigationOpen = ref(false);
+const workspaceDisplay = computed(() => {
+  const workspace = props.openWorkspaces?.find(
+    ({ id }) => id === props.currentWorkspaceId,
+  );
+  return workspace && localizeProvidedText(workspace.display);
+});
 const { sync, updateStatus: updateSyncStatus } = useSyncSetupStatus(
   () => props.currentWorkspaceId,
   () => !!props.mobile,
@@ -1477,10 +1484,7 @@ const sidebarActions = {
                 "
                 :shortcuts="ui.shortcuts"
                 :workspace-name="workspaceName"
-                :workspace-display="
-                  openWorkspaces?.find(({ id }) => id === currentWorkspaceId)
-                    ?.display
-                "
+                :workspace-display="workspaceDisplay"
                 :appearance="appearance"
                 :accent="accent"
                 :appearance-loading="appearanceLoading"

@@ -551,6 +551,49 @@ fn check_login_coordination(app: &tauri::AppHandle, location: &Location) -> Resu
         .map_err(|_| "Pending AI sign-in blocked workspace file access".to_owned())?
 }
 
+fn check_sync_keychain(account: &str) -> Result<(), String> {
+    use crate::device_secret::{Error, Store};
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+
+    const SERVICE: &str = "dev.situate.smoke.sync";
+    let vault = Store::new(SERVICE, "Sync smoke");
+    if vault.get(account) != Err(Error::Missing) {
+        return Err(INVALID.into());
+    }
+    let check = (|| {
+        vault
+            .set(account, &[1; 32])
+            .map_err(|_| "sync-key-create")?;
+        vault
+            .set(account, &[2; 32])
+            .map_err(|_| "sync-key-update")?;
+        let items = ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(SERVICE)
+            .account(account)
+            .load_attributes(true)
+            .search()
+            .map_err(|_| "sync-key-attributes")?;
+        let attributes = items
+            .first()
+            .and_then(|item| item.simplify_dict())
+            .ok_or("sync-key-attributes")?;
+        // Security.framework represents kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as cku.
+        if attributes.get("pdmn").map(String::as_str) != Some("cku") {
+            return Err("sync-key-attributes");
+        }
+        if vault.get(account) != Ok([2; 32]) {
+            return Err("sync-key-read");
+        }
+        Ok(())
+    })();
+    vault.delete(account).map_err(|_| INVALID)?;
+    if vault.get(account) != Err(Error::Missing) {
+        return Err(INVALID.into());
+    }
+    check.map_err(String::from)
+}
+
 #[tauri::command]
 pub(crate) async fn mobile_smoke_prepare(
     app: tauri::AppHandle,
@@ -562,13 +605,10 @@ pub(crate) async fn mobile_smoke_prepare(
         crate::workspaces::with_current(&app, window.label(), &scope, |location| {
             let root = owned_workspace(&app, location, &workspace_name(run))?;
             verify_migration(&root, &Storage::open(&root, &scope)?)?;
-            let vault = crate::device_secret::Store::new("dev.situate.smoke.sync", "Sync smoke");
-            if vault.get(&run.id) != Err(crate::device_secret::Error::Missing) {
-                return Err("Cannot query the isolated iOS sync keychain".into());
-            }
-            let data = app.path().app_local_data_dir().map_err(|_| INVALID)?;
-            crate::sync_account::setup::check_ios_storage(&data, location, &root)
-                .map_err(|_| "Cannot reopen iOS sync storage in the app container")?;
+            check_sync_keychain(&run.id)?;
+            // The migration fixture retains opaque legacy chat fields that cannot be exported.
+            situate_core::sync_portable_plugins::capture_portable(&root)
+                .map_err(|_| "sync-capture")?;
             crate::ai::e2e::configure(&app, location, "gpt-4.1-mini", &run.token, run.phase == "exercise")?;
             if run.phase == "exercise" {
                 use situate_core::plugins::{publication, runtime, sources};
@@ -675,6 +715,11 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "workspace-create"
             | "workspace-open"
             | "workspace-prepare"
+            | "sync-key-create"
+            | "sync-key-update"
+            | "sync-key-attributes"
+            | "sync-key-read"
+            | "sync-capture"
             | "migration"
             | "attachments"
             | "references"
@@ -687,6 +732,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "duo-menus"
             | "duo-verified"
             | "workspace-close"
+            | "workspace-close-inactive"
             | "workspace-close-snapshot"
             | "workspace-close-submit"
             | "workspace-close-shell-ready"
@@ -876,6 +922,9 @@ pub(crate) async fn mobile_smoke_finish(
                 if matches!(run.phase.as_str(), "onboarding" | "resume") {
                     use situate_core::first_day::{FirstDay, Stage};
                     let root = owned_workspace(&verify_app, location, &onboarding_workspace(run))?;
+                    let data = verify_app.path().app_local_data_dir().map_err(|_| INVALID)?;
+                    crate::sync_account::setup::check_ios_storage(&data, location, &root)
+                        .map_err(|_| "sync-capture")?;
                     let storage = Storage::open(&root, &scope)?;
                     let (expected, checkpoint) = if run.phase == "onboarding" {
                         (Stage::About, "mobile-about.json")

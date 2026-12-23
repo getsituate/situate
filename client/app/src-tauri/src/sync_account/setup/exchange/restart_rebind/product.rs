@@ -51,10 +51,6 @@ impl RestartSource<'_> {
         self.binding.data()
     }
 
-    pub(crate) fn local_folder(&self) -> &Path {
-        self.binding.workspace_path()
-    }
-
     pub(crate) async fn drive<'a>(
         &self,
         records: impl Fn() -> Result<Records<'a>, String>,
@@ -71,7 +67,10 @@ impl RestartSource<'_> {
                 session_identity: self.session.authorization.identity(),
             });
             return Ok(Reply::Preview {
-                folder: self.local_folder().to_string_lossy().into_owned(),
+                #[cfg(target_os = "ios")]
+                folder: self.session.authorization.file_context().0.display,
+                #[cfg(not(target_os = "ios"))]
+                folder: self.binding.workspace_path().to_string_lossy().into_owned(),
                 copy: self.source.scope.copy,
                 preview: id,
             });

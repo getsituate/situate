@@ -1239,7 +1239,7 @@ pub async fn ai_prepare_close(
     window: tauri::WebviewWindow,
     scope: String,
 ) -> Result<Value, String> {
-    crate::workspaces::with_process_control(&app, window.label(), &scope, || {
+    crate::workspaces::with_close_control(&app, window.label(), &scope, || {
         app.state::<Ai>()
             .closing
             .lock()
@@ -1256,7 +1256,7 @@ pub async fn ai_cancel_close(
     window: tauri::WebviewWindow,
     scope: String,
 ) -> Result<(), String> {
-    crate::workspaces::with_process_control(&app, window.label(), &scope, || {
+    crate::workspaces::with_close_control(&app, window.label(), &scope, || {
         cancel_close(&app, &scope);
         Ok(())
     })

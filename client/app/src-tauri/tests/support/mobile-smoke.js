@@ -79,7 +79,12 @@
       assert((await opened()).id === scope, "restored-workspace");
     }
     await progress("workspace-prepare");
-    await invoke("mobile_smoke_prepare", { scope });
+    try {
+      await invoke("mobile_smoke_prepare", { scope });
+    } catch (error) {
+      if (typeof error === "string" && error.startsWith("sync-")) stage = error;
+      throw error;
+    }
     stage = "migration";
     const retained = await invoke("ai_conversation_snapshot", {
       scope,
@@ -103,6 +108,46 @@
       document.querySelector(".unfolding-place button.skip")?.click();
       return document.querySelector(".topic-window");
     }, "application-shell");
+    async function closeInactiveWorkspace() {
+      await progress("workspace-close-inactive");
+      const snapshot = () => invoke("workspace_snapshot");
+      const other = (await snapshot()).open.find(
+        (entry) => entry.name === info.guidedWorkspace,
+      );
+      assert(other && other.id !== scope, "inactive-workspace");
+      const target = { scope: other.id };
+      const [prepared, activity] = await Promise.all([
+        invoke("ai_prepare_close", target),
+        invoke("plugin_executor", {
+          ...target,
+          request: { operation: "activity" },
+        }),
+      ]);
+      assert(
+        !prepared.processes && !activity.runningActions,
+        "inactive-workspace-idle",
+      );
+      await invoke("ai_cancel_close", target);
+      assert(
+        (await snapshot()).open.some(({ id }) => id === other.id),
+        "inactive-workspace-retained",
+      );
+      await invoke("ai_prepare_close", target);
+      await invoke("plugin_process_abort", target);
+      await invoke("files_request", {
+        request: { workspaceId: other.id, operation: "detach" },
+      });
+      assert(
+        await invoke("workspace_action", { action: "close", id: other.id }),
+        "inactive-workspace-close",
+      );
+      const remaining = await snapshot();
+      assert(
+        remaining.current?.id === scope &&
+          !remaining.open.some(({ id }) => id === other.id),
+        "inactive-workspace-closed",
+      );
+    }
     const conversation = info.conversation;
     const args = { scope, conversation };
     const file = (operation, extra = {}) =>
@@ -439,6 +484,7 @@
           queued.textContent.trim() === "Retained queued input"
         );
       }, "migration-conversation-presentation");
+      await closeInactiveWorkspace();
       await progress("workspace-close");
       const closeArgs = { scope, conversation: `${conversation}-close` };
       let closing, pendingList;
