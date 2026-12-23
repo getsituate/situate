@@ -421,14 +421,18 @@ fn error_key(kind: MigrationErrorKind) -> &'static str {
     }
 }
 
-fn localized_error(error: MigrationError) -> String {
-    let message = situate_core::messages::error(
+pub(crate) fn migration_message(error: &MigrationError) -> String {
+    situate_core::messages::error(
         error_key(error.kind()),
         match error.required_app_version() {
             Some(version) => serde_json::json!({"version": version}),
             None => serde_json::json!({}),
         },
-    );
+    )
+}
+
+fn localized_error(error: MigrationError) -> String {
+    let message = migration_message(&error);
     match std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<std::io::Error>())
         .and_then(std::io::Error::raw_os_error)

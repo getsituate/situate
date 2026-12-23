@@ -41,8 +41,15 @@ pub(crate) fn check_ios_storage(
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let staging = super::portable::staging_dir(data, "smoke-")?;
-    super::upload::WorkspaceRecords::capture(root, &location.id, staging.path())
+    let records = super::upload::WorkspaceRecords::capture(root, &location.id, staging.path())
         .map_err(|_| std::io::Error::other("Cannot capture the open workspace"))?;
+    // The smoke app has a development version. Exercise the sandbox with a compatible reader.
+    let reader = situate_migrations::MIGRATIONS
+        .iter()
+        .rev()
+        .find_map(|migration| migration.minimum_app_version)
+        .ok_or(std::io::ErrorKind::InvalidData)?;
+    situate_core::sync_portable_inventory::stage_header(&records.header, staging.path(), reader)?;
     situate_core::sync_portable_inventory::NewWorkspaceFolder::select(
         root.parent().ok_or(std::io::ErrorKind::InvalidInput)?,
         "Restored",

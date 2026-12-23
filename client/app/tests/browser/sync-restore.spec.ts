@@ -246,6 +246,37 @@ for (const [pilot, available] of [
   });
 }
 
+test("shows the required app version instead of suggesting another download", async ({
+  page,
+}) => {
+  await start(page, true, true, true, undefined, "confirmed");
+  await button(page, /^Bring a workspace from sync/).click();
+  await page.getByLabel("Email address").fill(email);
+  await button(page, "Sign in").click();
+  await button(page, "Select workspace Garden log").click();
+  await expect(button(page, "Download and open")).toBeVisible();
+  await page.evaluate(() => {
+    const restore = Reflect.get(window, "__syncRestoreInvoke");
+    Reflect.set(
+      window,
+      "__syncRestoreInvoke",
+      (request: { action: string }) => {
+        if (request.action !== "download") return restore(request);
+        throw JSON.stringify({
+          key: "native.workspace.migration.updateRequired",
+          params: { version: "2026.12.42" },
+        });
+      },
+    );
+  });
+  await button(page, "Download and open").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "This workspace requires Situate 2026.12.42 or later. Update Situate to open it.",
+  );
+  await button(page, "Dismiss").click();
+  await expect(button(page, "Download and open")).toBeFocused();
+});
+
 test("a fresh attempt can use another folder after collisions and interruptions", async ({
   page,
 }) => {
