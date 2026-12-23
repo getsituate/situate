@@ -6,9 +6,10 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use situate_core::{
     content::{ContentError, sync_apply::ApplyError},
@@ -16,13 +17,13 @@ use situate_core::{
 };
 use situate_sync_protocol::{AccountScope, ReservationRejection, assembly::AssemblyError};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    Caches, Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Poll, PreservedFiles, Store,
-    run, target,
+    Caches, Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Poll, PreservedFiles, Scan,
+    Store, run, target,
 };
 use crate::{
     sync_account::{
@@ -244,6 +245,9 @@ impl State {
     fn finish(&mut self, check: Check, outcome: Outcome) -> Option<Status> {
         self.checking = false;
         let old = self.status;
+        if outcome.local_only && outcome.phase == Phase::Quiet {
+            return None;
+        }
         if outcome.cursor_checked || outcome.at.is_some() {
             self.status.last_integrated_at = outcome.at;
         }
@@ -748,7 +752,8 @@ async fn run_exchange<T>(
 async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
     let mut cache = Caches::default();
     let mut local_checked = None;
-    let mut probe_remote = false;
+    let mut remote = RemoteTimer::default();
+    let mut wake = Wake::Local;
     loop {
         if task.cancel.is_cancelled()
             || app
@@ -796,10 +801,11 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             let (worker_app, worker_task) = (app.clone(), Arc::clone(&task));
             let runtime = tauri::async_runtime::handle();
             let mut checked_out = std::mem::take(&mut cache);
-            let remote_only = probe_remote
-                && check.ticket.is_none()
-                && !check.follow_up
-                && local_check_remaining(local_checked) > Duration::ZERO;
+            let scan = if check.ticket.is_some() || check.follow_up {
+                Scan::Full
+            } else {
+                remote.scan(wake, local_checked)
+            };
             let outcome = tauri::async_runtime::spawn_blocking(move || {
                 runtime.block_on(async {
                     let result = run_exchange(
@@ -810,7 +816,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                             &mut checked_out,
                             check,
                             worker_lease,
-                            remote_only,
+                            scan,
                         ),
                     )
                     .await;
@@ -851,6 +857,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                 outcome.interval
             };
             let next_local_check = outcome.local_checkpoint(local_checked);
+            let local_only = outcome.local_only;
             let (snapshot, offer_changed, retired_offer, unused_offer, keep_cache) = {
                 let Ok(mut state) = task.state.lock() else {
                     break;
@@ -881,6 +888,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             if !keep_cache {
                 cache.events = None;
                 cache.log = None;
+                cache.idle = None;
             }
             local_checked = if keep_cache { next_local_check } else { None };
             if let Some(status) = snapshot {
@@ -893,22 +901,24 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                 tauri::async_runtime::spawn_blocking(move || drop((retired_offer, unused_offer)));
             }
             if local_checked.is_some() {
-                let remaining = local_check_remaining(local_checked);
-                if cache.events.as_ref().is_some_and(Subscription::connected) {
-                    remaining
-                } else {
-                    REMOTE_INTERVAL.min(remaining)
+                if !local_only {
+                    let connected = cache.events.as_ref().is_some_and(Subscription::connected);
+                    remote.schedule(connected, scan == Scan::Full, &mut rand::thread_rng());
                 }
+                remote.remaining().min(local_check_remaining(local_checked))
             } else {
+                remote = RemoteTimer::default();
                 interval
             }
         } else {
+            remote = RemoteTimer::default();
+            cache.idle = None;
             cache.log = None;
             cache.events = None;
             local_checked = None;
             RETRY_INTERVAL
         };
-        probe_remote = match wait_for_cycle(
+        wake = wait_for_cycle(
             &task.cancel,
             &task.wake,
             task.authorization.sync_change(),
@@ -916,12 +926,10 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             interval,
             cache.events.as_mut().map(|sub| &mut sub.live),
         )
-        .await
-        {
-            Wake::Cancelled => break,
-            Wake::Local => false,
-            Wake::Timer => local_checked.is_some(),
-        };
+        .await;
+        if wake == Wake::Cancelled {
+            break;
+        }
     }
     tauri::async_runtime::spawn_blocking(move || drop(cache));
     if let Some(offer) = task
@@ -946,6 +954,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
 enum Wake {
     Cancelled,
     Local,
+    Hint,
     Timer,
 }
 
@@ -961,12 +970,57 @@ async fn wait_for_cycle(
         _ = cancel.cancelled() => Wake::Cancelled,
         _ = request.notified() => Wake::Local,
         _ = checkpoint.notified(), if matches!(phase, Some(Phase::Quiet | Phase::Checking)) => Wake::Local,
-        Some(()) = async { events?.changed().await.ok() }, if phase == Some(Phase::Quiet) => {
+        Some(()) = async {
+            let listener = events?;
+            // Refusals before readiness must respect the polling deadline.
+            (listener.changed().await.is_ok() || *listener.borrow()).then_some(())
+        }, if phase == Some(Phase::Quiet) => {
             #[cfg(feature = "native-smoke")]
             crate::native_smoke::sync::returning_trace("sync-returning-exchange-event");
-            Wake::Timer
+            Wake::Hint
         },
         _ = tokio::time::sleep(interval) => Wake::Timer,
+    }
+}
+
+#[derive(Default)]
+struct RemoteTimer {
+    due: Option<Instant>,
+    backoff: u32,
+}
+
+impl RemoteTimer {
+    fn schedule(&mut self, connected: bool, reset: bool, rng: &mut impl Rng) {
+        if connected || reset {
+            self.backoff = 0;
+        }
+        let delay = if connected {
+            Duration::from_secs(120)
+        } else {
+            let base = REMOTE_INTERVAL * (1 << self.backoff);
+            self.backoff = (self.backoff + 1).min(2);
+            base + rng.gen_range(Duration::ZERO..base / 4)
+        };
+        self.due = Some(Instant::now() + delay);
+    }
+
+    fn remaining(&self) -> Duration {
+        self.due.map_or(Duration::ZERO, |due| {
+            due.saturating_duration_since(Instant::now())
+        })
+    }
+
+    fn scan(&self, wake: Wake, last_local: Option<Instant>) -> Scan {
+        if last_local.is_none() || wake == Wake::Local {
+            return Scan::Full;
+        }
+        if wake != Wake::Hint && !self.remaining().is_zero() {
+            Scan::Local
+        } else if local_check_remaining(last_local).is_zero() {
+            Scan::Both
+        } else {
+            Scan::Remote
+        }
     }
 }
 
@@ -982,10 +1036,10 @@ async fn check_cycle<R: Runtime>(
     cache: &mut Caches,
     check: Check,
     lease: Arc<File>,
-    remote_only: bool,
+    scan: Scan,
 ) -> Outcome {
     let started = Instant::now();
-    let first = cycle(app, task, cache, check, lease.clone(), remote_only).await;
+    let first = cycle(app, task, cache, check, lease.clone(), scan).await;
     let Some(failure) = first.failure else {
         return first;
     };
@@ -1001,7 +1055,7 @@ async fn check_cycle<R: Runtime>(
         return first;
     }
     let started = Instant::now();
-    let second = cycle(app, task, cache, check, lease, false).await;
+    let second = cycle(app, task, cache, check, lease, Scan::Full).await;
     diagnostics::record(app, second.failure, started.elapsed(), 2, false);
     second
 }
@@ -1009,6 +1063,7 @@ async fn check_cycle<R: Runtime>(
 struct Outcome {
     phase: Phase,
     checked_local: bool,
+    local_only: bool,
     reason: Option<PreviousReason>,
     failure: Option<Failure>,
     at: Option<u64>,
@@ -1025,6 +1080,7 @@ impl Outcome {
         Self {
             phase,
             checked_local: false,
+            local_only: false,
             reason: None,
             failure: None,
             at: None,
@@ -1110,7 +1166,7 @@ async fn cycle<R: Runtime>(
     cache: &mut Caches,
     check: Check,
     lease: Arc<File>,
-    remote_only: bool,
+    scan: Scan,
 ) -> Outcome {
     let data = task.binding.data();
     let choice = task.state.lock().ok().and_then(|mut state| {
@@ -1166,7 +1222,7 @@ async fn cycle<R: Runtime>(
                     choice: choice.as_ref().map(|(selection, _)| selection),
                     cache,
                     account_locator,
-                    remote_only,
+                    scan,
                     manual: check.ticket.is_some(),
                     pending_work: &|| {
                         crate::updates::activity(app);
@@ -1206,6 +1262,11 @@ async fn cycle<R: Runtime>(
             ..Outcome::new(Phase::Quiet)
         },
         Ok(Exchange::RemoteCurrent) => Outcome::new(Phase::Quiet),
+        Ok(Exchange::LocalCurrent) => Outcome {
+            checked_local: true,
+            local_only: true,
+            ..Outcome::new(Phase::Quiet)
+        },
         Ok(Exchange::Reconcile(inputs)) => Outcome {
             offer: Offer::stage(task, inputs),
             ..Outcome::new(Phase::ReconciliationRequired)
@@ -1291,7 +1352,7 @@ async fn cycle<R: Runtime>(
     {
         app.state::<Sessions>()
             .subscribe_if_active(&task.cancel, || {
-                client.subscribe(data, locator, &mut cache.events);
+                client.subscribe(data, locator, Arc::new(VAULT), &mut cache.events);
             });
     }
     if outcome.phase != Phase::Quiet && !(published && outcome.phase == Phase::Pending) {
@@ -1552,10 +1613,85 @@ mod tests {
             .await
         };
         assert_eq!(next().await, Wake::Local);
-        assert_eq!(next().await, Wake::Timer);
+        assert_eq!(next().await, Wake::Hint);
         assert_eq!(start.elapsed(), Duration::ZERO);
         assert_eq!(next().await, Wake::Timer);
         assert_eq!(start.elapsed(), QUIET_INTERVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_scans_do_not_postpone_a_lost_hint_or_a_fallback_poll() {
+        use rand::{SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(42);
+        for connected in [true, false] {
+            let start = Instant::now();
+            let mut last = Some(start);
+            let mut timer = RemoteTimer::default();
+            let mut polls = vec![];
+            let mut scans = 0;
+            timer.schedule(connected, true, &mut rng);
+            assert_eq!(timer.scan(Wake::Hint, last), Scan::Remote);
+            assert_eq!(timer.scan(Wake::Local, last), Scan::Full);
+            while start.elapsed() < Duration::from_secs(120) {
+                let wait = timer.remaining().min(local_check_remaining(last));
+                tokio::time::advance(wait).await;
+                let scan = timer.scan(Wake::Timer, last);
+                if scan != Scan::Remote {
+                    scans += 1;
+                    last = Some(Instant::now());
+                }
+                if scan != Scan::Local {
+                    polls.push(start.elapsed());
+                    timer.schedule(connected, false, &mut rng);
+                }
+            }
+            assert_eq!(scans, 8);
+            if connected {
+                assert_eq!(polls, [Duration::from_secs(120)]);
+            } else {
+                assert_eq!(polls.len(), 9);
+                let mut previous = Duration::ZERO;
+                for (poll, min) in polls
+                    .into_iter()
+                    .zip([3, 6].into_iter().chain(std::iter::repeat(12)))
+                {
+                    let delay = poll - previous;
+                    let base = Duration::from_secs(min);
+                    assert!(delay > base && delay < base + base / 4);
+                    assert!(delay < Duration::from_secs(15));
+                    previous = poll;
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_check_does_not_restart_the_other_deadline() {
+        use rand::{SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut timer = RemoteTimer::default();
+        let last = Some(Instant::now());
+        timer.schedule(false, true, &mut rng);
+        tokio::time::advance(timer.remaining()).await;
+        assert_eq!(timer.scan(Wake::Timer, last), Scan::Remote);
+
+        tokio::time::advance(Duration::from_secs(16)).await;
+        let last = Outcome::new(Phase::Quiet).local_checkpoint(last);
+        timer.schedule(false, false, &mut rng);
+        assert!(local_check_remaining(last).is_zero());
+        assert_eq!(timer.scan(Wake::Timer, last), Scan::Local);
+
+        tokio::time::advance(Duration::from_secs(8)).await;
+        let local = Outcome {
+            checked_local: true,
+            local_only: true,
+            ..Outcome::new(Phase::Quiet)
+        };
+        assert!(timer.remaining().is_zero());
+        assert_eq!(
+            timer.scan(Wake::Timer, local.local_checkpoint(last)),
+            Scan::Remote
+        );
     }
 
     #[tokio::test(start_paused = true)]

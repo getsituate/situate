@@ -40,6 +40,36 @@ async fn full_queue_rotates_in_order_and_defers_excess_turnover() {
 }
 
 #[tokio::test]
+async fn displaced_clients_compete_with_new_listeners_for_the_same_turnover_budget() {
+    let mut registry = Registry::default();
+    let now = Instant::now();
+    let mut active: VecDeque<_> = (0..128)
+        .map(|id| registry.register(session(id), now).unwrap())
+        .collect();
+    let mut waiting = VecDeque::from_iter(128..136);
+    for window in 0..3 {
+        let at = now + Duration::from_secs(window * 10);
+        let mut deferred = VecDeque::new();
+        let mut displaced = VecDeque::new();
+        for id in waiting {
+            if let Some(listener) = registry.register(session(id), at) {
+                let mut oldest = active.pop_front().unwrap();
+                assert_eq!(oldest.next().now_or_never(), Some(Some(Hint::Reconnect)));
+                displaced.push_back(oldest.session.device.parse::<usize>().unwrap());
+                active.push_back(listener);
+            } else {
+                deferred.push_back(id);
+            }
+        }
+        assert_eq!(registry.queue.lock().unwrap().len(), 128);
+        assert_eq!(displaced.len(), 4);
+        assert_eq!(deferred.len(), 4);
+        waiting = deferred;
+        waiting.extend(displaced);
+    }
+}
+
+#[tokio::test]
 async fn duplicate_retires_only_its_predecessor_and_disconnect_frees_capacity() {
     let mut registry = Registry::default();
     let now = Instant::now();

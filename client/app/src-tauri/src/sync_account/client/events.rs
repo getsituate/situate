@@ -1,4 +1,4 @@
-use super::{Client, VAULT};
+use super::{Client, Vault};
 use crate::sync_account::records::events::End;
 use rand::Rng;
 use std::{
@@ -88,6 +88,7 @@ impl Client {
         self: &Arc<Self>,
         data: &std::path::Path,
         locator: Locator,
+        vault: Arc<dyn Vault>,
         current: &mut Option<Subscription>,
     ) {
         if current
@@ -106,7 +107,7 @@ impl Client {
                     biased;
                     _ = stream.stop.cancelled() => (),
                     _ = stream.live.closed() => (),
-                    _ = stream.run(&client, data, locator) => (),
+                    _ = stream.run(&client, data, locator, vault) => (),
                 }
             });
         }
@@ -114,10 +115,10 @@ impl Client {
 }
 
 impl Stream {
-    async fn run(&self, client: &Client, data: PathBuf, locator: Locator) {
+    async fn run(&self, client: &Client, data: PathBuf, locator: Locator, vault: Arc<dyn Vault>) {
         let mut backoff = Duration::from_secs(2);
         loop {
-            let Ok(records) = client.records_by_locator(&data, Arc::new(VAULT), locator) else {
+            let Ok(records) = client.records_by_locator(&data, vault.clone(), locator) else {
                 return;
             };
             let started = tokio::time::Instant::now();
