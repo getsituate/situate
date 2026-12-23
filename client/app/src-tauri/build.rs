@@ -227,7 +227,10 @@ fn main() {
         && std::env::var("PROFILE").as_deref() == Ok("release");
     let direct_macos_release = direct_release && target_os.as_deref() == Ok("macos");
     println!("cargo:rustc-check-cfg=cfg(hosted_sync)");
-    if direct_macos_release && std::env::var_os("CARGO_FEATURE_NATIVE_SMOKE").is_none() {
+    let testflight = target_os.as_deref() == Ok("ios") && beta_shell;
+    if (direct_macos_release || testflight)
+        && std::env::var_os("CARGO_FEATURE_NATIVE_SMOKE").is_none()
+    {
         assert!(
             std::env::var("SITUATE_SYNC_SERVICE_NAMESPACE").is_ok_and(|value| {
                 value.len() == 64
@@ -235,7 +238,7 @@ fn main() {
                         .bytes()
                         .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             }),
-            "Direct macOS releases require SITUATE_SYNC_SERVICE_NAMESPACE (64 lowercase hex digits)"
+            "Hosted sync requires SITUATE_SYNC_SERVICE_NAMESPACE (64 lowercase hex digits)"
         );
         println!("cargo:rustc-cfg=hosted_sync");
     }

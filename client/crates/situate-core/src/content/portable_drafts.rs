@@ -90,7 +90,7 @@ impl StagedDraftRecovery {
         self.tree.path()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn defer_cleanup(&mut self) {
         self.tree.disable_cleanup(true);
     }
@@ -112,7 +112,7 @@ impl StagedDraftRecovery {
 pub fn stage_recovery(bundle: &[u8], private_staging: &Path) -> Result<StagedDraftRecovery> {
     let records = decode_bundle(bundle, BUNDLE_LIMITS)?;
     let parent = private_staging.canonicalize()?;
-    for ancestor in parent.ancestors() {
+    for ancestor in crate::durable_storage::storage_ancestors(&parent)? {
         match ancestor.join(".situate").symlink_metadata() {
             Ok(_) => return Err(ContentError::InvalidPath),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -301,7 +301,7 @@ impl StagedDraftRecovery {
         }))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn retain_in_workspace(&self, marker: &Dir) -> Result<()> {
         if self.is_empty() {
             return Ok(());

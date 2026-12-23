@@ -256,11 +256,11 @@ impl RunKey {
 
 type ActiveRuns = std::sync::Arc<Mutex<HashMap<RunKey, Active>>>;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Default)]
 pub(crate) struct TurnActivity(ActiveRuns);
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl TurnActivity {
     pub(crate) fn idle(&self, scope: &str) -> bool {
         self.0.try_lock().is_ok_and(|active| {
@@ -284,7 +284,7 @@ pub struct Ai {
 }
 
 impl Ai {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn turn_activity(&self) -> TurnActivity {
         TurnActivity(self.active.clone())
     }
@@ -1239,7 +1239,7 @@ pub async fn ai_prepare_close(
     window: tauri::WebviewWindow,
     scope: String,
 ) -> Result<Value, String> {
-    crate::workspaces::with_process_control(&app, window.label(), &scope, || {
+    crate::workspaces::with_close_control(&app, window.label(), &scope, || {
         app.state::<Ai>()
             .closing
             .lock()
@@ -1256,7 +1256,7 @@ pub async fn ai_cancel_close(
     window: tauri::WebviewWindow,
     scope: String,
 ) -> Result<(), String> {
-    crate::workspaces::with_process_control(&app, window.label(), &scope, || {
+    crate::workspaces::with_close_control(&app, window.label(), &scope, || {
         cancel_close(&app, &scope);
         Ok(())
     })
@@ -1805,7 +1805,7 @@ pub async fn ai_create_conversation(
                 }
             },
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if result.is_ok() {
             authorization.note_sync_change();
         }

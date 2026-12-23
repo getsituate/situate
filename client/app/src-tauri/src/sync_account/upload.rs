@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use super::portable::{MAX_STAGED_BYTES, PACK_LIMITS, manifest_policy, staging_dir};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod cache;
 pub(crate) mod publication;
 
@@ -31,7 +31,7 @@ pub(crate) mod publication;
 pub(in crate::sync_account) struct CaptureBasis {
     history: situate_core::content::GitHistoryBasis,
     pub(in crate::sync_account) recorded: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     owners: Option<cache::Cached>,
     #[cfg(all(test, target_os = "macos"))]
     plugin_captures: usize,
@@ -74,7 +74,7 @@ pub(crate) struct WorkspaceRecords {
 }
 
 pub(crate) struct ConversationExport {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     trees: Option<sync_portable_conversations::ChatSnapshot>,
     pub(super) file: Option<File>,
     pub(crate) digest: Digest,
@@ -102,14 +102,14 @@ impl ConversationExport {
 
     fn capture(storage: &Storage, staging: &Path) -> Result<Self, PrepareError> {
         let byte_limit = Self::capture_limit(staging)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             let snapshot = sync_portable_conversations::ChatTrees::default()
                 .git_snapshot(storage, byte_limit)
                 .map_err(conversation_error)?;
             Ok(Self::from_snapshot(snapshot))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         {
             let mut file = tempfile::tempfile_in(staging)?;
             let digest = stream_conversations(storage, &mut file, byte_limit)?;
@@ -120,7 +120,7 @@ impl ConversationExport {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn from_snapshot(snapshot: sync_portable_conversations::ChatSnapshot) -> Self {
         Self {
             digest: snapshot.digest(),
@@ -129,22 +129,22 @@ impl ConversationExport {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn snapshot(&self) -> Option<&sync_portable_conversations::ChatSnapshot> {
         self.trees.as_ref()
     }
 
     fn matches(&self, storage: &Storage) -> Result<bool, PrepareError> {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let digest = sync_portable_conversations::ChatTrees::default()
             .git_snapshot(storage, MAX_STAGED_BYTES)?
             .digest();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let digest = stream_conversations(storage, io::sink(), MAX_STAGED_BYTES)?;
         Ok(digest == self.digest)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn stream_digest(&self) -> io::Result<Digest> {
         self.snapshot()
             .ok_or(io::ErrorKind::InvalidData)?
@@ -155,7 +155,7 @@ impl ConversationExport {
         &self,
         private_staging: &Path,
     ) -> io::Result<sync_portable_conversations::StagedConversations> {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if let Some(snapshot) = self.snapshot() {
             let mut file = tempfile::tempfile_in(private_staging)?;
             snapshot.write_stream(&mut file)?;
@@ -172,7 +172,7 @@ impl ConversationExport {
     }
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(target_vendor = "apple")))]
 fn stream_conversations(
     storage: &Storage,
     out: impl Write,
@@ -196,13 +196,13 @@ fn conversation_error(error: io::Error) -> PrepareError {
     }
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(target_vendor = "apple")))]
 struct HashWriter<'a, W> {
     out: W,
     hash: &'a mut ring::digest::Context,
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(target_vendor = "apple")))]
 impl<W: Write> Write for HashWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let len = self.out.write(bytes)?;
@@ -227,7 +227,7 @@ pub(crate) struct SealContext<'a> {
 /// durably journal the proposal and its exact bytes before submitting any mutation.
 pub(crate) struct PreparedRevision {
     pub(crate) head: Head,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) owner_states: situate_core::sync_reconciliation::OwnerStates,
     pub(crate) units: Vec<PreparedUnit>,
     scope: Scope,
@@ -283,7 +283,7 @@ pub(super) fn prepare_closed_workspace(
 }
 
 impl WorkspaceRecords {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn from_git(
         history: &situate_core::sync_git_snapshot::workspace::WorkspaceHistory,
     ) -> Result<Self, ContentError> {
@@ -309,7 +309,11 @@ impl WorkspaceRecords {
         ]
     }
 
-    fn capture(source: &Path, workspace_id: &str, staging: &Path) -> Result<Self, PrepareError> {
+    pub(super) fn capture(
+        source: &Path,
+        workspace_id: &str,
+        staging: &Path,
+    ) -> Result<Self, PrepareError> {
         #[cfg(all(test, unix))]
         open_workspace_tests::before_records();
         let storage = Storage::open(source, workspace_id).map_err(io::Error::other)?;
@@ -321,7 +325,7 @@ impl WorkspaceRecords {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn matches_confirmed(
         source: &Path,
         workspace_id: &str,
@@ -363,7 +367,7 @@ pub(in crate::sync_account) struct OpenWorkspaceCapture {
 pub(in crate::sync_account) struct WorkspaceCapture {
     pub(in crate::sync_account) snapshot: OpenWorkspaceCapture,
     pub(in crate::sync_account) staging: tempfile::TempDir,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) stamp: crate::workspaces::SyncCaptureStamp,
 }
 
@@ -392,7 +396,7 @@ impl OpenWorkspaceCapture {
         base: Option<(&Manifest, &super::reconstruct::git::GitWorkspace)>,
     ) -> Result<PreparedRevision, PrepareError> {
         use situate_core::sync_git_snapshot::workspace;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let files_only = base.filter(|(_, git)| self.records.digests() == git.records.digests());
         let base = base.map(|(manifest, git)| (manifest, &git.history));
         if ctx.parent != base.map(|(manifest, _)| manifest.revision)
@@ -404,7 +408,7 @@ impl OpenWorkspaceCapture {
         let limit = available.min(MAX_STAGED_BYTES);
         let binding = WorkspaceBinding {
             base: base.map(|(manifest, _)| manifest.active),
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             owners: super::setup::exchange::fingerprint::records(&self.records, self.git.roots()),
         };
         let records = &self.records;
@@ -415,12 +419,12 @@ impl OpenWorkspaceCapture {
             other => PrepareError::Content(other),
         };
         let capture = |repack| {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             if let Some((_, git)) = files_only {
                 return workspace::capture_files(&self.git, &git.history, repack, limit)
                     .map_err(pack_error);
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             if let Some(trees) = records.conversations.snapshot() {
                 if trees.digest() != records.conversations.digest {
                     return Err(PrepareError::SourceChanged);
@@ -602,7 +606,7 @@ pub(in crate::sync_account) fn capture_with_history(
     let confirm_polls = crate::native_smoke::sync::pause_for_capture_polls();
     let source = authorization.sync_capture_root()?;
     let workspace_id = authorization.workspace_id();
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let mut next_owners = None;
     let snapshot = (|| {
         let reader = situate_core::content::GitHistoryReader::open(&source)
@@ -626,7 +630,7 @@ pub(in crate::sync_account) fn capture_with_history(
                 return Err(PrepareError::SourceBusy);
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let (git, records) = {
             let mut git = git;
             let (records, candidate) = basis.records(
@@ -639,7 +643,7 @@ pub(in crate::sync_account) fn capture_with_history(
             next_owners = candidate;
             (git, records)
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let records = {
             let records = WorkspaceRecords::capture(&source, workspace_id, staging.path())?;
             sync_portable_inventory::validate_workspace_inventory(&source)?;
@@ -669,7 +673,7 @@ pub(in crate::sync_account) fn capture_with_history(
     if current != stamp {
         return Err(PrepareError::SourceBusy);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         basis.owners = next_owners;
     }
@@ -680,14 +684,14 @@ pub(in crate::sync_account) fn capture_with_history(
     Ok(WorkspaceCapture {
         snapshot,
         staging,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         stamp,
     })
 }
 
 struct WorkspaceBinding {
     base: Option<[u8; 20]>,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     owners: situate_core::sync_reconciliation::OwnerStates,
 }
 
@@ -734,7 +738,7 @@ fn finish_inventory(
     )?;
     Ok(PreparedRevision {
         head,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         owner_states: workspace.owners,
         units: output.units,
         scope: output.ctx.scope,

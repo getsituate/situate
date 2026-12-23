@@ -163,7 +163,7 @@ pub async fn plugin_process_abort(
     window: tauri::WebviewWindow,
     scope: String,
 ) -> Result<(), String> {
-    let completed = crate::workspaces::with_process_control(&app, window.label(), &scope, || {
+    let completed = crate::workspaces::with_close_control(&app, window.label(), &scope, || {
         app.state::<Hosts>().1.abort(&scope)
     })?;
     // Worker leases outlive process teardown and history reconciliation, not the IPC waiter.

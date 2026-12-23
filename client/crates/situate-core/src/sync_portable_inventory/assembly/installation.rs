@@ -112,7 +112,7 @@ impl InstalledAdmission<'_> {
     }
 
     pub fn location(&self) -> std::result::Result<crate::workspaces::Location, String> {
-        crate::workspaces::location_at(self.path())
+        crate::workspaces::sync_destination(self.path())
     }
     pub fn root(&self) -> &Dir {
         &self.installation.root
@@ -318,11 +318,11 @@ pub(super) fn verified_parent(
     path: &Path,
     excluded: Option<&same_file::Handle>,
 ) -> io::Result<Dir> {
-    let mut components = path.components();
-    if components.next() != Some(Component::RootDir) || path.to_str().is_none() {
+    let (anchor, components) = situate_host::fs::storage_root(path)?;
+    if path.to_str().is_none() || components.as_path().as_os_str().is_empty() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut dir = durable_storage::open_sync_storage_parent(Path::new("/"))?;
+    let mut dir = durable_storage::open_sync_storage_parent(&anchor)?;
     let uid = unsafe { libc::geteuid() };
     for component in components {
         let Component::Normal(name) = component else {

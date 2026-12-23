@@ -72,7 +72,7 @@ pub(crate) fn check<R: Runtime>(
     let (location, _) = authorization.file_context();
     let service = app.try_state::<Service>()?;
     let http = service.local_http().filter(|http| http.is_https())?;
-    if location.kind != "path" {
+    if !location.supports_sync() {
         return None;
     }
     let Ok(data) = app.path().app_local_data_dir() else {

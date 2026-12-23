@@ -33,7 +33,11 @@ pub(super) fn fits_pack_limits(manifest: &Manifest) -> bool {
 #[cfg(unix)]
 pub(super) fn private_data_root(data: &Path) -> io::Result<std::path::PathBuf> {
     let parent = data.canonicalize()?;
-    for ancestor in parent.ancestors() {
+    #[cfg(target_os = "ios")]
+    let ancestors = situate_host_macos::fs::storage_ancestors(&parent)?;
+    #[cfg(not(target_os = "ios"))]
+    let ancestors = parent.ancestors();
+    for ancestor in ancestors {
         match ancestor.join(".situate").symlink_metadata() {
             Ok(_) => {
                 return Err(io::Error::new(

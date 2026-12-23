@@ -34,9 +34,9 @@ pub struct RestoredRecords {
 pub struct WorkspaceHistory {
     files: ValidatedGitHistory,
     target: Oid,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     publications: usize,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) projection: git_snapshot::WorkspaceProjection,
     owners: Owners,
     verified_chats: VerifiedChats,
@@ -48,7 +48,7 @@ struct Owners {
 }
 
 impl WorkspaceHistory {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn chat_tree(&self) -> (Oid, &VerifiedChats) {
         (self.owners.trees[0], &self.verified_chats)
     }
@@ -65,7 +65,7 @@ impl WorkspaceHistory {
         &self.files
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn file_suffix(&self, local: &GitHistoryRoots) -> Result<Option<&[Oid]>> {
         if self.files.roots.retained != local.retained {
             return Ok(None);
@@ -82,7 +82,7 @@ impl WorkspaceHistory {
 
     /// Reopen a cached staging area only for the same authenticated inventory.
     /// The caller checks the pin, publication and ordered pack descriptors.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn recheck(&self, roots: &GitHistoryRoots, targets: &[[u8; 20]]) -> Result<()> {
         if roots.active != self.target
             || self.publications != targets.len()
@@ -160,7 +160,7 @@ pub fn capture(
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn capture_chats(
     files: &GitHistorySelection,
     records: Records<'_, &chats::ChatSnapshot>,
@@ -211,7 +211,7 @@ fn capture_records<R>(
 
 /// Publish a file change over a verified predecessor. The caller must compare
 /// every portable owner digest with the predecessor's decoded records first.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn capture_files(
     files: &GitHistorySelection,
     base: &WorkspaceHistory,
@@ -373,7 +373,7 @@ pub fn stage(
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn stage_with_chats(
     packs: Vec<AuthenticatedPack>,
     roots: &GitHistoryRoots,
@@ -420,14 +420,14 @@ fn stage_seeded(
         owners,
         verified_chats,
         target: roots.active,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         publications: targets.len(),
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         projection,
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn extend(
     mut basis: WorkspaceHistory,
     packs: Vec<AuthenticatedPack>,

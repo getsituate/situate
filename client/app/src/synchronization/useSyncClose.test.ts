@@ -96,6 +96,33 @@ test("a terminal check received before its acknowledgement closes only the bound
   }
 });
 
+test.each(["rejected", "missing", "no ticket", "replaced"])(
+  "a %s close check offers an exit instead of waiting indefinitely",
+  async (failure) => {
+    const { scope, close, attempt } = start();
+    try {
+      attempt.requestExchange("garden", exchange, async () => {
+        if (failure === "rejected") throw new Error("Session closed");
+        if (failure === "missing") return null;
+        if (failure === "replaced")
+          return { ...exchange, bindingId: "other", checkId: 7 };
+        return exchange;
+      });
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(attempt.pending.value).toEqual({
+        kind: "unavailable",
+        scope: "garden",
+        phase: "choice",
+      });
+      expect(close).not.toHaveBeenCalled();
+      attempt.choose("close");
+      expect(close).toHaveBeenCalledExactlyOnceWith("garden", true);
+    } finally {
+      scope.stop();
+    }
+  },
+);
+
 test("keep open ignores a native check that finishes later", async () => {
   const { scope, close, attempt } = start();
   try {

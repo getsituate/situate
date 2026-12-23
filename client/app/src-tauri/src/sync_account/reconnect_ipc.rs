@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -150,13 +149,15 @@ async fn run(
             let authorization = workspaces::authorization_session(app, &window, &scope)?;
             let (binding, folder) =
                 workspaces::with_authorization_session(app, &window, &authorization, |location| {
-                    if location.kind != "path" {
+                    if !location.supports_sync() {
                         return Err(UNVERIFIED.into());
                     }
                     let binding = OpenLinkedBinding::load(
                         &data,
                         &location.id,
-                        Path::new(&location.handle),
+                        &location
+                            .sync_root()
+                            .map_err(|_| "native.workspace.folder.accessFailed")?,
                         http.service_namespace(),
                     )
                     .map_err(|_| UNVERIFIED)?;

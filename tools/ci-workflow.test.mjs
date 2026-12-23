@@ -202,6 +202,11 @@ test("every desktop release also builds and uploads the iOS beta on the existing
     .split("      - id: ios-upload\n")[1]
     .split("      - name: Save TestFlight upload receipt")[0];
   assert.match(build, /secrets\.APPLE_IOS_DISTRIBUTION_P12_BASE64/);
+  assert.match(
+    build,
+    /SITUATE_SYNC_SERVICE_NAMESPACE: \$\{\{ vars\.SITUATE_SYNC_SERVICE_NAMESPACE \}\}/,
+  );
+  assert.doesNotMatch(upload, /SITUATE_SYNC_SERVICE_NAMESPACE/);
   assert.doesNotMatch(build, /secrets\.APPLE_API_/);
   assert.doesNotMatch(build + upload, /^ {8}(?:if|continue-on-error):/m);
   assert.doesNotMatch(build + upload, /DEVELOPER_DIR:/);
@@ -1507,7 +1512,7 @@ test("creator and publisher have gated execution paths with signing scoped to bu
   );
   assert.equal(
     (creator.match(/SITUATE_SYNC_SERVICE_NAMESPACE:/g) ?? []).length,
-    1,
+    2,
   );
   const afterQualification = creator
     .split("create-stage --stage qualify")[1]

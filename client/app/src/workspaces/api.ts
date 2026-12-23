@@ -6,6 +6,13 @@ export interface Workspace {
   name: string;
   display: string;
 }
+export function supportsWorkspaceSync(
+  scope: string | undefined,
+  mobile = false,
+): boolean {
+  return !!scope && (!mobile || scope.startsWith("ios-documents:"));
+}
+
 export function isIosProviderWorkspace(scope?: string): boolean {
   return scope?.startsWith("ios:") ?? false;
 }

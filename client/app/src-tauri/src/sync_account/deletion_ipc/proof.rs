@@ -13,7 +13,7 @@ fn key(data: &Path, scope: AccountScope) -> Result<String, Reason> {
         .chain_update(crate::sync_account::CREDENTIAL_SCOPE)
         .chain_update(scope.service)
         .chain_update(scope.account.as_bytes())
-        .chain_update(data.as_os_str().as_encoded_bytes())
+        .chain_update(crate::sync_account::credential_directory(&data))
         .finalize();
     Ok(format!("account-deletion-confirmed-v1:{digest:x}"))
 }

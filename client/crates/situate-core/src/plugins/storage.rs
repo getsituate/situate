@@ -30,7 +30,9 @@ pub(super) fn workspace(path: &Path) -> Result<Dir, String> {
     if !path.is_absolute() {
         return Err(INVALID.into());
     }
-    let mut ancestors: Vec<_> = path.ancestors().collect();
+    let mut ancestors: Vec<_> = crate::durable_storage::storage_ancestors(path)
+        .map_err(|_| INVALID)?
+        .collect();
     let mut dir = Dir::open_ambient_dir(ancestors.pop().ok_or(INVALID)?, ambient_authority())
         .map_err(|_| ERROR)?;
     for path in ancestors.into_iter().rev() {

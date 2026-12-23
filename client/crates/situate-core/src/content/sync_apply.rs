@@ -37,7 +37,7 @@ type ApplyResult<T> = std::result::Result<T, ApplyError>;
 mod adoption;
 mod retained;
 use adoption::MoveToCopy;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub use adoption::prepare_workspace_merge;
 pub use adoption::{prepare_resolved_addition, stage_file_resolution};
 pub(super) use retained::verify_unchanged as verify_retained_files;
@@ -108,7 +108,7 @@ pub fn prepare_fast_forward<'stage>(
 
 /// Reuse the verified file history only when the installed tip is on
 /// its active chain. The normal preimage and worktree checks still apply.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn prepare_workspace_fast_forward<'stage>(
     local: &'stage GitHistorySelection,
     history: &'stage crate::sync_git_snapshot::workspace::WorkspaceHistory,
@@ -447,7 +447,7 @@ impl FileIntegration<'_> {
             )?;
         }
         self.import_objects(store)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             let database = self.repo.odb()?;
             let mut bytes = 0;

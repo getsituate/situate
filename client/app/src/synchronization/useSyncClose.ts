@@ -96,16 +96,22 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
       )
         return;
       const attemptGeneration = generation;
+      const unavailable = () => {
+        if (generation !== attemptGeneration) return;
+        cancel();
+        pending.value = { scope, kind: "unavailable", phase: "choice" };
+      };
       void check()
         .then((reply) => {
           const attempt = pending.value;
-          if (
-            generation !== attemptGeneration ||
-            attempt?.kind !== "exchange" ||
-            !reply ||
-            reply.bindingId !== exchange.bindingId
-          )
+          if (generation !== attemptGeneration || attempt?.kind !== "exchange")
             return;
+          if (
+            !reply ||
+            reply.bindingId !== exchange.bindingId ||
+            reply.checkId === null
+          )
+            return unavailable();
           ticket = reply.checkId;
           const observed = attempt.exchange;
           // The terminal event can arrive before the IPC returns the check ticket.
@@ -115,7 +121,7 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
               : reply;
           exchangeChanged(scope, current);
         })
-        .catch(() => {});
+        .catch(unavailable);
     },
     update(scope: string, transfer: Transfer | null) {
       if (

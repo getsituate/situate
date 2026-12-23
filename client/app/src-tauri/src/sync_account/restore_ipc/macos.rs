@@ -219,6 +219,12 @@ pub(super) async fn restore(
             let target = target(service, selected)?;
             let parent = sync_restore_parent(&app, &parent)?;
             let target_folder = confirm_destination(&parent, &name, &destination)?;
+            #[cfg(target_os = "ios")]
+            let destination = parent
+                .join(&name)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "syncRestore.destinationChanged")?;
             let records = state
                 .records(&data, &email)
                 .map_err(|_| FAILED)?
@@ -414,7 +420,12 @@ fn confirm_destination(
     confirmed: &str,
 ) -> Result<NewWorkspaceFolder, &'static str> {
     let changed = "syncRestore.destinationChanged";
-    if parent.join(name).as_os_str() != confirmed {
+    #[cfg(target_os = "ios")]
+    let matches = situate_core::workspaces::sync_destination(&parent.join(name))
+        .is_ok_and(|location| location.id == confirmed);
+    #[cfg(not(target_os = "ios"))]
+    let matches = parent.join(name).as_os_str() == confirmed;
+    if !matches {
         return Err(changed);
     }
     NewWorkspaceFolder::select(parent, name).map_err(|_| changed)
@@ -570,13 +581,26 @@ fn download_failure(error: DownloadError) -> &'static str {
     }
 }
 
-fn reconstruction_failure(error: ReconstructionError) -> &'static str {
+fn reconstruction_failure(error: ReconstructionError) -> String {
     use situate_core::content::ContentError;
-    match error {
-        ReconstructionError::Storage(error)
-        | ReconstructionError::Content(ContentError::Io(error)) => storage_failure(&error),
-        _ => "syncRestore.invalidCopy",
+    use situate_migrations::{MigrationError, MigrationErrorKind};
+
+    let (ReconstructionError::Storage(error)
+    | ReconstructionError::Content(ContentError::Io(error))) = error
+    else {
+        return "syncRestore.invalidCopy".into();
+    };
+    if let Some(migration) = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<MigrationError>())
+        && matches!(
+            migration.kind(),
+            MigrationErrorKind::UpdateRequired | MigrationErrorKind::ReaderUpdateRequired
+        )
+    {
+        return crate::workspace_preparation::migration_message(migration);
     }
+    storage_failure(&error).into()
 }
 
 fn storage_failure(error: &io::Error) -> &'static str {
@@ -606,6 +630,47 @@ fn install_failure(error: InstallError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_reports_the_minimum_app_version_without_publishing_a_folder() {
+        use situate_core::sync_portable_inventory::{capture_header, stage_header};
+        use std::fs;
+
+        let source = tempfile::tempdir().unwrap();
+        let marker = source.path().join(".situate");
+        fs::create_dir(&marker).unwrap();
+        fs::write(
+            marker.join("workspace.json"),
+            br#"{"version":1,"id":"1d44dd21-3194-42cc-bb00-a2a8e77456ca"}"#,
+        )
+        .unwrap();
+        fs::write(marker.join("migrations.json"), br#"{"minimumAppVersion":"2026.12.42","minimumReaderEpoch":4,"lastAppliedMigration":4}"#).unwrap();
+        let header = capture_header(source.path()).unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let error = stage_header(&header, staging.path(), "0.1.6").unwrap_err();
+        let message = reconstruction_failure(error.into());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&message).unwrap(),
+            serde_json::json!({
+                "key": "native.workspace.migration.updateRequired",
+                "params": {"version": "2026.12.42"},
+            })
+        );
+        assert!(fs::read_dir(staging.path()).unwrap().next().is_none());
+        stage_header(&header, staging.path(), "2026.12.42").unwrap();
+    }
+
+    #[test]
+    fn restore_keeps_storage_and_inventory_failures_distinct_from_updates() {
+        let storage =
+            |kind| reconstruction_failure(ReconstructionError::Storage(io::Error::from(kind)));
+        assert_eq!(storage(io::ErrorKind::StorageFull), "syncRestore.diskFull");
+        assert_eq!(storage(io::ErrorKind::PermissionDenied), INTERRUPTED);
+        assert_eq!(
+            reconstruction_failure(ReconstructionError::Inventory),
+            "syncRestore.invalidCopy"
+        );
+    }
 
     #[test]
     fn a_lost_connection_during_the_final_access_check_is_not_an_authorization_failure() {

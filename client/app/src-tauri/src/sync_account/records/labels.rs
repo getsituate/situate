@@ -49,7 +49,7 @@ impl Records<'_> {
                 account: owner.account,
             },
             device: owner.device,
-            hostname: hostname(),
+            hostname: device_name(owner.device),
             workspace: workspace
                 .map(|(id, name)| Ok((id_for(id)?, name)))
                 .transpose()?,
@@ -125,6 +125,49 @@ pub(in crate::sync_account) fn workspace_label(name: &str) -> Option<&str> {
         .then_some(name)
 }
 
+#[cfg(target_os = "ios")]
+static FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+// UIKit is main-thread only. Account and pairing requests run on worker threads.
+#[cfg(target_os = "ios")]
+pub(crate) fn capture_device_family() {
+    use objc2_ui_kit::{UIDevice, UIUserInterfaceIdiom};
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        let family = match UIDevice::currentDevice(main).userInterfaceIdiom() {
+            UIUserInterfaceIdiom::Phone => "iPhone",
+            UIUserInterfaceIdiom::Pad => "iPad",
+            _ => "iOS",
+        };
+        let _ = FAMILY.set(family);
+    }
+}
+
+// Sign-in precedes the service assigning a device ID. Publish the suffix when
+// the authenticated session first updates its labels.
+#[cfg(target_os = "ios")]
+pub(crate) fn hostname() -> Option<String> {
+    Some(FAMILY.get().copied().unwrap_or("iOS").to_owned())
+}
+
+fn device_name(device: super::UuidV4) -> Option<String> {
+    #[cfg(target_os = "ios")]
+    return Some(short_name(&hostname()?, device));
+    #[cfg(not(target_os = "ios"))]
+    Some(hostname().unwrap_or_else(|| short_name("Mac", device)))
+}
+
+fn short_name(family: &str, device: super::UuidV4) -> String {
+    // Use 20 bits of the account's random device ID, never a hardware ID or credential.
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let bits = u32::from_be_bytes(device.as_bytes()[..4].try_into().unwrap());
+    let suffix: String = [27, 22, 17, 12]
+        .into_iter()
+        .map(|shift| ALPHABET[((bits >> shift) & 31) as usize] as char)
+        .collect();
+    format!("{family} · {suffix}")
+}
+
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn hostname() -> Option<String> {
     let mut buffer = [0; 256];
     if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 {
@@ -132,6 +175,49 @@ pub(crate) fn hostname() -> Option<String> {
     }
     let end = buffer.iter().position(|byte| *byte == 0)?;
     let hostname = std::str::from_utf8(&buffer[..end]).ok()?;
-    (!hostname.trim().is_empty() && !hostname.chars().any(char::is_control))
-        .then(|| hostname.to_owned())
+    desktop_name(hostname).map(str::to_owned)
+}
+
+#[cfg(any(test, not(target_os = "ios")))]
+fn desktop_name(value: &str) -> Option<&str> {
+    let host = value.trim().trim_end_matches('.');
+    (situate_sync_protocol::valid_hostname(value)
+        && !host.eq_ignore_ascii_case("localhost")
+        && !host.eq_ignore_ascii_case("localhost.localdomain"))
+    .then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_labels_use_a_stable_account_device_suffix() {
+        let device = |prefix| {
+            let mut bytes = [0; 16];
+            bytes[0] = prefix;
+            bytes[6] = 0x40;
+            bytes[8] = 0x80;
+            super::super::UuidV4::from_bytes(bytes).unwrap()
+        };
+        let iphone = short_name("iPhone", device(0x38));
+        assert_eq!(iphone, "iPhone · 7000");
+        assert_eq!(short_name("iPad", device(0x38)), "iPad · 7000");
+        assert_ne!(short_name("iPhone", device(0x39)), iphone);
+        assert!(situate_sync_protocol::valid_hostname(&iphone));
+    }
+
+    #[test]
+    fn desktop_names_keep_real_hosts_but_not_loopback_labels() {
+        assert_eq!(desktop_name("Studio.local"), Some("Studio.local"));
+        for value in [
+            "localhost",
+            "LOCALHOST.",
+            "localhost.localdomain",
+            " ",
+            "bad\nname",
+        ] {
+            assert_eq!(desktop_name(value), None);
+        }
+    }
 }

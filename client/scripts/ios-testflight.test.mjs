@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { iosSyncNamespace } from "./ios-release-archive.mjs";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,26 @@ import {
   assertFirstIosUpload,
   uploadIosTestFlight,
 } from "./ios-testflight-upload.mjs";
+
+test("TestFlight requires the same canonical service namespace as macOS", () => {
+  const valid = "ab".repeat(32);
+  assert.equal(
+    iosSyncNamespace({ SITUATE_SYNC_SERVICE_NAMESPACE: valid }),
+    valid,
+  );
+  for (const value of [
+    undefined,
+    "",
+    valid.toUpperCase(),
+    valid.slice(1),
+    valid + "\n",
+  ]) {
+    assert.throws(
+      () => iosSyncNamespace({ SITUATE_SYNC_SERVICE_NAMESPACE: value }),
+      /SITUATE_SYNC_SERVICE_NAMESPACE/,
+    );
+  }
+});
 
 const team = "AAAAAAAAAA";
 const app = "com.getsituate.app";

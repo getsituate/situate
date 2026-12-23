@@ -83,12 +83,14 @@ Every [release creation run](../../.github/workflows/release-macos.yml) that cre
 | `APPLE_IOS_APP_PROFILE_BASE64` and `APPLE_IOS_WORKER_PROFILE_BASE64`          | Base64-encoded App Store provisioning profiles for `com.getsituate.app` and `com.getsituate.app.shell-worker`. Both must include the distribution certificate.  |
 | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_PRIVATE_KEY`                  | An App Store Connect API key with upload access to Situate.                                                                                                     |
 
+The archive uses the same `SITUATE_SYNC_SERVICE_NAMESPACE` variable in `macos-release` as the [macOS sync pilot](../../client/README.md#sync-pilot). A missing or malformed namespace stops the build before signing.
+
 The release job signs and checks the IPA before uploading it to App Store Connect. It does not publish the IPA as a GitHub Release asset or workflow artifact. An iOS failure fails the release job, but the desktop publication can still proceed if the job already created the GitHub Release. If delivery is uncertain, check the exact build in App Store Connect before running another upload. A successful upload is not yet a processed TestFlight build.
 
 ### Configure internal TestFlight distribution
 
-1. Complete [Apple's export compliance determination](https://developer.apple.com/help/app-store-connect/manage-app-information/determine-and-upload-app-encryption-documentation/) for the signed app and intended distribution. Include the app's linked cryptographic libraries, including `rustls` for HTTPS and `ring` for local AES-256-GCM storage. Neither the use of AES nor the absence of a proprietary cipher establishes an exemption.
-2. The internal iOS beta archive sets `ITSAppUsesNonExemptEncryption` to `NO`: App Store Connect does not require documentation for this encryption configuration and internal-only distribution. Preserve that value in the signed beta. Recheck the determination before changing the app's cryptography or extending its distribution. If Apple requires documentation for a later build, set the value to `YES` and include the approved `ITSEncryptionExportComplianceCode`.
+1. Complete [Apple's export compliance determination](https://developer.apple.com/help/app-store-connect/manage-app-information/determine-and-upload-app-encryption-documentation/) for the signed app and intended distribution. Include the app's linked cryptographic libraries, including `rustls` for HTTPS, `ring` for local AES-256-GCM storage and the end-to-end encryption used for workspace synchronization. Neither the use of AES nor the absence of a proprietary cipher establishes an exemption.
+2. The internal iOS beta archive sets `ITSAppUsesNonExemptEncryption` to `NO`. Recheck the determination for end-to-end synchronization before uploading the first sync-enabled build and whenever cryptography or distribution changes. If Apple requires documentation for a later build, set the value to `YES` and include the approved `ITSEncryptionExportComplianceCode`.
 3. Enable [automatic distribution](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/) for the intended internal TestFlight group. Apple distributes eligible builds after processing. External testing has a separate review process.
 
 ## Published migration checkpoint

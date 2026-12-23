@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 #[serde(
     tag = "action",
     rename_all = "camelCase",
@@ -45,26 +45,26 @@ pub(crate) enum Request {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Reply {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     DeletionCode { challenge_id: Uuid, expires_at: u64 },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     DeletionVerified { confirmation_id: Uuid },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Idle,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Pending { operation: Operation },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Resolved {
         operation: Operation,
         outcome: Outcome,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Acknowledged,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Cancelled,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Operation {
@@ -72,7 +72,7 @@ pub(crate) struct Operation {
     intent: Intent,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Serialize)]
 #[serde(
     tag = "kind",
@@ -83,7 +83,7 @@ enum Intent {
     Delete,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Outcome {
@@ -91,7 +91,7 @@ pub(crate) enum Outcome {
     Rejected { reason: Rejection },
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Rejection {
@@ -106,25 +106,25 @@ pub(crate) enum Rejection {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Failure {
     Unavailable,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Inactive,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     NotBound,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     InvalidIntent,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Busy,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Pending,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     SessionExpired,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Rejected,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Capacity,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Unconfirmed,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Storage,
 }
 
@@ -134,7 +134,7 @@ pub(crate) async fn workspace_sync_management<R: tauri::Runtime>(
     scope: String,
     request: Request,
 ) -> Result<Reply, Failure> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         use tauri::Manager;
         let app = webview.app_handle().clone();
@@ -146,16 +146,16 @@ pub(crate) async fn workspace_sync_management<R: tauri::Runtime>(
         .await
         .map_err(|_| Failure::Storage)?
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (webview, scope, request);
         Err(Failure::Unavailable)
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(super) mod macos;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) use macos::Sessions;
 
 #[cfg(test)]

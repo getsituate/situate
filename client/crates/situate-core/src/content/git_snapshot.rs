@@ -19,11 +19,11 @@ use std::{
 
 mod additions;
 mod basis;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod inputs;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub use inputs::{OwnerInputs, PluginBasis};
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod workspace_install;
 pub(crate) use additions::ResolvedAdditions;
 pub use basis::GitHistoryBasis;
@@ -357,7 +357,7 @@ impl GitHistoryReader {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn attach_chat_objects(
         &self,
         marker: &Dir,
@@ -419,7 +419,7 @@ impl HistorySource<'_> {
         super::sync_apply::require_no_interrupted_apply(self.history)?;
         let repo = binding.open_repo(self.repo.path())?;
         let staging = export_staging(&repo, workspace, private_staging)?;
-        for ancestor in staging.ancestors() {
+        for ancestor in crate::durable_storage::storage_ancestors(&staging)? {
             if same_file::Handle::from_path(ancestor)? == binding.root {
                 return Err(invalid());
             }
@@ -660,7 +660,7 @@ impl GitHistorySelection {
         Ok(Some(&self.repo))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn exclude_local(&self, objects: &mut HashMap<Oid, ObjectType>) {
         for id in &self.range.ids {
             objects.remove(id);
@@ -904,7 +904,7 @@ pub(crate) struct WorkspaceProjection {
     range: ObjectRange,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl WorkspaceProjection {
     pub(crate) fn suffix(&self, tip: Oid) -> Option<&[Oid]> {
         self.range
@@ -1849,11 +1849,11 @@ fn hash_working_file(file: &mut cap_std::fs::File, size: u64) -> Result<Oid> {
     )?)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod checkout;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(super) use checkout::require_staging_space;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) use checkout::restore_history;
 
 #[cfg(test)]

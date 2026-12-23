@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
@@ -36,29 +36,29 @@ pub(crate) enum Request {
 pub(crate) enum Reply {
     Status {
         status: Option<Status>,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         #[serde(skip_serializing_if = "Option::is_none")]
         transfer: Option<Transfer>,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         #[serde(skip_serializing_if = "Option::is_none")]
         previous: Option<Previous>,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Key {
         #[serde(serialize_with = "serialize_key")]
         key: Zeroizing<String>,
         #[serde(rename = "confirmationId")]
         confirmation_id: Uuid,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Resume,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Published,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Cancelled,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn serialize_key<S: serde::Serializer>(key: &str, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(key)
 }
@@ -66,17 +66,17 @@ fn serialize_key<S: serde::Serializer>(key: &str, serializer: S) -> Result<S::Ok
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Status {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Local,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Pending,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Published,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Linked,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     PreviousUnavailable,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     LocalAfterPrevious,
 }
 
@@ -99,7 +99,7 @@ pub(crate) enum PreviousReason {
     AccountDeleted,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Clone, Copy, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub(crate) enum Transfer {
@@ -112,7 +112,7 @@ pub(crate) enum Transfer {
     },
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[derive(Clone, Copy, Serialize)]
 pub(crate) struct Progress {
     pub uploaded: u64,
@@ -125,12 +125,12 @@ pub(crate) async fn workspace_sync_setup<R: tauri::Runtime>(
     scope: String,
     request: Request,
 ) -> Result<Reply, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         use tauri::Manager;
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         let first_upload = matches!(request, Request::StartUpload { .. });
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if first_upload {
             crate::native_smoke::sync::publication_trace("sync-start-upload-received");
         }
@@ -141,7 +141,7 @@ pub(crate) async fn workspace_sync_setup<R: tauri::Runtime>(
             request,
         )
         .await;
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if first_upload {
             use crate::native_smoke::sync::publication_trace;
             publication_trace(match &result {
@@ -158,7 +158,7 @@ pub(crate) async fn workspace_sync_setup<R: tauri::Runtime>(
         }
         result
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (webview, scope);
         match request {
@@ -198,7 +198,7 @@ mod tests {
     fn setup_ipc_fails_closed_without_a_native_service_or_key_confirmation() {
         #[allow(unused_mut)]
         let mut builder = tauri::test::mock_builder();
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             builder = builder.manage(crate::sync_account::Service { client: None });
         }

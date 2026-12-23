@@ -40,6 +40,13 @@ pub(crate) fn is_git_metadata_component(name: &OsStr) -> bool {
     name.as_encoded_bytes().eq_ignore_ascii_case(b".git")
 }
 
+#[cfg(target_os = "ios")]
+pub(crate) use situate_host::fs::storage_ancestors;
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn storage_ancestors(path: &Path) -> io::Result<std::path::Ancestors<'_>> {
+    Ok(path.ancestors())
+}
+
 pub(crate) fn git_staging_is_independent(canonical: &Path) -> io::Result<bool> {
     if canonical
         .components()
@@ -47,7 +54,7 @@ pub(crate) fn git_staging_is_independent(canonical: &Path) -> io::Result<bool> {
     {
         return Ok(false);
     }
-    for ancestor in canonical.ancestors() {
+    for ancestor in storage_ancestors(canonical)? {
         if is_sync_storage_boundary(|name| ancestor.join(name).symlink_metadata())? {
             return Ok(false);
         }
@@ -88,12 +95,12 @@ pub(crate) fn rename_noreplace(from: &Dir, old: &str, to: &Dir, new: &str) -> io
     HostFs::rename_noreplace(from, old, to, new)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn exchange_directories(from: &Dir, to: &Dir, name: &str) -> io::Result<()> {
     exchange_directory_names(from, name, to, name)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn exchange_directory_names(
     from: &Dir,
     old: &str,

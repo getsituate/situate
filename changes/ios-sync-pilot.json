@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-sync-pilot",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "sync-restore-update-required",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Know when to update Situate to open a synced workspace",
+          "paragraphs": [
+            "If a synced workspace requires a newer version of Situate, the download dialog now tells you to update instead of asking you to download the workspace again."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "sync-restore-update-required",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Update-Hinweis beim Öffnen synchronisierter Arbeitsbereiche",
+          "paragraphs": [
+            "Wenn ein synchronisierter Arbeitsbereich eine neuere Version von Situate benötigt, fordert dich die App jetzt zum Aktualisieren auf statt zum erneuten Herunterladen."
+          ]
+        }
+      ]
+    }
+  }
+}

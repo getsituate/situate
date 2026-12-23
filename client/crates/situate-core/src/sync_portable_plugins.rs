@@ -9,12 +9,12 @@ use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, io, path::Path};
 
 mod source_ancestry;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod source_choice;
 pub use source_ancestry::{
     DetachedSourceAncestry, DetachedSourceRevision, detached_source_ancestry,
 };
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub use source_choice::{SourceChoice, SourceConflict};
 
 const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
@@ -192,7 +192,7 @@ impl StagedPlugins {
         self.stage.path()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn defer_cleanup(&mut self) {
         self.stage.disable_cleanup(true);
     }
@@ -205,7 +205,7 @@ pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedPlu
     let bundle = decode(bytes)?;
     bundle.records.validate()?;
     let parent = private_staging.canonicalize()?;
-    for ancestor in parent.ancestors() {
+    for ancestor in crate::durable_storage::storage_ancestors(&parent)? {
         match ancestor.join(".situate").symlink_metadata() {
             Ok(_) => {
                 return Err(io::Error::new(
@@ -244,7 +244,7 @@ pub struct PluginChange<'a> {
 
 enum PluginInstall {
     Add,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     UpdateSource {
         before: Records,
         checkpoint: Option<crate::plugins::sources::PackageRevision>,
@@ -292,7 +292,7 @@ impl StagedPlugins {
             (id, PluginInstall::Add)
         } else {
             match records.existing_inactive_change(&before.records)? {
-                #[cfg(target_os = "macos")]
+                #[cfg(target_vendor = "apple")]
                 Some(ExistingPluginChange::Source { id }) => (
                     id,
                     PluginInstall::UpdateSource {
@@ -339,7 +339,7 @@ impl PluginChange<'_> {
         let _lock = storage
             .lock_named("plugin-state.lock")
             .map_err(io::Error::other)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         if let PluginInstall::UpdateSource {
             before,
             checkpoint: Some(local),
@@ -371,7 +371,7 @@ impl PluginChange<'_> {
                 drop(packages);
                 install_new_package(&marker, &source, &self.id)?;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             PluginInstall::UpdateSource { before, .. } => {
                 let plugins = marker.open_dir_nofollow("plugins")?;
                 if !before.package_contains_only_portable_entries(
@@ -428,10 +428,10 @@ fn install_new_package(marker: &Dir, source: &Dir, id: &str) -> io::Result<()> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 const SOURCE_RECOVERY: &str = "plugin-source-recovery";
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn open_source_recovery(marker: &Dir) -> io::Result<Dir> {
     use cap_std::fs::MetadataExt;
     let recovery = marker.open_dir_nofollow(SOURCE_RECOVERY)?;
@@ -443,7 +443,7 @@ fn open_source_recovery(marker: &Dir) -> io::Result<Dir> {
     Ok(recovery)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn retain_displaced_package(marker: &Dir, staged: &Dir, active: &Dir, id: &str) -> io::Result<()> {
     let mut builder = cap_std::fs::DirBuilder::new();
     situate_host::fs::private_dir_builder(&mut builder);
@@ -467,7 +467,7 @@ fn retain_displaced_package(marker: &Dir, staged: &Dir, active: &Dir, id: &str) 
 
 pub fn confirm_plugin_addition(root: &Path) -> io::Result<()> {
     let marker = open_workspace_marker(root)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     match open_source_recovery(&marker) {
         Ok(recovery) => sync_directory(&recovery)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),

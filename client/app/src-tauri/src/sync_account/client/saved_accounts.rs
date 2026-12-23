@@ -88,7 +88,7 @@ impl Client {
         write(&directory, &name, &entries)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(in crate::sync_account) fn forget_saved_account(
         &self,
         data: &Path,

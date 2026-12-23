@@ -35,7 +35,7 @@ use crate::sync_account::reservation::ReservationOwner;
 mod open_linked;
 mod restore;
 mod retirement;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(in crate::sync_account) use open_linked::OpenBindingCandidate;
 pub(in crate::sync_account) use open_linked::OpenLinkedBinding;
 pub(in crate::sync_account) use restore::check_restore_destination;
@@ -315,11 +315,8 @@ impl BindingStore {
 }
 
 fn open_dir(path: &Path) -> io::Result<Dir> {
-    let mut components = path.components();
-    if components.next() != Some(Component::RootDir) {
-        return Err(invalid());
-    }
-    let mut dir = Dir::open_ambient_dir("/", ambient_authority())?;
+    let (anchor, components) = situate_host_macos::fs::storage_root(path)?;
+    let mut dir = Dir::open_ambient_dir(anchor, ambient_authority())?;
     for component in components {
         let Component::Normal(name) = component else {
             return Err(invalid());
@@ -436,7 +433,7 @@ impl Binding {
         self.phase_with_pin(data, PinStore::load)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(super) fn close_setup_phase(&self, data: &Path) -> io::Result<Phase> {
         match self.origin {
             Origin::Restored { .. } => Ok(Phase::Linked),

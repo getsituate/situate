@@ -57,11 +57,18 @@ pub(super) async fn open(
         let linked =
             workspaces::with_authorization_session(&app, &window, &authorization, |location| {
                 authorization.check_sync_capture_open()?;
-                if location.kind != "path" {
+                if !location.supports_sync() {
                     return Err(CLOSED.into());
                 }
-                OpenLinkedBinding::load(&data, &location.id, Path::new(&location.handle), service)
-                    .map_err(|_| CLOSED.into())
+                OpenLinkedBinding::load(
+                    &data,
+                    &location.id,
+                    &location
+                        .sync_root()
+                        .map_err(|_| "native.workspace.folder.accessFailed")?,
+                    service,
+                )
+                .map_err(|_| CLOSED.into())
             })?;
         Ok(Approver {
             held: Arc::new(Held {
@@ -131,7 +138,7 @@ fn read_references(
         let read = workspace
             .with_authorization_session(window, authorization, &quit_pending, |location| {
                 authorization.check_sync_capture_open()?;
-                if location.kind != "path" {
+                if !location.supports_sync() {
                     return Err(CLOSED.into());
                 }
                 // Keep the original source and binding even if the workspace's link changes while waiting.
@@ -140,7 +147,9 @@ fn read_references(
                     None => match OpenBindingCandidate::load(
                         data,
                         &location.id,
-                        Path::new(&location.handle),
+                        &location
+                            .sync_root()
+                            .map_err(|_| "native.workspace.folder.accessFailed")?,
                         service,
                     ) {
                         Ok(selected) => candidate.insert(selected),

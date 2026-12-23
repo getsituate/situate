@@ -1,17 +1,28 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { SituateIcon } from "@situate/ui";
 
-defineProps<{
+const props = defineProps<{
   kind: "workspace" | "device";
   name: string;
   detail?: string;
 }>();
+
+const icon = computed(() => {
+  if (props.kind === "workspace") return "workspace";
+  const family = /^(iPhone|iPad)(?: · [0-9A-Z]{4})?(?:$| \()/u.exec(
+    props.name,
+  )?.[1];
+  if (family === "iPhone") return "smartphone";
+  if (family === "iPad") return "tablet";
+  return "computer";
+});
 </script>
 
 <template>
   <span class="sync-identity">
     <span class="sync-identity-icon">
-      <SituateIcon :name="kind === 'workspace' ? 'workspace' : 'computer'" />
+      <SituateIcon :name="icon" />
     </span>
     <span class="sync-identity-text">
       <span

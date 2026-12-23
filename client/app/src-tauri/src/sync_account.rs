@@ -2,46 +2,46 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub(crate) mod chooser_management_ipc;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 mod client;
 pub(crate) mod deletion_ipc;
-#[cfg(desktop)]
-#[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+#[cfg(any(desktop, target_os = "ios"))]
+#[cfg_attr(not(target_vendor = "apple"), expect(dead_code))]
 mod download;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) mod local_http;
-#[cfg(desktop)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(desktop, target_os = "ios"))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 pub(crate) mod management;
 pub(crate) mod management_ipc;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 #[expect(dead_code, reason = "Native pairing has no workspace IPC caller yet.")]
 pub(crate) mod pairing;
 pub(crate) mod pairing_ipc;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 mod portable;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod recipient_keys;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) mod reconnect_ipc;
-#[cfg(desktop)]
-#[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+#[cfg(any(desktop, target_os = "ios"))]
+#[cfg_attr(not(target_vendor = "apple"), expect(dead_code))]
 mod reconstruct;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) mod records;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 #[expect(
     dead_code,
     reason = "Recovery admission has no workspace activation caller yet."
 )]
 pub(crate) mod recovery;
-#[cfg(desktop)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(desktop, target_os = "ios"))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 mod replacement;
 pub(crate) mod replacement_ipc;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) mod reservation;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 #[allow(
     dead_code,
     reason = "Native restart has no workspace replacement caller yet."
@@ -49,11 +49,11 @@ pub(crate) mod reservation;
 pub(crate) mod restart;
 pub(crate) mod restart_ipc;
 pub(crate) mod restore_ipc;
-#[cfg(desktop)]
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg(any(desktop, target_os = "ios"))]
+#[cfg_attr(not(any(test, target_vendor = "apple")), allow(dead_code))]
 pub(crate) mod setup;
 pub(crate) mod setup_ipc;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 #[expect(
     dead_code,
     reason = "Ordinary publication is not connected to workspace activation yet."
@@ -175,7 +175,7 @@ pub(crate) enum Reply {
 )]
 enum Reason {
     Unavailable,
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     NotConfigured,
     InvalidInput,
     Busy,
@@ -183,7 +183,7 @@ enum Reason {
     Cancelled,
     Expired,
     SessionExpired,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     DeletionUnconfirmed,
     Conflict,
     Throttled {
@@ -217,31 +217,41 @@ impl From<Reason> for Failure {
 }
 
 // Release build paths change between versions. Test checkouts must keep separate Keychain entries.
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 const CREDENTIAL_SCOPE: &[u8] = if cfg!(hosted_sync) {
     b"com.getsituate.app.sync.v1"
 } else {
     env!("CARGO_MANIFEST_DIR").as_bytes()
 };
 
+// iOS can relocate the sandbox across upgrades. The Keychain access group is app-specific.
+#[cfg(target_vendor = "apple")]
+fn credential_directory(data: &std::path::Path) -> &[u8] {
+    if cfg!(target_os = "ios") {
+        b"ios-app-data"
+    } else {
+        data.as_os_str().as_encoded_bytes()
+    }
+}
+
 pub(crate) struct Service {
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     client: Option<std::sync::Arc<client::Client>>,
 }
 
 impl Service {
     pub(crate) fn capture() -> Self {
-        #[cfg(desktop)]
+        #[cfg(any(desktop, target_os = "ios"))]
         return Self::from_local_http(if crate::sync_pilot::available() {
             local_http::LocalHttp::capture()
         } else {
             None
         });
-        #[cfg(not(desktop))]
+        #[cfg(not(any(desktop, target_os = "ios")))]
         Self {}
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn from_local_http(http: Option<local_http::LocalHttp>) -> Self {
         Self {
             client: http
@@ -249,7 +259,7 @@ impl Service {
         }
     }
 
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn local_http(&self) -> Option<&local_http::LocalHttp> {
         self.client.as_ref().map(|client| &client.http)
     }
@@ -268,8 +278,8 @@ impl Service {
     }
 
     /// Each exchange checks the current saved session and holds the account lock through its reply.
-    #[cfg(desktop)]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(desktop, target_os = "ios"))]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn records(
         &self,
         data: &std::path::Path,
@@ -282,7 +292,7 @@ impl Service {
     }
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) fn resume_sign_outs(app: &tauri::AppHandle) {
     use tauri::Manager;
     if let Some(client) = app.state::<Service>().client.clone()
@@ -292,7 +302,7 @@ pub(crate) fn resume_sign_outs(app: &tauri::AppHandle) {
     }
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 fn saved_accounts(
     app: &tauri::AppHandle,
     window: &str,
@@ -314,7 +324,7 @@ fn saved_accounts(
     Ok(Reply::SavedAccounts { emails })
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 fn workspace_account_locator(
     app: &tauri::AppHandle,
     window: &str,
@@ -322,24 +332,26 @@ fn workspace_account_locator(
     data: &std::path::Path,
     scope: &str,
 ) -> Result<Option<[u8; 32]>, Reason> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         use crate::workspaces;
         use setup::{binding::OpenLinkedBinding, exchange::runtime::saved_account_locator};
-        use std::{io::ErrorKind, path::Path};
+        use std::io::ErrorKind;
 
         let authorization = workspaces::authorization_session(app, window, scope)
             .map_err(|_| Reason::Unavailable)?;
         let linked =
             workspaces::with_authorization_session(app, window, &authorization, |location| {
                 authorization.check_sync_capture_open()?;
-                if location.kind != "path" {
+                if !location.supports_sync() {
                     return Ok(Err(ErrorKind::NotFound.into()));
                 }
                 Ok(OpenLinkedBinding::load(
                     data,
                     &location.id,
-                    Path::new(&location.handle),
+                    &location
+                        .sync_root()
+                        .map_err(|_| "native.workspace.folder.accessFailed")?,
                     client.http.service_namespace(),
                 ))
             })
@@ -351,7 +363,7 @@ fn workspace_account_locator(
             Err(_) => Err(Reason::Storage),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (app, window, client, data, scope);
         Ok(None)
@@ -364,7 +376,7 @@ pub(crate) async fn sync_account(
     window: tauri::WebviewWindow,
     request: Action,
 ) -> Result<Reply, Failure> {
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "ios"))]
     {
         use tauri::Manager;
         let service = app.state::<Service>();
@@ -415,7 +427,7 @@ pub(crate) async fn sync_account(
         .await
         .map_err(|_| Failure::from(Reason::RequestFailed))?
     }
-    #[cfg(not(desktop))]
+    #[cfg(not(any(desktop, target_os = "ios")))]
     {
         let _ = (app, window);
         if matches!(request, Action::Availability) {

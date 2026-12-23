@@ -69,7 +69,7 @@ fn reviewed_tree(
 
 /// The integration borrows both checked histories for its entire lifetime.
 /// Only the new objects in the verified merge need to enter the workspace.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn prepare_workspace_merge<'a>(
     local: &'a GitHistorySelection,
     review: &'a StagedPack,

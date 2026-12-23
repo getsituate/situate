@@ -110,7 +110,7 @@ impl Context {
         )
     }
     pub(crate) fn conversations_changed(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         self.authorization.note_sync_change();
         let _ = self
             .app

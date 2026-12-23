@@ -1,9 +1,11 @@
 use cap_std::{ambient_authority, fs::Dir};
 
 mod relocation;
+mod sync;
 pub use relocation::SetupMove;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
+pub use sync::sync_destination;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -42,7 +44,7 @@ pub fn location(path: &Path) -> Result<Location, String> {
     let path = path
         .canonicalize()
         .map_err(|_| "native.workspace.folder.accessFailed")?;
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     if crate::sync_portable_inventory::is_private_stage(&path) {
         return Err("native.workspace.folder.notWorkspace".into());
     }

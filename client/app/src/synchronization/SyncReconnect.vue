@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from "vue";
-import { t } from "@situate/localization";
+import { localizeProvidedText, t } from "@situate/localization";
 import { SituateButton, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncSignIn from "./SyncSignIn.vue";
@@ -114,7 +114,9 @@ async function confirm() {
     <p>{{ t("syncReconnect.confirmHelp", { workspace: workspaceName }) }}</p>
     <dl class="reconnect-folder">
       <dt>{{ t("syncReconnect.folder") }}</dt>
-      <dd data-localization-content="user">{{ candidate.folder }}</dd>
+      <dd data-localization-content="user">
+        {{ localizeProvidedText(candidate.folder) }}
+      </dd>
     </dl>
     <template #actions>
       <SituateButton

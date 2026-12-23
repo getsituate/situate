@@ -69,13 +69,15 @@ impl OpenSession<'_> {
                 self.quit_pending,
                 |location| {
                     self.authorization.check_sync_capture_open()?;
-                    if location.kind != "path" {
+                    if !location.supports_sync() {
                         return Ok(Err(io::ErrorKind::NotFound.into()));
                     }
                     Ok(OpenLinkedBinding::load(
                         data,
                         &location.id,
-                        Path::new(&location.handle),
+                        &location
+                            .sync_root()
+                            .map_err(|_| "native.workspace.folder.accessFailed")?,
                         service,
                     ))
                 },

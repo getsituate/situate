@@ -123,9 +123,13 @@ impl<R: tauri::Runtime> Workspace<R> {
         let session = self.session.clone();
         tauri::async_runtime::spawn_blocking(move || {
             workspaces::with_authorization_session(&app, &window, &session, |location| {
-                situate_core::sync_portable_inventory::capture_header(Path::new(&location.handle))
-                    .map(|_| ())
-                    .map_err(|_| "syncSetup.unsupportedWorkspace".into())
+                situate_core::sync_portable_inventory::capture_header(
+                    &location
+                        .sync_root()
+                        .map_err(|_| "native.workspace.folder.accessFailed")?,
+                )
+                .map(|_| ())
+                .map_err(|_| "syncSetup.unsupportedWorkspace".into())
             })
         })
         .await
@@ -142,7 +146,12 @@ async fn read_source<R: tauri::Runtime>(
     let window = window.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         workspaces::with_authorization_session(&app, &window, &session, |location| {
-            Source::read(Path::new(&location.handle)).map_err(|_| FAILED.into())
+            Source::read(
+                &location
+                    .sync_root()
+                    .map_err(|_| "native.workspace.folder.accessFailed")?,
+            )
+            .map_err(|_| FAILED.into())
         })
     })
     .await
@@ -190,7 +199,11 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
             Err(failure.into())
         };
     }
-    let authorization = Arc::new(workspaces::authorization_session(&app, window, scope)?);
+    let authorization = Arc::new(if cfg!(target_os = "ios") && status {
+        workspaces::storage_authorization_session(&app, window, scope)?
+    } else {
+        workspaces::authorization_session(&app, window, scope)?
+    });
     let data = local_io(move || private_data_root(&data))
         .await
         .map_err(|_| failure)?;
@@ -316,20 +329,27 @@ async fn use_local<R: tauri::Runtime>(
         } = native;
         workspaces::with_authorization_session(&app, &window, &authorization, |location| {
             authorization.check_sync_capture_open()?;
-            if session.stopped.is_cancelled() || location.kind != "path" {
+            if session.stopped.is_cancelled() || !location.supports_sync() {
                 return Err(USE_LOCAL_FAILED.into());
             }
             store
-                .use_local(&data, Path::new(&location.handle), &previous, || {
-                    runtime::access_blocked(
-                        &app,
-                        &window,
-                        &scope,
-                        &authorization,
-                        binding_id,
-                        previous.reason,
-                    )
-                })
+                .use_local(
+                    &data,
+                    &location
+                        .sync_root()
+                        .map_err(|_| "native.workspace.folder.accessFailed")?,
+                    &previous,
+                    || {
+                        runtime::access_blocked(
+                            &app,
+                            &window,
+                            &scope,
+                            &authorization,
+                            binding_id,
+                            previous.reason,
+                        )
+                    },
+                )
                 .map_err(|error| retirement_error(&error))?;
             runtime::retired(&app, &scope, binding_id);
             draft.take();
@@ -453,7 +473,7 @@ pub(super) fn close_without_exchange<R: tauri::Runtime>(
     service: Id,
 ) -> io::Result<Option<Transfer>> {
     let data = private_data_root(data)?;
-    let source = Source::read(Path::new(&location.handle))?;
+    let source = Source::read(&location.sync_root()?)?;
     let store = BindingStore::new(&data, &location.id, source, service)?;
     let Some(binding) = store.load()? else {
         return Ok(None);
@@ -500,7 +520,7 @@ impl<R: tauri::Runtime> Reporter<'_, R> {
         self.set(Some(Transfer::Working {
             progress: Some(progress),
         }));
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         crate::native_smoke::sync::after_first_staged_unit(uploaded, total);
     }
 
@@ -644,7 +664,7 @@ async fn change<R: tauri::Runtime>(
         binding: binding_id,
         lease: &lease,
     };
-    #[cfg(feature = "native-smoke")]
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     if matches!(request, Request::StartUpload { .. }) {
         crate::native_smoke::sync::publication_trace(match &phase {
             Phase::ShowKey(_) => "sync-start-upload-phase-show-key",
@@ -696,11 +716,11 @@ async fn change<R: tauri::Runtime>(
                     && draft.target.scope == target.scope
                     && draft.target.device == target.device
             }) {
-                #[cfg(feature = "native-smoke")]
+                #[cfg(all(feature = "native-smoke", target_os = "macos"))]
                 crate::native_smoke::sync::publication_trace("sync-start-upload-intent-mismatch");
                 return Err(FAILED.into());
             }
-            #[cfg(feature = "native-smoke")]
+            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
             crate::native_smoke::sync::publication_trace("sync-start-upload-intent-matched");
             let draft = slot.take().ok_or(FAILED)?;
             first_upload(
@@ -781,7 +801,7 @@ async fn first_upload<R: tauri::Runtime>(
         GenesisIntent::Confirmed(confirmed) => (GenesisAttempt::Start(confirmed), None),
         GenesisIntent::Resume(operation) => (GenesisAttempt::Lookup, operation),
     };
-    #[cfg(feature = "native-smoke")]
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     crate::native_smoke::sync::publication_trace("sync-genesis-started");
     let mut state = service
         .creator_genesis(&native.data, email, target, attempt, reporter.lease.clone())
@@ -789,7 +809,7 @@ async fn first_upload<R: tauri::Runtime>(
         .map_err(first_upload_genesis_error)?;
     if let GenesisState::Pending(operation) = state {
         if expected != Some(operation) {
-            #[cfg(feature = "native-smoke")]
+            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
             crate::native_smoke::sync::publication_trace("sync-genesis-unconfirmed-receipt");
             return Err(FAILED.into());
         }
@@ -808,7 +828,7 @@ async fn first_upload<R: tauri::Runtime>(
     let GenesisState::Ready(creator) = state else {
         return Err(FAILED.into());
     };
-    #[cfg(feature = "native-smoke")]
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     if crate::native_smoke::sync::active() {
         crate::native_smoke::progress(
             &native.window,
@@ -839,7 +859,7 @@ async fn first_upload<R: tauri::Runtime>(
             MAX_STAGED_BYTES,
         )
         .map_err(|error| {
-            #[cfg(feature = "native-smoke")]
+            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
             if crate::native_smoke::sync::active() {
                 let details = match &error {
                     PrepareError::Storage(error) => serde_json::json!({
@@ -996,7 +1016,7 @@ async fn inspect(
     local_io(move || {
         let _lease = lease;
         let phase = binding.phase(&data);
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if let Err(error) = &phase {
             crate::native_smoke::sync::publication_trace(
                 if error.kind() == io::ErrorKind::WouldBlock {
@@ -1047,7 +1067,7 @@ fn rejected(reason: ReservationRejection) -> String {
 }
 
 fn first_upload_genesis_error(error: GenesisError) -> String {
-    #[cfg(feature = "native-smoke")]
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
     crate::native_smoke::sync::publication_trace(match &error {
         GenesisError::Unavailable => "sync-genesis-unavailable",
         GenesisError::ScopeMismatch => "sync-genesis-scope-mismatch",

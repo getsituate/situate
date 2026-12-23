@@ -5,7 +5,7 @@ use serde_json::value::RawValue;
 
 use super::*;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn has_aliases(root: &Dir) -> io::Result<bool> {
     match root.symlink_metadata(ALIASES) {
         Ok(_) => Ok(true),
@@ -14,7 +14,7 @@ pub(crate) fn has_aliases(root: &Dir) -> io::Result<bool> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn for_directory(root: &Dir) -> io::Result<Identities> {
     if !has_aliases(root)? {
         return Ok(Identities::default());
@@ -22,7 +22,7 @@ pub(crate) fn for_directory(root: &Dir) -> io::Result<Identities> {
     Identities::read(root, &stream::view_ids(Some(root))?.ok_or_else(invalid)?)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn localize(chat: &Dir, identities: &Identities) -> io::Result<()> {
     if !identities.is_mapped() {
         return Ok(());
@@ -147,7 +147,7 @@ impl Identities {
         self.0.get(physical).map_or(physical, String::as_str)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub(crate) fn physical<'a>(&'a self, wire: &'a str) -> &'a str {
         self.0
             .iter()

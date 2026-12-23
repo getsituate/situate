@@ -1,7 +1,13 @@
 import type { Page } from "@playwright/test";
 import type { ExchangeStatus } from "../../src/synchronization/exchange-status";
 import { expect, test } from "./test";
-import { garden, shellState, workspaceFixture } from "./workspace-fixture";
+import {
+  garden,
+  iosGarden,
+  iosShellState,
+  shellState,
+  workspaceFixture,
+} from "./workspace-fixture";
 
 type UploadOutcome = boolean | "fileHistoryUnavailable" | "snapshotTooLarge";
 
@@ -196,6 +202,109 @@ async function closes(page: Page) {
       )
       .map(({ args }) => args.closeWithPendingSync ?? false),
   );
+}
+
+test("iOS closes a pending workspace from the chooser after its own check completes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const current = {
+    id: "ios-documents:Reading room",
+    name: "Reading room",
+    display: "Documents — Situate/Reading room",
+  };
+  await workspaceFixture(page, {
+    ...iosShellState,
+    current,
+    known: [current, iosGarden],
+    open: [current, iosGarden],
+  });
+  await page.addInitScript(() => {
+    let checked = false;
+    Reflect.set(window, "__syncPilotPreference", () => true);
+    Reflect.set(window, "__syncSetupInvoke", () => ({
+      kind: "status",
+      status: "linked",
+    }));
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      ({ scope, request }: { scope: string; request: { action: string } }) => {
+        if (request.action === "syncForClose") checked = true;
+        return {
+          scope,
+          status: {
+            bindingId: "garden",
+            phase: checked ? "quiet" : "pending",
+            checkId: checked ? 7 : null,
+            lastIntegratedAt: checked ? 1234 : null,
+            knownPending: !checked,
+          },
+        };
+      },
+    );
+  });
+  await page.goto("/");
+  await button(page, "Open navigation").click();
+  await button(page, "Workspace menu").click();
+  await page
+    .getByRole("menuitem", { name: "Create or open workspace…" })
+    .click();
+  await button(page, "Actions for Garden notes").click();
+  await page.getByRole("menuitem", { name: "Close workspace" }).click();
+  await expect.poll(() => closes(page)).toEqual([false]);
+  await expect(button(page, "Actions for Reading room")).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, "__ipcCalls"))).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        command: "workspace_sync_runtime",
+        args: { scope: iosGarden.id, request: { action: "syncForClose" } },
+      }),
+      expect.objectContaining({
+        command: "ai_prepare_close",
+        args: { scope: iosGarden.id },
+      }),
+      expect.objectContaining({
+        command: "workspace_action",
+        args: expect.objectContaining({ action: "close", id: iosGarden.id }),
+      }),
+    ]),
+  );
+});
+
+for (const local of [true, false]) {
+  test(`iOS sync setup is ${local ? "available in Documents" : "hidden in a provider folder"}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const workspace = local ? iosGarden : { ...iosGarden, id: "ios:external" };
+    await workspaceFixture(page, {
+      ...iosShellState,
+      known: [workspace],
+      open: [workspace],
+      current: workspace,
+    });
+    await page.addInitScript(() => {
+      Reflect.set(window, "__syncPilotPreference", () => true);
+      Reflect.set(window, "__syncSetupInvoke", () => ({
+        kind: "status",
+        status: "local",
+      }));
+    });
+    await page.goto("/");
+    await button(page, "Open navigation").click();
+    await button(page, "Settings").click();
+    await expect(
+      page.getByRole("navigation", { name: "Settings categories" }),
+    ).toBeVisible();
+    if (local) {
+      await button(page, "Synchronization").click();
+      await expect(button(page, "Set up synchronization")).toBeVisible();
+    } else {
+      await expect(button(page, "Synchronization")).toHaveCount(0);
+      expect(await actions(page)).toEqual([]);
+    }
+  });
 }
 
 for (const outcome of ["available", "closed", "busy"] as const) {

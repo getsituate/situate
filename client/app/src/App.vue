@@ -103,6 +103,7 @@ import {
   snapshot,
   displayWorkspaceName,
   isIosProviderWorkspace,
+  supportsWorkspaceSync,
   type Action,
   type RunAction,
   type Snapshot,
@@ -347,7 +348,12 @@ function requestExchangeClose(reply: ExchangeReply) {
   )
     return false;
   syncClose.requestExchange(scope, status, async () => {
-    const check = await workspaceExchange(scope, { action: "syncNow" });
+    const check = await workspaceExchange(scope, {
+      action:
+        state.value?.mobile && state.value.current?.id !== scope
+          ? "syncForClose"
+          : "syncNow",
+    });
     return ownsCloseRequest(scope) && check.scope === scope
       ? check.status
       : null;
@@ -970,7 +976,11 @@ const run: RunAction = async (command, id, name, accent) => {
       return false;
     }
     const skipPendingSync = ownsClosingFiles && skipPendingSyncFor === id;
-    if (ownsClosingFiles && !skipPendingSync && !state.value?.mobile) {
+    if (
+      ownsClosingFiles &&
+      !skipPendingSync &&
+      supportsWorkspaceSync(id, state.value?.mobile)
+    ) {
       const observedPublication = syncPublication;
       const sync = await workspaceSyncSetup(id!, { action: "status" }).catch(
         () => null,
@@ -1037,7 +1047,7 @@ const run: RunAction = async (command, id, name, accent) => {
     if (outcome === "cancelled") {
       if (skipPendingSyncFor === id) skipPendingSyncFor = undefined;
       operation.finish("cancelled", "cancelled");
-      if (state.value?.current?.id === id) {
+      if (id && ownsCloseRequest(id)) {
         try {
           await invoke("ai_cancel_close", { scope: id });
         } catch {
@@ -1064,7 +1074,7 @@ const run: RunAction = async (command, id, name, accent) => {
     return changed;
   } catch (e) {
     operation.finish("failure", "unknown");
-    if (command === "close" && id === state.value?.current?.id) {
+    if (command === "close" && id && ownsCloseRequest(id)) {
       skipPendingSyncFor = undefined;
       await invoke("ai_cancel_close", { scope: id }).catch(() => {});
     }

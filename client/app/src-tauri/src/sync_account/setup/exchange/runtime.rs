@@ -112,6 +112,7 @@ pub(crate) enum Request {
     Resume { email: Option<String> },
     DismissConflictNotice { id: Uuid },
     SyncNow,
+    SyncForClose,
 }
 
 #[derive(Clone, Copy)]
@@ -360,6 +361,7 @@ impl Sessions {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn observe_wake(app: &AppHandle) -> impl Drop + use<> {
     use objc2::{rc::Retained, runtime::ProtocolObject};
     use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -404,7 +406,7 @@ pub(crate) fn preference_changed(app: &AppHandle, enabled: bool) {
     reset_streams(app);
 }
 
-fn reset_streams(app: &AppHandle) {
+pub(crate) fn reset_streams(app: &AppHandle) {
     if let Some(service) = app.try_state::<Service>()
         && let Some(client) = &service.client
     {
@@ -492,7 +494,7 @@ pub(in crate::sync_account::setup) fn retired<R: Runtime>(
 pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, window: &str, scope: &str) {
     let (app, window, scope) = (app.clone(), window.to_owned(), scope.to_owned());
     tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(Some(task)) = ensure(&app, &window, &scope, true) {
+        if let Ok(Some(task)) = ensure(&app, &window, &scope, None) {
             task.wake.notify_one();
         }
     });
@@ -502,7 +504,7 @@ fn ensure<R: Runtime>(
     app: &AppHandle<R>,
     window: &str,
     scope: &str,
-    refresh: bool,
+    request: Option<&Request>,
 ) -> Result<Option<Arc<Task>>, String> {
     let Some(sessions) = app.try_state::<Sessions>() else {
         return Ok(None);
@@ -523,8 +525,21 @@ fn ensure<R: Runtime>(
     if !crate::sync_pilot::preference(&data, None).map_err(|_| "native.unavailable")? {
         return Ok(None);
     }
-    let authorization = workspaces::authorization_session(app, window, scope)?;
-    if !refresh
+    let authorization = if cfg!(target_os = "ios")
+        && matches!(
+            request,
+            None | Some(Request::Status | Request::SyncForClose)
+        ) {
+        // The iOS chooser can close an open workspace without making it current.
+        if crate::lifecycle::quit_pending(app) || crate::recovery::admission_held(app, Some(scope))
+        {
+            return Err("native.workspace.quitting".into());
+        }
+        workspaces::storage_authorization_session(app, window, scope)?
+    } else {
+        workspaces::authorization_session(app, window, scope)?
+    };
+    if request.is_some()
         && let Some(task) = sessions
             .tasks
             .lock()
@@ -601,7 +616,7 @@ pub(crate) async fn workspace_sync_runtime(
     let window = window.label().to_owned();
     let handle = tauri::async_runtime::handle();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(task) = ensure(&app, &window, &scope, false)? else {
+        let Some(task) = ensure(&app, &window, &scope, Some(&request))? else {
             return Ok(Reply {
                 scope,
                 status: None,
@@ -975,7 +990,7 @@ async fn wait_for_cycle(
             // Refusals before readiness must respect the polling deadline.
             (listener.changed().await.is_ok() || *listener.borrow()).then_some(())
         }, if phase == Some(Phase::Quiet) => {
-            #[cfg(feature = "native-smoke")]
+            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
             crate::native_smoke::sync::returning_trace("sync-returning-exchange-event");
             Wake::Hint
         },
@@ -1241,7 +1256,7 @@ async fn cycle<R: Runtime>(
             )
             .await
             .map_err(|error| {
-                #[cfg(feature = "native-smoke")]
+                #[cfg(all(feature = "native-smoke", target_os = "macos"))]
                 trace_returning_exchange_error(&error);
                 Outcome {
                     reason: access_reason(&error),
@@ -1395,7 +1410,7 @@ fn contact<'a, R: Runtime>(
         .map_err(|_| (Phase::Unavailable, Failure::new("sync_session", "io")))
 }
 
-#[cfg(feature = "native-smoke")]
+#[cfg(all(feature = "native-smoke", target_os = "macos"))]
 fn trace_returning_exchange_error(error: &ExchangeError) {
     let stage = match error {
         _ if classify(error) == Phase::LocalStorageFull => "sync-returning-exchange-storage-full",

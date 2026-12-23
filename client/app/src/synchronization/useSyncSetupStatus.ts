@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { shallowRef, watch } from "vue";
+import { supportsWorkspaceSync } from "../workspaces/api";
 import { useSyncPilot } from "./pilot";
 import {
   exchangeChanged,
@@ -19,7 +20,9 @@ export function useSyncSetupStatus(
   scope: () => string | undefined,
   mobile: () => boolean,
 ) {
-  const { enabled } = useSyncPilot(() => !!scope() && !mobile());
+  const { enabled } = useSyncPilot(() =>
+    supportsWorkspaceSync(scope(), mobile()),
+  );
   const sync = shallowRef<SetupSnapshot | null>(null);
   let updateVersion = 0;
   let retiredBindings = new Set<string>();

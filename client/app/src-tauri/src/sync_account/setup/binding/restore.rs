@@ -11,7 +11,9 @@ pub(in crate::sync_account) fn check_restore_destination(
     let (root, marker) = workspace.installation_directories()?;
     let store = BindingStore::new(
         data,
-        &format!("path:{destination}"),
+        &situate_core::workspaces::sync_destination(Path::new(destination))
+            .map_err(io::Error::other)?
+            .id,
         Source::read_opened(root, marker)?,
         service,
     )?;

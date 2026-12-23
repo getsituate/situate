@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Deserialize)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Selection {
     account: Uuid,
@@ -11,7 +11,7 @@ pub(crate) struct Selection {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub(crate) enum Action {
     Availability,
@@ -45,7 +45,7 @@ pub(crate) enum Reply {
     Availability {
         available: bool,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Catalog {
         account: Uuid,
         device: Uuid,
@@ -56,13 +56,13 @@ pub(crate) enum Reply {
         names: super::records::labels::DisplayNames,
         next: Option<Uuid>,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Access {
         unlocked: bool,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     ApprovalPending,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Opened,
 }
 
@@ -72,13 +72,13 @@ pub(crate) async fn sync_restore(
     window: tauri::WebviewWindow,
     request: Action,
 ) -> Result<Reply, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         let observe =
             crate::native_smoke::sync::active() && matches!(&request, Action::Download { .. });
         let result = macos::restore(app, window.label().to_owned(), request).await;
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if observe {
             let outcome = match &result {
                 Ok(_) => "opened",
@@ -100,7 +100,7 @@ pub(crate) async fn sync_restore(
         }
         result
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (app, window);
         match request {
@@ -110,14 +110,14 @@ pub(crate) async fn sync_restore(
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod macos;
 #[cfg(all(test, target_os = "macos"))]
 pub(super) use macos::check_access;
 #[cfg(all(test, target_os = "macos"))]
 pub(super) use macos::finish_install;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 impl Selection {
     pub(super) fn target(
         self,

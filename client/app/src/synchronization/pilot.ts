@@ -6,13 +6,13 @@ export function readSyncPilotPreference() {
   return invoke<boolean | null>("sync_pilot_preference").catch(() => null);
 }
 
-export function useSyncPilot(desktop: () => boolean) {
+export function useSyncPilot(eligible: () => boolean = () => true) {
   const preference = ref<boolean | null>(null);
   watch(
-    desktop,
-    async (isDesktop, _, onCleanup) => {
+    eligible,
+    async (allowed, _, onCleanup) => {
       preference.value = null;
-      if (!isDesktop) return;
+      if (!allowed) return;
       let current = true;
       let changed = false;
       const listening = listen<boolean>(

@@ -54,7 +54,7 @@ impl Store {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod os {
     use super::*;
     use security_framework::passwords::{
@@ -75,7 +75,7 @@ mod os {
         }
     }
     pub(super) fn get(service: &str, account: &str) -> Result<Vec<u8>, Error> {
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if let Some(result) = crate::native_smoke::sync::with_vault(|vault| {
             vault
                 .find_generic_password(service, account)
@@ -87,7 +87,7 @@ mod os {
         generic_password(options(service, account)).map_err(error)
     }
     pub(super) fn set(service: &str, account: &str, key: &[u8]) -> Result<(), Error> {
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if let Some(result) = crate::native_smoke::sync::with_vault(|vault| {
             vault
                 .set_generic_password(service, account, key)
@@ -95,10 +95,25 @@ mod os {
         }) {
             return result;
         }
-        set_generic_password_options(key, options(service, account)).map_err(error)
+        let options = options(service, account);
+        #[cfg(target_os = "ios")]
+        let options = {
+            use security_framework::access_control::{ProtectionMode, SecAccessControl};
+            // Excluding iCloud Keychain alone still permits transfer via encrypted backups.
+            let mut options = options;
+            options.set_access_control(
+                SecAccessControl::create_with_protection(
+                    Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+                    0,
+                )
+                .map_err(error)?,
+            );
+            options
+        };
+        set_generic_password_options(key, options).map_err(error)
     }
     pub(super) fn delete(service: &str, account: &str) -> Result<(), Error> {
-        #[cfg(feature = "native-smoke")]
+        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if let Some(result) = crate::native_smoke::sync::with_vault(|vault| {
             match vault.find_generic_password(service, account).map_err(error) {
                 Ok((_, item)) => item.delete(),

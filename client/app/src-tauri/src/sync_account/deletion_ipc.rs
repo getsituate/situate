@@ -4,7 +4,7 @@ use uuid::Uuid;
 use super::{Failure, Reason};
 
 #[derive(Deserialize)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Action {
     Review { email: String },
@@ -15,7 +15,7 @@ pub(crate) enum Action {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -27,7 +27,7 @@ pub(crate) enum Reply {
         account: Uuid,
         device: Uuid,
         copies: Vec<Uuid>,
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         #[serde(flatten)]
         names: super::records::labels::DisplayNames,
     },
@@ -46,7 +46,7 @@ pub(crate) async fn sync_account_deletion(
     scope: Option<String>,
     request: Action,
 ) -> Result<Reply, Failure> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         use std::sync::Arc;
         use tauri::Manager;
@@ -89,18 +89,18 @@ pub(crate) async fn sync_account_deletion(
             .await
             .map_err(Into::into)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (app, window, scope, request);
         Err(Reason::Unavailable.into())
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod macos;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(super) mod proof;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(super) use macos::Flow;
 #[cfg(all(test, target_os = "macos"))]
 pub(super) use macos::Origin;

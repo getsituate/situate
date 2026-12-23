@@ -7,7 +7,12 @@ import {
   useId,
   useTemplateRef,
 } from "vue";
-import { localizeError, t, type MessageKey } from "@situate/localization";
+import {
+  localizeError,
+  localizeProvidedText,
+  t,
+  type MessageKey,
+} from "@situate/localization";
 import {
   SituateButton,
   SituateCheckbox,
@@ -407,7 +412,9 @@ function replace() {
     <template v-if="step === 'review' && preview">
       <dl class="restart-folder">
         <dt>{{ t("syncRestart.folder") }}</dt>
-        <dd data-localization-content="user">{{ preview.folder }}</dd>
+        <dd data-localization-content="user">
+          {{ localizeProvidedText(preview.folder) }}
+        </dd>
       </dl>
       <p>{{ t("syncRestart.contents") }}</p>
       <p>{{ t("syncRestart.otherDevices") }}</p>
@@ -443,7 +450,9 @@ function replace() {
       <p>{{ t("syncRestart.replaceHelp") }}</p>
       <dl v-if="preview" class="restart-folder">
         <dt>{{ t("syncRestart.folder") }}</dt>
-        <dd data-localization-content="user">{{ preview.folder }}</dd>
+        <dd data-localization-content="user">
+          {{ localizeProvidedText(preview.folder) }}
+        </dd>
       </dl>
     </template>
     <p v-if="busy" role="status">{{ t("workspace.working") }}</p>

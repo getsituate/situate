@@ -448,7 +448,10 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                 return Err("Native smoke tests require tests/smoke.conf.json".into());
             }
             #[cfg(target_os = "ios")]
-            crate::agent_e2e::mobile::guard(app.handle())?;
+            {
+                crate::agent_e2e::mobile::guard(app.handle())?;
+                crate::sync_account::records::labels::capture_device_family();
+            }
             let directory = app.path().app_data_dir()?;
             #[cfg(desktop)]
             {

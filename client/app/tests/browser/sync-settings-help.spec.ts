@@ -157,7 +157,10 @@ test("synchronization settings group actions and link device help to the local g
     }),
   ).toBeVisible();
   await expect(
-    guide.getByRole("heading", { name: "Open the workspace on another Mac" }),
+    guide.getByRole("heading", {
+      name: "Open the workspace on another device",
+      exact: true,
+    }),
   ).toBeInViewport();
   await expectGuideImages(page, "en");
   await button(page, "Back in this pane").click();
