@@ -261,7 +261,7 @@ fn a_stream_addition_must_preserve_existing_conversations() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn installs_a_completed_continuation_without_removing_local_provider_details() {
     use crate::conversation_history::HistoryEntry;
@@ -340,6 +340,21 @@ fn installs_a_completed_continuation_without_removing_local_provider_details() {
     let artifact = receiver.chat.join(".history.jsonl.swp");
     fs::write(&artifact, b"local only").unwrap();
     let mut editor = fs::OpenOptions::new().append(true).open(&artifact).unwrap();
+    #[cfg(windows)]
+    let right = {
+        let error = right
+            .plan_live_change(&left, before, after, STREAM_LIMIT)
+            .unwrap()
+            .unwrap()
+            .install(&receiver.storage())
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(snapshot(&receiver.storage()).0, base);
+        std::io::Write::write_all(&mut editor, b" later").unwrap();
+        drop(editor);
+        drop(right);
+        reconstruct_stream(next.as_slice(), scratch.path(), STREAM_LIMIT).unwrap()
+    };
 
     right
         .plan_live_change(&left, before, after, STREAM_LIMIT)
@@ -350,6 +365,7 @@ fn installs_a_completed_continuation_without_removing_local_provider_details() {
     let reopened = receiver.storage();
     confirm_conversation_addition(&reopened, after, STREAM_LIMIT).unwrap();
     assert_eq!(snapshot(&reopened).0, next);
+    #[cfg(target_os = "macos")]
     std::io::Write::write_all(&mut editor, b" later").unwrap();
     assert_eq!(fs::read(artifact).unwrap(), b"local only later");
     let installed = fs::read_to_string(receiver.chat.join("history.jsonl")).unwrap();
@@ -367,7 +383,7 @@ fn installs_a_completed_continuation_without_removing_local_provider_details() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn forks_divergent_turns_without_retargeting_local_conversations() {
     use crate::conversation_history::HistoryEntry;
@@ -654,9 +670,9 @@ fn stream_and_git_keep_distinct_images_beyond_the_inline_bundle_limit() {
     for (id, image) in &ids {
         assert_eq!(&restored.read_attachment(id).unwrap().1, image);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let trees = ChatTrees::default();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     trees.git_snapshot(&storage, 1 << 20).unwrap();
     fs::remove_file(
         source
@@ -665,7 +681,7 @@ fn stream_and_git_keep_distinct_images_beyond_the_inline_bundle_limit() {
     )
     .unwrap();
     assert!(capture_stream(&storage, io::sink(), 1 << 20).is_err());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     assert!(trees.git_snapshot(&storage, 1 << 20).is_err());
 }
 
@@ -790,7 +806,7 @@ fn streams_and_restores_long_conversation_history_without_truncating_it() {
             fs::read(source.marker.join(&path)).unwrap(),
         );
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let digest = |bytes| {
             ring::digest::digest(&ring::digest::SHA256, bytes)
@@ -1217,7 +1233,7 @@ fn completed_run() -> (tempfile::TempDir, PathBuf, Storage) {
     (source, chat, storage)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn an_already_received_running_prefix_can_finish_only_the_same_turn() {
     let (_source, source, remote) = completed_run();

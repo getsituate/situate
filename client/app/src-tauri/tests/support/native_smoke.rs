@@ -8,7 +8,7 @@ use std::{
 
 #[path = "plugin_runtime_smoke.rs"]
 pub(crate) mod plugin_runtime;
-#[cfg(target_os = "macos")]
+#[cfg(sync_smoke)]
 #[path = "sync_smoke.rs"]
 pub(crate) mod sync;
 
@@ -109,12 +109,12 @@ async fn smoke_sync(
     action: String,
     key: Option<String>,
 ) -> Result<String, &'static str> {
-    #[cfg(target_os = "macos")]
+    #[cfg(sync_smoke)]
     return sync::invoke(window, &action, key).await;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(sync_smoke))]
     {
         let _ = (window, action, key);
-        Err("Synchronization smoke requires macOS")
+        Err("Synchronization smoke requires a supported desktop")
     }
 }
 
@@ -450,7 +450,7 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             #[cfg(target_os = "ios")]
             {
                 crate::agent_e2e::mobile::guard(app.handle())?;
-                crate::sync_account::records::labels::capture_device_family();
+                situate_host::capture_device_family();
             }
             let directory = app.path().app_data_dir()?;
             #[cfg(desktop)]
@@ -473,9 +473,9 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             if report.exists() {
                 fs::remove_file(report)?;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(sync_smoke)]
             let sync_reuses_profile = sync::reuses_profile();
-            #[cfg(all(desktop, not(target_os = "macos")))]
+            #[cfg(all(desktop, not(sync_smoke)))]
             let sync_reuses_profile = false;
             #[cfg(desktop)]
             if !sync_reuses_profile
@@ -487,14 +487,14 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                     fs::remove_file(registry)?;
                 }
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(sync_smoke)]
             let sync_active = sync::active();
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(sync_smoke))]
             let sync_active = false;
             if !sync_active {
                 app.manage(crate::sync_account::Service::capture());
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(sync_smoke)]
             if sync_active {
                 let service = sync::service(app.handle(), &directory)?;
                 app.manage(service);
@@ -523,9 +523,9 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             if std::env::var_os("SITUATE_UPGRADE_SMOKE_PHASE").is_some() {
                 return Ok(());
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(sync_smoke)]
             let sync_timeout = sync_active.then(sync::watchdog_seconds);
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(sync_smoke))]
             let sync_timeout = None;
             let handle = app.handle().clone();
             thread::spawn(move || {
@@ -616,7 +616,7 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                 webview
                     .eval(include_str!("native-wait.js"))
                     .expect("load native test wait");
-                #[cfg(target_os = "macos")]
+                #[cfg(sync_smoke)]
                 if sync::active() {
                     sync::inject(webview).expect("load synchronization smoke");
                     return;

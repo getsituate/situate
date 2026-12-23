@@ -40,7 +40,7 @@ impl Client {
         Ok(active)
     }
 
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     pub(in crate::sync_account) fn hold_account_for_smoke(
         &self,
         data: &Path,
@@ -88,7 +88,7 @@ impl Client {
         write(&directory, &name, &entries)
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(in crate::sync_account) fn forget_saved_account(
         &self,
         data: &Path,
@@ -139,6 +139,20 @@ impl Client {
     }
 }
 
+fn checked_record(file: cap_std::fs::File) -> io::Result<std::fs::File> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || !is_private_record(&metadata) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let file = file.into_std();
+    #[cfg(windows)]
+    {
+        use situate_host::{SyncStorage, SyncStorageHost};
+        SyncStorage::check_record(&file)?;
+    }
+    Ok(file)
+}
+
 fn lock_index(directory: &Dir, name: &str) -> Result<std::fs::File, Reason> {
     let mut options = OpenOptions::new();
     options
@@ -151,11 +165,7 @@ fn lock_index(directory: &Dir, name: &str) -> Result<std::fs::File, Reason> {
     let lock = directory
         .open_with(format!("{name}.lock"), &options)
         .map_err(|_| Reason::Storage)?;
-    let metadata = lock.metadata().map_err(|_| Reason::Storage)?;
-    if !metadata.is_file() || !is_private_record(&metadata) {
-        return Err(Reason::Storage);
-    }
-    let lock = lock.into_std();
+    let lock = checked_record(lock).map_err(|_| Reason::Storage)?;
     lock.try_lock().map_err(|error| match error {
         std::fs::TryLockError::WouldBlock => Reason::Busy,
         std::fs::TryLockError::Error(_) => Reason::Storage,
@@ -187,10 +197,7 @@ pub(super) fn read_private(directory: &Dir, name: &str) -> Result<Option<Vec<u8>
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(Reason::Storage),
     };
-    let metadata = file.metadata().map_err(|_| Reason::Storage)?;
-    if !metadata.is_file() || !is_private_record(&metadata) {
-        return Err(Reason::Storage);
-    }
+    let file = checked_record(file).map_err(|_| Reason::Storage)?;
     let mut bytes = Vec::new();
     file.take(MAX_CATALOG_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -217,10 +224,11 @@ pub(super) fn write_private(directory: &Dir, name: &str, bytes: &[u8]) -> Result
         .create_new(true)
         .follow(FollowSymlinks::No);
     private_file_options(&mut options);
-    let mut file = directory
+    let file = directory
         .open_with(&staged, &options)
         .map_err(|_| Reason::Storage)?;
     let result = (|| -> io::Result<()> {
+        let mut file = checked_record(file)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -231,4 +239,20 @@ pub(super) fn write_private(directory: &Dir, name: &str, bytes: &[u8]) -> Result
         let _ = directory.remove_file(&staged);
     }
     result.map_err(|_| Reason::Storage)
+}
+
+#[cfg(test)]
+#[test]
+fn rejects_aliases_of_the_account_index_and_its_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = Dir::open_ambient_dir(temp.path(), ambient_authority()).unwrap();
+    let name = "accounts.json";
+    write_private(&directory, name, b"[]").unwrap();
+    drop(lock_index(&directory, name).unwrap());
+    for record in [name, "accounts.json.lock"] {
+        let path = temp.path().join(record);
+        std::fs::hard_link(&path, path.with_extension("alias")).unwrap();
+    }
+    assert_eq!(read_private(&directory, name), Err(Reason::Storage));
+    assert!(matches!(lock_index(&directory, name), Err(Reason::Storage)));
 }

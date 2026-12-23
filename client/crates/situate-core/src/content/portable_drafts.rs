@@ -90,7 +90,7 @@ impl StagedDraftRecovery {
         self.tree.path()
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn defer_cleanup(&mut self) {
         self.tree.disable_cleanup(true);
     }
@@ -301,7 +301,7 @@ impl StagedDraftRecovery {
         }))
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn retain_in_workspace(&self, marker: &Dir) -> Result<()> {
         if self.is_empty() {
             return Ok(());

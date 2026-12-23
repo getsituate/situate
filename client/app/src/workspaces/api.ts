@@ -96,6 +96,13 @@ export const action: RunAction = (
     ...(closeWithPendingSync ? { closeWithPendingSync: true } : {}),
   });
 
+export function workspaceDestination(display: string, name: string): string {
+  if (/^(?:[a-z]:\\|\\\\)/iu.test(display)) {
+    return `${display.replace(/\\$/u, "")}\\${name}`;
+  }
+  return `${localizeProvidedText(display).replace(/\/$/u, "")}/${name}`;
+}
+
 export function nameError(name: string): string {
   if (!name.trim() || name === "." || name === "..")
     return "workspace.enterAWorkspaceName";

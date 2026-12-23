@@ -54,14 +54,14 @@ pub(crate) fn conversation_addition(
     }))
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) struct Continuation {
     pub(crate) id: String,
     pub(crate) length: u64,
     pub(crate) attachments: Vec<String>,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn history_extension(
     base: &Storage,
     incoming: &Storage,
@@ -120,7 +120,7 @@ pub(crate) fn history_extension(
     Ok(result)
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(super) fn matches_prefix(old: &mut stream::Chat, next: &mut stream::Chat) -> io::Result<bool> {
     let mut left = [0; 32 * 1024];
     let mut right = [0; 32 * 1024];
@@ -137,7 +137,7 @@ pub(super) fn matches_prefix(old: &mut stream::Chat, next: &mut stream::Chat) ->
     Ok(true)
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 fn extends_selected_tip(
     mut suffix: stream::Lines<impl Read>,
     before: &ConversationMetadata,
@@ -154,7 +154,7 @@ fn extends_selected_tip(
     Ok(tip == after.selected_entry_id)
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 fn preserves_work(base: &Storage, incoming: &Storage, id: &str) -> io::Result<bool> {
     let runtime = |storage: &Storage| {
         storage

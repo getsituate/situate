@@ -11,7 +11,7 @@ use std::{
 };
 
 thread_local! {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) static STAGING_BYTES: Cell<Option<u64>> = const { Cell::new(None) };
     static COLLISION: RefCell<Option<&'static str>> = const { RefCell::new(None) };
     static INTERRUPT_AFTER_REF: Cell<bool> = const { Cell::new(false) };
@@ -223,7 +223,7 @@ fn prepare_copy<'a>(
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn insufficient_staging_space_leaves_the_tip_and_working_files_retryable() {
     let mut copies = Copies::new();

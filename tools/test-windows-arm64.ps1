@@ -1,3 +1,5 @@
+param([switch]$IncludeClient)
+
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'Arm64') {
@@ -14,4 +16,9 @@ if ($compiler -notcontains "host: $target" -or $compiler -notcontains "release: 
     throw 'The pinned native ARM64 Rust compiler is required.'
 }
 if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected verification checkout.' }
-rustup run $toolchain cargo test --manifest-path client/Cargo.toml --locked --target $target --no-fail-fast -p situate-core -p situate-host-windows
+$packages = @('-p', 'situate-core', '-p', 'situate-host-windows')
+if ($IncludeClient) {
+    node tools/test-windows.mjs frontend
+    $packages += @('-p', 'situate-client')
+}
+pwsh -NoProfile -NonInteractive -File "$PSScriptRoot/test-windows-cargo.ps1" run $toolchain cargo test --manifest-path client/Cargo.toml --locked --target $target --no-fail-fast @packages

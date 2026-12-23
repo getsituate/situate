@@ -31,9 +31,9 @@ use super::{
 };
 use crate::device_secret::{Error as SecretError, Store};
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 use super::records::labels::hostname;
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(any(target_vendor = "apple", windows)))]
 fn hostname() -> Option<String> {
     None
 }
@@ -70,18 +70,18 @@ impl Vault for Store {
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(in crate::sync_account) mod events;
 
 pub(super) struct Client {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) streams: events::Streams,
     pub(super) http: LocalHttp,
     worktree: String,
     sign_in: SignIn,
     record_vault: Arc<Semaphore>,
     sign_out_wake: tokio::sync::Notify,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) deletion: super::deletion_ipc::Flow,
 }
 
@@ -119,11 +119,11 @@ impl Client {
             http,
             worktree,
             sign_in: SignIn::default(),
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             streams: events::Streams::default(),
             sign_out_wake: tokio::sync::Notify::new(),
             record_vault: Arc::new(Semaphore::new(1)),
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             deletion: super::deletion_ipc::Flow::default(),
         }
     }
@@ -232,7 +232,7 @@ impl Client {
                             }
                             Verified::SignedIn { bearer } => {
                                 let reply = markers.save_session(vault, &session, &bearer)?;
-                                #[cfg(target_vendor = "apple")]
+                                #[cfg(any(target_vendor = "apple", windows))]
                                 self.streams.retire(self.account_locator(&email));
                                 let _ = self.remember_email(data, &email, vault);
                                 Ok(reply)
@@ -262,7 +262,7 @@ impl Client {
                         let result = result?;
                         check_reply_deadline(deadline)?;
                         let reply = markers.save_session(vault, &session, &result.bearer)?;
-                        #[cfg(target_vendor = "apple")]
+                        #[cfg(any(target_vendor = "apple", windows))]
                         self.streams.retire(self.account_locator(&email));
                         let _ = self.remember_email(data, &email, vault);
                         Ok(reply)
@@ -292,7 +292,7 @@ impl Client {
                 self.sign_in.cancel_for(&email).await;
                 self.remember_email(data, &email, vault)?;
                 self.queue_sign_out(data, &markers, &bearer)?;
-                #[cfg(target_vendor = "apple")]
+                #[cfg(any(target_vendor = "apple", windows))]
                 self.streams.retire(self.account_locator(&email));
                 self.sign_out_wake.notify_one();
                 Ok(Reply::SignedOut)
@@ -304,7 +304,7 @@ impl Client {
                 let bearer = vault.read(&session)?.ok_or(Reason::SessionExpired)?;
                 self.sign_in.cancel_for(&email).await;
                 markers.begin_sign_out()?;
-                #[cfg(target_vendor = "apple")]
+                #[cfg(any(target_vendor = "apple", windows))]
                 self.streams.retire(self.account_locator(&email));
                 let request = self
                     .post("/v1/account/sign-out-all")
@@ -356,7 +356,7 @@ impl Client {
         ))
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn linked_locator(&self, email: &str) -> Result<[u8; 32], Reason> {
         Ok(self.account_locator(&canonical_email(email)?))
     }

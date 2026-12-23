@@ -63,7 +63,12 @@ test("Windows runs the full locked client workspace on the native MSVC target", 
     "1.98.1",
     temporary,
   );
+  assert.equal(workspace[0], "pwsh");
   assert.deepEqual(workspace[1], [
+    "-NoProfile",
+    "-NonInteractive",
+    "-File",
+    join(workspace[2], "../tools/test-windows-cargo.ps1"),
     "run",
     "1.98.1",
     "cargo",

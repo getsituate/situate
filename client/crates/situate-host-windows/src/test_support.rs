@@ -1,3 +1,7 @@
+mod sync_credentials;
+pub(crate) use sync_credentials::credential_service;
+pub use sync_credentials::{clear_sync_credentials, use_sync_profile};
+
 pub use std::os::windows::fs::MetadataExt;
 use std::{
     io,

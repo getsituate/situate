@@ -121,7 +121,7 @@ impl PreparedRestart {
         self.target
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn rebind_preview(&self) -> (Pin, &Successor) {
         (self.source, &self.successor)
     }
@@ -144,7 +144,7 @@ impl PreparedRestart {
         }
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn matches_cutover(&self, pending: &PendingMutation) -> bool {
         self.journaled_cutover(pending).is_ok()
     }

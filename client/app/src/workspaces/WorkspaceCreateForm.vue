@@ -18,6 +18,7 @@ import {
   chooseParent,
   nameError,
   preflight,
+  workspaceDestination,
   type RunAction,
   type SetupWorkspace,
   type Workspace,
@@ -63,11 +64,7 @@ let alive = true;
 const validation = computed(() => nameError(name.value));
 const target = computed(() => {
   if (!parent.value || !name.value) return "";
-  const { display } = parent.value;
-  if (/^(?:[a-z]:\\|\\\\)/iu.test(display)) {
-    return `${display.replace(/\\$/u, "")}\\${name.value}`;
-  }
-  return `${localizeProvidedText(display).replace(/\/$/u, "")}/${name.value}`;
+  return workspaceDestination(parent.value.display, name.value);
 });
 const canCreate = computed(
   () =>

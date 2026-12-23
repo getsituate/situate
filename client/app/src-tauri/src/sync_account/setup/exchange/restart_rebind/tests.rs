@@ -228,18 +228,14 @@ fn key_address(pin: Pin) -> String {
 }
 
 fn write_link(data: &Path, location: &str, workspace: &Path, pin: Pin) {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use situate_host::{SyncStorage, SyncStorageHost};
+    use std::io::Write;
     let directory = data.join("sync-bindings-v1");
-    fs::create_dir_all(&directory).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    if !directory.exists() {
+        SyncStorage::create_directory(&directory).unwrap();
+    }
     let name = format!("{:x}.json", Sha256::digest(location));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(directory.join(name))
-        .unwrap();
+    let mut file = SyncStorage::create_record(&directory.join(name)).unwrap();
     write!(
         file,
         "{}",

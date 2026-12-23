@@ -7,7 +7,7 @@ use std::time::Duration;
 #[derive(PartialEq, Eq)]
 struct Stamp {
     capture: SyncCaptureStamp,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     notifications: u64,
 }
 
@@ -51,7 +51,7 @@ impl Checkpoints {
         let window = &session.0.window;
         let stamp = Stamp {
             capture: state.checkpoint_stamp(window, session, &blocked)?,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             notifications: session.0.local_changes.load(Ordering::Acquire),
         };
         if !self.ready(stamp) {
@@ -76,7 +76,7 @@ impl Checkpoints {
             return Ok(());
         }
         let root = session.sync_capture_root()?;
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         let snapshot = WorkspaceSnapshot::capture_known(
             &root,
             session.workspace_id(),
@@ -84,7 +84,7 @@ impl Checkpoints {
             session.chat_trees(),
         )
         .map_err(PrepareError::Content)?;
-        #[cfg(not(target_vendor = "apple"))]
+        #[cfg(not(any(target_vendor = "apple", windows)))]
         let snapshot = capture(session, &root, data)?;
         let operations = state.try_sync_admission(window, session, blocked)?;
         let expected = self.pending.as_ref().ok_or(PrepareError::SourceChanged)?;
@@ -94,7 +94,7 @@ impl Checkpoints {
         {
             return Err(PrepareError::SourceChanged);
         }
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         if expected.notifications != session.0.local_changes.load(Ordering::Acquire) {
             return Err(PrepareError::SourceChanged);
         }
@@ -107,7 +107,7 @@ impl Checkpoints {
         })?
         .map_err(PrepareError::Content)?;
         self.completed = self.pending.take();
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         if self.requested {
             session.sync_change().notify_one();
         }
@@ -308,14 +308,14 @@ fn capture(
     root: &Path,
     data: &Path,
 ) -> Result<WorkspaceSnapshot, PrepareError> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     let snapshot = WorkspaceSnapshot::capture_with_chats(
         root,
         session.workspace_id(),
         data,
         session.chat_trees(),
     );
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     let snapshot = WorkspaceSnapshot::capture(root, session.workspace_id(), data);
     snapshot.map_err(PrepareError::Content)
 }

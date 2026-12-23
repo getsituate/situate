@@ -5,23 +5,26 @@ use situate_core::sync_pack::run_pack_preflight_worker;
 fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     if std::env::args_os().nth(1).as_deref() == Some("--situate-pack-preflight-v1".as_ref()) {
-        macos::assert_no_inherited_state();
+        desktop::assert_no_inherited_state();
     }
     if let Some(code) = run_pack_preflight_worker() {
         return code;
     }
-    #[cfg(target_os = "macos")]
-    macos::verify();
+    #[cfg(any(target_os = "macos", windows))]
+    desktop::verify();
     ExitCode::SUCCESS
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
+#[cfg(any(target_os = "macos", windows))]
+mod desktop {
+    use situate_core::sync_pack::{PackPreflight, preflight_authenticated_pack_isolated};
+    use situate_host::{SyncStorage, SyncStorageHost};
+    #[cfg(target_os = "macos")]
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
     use std::{
         fs,
         io::{self, Read, Write},
         num::NonZeroU64,
-        os::{fd::AsRawFd, unix::fs::PermissionsExt},
         path::Path,
     };
 
@@ -30,9 +33,8 @@ mod macos {
     use sha1collisiondetection::Sha1CD;
     use sha2::{Digest, Sha256};
     use situate_core::sync_pack::{
-        PackObjectKind, PackPreflight, PackPreflightLimits, decode_authenticated_pack,
-        export_commits, materialize_decoded_pack, preflight_authenticated_pack_isolated,
-        preflight_ordinary_pack,
+        PackObjectKind, PackPreflightLimits, decode_authenticated_pack, export_commits,
+        materialize_decoded_pack, preflight_ordinary_pack,
     };
     use situate_sync_protocol::{
         AuthenticatedPack, EntryBody, Head, RecoveryRecord, Scope, SignedEntry, Transition,
@@ -42,6 +44,7 @@ mod macos {
         seal,
     };
 
+    #[cfg(target_os = "macos")]
     const SENTINEL_FD: libc::c_int = 197;
     const EPOCH: NonZeroU64 = NonZeroU64::MIN;
     const KEY: [u8; 32] = [9; 32];
@@ -55,6 +58,7 @@ mod macos {
         allows_retained_ref: &|_| false,
     };
 
+    #[cfg(target_os = "macos")]
     pub(super) fn assert_no_inherited_state() {
         assert_eq!(std::env::current_dir().unwrap(), Path::new("/"));
         // CoreFoundation may synthesize its text encoding setting at startup.
@@ -63,6 +67,18 @@ mod macos {
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
     }
 
+    #[cfg(windows)]
+    pub(super) fn verify() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("packs");
+        SyncStorage::create_directory(&stage).unwrap();
+        let installed = std::env::current_exe().unwrap().canonicalize().unwrap();
+        verify_preflight(&stage, &installed);
+        verify_export_round_trip(&stage);
+        verify_snapshot_round_trip(&stage);
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) fn verify() {
         let installed = std::env::current_exe().unwrap().canonicalize().unwrap();
         let stage = tempfile::Builder::new()
@@ -76,6 +92,15 @@ mod macos {
             unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
             0
         );
+        verify_preflight(stage.path(), &installed);
+        assert_eq!(unsafe { libc::close(fd) }, 0);
+        assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
+        verify_export_round_trip(stage.path());
+        verify_snapshot_round_trip(stage.path());
+        println!("Authenticated pack preflight, decode and bare repository round trips passed");
+    }
+
+    fn verify_preflight(stage: &Path, installed: &Path) {
         let mut bytes = b"PACK\0\0\0\x02\0\0\0\x01\x35".to_vec();
         let mut compressed = ZlibEncoder::new(Vec::new(), Compression::default());
         compressed.write_all(b"notes").unwrap();
@@ -89,11 +114,11 @@ mod macos {
             inflated_bytes: 5,
             object_bytes: 5,
         };
-        let run = |path, data, limits| {
-            preflight_authenticated_pack_isolated(authenticate(data, stage.path()), limits, path)
+        let run = |path: &Path, data, limits| {
+            preflight_authenticated_pack_isolated(authenticate(data, stage), limits, path)
         };
         assert_eq!(
-            run(&installed, &bytes, limits).unwrap(),
+            run(installed, &bytes, limits).unwrap(),
             PackPreflight {
                 objects: 1,
                 inflated_bytes: 5
@@ -129,9 +154,9 @@ mod macos {
                 io::ErrorKind::FileTooLarge,
             ),
         ] {
-            assert_eq!(run(&installed, &bytes, lower).unwrap_err().kind(), kind);
+            assert_eq!(run(installed, &bytes, lower).unwrap_err().kind(), kind);
             assert_eq!(
-                decode_authenticated_pack(authenticate(&bytes, stage.path()), lower, stage.path())
+                decode_authenticated_pack(authenticate(&bytes, stage), lower, stage)
                     .unwrap_err()
                     .kind(),
                 kind
@@ -149,46 +174,54 @@ mod macos {
                 .kind(),
             io::ErrorKind::PermissionDenied
         );
-        let link = stage.path().join("worker-link");
-        std::os::unix::fs::symlink(&installed, &link).unwrap();
-        assert_eq!(
-            run(&link, &bytes, limits).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        fs::remove_file(&link).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let link = stage.join("worker-link");
+            std::os::unix::fs::symlink(installed, &link).unwrap();
+            assert_eq!(
+                run(&link, &bytes, limits).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            fs::remove_file(&link).unwrap();
+        }
 
         let mut unsupported = bytes.clone();
         unsupported[7] = 3;
         assert_eq!(
-            run(&installed, &unsupported, limits).unwrap_err().kind(),
+            run(installed, &unsupported, limits).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         let mut delta = bytes.clone();
         delta[12] = 0x65;
         assert_eq!(
-            run(&installed, &delta, limits).unwrap_err().kind(),
+            run(installed, &delta, limits).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         let mut corrupt = bytes.clone();
         *corrupt.last_mut().unwrap() ^= 1;
         for invalid in [&unsupported, &delta, &corrupt] {
             assert_eq!(
-                decode_authenticated_pack(
-                    authenticate(invalid, stage.path()),
-                    limits,
-                    stage.path()
-                )
-                .unwrap_err()
-                .kind(),
+                decode_authenticated_pack(authenticate(invalid, stage), limits, stage)
+                    .unwrap_err()
+                    .kind(),
                 io::ErrorKind::InvalidData
             );
-            assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
+            assert!(fs::read_dir(stage).unwrap().next().is_none());
         }
-        assert_eq!(unsafe { libc::close(fd) }, 0);
-        assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
-        verify_export_round_trip(stage.path());
-        verify_snapshot_round_trip(stage.path());
-        println!("Authenticated pack preflight, decode and bare repository round trips passed");
+    }
+
+    fn assert_stage_clean(stage: &Path) {
+        let files: Vec<_> = fs::read_dir(stage)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        #[cfg(target_os = "macos")]
+        assert!(files.is_empty());
+        #[cfg(windows)]
+        {
+            assert_eq!(files, [stage.join("sync-pack-stage.lock")]);
+            assert_eq!(fs::metadata(&files[0]).unwrap().len(), 0);
+        }
     }
 
     fn verify_export_round_trip(stage: &Path) {
@@ -242,7 +275,8 @@ mod macos {
         assert_eq!(decoded.object_count(), 3);
         assert_eq!(decoded.inflated_bytes(), inflated_bytes);
         assert_eq!(decode().unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        assert!(fs::read_dir(stage).unwrap().next().is_none());
+        #[cfg(target_os = "macos")]
+        assert_stage_clean(stage);
         for ordinal in (0..3).rev() {
             let mut object = decoded.object(ordinal).unwrap().unwrap();
             let (kind, body) = expected.remove(&object.id()).unwrap();
@@ -304,7 +338,7 @@ mod macos {
                     .kind(),
                 io::ErrorKind::InvalidData
             );
-            assert!(fs::read_dir(stage).unwrap().next().is_none());
+            assert_stage_clean(stage);
         }
         for invalid in [[1; 20], blob.as_bytes().try_into().unwrap()] {
             assert_eq!(
@@ -313,28 +347,30 @@ mod macos {
                     .kind(),
                 io::ErrorKind::InvalidData
             );
-            assert!(fs::read_dir(stage).unwrap().next().is_none());
+            assert_stage_clean(stage);
         }
-        let unrelated = tempfile::tempdir().unwrap();
-        let preserved = unrelated.path().join("preserved");
-        fs::write(&preserved, b"unrelated").unwrap();
-        std::os::unix::fs::symlink(unrelated.path(), &staged_path).unwrap();
-        assert_eq!(
-            materialize_decoded_pack(decode().unwrap(), &[root], stage)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        assert_eq!(fs::read(&preserved).unwrap(), b"unrelated");
-        fs::remove_file(&staged_path).unwrap();
-        fs::create_dir(&staged_path).unwrap();
-        fs::set_permissions(&staged_path, fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let unrelated = tempfile::tempdir().unwrap();
+            let preserved = unrelated.path().join("preserved");
+            fs::write(&preserved, b"unrelated").unwrap();
+            std::os::unix::fs::symlink(unrelated.path(), &staged_path).unwrap();
+            assert_eq!(
+                materialize_decoded_pack(decode().unwrap(), &[root], stage)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(fs::read(&preserved).unwrap(), b"unrelated");
+            fs::remove_file(&staged_path).unwrap();
+        }
+        SyncStorage::create_directory(&staged_path).unwrap();
         let interrupted = staged_path.join("partial");
         fs::write(&interrupted, b"unfinished stage").unwrap();
         let staged = materialize_decoded_pack(decode().unwrap(), &[root], stage).unwrap();
         assert!(!interrupted.exists());
         drop(staged);
-        assert!(fs::read_dir(stage).unwrap().next().is_none());
+        assert_stage_clean(stage);
     }
 
     fn verify_snapshot_round_trip(stage: &Path) {

@@ -12,17 +12,21 @@ use situate_sync_protocol::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(in crate::sync_account) mod binding;
 pub(crate) mod creator;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
+mod cursor;
+#[cfg(any(target_vendor = "apple", windows))]
 #[allow(
     dead_code,
     reason = "Some reconciliation details are not yet exposed by the workspace interface."
 )]
 pub(crate) mod exchange;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) mod product;
+#[cfg(any(target_vendor = "apple", windows))]
+mod receive;
 
 #[cfg(all(feature = "native-smoke", target_os = "ios"))]
 pub(crate) fn check_ios_storage(

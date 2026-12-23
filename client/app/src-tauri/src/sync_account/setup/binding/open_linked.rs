@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::sync_account::portable::private_data_root;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 use situate_core::sync_pin::Pin;
 
 mod local_use;
@@ -104,12 +104,12 @@ impl OpenLinkedBinding {
         matches!(self.candidate.binding.origin, Origin::Creator { .. })
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(in crate::sync_account::setup) fn workspace_path(&self) -> &Path {
         &self.candidate.workspace
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(in crate::sync_account::setup) fn pin_scope(&self) -> PinScope {
         PinScope {
             binding: self.id(),
@@ -120,7 +120,7 @@ impl OpenLinkedBinding {
         }
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(in crate::sync_account::setup) fn replace_after_restart(&self, pin: Pin) -> io::Result<()> {
         let old = self.pin_scope();
         if pin.scope.binding == old.binding
@@ -325,9 +325,27 @@ mod tests {
         assert!(OpenLinkedBinding::load(&data, location, &clone, scope.service).is_err());
         assert!(held.recheck().is_ok());
 
-        fs::rename(&data, root.join("old-data")).unwrap();
-        fs::create_dir(&data).unwrap();
-        assert!(held.recheck().is_err());
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                fs::rename(&data, root.join("old-data"))
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(32)
+            );
+            held.recheck().unwrap();
+            drop(held);
+            drop(store);
+            fs::rename(&data, root.join("old-data")).unwrap();
+            fs::create_dir(&data).unwrap();
+            assert!(open().is_err());
+        }
+        #[cfg(not(windows))]
+        {
+            fs::rename(&data, root.join("old-data")).unwrap();
+            fs::create_dir(&data).unwrap();
+            assert!(held.recheck().is_err());
+        }
     }
 
     #[test]

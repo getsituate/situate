@@ -12,11 +12,14 @@ use cap_std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use situate_core::{sync_pin::PinScope, sync_reconciliation::OwnerStates};
-use situate_host_macos::fs::{
-    SyncBatch, is_private_record, nonblocking_file_options, private_dir_builder,
+use situate_host::{
+    SyncStorage, SyncStorageHost,
+    fs::{
+        SyncBatch, is_private_record, nonblocking_file_options, private_dir_builder,
+        private_file_options,
+    },
 };
 use situate_sync_protocol::{Digest, Head, Id, SignedEntry, Transition};
-use std::os::unix::fs::MetadataExt;
 
 use crate::sync_account::portable::private_data_root;
 
@@ -72,7 +75,7 @@ impl Cursor {
                     // Selecting the incoming bytes still needs a publication
                     // joining the unselected local branch to the remote tip.
                     ResolutionKind::PluginChoice => {
-                        super::only_plugins_differ(resolution.before, remote)
+                        super::receive::only_plugins_differ(resolution.before, remote)
                             && resolution.before.plugins != local.plugins
                             && OwnerStates {
                                 plugins: local.plugins,
@@ -249,10 +252,7 @@ impl Store {
             Err(error) => return Err(error),
         }
         let directory = root.open_dir_nofollow(DIRECTORY)?;
-        let metadata = directory.try_clone()?.into_std_file().metadata()?;
-        if metadata.mode() & 0o777 != 0o700 || metadata.uid() != unsafe { libc::geteuid() } {
-            return Err(invalid());
-        }
+        SyncStorage::check_directory(&directory.try_clone()?.into_std_file())?;
         let name = scope.binding.to_string();
         let lease = checked_file(
             &directory,
@@ -378,9 +378,9 @@ impl Store {
 }
 
 fn options() -> OpenOptions {
-    use cap_std::fs::OpenOptionsExt;
     let mut options = OpenOptions::new();
-    options.read(true).mode(0o600).follow(FollowSymlinks::No);
+    options.read(true).follow(FollowSymlinks::No);
+    private_file_options(&mut options);
     nonblocking_file_options(&mut options);
     options
 }
@@ -391,9 +391,7 @@ fn checked_file(directory: &Dir, name: &str, options: &OpenOptions) -> io::Resul
         return Err(invalid());
     }
     let file = file.into_std();
-    if file.metadata()?.uid() != unsafe { libc::geteuid() } {
-        return Err(invalid());
-    }
+    SyncStorage::check_record(&file)?;
     Ok(file)
 }
 
@@ -518,7 +516,7 @@ mod tests {
             integrated_at: Some(44),
             ..Cursor::default()
         };
-        let receive = super::super::fingerprint::receive_steps;
+        let receive = super::super::receive::receive_steps;
         let header = receive(base.domains, local, remote, merged).next().unwrap();
         cursor.resolution = Some(header);
         assert!(!cursor.discard_unapplied_resolution(header.after));
@@ -594,12 +592,12 @@ mod tests {
             integrated_at: Some(44),
             ..Cursor::default()
         };
-        let receive = super::super::fingerprint::receive_steps;
+        let receive = super::super::receive::receive_steps;
         let intended = receive(local, local, incoming, incoming.domains)
             .next()
             .unwrap();
         assert_eq!(intended.partial_base, None);
-        let first = super::super::fingerprint::settings_step(intended, b"Intermediate header");
+        let first = super::super::receive::settings_step(intended, b"Intermediate header");
         assert_ne!(first.after.header, incoming.domains.header);
         cursor.finish_receive(first);
         let cursor: Cursor = serde_json::from_slice(&serde_json::to_vec(&cursor).unwrap()).unwrap();

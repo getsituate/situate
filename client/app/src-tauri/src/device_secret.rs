@@ -1,13 +1,14 @@
 use zeroize::Zeroizing;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Error {
-    Missing,
-    Locked,
-    Unavailable,
-    Failed,
-    Invalid,
-}
+pub(crate) use situate_host::DeviceSecretError as Error;
+#[cfg(any(windows, target_vendor = "apple"))]
+use situate_host::DeviceSecretHost;
+#[cfg(any(
+    windows,
+    target_os = "ios",
+    all(target_os = "macos", not(feature = "native-smoke"))
+))]
+use situate_host::DeviceSecrets as os;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Store {
@@ -54,28 +55,13 @@ impl Store {
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(all(target_os = "macos", feature = "native-smoke"))]
 mod os {
     use super::*;
-    use security_framework::passwords::{
-        PasswordOptions, delete_generic_password_options, generic_password,
-        set_generic_password_options,
-    };
-    fn options(service: &str, account: &str) -> PasswordOptions {
-        let mut options = PasswordOptions::new_generic_password(service, account);
-        options.set_access_synchronized(Some(false));
-        options
-    }
-    fn error(error: security_framework::base::Error) -> Error {
-        match error.code() {
-            -25300 => Error::Missing,
-            -25308 | -25293 => Error::Locked,
-            -25291 => Error::Unavailable,
-            _ => Error::Failed,
-        }
-    }
+    use situate_host::DeviceSecrets;
+    use situate_host_macos::device_secret::error;
+
     pub(super) fn get(service: &str, account: &str) -> Result<Vec<u8>, Error> {
-        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if let Some(result) = crate::native_smoke::sync::with_vault(|vault| {
             vault
                 .find_generic_password(service, account)
@@ -84,10 +70,9 @@ mod os {
         }) {
             return result;
         }
-        generic_password(options(service, account)).map_err(error)
+        DeviceSecrets::get(service, account)
     }
-    pub(super) fn set(service: &str, account: &str, key: &[u8]) -> Result<(), Error> {
-        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    pub(super) fn set(service: &str, account: &str, key: &[u8; 32]) -> Result<(), Error> {
         if let Some(result) = crate::native_smoke::sync::with_vault(|vault| {
             vault
                 .set_generic_password(service, account, key)
@@ -95,25 +80,9 @@ mod os {
         }) {
             return result;
         }
-        let options = options(service, account);
-        #[cfg(target_os = "ios")]
-        let options = {
-            use security_framework::access_control::{ProtectionMode, SecAccessControl};
-            // Excluding iCloud Keychain alone still permits transfer via encrypted backups.
-            let mut options = options;
-            options.set_access_control(
-                SecAccessControl::create_with_protection(
-                    Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
-                    0,
-                )
-                .map_err(error)?,
-            );
-            options
-        };
-        set_generic_password_options(key, options).map_err(error)
+        DeviceSecrets::set(service, account, key)
     }
     pub(super) fn delete(service: &str, account: &str) -> Result<(), Error> {
-        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
         if let Some(result) = crate::native_smoke::sync::with_vault(|vault| {
             match vault.find_generic_password(service, account).map_err(error) {
                 Ok((_, item)) => item.delete(),
@@ -127,11 +96,7 @@ mod os {
         }) {
             return result;
         }
-        match delete_generic_password_options(options(service, account)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == -25300 => Ok(()),
-            Err(e) => Err(error(e)),
-        }
+        DeviceSecrets::delete(service, account)
     }
 }
 
@@ -212,7 +177,3 @@ mod os {
         Ok(())
     }
 }
-
-#[cfg(target_os = "windows")]
-#[path = "device_secret/windows.rs"]
-mod os;

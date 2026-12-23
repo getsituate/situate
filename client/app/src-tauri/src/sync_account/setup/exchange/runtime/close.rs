@@ -254,6 +254,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn confirmed_close_does_not_need_writable_export_storage() {
         use std::os::unix::fs::PermissionsExt;

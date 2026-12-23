@@ -1,6 +1,8 @@
 use super::*;
 use crate::conversation_history::device::Cursor;
+use crate::conversation_history::portable::{ChangeStamp, record_stamp};
 use crate::{content::GitHistoryReader, conversation_history::portable::identities};
+use situate_host::{SyncStorage, SyncStorageHost};
 use std::{collections::BTreeSet, sync::Mutex};
 
 #[path = "worktree.rs"]
@@ -15,7 +17,7 @@ struct Index {
     snapshot: ChatSnapshot,
     worktree: Option<worktree::Worktree>,
     images: BTreeMap<String, [Stamp; 2]>,
-    directory: Option<(u64, u64, i64, i64, u32)>,
+    directory: Option<ChangeStamp>,
     limit: u64,
     allocated: u64,
 }
@@ -32,21 +34,16 @@ pub struct ChatSnapshot {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Stamp {
-    identity: (u64, u64, i64, i64, u32),
+    identity: ChangeStamp,
     modified: std::time::SystemTime,
     length: u64,
 }
 
 impl Stamp {
     fn read(dir: &Dir, name: &str) -> io::Result<Self> {
-        use cap_std::fs::MetadataExt;
-        let file = dir.symlink_metadata(name)?;
-        if !file.is_file() || situate_host::fs::executable(&file) || file.nlink() != 1 {
-            return Err(invalid());
-        }
+        let (identity, file) = record_stamp(dir, name)?.ok_or_else(invalid)?;
         Ok(Self {
-            identity: situate_host::fs::file_change_identity(&file)
-                .ok_or(io::ErrorKind::Unsupported)?,
+            identity,
             modified: file.modified()?.into_std(),
             length: file.len(),
         })
@@ -183,9 +180,7 @@ impl ChatTrees {
         }
         let directory = root
             .as_ref()
-            .map(|dir| {
-                situate_host::fs::file_change_identity(&dir.dir_metadata()?).ok_or_else(invalid)
-            })
+            .map(|dir| SyncStorage::change_stamp(&dir.try_clone()?.into_std_file()))
             .transpose()?;
         // Git does not track empty directories. Check membership on initial
         // binding and after structural changes, not for individual messages.
@@ -207,7 +202,7 @@ impl ChatTrees {
             changes.insert(identities.physical(id).to_owned());
         }
         if !direct && let Some(worktree) = prior.as_ref().and_then(|old| old.worktree.as_ref()) {
-            changes.extend(worktree.changes()?);
+            changes.extend(worktree.changes(root.as_ref().ok_or_else(invalid)?)?);
         }
         if let Some(ids) = &ids {
             if let Some(old) = &prior {
@@ -248,14 +243,20 @@ impl ChatTrees {
                 index.allocated,
             ),
             None => {
-                use std::os::unix::fs::PermissionsExt;
                 let parent = std::env::temp_dir().canonicalize()?;
                 if !crate::durable_storage::git_staging_is_independent(&parent)? {
                     return Err(invalid());
                 }
-                let directory = tempfile::Builder::new()
-                    .permissions(std::fs::Permissions::from_mode(0o700))
-                    .tempdir_in(parent)?;
+                #[cfg(unix)]
+                let directory = {
+                    use std::os::unix::fs::PermissionsExt;
+                    tempfile::Builder::new()
+                        .permissions(std::fs::Permissions::from_mode(0o700))
+                        .tempdir_in(parent)?
+                };
+                #[cfg(windows)]
+                let directory = tempfile::tempdir_in(parent)?;
+                SyncStorage::open_directory(directory.path())?;
                 let repo = Repository::init_opts(
                     directory.path(),
                     git2::RepositoryInitOptions::new()
@@ -367,7 +368,9 @@ impl ChatTrees {
             }
             current.set_index(&mut index)?;
             if !current.matches(root)?
-                || situate_host::fs::file_change_identity(&root.dir_metadata()?) != directory
+                || Some(SyncStorage::change_stamp(
+                    &root.try_clone()?.into_std_file(),
+                )?) != directory
             {
                 return Err(io::ErrorKind::WouldBlock.into());
             }

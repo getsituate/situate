@@ -161,7 +161,7 @@ fn reading_and_saving_do_not_wait_for_paused_capture() {
         fs::read(source.root.path().join("Garden.md")).unwrap(),
         b"Save while syncing"
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         crate::files::test_editor_store(&files, |store| {
             store.create_text("Later.md", "A later local edit").unwrap();

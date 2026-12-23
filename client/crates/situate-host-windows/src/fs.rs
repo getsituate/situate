@@ -82,10 +82,13 @@ pub fn replace_file_write_through(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn directory_path(dir: &Dir) -> io::Result<PathBuf> {
+    handle_path(&dir.try_clone()?.into_std_file())
+}
+
+pub(crate) fn handle_path(file: &File) -> io::Result<PathBuf> {
     use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
 
-    let file = dir.try_clone()?.into_std_file();
     let mut buffer = vec![0u16; 32768];
     let size = unsafe {
         GetFinalPathNameByHandleW(
@@ -379,7 +382,7 @@ impl PatchIdentity {
     }
 }
 
-fn windows_file_id(
+pub(crate) fn windows_file_id(
     file: &impl std::os::windows::io::AsRawHandle,
 ) -> io::Result<windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO> {
     use windows_sys::Win32::Storage::FileSystem::{
@@ -412,20 +415,34 @@ fn detached_patch_identity(
     identity: same_file::Handle,
     directory: bool,
 ) -> io::Result<PatchIdentity> {
-    use std::os::windows::{
-        fs::MetadataExt,
-        io::{AsRawHandle, FromRawHandle},
-    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+    let id = windows_file_id(&identity)?;
+    let pin = open_by_id(&identity, &id, directory, FILE_READ_ATTRIBUTES)?;
+    Ok(PatchIdentity::Detached { _pin: pin, id })
+}
+
+pub(crate) fn open_install_child(parent: &Dir, name: &str) -> io::Result<Dir> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
+    let child = open_stage(parent, name, false)?;
+    let id = windows_file_id(&child)?;
+    open_by_id(&child, &id, true, FILE_GENERIC_READ).map(Dir::from_std_file)
+}
+
+fn open_by_id(
+    identity: &impl std::os::windows::io::AsRawHandle,
+    id: &windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO,
+    directory: bool,
+    access: u32,
+) -> io::Result<File> {
+    use std::os::windows::{fs::MetadataExt, io::FromRawHandle};
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
         Storage::FileSystem::{
             ExtendedFileIdType, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            OpenFileById,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OpenFileById,
         },
     };
-    let id = windows_file_id(&identity)?;
     let descriptor = FILE_ID_DESCRIPTOR {
         dwSize: std::mem::size_of::<FILE_ID_DESCRIPTOR>() as u32,
         Type: ExtendedFileIdType,
@@ -439,7 +456,7 @@ fn detached_patch_identity(
         OpenFileById(
             identity.as_raw_handle(),
             &descriptor,
-            FILE_READ_ATTRIBUTES,
+            access,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
             FILE_FLAG_OPEN_REPARSE_POINT
@@ -462,14 +479,29 @@ fn detached_patch_identity(
     };
     if !expected_kind
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || !same_windows_file_ids(&id, &windows_file_id(&pin)?)
+        || !same_windows_file_ids(id, &windows_file_id(&pin)?)
     {
         return Err(io::Error::other(
             "Content identity changed while opening its identity handle.",
         ));
     }
-    Ok(PatchIdentity::Detached { _pin: pin, id })
+    Ok(pin)
 }
+
+pub fn check_single_link_record(file: &File) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || !is_single_link(file, &metadata)?
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
 pub fn is_single_link(file: &File, _metadata: &std::fs::Metadata) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{

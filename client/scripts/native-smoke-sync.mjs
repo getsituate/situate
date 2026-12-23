@@ -17,12 +17,13 @@ import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import {
   compareCodeUnits,
-  syncSocketPaths,
+  syncEndpoints,
   validateSyncHandoff,
 } from "./native-smoke-sync-handoff.mjs";
 
 export async function loopbackRelay(path) {
-  if (!(await lstat(path)).isSocket())
+  const tcp = Number.isInteger(path) && path > 0 && path <= 65535;
+  if (!tcp && !(await lstat(path)).isSocket())
     throw new Error("Missing owned synchronization tunnel.");
   const connections = new Set();
   let online = true;
@@ -35,7 +36,9 @@ export async function loopbackRelay(path) {
   };
   const server = createServer((client) => {
     if (!online) return client.destroy();
-    const upstream = createConnection({ path });
+    const upstream = createConnection(
+      tcp ? { host: "127.0.0.1", port: path } : { path },
+    );
     for (const [socket, peer] of [
       [client, upstream],
       [upstream, client],
@@ -289,7 +292,7 @@ export async function runSyncWorkspaceSmoke(
     await mkdir(join(workingTree, "refs"));
     await writeFile(join(workingTree, "HEAD"), outerHead, { flag: "wx" });
   }
-  const paths = syncSocketPaths(join(isolated.root, ".."));
+  const paths = syncEndpoints(join(isolated.root, ".."), sync);
   const relays = [];
   try {
     for (const path of [paths.api, paths.mail])
@@ -525,7 +528,8 @@ export async function runSyncWorkspaceSmoke(
         lstat(join(installed, runtime, "runtime-state.json")),
         { code: "ENOENT" },
       );
-      const currentName = 'Café "open"?.md';
+      const currentName =
+        process.platform === "win32" ? "Café (open).md" : 'Café "open"?.md';
       for (const workspace of [source, installed]) {
         assert.deepEqual(
           await readFile(join(workspace, currentName)),
@@ -576,6 +580,22 @@ export async function runSyncWorkspaceSmoke(
       // Allow the metadata checks but not another snapshot download on the publisher.
       api.truncateAfter(256 * 1024);
       await runStep("returning", setupDirectory);
+      const publisher = JSON.parse(
+        await readFile(join(setupDirectory, "workspaces-v1.json")),
+      );
+      const local = join(setupDirectory, "Local notebook");
+      const notebook = publisher.known.find(
+        ({ name }) => name === "Local notebook",
+      );
+      assert.ok(notebook);
+      assert.equal(await realpath(notebook.handle), local);
+      assert.equal(
+        await readFile(join(local, "private.md"), "utf8"),
+        "Only in the local notebook",
+      );
+      await assert.rejects(lstat(join(installed, "private.md")), {
+        code: "ENOENT",
+      });
       assert.equal(
         api.truncated,
         false,

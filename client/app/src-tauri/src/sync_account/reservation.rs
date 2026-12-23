@@ -64,7 +64,7 @@ impl ReservationOwner {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(any(test, target_vendor = "apple")), allow(dead_code))]
+#[cfg_attr(not(any(test, target_vendor = "apple", windows)), allow(dead_code))]
 pub(crate) enum ReservationAttempt {
     Start(Id),
     Lookup,
@@ -140,7 +140,7 @@ trait ReservationTransport {
 
 impl Service {
     /// `data` is device-local application storage, and `binding` is the independently selected local binding.
-    #[cfg_attr(not(target_vendor = "apple"), expect(dead_code))]
+    #[cfg_attr(not(any(target_vendor = "apple", windows)), expect(dead_code))]
     pub(crate) async fn reserve_copy(
         &self,
         data: &Path,

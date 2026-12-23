@@ -409,7 +409,7 @@ pub(super) struct PinnedMemberLog {
 }
 
 /// The selected owner and pending-journal checks are still required on cache hits.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(super) async fn load_exchange_member(
     records: &Records<'_>,
     key_vault: Arc<dyn Vault>,
@@ -494,7 +494,7 @@ async fn load_member_key(
 }
 
 /// Verify continuity without advancing the checkpoint or replaying a mutation.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(super) async fn verify_returning_member(
     records: Records<'_>,
     vault: Arc<dyn Vault>,

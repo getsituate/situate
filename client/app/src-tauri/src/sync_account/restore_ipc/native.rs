@@ -424,7 +424,10 @@ fn confirm_destination(
     let matches = situate_core::workspaces::sync_destination(&parent.join(name))
         .is_ok_and(|location| location.id == confirmed);
     #[cfg(not(target_os = "ios"))]
-    let matches = parent.join(name).as_os_str() == confirmed;
+    let matches = {
+        let display = crate::workspaces::workspace_display_path(parent.to_str().ok_or(changed)?);
+        Path::new(&display).join(name).as_os_str() == confirmed
+    };
     if !matches {
         return Err(changed);
     }
@@ -837,7 +840,10 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().canonicalize().unwrap();
         let exact = root.join("Restored");
-        assert!(confirm_destination(&root, "Restored", exact.to_str().unwrap()).is_ok());
+        let location = situate_core::workspaces::location(&root).unwrap();
+        let entry = crate::workspaces::Entry::from(&location);
+        let visible = Path::new(&entry.display).join("Restored");
+        assert!(confirm_destination(&root, "Restored", visible.to_str().unwrap()).is_ok());
         let different = root.join("Not confirmed");
         assert!(confirm_destination(&root, "Restored", different.to_str().unwrap()).is_err());
         let escape = root.join("../Outside");

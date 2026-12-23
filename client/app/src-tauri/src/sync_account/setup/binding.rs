@@ -1,8 +1,6 @@
 use std::{
-    ffi::c_void,
-    fs::{File, Metadata},
+    fs::File,
     io::{self, Read, Write},
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Component, Path},
     time::UNIX_EPOCH,
 };
@@ -10,19 +8,26 @@ use std::{
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
-    fs::{Dir, DirBuilder, DirBuilderExt, OpenOptions, OpenOptionsExt},
+    fs::{Dir, DirBuilder, OpenOptions},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(any(target_vendor = "apple", windows))]
+use situate_core::sync_portable_inventory::InstalledAdmission;
 use situate_core::{
     sync_mutation_journal::{
         MutationJournal, MutationKey, PendingMutation, ReservationJournalState,
     },
     sync_pin::{Pin, PinScope, PinStore},
-    sync_portable_inventory::InstalledAdmission,
     workspace_identity,
 };
-use situate_host_macos::fs::{directory_for_sync, rename_noreplace};
+use situate_host::{
+    SyncStorage, SyncStorageHost,
+    fs::{
+        directory_for_sync, nonblocking_file_options, private_dir_builder, private_file_options,
+        rename_noreplace, storage_root,
+    },
+};
 use situate_sync_protocol::{
     Id, PublicationRequest, ReservationReceipt, ReservationRejection, ReservationResponse, Scope,
     SessionIdentity, UuidV4,
@@ -33,14 +38,18 @@ use super::creator::CreatorTarget;
 use crate::sync_account::reservation::ReservationOwner;
 
 mod open_linked;
+#[cfg(any(target_vendor = "apple", windows))]
 mod restore;
 mod retirement;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(in crate::sync_account) use open_linked::OpenBindingCandidate;
+#[cfg(any(target_vendor = "apple", windows, test))]
 pub(in crate::sync_account) use open_linked::OpenLinkedBinding;
+#[cfg(any(target_vendor = "apple", windows))]
 pub(in crate::sync_account) use restore::check_restore_destination;
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 pub(in crate::sync_account) use restore::seed_displaced_restore;
+#[cfg(any(target_vendor = "apple", windows, test))]
 pub(super) use retirement::PreviousBinding;
 
 const MAX_RECORD_BYTES: u64 = 4096;
@@ -82,7 +91,7 @@ struct InstalledRevision {
 #[serde(deny_unknown_fields)]
 pub(super) struct DirectoryId {
     device: u64,
-    inode: u64,
+    inode: <SyncStorage as SyncStorageHost>::ObjectId,
     created: (u64, u32),
 }
 
@@ -185,10 +194,8 @@ impl BindingStore {
 
     fn read_record(&self, dir: &Dir, name: &str) -> io::Result<Option<Binding>> {
         let mut options = OpenOptions::new();
-        options
-            .read(true)
-            .follow(FollowSymlinks::No)
-            .custom_flags(libc::O_NONBLOCK);
+        options.read(true).follow(FollowSymlinks::No);
+        nonblocking_file_options(&mut options);
         let file = match dir.open_with(name, &options) {
             Ok(file) => file.into_std(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -197,19 +204,14 @@ impl BindingStore {
             }
             Err(error) => return Err(error),
         };
-        let before = file.metadata()?;
-        validate_record(&before)?;
-        require_no_acl(&file)?;
+        let before = validate_record(&file)?;
         let mut bytes = Vec::new();
         (&file).take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
-        let after = file.metadata()?;
-        validate_record(&after)?;
+        let after = validate_record(&file)?;
         let current = dir.open_with(name, &options)?.into_std();
-        let named = current.metadata()?;
         if bytes.len() as u64 > MAX_RECORD_BYTES
-            || before.len() != after.len()
-            || named.dev() != after.dev()
-            || named.ino() != after.ino()
+            || before != after
+            || SyncStorage::identity(&current)? != SyncStorage::identity(&file)?
         {
             return Err(invalid());
         }
@@ -267,11 +269,11 @@ impl BindingStore {
         let dir = self.directory(true)?;
         let stage = format!(".binding-{}", Uuid::new_v4());
         let mut options = OpenOptions::new();
-        options.write(true).create_new(true).mode(0o600);
+        options.write(true).create_new(true);
+        private_file_options(&mut options);
         let mut file = dir.open_with(&stage, &options)?.into_std();
         let written = (|| {
-            validate_record(&file.metadata()?)?;
-            require_no_acl(&file)?;
+            validate_record(&file)?;
             serde_json::to_writer(&mut file, record)?;
             file.write_all(b"\n")?;
             file.sync_all()?;
@@ -287,7 +289,7 @@ impl BindingStore {
     fn directory(&self, create: bool) -> io::Result<Dir> {
         if create {
             let mut builder = DirBuilder::new();
-            builder.mode(0o700);
+            private_dir_builder(&mut builder);
             match self.base.create_dir_with(BINDINGS, &builder) {
                 Ok(()) => (),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
@@ -295,12 +297,7 @@ impl BindingStore {
             }
         }
         let dir = self.base.open_dir_nofollow(BINDINGS)?;
-        let file = dir.try_clone()?.into_std_file();
-        let metadata = file.metadata()?;
-        require_no_acl(&file)?;
-        if metadata.mode() & 0o077 != 0 || metadata.uid() != unsafe { libc::geteuid() } {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        SyncStorage::check_directory(&dir.try_clone()?.into_std_file())?;
         Ok(dir)
     }
 
@@ -315,8 +312,8 @@ impl BindingStore {
 }
 
 fn open_dir(path: &Path) -> io::Result<Dir> {
-    let (anchor, components) = situate_host_macos::fs::storage_root(path)?;
-    let mut dir = Dir::open_ambient_dir(anchor, ambient_authority())?;
+    let (root, components) = storage_root(path)?;
+    let mut dir = Dir::open_ambient_dir(root, ambient_authority())?;
     for component in components {
         let Component::Normal(name) = component else {
             return Err(invalid());
@@ -327,48 +324,30 @@ fn open_dir(path: &Path) -> io::Result<Dir> {
 }
 
 fn directory_id(dir: &Dir) -> io::Result<DirectoryId> {
-    let metadata = dir.try_clone()?.into_std_file().metadata()?;
-    let created = metadata
+    let file = dir.try_clone()?.into_std_file();
+    let (device, inode) = SyncStorage::identity(&file)?;
+    let created = file
+        .metadata()?
         .created()?
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?;
     Ok(DirectoryId {
-        device: metadata.dev(),
-        inode: metadata.ino(),
+        device,
+        inode,
         created: (created.as_secs(), created.subsec_nanos()),
     })
 }
 
-fn require_no_acl(file: &File) -> io::Result<()> {
-    const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
-    unsafe extern "C" {
-        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut c_void;
-        fn acl_free(acl: *mut c_void) -> libc::c_int;
-    }
-    let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
-    if !acl.is_null() {
-        unsafe { acl_free(acl) };
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::ENOENT | libc::ENOTSUP) => Ok(()),
-        _ => Err(error),
-    }
-}
-
-fn validate_record(metadata: &Metadata) -> io::Result<()> {
-    if !metadata.is_file()
-        || metadata.nlink() != 1
-        || metadata.len() > MAX_RECORD_BYTES
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-    {
+fn validate_record(file: &File) -> io::Result<u64> {
+    SyncStorage::check_record(file)?;
+    let len = file.metadata()?.len();
+    if len > MAX_RECORD_BYTES {
         return Err(invalid());
     }
-    Ok(())
+    Ok(len)
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
 fn restored_record(installed: &InstalledAdmission<'_>) -> io::Result<(BindingStore, Binding)> {
     installed.verify()?;
     let pin = installed.pin();
@@ -399,6 +378,7 @@ fn restored_record(installed: &InstalledAdmission<'_>) -> io::Result<(BindingSto
     Ok((store, record))
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
 pub(in crate::sync_account) fn attach_restored(
     installed: &InstalledAdmission<'_>,
 ) -> io::Result<()> {
@@ -433,7 +413,7 @@ impl Binding {
         self.phase_with_pin(data, PinStore::load)
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn close_setup_phase(&self, data: &Path) -> io::Result<Phase> {
         match self.origin {
             Origin::Restored { .. } => Ok(Phase::Linked),
@@ -613,12 +593,7 @@ fn invalid() -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        num::NonZeroU64,
-        os::unix::fs::{PermissionsExt, symlink},
-        path::PathBuf,
-    };
+    use std::{fs, num::NonZeroU64, path::PathBuf};
 
     use situate_core::{
         sync_mutation_journal::{MutationKey, PendingMutation, Resolution},
@@ -661,6 +636,19 @@ mod tests {
         fs::create_dir_all(path.join(".situate")).unwrap();
         workspace_identity::admit(path).unwrap();
         path.canonicalize().unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_directory_identity_keeps_the_numeric_inode_on_disk() {
+        let saved = serde_json::json!({
+            "device": 17,
+            "inode": 9223372036854775809_u64,
+            "created": [123, 456]
+        });
+        let id: DirectoryId = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(id.inode, 9223372036854775809);
+        assert_eq!(serde_json::to_value(id).unwrap(), saved);
     }
 
     #[test]
@@ -789,7 +777,7 @@ mod tests {
         };
         let pins = PinStore::open(&data, scope).unwrap();
         pins.initialize_new(&pin).unwrap();
-        use crate::sync_account::setup::exchange::cursor::{ExactHead, Integrated, Store};
+        use crate::sync_account::setup::cursor::{ExactHead, Integrated, Store};
         let cursor = Store::acquire(&data, scope).unwrap();
         cursor
             .record_installed(
@@ -1044,8 +1032,10 @@ mod tests {
         assert!(reopened.load().unwrap().is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn binding_rejects_non_private_or_indirect_storage() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().canonicalize().unwrap();
         let root = workspace(&data.join("workspace"));

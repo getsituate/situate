@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 use zeroize::Zeroizing;
 
-#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), allow(dead_code))]
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Request {
@@ -19,7 +19,7 @@ pub(crate) enum Request {
 }
 
 impl Request {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     fn email(&self) -> Option<&str> {
         match self {
             Self::Preview | Self::CancelPreview => None,
@@ -34,7 +34,7 @@ impl Request {
     }
 }
 
-#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), allow(dead_code))]
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Reply {
@@ -43,7 +43,7 @@ pub(crate) enum Reply {
         copy: Uuid,
         preview: Uuid,
     },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     RecoveryKey {
         successor: Uuid,
         confirmation: Uuid,
@@ -71,7 +71,7 @@ pub(crate) enum Reply {
     Cancelled,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 fn serialize_key<S: serde::Serializer>(key: &str, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(key)
 }
@@ -82,27 +82,27 @@ pub(crate) async fn workspace_sync_restart<R: tauri::Runtime>(
     scope: String,
     request: Request,
 ) -> Result<Reply, String> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     {
         use tauri::Manager;
         let runtime = tauri::async_runtime::handle();
         let app = webview.app_handle().clone();
         let window = webview.window().label().to_owned();
         tauri::async_runtime::spawn_blocking(move || {
-            runtime.block_on(macos::dispatch(app, &window, &scope, request))
+            runtime.block_on(native::dispatch(app, &window, &scope, request))
         })
         .await
         .map_err(|_| "syncSetup.prepareFailed")?
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         let _ = (webview, scope, request);
         Err("syncSetup.prepareFailed".into())
     }
 }
 
-#[cfg(target_vendor = "apple")]
-mod macos;
+#[cfg(any(target_vendor = "apple", windows))]
+mod native;
 
 #[cfg(test)]
 mod tests {

@@ -4944,7 +4944,6 @@ dependencies = [
  "objc2-app-kit",
  "objc2-core-graphics",
  "objc2-foundation",
- "objc2-ui-kit",
  "objc2-web-kit",
  "percent-encoding",
  "plist",
@@ -5056,9 +5055,15 @@ dependencies = [
 name = "situate-host-macos"
 version = "0.1.6"
 dependencies = [
+ "block2",
  "cap-std",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
+ "objc2-ui-kit",
  "rustix",
+ "security-framework",
  "situate-host-api",
  "situate-host-posix",
  "tempfile",
@@ -5097,6 +5102,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "uuid",
  "windows",
  "windows-sys 0.61.2",
  "winreg",

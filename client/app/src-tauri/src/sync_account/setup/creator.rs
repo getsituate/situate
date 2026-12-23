@@ -23,7 +23,7 @@ use crate::sync_account::{
     reservation::ReservationOwner,
 };
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 use crate::{
     device_secret::Store,
     sync_account::{Service, client::VAULT},
@@ -31,7 +31,7 @@ use crate::{
 
 use super::{ConfirmedSetup, SetupDraft};
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 const DEVICE_VAULT: Store = Store::new(
     "dev.situate.sync-creator-device.local.v1",
     "Situate synchronization device key",
@@ -134,7 +134,7 @@ impl From<situate_sync_protocol::Error> for GenesisError {
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl Service {
     /// Generates keys only for a reserved binding without a pending mutation or completed genesis.
     pub(crate) async fn prepare_creator_setup(
@@ -243,7 +243,7 @@ pub(in crate::sync_account) async fn coordinate(
     content_vault: Arc<dyn Vault>,
 ) -> Result<GenesisState, GenesisError> {
     let records = records.select_owner(target.scope, target.device).await?;
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     crate::native_smoke::sync::publication_trace("sync-genesis-owner-selected");
     let lookup = matches!(attempt, GenesisAttempt::Lookup);
     let path = data.to_owned();
@@ -269,7 +269,7 @@ pub(in crate::sync_account) async fn coordinate(
     let Some(Candidate { pin, keys, pending }) = prepared else {
         return Ok(GenesisState::Idle);
     };
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     crate::native_smoke::sync::publication_trace("sync-genesis-keys-ready");
     if let Some(pending) = &pending {
         let operation = pending.key().operation;
@@ -279,7 +279,7 @@ pub(in crate::sync_account) async fn coordinate(
                 .await?
         } else {
             let submission = submission(target, pending)?;
-            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+            #[cfg(sync_smoke)]
             crate::native_smoke::sync::publication_trace("sync-genesis-submit-request");
             records.submit_genesis(submission).await?
         };
@@ -536,7 +536,7 @@ pub(in crate::sync_account) struct CreatorDeviceKeys {
 
 /// The verified creator pin identifies the initial device slots. A later content
 /// epoch does not identify those slots. The caller must check the verified roster.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[allow(dead_code, reason = "Pairing is not connected to workspace setup.")]
 pub(in crate::sync_account) fn lookup_creator_device_keys(
     pin: &Pin,

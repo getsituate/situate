@@ -452,6 +452,22 @@ The runner verifies the published archive digest and bundle signature, then crea
 
 Review `search-history.png`, `note.png`, and `evidence.json` in the printed `client/test-results/guide-captures/live-research.*` directory together. The evidence records the search provider, the page fetched, whether it appeared in the results, the supporting excerpts, and the saved note. Disclose the local answer provider when using a capture. If the run produces `diagnostic.json` instead, check the reported phase, app controls and loopback request counts. Do not substitute a staged result for a failed search or page request. If a run is retained with guest profile restoration pending, do not delete the run or start Situate in that account. Stop the capture app before recovery. `original-profile/` under the retained guest run holds any originals still to restore, with paths relative to the guest home. If `profile-staged` exists, any newly created capture profile paths must be moved aside before restoring the originals. Never overwrite an existing path during recovery. The guest run and its profile-restoration marker must remain until recovery is complete. Use a disposable guest or restore its snapshot after capture if you need to remove test Keychain state.
 
+### Windows synchronization with an installed test client
+
+Use a dedicated Windows machine or VM for each architecture. Sign in to an unlocked console without elevated rights, close Situate and leave the desktop free. Install WebView2, Git, PowerShell 7.4 or newer, Volta, the pinned native MSVC Rust toolchain, Visual Studio C++ build tools and the Windows SDK. The client must match the processor. Running an x64 app under emulation does not qualify ARM64 or x64.
+
+Use a clean Windows checkout on a local NTFS drive. From WSL2, open that same checkout under `/mnt` with Windows interoperability enabled. Use Docker Desktop with WSL integration and the [local synchronization service prerequisites](../../services/backend/README.md). Build the backend image from the same commit and set `LOCAL_SYNC_IMAGE_ID` to its full local `sha256:` ID. Each command starts a fresh service, PostgreSQL and Mailpit on loopback.
+
+```sh
+bash services/backend/native-vm-workspace-smoke.sh --windows "$LOCAL_SYNC_IMAGE_ID"
+bash services/backend/native-vm-workspace-smoke.sh --windows --ongoing "$LOCAL_SYNC_IMAGE_ID"
+bash services/backend/native-vm-workspace-smoke.sh --windows --reconnect "$LOCAL_SYNC_IMAGE_ID"
+```
+
+The first command checks device opt-in, interrupted setup, key replacement, restore and reopening. The second pairs two profiles, exchanges offline edits and interrupts a receive. The third reconnects a stopped copy. The runner checks the installed executable against the build output and exercises the shared desktop journeys in WebView2. Each profile has separate app data and Credential Manager entries. The runner removes its test credentials and uninstalls the client. If cleanup fails, inspect the retained run directory (`%USERPROFILE%\.sync-<run prefix>`) before removing it.
+
+These tests use an unsigned debug NSIS package with a disposable service configuration. They do not qualify the signed release installer or enable the hosted service.
+
 ### Windows startup smoke in UTM
 
 Use UTM 5.0.9 or newer and a dedicated Windows test guest with the QEMU guest agent, WebView2, and an unlocked console. You can use the guest's existing account, including an administrator account, as long as the test runs without elevated rights. Connect UTM to a private virtual network. Run the host command from a single macOS account across your worktrees; its guest lock is shared by those worktrees.
@@ -691,7 +707,7 @@ node tools/pipeline.mjs run verify --plan /PATH/TO/verify-plan.json
 
 Use full commit SHAs and retain complete Git history. Plans report changed paths, suite IDs, execution hosts, relevance reasons and application impact before work starts. The Linux tool-container lanes are `policy`, `tooling`, `frontend`, `rust`, `browser` and `browser-webkit`. The last two run in parallel in GitHub Actions on the pinned Linux/AMD64 image. `browser` runs Chromium product flows and selected executor and website checks; `browser-webkit` runs the WebKit smoke suite. `docker-integration` uses host Node/Docker orchestration without a nested daemon. Native macOS work belongs to `tooling-macos`, `macos-code`, `macos-native` and `macos-compatibility`. A local macOS invocation launches the same Linux tool image for portable lanes; it cannot substitute native-host results for those container results. A missing selected host, failed suite, cancellation, absent receipt or unexpected skip fails aggregation. Rust, product-browser and Apple Silicon client lanes allow 1800 seconds per suite for cold builds and single-worker runs. Intel compatibility allows 2700 seconds per suite. The five-second quick budget is unchanged.
 
-For relevant client changes, Verify requires two Windows jobs. `windows-native` builds the unbundled Tauri executable and runs the locked Rust workspace tests on `windows-2025` x64. `windows-arm64-native` runs the locked core and Windows host tests on `windows-11-arm` with a native ARM64 compiler and test binaries. Both jobs test the exact checkout without signing credentials or an interactive desktop. The runner labels do not establish which Windows releases the app supports.
+For relevant client changes, Verify requires two Windows jobs. `windows-native` builds the unbundled Tauri executable and runs the locked Rust workspace tests on `windows-2025` x64. `windows-arm64-native` builds the frontend and runs the locked client, core and Windows host tests on `windows-11-arm` with a native ARM64 compiler and test binaries. Only the frontend toolchain uses x64 emulation. Both jobs test the exact checkout without signing credentials or an interactive desktop. The runner labels do not establish which Windows releases the app supports.
 
 The short-lived `windows-ci-x64-…` artifact records the checkout SHA, target, runner and toolchain versions, and executable hash. Neither job exercises WebView2 rendering or qualifies a release installer. A local Verify invocation cannot substitute for the hosted jobs.
 

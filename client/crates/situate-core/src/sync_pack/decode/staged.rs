@@ -1,7 +1,6 @@
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Write},
-    os::unix::fs::MetadataExt,
     path::Path,
     sync::{
         Arc,
@@ -11,13 +10,13 @@ use std::{
 };
 
 use sha1collisiondetection::Sha1CD;
+use situate_host::{SyncStorage, SyncStorageHost};
 use situate_sync_protocol::AuthenticatedPack;
 
 use super::{DecodedPack, ObjectRecord, PackObjectKind, PackPreflightLimits};
 use crate::sync_pack::{
-    bind_ordinary_pack, clamp_network_limits, invalid_pack,
-    preflight::{PackSink, scan_ordinary_pack},
-    staging_file, write_loose_header,
+    bind_ordinary_pack, clamp_network_limits, invalid_pack, preflight::PackSink, staging_file,
+    write_loose_header,
 };
 
 const DECODE_TIME: Duration = Duration::from_secs(15);
@@ -78,16 +77,7 @@ pub(crate) fn decode_ranges(
 }
 
 fn acquire(private_staging: &Path) -> io::Result<Arc<Slot>> {
-    let metadata = fs::symlink_metadata(private_staging)?;
-    if !metadata.is_dir()
-        || metadata.mode() & 0o077 != 0
-        || metadata.uid() != unsafe { libc::geteuid() }
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Pack output requires private staging",
-        ));
-    }
+    SyncStorage::open_directory(private_staging)?;
     Slot::acquire().map(Arc::new)
 }
 
@@ -104,7 +94,7 @@ fn decode(
 }
 
 fn decode_to_file(
-    pack: impl Read,
+    pack: impl Read + std::io::Seek + Send,
     limits: PackPreflightLimits,
     file: File,
     deadline: Instant,
@@ -117,7 +107,15 @@ fn decode_to_file(
         written: 0,
         deadline,
     };
-    let summary = scan_ordinary_pack(DeadlineReader { pack, deadline }, limits, &mut sink)?;
+    check_deadline(deadline)?;
+    #[cfg(windows)]
+    let summary = crate::sync_pack::worker::decode(pack, limits, deadline, &mut sink)?;
+    #[cfg(target_vendor = "apple")]
+    let summary = crate::sync_pack::preflight::scan_ordinary_pack(
+        DeadlineReader { pack, deadline },
+        limits,
+        &mut sink,
+    )?;
     check_deadline(deadline)?;
     Ok(DecodedPack {
         file: sink.file,
@@ -175,11 +173,13 @@ impl PackSink for LooseObjects {
     }
 }
 
+#[cfg(target_vendor = "apple")]
 struct DeadlineReader<R> {
     pack: R,
     deadline: Instant,
 }
 
+#[cfg(target_vendor = "apple")]
 impl<R: Read> Read for DeadlineReader<R> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         check_deadline(self.deadline)?;
@@ -198,7 +198,7 @@ fn expired_decode_discards_staging_and_releases_slot() {
     );
     let private = tempfile::tempdir().unwrap();
     let error = decode_to_file(
-        b"PACK".as_slice(),
+        io::Cursor::new(b"PACK"),
         crate::sync_pack::NETWORK_PREFLIGHT_CAPS,
         staging_file(private.path()).unwrap(),
         Instant::now(),

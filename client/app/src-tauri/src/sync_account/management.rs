@@ -13,9 +13,9 @@ use uuid::Uuid;
 
 use super::records::{RecordError, Records};
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 mod chooser_deletion;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(in crate::sync_account) use chooser_deletion::lookup_chooser_deletion;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -40,7 +40,7 @@ impl ManagementSelection {
         }
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn for_chooser_deletion(self) -> Self {
         Self {
             journal: JournalKind::ChooserDeletion,

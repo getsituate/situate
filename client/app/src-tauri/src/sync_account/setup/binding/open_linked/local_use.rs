@@ -17,10 +17,10 @@ impl OpenLinkedBinding {
             (true, true) => dir.remove_file(&record)?,
             (false, false) => {
                 let mut options = OpenOptions::new();
-                options.write(true).create_new(true).mode(0o600);
+                options.write(true).create_new(true);
+                private_file_options(&mut options);
                 let file = dir.open_with(&record, &options)?.into_std();
-                validate_record(&file.metadata()?)?;
-                require_no_acl(&file)?;
+                validate_record(&file)?;
                 file.sync_all()?;
             }
             _ => (),
@@ -49,19 +49,14 @@ impl BindingStore {
 
 fn paused(dir: &Dir, record: &str) -> io::Result<bool> {
     let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .follow(FollowSymlinks::No)
-        .custom_flags(libc::O_NONBLOCK);
+    options.read(true).follow(FollowSymlinks::No);
+    nonblocking_file_options(&mut options);
     let file = match dir.open_with(record, &options) {
         Ok(file) => file.into_std(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    let metadata = file.metadata()?;
-    validate_record(&metadata)?;
-    require_no_acl(&file)?;
-    if metadata.len() != 0 {
+    if validate_record(&file)? != 0 {
         return Err(invalid());
     }
     Ok(true)

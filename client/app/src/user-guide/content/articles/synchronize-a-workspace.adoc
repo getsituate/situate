@@ -1,7 +1,7 @@
 = Synchronize a workspace
 :description: Set up synchronization on macOS and iOS, open the same workspace on another device, and manage access and recovery.
 
-In macOS direct releases and the iOS TestFlight beta, you choose which workspaces to sync. Each device uses a local folder. When you first upload a workspace, Situate creates an encrypted online copy. Your devices exchange changes through that copy.
+In macOS direct releases and the iOS TestFlight beta, you choose which workspaces to sync. Each device uses a local folder. When you first upload a workspace, Situate creates an encrypted online copy. Your devices exchange changes through that copy. On Windows, you can work locally, but you can’t connect a workspace to the sync service.
 
 On iOS, choose a folder in Situate’s Documents directory. You can’t sync folders opened from other file providers. Keep Situate in the foreground until the transfer finishes.
 

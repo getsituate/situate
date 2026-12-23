@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
   lstat,
@@ -23,7 +23,7 @@ import {
 import { runSmokePhase } from "./native-smoke-runtime.mjs";
 import {
   compareCodeUnits,
-  syncSocketPaths,
+  syncEndpoints,
   readSyncHandoff,
   validateSyncHandoff,
 } from "./native-smoke-sync-handoff.mjs";
@@ -468,6 +468,8 @@ export async function pairBridge(
     messages.set(key, value);
     return "";
   }
+  // Windows has no UnixStream half-close. Authenticate the loopback bridge per run.
+  const token = path === undefined ? randomBytes(32).toString("hex") : "";
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     sockets.add(socket);
     socket.on("error", () => socket.destroy());
@@ -477,16 +479,19 @@ export async function pairBridge(
     socket.setEncoding("utf8");
     socket.on("data", (chunk) => {
       input += chunk;
-      if (input.length > 180) return socket.destroy();
+      if (input.length > 180 + token.length) return socket.destroy();
     });
     socket.once("end", async () => {
-      const output = await exchange(input).catch(() => "!");
+      if (!input.startsWith(token)) return socket.end("!");
+      const output = await exchange(input.slice(token.length)).catch(() => "!");
       socket.end(output);
     });
   });
-  server.listen(path);
+  if (token) server.listen(0, "127.0.0.1");
+  else server.listen(path);
   await once(server, "listening");
   return {
+    loopback: token ? `${server.address().port}:${token}` : undefined,
     verifyAuthorizationComplete() {
       if (scale) {
         const metrics = scaleResults(messages);
@@ -550,10 +555,8 @@ async function receiverWorkspace(root, expectedOpen = true) {
   );
   assert.equal(known[0].name, "Paired garden");
   const installed = await realpath(known[0].handle);
-  assert.match(
-    relative(root, installed),
-    /^workspace-smoke-[0-9]+\/Paired garden$/,
-  );
+  assert.equal(installed, join(dirname(installed), "Paired garden"));
+  assert.match(relative(root, dirname(installed)), /^workspace-smoke-[0-9]+$/);
   return installed;
 }
 
@@ -896,7 +899,7 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     : validateSyncHandoff(syncPair.sync);
   if (hosted && (authorization || reconnectOnly || aging))
     throw new Error("Hosted synchronization requires the ongoing journey.");
-  const paths = syncSocketPaths(join(root, ".."));
+  const paths = syncEndpoints(join(root, ".."), sync);
   const resources = [];
   const relay = async (path) => {
     const resource = await loopbackRelay(path);
@@ -921,7 +924,7 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     const source = join(root, "publisher", "Garden");
     let writeStart;
     const bridge = await pairBridge(
-      join(dirname(paths.api), "pair.sock"),
+      paths.pair,
       { publisher, receiver },
       {
         authorization: authorization
@@ -1018,6 +1021,13 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
       createSyncProfile({ root, owner }, "publisher", publisher, mail, sync),
       createSyncProfile({ root, owner }, "receiver", receiver, mail, sync),
     ]);
+    if (bridge.loopback) {
+      for (const profile of profiles)
+        await writeFile(join(profile, "pair-bridge"), bridge.loopback, {
+          flag: "wx",
+          mode: 0o600,
+        });
+    }
     let sample;
     if (aging) {
       let edits = aging === "five-years" ? fiveYearEdits : 0;

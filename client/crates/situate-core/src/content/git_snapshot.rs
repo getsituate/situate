@@ -19,11 +19,11 @@ use std::{
 
 mod additions;
 mod basis;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 mod inputs;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub use inputs::{OwnerInputs, PluginBasis};
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 mod workspace_install;
 pub(crate) use additions::ResolvedAdditions;
 pub use basis::GitHistoryBasis;
@@ -357,7 +357,7 @@ impl GitHistoryReader {
         })
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn attach_chat_objects(
         &self,
         marker: &Dir,
@@ -660,7 +660,7 @@ impl GitHistorySelection {
         Ok(Some(&self.repo))
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn exclude_local(&self, objects: &mut HashMap<Oid, ObjectType>) {
         for id in &self.range.ids {
             objects.remove(id);
@@ -904,7 +904,7 @@ pub(crate) struct WorkspaceProjection {
     range: ObjectRange,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl WorkspaceProjection {
     pub(crate) fn suffix(&self, tip: Oid) -> Option<&[Oid]> {
         self.range
@@ -1823,7 +1823,7 @@ fn working_blob_id(
     Ok(((id, mode), before))
 }
 
-fn hash_working_file(file: &mut cap_std::fs::File, size: u64) -> Result<Oid> {
+pub(crate) fn hash_working_file(file: &mut cap_std::fs::File, size: u64) -> Result<Oid> {
     #[cfg(test)]
     basis::WORKING_READS.set(basis::WORKING_READS.get() + 1);
     let mut hash = Sha1CD::default();
@@ -1849,11 +1849,20 @@ fn hash_working_file(file: &mut cap_std::fs::File, size: u64) -> Result<Oid> {
     )?)
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 mod checkout;
-#[cfg(target_vendor = "apple")]
-pub(super) use checkout::require_staging_space;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
+pub(super) fn require_staging_space(dir: &Dir, bytes: u64) -> io::Result<()> {
+    use situate_host::{SyncStorage, SyncStorageHost};
+
+    let available = SyncStorage::available_bytes(&dir.try_clone()?.into_std_file())?;
+    if bytes > available {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) use checkout::restore_history;
 
 #[cfg(test)]

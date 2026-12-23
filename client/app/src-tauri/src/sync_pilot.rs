@@ -12,10 +12,28 @@ pub(crate) fn preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
     stored_preference(dir, update)
 }
 
+#[cfg(windows)]
+fn read_preference(path: &Path) -> io::Result<Vec<u8>> {
+    use situate_host::{SyncStorage, SyncStorageHost};
+    use std::io::Read;
+
+    let file = SyncStorage::open_record(path)?;
+    let mut bytes = Vec::new();
+    const MAX_BYTES: u64 = 1024;
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(all(not(windows), any(desktop, target_os = "ios", test)))]
+use fs::read as read_preference;
+
 #[cfg(any(desktop, target_os = "ios", test))]
 fn stored_preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
     let path = dir.join(RECORD);
-    let saved = match fs::read(&path) {
+    let saved = match read_preference(&path) {
         Ok(bytes) => serde_json::from_slice::<bool>(&bytes)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error),
@@ -25,6 +43,11 @@ fn stored_preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
     };
     fs::create_dir_all(dir)?;
     let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    #[cfg(windows)]
+    {
+        use situate_host::{SyncStorage, SyncStorageHost};
+        SyncStorage::check_record(pending.as_file())?;
+    }
     pending.write_all(if enabled { b"true\n" } else { b"false\n" })?;
     pending.as_file().sync_all()?;
     #[cfg(windows)]
@@ -42,9 +65,9 @@ fn stored_preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
 
 #[cfg(any(desktop, target_os = "ios", test))]
 pub(crate) fn available() -> bool {
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     return crate::native_smoke::sync::active();
-    #[cfg(not(all(feature = "native-smoke", target_os = "macos")))]
+    #[cfg(not(sync_smoke))]
     cfg!(hosted_sync)
 }
 
@@ -68,7 +91,7 @@ pub(crate) async fn sync_pilot_preference(
             .map_err(|_| error)?
             .map_err(|_| error)?;
         if enabled.is_some() {
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             crate::sync_account::setup::exchange::runtime::preference_changed(&app, saved);
             let _ = app.emit("sync-pilot-preference-changed", saved);
         }
@@ -116,6 +139,19 @@ mod tests {
         assert!(!preference(temp.path(), Some(true)).unwrap());
         assert!(!preference(temp.path(), Some(false)).unwrap());
         assert_eq!(fs::read(path).unwrap(), b"true\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn linked_preference_cannot_enable_sync_or_be_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let other = temp.path().join("other");
+        fs::write(&other, b"true\n").unwrap();
+        let record = temp.path().join(RECORD);
+        fs::hard_link(&other, &record).unwrap();
+        assert!(stored_preference(temp.path(), None).is_err());
+        assert!(stored_preference(temp.path(), Some(false)).is_err());
+        assert_eq!(fs::read(record).unwrap(), b"true\n");
     }
 
     #[test]

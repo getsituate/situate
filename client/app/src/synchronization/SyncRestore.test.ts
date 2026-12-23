@@ -230,6 +230,30 @@ describe("workspace restore", () => {
     },
   );
 
+  it("confirms exactly the visible Windows path and keeps the selected parent ID", async () => {
+    const id = String.raw`path:\\?\C:\Users\Test\Documents`;
+    const display = String.raw`C:\Users\Test\Documents`;
+    const destination = String.raw`C:\Users\Test\Documents\Notes`;
+    native
+      .mockResolvedValueOnce({ kind: "access", unlocked: true })
+      .mockResolvedValueOnce({ id, display });
+    const view = restore();
+    await flushPromises();
+    expect(view.get(".restore-path p").text()).toBe(destination);
+    native.mockResolvedValueOnce({ kind: "opened" });
+    await click("Download and open");
+    expect(native).toHaveBeenLastCalledWith("sync_restore", {
+      request: {
+        action: "download",
+        email,
+        selected,
+        parent: id,
+        name: "Notes",
+        destination,
+      },
+    });
+  });
+
   it("preserves the destination after cancellation or failure and opens only on confirmed download", async () => {
     native
       .mockResolvedValueOnce({ kind: "access", unlocked: true })

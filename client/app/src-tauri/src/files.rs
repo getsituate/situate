@@ -39,7 +39,7 @@ pub struct Session {
     inner: Mutex<ContentSession>,
     pub detached: AtomicBool,
     pub close_ready: AtomicBool,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) sync_dirty: tokio::sync::Notify,
     #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) checkpoint: Arc<tokio::sync::Notify>,
@@ -379,14 +379,14 @@ async fn execute_request(
             crate::diagnostics::smoke::FileStage::DispatchQueue,
             queued.elapsed(),
         );
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         let persisted = request.operation.writes_content() && request.operation != Operation::Stage;
         let result = (|| {
             let operation = request.operation;
             let value = dispatch(&app, window.label(), request, authorization.as_ref())?;
             replies::Reply::validate(&operation, value)
         })();
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         if persisted
             && matches!(
                 &result,
@@ -1636,7 +1636,7 @@ fn active_sync_content(
     Ok(content)
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn with_sync_writer<T>(
     session: &Session,
     root: &Path,
@@ -1659,7 +1659,7 @@ pub(crate) fn with_sync_writer<T>(
     Ok(apply(&mut store))
 }
 
-#[cfg(all(test, unix, desktop))]
+#[cfg(all(test, desktop))]
 pub(crate) fn test_content_session(store: ContentStore) -> Session {
     Session {
         inner: Mutex::new(ContentSession {
@@ -1670,13 +1670,13 @@ pub(crate) fn test_content_session(store: ContentStore) -> Session {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 pub(crate) fn with_test_editor_lock<T>(session: &Session, operation: impl FnOnce() -> T) -> T {
     let _guard = session.inner.lock().unwrap();
     operation()
 }
 
-#[cfg(all(test, unix, desktop))]
+#[cfg(all(test, desktop))]
 pub(crate) fn test_editor_store<T>(
     session: &Session,
     operation: impl FnOnce(&mut ContentStore) -> T,
@@ -1770,7 +1770,7 @@ pub(crate) fn agent_request(
             shell
         };
         let plugin_sources = cfg!(any(
-            target_os = "macos",
+            any(target_os = "macos", windows),
             target_os = "ios",
             target_os = "windows"
         )) && root.is_some();

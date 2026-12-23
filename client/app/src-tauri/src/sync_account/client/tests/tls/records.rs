@@ -7,19 +7,19 @@ use situate_sync_protocol::{
 use super::*;
 use crate::sync_account::records::RecordError;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod account_deletion;
 mod catalog;
 mod creator;
 mod management;
 mod pairing;
-#[cfg(unix)]
+
 #[path = "../../../upload/publication/tls_tests.rs"]
 mod publication;
 mod recovery;
 mod replacement;
 mod restart;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod verified_cache;
 
 const NAMESPACE: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -115,7 +115,7 @@ fn record_reply(body: &[u8]) -> Vec<u8> {
     response
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn local_preparation_releases_the_account_and_cannot_switch_bearers() {
@@ -184,7 +184,7 @@ async fn local_preparation_releases_the_account_and_cannot_switch_bearers() {
     tls.stop().await;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn dispatch_guard_rechecks_an_already_selected_owner() {

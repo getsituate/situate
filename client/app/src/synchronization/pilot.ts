@@ -14,13 +14,14 @@ export function useSyncPilot(eligible: () => boolean = () => true) {
       preference.value = null;
       if (!allowed) return;
       let current = true;
-      let changed = false;
+      let latest: boolean | undefined;
+      let available = false;
       const listening = listen<boolean>(
         "sync-pilot-preference-changed",
         ({ payload }) => {
           if (!current) return;
-          changed = true;
-          preference.value = payload;
+          latest = payload;
+          if (available) preference.value = payload;
         },
       ).catch(() => undefined);
       onCleanup(() => {
@@ -30,8 +31,9 @@ export function useSyncPilot(eligible: () => boolean = () => true) {
       await listening;
       if (!current) return;
       const value = await readSyncPilotPreference();
-      if (current && !changed && typeof value === "boolean")
-        preference.value = value;
+      if (!current || typeof value !== "boolean") return;
+      available = true;
+      preference.value = latest ?? value;
     },
     { immediate: true },
   );

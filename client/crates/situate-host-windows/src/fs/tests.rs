@@ -25,6 +25,20 @@ fn open_note(dir: &Dir) -> io::Result<(Vec<u8>, same_file::Handle)> {
 use crate::test_support::restricted_context;
 
 #[test]
+fn record_check_counts_links_on_the_open_handle() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("record");
+    fs::write(&path, b"true").unwrap();
+    let file = File::open(&path).unwrap();
+    check_single_link_record(&file).unwrap();
+    fs::hard_link(&path, temp.path().join("alias")).unwrap();
+    assert_eq!(
+        check_single_link_record(&file).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
 fn cap_std_mutation_paths_allow_local_roots_but_reject_unc() {
     for path in [r"C:\Situate\data", r"\\?\C:\Situate\data", r"relative\data"] {
         check_cap_std_mutation_path(Path::new(path)).unwrap();

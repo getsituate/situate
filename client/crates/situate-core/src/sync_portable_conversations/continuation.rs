@@ -91,19 +91,15 @@ impl ConversationContinuation<'_> {
         // Bind the checked files to the directory about to be exchanged.
         let stamp = || {
             let chat = directory.open_dir_nofollow(id)?;
-            let identity = |metadata: cap_std::fs::Metadata| {
-                situate_host::fs::file_change_identity(&metadata).ok_or_else(invalid_bundle)
-            };
-            let archive = match chat.symlink_metadata("archive.json") {
-                Ok(file) => Some(identity(file)?),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
-            };
+            use crate::conversation_history::portable::record_stamp;
+            use situate_host::{SyncStorage, SyncStorageHost};
+            let identity =
+                |name| Ok::<_, io::Error>(record_stamp(&chat, name)?.map(|(stamp, _)| stamp));
             io::Result::Ok((
-                identity(chat.dir_metadata()?)?,
-                identity(chat.symlink_metadata("metadata.json")?)?,
-                identity(chat.symlink_metadata("history.jsonl")?)?,
-                archive,
+                SyncStorage::change_stamp(&chat.try_clone()?.into_std_file())?,
+                identity("metadata.json")?.ok_or_else(invalid_bundle)?,
+                identity("history.jsonl")?.ok_or_else(invalid_bundle)?,
+                identity("archive.json")?,
             ))
         };
         let checked = stamp()?;
@@ -141,6 +137,8 @@ impl ConversationContinuation<'_> {
             return Err(invalid_bundle());
         }
         sync_directory(&replacement)?;
+        drop(replacement);
+        drop(current);
         let write = destination.begin_chat_write(id).map_err(lock_error)?;
         publish_attachments(&stage.dir, &destination.dir, &self.changes.attachments)?;
         // Metadata and its selected history must become visible together.

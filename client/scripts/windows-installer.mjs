@@ -252,11 +252,11 @@ function buildInstaller(directory, config, target, environment) {
   );
 }
 
-function buildEnvironment() {
+export function buildEnvironment(environment = process.env) {
   return Object.fromEntries(
-    Object.entries(process.env).filter(
+    Object.entries(environment).filter(
       ([key]) =>
-        !/^(?:TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)?|SITUATE_(?:GOOGLE|GMAIL)_(?:TEST_CLIENT_(?:ID|SECRET)|BUILD_INPUT))$/iu.test(
+        !/^(?:SITUATE_SYNC_SERVICE_NAMESPACE|TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)?|SITUATE_(?:GOOGLE|GMAIL)_(?:TEST_CLIENT_(?:ID|SECRET)|BUILD_INPUT))$/iu.test(
           key,
         ),
     ),

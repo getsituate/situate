@@ -3,7 +3,7 @@ use crate::content::git_storage;
 use git2::{ObjectType, Oid, Repository, TreeBuilder};
 use std::{collections::BTreeMap, sync::Arc};
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[path = "chat_trees.rs"]
 pub(crate) mod incremental;
 
@@ -474,7 +474,7 @@ fn open_attachment(repo: &Repository, id: String, oid: Oid) -> io::Result<Attach
     })
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl VerifiedChats {
     pub(crate) fn contains(&self, id: &str) -> bool {
         self.chats.contains_key(id)

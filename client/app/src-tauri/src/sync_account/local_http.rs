@@ -1,29 +1,13 @@
-#[cfg(any(
-    test,
-    all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos")
-))]
+#[cfg(any(test, all(dev, debug_assertions), sync_smoke))]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-#[cfg(any(
-    test,
-    all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos")
-))]
+#[cfg(any(test, all(dev, debug_assertions), sync_smoke))]
 use reqwest::Certificate;
 use reqwest::{Method, RequestBuilder, Url};
-#[cfg(any(
-    test,
-    all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos")
-))]
+#[cfg(any(test, all(dev, debug_assertions), sync_smoke))]
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
-#[cfg(any(
-    test,
-    all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos")
-))]
+#[cfg(any(test, all(dev, debug_assertions), sync_smoke))]
 const MAX_CA_DER_BYTES: usize = 4096;
 
 #[derive(Clone)]
@@ -88,11 +72,7 @@ impl LocalHttp {
         None
     }
 
-    #[cfg(any(
-        test,
-        all(dev, debug_assertions),
-        all(feature = "native-smoke", target_os = "macos")
-    ))]
+    #[cfg(any(test, all(dev, debug_assertions), sync_smoke))]
     pub(crate) fn from_handoff(
         url: Option<&str>,
         ca: Option<&str>,
@@ -145,7 +125,7 @@ impl LocalHttp {
             .timeout(Duration::from_secs(12))
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn events(&self) -> RequestBuilder {
         self.build_request(Method::GET, "/v1/sync/events")
     }
@@ -157,11 +137,7 @@ impl LocalHttp {
     }
 }
 
-#[cfg(any(
-    test,
-    all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos")
-))]
+#[cfg(any(test, all(dev, debug_assertions), sync_smoke))]
 fn https_origin(raw: &str) -> Option<Url> {
     let digits = raw.strip_prefix("https://127.0.0.1:")?;
     if !(1..=5).contains(&digits.len()) || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -175,11 +151,7 @@ fn https_origin(raw: &str) -> Option<Url> {
     Url::parse(&format!("https://{endpoint}")).ok()
 }
 
-#[cfg(any(
-    test,
-    all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos")
-))]
+#[cfg(any(test, all(dev, debug_assertions), sync_smoke))]
 fn decode_ca(raw: &str) -> Option<Vec<u8>> {
     if raw.is_empty() || raw.len() > MAX_CA_DER_BYTES.div_ceil(3) * 4 {
         return None;
@@ -188,12 +160,7 @@ fn decode_ca(raw: &str) -> Option<Vec<u8>> {
     (der.len() <= MAX_CA_DER_BYTES && STANDARD.encode(&der) == raw).then_some(der)
 }
 
-#[cfg(any(
-    test,
-    all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos"),
-    hosted_sync
-))]
+#[cfg(any(test, all(dev, debug_assertions), sync_smoke, hosted_sync))]
 fn decode_namespace(raw: &str) -> Option<[u8; 32]> {
     if raw.len() != 64 || !raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
@@ -205,12 +172,7 @@ fn decode_namespace(raw: &str) -> Option<[u8; 32]> {
     Some(namespace)
 }
 
-#[cfg(any(
-    test,
-    all(dev, debug_assertions),
-    all(feature = "native-smoke", target_os = "macos"),
-    hosted_sync
-))]
+#[cfg(any(test, all(dev, debug_assertions), sync_smoke, hosted_sync))]
 fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .no_proxy()
@@ -308,7 +270,7 @@ mod tests {
         assert!(LocalHttp::from_handoff(url, Some("YWJjZA=="), namespace).is_none());
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     #[test]
     fn only_the_event_stream_has_no_total_request_deadline() {
         let http = LocalHttp::test_plaintext(1234);

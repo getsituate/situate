@@ -30,11 +30,7 @@ const durations = {
 
 export function windowsCommands(phase, rust, directory) {
   assert.match(rust, /^\d+\.\d+\.\d+$/);
-  const cargo = (...args) => [
-    "rustup",
-    ["run", rust, "cargo", ...args],
-    client,
-  ];
+  const cargo = (...args) => ["run", rust, "cargo", ...args];
   const target = [
     "--target",
     windowsTarget,
@@ -57,7 +53,11 @@ export function windowsCommands(phase, rust, directory) {
           ],
           client,
         ],
-        cargo("fetch", "--locked", "--target", windowsTarget),
+        [
+          "rustup",
+          cargo("fetch", "--locked", "--target", windowsTarget),
+          client,
+        ],
       ];
     case "client-windows-build":
       return [
@@ -80,7 +80,23 @@ export function windowsCommands(phase, rust, directory) {
       ];
     case "client-windows-workspace":
       return [
-        cargo("test", "--workspace", "--locked", "--no-fail-fast", ...target),
+        [
+          "pwsh",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            join(root, "tools/test-windows-cargo.ps1"),
+            ...cargo(
+              "test",
+              "--workspace",
+              "--locked",
+              "--no-fail-fast",
+              ...target,
+            ),
+          ],
+          client,
+        ],
       ];
     default:
       throw new Error("Unknown Windows build phase");
@@ -277,6 +293,17 @@ export async function runWindowsJob(script, phase, seconds, workspace) {
 }
 
 export async function main([phase, child, workspace, ...rest]) {
+  if (phase === "frontend" && child === undefined) {
+    assert.equal(process.platform, "win32");
+    const dependencies = await prepareDependencies("client", { force: true });
+    try {
+      if (dependencies.failure) throw new Error(dependencies.failure.error);
+      run("volta", ["run", "npm", "run", "build"], client);
+    } finally {
+      dependencies.release();
+    }
+    return;
+  }
   assert(
     Object.hasOwn(durations, phase) && !rest.length,
     "Unknown Windows verification phase",

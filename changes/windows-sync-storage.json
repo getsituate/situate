@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "windows-sync-storage",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Shares sync storage and Git pack validation across desktop platforms. Windows sync remains unavailable."
+}

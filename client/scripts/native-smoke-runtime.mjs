@@ -156,9 +156,18 @@ export async function runSmokePhase(
   signal?.throwIfAborted();
   requireNativeDesktop(desktopIssue);
   output.write(`SITUATE_SMOKE_PHASE ${phase}\n`);
+  const launchEnv = { ...process.env, ...env };
+  if (
+    process.platform === "win32" &&
+    args[0]?.startsWith("--sync-workspace-smoke=")
+  ) {
+    const profile = env.SITUATE_SMOKE_ROOT;
+    launchEnv.WEBVIEW2_USER_DATA_FOLDER = join(profile, "webview2");
+    launchEnv.TEMP = launchEnv.TMP = join(profile, "scratch");
+  }
   const child = spawn(executable, args, {
     cwd,
-    env: { ...process.env, ...env },
+    env: launchEnv,
     stdio: ["ignore", "pipe", "inherit"],
   });
   let pending = "";

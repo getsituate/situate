@@ -41,7 +41,7 @@ impl Marker {
 struct Registration {
     root: PathBuf,
     stores: Dir,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     changes: Mutex<Changes>,
     binding: Mutex<Option<(Marker, Arc<Dir>)>>,
 }
@@ -67,7 +67,7 @@ impl ConversationDevice {
         let registration = Arc::new(Registration {
             root,
             stores,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             changes: Mutex::default(),
             binding: Mutex::new(None),
         });
@@ -99,20 +99,20 @@ impl ConversationDevice {
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 use std::collections::BTreeSet;
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Default)]
 struct Changes {
     writing: bool,
     readers: Vec<Weak<Mutex<BTreeSet<String>>>>,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) struct ChatWrite(Arc<Registration>);
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl Drop for ChatWrite {
     fn drop(&mut self) {
         self.0
@@ -123,7 +123,7 @@ impl Drop for ChatWrite {
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl Storage {
     // Writers already hold the exclusive conversation lock. Only the handoff
     // of IDs is shared with projection; never wait for Git while writing.
@@ -147,14 +147,14 @@ impl Storage {
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Clone)]
 pub(crate) struct Cursor {
     session: Weak<Registration>,
     ids: Arc<Mutex<BTreeSet<String>>>,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl Cursor {
     pub(crate) fn take(
         storage: &Storage,

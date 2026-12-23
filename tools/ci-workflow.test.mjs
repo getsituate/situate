@@ -324,10 +324,12 @@ test("workflows use the shared CLI and pinned actions", () => {
           ? /^(?:node infrastructure\/production\/immutable\/continuous-deploy\.mjs|(?:timeout --signal=TERM --kill-after=30s 24m )?python3 -B infrastructure\/production\/immutable\/github-rehearsal\.py(?: cleanup)?)$/
           : name === "deploy-website"
             ? /^(?:node tools\/wait-for-hosting\.mjs(?: --check)?|python3 tools\/pipeline-bootstrap\.py|node tools\/npm-ci\.mjs client|node website\/site\.mjs --build|python3 tools\/pipeline-container\.py website prepared website\/dist|python3 infrastructure\/production\/immutable\/website_content\.py deploy website\/dist "\$WEBSITE_SOURCE_REVISION")$/
-            : ["verify", "release-macos"].includes(name) &&
-                match[1].endsWith(".ps1")
-              ? /^\.\/tools\/(?:build-windows-installer-preview|probe-windows-webview2|test-windows(?:-release)?-arm64)\.ps1$/
-              : /^(?:python tools\/pipeline-bootstrap\.py|python3 tools\/pipeline-(?:bootstrap|container)\.py|node tools\/[a-z-]+\.mjs)(?: [a-z-]+)*(?: --[a-z-]+(?: [a-z-]+)?)*$/,
+            : name === "verify" && match[1].endsWith(" -IncludeClient")
+              ? /^\.\/tools\/test-windows-arm64\.ps1 -IncludeClient$/
+              : ["verify", "release-macos"].includes(name) &&
+                  match[1].endsWith(".ps1")
+                ? /^\.\/tools\/(?:build-windows-installer-preview|probe-windows-webview2|test-windows(?:-release)?-arm64)\.ps1$/
+                : /^(?:python tools\/pipeline-bootstrap\.py|python3 tools\/pipeline-(?:bootstrap|container)\.py|node tools\/[a-z-]+\.mjs)(?: [a-z-]+)*(?: --[a-z-]+(?: [a-z-]+)?)*$/,
       );
     }
     assert.match(workflow, /persist-credentials: false/);
@@ -643,7 +645,19 @@ test("PR verification fails if selected native ARM64 tests cannot run or fail", 
   );
   assert.match(arm, /runs-on: windows-11-arm/);
   assert.match(arm, /ref: \$\{\{ github\.sha \}\}/);
-  assert.match(arm, /run: \.\/tools\/test-windows-arm64\.ps1/);
+  assert.match(arm, /run: \.\/tools\/test-windows-arm64\.ps1 -IncludeClient/);
+  const script = readFileSync(
+    new URL("./test-windows-arm64.ps1", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    script,
+    /if \(\$IncludeClient\) \{\s+node tools\/test-windows\.mjs frontend\s+\$packages \+= @\('-p', 'situate-client'\)/,
+  );
+  assert.match(
+    script,
+    /cargo test .* --locked --target \$target --no-fail-fast @packages/,
+  );
   assert.doesNotMatch(arm, /secrets\.|continue-on-error/);
   const required = job(workflow, "required");
   assert.match(required.split("    if:")[0], /windows-arm64-native,/);

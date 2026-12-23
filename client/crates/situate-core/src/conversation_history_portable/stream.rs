@@ -289,7 +289,7 @@ impl Chat {
         })
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn lines(&mut self) -> io::Result<Lines<&mut cap_std::fs::File>> {
         self.history.rewind()?;
         Ok(Lines::new(&mut self.history, self.length))
@@ -329,7 +329,7 @@ impl Chat {
         Ok(())
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn copy_into(mut self, storage: &Storage, id: &str) -> io::Result<()> {
         let dir = storage
             .conversation_dir(id, true)

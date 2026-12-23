@@ -39,7 +39,8 @@ use crate::{
 };
 
 mod apply;
-pub(super) mod cursor;
+pub(super) use super::cursor;
+use super::receive::{only_plugins_differ, receive_steps, settings_step};
 pub(in crate::sync_account) mod fingerprint;
 pub(crate) mod runtime;
 mod verified;
@@ -256,18 +257,6 @@ async fn run(
         poll,
     ))
     .await
-}
-
-fn only_plugins_differ(
-    local: situate_core::sync_reconciliation::OwnerStates,
-    incoming: Integrated,
-) -> bool {
-    local.plugins != incoming.domains.plugins
-        && situate_core::sync_reconciliation::OwnerStates {
-            plugins: local.plugins,
-            reads: local.reads,
-            ..incoming.domains
-        } == local
 }
 
 fn recheck_binding(binding: &OpenLinkedBinding) -> Result<(), ExchangeError> {
@@ -740,7 +729,7 @@ async fn exchange_bound(
             {
                 return Err(ExchangeError::WorkspaceMismatch);
             }
-            let intent = fingerprint::receive_steps(base.domains, local, incoming, combined)
+            let intent = receive_steps(base.domains, local, incoming, combined)
                 .next()
                 .expect("only the conversation owner changed");
             apply::install_portable(
@@ -783,10 +772,9 @@ async fn exchange_bound(
             }
             match prepare_workspace_fast_forward(&capture.snapshot.git, &stage.git.history) {
                 Ok(plan) => {
-                    let intent =
-                        fingerprint::receive_steps(base.domains, local, incoming, incoming.domains)
-                            .next()
-                            .expect("only the file owner changed");
+                    let intent = receive_steps(base.domains, local, incoming, incoming.domains)
+                        .next()
+                        .expect("only the file owner changed");
                     apply::install_fast_forward(
                         &session,
                         binding,
@@ -891,7 +879,7 @@ async fn exchange_bound(
                         apply::integrate(&session, binding, receive, incoming, &capture, None)?;
                     return finish(poll.cache, member, saved).await;
                 }
-                for intent in fingerprint::receive_steps(base, local, incoming, merged) {
+                for intent in receive_steps(base, local, incoming, merged) {
                     let result = match intent.kind {
                         ResolutionKind::ConversationAddition => {
                             let conversations = &capture.snapshot.records.conversations;
@@ -932,7 +920,7 @@ async fn exchange_bound(
                             else {
                                 continue;
                             };
-                            let intent = fingerprint::settings_step(intent, plan.postimage());
+                            let intent = settings_step(intent, plan.postimage());
                             apply::install_portable(
                                 &session,
                                 binding,

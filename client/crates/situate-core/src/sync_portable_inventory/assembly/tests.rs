@@ -1,13 +1,16 @@
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::durable_storage::testing;
 use crate::{
     ai_storage::Storage,
     content::{Draft, git_snapshot::tests::receive, portable_drafts},
-    durable_storage::testing,
     plugins::{runtime, sources},
     sync_pin::{KeyRef, Pin, PinScope, PinStore},
     sync_portable_conversations as conversations, sync_portable_plugins as plugins,
 };
-use std::{num::NonZeroU64, os::unix::fs::PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::{fs, num::NonZeroU64};
 
 const APP: &str = "2026.12.4";
 const IDENTITY: &str = include_str!("../fixtures/identity.fixture");
@@ -36,6 +39,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     }
     fs::create_dir(sender.join("assets")).unwrap();
     fs::write(sender.join("assets/run"), [0, 0xff, 13, 10]).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(sender.join("assets/run"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(
         sender.join(".gitattributes"),
@@ -165,17 +169,31 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     let (header, history, conversations, plugins, drafts) = staged_domains(reserved.path());
     let replaced = reserved.path().to_owned();
     let displaced = replaced.with_file_name("displaced");
-    fs::rename(&replaced, &displaced).unwrap();
-    let header_replacement = header.path().join("replacement");
-    fs::create_dir_all(header.path()).unwrap();
-    fs::write(&header_replacement, b"unowned").unwrap();
-    assert!(
-        reserved
-            .assemble(header, history, conversations, plugins, drafts)
-            .is_err()
-    );
-    assert_eq!(fs::read(header_replacement).unwrap(), b"unowned");
-    assert!(!replaced.join(WORKSPACE).exists());
+    #[cfg(windows)]
+    {
+        // Open domain files pin their ancestor on NTFS.
+        assert_eq!(
+            fs::rename(&replaced, &displaced).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        drop((header, history, conversations, plugins, drafts, reserved));
+        assert!(!replaced.exists());
+        assert!(!displaced.exists());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        fs::rename(&replaced, &displaced).unwrap();
+        let header_replacement = header.path().join("replacement");
+        fs::create_dir_all(header.path()).unwrap();
+        fs::write(&header_replacement, b"unowned").unwrap();
+        assert!(
+            reserved
+                .assemble(header, history, conversations, plugins, drafts)
+                .is_err()
+        );
+        assert_eq!(fs::read(header_replacement).unwrap(), b"unowned");
+        assert!(!replaced.join(WORKSPACE).exists());
+    }
 
     let reserved = WorkspaceReservation::reserve(receiver.path()).unwrap();
     let (header, history, conversations, plugins, drafts) = staged_domains(reserved.path());
@@ -261,28 +279,42 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     assert!(!attempt.exists());
 
     let original_parent = destination.with_file_name("original-parent");
-    fs::rename(&destination, &original_parent).unwrap();
-    fs::create_dir(&destination).unwrap();
-    assert!(assemble().install(&target, &later).is_err());
-    assert!(!restored.exists());
-    assert!(!original_parent.join("Restored").exists());
-    fs::remove_dir(&destination).unwrap();
-    fs::rename(&original_parent, &destination).unwrap();
+    #[cfg(windows)]
+    assert_eq!(
+        fs::rename(&destination, &original_parent)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(32)
+    );
+    #[cfg(target_os = "macos")]
+    {
+        fs::rename(&destination, &original_parent).unwrap();
+        fs::create_dir(&destination).unwrap();
+        assert!(assemble().install(&target, &later).is_err());
+        assert!(!restored.exists());
+        assert!(!original_parent.join("Restored").exists());
+        fs::remove_dir(&destination).unwrap();
+        fs::rename(&original_parent, &destination).unwrap();
+    }
 
-    let ready = assemble();
-    let path = ready.path().parent().unwrap().to_owned();
-    let recording = testing::start();
-    recording.fail_after(1);
-    assert!(matches!(
-        ready.install(&target, &later),
-        Err(InstallError::Storage(_))
-    ));
-    drop(recording);
-    assert!(!restored.exists());
-    assert!(!path.exists());
+    #[cfg(target_os = "macos")]
+    {
+        let ready = assemble();
+        let path = ready.path().parent().unwrap().to_owned();
+        let recording = testing::start();
+        recording.fail_after(1);
+        assert!(matches!(
+            ready.install(&target, &later),
+            Err(InstallError::Storage(_))
+        ));
+        drop(recording);
+        assert!(!restored.exists());
+        assert!(!path.exists());
+    }
 
     // A competing directory must win even if it is empty.
     let ready = assemble();
+    let path = ready.path().parent().unwrap().to_owned();
     fs::create_dir(restored).unwrap();
     assert!(matches!(
         ready.install(&target, &later),
@@ -346,14 +378,17 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         fs::read(restored.join("assets/run")).unwrap(),
         [0, 0xff, 13, 10]
     );
-    assert_eq!(
-        fs::metadata(restored.join("assets/run")).unwrap().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        fs::metadata(restored.join("note.md")).unwrap().mode() & 0o777,
-        0o600
-    );
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(
+            fs::metadata(restored.join("assets/run")).unwrap().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(restored.join("note.md")).unwrap().mode() & 0o777,
+            0o600
+        );
+    }
     for local in ["layout.json", ".DS_Store", "notes-from-user.txt"] {
         assert!(!restored.join(MARKER).join(local).exists());
         assert_eq!(
@@ -418,6 +453,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         runtime::load(restored, PLUGIN).err().unwrap(),
         "native.plugins.disabled"
     );
+    drop(receiver_ai);
     drop(reopened);
     assert!(!path.exists());
 
@@ -431,20 +467,24 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         assemble().install(&target, &competitor),
         Err(InstallError::DestinationOccupied)
     ));
-    let another = NewWorkspaceFolder::select(&destination, "Another").unwrap();
-    let ready = assemble();
-    let recording = testing::start();
-    // Tree, pin and private directory are durable. Fail after the public rename.
-    recording.fail_after(3);
-    assert!(matches!(
-        ready.install(&another, &competitor),
-        Err(InstallError::PublicationUnconfirmed(_))
-    ));
-    drop(recording);
-    assert!(destination.join("Another").join(MARKER).is_dir());
+    #[cfg(target_os = "macos")]
+    {
+        let another = NewWorkspaceFolder::select(&destination, "Another").unwrap();
+        let ready = assemble();
+        let recording = testing::start();
+        // Tree, pin and private directory are durable. Fail after the public rename.
+        recording.fail_after(3);
+        assert!(matches!(
+            ready.install(&another, &competitor),
+            Err(InstallError::PublicationUnconfirmed(_))
+        ));
+        drop(recording);
+        assert!(destination.join("Another").join(MARKER).is_dir());
+    }
     assert_eq!(identity, same_file::Handle::from_path(restored).unwrap());
     assert_eq!(fs::read(restored.join("note.md")).unwrap(), b"same bytes");
 
+    drop(identity);
     let moved = destination.join("Moved");
     fs::rename(restored, &moved).unwrap();
     fs::create_dir_all(restored.join(MARKER)).unwrap();
@@ -494,25 +534,40 @@ fn destination_selection_rejects_live_and_redirected_parents() {
     fs::create_dir(live.join(MARKER)).unwrap();
     assert!(NewWorkspaceFolder::select(&nested, "New").is_err());
     let redirected = parent.join("redirected");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&nested, &redirected).unwrap();
-    assert!(NewWorkspaceFolder::select(&redirected, "New").is_err());
-    assert!(NewWorkspaceFolder::select(&parent, "../escape").is_err());
-    let writable = parent.join("shared");
-    fs::create_dir(&writable).unwrap();
-    fs::set_permissions(&writable, fs::Permissions::from_mode(0o770)).unwrap();
-    assert!(NewWorkspaceFolder::select(&writable, "New").is_err());
-    let acl = parent.join("acl");
-    fs::create_dir(&acl).unwrap();
-    assert!(NewWorkspaceFolder::select(&acl, "New").is_ok());
+    #[cfg(windows)]
     assert!(
-        std::process::Command::new("/bin/chmod")
-            .args(["+a", "everyone allow add_file"])
-            .arg(&acl)
-            .status()
+        std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&redirected)
+            .arg(&nested)
+            .output()
             .unwrap()
+            .status
             .success()
     );
-    assert!(NewWorkspaceFolder::select(&acl, "New").is_err());
+    assert!(NewWorkspaceFolder::select(&redirected, "New").is_err());
+    assert!(NewWorkspaceFolder::select(&parent, "../escape").is_err());
+    #[cfg(target_os = "macos")]
+    {
+        let writable = parent.join("shared");
+        fs::create_dir(&writable).unwrap();
+        fs::set_permissions(&writable, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(NewWorkspaceFolder::select(&writable, "New").is_err());
+        let acl = parent.join("acl");
+        fs::create_dir(&acl).unwrap();
+        assert!(NewWorkspaceFolder::select(&acl, "New").is_ok());
+        assert!(
+            std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone allow add_file"])
+                .arg(&acl)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(NewWorkspaceFolder::select(&acl, "New").is_err());
+    }
 }
 
 #[test]
@@ -549,15 +604,27 @@ fn cleanup_does_not_follow_a_replaced_application_data_directory() {
         .unwrap()
         .to_owned();
     let moved = app_data.with_file_name("original-app-data");
-    fs::rename(&app_data, &moved).unwrap();
-    fs::create_dir_all(app_data.join(&slot)).unwrap();
-    fs::write(app_data.join(&slot).join("replacement"), b"unowned").unwrap();
-    drop(reservation);
-    assert!(moved.join(&slot).is_dir());
-    assert_eq!(
-        fs::read(app_data.join(slot).join("replacement")).unwrap(),
-        b"unowned"
-    );
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            fs::rename(&app_data, &moved).unwrap_err().raw_os_error(),
+            Some(32)
+        );
+        drop(reservation);
+        assert!(!app_data.join(slot).exists());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        fs::rename(&app_data, &moved).unwrap();
+        fs::create_dir_all(app_data.join(&slot)).unwrap();
+        fs::write(app_data.join(&slot).join("replacement"), b"unowned").unwrap();
+        drop(reservation);
+        assert!(moved.join(&slot).is_dir());
+        assert_eq!(
+            fs::read(app_data.join(slot).join("replacement")).unwrap(),
+            b"unowned"
+        );
+    }
 }
 
 fn published_pin() -> Pin {
@@ -581,8 +648,12 @@ fn published_pin() -> Pin {
 }
 
 fn private_temp(parent: &Path) -> tempfile::TempDir {
-    tempfile::Builder::new()
+    let parent = parent.canonicalize().unwrap();
+    #[cfg(unix)]
+    return tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent.canonicalize().unwrap())
-        .unwrap()
+        .tempdir_in(parent)
+        .unwrap();
+    #[cfg(windows)]
+    tempfile::tempdir_in(parent).unwrap()
 }

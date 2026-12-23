@@ -9,10 +9,10 @@ use situate_sync_protocol::AuthenticatedPack;
 
 use super::{PackObjectKind, PackPreflightLimits};
 
-#[cfg(target_vendor = "apple")]
-mod macos;
-#[cfg(target_vendor = "apple")]
-pub(super) use macos::decode_ranges;
+#[cfg(any(target_vendor = "apple", windows))]
+mod staged;
+#[cfg(any(target_vendor = "apple", windows))]
+pub(super) use staged::decode_ranges;
 
 /// Private, unnamed staging for an ordinary Git pack. Pack framing, inflation
 /// and object IDs are checked, but object bodies and dependency closure are not.
@@ -21,8 +21,8 @@ pub struct DecodedPack {
     file: File,
     objects: Vec<ObjectRecord>,
     inflated_bytes: u64,
-    #[cfg(target_vendor = "apple")]
-    _slot: std::sync::Arc<macos::Slot>,
+    #[cfg(any(target_vendor = "apple", windows))]
+    _slot: std::sync::Arc<staged::Slot>,
 }
 
 impl fmt::Debug for DecodedPack {
@@ -108,11 +108,11 @@ pub fn decode_authenticated_pack(
     limits: PackPreflightLimits,
     private_staging: &Path,
 ) -> io::Result<DecodedPack> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     {
-        macos::decode_one(pack, limits, private_staging)
+        staged::decode_one(pack, limits, private_staging)
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         let _ = (pack, limits, private_staging);
         Err(io::Error::new(

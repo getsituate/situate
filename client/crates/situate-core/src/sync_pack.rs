@@ -19,7 +19,7 @@ pub use materialize::{MaterializedPack, materialize_decoded_pack};
 mod graph;
 
 // Independent fixtures share the process's single authenticated decoder slot.
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 pub(crate) fn decode_fixture() -> std::sync::MutexGuard<'static, ()> {
     static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     DECODER
@@ -55,7 +55,7 @@ pub(crate) const NETWORK_PREFLIGHT_CAPS: PackPreflightLimits = PackPreflightLimi
     inflated_bytes: 256 * 1024 * 1024,
 };
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn clamp_network_limits(limits: PackPreflightLimits) -> PackPreflightLimits {
     PackPreflightLimits {
         pack_bytes: limits.pack_bytes.min(NETWORK_PREFLIGHT_CAPS.pack_bytes),

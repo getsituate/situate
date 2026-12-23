@@ -138,7 +138,7 @@ impl ValidatedGitHistory {
         }
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn checked_stage(&self) -> Result<bool> {
         let HistoryStage::Authenticated(stage) = &self.stage else {
             return Ok(false);
@@ -194,7 +194,7 @@ pub(crate) fn stage_projected_addition(
     })
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 pub(crate) fn stage_authenticated_history(
     pack: AuthenticatedPack,
     roots: &GitHistoryRoots,

@@ -25,7 +25,7 @@ pub async fn smoke_parent(app: tauri::AppHandle) -> Result<Entry, String> {
             };
             let parent = inner.path.parent().unwrap();
             // Restore cannot install inside application data, even in a disposable run.
-            #[cfg(target_os = "macos")]
+            #[cfg(sync_smoke)]
             let parent = if crate::native_smoke::sync::active() {
                 parent.parent().ok_or("Missing isolated workspace parent")?
             } else {

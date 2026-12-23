@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 use crate::sync_account::portable::MAX_STAGED_BYTES;
 use crate::sync_account::upload::WorkspaceRecords;
 use situate_core::sync_git_snapshot::workspace;
@@ -19,7 +19,7 @@ pub(in crate::sync_account) struct GitWorkspace {
     pub records: WorkspaceRecords,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl GitWorkspace {
     pub(in crate::sync_account) fn open(
         history: workspace::WorkspaceHistory,
@@ -94,7 +94,7 @@ impl GitWorkspace {
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(super) fn restore(
     revision: StagedRevision,
     app_data: &Path,

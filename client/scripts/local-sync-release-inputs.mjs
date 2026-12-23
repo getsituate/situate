@@ -26,3 +26,7 @@ export async function localSyncReleaseInputs(directory) {
     SITUATE_MIGRATION_MINIMUM_VERSIONS: '{"3":"2026.11.27"}',
   };
 }
+
+if (import.meta.main) {
+  console.log(JSON.stringify(await localSyncReleaseInputs(process.argv[2])));
+}

@@ -110,7 +110,7 @@ impl Context {
         )
     }
     pub(crate) fn conversations_changed(&self) {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         self.authorization.note_sync_change();
         let _ = self
             .app
@@ -209,7 +209,7 @@ impl Context {
                     .with_retained_storage_read(&context.window, &context.authorization, access);
             }
             let result = context.with_location(access);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if result.is_ok() {
                 context.authorization.note_sync_change();
             }

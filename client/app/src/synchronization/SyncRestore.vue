@@ -10,7 +10,12 @@ import {
   SituateProgress,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
-import { chooseParent, nameError, type Workspace } from "../workspaces/api";
+import {
+  chooseParent,
+  nameError,
+  workspaceDestination,
+  type Workspace,
+} from "../workspaces/api";
 import SyncIdentity from "./SyncIdentity.vue";
 import SyncPairingChooser from "./SyncPairingChooser.vue";
 import SyncSignIn from "./SyncSignIn.vue";
@@ -84,7 +89,7 @@ const parentDisplay = computed(() => {
 });
 const path = computed(() =>
   parent.value && name.value && !nameError(name.value)
-    ? `${parentDisplay.value.replace(/\/$/u, "")}/${name.value}`
+    ? workspaceDestination(parentDisplay.value, name.value)
     : "",
 );
 

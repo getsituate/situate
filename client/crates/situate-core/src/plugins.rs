@@ -15,7 +15,7 @@ pub mod drafts;
 pub mod folder;
 pub(crate) mod portable;
 mod portable_history;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) use portable::shared::import_workspace_sources;
 pub use portable::shared::migrate_workspace_history;
 pub(crate) use portable::shared::{bind_source_history, sync_source_objects};

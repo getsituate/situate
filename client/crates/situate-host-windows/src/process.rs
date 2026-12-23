@@ -1,5 +1,7 @@
 use situate_host_api::process::*;
 
+pub mod pack_worker;
+
 pub struct Host;
 
 impl ProcessHost for Host {
@@ -74,8 +76,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_BROKEN_PIPE, ERROR_NO_DATA, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_BROKEN_PIPE, ERROR_NO_DATA, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     },
     System::{
         JobObjects::{
@@ -240,15 +242,15 @@ fn pipe(child_reads: bool) -> Result<(OwnedHandle, OwnedHandle), ShellError> {
 struct Attributes(Vec<usize>);
 
 impl Attributes {
-    fn new() -> Result<Self, ShellError> {
+    fn new(count: u32) -> Result<Self, ShellError> {
         let mut bytes = 0;
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut bytes) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes) };
         if bytes == 0 {
             return Err(ShellError::SpawnFailed);
         }
         let mut storage = vec![0; bytes.div_ceil(size_of::<usize>())];
         if unsafe {
-            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 2, 0, &mut bytes)
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), count, 0, &mut bytes)
         } == 0
         {
             return Err(ShellError::SpawnFailed);
@@ -260,15 +262,15 @@ impl Attributes {
         self.0.as_mut_ptr().cast()
     }
 
-    /// The array and handles must outlive this list.
-    unsafe fn handles(&mut self, key: u32, handles: &[HANDLE]) -> Result<(), ShellError> {
+    /// The attribute and any resources it references must outlive this list.
+    unsafe fn set<T: ?Sized>(&mut self, key: u32, value: &T) -> Result<(), ShellError> {
         let updated = unsafe {
             UpdateProcThreadAttribute(
                 self.as_ptr(),
                 0,
                 key as usize,
-                handles.as_ptr().cast(),
-                size_of_val(handles),
+                std::ptr::from_ref(value).cast(),
+                size_of_val(value),
                 null_mut(),
                 null(),
             )
@@ -318,12 +320,12 @@ impl Child {
             err.as_raw_handle(),
         ];
         let jobs = [job.as_raw_handle()];
-        let mut attributes = Attributes::new()?;
+        let mut attributes = Attributes::new(2)?;
         // Both arrays and the owned handles outlive the attribute list. Assign the job
         // at creation so no user code can run before membership is established.
         unsafe {
-            attributes.handles(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
-            attributes.handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+            attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+            attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
         }
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of_val(&startup) as u32;

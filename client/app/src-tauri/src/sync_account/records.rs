@@ -22,12 +22,12 @@ use situate_sync_protocol::{
 
 use super::{client::RecordSession, local_http::LocalHttp};
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(super) mod account_deletion;
 mod catalog;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(in crate::sync_account) mod events;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) mod labels;
 #[allow(dead_code, reason = "Copy management has no app interface caller yet.")]
 mod management;
@@ -43,7 +43,7 @@ const MAX_REFERENCE_BYTES: usize = 256;
 pub(crate) enum RecordError {
     InvalidInput,
     Busy,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     AdmissionClosed,
     SessionExpired,
     /// The server refused the session, but local retirement was not confirmed.
@@ -59,7 +59,7 @@ pub(crate) enum RecordError {
     Indeterminate,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl RecordError {
     pub(super) fn diagnostic(self) -> (&'static str, Option<u16>) {
         let code = match self {
@@ -92,7 +92,7 @@ pub(crate) struct Records<'a> {
     session: RecordSession,
     selected: Option<tokio::sync::Mutex<Option<Admission>>>,
     binding_lease: Option<Arc<File>>,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     dispatch_allowed: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
 
@@ -169,12 +169,12 @@ impl<'a> Records<'a> {
             session,
             selected: None,
             binding_lease: None,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             dispatch_allowed: None,
         }
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn with_binding_lease(mut self, lease: Arc<File>) -> Self {
         self.binding_lease = Some(lease);
         self
@@ -182,7 +182,7 @@ impl<'a> Records<'a> {
 
     /// Recheck before each HTTPS request, including session identification.
     /// The callback must release any workspace locks before returning.
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn with_dispatch_check<'b>(
         self,
         check: &'b (dyn Fn() -> bool + Sync),
@@ -221,7 +221,7 @@ impl<'a> Records<'a> {
         Ok((self, owner))
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) async fn selected_binding(&self) -> Result<Digest, RecordError> {
         self.selected
             .as_ref()
@@ -235,7 +235,7 @@ impl<'a> Records<'a> {
 
     // Only the authenticated member read can confirm access. A different bearer
     // needs fresh identification even when it belongs to the same account.
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) async fn poll_member(
         &self,
         binding: Digest,
@@ -254,7 +254,7 @@ impl<'a> Records<'a> {
     }
 
     /// Local capture must not keep other account actions from reading their session.
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) async fn prepare_unlocked<T, E>(
         &self,
         prepare: impl FnOnce() -> Result<T, E>,
@@ -380,7 +380,7 @@ impl<'a> Records<'a> {
             .await
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(in crate::sync_account) async fn submit_restart_genesis(
         &self,
         submission: GenesisSubmission<'_>,
@@ -790,7 +790,7 @@ impl<'a> Records<'a> {
         };
         let mut remaining = 128;
         loop {
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             if self.dispatch_allowed.is_some_and(|check| !check()) {
                 return Err(RecordError::AdmissionClosed);
             }

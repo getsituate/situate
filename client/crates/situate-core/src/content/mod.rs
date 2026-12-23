@@ -19,7 +19,7 @@ mod file_kind;
 pub(crate) mod git_snapshot;
 pub use file_kind::{FileContent, classify_file};
 pub use git_snapshot::{GitHistoryBasis, GitHistoryReader, GitHistorySelection};
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub use git_snapshot::{OwnerInputs, PluginBasis};
 mod import_batch;
 pub(crate) use import_batch::read_direct_source;
@@ -238,7 +238,7 @@ pub struct ContentStore {
     _ownership: std::sync::Arc<ContentOwnership>,
     reviews: HashMap<String, Review>,
     observations: observation::ObservationCache,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     installed_chats: std::cell::Cell<Option<(Oid, Oid)>>,
 }
 
@@ -409,7 +409,7 @@ impl ContentStore {
             _ownership: std::sync::Arc::new(ownership),
             reviews: HashMap::new(),
             observations: Default::default(),
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             installed_chats: Default::default(),
         };
         if observe {
@@ -513,7 +513,7 @@ impl ContentStore {
             &self.repo,
             &self.history_dir,
             head,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             &self.installed_chats,
         )
     }
@@ -1433,9 +1433,14 @@ fn sync_tree(dir: &Dir) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn sync_tree_in_batch(
+fn sync_tree_in_batch(dir: &Dir, batch: &mut crate::durable_storage::SyncBatch) -> Result<()> {
+    sync_tree_with_history(dir, batch, &[])
+}
+
+pub(crate) fn sync_tree_with_history(
     dir: &Dir,
     batch: &mut crate::durable_storage::SyncBatch,
+    history_path: &[&str],
 ) -> Result<()> {
     for entry in dir.entries()? {
         let entry = entry?;
@@ -1445,7 +1450,14 @@ pub(crate) fn sync_tree_in_batch(
                 &dir.try_clone()?.into_std_file(),
                 Path::new(&entry.file_name()),
             )?;
-            sync_tree_in_batch(&Dir::from_std_file(child), batch)?;
+            let child = Dir::from_std_file(child);
+            match history_path {
+                [name] if entry.file_name() == *name => git_storage::sync_history(&child)?,
+                [name, rest @ ..] if entry.file_name() == *name => {
+                    sync_tree_with_history(&child, batch, rest)?
+                }
+                _ => sync_tree_in_batch(&child, batch)?,
+            }
         } else if kind.is_file() {
             batch.sync_file(history_file_for_sync(dir, &entry.file_name())?)?;
         } else {
