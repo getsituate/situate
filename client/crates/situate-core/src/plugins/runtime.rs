@@ -974,6 +974,30 @@ pub(crate) fn may_be_active(root: &Path, id: &str) -> Result<bool, String> {
         }))
 }
 
+pub fn previously_published(
+    root: &Path,
+    package: &sources::PackageRevision,
+) -> Result<bool, String> {
+    let id = &package.plugin_id;
+    let local = local_state(root, id)?;
+    if package.incarnation.as_ref() != Some(&local.incarnation) {
+        return Err(CONFLICT.into());
+    }
+    if let Some(attempt) = &local.state.publication
+        && local
+            .state
+            .plugins
+            .iter()
+            .any(|entry| entry.revision.as_ref() == Some(&package.revision))
+    {
+        return Ok(
+            publication::status(root, attempt)?.status == publication::PublicationStatus::Published
+        );
+    }
+    // The activation origin is recorded per revision only after successful publication.
+    Ok(scheduling::store::activation_origin(root, id, &package.revision)?.is_some())
+}
+
 pub fn check_enabled(root: &Path, id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err(PluginError::InvalidPath.to_string());
@@ -1146,6 +1170,16 @@ pub fn adopt(
     automatic: bool,
     expected: &str,
 ) -> Result<String, String> {
+    adopt_on_platform(root, package, automatic, expected, std::env::consts::OS)
+}
+
+fn adopt_on_platform(
+    root: &Path,
+    package: &sources::PackageRevision,
+    automatic: bool,
+    expected: &str,
+    platform: &str,
+) -> Result<String, String> {
     let id = &package.plugin_id;
     if package.incarnation.is_none() || sources::head(root, id)? != *package {
         return Err(CONFLICT.into());
@@ -1162,8 +1196,10 @@ pub fn adopt(
         return Err(CONFLICT.into());
     }
     let source = sources::at_revision(root, package)?;
-    if (automatic && device_setup::deferred(root, &source.manifest)?)
-        || !source.manifest.supports_platform(std::env::consts::OS)
+    if (automatic
+        && (!source.manifest.missing_declarations().is_empty()
+            || device_setup::deferred(root, &source.manifest)?))
+        || !source.manifest.supports_platform(platform)
         || source
             .manifest
             .dependencies

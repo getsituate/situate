@@ -21,14 +21,17 @@
   const shell = async () => {
     if ((await state()).mobile) {
       await window.prepareLocalizationSmoke();
-      if ((await state()).aiSetup) {
+      const snapshot = await state();
+      if (snapshot.aiSetup || snapshot.deviceSetup) {
         await wait(() => document.querySelector(".ai-setup"));
         const button = (text) =>
           [...document.querySelectorAll("button")].find(
             (button) => button.textContent.trim() === text,
           );
-        button("Skip for now").click();
-        await wait(() => document.querySelector(".ai-setup dialog")?.open);
+        if (snapshot.aiSetup) {
+          button("Skip for now").click();
+          await wait(() => document.querySelector(".ai-setup dialog")?.open);
+        }
         button("Continue without AI").click();
       }
       if ((await invoke("smoke_phase")).diagnostics) {

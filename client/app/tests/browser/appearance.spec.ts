@@ -141,6 +141,8 @@ function themePlugin(
       schemaVersion: 3,
       id: "aurora",
       name: "Theme Lab",
+      platforms: ["macos"],
+      deviceSetup: false,
       description: "",
       uiEntry: "ui.js",
       skills: [],

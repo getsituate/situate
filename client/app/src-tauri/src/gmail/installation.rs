@@ -40,10 +40,18 @@ fn bundle(connection: Connection) -> &'static [(&'static str, &'static str); 4] 
 const PREVIOUS_UI_SHA256: &str = "8dc62e7b2d3d6fdfc27a939e9df433007e14932028bcb96979c6d541d64c069b";
 
 fn matches_package(bundle: &[(&str, &str); 4], source: &serde_json::Value) -> bool {
-    let Ok(manifest) = serde_json::from_str::<situate_core::plugins::PluginManifest>(bundle[0].1)
+    let Ok(mut manifest) =
+        serde_json::from_str::<situate_core::plugins::PluginManifest>(bundle[0].1)
     else {
         return false;
     };
+    if !manifest.missing_declarations().is_empty() {
+        return false;
+    }
+    // Existing connections predate the explicit declaration for ordinary sign-in.
+    if source["manifest"].get("deviceSetup").is_none() {
+        manifest.device_setup = None;
+    }
     serde_json::to_value(manifest).is_ok_and(|manifest| source["manifest"] == manifest)
         && source["serviceEntry"] == bundle[1].1
         && source["modules"]
@@ -58,9 +66,13 @@ fn previous_bundle(source: &serde_json::Value) -> bool {
             .is_some_and(|ui| format!("{:x}", Sha256::digest(ui.as_bytes())) == PREVIOUS_UI_SHA256)
 }
 
-fn current_bundle_for(connection: Connection, source: &serde_json::Value) -> bool {
+fn matches_current_ui(connection: Connection, source: &serde_json::Value) -> bool {
     let package = bundle(connection);
     matches_package(package, source) && source["uiEntry"] == package[2].1
+}
+
+fn current_bundle_for(connection: Connection, source: &serde_json::Value) -> bool {
+    source["manifest"]["deviceSetup"] == false && matches_current_ui(connection, source)
 }
 
 pub(crate) fn outdated_google_settings(source: &serde_json::Value) -> bool {
@@ -83,7 +95,7 @@ fn bundled(source: &serde_json::Value) -> bool {
 }
 
 pub(crate) fn bundled_for(connection: Connection, source: &serde_json::Value) -> bool {
-    current_bundle_for(connection, source)
+    matches_current_ui(connection, source)
         || (connection == Connection::Gmail && previous_bundle(source))
 }
 
@@ -215,6 +227,7 @@ fn update_package(
     {
         return Err(conflict.into());
     }
+    let manifest = sources::read(root, id, "plugin.json")?;
     let current_ui = sources::read(root, id, "ui.js")?;
     let mut revision = sources::snapshot(root, id)?;
     if &revision == active {
@@ -232,11 +245,38 @@ fn update_package(
         }
         revision = sources::snapshot(root, id)?;
     }
-    // A retry can finish a staged update but must not publish other source edits.
-    let changes = sources::changes_between(root, id, &active.revision, &revision.revision)?;
+    // A retry can resume after either write, but only with the bundled files.
+    let staged = package(root, &revision)?;
+    let mut changes = sources::changes_between(root, id, &active.revision, &revision.revision)?;
+    if revision.incarnation != active.incarnation || !matches_current_ui(connection, &staged) {
+        return Err(conflict.into());
+    }
+    if staged["manifest"].get("deviceSetup").is_none() {
+        if !matches!(changes.as_slice(), [change] if change.path == "ui.js")
+            || !matches!(
+                sources::write(
+                    root,
+                    id,
+                    "plugin.json",
+                    bundle(connection)[0].1,
+                    Some(&manifest.revision)
+                )?,
+                SaveOutcome::Saved { .. }
+            )
+        {
+            return Err(conflict.into());
+        }
+        revision = sources::snapshot(root, id)?;
+        changes = sources::changes_between(root, id, &active.revision, &revision.revision)?;
+    }
     if revision.incarnation != active.incarnation
         || !current_bundle_for(connection, &package(root, &revision)?)
-        || !matches!(changes.as_slice(), [change] if change.path == "ui.js")
+        || changes
+            .iter()
+            .any(|change| !matches!(change.path.as_str(), "ui.js" | "plugin.json"))
+        || (changes.iter().any(|change| change.path == "plugin.json")
+            && sources::revision(root, id, "plugin.json", &revision.revision)?
+                != bundle(connection)[0].1.as_bytes())
     {
         return Err(conflict.into());
     }
@@ -438,11 +478,24 @@ mod tests {
         connection: Connection,
         ui: &str,
     ) -> sources::PackageRevision {
+        seed_installation(root, connection, ui, bundle(connection)[0].1)
+    }
+
+    fn seed_installation(
+        root: &Path,
+        connection: Connection,
+        ui: &str,
+        manifest: &str,
+    ) -> sources::PackageRevision {
         let id = connection.id();
         std::fs::create_dir(root.join(".situate")).unwrap();
         sources::create(root, id).unwrap();
         for &(path, text) in bundle(connection) {
-            let text = if path == "ui.js" { ui } else { text };
+            let text = match path {
+                "ui.js" => ui,
+                "plugin.json" => manifest,
+                _ => text,
+            };
             assert!(matches!(
                 sources::write(root, id, path, text, None).unwrap(),
                 SaveOutcome::Saved { .. }
@@ -507,6 +560,81 @@ mod tests {
     }
 
     const OLDER_GOOGLE_UI: &str = "export default () => ({});\n";
+
+    #[test]
+    fn connections_without_setup_declarations_remain_recognized_until_an_explicit_update() {
+        for connection in [Connection::Gmail, Connection::Google] {
+            let bundle = bundle(connection);
+            let legacy = bundle[0].1.replace("  \"deviceSetup\": false,\n", "");
+            let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let root = temp.path();
+            let existing = seed_installation(root, connection, bundle[2].1, &legacy);
+            let source = package(root, &existing).unwrap();
+            assert!(bundled_for(connection, &source));
+            assert!(!current_bundle_for(connection, &source));
+            assert!(!can_update_settings(connection, &source));
+            assert_eq!(sources::snapshot(root, connection.id()).unwrap(), existing);
+
+            let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let root = temp.path();
+            let old_ui = match connection {
+                Connection::Gmail => include_str!("../../tests/fixtures/gmail/previous-ui.js"),
+                Connection::Google => OLDER_GOOGLE_UI,
+            };
+            let old = seed_installation(root, connection, old_ui, &legacy);
+            update_package(root, connection, &old).unwrap();
+            let current =
+                active_bundle_for(root, &plugins::runtime::list(root).unwrap(), connection)
+                    .unwrap();
+            assert_eq!(current.incarnation, old.incarnation);
+            assert_eq!(
+                package(root, &current).unwrap()["manifest"]["deviceSetup"],
+                false
+            );
+            assert_eq!(
+                sources::revision(root, connection.id(), "plugin.json", &old.revision).unwrap(),
+                legacy.as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn staged_legacy_settings_update_does_not_replace_a_manifest_draft() {
+        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = temp.path();
+        let connection = Connection::Google;
+        let id = connection.id();
+        let legacy = GOOGLE_PACKAGE[0]
+            .1
+            .replace("  \"deviceSetup\": false,\n", "");
+        let old = seed_installation(root, connection, OLDER_GOOGLE_UI, &legacy);
+        let write = |path, text| {
+            let current = sources::read(root, id, path).unwrap();
+            assert!(matches!(
+                sources::write(root, id, path, text, Some(&current.revision)).unwrap(),
+                SaveOutcome::Saved { .. }
+            ));
+        };
+        write("ui.js", GOOGLE_PACKAGE[2].1);
+        let draft = format!("{legacy}\n");
+        write("plugin.json", &draft);
+        assert_eq!(
+            update_package(root, connection, &old),
+            Err("native.plugins.stateConflict".into())
+        );
+        assert_eq!(sources::read(root, id, "plugin.json").unwrap().text, draft);
+        assert_eq!(
+            active_package(&plugins::runtime::list(root).unwrap(), connection),
+            Some(old.clone())
+        );
+
+        write("plugin.json", &legacy);
+        update_package(root, connection, &old).unwrap();
+        assert_eq!(
+            sources::read(root, id, "plugin.json").unwrap().text,
+            GOOGLE_PACKAGE[0].1
+        );
+    }
 
     #[test]
     fn google_settings_update_replaces_only_the_view_without_changing_the_installation() {

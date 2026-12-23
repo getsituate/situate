@@ -284,6 +284,7 @@ async function developPlugin(
   ticket: NavigationTicket,
   pluginId?: string,
   assignment?: string,
+  requireModel = false,
 ) {
   const owner = ui.value;
   const chats = conversations.value;
@@ -319,6 +320,8 @@ async function developPlugin(
           await settings.refresh();
         modelReady = true;
       }
+      if (requireModel && !modelReady)
+        throw new Error("native.ai.access.required");
     }
     if (!current()) return;
     opened = await owner.coordinator.open(
@@ -1575,8 +1578,8 @@ const sidebarActions = {
             : undefined
         "
         :develop="
-          (assignment: string) =>
-            developPlugin(ui!.session.capture(), undefined, assignment)
+          (assignment) =>
+            developPlugin(ui!.session.capture(), undefined, assignment, true)
         "
         @close="setupRequest = undefined"
         @error="operationError = $event"

@@ -620,6 +620,16 @@ async function retryDevelopmentHandoff() {
       developmentHandoffFailed.value = true;
   }
 }
+async function finishDeviceSetup(scope: string) {
+  await pendingAction;
+  if (
+    alive &&
+    state.value?.current?.id === scope &&
+    state.value.deviceSetup &&
+    !closingWorkspace.value
+  )
+    await run("ai-setup-done", scope);
+}
 async function finishSetup(): Promise<void> {
   settingsScope.value = "";
   if (state.value?.aiSetup) await run("ai-setup-done");
@@ -882,7 +892,7 @@ async function readWorkspaceSnapshot(request: number): Promise<void> {
         workspaceSession(value.current.id).aboutPath =
           value.workspaceContextPath;
       state.value = value;
-      if (progress && value.current && !value.onboarding)
+      if (progress && value.current && !value.onboarding && !value.deviceSetup)
         void checkPendingDevelopments(value.current.id);
       retainDiagnostics(
         value.mobile
@@ -1623,13 +1633,14 @@ onBeforeUnmount(() => {
       @analytics="entryAnalyticsOpen = true"
     />
     <OnboardingHost
-      v-else-if="!celebration && state.onboarding"
+      v-else-if="!celebration && (state.onboarding || state.deviceSetup)"
       ref="onboarding"
       :inert="recoveryPreparing || closingWorkspace"
       :key="`${state.current.id}:${workspaceRenderEpoch}`"
       :scope="state.current.id"
       :workspace-path="state.current.display"
-      :flow="state.onboardingFlow"
+      :flow="state.onboarding ? state.onboardingFlow : 'device'"
+      @device-done="finishDeviceSetup"
       :notice="error"
       :workspace-name="displayWorkspaceName(state.current)"
       @enter="enterOnboardingApp"

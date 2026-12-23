@@ -37,6 +37,7 @@ const props = defineProps<{
   transition?: SetupTransitionFrame;
   opening?: OpeningFrame;
   progressReveal?: number;
+  hideProgress?: boolean;
   step?: number;
   workspace?: string;
   paused?: boolean;
@@ -262,7 +263,7 @@ const uiStyle = computed(() =>
         </div>
       </div>
       <SetupProgress
-        v-else-if="!finale && step !== undefined"
+        v-else-if="!finale && step !== undefined && !hideProgress"
         :first-day="firstDay"
         :step="visualTransition?.activeStep ?? step"
         :transition="visualTransition"
@@ -270,7 +271,7 @@ const uiStyle = computed(() =>
       <div
         class="frame-stage"
         :class="{
-          'with-progress': step !== undefined,
+          'with-progress': step !== undefined && !hideProgress,
           'managed-progress': progressReveal !== undefined,
         }"
       >

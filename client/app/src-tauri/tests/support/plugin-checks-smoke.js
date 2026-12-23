@@ -127,6 +127,8 @@ window.runPluginChecksSmoke = async () => {
         "plugin.json",
         JSON.stringify({
           schemaVersion: 3,
+          platforms: ["macos", "windows", "ios"],
+          deviceSetup: false,
           id,
           name: id,
           description: "Synthetic reusable connection checks",

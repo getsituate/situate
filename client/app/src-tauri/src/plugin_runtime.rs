@@ -109,6 +109,7 @@ pub enum Reply {
 pub struct Offer {
     revision: String,
     suggested: bool,
+    draft: bool,
     deferred: bool,
 }
 
@@ -253,12 +254,15 @@ fn listing_reply(root: &std::path::Path, listing: Listing) -> Reply {
             let package = device_setup::offer(root, plugin)?;
             let manifest = plugin.manifest.as_ref()?;
             let deferred = device_setup::deferred(root, manifest).unwrap_or(true);
-            let suggested = device_setup::suggested(root, &package).unwrap_or(false);
+            let selected = device_setup::suggested_revision(root, &package.plugin_id);
+            let suggested = matches!(&selected, Ok(Some(p)) if p == &package);
+            let draft = !suggested && !matches!(selected, Ok(None));
             Some((
                 plugin.id.clone(),
                 Offer {
                     revision: package.revision,
                     suggested,
+                    draft,
                     deferred,
                 },
             ))
@@ -651,7 +655,7 @@ mod tests {
         std::fs::create_dir(root.join(".situate")).unwrap();
         let _owner = DeviceActivation::prepare(root, profile.path()).unwrap();
         sources::create(root, "sample").unwrap();
-        sources::write(root,"sample","plugin.json",r#"{"schemaVersion":3,"id":"sample","name":"Sample","description":"Example","skills":["SKILL.md"]}"#,None).unwrap();
+        sources::write(root,"sample","plugin.json",r#"{"schemaVersion":3,"id":"sample","name":"Sample","description":"Example","platforms":["ios","macos","windows"],"deviceSetup":false,"skills":["SKILL.md"]}"#,None).unwrap();
         sources::write(root, "sample", "SKILL.md", "Example", None).unwrap();
         let package = sources::capture(root, "sample").unwrap();
         device_setup::share_selection(root, &package).unwrap();

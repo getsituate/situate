@@ -93,6 +93,7 @@ pub struct Snapshot {
     open: Vec<Entry>,
     current: Option<Entry>,
     ai_setup: bool,
+    device_setup: bool,
     onboarding: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     onboarding_flow: Option<OnboardingFlow>,
@@ -124,6 +125,7 @@ struct Session {
     preparation: Option<Arc<crate::workspace_preparation::PreparedWorkspace>>,
     opened_at: i64,
     ai_setup: bool,
+    device_setup: bool,
 }
 
 impl Session {
@@ -308,6 +310,7 @@ impl AuthorizationSession {
             preparation: None,
             opened_at: 0,
             ai_setup: false,
+            device_setup: false,
         })
     }
 }
@@ -1152,18 +1155,16 @@ fn open_selected(
         .sessions
         .iter()
         .position(|s| s.location.id == location.id);
+    let known_local = inner
+        .registry
+        .known
+        .iter()
+        .chain(&inner.registry.restore)
+        .any(|old| {
+            old.id == location.id && old.kind == location.kind && old.handle == location.handle
+        });
     let preparation = prepare_session(&inner.sessions, &location, || match mode {
         OpenMode::Local { .. } => {
-            let known_local = inner
-                .registry
-                .known
-                .iter()
-                .chain(&inner.registry.restore)
-                .any(|old| {
-                    old.id == location.id
-                        && old.kind == location.kind
-                        && old.handle == location.handle
-                });
             crate::workspace_preparation::prepare(app, &location, known_local, origin).map(Arc::new)
         }
         #[cfg(target_os = "macos")]
@@ -1189,6 +1190,19 @@ fn open_selected(
         situate_core::appearance::Storage::open(&root)?.update(accent, None)?;
     }
     let onboarding = onboarding_incomplete(app, &location)?;
+    let device_setup = if let Some(index) = existing {
+        inner.sessions[index].device_setup
+    } else if !onboarding
+        && cfg!(any(desktop, target_os = "ios"))
+        && let Some(root) = crate::files::local_root(app, &location)?
+    {
+        situate_core::plugins::device_setup::begin_workspace_setup(
+            &root,
+            known_local && matches!(mode, OpenMode::Local { .. }),
+        )?
+    } else {
+        false
+    };
     #[cfg(desktop)]
     let title = format!("{} — {}", location.name, app.package_info().name);
     #[cfg(desktop)]
@@ -1315,6 +1329,7 @@ fn open_selected(
         location,
         opened_at,
         ai_setup: onboarding,
+        device_setup,
         #[cfg(desktop)]
         window: window.label().to_owned(),
         #[cfg(mobile)]
@@ -1732,6 +1747,8 @@ pub async fn workspace_snapshot(
                 .collect(),
             current: current.map(|s| Entry::from(&s.location)),
             ai_setup: current.is_some_and(|s| s.ai_setup),
+            device_setup: current.is_some_and(|s| s.device_setup && !s.ai_setup)
+                && !crate::plugin_recovery::plugin_recovery_mode(app.state()),
             onboarding,
             onboarding_flow,
             restore_report,
@@ -1984,6 +2001,15 @@ fn act(
             let session = session.ok_or("native.workspace.open.required")?;
             if onboarding_incomplete(app, &session.location)? {
                 return Err("native.onboarding.storage.incomplete".into());
+            }
+            if session.device_setup {
+                if id != Some(session.location.id.as_str()) {
+                    return Err("native.workspace.open.required".into());
+                }
+                let root = crate::files::local_root(app, &session.location)?
+                    .ok_or("native.workspace.open.required")?;
+                situate_core::plugins::device_setup::finish_workspace_setup(&root)?;
+                session.device_setup = false;
             }
             session.ai_setup = false;
             Ok(())
@@ -2807,6 +2833,7 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
                     preparation: None,
                     opened_at: 0,
                     ai_setup: false,
+                    device_setup: false,
                 })
                 .collect(),
             parents: HashMap::new(),
@@ -3050,6 +3077,7 @@ mod scope_tests {
             },
             window: window.into(),
             ai_setup: false,
+            device_setup: false,
             opened_at: 0,
             files: Arc::new(crate::files::Session::default()),
             #[cfg(target_os = "macos")]

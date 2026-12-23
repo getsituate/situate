@@ -7,6 +7,15 @@ export function needsSetup(plugin: Plugin) {
   return plugin.deviceSetupRequired || plugin.blockedBy?.reason === "platform";
 }
 
+export function needsReview(plugin: Plugin) {
+  return !!(
+    plugin.activationPending &&
+    plugin.manifest &&
+    (!plugin.manifest.platforms?.length ||
+      plugin.manifest.deviceSetup === undefined)
+  );
+}
+
 export function canSetUp(plugin: Plugin) {
   return (
     !!plugin.manifest &&
@@ -24,7 +33,7 @@ export function setupKey(plugin: Plugin) {
   return JSON.stringify([
     plugin.id,
     plugin.incarnation,
-    plugin.manifest?.deviceSetup?.version,
+    plugin.manifest?.deviceSetup && plugin.manifest.deviceSetup.version,
     plugin.blockedBy?.reason === "platform",
   ]);
 }
@@ -32,7 +41,7 @@ export function setupKey(plugin: Plugin) {
 export function setupPlan(
   plugins: readonly Plugin[],
   selected: ReadonlySet<string>,
-  automatic: boolean,
+  mode: "automatic" | "setup" | "enable",
 ) {
   const available = new Set(
     plugins.filter((p) => p.status === "loaded").map((p) => p.id),
@@ -55,7 +64,8 @@ export function setupPlan(
         p.requiredAppVersion ||
         p.error ||
         needsSetup(p) ||
-        (automatic && (!p.offer.suggested || p.offer.deferred)) ||
+        (mode !== "enable" && needsReview(p)) ||
+        (mode === "automatic" && (!p.offer.suggested || p.offer.deferred)) ||
         p.manifest.dependencies?.some((dep) => !available.has(dep))
       )
         continue;

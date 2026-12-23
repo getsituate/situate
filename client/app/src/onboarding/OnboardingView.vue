@@ -13,7 +13,8 @@ import SetupTask from "./SetupTask.vue";
 import type { OnboardingRecord } from "./types";
 
 const props = defineProps<{
-  state: OnboardingRecord;
+  state: OnboardingRecord | null;
+  deviceSetup?: boolean;
   workspacePath: string;
   workspaceName?: string;
   initialFrom?: number;
@@ -36,7 +37,7 @@ const emit = defineEmits<{
 const id = useId();
 const modelHeading = useTemplateRef<HTMLElement>("modelHeading");
 watch(modelHeading, (heading) => {
-  if (!props.firstDayStage || !heading) return;
+  if ((!props.firstDayStage && !props.deviceSetup) || !heading) return;
   const frame = heading.closest(".setup-frame");
   if (frame) frame.scrollTop = 0;
   heading.focus({ preventScroll: true });
@@ -51,12 +52,13 @@ const conversation = computed(
     !props.firstDayStage &&
     props.started &&
     !props.access &&
-    !props.state.paused,
+    !props.state?.paused,
 );
 const step = computed(() => {
   if (props.firstDayStage === "legacy") return undefined;
   if (props.access) return 1;
   if (props.firstDayStage) return props.firstDayStage === "about" ? 3 : 2;
+  if (!props.state) return undefined;
   if (["sources", "review"].includes(props.state.step)) return 3;
   return ["support", "complete"].includes(props.state.step) ? 4 : 2;
 });
@@ -70,12 +72,13 @@ function input(event: Event) {
     class="conversation-setup"
     :class="{ 'with-conversation': conversation }"
     :conversation="conversation"
-    :first-day="!!firstDayStage"
+    :first-day="!!firstDayStage || deviceSetup"
+    :hide-progress="deviceSetup"
     :workspace="workspaceName ?? workspacePath"
     :step="step"
     :initial-from="initialFrom"
     :finale-time="finaleTime"
-    :paused="!firstDayStage && state.paused"
+    :paused="!deviceSetup && !firstDayStage && state?.paused"
     :blocked="!!error"
     :labelledby="
       conversation ||
@@ -88,7 +91,7 @@ function input(event: Event) {
     <template #finale-actions><slot name="finale-actions" /></template>
     <template #actions>
       <div
-        v-if="!firstDayStage && state.instructionRevision"
+        v-if="!deviceSetup && !firstDayStage && state?.instructionRevision"
         class="conversation-actions"
       >
         <SituateButton
@@ -113,7 +116,10 @@ function input(event: Event) {
       </div>
     </template>
     <slot v-if="firstDayStage && !access" name="first-day" />
-    <div v-else-if="!firstDayStage && state.paused" class="setup-message">
+    <div
+      v-else-if="!deviceSetup && !firstDayStage && state?.paused"
+      class="setup-message"
+    >
       <h1 :id="id">{{ t("onboarding.paused.title") }}</h1>
       <p>{{ t("onboarding.paused.detail") }}</p>
       <SituateButton :disabled="busy" @click="emit('action', 'resume')">{{
@@ -133,14 +139,20 @@ function input(event: Event) {
         <h1 :id="id" ref="modelHeading" tabindex="-1">
           {{ t("onboarding.access.modelTitle") }}
         </h1>
-        <p>{{ t("onboarding.access.modelDetail") }}</p>
+        <p>
+          {{
+            deviceSetup
+              ? t("onboarding.device.modelDetail")
+              : t("onboarding.access.modelDetail")
+          }}
+        </p>
         <slot name="access" />
         <template #actions><slot name="access-actions" /></template>
       </SetupTask>
       <slot v-else name="access" />
     </div>
     <form
-      v-else-if="!started"
+      v-else-if="state && !started"
       class="starting-details"
       @submit.prevent="emit('action', 'start')"
     >

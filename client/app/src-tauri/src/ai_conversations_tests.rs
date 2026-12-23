@@ -470,7 +470,7 @@ fn chat_keeps_reported_defects_in_place_and_offers_handoffs_for_incidental_issue
     ));
     assert!(policy.contains("entering development mode if needed"));
     assert!(policy.contains(
-        "Offer a separate development chat only for defects or capability gaps discovered during unrelated work"
+        "Offer a separate development chat only if the user asks for that option or you discover a defect or capability gap during unrelated work"
     ));
     assert!(policy.contains("recovery steps for access issues or outages"));
     assert!(

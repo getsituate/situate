@@ -43,6 +43,7 @@ for (let index = 0; index < ids.length; index++) {
       kind: "tool",
       serviceEntry: "service.js",
       platforms: ["macos"],
+      deviceSetup: false,
       exports: exportNames[index],
     }),
     true,
@@ -273,6 +274,7 @@ await sourceWrite(
     kind: "source",
     serviceEntry: "service.js",
     platforms: ["macos"],
+    deviceSetup: false,
     exports: [
       "documentLibraryDescribe",
       "documentLibraryList",

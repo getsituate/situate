@@ -17,8 +17,41 @@ fn fixture() -> tempfile::TempDir {
 }
 
 #[test]
+fn workspace_setup_survives_interruption_but_does_not_transfer() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let first = temporary();
+    let other = temporary();
+    let bind = |data: &tempfile::TempDir| {
+        device_activation::DeviceActivation::prepare(root, data.path()).unwrap()
+    };
+    let guard = bind(&first);
+    assert!(!device_setup::begin_workspace_setup(root, true).unwrap());
+    assert!(device_setup::begin_workspace_setup(root, false).unwrap());
+    drop(guard);
+    let guard = bind(&first);
+    assert!(device_setup::begin_workspace_setup(root, true).unwrap());
+    device_setup::finish_workspace_setup(root).unwrap();
+    drop(guard);
+    let guard = bind(&first);
+    assert!(!device_setup::begin_workspace_setup(root, true).unwrap());
+    assert!(!device_setup::begin_workspace_setup(root, false).unwrap());
+    drop(guard);
+    let _guard = bind(&other);
+    assert!(device_setup::begin_workspace_setup(root, false).unwrap());
+}
+
+#[test]
 fn shared_selection_requires_local_trust_and_cannot_override_a_disable_or_adopt_draft_edits() {
     let source = fixture();
+    let path = source
+        .path()
+        .join(".situate/plugins/sample/code/plugin.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["platforms"] = json!(["macos", "windows", "ios"]);
+    manifest["deviceSetup"] = json!(false);
+    fs::write(path, manifest.to_string()).unwrap();
     let package = sources::capture(source.path(), "sample").unwrap();
     let target = temporary();
     let data = temporary();
@@ -30,14 +63,24 @@ fn shared_selection_requires_local_trust_and_cannot_override_a_disable_or_adopt_
     fs::rename(stage.path().join("plugins"), root.join(".situate/plugins")).unwrap();
     let guard = device_activation::DeviceActivation::prepare(root, data.path()).unwrap();
     let revision = list(root).unwrap().revision.unwrap();
-    assert!(adopt(root, &package, true, &revision).is_err());
+    assert_eq!(
+        adopt_on_platform(root, &package, true, &revision, "macos").unwrap_err(),
+        "native.plugins.stateConflict"
+    );
     device_setup::set_trusted(root, true).unwrap();
     drop(guard);
     let _guard = device_activation::DeviceActivation::prepare(root, data.path()).unwrap();
-    let active = adopt(root, &package, true, &revision).unwrap();
+    assert_eq!(
+        adopt_on_platform(root, &package, true, &revision, "linux").unwrap_err(),
+        "native.plugins.unavailable"
+    );
+    let active = adopt_on_platform(root, &package, true, &revision, "macos").unwrap();
     assert!(check_enabled(root, "sample").is_ok());
     let disabled = set_enabled(root, "sample", false, Some(&active)).unwrap();
-    assert!(adopt(root, &package, true, &disabled).is_err());
+    assert_eq!(
+        adopt_on_platform(root, &package, true, &disabled, "macos").unwrap_err(),
+        "native.plugins.stateConflict"
+    );
     assert!(check_enabled(root, "sample").is_err());
     fs::write(
         root.join(".situate/plugins/sample/code/entry.js"),
@@ -46,7 +89,25 @@ fn shared_selection_requires_local_trust_and_cannot_override_a_disable_or_adopt_
     .unwrap();
     let draft = sources::capture(root, "sample").unwrap();
     assert!(!device_setup::suggested(root, &draft).unwrap());
-    assert!(adopt(root, &package, false, &disabled).is_err());
+    assert_eq!(
+        adopt_on_platform(root, &package, false, &disabled, "macos").unwrap_err(),
+        "native.plugins.stateConflict"
+    );
+}
+
+#[test]
+fn legacy_selection_needs_explicit_adoption_even_with_local_trust() {
+    let workspace = fixture();
+    let data = temporary();
+    let root = workspace.path();
+    let _guard = device_activation::DeviceActivation::prepare(root, data.path()).unwrap();
+    let package = sources::capture(root, "sample").unwrap();
+    device_setup::share_selection(root, &package).unwrap();
+    device_setup::set_trusted(root, true).unwrap();
+    let revision = list(root).unwrap().revision.unwrap();
+    assert!(adopt(root, &package, true, &revision).is_err());
+    adopt(root, &package, false, &revision).unwrap();
+    assert!(check_enabled(root, "sample").is_ok());
 }
 
 #[test]
@@ -60,6 +121,8 @@ fn postponing_does_not_transfer_or_grant_consent_and_can_be_revisited() {
     let bind = || device_activation::DeviceActivation::prepare(root, data.path()).unwrap();
     let guard = bind();
     device_setup::set_trusted(root, true).unwrap();
+    let revision = list(root).unwrap().revision.unwrap();
+    assert!(adopt(root, &package, true, &revision).is_err());
     device_setup::defer(root, &package).unwrap();
     drop(guard);
     let _guard = bind();

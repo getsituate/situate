@@ -45,8 +45,10 @@
         [...document.querySelectorAll("button")].find(
           (button) => button.textContent.trim() === text,
         );
-      button("Skip for now").click();
-      await waitFor(() => document.querySelector(".ai-setup dialog")?.open);
+      if (!(await invoke("workspace_snapshot")).deviceSetup) {
+        button("Skip for now").click();
+        await waitFor(() => document.querySelector(".ai-setup dialog")?.open);
+      }
       button("Continue without AI").click();
     }
     await waitFor(() => document.querySelector(".topic-window"));

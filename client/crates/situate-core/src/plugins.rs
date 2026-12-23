@@ -102,13 +102,20 @@ pub struct PluginManifest {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "optional_value"
     )]
-    pub device_setup: Option<DeviceSetup>,
+    pub device_setup: Option<SetupDeclaration>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "optional_value"
     )]
     pub minimum_app_version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SetupDeclaration {
+    Required(DeviceSetup),
+    Flag(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +126,24 @@ pub struct DeviceSetup {
 }
 
 impl PluginManifest {
+    pub fn missing_declarations(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if self.platforms.as_ref().is_none_or(Vec::is_empty) {
+            missing.push("platforms");
+        }
+        if self.device_setup.is_none() {
+            missing.push("deviceSetup");
+        }
+        missing
+    }
+
+    fn setup_requirements(&self) -> Option<&DeviceSetup> {
+        match &self.device_setup {
+            Some(SetupDeclaration::Required(setup)) => Some(setup),
+            _ => None,
+        }
+    }
+
     pub fn supports_platform(&self, platform: &str) -> bool {
         self.platforms.as_ref().is_none_or(|allowed| {
             allowed.iter().any(|entry| {
@@ -553,7 +578,8 @@ fn parse_manifest(id: &str, text: &[u8]) -> Result<PluginManifest, PluginError> 
         serde_json::from_slice(text).map_err(|_| PluginError::InvalidManifest)?;
     if manifest.schema_version != 3
         || manifest.id != id
-        || manifest.device_setup.as_ref().is_some_and(|setup| {
+        || matches!(manifest.device_setup, Some(SetupDeclaration::Flag(true)))
+        || manifest.setup_requirements().is_some_and(|setup| {
             setup.instructions.trim().is_empty() || setup.instructions.len() > 4096
         })
         || !valid_id(id)

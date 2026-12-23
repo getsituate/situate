@@ -10,6 +10,34 @@ type Settings = BTreeMap<String, String>;
 // A portable selection is a suggestion, never a local execution receipt.
 pub const SELECTION: &str = "situate-plugin-selection-v1.json";
 const TRUST: &str = "plugin-trust-v1";
+const WORKSPACE_SETUP: &str = "workspace-setup-v1";
+
+pub fn begin_workspace_setup(root: &Path, known: bool) -> Result<bool, String> {
+    let dir = device_activation::local_root(root)?.ok_or(UNAVAILABLE)?;
+    match folder::read(&dir, WORKSPACE_SETUP)?.as_deref() {
+        Some(b"pending") => Ok(true),
+        Some(b"done") => Ok(false),
+        Some(_) => Err(INVALID.into()),
+        None if known => Ok(false),
+        None => {
+            // Registration happens before the first window can finish setup.
+            if !folder::replace(&dir, WORKSPACE_SETUP, b"pending")? {
+                return Err("native.plugins.stateOutcomeUnknown".into());
+            }
+            Ok(true)
+        }
+    }
+}
+
+pub fn finish_workspace_setup(root: &Path) -> Result<(), String> {
+    let dir = device_activation::local_root(root)?.ok_or(UNAVAILABLE)?;
+    match folder::read(&dir, WORKSPACE_SETUP)?.as_deref() {
+        Some(b"done") => Ok(()),
+        Some(b"pending") if folder::replace(&dir, WORKSPACE_SETUP, b"done")? => Ok(()),
+        Some(b"pending") => Err("native.plugins.stateOutcomeUnknown".into()),
+        _ => Err(CONFLICT.into()),
+    }
+}
 
 pub fn share_selection(root: &Path, package: &sources::PackageRevision) -> Result<(), String> {
     let id = &package.plugin_id;
@@ -72,8 +100,7 @@ pub fn trusted(root: &Path) -> Result<bool, String> {
 
 fn deferred_file(manifest: &PluginManifest) -> String {
     let version = manifest
-        .device_setup
-        .as_ref()
+        .setup_requirements()
         .map_or(0, |setup| setup.version.get());
     format!("deferred-{version}")
 }
@@ -124,8 +151,15 @@ pub fn offer(root: &Path, plugin: &runtime::Summary) -> Option<sources::PackageR
     })
 }
 
+pub fn suggested_revision(
+    root: &Path,
+    id: &str,
+) -> Result<Option<sources::PackageRevision>, String> {
+    Ok(selection(root, id)?.map(|(package, _)| package))
+}
+
 pub fn suggested(root: &Path, package: &sources::PackageRevision) -> Result<bool, String> {
-    Ok(selection(root, &package.plugin_id)?.is_some_and(|(selected, _)| selected == *package))
+    Ok(suggested_revision(root, &package.plugin_id)?.as_ref() == Some(package))
 }
 
 fn directory(root: &Path, id: &str, create: bool) -> Result<Option<Dir>, String> {
@@ -149,7 +183,7 @@ fn settings(root: &Path, id: &str, setup: &DeviceSetup) -> Result<Option<Setting
 }
 
 pub(super) fn required(root: &Path, manifest: &PluginManifest) -> Result<bool, String> {
-    let Some(setup) = &manifest.device_setup else {
+    let Some(setup) = manifest.setup_requirements() else {
         return Ok(false);
     };
     Ok(settings(root, &manifest.id, setup)?.is_none())
@@ -181,7 +215,7 @@ pub fn configure(
     if !manifest.supports_platform(std::env::consts::OS) {
         return Err(UNAVAILABLE.into());
     }
-    let setup = manifest.device_setup.ok_or(INVALID)?;
+    let setup = manifest.setup_requirements().ok_or(INVALID)?;
     let bytes = serde_json::to_vec(values).map_err(|_| INVALID)?;
     if bytes.len() > 32768
         || values.len() > 64
@@ -192,9 +226,9 @@ pub fn configure(
         return Err(INVALID.into());
     }
     let dir = directory(root, id, true)?.ok_or(UNAVAILABLE)?;
-    let name = filename(&setup);
+    let name = filename(setup);
     // Never replace an unreadable local configuration.
-    settings(root, id, &setup)?;
+    settings(root, id, setup)?;
     if !folder::replace(&dir, &name, &bytes)? {
         return Err("native.plugins.stateOutcomeUnknown".into());
     }
@@ -203,6 +237,6 @@ pub fn configure(
 
 pub fn read(root: &Path, id: &str, revision: &str, key: &str) -> Result<Option<String>, String> {
     let manifest = sources::manifest_at_revision(root, id, revision)?;
-    let setup = manifest.device_setup.ok_or(UNAVAILABLE)?;
-    Ok(settings(root, id, &setup)?.ok_or(UNAVAILABLE)?.remove(key))
+    let setup = manifest.setup_requirements().ok_or(UNAVAILABLE)?;
+    Ok(settings(root, id, setup)?.ok_or(UNAVAILABLE)?.remove(key))
 }

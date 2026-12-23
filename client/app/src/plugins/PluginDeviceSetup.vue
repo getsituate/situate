@@ -18,7 +18,7 @@ import { t } from "@situate/localization";
 import "@situate/localization/plugin-management";
 import { recoveryMode } from "../recovery";
 import type { PluginRuntime, RuntimePlugin } from "./runtime";
-import { canSetUp, setupKey, setupPlan } from "./device-setup";
+import { canSetUp, needsReview, setupKey, setupPlan } from "./device-setup";
 
 const props = defineProps<{
   plugins: Promise<PluginRuntime | undefined>;
@@ -53,7 +53,13 @@ const query = ref("");
 const selected = ref(new Set<string>());
 const seen = new Set<string>();
 const plan = computed(() =>
-  setupPlan(runtime.value?.state.plugins ?? [], selected.value, false),
+  setupPlan(runtime.value?.state.plugins ?? [], selected.value, "setup"),
+);
+const canEnableWithoutAI = computed(
+  () =>
+    plan.value.development.length > 0 &&
+    !setupPlan(runtime.value?.state.plugins ?? [], selected.value, "enable")
+      .development.length,
 );
 const shown = ref(false);
 const ready = computed(
@@ -70,7 +76,7 @@ const ready = computed(
             )
             .map((p) => p.id),
         ),
-        false,
+        "setup",
       ).packages.map((p) => p.pluginId),
     ),
 );
@@ -125,18 +131,27 @@ function close() {
   emit("close");
 }
 
-async function apply(automatic: boolean, ids: Set<string>, later = false) {
+async function apply(
+  mode: "automatic" | "setup" | "enable" | "later",
+  ids: Set<string>,
+) {
+  const automatic = mode === "automatic";
+  const later = mode === "later";
   const owner = runtime.value;
   if (!owner || busy.value || recoveryMode() !== false) return;
   const { packages, development } = setupPlan(
     owner.state.plugins,
     ids,
-    automatic,
+    later ? "setup" : mode,
   );
   const platform = owner.state.platform;
   busy.value = true;
   try {
-    if (!automatic && selectionChanged(owner, ids)) {
+    if (
+      !automatic &&
+      (selectionChanged(owner, ids) ||
+        (mode === "enable" && development.length))
+    ) {
       if (!trusted.value && owner.state.trusted)
         await owner.applySetup([], false, false);
       throw new Error("native.plugins.stateConflict");
@@ -199,22 +214,23 @@ watchEffect(() => {
         : p.activationPending &&
           p.offer &&
           !p.offer.deferred &&
-          ((initial && props.linked) || p.offer.suggested) &&
+          ((initial && (props.linked || !p.offer.draft)) ||
+            p.offer.suggested) &&
           !seen.has(setupKey(p))),
   );
-  if (!candidates.length && props.linked) initial = false;
+  if (!candidates.length) initial = false;
   if (!requested && !candidates.length) return;
   if (!requested && state.trusted) {
     const { packages } = setupPlan(
       state.plugins,
       new Set(candidates.map((p) => p.id)),
-      true,
+      "automatic",
     );
     if (packages.length) {
       const ids = new Set(packages.map((p) => p.pluginId));
       for (const plugin of candidates)
         if (ids.has(plugin.id)) seen.add(setupKey(plugin));
-      void apply(true, ids);
+      void apply("automatic", ids);
       return;
     }
   }
@@ -228,7 +244,10 @@ watchEffect(() => {
       .filter((p) =>
         props.request?.id
           ? p.id === props.request.id && !unconfirmed(p)
-          : p.activationPending && p.offer?.suggested && !p.offer.deferred,
+          : p.activationPending &&
+            p.offer &&
+            !unconfirmed(p) &&
+            !p.offer.deferred,
       )
       .map((p) => p.id),
   );
@@ -236,7 +255,7 @@ watchEffect(() => {
   shown.value = true;
 });
 function later() {
-  if (!busy.value) void apply(false, new Set(), true);
+  if (!busy.value) void apply("later", new Set());
 }
 function selectionChanged(owner: PluginRuntime, ids: ReadonlySet<string>) {
   return rows.value.some(
@@ -248,6 +267,8 @@ function selectionChanged(owner: PluginRuntime, ids: ReadonlySet<string>) {
           next.offer?.revision === p.offer?.revision &&
           next.revision === p.revision &&
           next.activationPending === p.activationPending &&
+          next.offer?.draft === p.offer?.draft &&
+          next.offer?.suggested === p.offer?.suggested &&
           next.error === p.error &&
           !next.requiredAppVersion,
       ),
@@ -259,7 +280,7 @@ function selectionChanged(owner: PluginRuntime, ids: ReadonlySet<string>) {
   <SituateDialog
     v-if="shown"
     class="device-setup"
-    :class="{ 'many-plugins': many }"
+    :class="{ 'many-plugins': many, 'with-review': rows.some(needsReview) }"
     :open="shown"
     :aria-labelledby="title"
     :aria-describedby="rows.length ? help : undefined"
@@ -345,13 +366,20 @@ function selectionChanged(owner: PluginRuntime, ids: ReadonlySet<string>) {
           : t("pluginManagement.cancel")
       }}</SituateButton>
       <SituateButton
+        v-if="canEnableWithoutAI"
+        variant="secondary"
+        :disabled="busy"
+        @click="apply('enable', selected)"
+        >{{ t("pluginManagement.enableWithoutAI") }}</SituateButton
+      >
+      <SituateButton
         :disabled="
           busy || (!selected.size && trusted === runtime?.state.trusted)
         "
-        @click="apply(false, selected)"
+        @click="apply('setup', selected)"
         >{{
           plan.development.length
-            ? t("pluginManagement.setupAction")
+            ? t("pluginManagement.checkAndEnable")
             : selected.size
               ? t("pluginManagement.enable")
               : t("pluginManagement.setupApply")
@@ -366,7 +394,8 @@ function selectionChanged(owner: PluginRuntime, ids: ReadonlySet<string>) {
   display: flex;
   flex-direction: column;
 }
-.device-setup.many-plugins {
+.device-setup.many-plugins,
+.device-setup.with-review {
   width: min(600px, calc(100% - 36px));
 }
 .device-setup :deep(.situate-dialog__header) {

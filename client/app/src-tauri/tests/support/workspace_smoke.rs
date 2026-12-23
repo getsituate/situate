@@ -75,6 +75,24 @@ pub async fn smoke_create_fixture(
 }
 
 #[tauri::command]
+pub async fn agent_e2e_open_copy(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let location = crate::agent_e2e::device_fixture()?;
+        let state = app.state::<Workspaces>();
+        let mut inner = state
+            .inner
+            .lock()
+            .map_err(|_| "native.workspace.state.unavailable")?;
+        open(&mut inner, &app, location, true, None)?;
+        drop(inner);
+        emit(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn smoke_start_recovery(app: tauri::AppHandle, workspace_id: String) -> Result<(), String> {
     let state = app.state::<Workspaces>();
     let inner = state.inner.lock().unwrap();

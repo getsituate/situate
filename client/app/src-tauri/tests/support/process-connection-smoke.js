@@ -29,6 +29,7 @@ for (const [index, id] of ids.entries()) {
       description: "Offline process data",
       serviceEntry: "service.js",
       platforms: ["macos"],
+      deviceSetup: false,
       ...(index === 0
         ? { kind: "connection", exports: ["read", "hold"] }
         : { kind: "tool", exports: ["read", "hold"], dependencies: [ids[0]] }),

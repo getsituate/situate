@@ -491,6 +491,9 @@ pub(crate) fn bootstrap(app: &tauri::AppHandle) -> Result<(), String> {
                         .map_err(|e| e.to_string())?;
                 }
             }
+            if name == "Beta" && env.config.journey == "plugins" {
+                seed_legacy_plugins(Path::new(&location.handle))?;
+            }
             bootstrap_step("bootstrap-localization");
             let localization =
                 situate_core::localization::Storage::open(Path::new(&location.handle))?;
@@ -504,7 +507,11 @@ pub(crate) fn bootstrap(app: &tauri::AppHandle) -> Result<(), String> {
     }
     bootstrap_step("bootstrap-workspace-inspect");
     let locations = locations(env)?;
+    let new_device = first && env.config.journey == "plugins";
     for location in &locations {
+        if new_device && location.name == "Beta" {
+            continue;
+        }
         crate::ai::e2e::configure(
             app,
             location,
@@ -517,7 +524,9 @@ pub(crate) fn bootstrap(app: &tauri::AppHandle) -> Result<(), String> {
     if first {
         let mut registry = Registry::default();
         for location in locations {
-            registry.opened(location, true);
+            if !new_device || location.name != "Beta" {
+                registry.opened(location, true);
+            }
         }
         registry.save(&root.join("workspaces-v1.json"))?;
     } else {
@@ -648,6 +657,57 @@ fn observe_storage<T>(
         );
     }
 }
+fn seed_legacy_plugins(root: &Path) -> Result<(), String> {
+    use situate_core::{content::SaveOutcome, plugins::sources};
+    for id in ["garden-notes", "garden-plans"] {
+        sources::create(root, id)?;
+        let manifest = json!({"schemaVersion":3,"id":id,"name":id,"description":"Garden tools","serviceEntry":"service.js"});
+        for (path, text) in [
+            ("plugin.json", manifest.to_string()),
+            ("service.js", "export default () => ({ tools: [] });".into()),
+        ] {
+            if !matches!(
+                sources::write(root, id, path, &text, None)?,
+                SaveOutcome::Saved { .. }
+            ) {
+                return Err(ERROR.into());
+            }
+        }
+        sources::capture(root, id)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn device_fixture() -> Result<Location, String> {
+    let env = environment()?;
+    if env.config.journey != "plugins"
+        || env.config.phase != "exercise"
+        || env.config.mode != "fixture"
+    {
+        return Err(ERROR.into());
+    }
+    situate_core::workspaces::inspect(&env.config.workspace_root.join("workspaces/Beta"))
+}
+
+#[tauri::command]
+pub(crate) async fn agent_e2e_connect_device(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    tauri::async_runtime::spawn_blocking(move || {
+        let location = device_fixture()?;
+        let config = &environment()?.config;
+        crate::workspaces::with_current(&app, window.label(), &location.id, |_| {
+            crate::ai::e2e::configure(&app, &location, &config.model, &config.provider_token, true)
+        })?;
+        app.emit_to(window.label(), "ai-models-changed", &location.id)
+            .map_err(|_| ERROR.to_owned())
+    })
+    .await
+    .map_err(|_| ERROR.to_owned())?
+}
+
 fn seed_plugin_capabilities(root: &Path, scope: &str) -> Result<(), String> {
     use situate_core::{
         content::SaveOutcome,
@@ -700,7 +760,7 @@ fn seed_plugin_capabilities(root: &Path, scope: &str) -> Result<(), String> {
         r#"export default () => ({tools:[{name:"TOOL",description:"Read the synthetic capability version.",parameters:{type:"object",properties:{},additionalProperties:false},execute:async()=>({content:[{type:"text",text:JSON.stringify({version:"VERSION"})}],details:{version:"VERSION"}})}]});"#.replace("TOOL", name).replace("VERSION", version)
     }
     sources::create(root, ID)?;
-    let mut manifest = json!({"schemaVersion":3,"id":ID,"name":"Capability graph","description":"Synthetic request-local capabilities.","serviceEntry":"service.js","exports":[],"skills":[]});
+    let mut manifest = json!({"schemaVersion":3,"id":ID,"platforms":["macos","windows","ios"],"deviceSetup":false,"name":"Capability graph","description":"Synthetic request-local capabilities.","serviceEntry":"service.js","exports":[],"skills":[]});
     write(root, "plugin.json", &manifest.to_string())?;
     write(root, "service.js", &service("first", "v1"))?;
     let selected = vec![sources::snapshot(root, ID)?];

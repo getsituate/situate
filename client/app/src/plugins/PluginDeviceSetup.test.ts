@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { shallowReactive } from "vue";
+import { t } from "@situate/localization";
 import PluginDeviceSetup from "./PluginDeviceSetup.vue";
 import type { RuntimePlugin, PluginRuntime } from "./runtime";
 
@@ -26,11 +27,19 @@ function plugin(id: string, extra: Partial<RuntimePlugin> = {}): RuntimePlugin {
     activationPending: true,
     error: null,
     offer: { revision: "source-" + id, suggested: true },
-    manifest: { id, name: id, description: id, skills: [], schemaVersion: 3 },
+    manifest: {
+      id,
+      name: id,
+      description: id,
+      skills: [],
+      schemaVersion: 3,
+      platforms: ["windows"],
+      deviceSetup: false,
+    },
     ...extra,
   };
 }
-function fixture(plugins: RuntimePlugin[], trusted = false) {
+function fixture(plugins: RuntimePlugin[], trusted = false, linked = true) {
   const state = shallowReactive({
     status: "ready",
     plugins,
@@ -45,7 +54,7 @@ function fixture(plugins: RuntimePlugin[], trusted = false) {
     applySetup,
   } as unknown as PluginRuntime;
   const wrapper = mount(PluginDeviceSetup, {
-    props: { plugins: Promise.resolve(runtime), develop, linked: true },
+    props: { plugins: Promise.resolve(runtime), develop, linked },
     attachTo: document.body,
   });
   return { wrapper, applySetup, develop, state };
@@ -60,6 +69,107 @@ const local = () =>
   });
 const port = () =>
   plugin("finder", { blockedBy: { reason: "platform", pluginId: "finder" } });
+
+function older(id: string) {
+  const p = plugin(id, { offer: { revision: id, suggested: false } });
+  delete p.manifest!.deviceSetup;
+  return p;
+}
+
+it("requests activation in one chat only for the selected legacy plugins", async () => {
+  const first = older("old");
+  const second = older("other");
+  delete second.manifest!.platforms;
+  second.manifest!.deviceSetup = false;
+  const { wrapper, applySetup, develop } = fixture(
+    [
+      first,
+      second,
+      older("unpublished"),
+      { ...older("off"), activationPending: false },
+      {
+        ...older("draft"),
+        offer: { revision: "edited", suggested: false, draft: true },
+      },
+      {
+        ...older("later"),
+        offer: { revision: "later", suggested: false, deferred: true },
+      },
+    ],
+    true,
+    false,
+  );
+  await flushPromises();
+  const choices = wrapper.findAll('[role="group"] input');
+  expect(choices).toHaveLength(3);
+  expect(wrapper.findAll('[role="group"] input:checked')).toHaveLength(0);
+  await choices[0].setValue(true);
+  await choices[1].setValue(true);
+  expect(develop).not.toHaveBeenCalled();
+  await wrapper.findAll("button").at(-1)!.trigger("click");
+  await flushPromises();
+  expect(applySetup).toHaveBeenCalledExactlyOnceWith([], false, true, [
+    {
+      pluginId: "unpublished",
+      incarnation: "inc-unpublished",
+      revision: "unpublished",
+    },
+  ]);
+  expect(develop.mock.calls[0][0]).not.toContain("unpublished");
+  expect(develop).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("old, other"),
+  );
+});
+
+it("does not bypass missing prerequisites when enabling without AI", async () => {
+  const { wrapper } = fixture([older("legacy"), local()], false, false);
+  await flushPromises();
+  await wrapper
+    .findAll("label")
+    .find((label) => label.text() === "legacy")!
+    .get("input")
+    .setValue(true);
+  const manual = t("pluginManagement.enableWithoutAI");
+  expect(wrapper.text()).not.toContain(manual);
+  await wrapper
+    .findAll("label")
+    .find((label) => label.text() === "converter")!
+    .get("input")
+    .setValue(false);
+  expect(wrapper.text()).toContain(manual);
+});
+
+it("offers local packages without a selection but never opts in to unchecked changes", async () => {
+  const { wrapper, applySetup } = fixture(
+    [plugin("unconfirmed", { offer: { revision: "new", suggested: false } })],
+    true,
+    false,
+  );
+  await flushPromises();
+  expect(wrapper.get('[role="group"] input').element).toHaveProperty(
+    "checked",
+    false,
+  );
+  expect(applySetup).not.toHaveBeenCalled();
+});
+
+it("does not automatically enable a suggested legacy revision even with trust", async () => {
+  const p = older("incomplete");
+  p.offer!.suggested = true;
+  const { wrapper, applySetup, develop } = fixture([p], true, false);
+  await flushPromises();
+  expect(wrapper.find("dialog").exists()).toBe(true);
+  await wrapper.get("dialog").trigger("cancel");
+  await flushPromises();
+  expect(applySetup).toHaveBeenCalledExactlyOnceWith([], false, undefined, [
+    {
+      pluginId: "incomplete",
+      incarnation: "inc-incomplete",
+      revision: "incomplete",
+    },
+  ]);
+  expect(develop).not.toHaveBeenCalled();
+});
 
 it("uses one development assignment for local prerequisites and platform changes only on request", async () => {
   const { wrapper, applySetup, develop } = fixture([

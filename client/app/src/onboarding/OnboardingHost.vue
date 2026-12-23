@@ -26,6 +26,7 @@ import { workspaceSession } from "../files/sessions";
 import RenderedFile from "../files/RenderedFile.vue";
 import { prepareSceneAudio } from "./scene-audio";
 import { onboardingSession } from "./session";
+import { checkModelAccess } from "./model-check";
 import {
   checkSetupAccess,
   startSetupConversation,
@@ -56,13 +57,14 @@ const props = defineProps<{
   workspaceName: string;
   initialFrom?: number;
   resumeAccess?: boolean;
-  flow?: "firstDay" | "legacy";
+  flow?: "firstDay" | "legacy" | "device";
   notice?: unknown;
   inert?: boolean;
 }>();
 const emit = defineEmits<{
   enter: [record: OnboardingRecord, firstEntry: boolean];
   "enter-first-day": [firstEntry: boolean];
+  "device-done": [scope: string];
   "create-workspace": [];
   "workspace-updated": [scope: string];
   "dismiss-notice": [];
@@ -162,6 +164,7 @@ async function saveWorkspace(
 }
 
 const access = computed(() => {
+  if (props.flow === "device") return true;
   if (props.flow === "legacy") return false;
   if (props.flow === "firstDay") {
     const stage = firstDay.snapshot.value?.record?.stage;
@@ -232,6 +235,13 @@ let attempt: AbortController | undefined;
 let operation: Promise<void> | undefined;
 
 async function initialize() {
+  if (props.flow === "device") {
+    status.value = await getStatus(props.scope);
+    if (!alive) return;
+    ready.value = true;
+    if (connected.value) emit("device-done", props.scope);
+    return;
+  }
   workspaceUi(props.scope);
   await session.load();
   if (!alive) return;
@@ -283,6 +293,13 @@ async function selectSetupModel(model: string | null) {
     modelSaving.value = false;
   }
 }
+async function verifyAccess(signal: AbortSignal) {
+  status.value = await getStatus(props.scope);
+  signal.throwIfAborted();
+  if (!connected.value) throw new Error("onboarding.accessRequired");
+  if (props.flow === "device") await checkModelAccess(props.scope, signal);
+  else await checkSetupAccess(props.scope, signal);
+}
 async function perform(
   action:
     | "start"
@@ -318,6 +335,15 @@ async function perform(
     if (!ready.value) await initialize();
     return;
   }
+  if (props.flow === "device") {
+    if (action !== "access") return;
+    await verifyAccess(signal);
+    if (alive && !signal.aborted) {
+      accessCheck.value = "success";
+      emit("device-done", props.scope);
+    }
+    return;
+  }
   await session.flush();
   signal.throwIfAborted();
   const record = state.record;
@@ -329,10 +355,7 @@ async function perform(
     return;
   }
   if (action === "access") {
-    status.value = await getStatus(props.scope);
-    signal.throwIfAborted();
-    if (!connected.value) throw new Error("onboarding.accessRequired");
-    await checkSetupAccess(props.scope, signal);
+    await verifyAccess(signal);
     signal.throwIfAborted();
     if (props.flow === "firstDay") {
       await firstDay.update({ type: "verified" });
@@ -463,6 +486,7 @@ async function cancelAndWait() {
   await flush();
 }
 async function flush() {
+  if (props.flow === "device") return;
   if (props.flow === "firstDay") await firstDay.flush();
   else await session.flush();
 }
@@ -551,9 +575,9 @@ defineExpose({ cancelAndWait, flush });
 </script>
 <template>
   <SetupFrame
-    v-if="!ready || state.loading || !state.record"
+    v-if="!ready || (flow !== 'device' && (state.loading || !state.record))"
     :inert="inert || undefined"
-    :step="flow === 'legacy' ? undefined : 1"
+    :step="flow === 'legacy' || flow === 'device' ? undefined : 1"
     :first-day="flow === 'firstDay'"
     :initial-from="initialFrom"
     :blocked="!!(error || state.error)"
@@ -574,6 +598,12 @@ defineExpose({ cancelAndWait, flush });
       t("onboarding.retry")
     }}</SituateButton>
     <template v-if="error || state.error">
+      <SituateButton
+        v-if="flow === 'device'"
+        variant="secondary"
+        @click="emit('device-done', scope)"
+        >{{ t("onboarding.device.skip") }}</SituateButton
+      >
       <SituateButton variant="secondary" @click="emit('workspaces')">{{
         t("errorRecovery.workspaces")
       }}</SituateButton>
@@ -606,6 +636,7 @@ defineExpose({ cancelAndWait, flush });
     :workspace-path="workspacePath"
     :workspace-name="workspaceName"
     :first-day-stage="firstDayStage"
+    :device-setup="flow === 'device'"
     :initial-from="initialFrom"
     :busy="busy"
     :connected="connected"
@@ -685,6 +716,8 @@ defineExpose({ cancelAndWait, flush });
         :workspace-name="workspaceName"
         required
         embedded
+        :device-setup="flow === 'device' && !changingConnection"
+        @skip="emit('device-done', scope)"
         @back="backFromAccess"
         @connected="
           returningToAccess = false;
@@ -744,6 +777,13 @@ defineExpose({ cancelAndWait, flush });
       </template>
     </template>
     <template #access-actions>
+      <SituateButton
+        v-if="flow === 'device'"
+        variant="secondary"
+        :disabled="busy || modelSaving"
+        @click="emit('device-done', scope)"
+        >{{ t("onboarding.device.skip") }}</SituateButton
+      >
       <SituateButton
         v-if="flow === 'firstDay'"
         variant="ghost"
