@@ -56,7 +56,7 @@ async function review(
               return {
                 kind: "offers",
                 deviceNames: {
-                  [requesters[0]]: "desk.example.test",
+                  [requesters[0]]: "iPhone · 7K3M",
                   [requesters[1]]: "garden-mac.local",
                 },
                 offers: hasOffers
@@ -303,7 +303,7 @@ for (const matches of [true, false]) {
     if (!matches) await page.setViewportSize({ width: 540, height: 680 });
     await review(page, true);
     await expect(
-      button(page, "Review request from desk.example.test"),
+      button(page, "Review request from iPhone · 7K3M"),
     ).toBeVisible();
     await button(page, "Review request from garden-mac.local").click();
     const dialog = page.getByRole("dialog", { name: "Approve device access" });

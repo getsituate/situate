@@ -551,10 +551,16 @@ fn check_login_coordination(app: &tauri::AppHandle, location: &Location) -> Resu
         .map_err(|_| "Pending AI sign-in blocked workspace file access".to_owned())?
 }
 
-fn check_sync_keychain(account: &str) -> Result<(), String> {
+fn check_sync_device(account: &str) -> Result<(), String> {
     use crate::device_secret::{Error, Store};
     use security_framework::item::{ItemClass, ItemSearchOptions};
 
+    if !matches!(
+        crate::sync_account::records::labels::hostname().as_deref(),
+        Some("iPhone" | "iPad")
+    ) {
+        return Err("sync-device-name".into());
+    }
     const SERVICE: &str = "dev.situate.smoke.sync";
     let vault = Store::new(SERVICE, "Sync smoke");
     if vault.get(account) != Err(Error::Missing) {
@@ -605,7 +611,7 @@ pub(crate) async fn mobile_smoke_prepare(
         crate::workspaces::with_current(&app, window.label(), &scope, |location| {
             let root = owned_workspace(&app, location, &workspace_name(run))?;
             verify_migration(&root, &Storage::open(&root, &scope)?)?;
-            check_sync_keychain(&run.id)?;
+            check_sync_device(&run.id)?;
             // The migration fixture retains opaque legacy chat fields that cannot be exported.
             situate_core::sync_portable_plugins::capture_portable(&root)
                 .map_err(|_| "sync-capture")?;
@@ -715,6 +721,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "workspace-create"
             | "workspace-open"
             | "workspace-prepare"
+            | "sync-device-name"
             | "sync-key-create"
             | "sync-key-update"
             | "sync-key-attributes"

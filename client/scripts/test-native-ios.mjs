@@ -992,6 +992,7 @@ export function nativeFailureStage(stage) {
     "workspace-create",
     "workspace-open",
     "workspace-prepare",
+    "sync-device-name",
     "sync-key-create",
     "sync-key-update",
     "sync-key-attributes",

@@ -30,8 +30,8 @@ Situate verschlüsselt den synchronisierten Arbeitsbereich so, dass der Synchron
 Lass den Arbeitsbereich auf dem ersten Gerät geöffnet, wenn du dort die Freigabe erteilen willst.
 
 . Aktiviere den Pilotbetrieb auf deinem zweiten Gerät. Wähle in der Arbeitsbereichsauswahl *Synchronisierten Arbeitsbereich herunterladen*, nutze dasselbe Situate-Konto und wähle den Arbeitsbereich anhand des Namens vom ersten Gerät aus.
-. Wenn das zweite Gerät noch keinen Zugriff hat, wähle den Hostnamen des ersten Geräts und dann *Anfrage senden*. Stattdessen kannst du *Wiederherstellungsschlüssel verwenden* wählen und den Arbeitsbereich mit deinem gespeicherten Schlüssel entsperren.
-. Öffne auf dem ersten Gerät *Einstellungen → Synchronisierung*. Wähle unter *Weiteres Gerät verbinden* die Aktion *Geräteanfragen prüfen*. Wähle *Anfrage prüfen* neben dem Hostnamen des zweiten Geräts.
+. Wenn das zweite Gerät noch keinen Zugriff hat, wähle den Namen des ersten Geräts und dann *Anfrage senden*. Stattdessen kannst du *Wiederherstellungsschlüssel verwenden* wählen und den Arbeitsbereich mit deinem gespeicherten Schlüssel entsperren.
+. Öffne auf dem ersten Gerät *Einstellungen → Synchronisierung*. Wähle unter *Weiteres Gerät verbinden* die Aktion *Geräteanfragen prüfen*. Wähle *Anfrage prüfen* neben dem Namen des zweiten Geräts.
 . Vergleiche den Bestätigungscode auf beiden Geräten. Nur wenn die Codes übereinstimmen, wähle auf dem zweiten Gerät *Codes stimmen überein* und auf dem ersten *Bestätigen: Codes stimmen überein*. Wenn die Codes nicht übereinstimmen, wähle *Codes stimmen nicht überein* oder *Ablehnen*. Der Bestätigungscode gilt nur für diese Anfrage. Er ist weder der Anmeldecode aus der E-Mail noch der Wiederherstellungsschlüssel.
 . Wähle auf dem zweiten Gerät einen Speicherort für den neuen Arbeitsbereichsordner und dann *Herunterladen und öffnen*. Prüfe nach dem Öffnen, ob eine Notiz oder Datei vorhanden ist, die bereits synchronisiert wurde. Der Download überschreibt keine vorhandenen Arbeitsbereichsordner.
 

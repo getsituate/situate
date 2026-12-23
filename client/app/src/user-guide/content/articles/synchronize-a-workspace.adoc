@@ -30,8 +30,8 @@ Situate encrypts the synced workspace so the sync service can’t read or unlock
 Keep the workspace open on the first device if you’ll use it to approve the second.
 
 . Enable the pilot on your second device. In the workspace chooser, choose *Bring a workspace from sync*, use the same Situate account, and select the workspace by the name shown on the first device.
-. If the second device needs access, choose the first device by its hostname and select *Send device request*. You can instead choose *Use recovery key* and unlock the workspace with its saved key.
-. On the first device, open *Settings → Synchronization*. Under *Connect another device*, choose *Review device requests*. Choose *Review request* beside the second device’s hostname.
+. If the second device needs access, choose the first device by name and select *Send device request*. You can instead choose *Use recovery key* and unlock the workspace with its saved key.
+. On the first device, open *Settings → Synchronization*. Under *Connect another device*, choose *Review device requests*. Choose *Review request* beside the second device’s name.
 . Compare the verification code shown on both devices. Only if the codes match, select *Codes match* on the second device and *Approve: codes match* on the first. If they differ, select *Codes don’t match* or *Decline*. The verification code is for this request, not the email sign-in code or the recovery key.
 . On the second device, choose where to save the new workspace folder and select *Download and open*. When it opens, check for a note or file you know has already synced. The download does not overwrite your existing workspace folders.
 

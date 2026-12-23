@@ -374,6 +374,8 @@ pub fn run() {
             }
             #[cfg(not(ios_shell_device_smoke))]
             {
+                #[cfg(target_os = "ios")]
+                sync_account::records::labels::capture_device_family();
                 analytics::setup(app.handle());
                 diagnostics::setup(app.handle());
                 document_thumbnails::setup(app.handle());
