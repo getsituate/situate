@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "id": "hosted-sync-pilot",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "hosted-sync-pilot",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Sync a workspace across Macs",
+          "paragraphs": [
+            "In the workspace chooser, open Application actions → Experimental Features to enable the synchronization pilot. Then choose Settings → Synchronization in the workspace you want to sync.",
+            "Keep a separate backup and save your recovery key. During the pilot, online copies may be reset or deleted."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "hosted-sync-pilot",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Einen Arbeitsbereich auf mehreren Macs synchronisieren",
+          "paragraphs": [
+            "Aktiviere die Synchronisierung in der Arbeitsbereichsauswahl unter App-Aktionen → Experimentelle Funktionen. Öffne dann im gewünschten Arbeitsbereich Einstellungen → Synchronisierung.",
+            "Lege eine separate Sicherung an und bewahre deinen Wiederherstellungsschlüssel auf. Während des Pilotbetriebs können Online-Kopien zurückgesetzt oder gelöscht werden."
+          ]
+        }
+      ]
+    }
+  }
+}

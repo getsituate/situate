@@ -17,7 +17,7 @@ Situate encrypts the synced workspace so the sync service can’t read or unlock
 [[turn-on-sync]]
 == Turn on sync
 
-. In the workspace chooser on your Mac, open *Application actions → Experimental Features* and select *Enable on this device*. You’ll need an email address eligible for the pilot and access to its inbox. Enabling the pilot or signing in doesn’t upload anything from your workspace.
+. In the workspace chooser on your Mac, open *Application actions → Experimental Features* and select *Enable on this device*. You’ll need access to the inbox for your sign-in email address. Enabling the pilot or signing in doesn’t upload anything from your workspace.
 . Open the workspace you want to sync. Go to *Settings → Synchronization* and select *Set up synchronization*. Choose your Situate account or sign in if prompted. If you receive a sign-in code by email, enter it in Situate and confirm account creation if asked.
 . Save the workspace’s xref:#recovery-key[recovery key] outside the workspace. Select *I saved this recovery key*, then *Start upload*.
 . Keep the workspace open and online. You can keep working during the upload. Once you see *First upload complete*, you can open the workspace on another Mac. Newer edits may still be waiting to sync. For an interrupted first upload, reopen the workspace and use *Continue setup* and then *Resume upload* when offered.

@@ -49,6 +49,9 @@ pub(super) async fn dispatch<R: tauri::Runtime>(
     let session = workspaces::with_authorized_control(&app, window, &authorization, || {
         sessions.select(scope)
     })?;
+    if !crate::sync_pilot::preference(&data, None).map_err(|_| FAILED)? {
+        return Err(FAILED.into());
+    }
     let mut slot = session
         .restart
         .try_lock()

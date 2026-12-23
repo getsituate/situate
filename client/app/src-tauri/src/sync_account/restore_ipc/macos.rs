@@ -65,6 +65,9 @@ pub(super) async fn restore(
     let client = client.ok_or(UNAVAILABLE)?;
     let service = client.http.service_namespace();
     let data = app.path().app_local_data_dir().map_err(|_| FAILED)?;
+    if !crate::sync_pilot::preference(&data, None).map_err(|_| FAILED)? {
+        return Err(UNAVAILABLE.into());
+    }
     match request {
         Action::Availability => unreachable!(),
         Action::Catalog {

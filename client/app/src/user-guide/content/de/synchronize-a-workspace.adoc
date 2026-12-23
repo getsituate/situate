@@ -17,7 +17,7 @@ Situate verschlüsselt den synchronisierten Arbeitsbereich so, dass der Synchron
 [[turn-on-sync]]
 == Synchronisierung einschalten
 
-. Öffne in der Arbeitsbereichsauswahl *App-Aktionen → Experimentelle Funktionen* und wähle *Auf diesem Gerät aktivieren*. Du brauchst eine für den Pilotbetrieb zugelassene E-Mail-Adresse und Zugriff auf ihr Postfach. Allein durch die Aktivierung oder Anmeldung wird nichts aus deinem Arbeitsbereich hochgeladen.
+. Öffne in der Arbeitsbereichsauswahl *App-Aktionen → Experimentelle Funktionen* und wähle *Auf diesem Gerät aktivieren*. Du brauchst Zugriff auf das Postfach der E-Mail-Adresse, mit der du dich anmeldest. Allein durch die Aktivierung oder Anmeldung wird nichts aus deinem Arbeitsbereich hochgeladen.
 . Öffne den Arbeitsbereich, den du synchronisieren möchtest. Wähle unter *Einstellungen → Synchronisierung* die Aktion *Synchronisierung einrichten*. Wähle dein Situate-Konto oder melde dich an, wenn Situate dich dazu auffordert. Falls du einen Anmeldecode per E-Mail erhältst, gib ihn in Situate ein und bestätige bei Bedarf die Kontoerstellung.
 . Bewahre den xref:#recovery-key[Wiederherstellungsschlüssel] außerhalb des Arbeitsbereichs auf. Wähle *Ich habe diesen Wiederherstellungsschlüssel gespeichert* und dann *Upload starten*.
 . Lass den Arbeitsbereich geöffnet und den Mac online. Während des Uploads kannst du weiterarbeiten. Sobald *Erster Upload abgeschlossen* angezeigt wird, kannst du den Arbeitsbereich auf einem anderen Mac öffnen. Neuere Änderungen können noch ausstehen. Wurde der erste Upload unterbrochen, öffne den Arbeitsbereich erneut und wähle *Einrichtung fortsetzen* und dann *Upload fortsetzen*, sobald die Aktionen verfügbar sind.

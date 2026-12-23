@@ -216,6 +216,14 @@ impl From<Reason> for Failure {
     }
 }
 
+// Release build paths change between versions. Test checkouts must keep separate Keychain entries.
+#[cfg(desktop)]
+const CREDENTIAL_SCOPE: &[u8] = if cfg!(hosted_sync) {
+    b"com.getsituate.app.sync.v1"
+} else {
+    env!("CARGO_MANIFEST_DIR").as_bytes()
+};
+
 pub(crate) struct Service {
     #[cfg(desktop)]
     client: Option<std::sync::Arc<client::Client>>,
@@ -236,12 +244,8 @@ impl Service {
     #[cfg(desktop)]
     pub(crate) fn from_local_http(http: Option<local_http::LocalHttp>) -> Self {
         Self {
-            client: http.map(|http| {
-                std::sync::Arc::new(client::Client::new(
-                    http,
-                    env!("CARGO_MANIFEST_DIR").as_bytes(),
-                ))
-            }),
+            client: http
+                .map(|http| std::sync::Arc::new(client::Client::new(http, CREDENTIAL_SCOPE))),
         }
     }
 
@@ -387,10 +391,7 @@ pub(crate) async fn sync_account(
             .await
             .map_err(|_| Failure::from(Reason::RequestFailed))?;
         }
-        if matches!(
-            request,
-            Action::ListSessions { .. } | Action::SignOutSession { .. }
-        ) {
+        if !matches!(request, Action::Cancel { .. }) {
             let data = app
                 .path()
                 .app_local_data_dir()

@@ -9,7 +9,7 @@ endif::[]
 [[synchronization-service-deployment]]
 === Situate Backend deployment
 
-Development and packaged clients do not offer synchronization or connect to a backend, even with a saved opt-in. The native macOS synchronization tests use a separate service configuration and isolated profiles. Local workspace migration and Git checkpoints run independently of the service.
+The link:{architecture-repository-root}/client/README.md#macos-sync-pilot[macOS direct release] offers experimental synchronization. Users enable it on each Mac and choose which workspaces to sync. The app binds the HTTPS origin to the deployment namespace at build time. Saved sign-ins survive changes to the build directory. Native smoke tests use separate profiles and a private service configuration. Local history works without the service.
 
 .Local synchronization test topology (default mail delivery)
 image::{architecture-diagrams-root}/local-synchronization-stack.svg["Situate connects to the Rust service over loopback HTTPS. Inside the Compose project, the service uses PostgreSQL on a named volume and sends codes to Mailpit. A browser opens the Mailpit inbox over loopback. PostgreSQL has no published host port."]
@@ -24,7 +24,7 @@ The default stack captures email codes locally without sending them to real inbo
 
 *Hosted design.* <<adr-0032>> places Situate Backend in one Rust container in the existing EU Hetzner environment. Synchronization runs in this deployment unit today; the deferred plugin marketplace is planned for the same unit. Keep the PostgreSQL data outside the service container: it holds accounts, grants, the signed publication catalog, outcomes and ciphertext. Replacing the container must not rewind the database or restore revoked access. The server-copy store and its rollout are separate from website and app-release publication.
 
-Under <<adr-0038>>, the link:{architecture-repository-root}/infrastructure/backend/host/compose.yaml[private Compose project] shares the website VM but not its network or publication volume.
+Hetzner hosts the production backend VM. Under <<adr-0038>>, the link:{architecture-repository-root}/infrastructure/backend/host/compose.yaml[private Compose project] shares that VM with the website but not its network or publication volume.
 
 [cols="1,2,3",options="header"]
 |===
@@ -33,13 +33,16 @@ Under <<adr-0038>>, the link:{architecture-repository-root}/infrastructure/backe
 |Native test profiles |VM → SSH forward → host loopback HTTPS on port 25443 |The client pins the private CA and checks the store namespace. The tunnel account can forward only this port.
 |Gateway |Private Caddy → Rust service |The service checks the gateway peer and source address. Any valid email address can request a code, subject to rate limits.
 |Persistence |Rust service → PostgreSQL 17 |No published database port. The protected backend volume follows the single writer during host replacement.
-|Mail |Rust service → authenticated SMTP relay |Implicit TLS with a configured trust anchor. No plaintext fallback.
+|Verification email |Rust service → Mailgun over authenticated SMTP |Mailgun receives the recipient address and message, including the verification code. The service requires implicit TLS with a configured trust anchor.
 |Deployment |Protected `main` → forced SSH command |A dedicated key authorizes only the deployment receiver. The host checks the target, image and running store under a lock.
+|Host administration |Operator → SSH → serving VM |The link:{architecture-repository-root}/infrastructure/production/immutable/cloud-init.yaml.tmpl[host configuration] grants sudo access to a separate operator account. Neither the deployment key nor the tunnel key grants an operator shell.
 |===
 
 On reboot, only the previously authorized serving VM can resume the same volumes automatically. It checks the website and database before allowing publication. A fenced host or an interrupted transfer requires operator review (<<adr-0040>>).
 
-Under <<adr-0037>>, a host timer streams a nightly PostgreSQL dump through age and uploads the ciphertext to a separate private EU bucket in Hetzner Object Storage. Objects expire after seven days. The decryption identity stays off the host. The link:{architecture-repository-root}/infrastructure/backend/backups.md[backup runbook] covers installation, failure alerts and isolated restore checks.
+*Backup and recovery.* Under <<adr-0037>>, the VM encrypts a nightly PostgreSQL dump with age before uploading it to a separate private EU bucket in Hetzner Object Storage. The lifecycle rule schedules backups to expire after seven days.
+
+The VM needs permission to upload backups, abort multipart uploads and check object metadata. Keep the private age identity outside both the VM and the bucket. To link:{architecture-repository-root}/infrastructure/backend/backups.md#rehearse-recovery[restore a backup], use an isolated recovery host with separate read-only access to the object and the matching age identity.
 
 The <<adr-0035,notification stream>> uses the same HTTPS origin and backend process as the records API. Open streams hold neither a database connection nor a transfer slot. Restarting the process discards listeners, not publications. Clients check the signed log again on reconnect. A second active backend would need a way to share notifications as well as a change to the single-writer deployment.
 
@@ -47,4 +50,4 @@ When delivery is enabled, the link:{architecture-repository-root}/.github/workfl
 Changed inputs trigger an isolated upgrade and rollback rehearsal, publication and deployment by digest without a separate approval.
 The link:{architecture-repository-root}/infrastructure/backend/README.md[backend guide] covers first installation, image provenance and PostgreSQL format checks. To correct a deployed change, merge a fix or revert into `main`. The workflow does not redeploy historical digests. Hosted admission belongs at the service boundary, not in the desktop experimental-feature preference.
 
-*Qualification limits.* The native macOS test can use either the local stack or the private tunnel. Windows synchronization, a deployed external service or pilot, and qualification of a clean release build are not established. Local SMTP delivery and a locally qualified exchange do not establish hosted readiness.
+*Qualification limits.* The native macOS test can use either the local stack or the private tunnel. These tests do not establish Windows synchronization, public availability, successful backup recovery or qualification of a clean release build. Local SMTP delivery and a locally qualified exchange do not establish hosted readiness.
