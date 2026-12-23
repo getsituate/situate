@@ -59,22 +59,24 @@ fn documents_root(location: &Location, documents: &Path) -> io::Result<PathBuf> 
 fn documents_location(path: &Path, documents: &Path) -> Result<Location, String> {
     let invalid = "native.provider.documents.outside";
     let tail = path.strip_prefix(documents).map_err(|_| invalid)?;
-    let relative = tail.to_str().ok_or(invalid)?;
-    if relative
-        .split('/')
-        .any(|part| matches!(part, "" | "." | ".."))
-    {
+    let parts: Vec<_> = tail
+        .to_str()
+        .ok_or(invalid)?
+        .split(std::path::is_separator)
+        .collect();
+    if parts.iter().any(|part| matches!(*part, "" | "." | "..")) {
         return Err(invalid.into());
     }
+    let relative = parts.join("/");
     Ok(Location {
         id: format!("ios-documents:{relative}"),
         kind: "ios-documents".into(),
-        name: relative.rsplit('/').next().ok_or(invalid)?.into(),
+        name: (*parts.last().ok_or(invalid)?).into(),
         display: crate::messages::error(
             "native.provider.documents.path",
             serde_json::json!({"path": relative}),
         ),
-        handle: relative.into(),
+        handle: relative,
     })
 }
 
@@ -87,11 +89,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let documents = base.join("new/Documents");
-        let folder = documents.join("Notes/Garden");
+        let folder = documents.join("Notes").join("Garden");
         std::fs::create_dir_all(&folder).unwrap();
         let old = base.join("old/Documents");
-        let mut location = documents_location(&old.join("Notes/Garden"), &old).unwrap();
+        let mut location = documents_location(&old.join("Notes").join("Garden"), &old).unwrap();
         assert_eq!(location.id, "ios-documents:Notes/Garden");
+        assert_eq!(location.handle, "Notes/Garden");
+        assert_eq!(location.name, "Garden");
         assert_eq!(documents_root(&location, &documents).unwrap(), folder);
         assert!(documents_location(&documents.join("../Library"), &documents).is_err());
         assert!(documents_location(&base.join("outside"), &documents).is_err());
