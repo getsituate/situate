@@ -45,7 +45,7 @@ struct Stream {
     end: JoinHandle<End>,
 }
 
-async fn open() -> Stream {
+async fn server() -> (Arc<Client>, TcpListener, TlsAcceptor) {
     let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
@@ -63,25 +63,17 @@ async fn open() -> Stream {
         Some(&"01".repeat(32)),
     )
     .unwrap();
-    let data = Arc::new(tempfile::tempdir().unwrap());
-    let client = Arc::new(Client::new(http, b"events"));
-    let (send, hints) = mpsc::unbounded_channel();
-    let end = tokio::spawn({
-        let client = client.clone();
-        let data = data.clone();
-        async move {
-            let records = client
-                .records_by_locator(data.path(), Arc::new(TestVault), [1; 32])
-                .unwrap();
-            records.listen(|| send.send(()).unwrap()).await
-        }
-    });
-    let peer = timeout(Duration::from_secs(5), async {
+    (
+        Arc::new(Client::new(http, b"events")),
+        listener,
+        TlsAcceptor::from(Arc::new(server)),
+    )
+}
+
+async fn accept(listener: &TcpListener, acceptor: &TlsAcceptor) -> TlsStream<TcpStream> {
+    timeout(Duration::from_secs(5), async {
         let (socket, _) = listener.accept().await.unwrap();
-        let tls = TlsAcceptor::from(Arc::new(server))
-            .accept(socket)
-            .await
-            .unwrap();
+        let tls = acceptor.accept(socket).await.unwrap();
         let mut reader = BufReader::new(tls);
         let mut lines = Vec::new();
         loop {
@@ -99,7 +91,74 @@ async fn open() -> Stream {
         reader.into_inner()
     })
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn two_workspaces_share_one_authenticated_listener_across_reconnects() {
+    let (client, listener, acceptor) = server().await;
+    let data = tempfile::tempdir().unwrap();
+    let mut first = None;
+    let mut second = None;
+    for current in [&mut first, &mut second] {
+        client.subscribe(data.path(), [1; 32], Arc::new(TestVault), current);
+    }
+    let (mut first, mut second) = (first.unwrap(), second.unwrap());
+    assert!(first.live.same_channel(&second.live));
+    let mut peer = accept(&listener, &acceptor).await;
+    for connected in [true, false, true] {
+        if connected {
+            peer.write_all(OK).await.unwrap();
+            peer.write_all(b"event: ready\ndata: 1\n\n").await.unwrap();
+        } else {
+            peer.write_all(b"event: reconnect\ndata: 2\n\n")
+                .await
+                .unwrap();
+        }
+        for sub in [&mut first, &mut second] {
+            timeout(Duration::from_secs(3), sub.live.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(sub.connected(), connected);
+        }
+        if !connected {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(3)).await;
+            tokio::time::resume();
+            peer = accept(&listener, &acceptor).await;
+        }
+    }
+    drop(first);
+    peer.write_all(b"event: changed\ndata: 1\n\n")
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(3), second.live.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(second);
+    let result = timeout(Duration::from_secs(3), peer.read(&mut [0]))
+        .await
+        .unwrap();
+    assert!(matches!(result, Ok(0) | Err(_)));
+}
+
+async fn open() -> Stream {
+    let (client, listener, acceptor) = server().await;
+    let data = Arc::new(tempfile::tempdir().unwrap());
+    let (send, hints) = mpsc::unbounded_channel();
+    let end = tokio::spawn({
+        let client = client.clone();
+        let data = data.clone();
+        async move {
+            let records = client
+                .records_by_locator(data.path(), Arc::new(TestVault), [1; 32])
+                .unwrap();
+            records.listen(|| send.send(()).unwrap()).await
+        }
+    });
+    let peer = accept(&listener, &acceptor).await;
     let other = client
         .records_by_locator(data.path(), Arc::new(TestVault), [1; 32])
         .unwrap();

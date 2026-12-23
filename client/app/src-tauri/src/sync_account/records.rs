@@ -221,6 +221,38 @@ impl<'a> Records<'a> {
         Ok((self, owner))
     }
 
+    #[cfg(target_vendor = "apple")]
+    pub(super) async fn selected_binding(&self) -> Result<Digest, RecordError> {
+        self.selected
+            .as_ref()
+            .ok_or(RecordError::InvalidInput)?
+            .lock()
+            .await
+            .as_ref()
+            .map(Admission::bearer_binding)
+            .ok_or(RecordError::SessionExpired)
+    }
+
+    // Only the authenticated member read can confirm access. A different bearer
+    // needs fresh identification even when it belongs to the same account.
+    #[cfg(target_vendor = "apple")]
+    pub(super) async fn poll_member(
+        &self,
+        binding: Digest,
+        request: RecoveryLogRequest,
+    ) -> Result<Option<RecoveryLogPage>, RecordError> {
+        let admission = self.admit(request.scope().service).await?;
+        if admission.bearer_binding() != binding {
+            return Ok(None);
+        }
+        let (_, bytes) = self
+            .post_admitted(admission, request.encode(), false, MAX_RECOVERY_LOG_BYTES)
+            .await?;
+        RecoveryLogPage::decode(request, &bytes, None)
+            .map(Some)
+            .map_err(|_| RecordError::ReadFailed)
+    }
+
     /// Local capture must not keep other account actions from reading their session.
     #[cfg(target_vendor = "apple")]
     pub(super) async fn prepare_unlocked<T, E>(

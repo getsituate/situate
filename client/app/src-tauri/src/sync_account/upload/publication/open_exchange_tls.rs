@@ -13,12 +13,12 @@ use crate::{
         download::open_inventory,
         portable::{PACK_LIMITS, staging_dir},
         reconstruct::git::{GitWorkspace, roots},
-        recovery::{RecoveryTarget, key_handoff},
+        recovery::{RecoveryError, RecoveryTarget, key_handoff},
         setup::{
             binding::OpenLinkedBinding,
             exchange::{
-                Exchange, ExchangeError, OpenSession, TestPoll, create_fixture_binding, exchange,
-                exchange_with_poll, read_integrated,
+                Exchange, ExchangeError, OpenSession, Scan, TestPoll, create_fixture_binding,
+                exchange, exchange_with_poll, read_integrated,
             },
         },
         upload::capture_open_workspace,
@@ -484,13 +484,35 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
         retained(&mut tls, s.scope, &original, true).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    poll.scan = Scan::Local;
+    for _ in 0..7 {
+        assert!(matches!(
+            run(&mut poll).await.unwrap(),
+            Exchange::LocalCurrent
+        ));
+    }
+    poll.scan = Scan::Both;
+    let (result, traffic) = tokio::join!(run(&mut poll), async {
+        let request = RecoveryLogRequest::new(s.scope, Some(pin.entry_hash), 1, None).unwrap();
+        let body = receive_packet(&mut tls).await;
+        assert_eq!(body, request.encode());
+        let reply = RecoveryLogPage {
+            tip: pin.entry_hash,
+            entries: vec![],
+        }
+        .encode(request)
+        .unwrap();
+        release_packet(&mut tls, Some(&reply)).await;
+        (body.len(), reply.len())
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    assert_eq!(traffic, (109, 109));
     let pending = poll.pending.clone();
     assert!(!pending.load(Ordering::Relaxed));
     let local_note = source.root.path().join("Garden.md");
     fs::write(&local_note, "External unobserved write").unwrap();
-    poll.remote_only = true;
+    poll.scan = Scan::Remote;
     let (result, ()) = tokio::join!(run(&mut poll), async {
-        s.identify(&mut tls).await;
         let request = RecoveryLogRequest::new(s.scope, Some(pin.entry_hash), 1, None).unwrap();
         let page = RecoveryLogPage {
             tip: pin.entry_hash,
@@ -505,6 +527,59 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
     });
     assert!(matches!(result.unwrap(), Exchange::RemoteCurrent));
     fs::write(&local_note, "Keep this note").unwrap();
+    let request = RecoveryLogRequest::new(s.scope, Some(pin.entry_hash), 1, None).unwrap();
+    let bearer = format!(
+        "{}:bearer",
+        client.account_scope(&canonical_email(ADDRESS).unwrap())
+    );
+    vault.write(&bearer, &[0xcd; 32]).unwrap();
+    let records = client.records(data, vault.clone(), ADDRESS).unwrap();
+    let previous = Sha256::digest("ab".repeat(32)).into();
+    assert!(
+        records
+            .poll_member(previous, request)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    vault.write(&bearer, &[0xab; 32]).unwrap();
+    let probe = request.encode();
+    let (result, ()) = tokio::join!(
+        run(&mut poll),
+        reply(
+            &mut tls,
+            &probe,
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+        )
+    );
+    assert!(matches!(
+        result,
+        Err(ExchangeError::AccessUnknown(RecordError::Rejected(
+            reqwest::StatusCode::FORBIDDEN
+        )))
+    ));
+    let (result, ()) = tokio::join!(
+        run(&mut poll),
+        reply(
+            &mut tls,
+            &probe,
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"
+        )
+    );
+    assert!(matches!(
+        result,
+        Err(ExchangeError::Recovery(RecoveryError::Transport(
+            RecordError::Rejected(reqwest::StatusCode::UNAUTHORIZED)
+        )))
+    ));
+    assert!(matches!(
+        run(&mut poll).await,
+        Err(ExchangeError::Recovery(RecoveryError::Transport(
+            RecordError::SessionExpired
+        )))
+    ));
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    poll.scan = Scan::Both;
     let mut subsequent: Vec<SignedEntry> = Vec::new();
     for nonce in [20, 30] {
         fs::remove_dir_all(data.join("sync-ciphertext-cache-v1")).unwrap();
@@ -518,7 +593,6 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
         subsequent.push(entry.clone());
         let tail = subsequent.iter().collect::<Vec<_>>();
         let (result, ()) = tokio::join!(run(&mut poll), async {
-            s.identify(&mut tls).await;
             if nonce == 20 {
                 let request = RecoveryLogRequest::new(s.scope, Some(hash), 1, None).unwrap();
                 let page = RecoveryLogPage {
@@ -532,7 +606,12 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
                 )
                 .await;
             }
-            send_publication_log(&mut tls, &s, &tail).await;
+            s.identify(&mut tls).await;
+            if nonce == 20 {
+                anchored_log(&mut tls, s.scope, hash, vec![(entry.clone(), None)]).await;
+            } else {
+                send_publication_log(&mut tls, &s, &tail).await;
+            }
             let mut payloads = Vec::new();
             if nonce == 20 {
                 payloads.push(original[0].clone());
@@ -564,7 +643,7 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
                 .revision,
             [nonce; 32]
         );
-        poll.remote_only = false;
+        poll.scan = Scan::Full;
     }
     assert_eq!(fs::read(&local_note).unwrap(), b"Keep this note");
     tls.stop().await;
@@ -702,9 +781,6 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     std::fs::write(checkout.path().join(".git"), b"gitdir: worktree-metadata\n").unwrap();
     let mut source = Source::new();
     source.data = tempfile::tempdir_in(checkout.path()).unwrap();
-    let remote = Source::with_edits(|store| {
-        store.create_text("Remote.md", "Remote only").unwrap();
-    });
     let mut chain = GitChain::new(&s);
     let (first, original) = chain.capture(&s, &source, 10);
     s.prefix = Some(first.clone());
@@ -769,21 +845,14 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
     let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
-        s.send_log(&mut tls, None).await;
-        retained(&mut tls, s.scope, &original, false).await;
-    });
-    assert!(matches!(result.unwrap(), Exchange::Unchanged));
-    let (result, ()) = tokio::join!(run(false, &mut poll), async {
-        s.identify(&mut tls).await;
         anchored_log(&mut tls, s.scope, pin.entry_hash, vec![]).await;
-        retained(&mut tls, s.scope, &original, false).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    poll.scan = Scan::Local;
     poll.account_locator = [7; 32];
     let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, None).await;
-        retained(&mut tls, s.scope, &original, false).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
     let storage = Storage::open(Path::new(&location.handle), &location.id).unwrap();
@@ -846,13 +915,11 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
         anchored_log(&mut tls, s.scope, committed.hash(&s.scope), vec![]).await;
-        retained(&mut tls, s.scope, &uploaded, false).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
     // The local receipt must still allow a log-only poll after journal recovery.
-    poll.remote_only = true;
+    poll.scan = Scan::Remote;
     let (result, ()) = tokio::join!(run(false, &mut poll), async {
-        s.identify(&mut tls).await;
         let tip = committed.hash(&s.scope);
         let request = RecoveryLogRequest::new(s.scope, Some(tip), 1, None).unwrap();
         let page = RecoveryLogPage {
@@ -867,7 +934,16 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         .await;
     });
     assert!(matches!(result.unwrap(), Exchange::RemoteCurrent));
-    poll.remote_only = false;
+    poll.scan = Scan::Full;
+    let remote = source.copy_with_edits(|store| {
+        store.create_text("Remote.md", "Remote only").unwrap();
+    });
+    let remote_root = remote.root.path().canonicalize().unwrap();
+    Storage::open(&remote_root, &location.id)
+        .unwrap()
+        .create_conversation("later", "Concurrent remote edit")
+        .unwrap();
+    checkpoint_workspace(&remote, &remote_root);
     storage
         .create_conversation("later", "Keep this local edit")
         .unwrap();
@@ -1171,7 +1247,6 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
     let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&next)).await;
-        retained(&mut tls, s.scope, &appended, false).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
 
@@ -1293,7 +1368,7 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
             let count = if first_read {
                 head.payload().len() + 1
             } else {
-                1
+                0
             };
             let mut seen = std::collections::BTreeSet::new();
             for _ in 0..count {
