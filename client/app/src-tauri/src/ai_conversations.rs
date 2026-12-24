@@ -854,7 +854,9 @@ impl Host for NativeHost {
         let mut state = self.state.lock().map_err(|_| NETWORK_ERROR)?;
         let captured = state.captured.as_mut().ok_or(NETWORK_ERROR)?;
         if is_prepared_run(&captured.run_id) {
-            tools.retain(|tool| tool["name"] != START_CHAT);
+            tools.retain(|tool| {
+                tool["name"] != START_CHAT && tool["name"] != "start_plugin_development"
+            });
         }
         captured.development = development;
         state.tools = tools;

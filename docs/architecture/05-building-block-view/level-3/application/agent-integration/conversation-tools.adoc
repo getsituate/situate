@@ -10,7 +10,7 @@ A conversation can switch between *normal chat* and *plugin development* without
 Development adds assignment-specific instructions, not a separate workspace or a restriction to one plugin.
 The conversation retains its assignment and origin when it returns to normal chat. Conversation metadata stores the paused mode separately from the assignment, so earlier clients that ignore the mode can still read and retain the assignment.
 Under the same workspace, device capabilities and recovery state, both modes have the same workspace writes, navigation, available shell access and eligible plugin tools, as required by link:{architecture-repository-root}/requirements/data/requirements/REQ-0001-create-integrations.md[REQ-0001], AC-32.
-Development-specific authoring tools and normal-chat handoff differ as shown below.
+Both modes can start separate chats. Automatically submitted runs cannot start further chats through `start_chat` or `start_plugin_development`.
 
 The matrix assumes a writable native macOS workspace with history and conversation storage, outside guided onboarding.
 *Yes* means registered for that conversation mode under those conditions, not guaranteed to execute successfully.
@@ -65,6 +65,9 @@ The matrix assumes a writable native macOS workspace with history and conversati
 |`reveal_content`
 |Reveal content in a registered view, optionally at a retained revision, when the user requests navigation.
 |Yes |Yes
+|`start_chat`
+|Start a separate normal chat with a self-contained prompt at the user's request.
+|Yes |Yes
 |`open_conversation`
 |Show an existing conversation without creating one, sending input or starting work, when the user requests navigation.
 |Yes |Yes
@@ -79,7 +82,7 @@ The matrix assumes a writable native macOS workspace with history and conversati
 |Yes |No
 |`start_plugin_development`
 |Start an assignment in a separate retained development conversation. A failed handoff retains that conversation; do not retry creation to resume it.
-|Yes |No
+|Yes |Yes
 |`inspect_plugin_changes`
 |Inspect a retained plugin activation publication outcome without retrying or resuming work.
 |No |Yes

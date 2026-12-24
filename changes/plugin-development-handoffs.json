@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-development-handoffs",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-development-handoffs",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Start separate chats for plugin changes",
+          "paragraphs": [
+            "You can now ask a plugin development chat to start another development chat. For example, when setting up plugins on a new device, you can request a separate chat for each plugin that needs changes."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-development-handoffs",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Eigene Chats für Plugin-Anpassungen starten",
+          "paragraphs": [
+            "Du kannst jetzt aus einem Entwicklungschat heraus weitere Entwicklungschats starten lassen. So kannst du beim Einrichten eines neuen Geräts für jedes Plugin, das Anpassungen braucht, einen eigenen Chat anfordern."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -165,6 +165,7 @@ fn definitions_follow_conversation_development_mode() {
             "inspect_plugin",
             "read_plugin_design",
             "read_plugin_development",
+            "start_plugin_development",
             "check_plugin_changes",
             "activate_plugin_changes",
             "inspect_plugin_changes"

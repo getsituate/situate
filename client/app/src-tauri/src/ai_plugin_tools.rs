@@ -340,26 +340,25 @@ fn registrations(
             &["resource"],
         ),
     ));
-    if development.is_none() {
-        if Development::supports_conversation_id(conversation) {
-            tools.push(definition(
-                AuthoringTool::Enter,
-                "Switch this chat to persistent development mode to investigate a reported plugin defect or fulfill an explicit request to build or change a plugin, function or reusable workflow. Keep one-time tasks, discussion and personal working instructions in ordinary chat. For a requested separate assignment use start_plugin_development.",
-                object(json!({}), &[]),
-            ));
-        }
-        let mut properties = json!({"pluginId":text(64),"assignment":text(16384),"context":{"type":"string","maxLength":65536}});
-        let mut description = "Start a requested plugin assignment in a separate chat for a handoff, guided setup or when this chat cannot enter development. Otherwise prefer enter_plugin_development. Pass only needed context, excluding credentials and unrelated personal content. On handoff failure inspect conversation.id rather than creating another chat.".to_owned();
-        if layout_available {
-            properties["placement"] = crate::ai_chat_placement::schema();
-            description.push_str(" Use placement to open the new chat, or omit it to keep the current view. With placement, opened and started are reported separately; a placementError does not undo submission.");
-        }
+    if development.is_none() && Development::supports_conversation_id(conversation) {
         tools.push(definition(
-            AuthoringTool::Start,
-            &description,
-            object(properties, &["assignment"]),
+            AuthoringTool::Enter,
+            "Switch this chat to persistent development mode to investigate a reported plugin defect or fulfill an explicit request to build or change a plugin, function or reusable workflow. Keep one-time tasks, discussion and personal working instructions in ordinary chat. For a requested separate assignment use start_plugin_development.",
+            object(json!({}), &[]),
         ));
-    } else {
+    }
+    let mut properties = json!({"pluginId":text(64),"assignment":text(16384),"context":{"type":"string","maxLength":65536}});
+    let mut description = "Start a requested plugin assignment in a separate chat when the user asks for one, during guided setup or when this chat cannot enter development. Otherwise keep the work in this chat. Pass only needed context, excluding credentials and unrelated personal content. On handoff failure inspect conversation.id rather than creating another chat.".to_owned();
+    if layout_available {
+        properties["placement"] = crate::ai_chat_placement::schema();
+        description.push_str(" Use placement to open the new chat, or omit it to keep the current view. With placement, opened and started are reported separately; a placementError does not undo submission.");
+    }
+    tools.push(definition(
+        AuthoringTool::Start,
+        &description,
+        object(properties, &["assignment"]),
+    ));
+    if development.is_some() {
         let inspect = &mut tools[0].definition;
         inspect.description = "Inspect local plugins: list, files, read (path) or validate. Validation is structural only. Development also supports create (new pluginId), mkdir/remove (path), rename (path and destination), and capture (record external source changes as uncertain observations). Paths are relative to the plugin's code folder. Use ordinary read/write/edit and history tools at .situate/plugins/<pluginId>/code/ for file contents. Source changes do not activate code. After verifying deviceSetup, configureDevice saves non-secret string settings on this device only. Supply pluginId, incarnation and revision from capture and the full settings object. This does not activate code. Credentials and runtime data are not exposed.".into();
         #[cfg(target_os = "macos")]

@@ -135,6 +135,17 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
     return value.revision;
   };
   const step = outputs.length;
+  if (
+    kind === "main" &&
+    ["handoff-development", "handoff-chat", "handoff-plugin"].includes(
+      scenario,
+    ) &&
+    body.tools?.some(
+      (tool) =>
+        tool.name === "start_chat" || tool.name === "start_plugin_development",
+    )
+  )
+    throw new Error("fixture_recursive_chat_handoff");
   let item;
   if (kind === "main" && prompt.includes("[e2e:final-artifact-method]")) {
     if (step === 0) {
@@ -270,7 +281,8 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
     if (
       !names.includes("check_plugin_changes") ||
       !names.includes("activate_plugin_changes") ||
-      !names.includes("start_chat")
+      !names.includes("start_chat") ||
+      !names.includes("start_plugin_development")
     )
       throw new Error("fixture_device_setup_tools");
     if (step === 0 || step === 5) {
