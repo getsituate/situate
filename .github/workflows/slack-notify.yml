@@ -59,16 +59,27 @@ jobs:
                 jobs=$(gh api --paginate --slurp \
                   "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" |
                   jq -r --arg workflow "$WORKFLOW_NAME" '
-                    .[].jobs[]
+                    def unassigned:
+                      (.conclusion == "cancelled" or .conclusion == "failure")
+                      and (.runner_id == 0 or .runner_id == null) and .steps == []
+                      and any(.labels[]; startswith("macos-") or startswith("xcode-"))
+                      and (.id | type == "number");
+                    def failed_only_at($step):
+                      .conclusion == "failure" and [.steps[] | select(.conclusion == "failure") | .name] == [$step];
+                    [.[].jobs[]]
+                    # If a replacement was requested, its outcome supersedes the first allocation failure.
+                    | if any(.[]; .name == "create-retry" and .conclusion != "skipped")
+                      then map(select(.name != "Create GitHub Release")) else . end
+                    | any(.[]; (.name == "Create GitHub Release" or .name == "create-retry") and unassigned) as $no_creator
+                    | .[]
                     | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")
-                    | if ((.conclusion == "cancelled" or .conclusion == "failure")
-                          and (.runner_id == 0 or .runner_id == null) and .steps == []
-                          and any(.labels[]; startswith("macos-")) and (.id | type == "number")) then .id
-                      # The release gate also fails when a required lane never starts.
+                    | if unassigned then .id
+                      # Windows cannot obtain a version until the release Mac reserves it.
+                      elif $workflow == "Release macOS" and $no_creator
+                          and (.name == "Build Windows (x64)" or .name == "Build Windows (arm64)")
+                          and failed_only_at("Run node tools/actions-windows-release.mjs version") then empty
                       elif $workflow == "Release macOS" and .name == "Integrated verification"
-                          and .conclusion == "failure"
-                          and [.steps[] | select(.conclusion == "failure") | .name]
-                            == ["Run python3 tools/pipeline-container.py actions aggregate --workflow create"] then empty
+                          and failed_only_at("Run python3 tools/pipeline-container.py actions aggregate --workflow create") then empty
                       else "other" end') || return 1
                 [[ -n "$jobs" ]] || return 0
                 while IFS= read -r job_id; do

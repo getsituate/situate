@@ -183,7 +183,7 @@ test("every desktop release also builds and uploads the iOS beta on the existing
   const verify = read("verify");
   const cd = read("release-macos");
   const create = job(cd, "create");
-  const [header] = create.split("    steps:\n");
+  const [header] = create.split("    steps: &creator-steps\n");
   assert.match(header, /runs-on: xcode-27\n/);
   assert.match(
     header,
@@ -383,6 +383,12 @@ test("workflows use the shared CLI and pinned actions", () => {
         body.includes("Build unsigned ARM64 installer preview")
       ) {
         assert.match(body, /run: python tools\/pipeline-bootstrap\.py/);
+      } else if (
+        name === "release-macos" &&
+        body.includes("steps: *creator-steps")
+      ) {
+        assert.match(body, /runs-on: xcode-27/);
+        assert.match(body, /environment: macos-release/);
       } else if (body.includes("run: node ")) {
         const python = body.includes("runs-on: windows-2025")
           ? "python"
@@ -775,6 +781,7 @@ test("only signed creation allocates a Mac after integrated verification", () =>
   assert.doesNotMatch(create, /matrix:|source-reuse|lane --workflow create/);
   for (const runner of workflow
     .replace(create, "")
+    .replace(job(workflow, "create-retry"), "")
     .matchAll(/^ {4}runs-on: (.+)$/gm))
     assert.match(runner[1], /^(ubuntu-24\.04|windows-2025|windows-11-arm)$/);
   const evidence = job(workflow, "pr-status");
@@ -788,6 +795,54 @@ test("only signed creation allocates a Mac after integrated verification", () =>
   );
   for (const id of ["windows-build", "create"])
     assert.match(job(workflow, id), /needs\.required\.result == 'success'/);
+});
+
+test("release creation requests another Mac only after a confirmed allocation failure", () => {
+  const workflow = read("release-macos");
+  const create = job(workflow, "create");
+  const gate = job(workflow, "create-runner-check");
+  const retry = job(workflow, "create-retry");
+  assert.match(gate, /needs: create\n/);
+  assert.match(
+    gate,
+    /!cancelled\(\) && github\.ref_protected && needs\.create\.result == 'cancelled' && needs\.create\.outputs\.release_id == ''/,
+  );
+  assert.match(gate, /attempt: \$\{\{ github\.run_attempt \}\}/);
+  assert.match(gate, /actions: read\n +checks: read\n +contents: read/);
+  assert.match(
+    gate,
+    /run: node tools\/actions-windows-release\.mjs check-unassigned-creator/,
+  );
+  assert.doesNotMatch(gate, /: write|secrets\.|environment:|continue-on-error/);
+  const inputs = (body) =>
+    body
+      .match(/needs:\s*\[([^\]]+)\]/)[1]
+      .trim()
+      .split(/,\s*/);
+  assert.deepEqual(inputs(retry), ["create-runner-check", ...inputs(create)]);
+  const condition = create.match(/^ {4}if: .+$/m)[0];
+  assert.equal(
+    retry.match(/^ {4}if: .+$/m)[0],
+    condition.replace(
+      "!cancelled()",
+      "!cancelled() && needs.create-runner-check.result == 'success' && needs.create-runner-check.outputs.attempt == github.run_attempt",
+    ),
+  );
+  for (const [field, anchor] of Object.entries({
+    concurrency: "release-lock",
+    outputs: "creator-outputs",
+    permissions: "creator-permissions",
+    env: "creator-env",
+    steps: "creator-steps",
+  })) {
+    assert.ok(create.includes(`    ${field}: &${anchor}\n`));
+    assert.ok(retry.includes(`    ${field}: *${anchor}\n`));
+  }
+  assert.match(
+    retry,
+    /runs-on: xcode-27\n {4}environment: macos-release\n {4}timeout-minutes: 360/,
+  );
+  assert.doesNotMatch(retry, /continue-on-error|^ {4}name:/m);
 });
 
 test("Verify aggregates native results without signing or uploading test evidence", () => {
@@ -863,14 +918,14 @@ test("macOS release serializes planning through automatic publication and keeps 
     workflow.split("jobs:")[0],
     /^concurrency:\n {2}group: situate-release-create\n {2}cancel-in-progress: false$/m,
   );
-  assert.match(job(workflow, "publish"), /needs: create/);
+  assert.match(job(workflow, "publish"), /needs: \[create, create-retry\]/);
   assert.match(
     job(workflow, "publish"),
-    /if: \$\{\{ !cancelled\(\) && needs\.create\.outputs\.release_id != '' \}\}/,
+    /if: \$\{\{ !cancelled\(\) && \(needs\.create\.outputs\.release_id != '' \|\| needs\.create-retry\.outputs\.release_id != ''\) \}\}/,
   );
   assert.match(
     job(workflow, "publish"),
-    /PIPELINE_RELEASE_ID: \$\{\{ needs\.create\.outputs\.release_id \}\}/,
+    /PIPELINE_RELEASE_ID: \$\{\{ needs\.create\.outputs\.release_id \|\| needs\.create-retry\.outputs\.release_id \}\}/,
   );
   assert.match(
     job(workflow, "create"),
@@ -1063,9 +1118,12 @@ test("automatic publication uses the same protected job as manual recovery", () 
   assert.doesNotMatch(automatic, /^ {4}uses:/m);
   assert.equal(
     automatic
-      .replace(/^ {4}needs: create\n/m, "")
+      .replace(/^ {4}needs: \[create, create-retry\]\n/m, "")
       .replace(/^ {4}if: .+\n/m, "")
-      .replace("needs.create.outputs.release_id", "inputs.release_id"),
+      .replace(
+        "needs.create.outputs.release_id || needs.create-retry.outputs.release_id",
+        "inputs.release_id",
+      ),
     manual
       .replace(/^ {4}if: .+\n/m, "")
       .replace(
@@ -1163,7 +1221,54 @@ test("Slack identifies failed workflows and macOS runner shortages", (t) => {
     message:
       "The job was not acquired by Runner of type hosted even after multiple attempts",
   };
+  const creator = {
+    ...unassigned,
+    name: "Create GitHub Release",
+    labels: ["xcode-27"],
+  };
+  const retry = { ...creator, name: "create-retry" };
+  const windows = ["x64", "arm64"].map((arch) => ({
+    ...failed,
+    name: `Build Windows (${arch})`,
+    labels: ["windows-2025"],
+    steps: [
+      {
+        name: "Run node tools/actions-windows-release.mjs version",
+        conclusion: "failure",
+      },
+    ],
+  }));
   const cases = [
+    {
+      jobs: [creator, ...windows],
+      heading: "Release macOS: GitHub runner unavailable",
+      expected: "Retry the run later",
+    },
+    {
+      jobs: [{ ...creator, id: 33 }, retry, ...windows],
+      heading: "Release macOS: GitHub runner unavailable",
+      expected: "Retry the run later",
+    },
+    {
+      jobs: [
+        creator,
+        { ...retry, runner_id: 7, conclusion: "success" },
+        failed,
+      ],
+      expected: "failed on main",
+    },
+    {
+      jobs: [
+        creator,
+        { ...windows[0], steps: [{ name: "Checkout", conclusion: "failure" }] },
+      ],
+      expected: "Check the other unsuccessful jobs",
+    },
+    {
+      jobs: [creator, ...windows],
+      annotations: null,
+      expected: "failed on main",
+    },
     {
       jobs: [unassigned, gate],
       heading: "Release macOS: GitHub runner unavailable",

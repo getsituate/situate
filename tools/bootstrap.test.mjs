@@ -58,7 +58,13 @@ function checkWorkflowBootstrap(name, workflow) {
       assert.match(block, /^ {4}steps: \*qualify-windows$/m, context);
       continue;
     }
-    const steps = block.split(/^ {4}steps:(?: &qualify-windows)?\n/m)[1];
+    if (name === "release-macos.yml" && id === "create-retry") {
+      assert.match(block, /^ {4}steps: \*creator-steps$/m, context);
+      continue;
+    }
+    const steps = block.split(
+      /^ {4}steps:(?: &(?:qualify-windows|creator-steps))?\n/m,
+    )[1];
     if (
       (name === "notify-slack.yml" && id === "notify") ||
       (["release-macos.yml", "publish-macos.yml"].includes(name) &&
@@ -104,10 +110,15 @@ function checkWorkflowBootstrap(name, workflow) {
     if (name === "slack-notify.yml" && id === "send") {
       // The notifier uses runner-provided tools and must not execute repository code.
       assert.doesNotMatch(
-        steps.replace(
-          '== ["Run python3 tools/pipeline-container.py actions aggregate --workflow create"]',
-          "",
-        ),
+        steps
+          .replace(
+            'failed_only_at("Run python3 tools/pipeline-container.py actions aggregate --workflow create")',
+            "",
+          )
+          .replace(
+            'failed_only_at("Run node tools/actions-windows-release.mjs version")',
+            "",
+          ),
         /^ +(?:- )?uses:|\btools\/|\b(?:node|npm|python3|volta)\b/m,
       );
       assert.match(steps, /^ {8}shell: bash$/m);
@@ -150,13 +161,18 @@ function checkWorkflowBootstrap(name, workflow) {
         ["./tools/probe-windows-webview2.ps1"],
         context,
       );
-    } else if (name === "release-macos.yml" && id === "windows-runner-loss") {
+    } else if (
+      name === "release-macos.yml" &&
+      ["windows-runner-loss", "create-runner-check"].includes(id)
+    ) {
       assert.match(block, /^ {4}runs-on: ubuntu-24\.04$/m, context);
       assert.deepEqual(
         commands,
         [
           "python3 tools/pipeline-bootstrap.py",
-          "node tools/actions-windows-release.mjs check-runner-loss",
+          id === "windows-runner-loss"
+            ? "node tools/actions-windows-release.mjs check-runner-loss"
+            : "node tools/actions-windows-release.mjs check-unassigned-creator",
         ],
         context,
       );

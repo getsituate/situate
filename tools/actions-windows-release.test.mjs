@@ -62,6 +62,12 @@ childProcess.spawnSync = (command, args) => {
     if (lookupFailure === "timeout") return { status: null, error: { code: "ETIMEDOUT" } };
     if (lookupFailure === "http")
       return { status: 1, stderr: "gh: server error (HTTP 503): https://example.invalid/?sig=synthetic-secret" };
+    if (process.env.MOCK_RECOVERY) {
+      const jobs = [{name: "Create GitHub Release", status: "completed", conclusion: "cancelled"}];
+      if (calls >= 2) jobs.push({name: "create-runner-check", status: "completed", conclusion: process.env.MOCK_RECOVERY});
+      if (calls >= 3) jobs.push({name: "create-retry", status: process.env.MOCK_RETRY ? "completed" : "in_progress", conclusion: process.env.MOCK_RETRY});
+      return { status: 0, stdout: JSON.stringify({jobs}) };
+    }
     const job = {
       name: "Create GitHub Release",
       status: process.env.MOCK_JOB_FAILED ? "completed" : "in_progress",
@@ -74,7 +80,7 @@ childProcess.spawnSync = (command, args) => {
     "--name", "windows-reservation-2", "--dir",
   ]);
   assert(++calls <= 75, "Exceeded the reservation polling budget");
-  if (calls <= (lookupFailure ? 2 : 1) || process.env.MOCK_MISSING_ARTIFACT)
+  if (calls <= (process.env.MOCK_RECOVERY ? 3 : lookupFailure ? 2 : 1) || process.env.MOCK_MISSING_ARTIFACT)
     return { status: 1, stderr: "no artifact matches any of the names or patterns provided" };
   for (const name of ["reservation.json", "release-inputs.json", "situate-release-history.json"])
     copyFileSync(join(process.env.MOCK_INPUTS, name), join(args.at(-1), name));
@@ -179,6 +185,22 @@ syncBuiltinESMExports();
   assert.equal(missing.status, 1, missing.stderr);
   assert.match(missing.stderr, /Timed out waiting for windows-reservation-2/u);
 
+  const recovery = {
+    MOCK_RECOVERY: "success",
+    GITHUB_ENV: join(temp, "env-recovered"),
+    GITHUB_OUTPUT: join(temp, "output-recovered"),
+  };
+  const retry = run(recovery);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(
+    readFileSync(recovery.GITHUB_OUTPUT, "utf8"),
+    `version=${version}\n`,
+  );
+  assert.match(run({ MOCK_RECOVERY: "failure" }).stderr, /cannot be retried/);
+  assert.match(
+    run({ ...recovery, MOCK_RETRY: "cancelled" }).stderr,
+    /create-retry did not succeed/,
+  );
   const failedProducer = run({ MOCK_JOB_FAILED: "1" });
   assert.notEqual(failedProducer.status, 0);
   assert.match(failedProducer.stderr, /Create GitHub Release did not succeed/);
@@ -197,8 +219,8 @@ syncBuiltinESMExports();
   assert.equal(readFileSync(output, "utf8"), `version=${version}\n`);
 });
 
-test("only a confirmed runner disconnect during unfinished ARM64 tests permits a new attempt", (t) => {
-  const temp = mkdtempSync(join(tmpdir(), "windows-runner-loss-"));
+function runnerCheck(t, command) {
+  const temp = mkdtempSync(join(tmpdir(), "release-runner-check-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const mock = join(temp, "mock-api.mjs");
   writeFileSync(
@@ -210,13 +232,70 @@ childProcess.spawnSync = (_, [command, path]) => {
   assert.equal(command, "api");
   if (path === "repos/getsituate/situate/actions/runs/123/attempts/2/jobs?per_page=100")
     return { status: 0, stdout: process.env.JOBS };
-  assert.equal(path, "repos/getsituate/situate/check-runs/987/annotations");
+  assert.equal(path, "repos/getsituate/situate/check-runs/987/annotations?per_page=100");
   return process.env.ANNOTATIONS ? { status: 0, stdout: process.env.ANNOTATIONS } : { status: 1, stderr: "HTTP 403" };
 };
 syncBuiltinESMExports();
 `,
   );
   const env = actionsEnvironment(temp, "a".repeat(40));
+  return (jobs, annotations) =>
+    runRelease(mock, command, {
+      ...env,
+      JOBS: JSON.stringify({ jobs }),
+      ANNOTATIONS: annotations ? JSON.stringify(annotations) : "",
+    });
+}
+
+test("only a confirmed failure to assign the release Mac permits another request", (t) => {
+  const check = runnerCheck(t, "check-unassigned-creator");
+  const job = {
+    id: 987,
+    name: "Create GitHub Release",
+    head_sha: "a".repeat(40),
+    status: "completed",
+    conclusion: "cancelled",
+    runner_id: 0,
+    runner_name: "",
+    labels: ["xcode-27"],
+    steps: [],
+  };
+  const unavailable = {
+    path: ".github",
+    annotation_level: "failure",
+    message:
+      "The job was not acquired by Runner of type hosted even after multiple attempts",
+  };
+  const allowed = check([job], [unavailable]);
+  assert.equal(allowed.status, 0, allowed.stderr);
+  for (const jobs of [
+    [],
+    [job, job],
+    ...[
+      { name: "create-retry" },
+      { head_sha: "b".repeat(40) },
+      { status: "in_progress" },
+      { conclusion: "failure" },
+      { runner_id: 42 },
+      { runner_name: "hosted" },
+      { labels: ["macos-latest"] },
+      { steps: [{ name: "Set up job" }] },
+      { steps: undefined },
+    ].map((override) => [{ ...job, ...override }]),
+  ])
+    assert.equal(check(jobs, [unavailable]).status, 1);
+  for (const annotations of [
+    null,
+    [],
+    [unavailable, unavailable],
+    [{ ...unavailable, path: "build.sh" }],
+    [{ ...unavailable, message: "The operation was canceled." }],
+  ])
+    assert.equal(check([job], annotations).status, 1);
+});
+
+test("only a confirmed runner disconnect during unfinished ARM64 tests permits a new attempt", (t) => {
+  const run = runnerCheck(t, "check-runner-loss");
   const lost = {
     path: ".github",
     annotation_level: "failure",
@@ -231,17 +310,12 @@ syncBuiltinESMExports();
   const job = {
     id: 987,
     name: "Qualify Windows on native ARM64",
-    head_sha: env.GITHUB_SHA,
+    head_sha: "a".repeat(40),
     status: "completed",
     conclusion: "failure",
     steps: [running],
   };
-  const check = (jobs, annotations = [lost]) =>
-    runRelease(mock, "check-runner-loss", {
-      ...env,
-      JOBS: JSON.stringify({ jobs }),
-      ANNOTATIONS: annotations ? JSON.stringify(annotations) : "",
-    });
+  const check = (jobs, annotations = [lost]) => run(jobs, annotations);
   const allowed = check([job]);
   assert.equal(allowed.status, 0, allowed.stderr);
   for (const jobs of [
