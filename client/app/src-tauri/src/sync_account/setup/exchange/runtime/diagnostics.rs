@@ -27,6 +27,12 @@ pub(super) struct Problem {
     platform: &'static str,
 }
 
+impl Problem {
+    pub(super) fn phase(self) -> Phase {
+        self.failure.phase
+    }
+}
+
 impl Check {
     fn previous_problem(self, failure: Failure) -> Option<Problem> {
         self.previous.filter(|prior| prior.failure == failure)
@@ -150,7 +156,8 @@ impl Failure {
                 reason: Some(PreviousReason::AccessUnknown),
                 ..Self::record("sync_log", *error)
             },
-            ExchangeError::Recovery(RecoveryError::Transport(error)) => {
+            ExchangeError::BlockedProbe(error)
+            | ExchangeError::Recovery(RecoveryError::Transport(error)) => {
                 Self::record("sync_log", *error)
             }
             ExchangeError::Recovery(RecoveryError::Storage(error)) => {

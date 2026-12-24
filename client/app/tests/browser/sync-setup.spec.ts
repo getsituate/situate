@@ -688,6 +688,67 @@ test("a blocked plugin shows the last sync and lets the user review a report wit
   await expect(button(page, "Report a problem")).toBeFocused();
 });
 
+test("background retries keep diagnostics open and preserve the report return target", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const status: ExchangeStatus = {
+      bindingId: "429debbc-9aba-4f82-84c6-775f8abec96a",
+      phase: "connectionFailed",
+      checkId: null,
+      knownPending: false,
+      lastIntegratedAt: null,
+      problem: {
+        id: "c243306c-af11-493c-9671-6135df741db6",
+        stage: "sync_log",
+        code: "timeout",
+        failedChecks: 1,
+        firstAt: Date.UTC(2026, 8, 1, 8),
+        lastAt: Date.UTC(2026, 8, 1, 8),
+        version: "2026.12.42",
+        platform: "macos",
+      },
+    };
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      (
+        { scope }: { scope: string },
+        emit: (name: string, payload: unknown) => void,
+      ) => {
+        Reflect.set(window, "__retrySync", (failedChecks: number) => {
+          emit("workspace-sync-runtime-changed", {
+            scope,
+            status: { ...status, problem: { ...status.problem, failedChecks } },
+          });
+        });
+        return { scope, status };
+      },
+    );
+  });
+  const retry = (count: number) =>
+    page.evaluate((count) => Reflect.get(window, "__retrySync")(count), count);
+  await settings(page, true, true, "linked");
+  await button(page, "Synchronization").click();
+  await page.getByText("Technical details", { exact: true }).click();
+  const copy = button(page, "Copy diagnostics");
+  await copy.focus();
+  await retry(2);
+  await expect(
+    page.getByText("Failed checks: 2", { exact: false }),
+  ).toBeVisible();
+  await expect(copy).toBeFocused();
+  await button(page, "Report a problem").click();
+  const report = page.getByRole("dialog", { name: "Review problem report" });
+  await expect(report).toBeVisible();
+  await retry(3);
+  await button(page, "Keep working").click();
+  await expect(button(page, "Report a problem")).toBeFocused();
+  await expect(
+    page.getByText("Failed checks: 3", { exact: false }),
+  ).toBeVisible();
+});
+
 test("an open close prompt closes automatically when its own native check finishes", async ({
   page,
 }) => {

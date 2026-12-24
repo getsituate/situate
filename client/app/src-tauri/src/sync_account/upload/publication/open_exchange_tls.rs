@@ -489,15 +489,32 @@ async fn blocked_revision_polls_the_authenticated_tip_without_replaying_or_ackno
         tip: pin.entry_hash,
         entries: vec![],
     };
-    let (result, ()) = tokio::join!(run(&mut poll, "0.1.6"), async {
-        reply(
-            &mut tls,
-            &request.encode(),
-            &record_reply(&page.encode(request).unwrap()),
-        )
-        .await;
-    });
-    assert!(matches!(result.unwrap(), Exchange::BlockedUnchanged));
+    for failures in [1, 2] {
+        for _ in 0..failures {
+            let mut probe = Box::pin(run(&mut poll, "0.1.6"));
+            tokio::select! {
+                packet = receive_packet(&mut tls) => assert_eq!(packet, request.encode()),
+                _ = &mut probe => panic!("expected an authenticated tip check"),
+            }
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(13)).await;
+            assert!(matches!(
+                probe.await,
+                Err(ExchangeError::BlockedProbe(RecordError::ReadTimeout))
+            ));
+            tokio::time::resume();
+            release_packet(&mut tls, None).await;
+        }
+        let (result, ()) = tokio::join!(run(&mut poll, "0.1.6"), async {
+            reply(
+                &mut tls,
+                &request.encode(),
+                &record_reply(&page.encode(request).unwrap()),
+            )
+            .await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::BlockedUnchanged));
+    }
     assert!(read_integrated(data, pin.scope).unwrap().is_none());
 
     poll.scan = Scan::Full;

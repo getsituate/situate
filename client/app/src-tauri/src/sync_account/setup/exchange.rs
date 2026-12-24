@@ -120,6 +120,7 @@ pub(crate) enum ExchangeError {
     WorkspaceMismatch,
     AccountChanged,
     AccessUnknown(RecordError),
+    BlockedProbe(RecordError),
     Storage(io::Error),
     Capture(PrepareError),
     Apply(ApplyError),
@@ -435,7 +436,14 @@ async fn exchange_bound(
         && let Some(observed) = &poll.cache.observed
         && observed.owner == owner
         && PinStore::open(data, target.pin_scope())?.load()? == observed.pin
-        && remote_unchanged(&records, target, observed).await?
+        && remote_unchanged(&records, target, observed)
+            .await
+            .map_err(|error| match error {
+                ExchangeError::Recovery(RecoveryError::Transport(cause)) => {
+                    ExchangeError::BlockedProbe(cause)
+                }
+                other => other,
+            })?
     {
         if !check() {
             return Err(ExchangeError::Closed);

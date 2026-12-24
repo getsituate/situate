@@ -132,7 +132,7 @@ pub(crate) enum Request {
 struct Check {
     trace: Uuid,
     previous: Option<Problem>,
-    prior_phase: Phase,
+    blocked_phase: Option<Phase>,
     generation: u64,
     ticket: Option<u64>,
     follow_up: bool,
@@ -141,6 +141,8 @@ struct Check {
 struct State {
     status: Status,
     last_problem: Option<Problem>,
+    // A failed tip check can hide the compatibility problem, but cannot resolve it.
+    blocked_problem: Option<Problem>,
     checking: bool,
     generation: u64,
     requested: Option<u64>,
@@ -156,6 +158,7 @@ impl State {
     fn new(binding_id: Uuid, paused: bool) -> Self {
         Self {
             last_problem: None,
+            blocked_problem: None,
             status: Status {
                 problem: None,
                 binding_id,
@@ -214,6 +217,7 @@ impl State {
         self.paused = pause;
         self.requested = (!pause).then_some(self.generation);
         self.status.check_id = self.requested;
+        self.blocked_problem = None;
         if pause {
             self.last_problem = None;
         }
@@ -248,7 +252,7 @@ impl State {
         Some(Check {
             trace: Uuid::new_v4(),
             previous: self.last_problem,
-            prior_phase: self.status.phase,
+            blocked_phase: self.blocked_problem.map(Problem::phase),
             generation: self.generation,
             ticket: self.requested.take(),
             follow_up: std::mem::take(&mut self.follow_up),
@@ -263,21 +267,28 @@ impl State {
         if !self.accepts(check) {
             return None;
         }
-        self.status.phase = Phase::Checking;
-        self.status.reason = None;
-        self.status.check_id = check.ticket;
-        self.status.problem = None;
+        if self.status.problem.is_none() {
+            self.status.phase = Phase::Checking;
+            self.status.reason = None;
+            self.status.check_id = check.ticket;
+        }
         Some(self.status)
     }
 
     fn finish(&mut self, check: Check, outcome: Outcome) -> Option<Status> {
         self.checking = false;
         let old = self.status;
-        if outcome.unchanged_block {
-            if self.accepts(check) {
-                self.requested = check.ticket;
+        if outcome.probe == Probe::Unchanged {
+            if !self.accepts(check) {
+                return None;
             }
-            return None;
+            let problem = self.blocked_problem?;
+            self.requested = check.ticket;
+            self.last_problem = Some(problem);
+            self.status.phase = problem.phase();
+            self.status.problem = Some(problem);
+            self.status.reason = None;
+            return (old != self.status).then_some(self.status);
         }
         if outcome.local_only && outcome.phase == Phase::Quiet {
             return None;
@@ -305,6 +316,11 @@ impl State {
             .filter(|failure| failure.phase != Phase::Checking)
             .map(|failure| check.problem(failure));
         self.status.problem = self.last_problem;
+        if outcome.probe != Probe::Failed {
+            self.blocked_problem = self
+                .last_problem
+                .filter(|p| p.phase().waits_for_new_revision());
+        }
         if !outcome.preserved_files.is_empty() {
             self.status.conflict_notice_id = Some(Uuid::new_v4());
             self.preserved_files = outcome.preserved_files;
@@ -829,14 +845,13 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             let (worker_app, worker_task) = (app.clone(), Arc::clone(&task));
             let runtime = tauri::async_runtime::handle();
             let mut checked_out = std::mem::take(&mut cache);
-            let scan =
-                if check.prior_phase.waits_for_new_revision() && checked_out.observed.is_some() {
-                    Scan::Blocked
-                } else if check.ticket.is_some() || check.follow_up {
-                    Scan::Full
-                } else {
-                    remote.scan(wake, local_checked)
-                };
+            let scan = if check.blocked_phase.is_some() && checked_out.observed.is_some() {
+                Scan::Blocked
+            } else if check.ticket.is_some() || check.follow_up {
+                Scan::Full
+            } else {
+                remote.scan(wake, local_checked)
+            };
             let outcome = tauri::async_runtime::spawn_blocking(move || {
                 runtime.block_on(async {
                     let result = run_exchange(
@@ -885,6 +900,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             let next_local_check = outcome.local_checkpoint(local_checked);
             let local_only = outcome.local_only;
             let blocked = outcome.phase.waits_for_new_revision();
+            let keep_observed = blocked || outcome.probe == Probe::Failed;
             let (snapshot, offer_changed, retired_offer, unused_offer, keep_cache) = {
                 let Ok(mut state) = task.state.lock() else {
                     break;
@@ -912,7 +928,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                 )
             };
             cache = candidate;
-            if !blocked {
+            if !keep_observed {
                 cache.observed = None;
             }
             if !keep_cache {
@@ -1096,16 +1112,25 @@ async fn check_cycle<R: Runtime>(
         return first;
     }
     let started = Instant::now();
-    let second = cycle(app, task, cache, check, lease, Scan::Full).await;
-    diagnostics::record(app, check, second.failure, started.elapsed(), 2, false);
+    let second = cycle(app, task, cache, check, lease, first.retry_scan()).await;
+    if second.probe != Probe::Unchanged {
+        diagnostics::record(app, check, second.failure, started.elapsed(), 2, false);
+    }
     second
+}
+
+#[derive(PartialEq, Eq)]
+enum Probe {
+    None,
+    Unchanged,
+    Failed,
 }
 
 struct Outcome {
     phase: Phase,
     checked_local: bool,
     local_only: bool,
-    unchanged_block: bool,
+    probe: Probe,
     reason: Option<PreviousReason>,
     failure: Option<Failure>,
     at: Option<u64>,
@@ -1123,7 +1148,7 @@ impl Outcome {
             phase,
             checked_local: false,
             local_only: false,
-            unchanged_block: false,
+            probe: Probe::None,
             reason: None,
             failure: None,
             at: None,
@@ -1163,6 +1188,28 @@ impl Outcome {
             },
             ..Self::new(Phase::Pending)
         }
+    }
+
+    fn retry_scan(&self) -> Scan {
+        if self.probe == Probe::Failed {
+            Scan::Blocked
+        } else {
+            Scan::Full
+        }
+    }
+
+    fn exchange_error(error: &ExchangeError) -> Self {
+        let mut outcome = Self::failed(Failure::exchange(error));
+        outcome.interrupted = matches!(error, ExchangeError::ApplyInterrupted);
+        if matches!(error, ExchangeError::BlockedProbe(_))
+            && matches!(
+                outcome.phase,
+                Phase::ConnectionFailed | Phase::Unavailable | Phase::Checking
+            )
+        {
+            outcome.probe = Probe::Failed;
+        }
+        outcome
     }
 
     fn failed(failure: Failure) -> Self {
@@ -1289,10 +1336,7 @@ async fn cycle<R: Runtime>(
             .map_err(|error| {
                 #[cfg(sync_smoke)]
                 trace_returning_exchange_error(&error);
-                Outcome {
-                    interrupted: matches!(error, ExchangeError::ApplyInterrupted),
-                    ..Outcome::failed(Failure::exchange(&error))
-                }
+                Outcome::exchange_error(&error)
             })
         }
         Err(failure) => Err(Outcome::failed(failure)),
@@ -1308,8 +1352,12 @@ async fn cycle<R: Runtime>(
         },
         Ok(Exchange::RemoteCurrent) => Outcome::new(Phase::Quiet),
         Ok(Exchange::BlockedUnchanged) => Outcome {
-            unchanged_block: true,
-            ..Outcome::new(check.prior_phase)
+            probe: Probe::Unchanged,
+            ..Outcome::new(
+                check
+                    .blocked_phase
+                    .expect("blocked probe requires an incompatible revision"),
+            )
         },
         Ok(Exchange::LocalCurrent) => Outcome {
             checked_local: true,
@@ -1953,15 +2001,15 @@ mod tests {
             Failure::new("sync_reconstruct", "update_required").with_phase(Phase::UpdateRequired);
         let before = state.finish(check, Outcome::failed(failure)).unwrap();
         let probe = state.begin().unwrap();
-        assert!(probe.prior_phase.waits_for_new_revision());
+        assert!(probe.blocked_phase == Some(Phase::UpdateRequired));
         assert_eq!(probe.ticket, ticket);
         assert!(
             state
                 .finish(
                     probe,
                     Outcome {
-                        unchanged_block: true,
-                        ..Outcome::new(probe.prior_phase)
+                        probe: Probe::Unchanged,
+                        ..Outcome::new(Phase::UpdateRequired)
                     }
                 )
                 .is_none()
@@ -1970,11 +2018,68 @@ mod tests {
         assert_eq!(state.requested, ticket);
         let manual = state.request(false, false).unwrap().check_id;
         let retry = state.begin().unwrap();
-        assert!(!retry.prior_phase.waits_for_new_revision());
+        assert!(retry.blocked_phase.is_none());
         assert_ne!(ticket, manual);
         let status = state.finish(retry, Outcome::new(Phase::Quiet)).unwrap();
         assert_eq!(status.check_id, manual);
         assert!(status.problem.is_none());
+    }
+
+    #[test]
+    fn a_timed_out_tip_check_does_not_forget_the_incompatible_revision() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        state.status.last_integrated_at = Some(42);
+        state.request(false, false).unwrap();
+        let check = state.begin().unwrap();
+        let failure = Failure::new("sync_reconstruct", "invalid_plugin_manifest")
+            .with_phase(Phase::PluginManifestUnreadable);
+        let blocked = state.finish(check, Outcome::failed(failure)).unwrap();
+        let timeout =
+            || Outcome::exchange_error(&ExchangeError::BlockedProbe(RecordError::ReadTimeout));
+        let unchanged = || Outcome {
+            probe: Probe::Unchanged,
+            ..Outcome::new(Phase::PluginManifestUnreadable)
+        };
+
+        let quick = state.begin().unwrap();
+        assert_eq!(timeout().retry_scan(), Scan::Blocked);
+        assert!(state.retrying(quick).unwrap() == blocked);
+        assert!(state.finish(quick, unchanged()).is_none());
+        assert!(state.status == blocked);
+
+        let offline = state.begin().unwrap();
+        state.retrying(offline).unwrap();
+        let disconnected = state.finish(offline, timeout()).unwrap();
+        assert!(disconnected.phase == Phase::ConnectionFailed);
+        assert_eq!(disconnected.last_integrated_at, Some(42));
+        let later = state.begin().unwrap();
+        assert!(later.blocked_phase == Some(Phase::PluginManifestUnreadable));
+        assert!(state.finish(later, unchanged()).unwrap() == blocked);
+
+        let changed = state.begin().unwrap();
+        let download = Outcome::exchange_error(&ExchangeError::Download(DownloadError::Transport(
+            RecordError::ReadTimeout,
+        )));
+        assert_eq!(download.retry_scan(), Scan::Full);
+        state.finish(changed, download).unwrap();
+        assert!(state.begin().unwrap().blocked_phase.is_none());
+    }
+
+    #[test]
+    fn automatic_retries_keep_the_visible_problem_until_the_next_result() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        let check = state.begin().unwrap();
+        let offline =
+            || Outcome::exchange_error(&ExchangeError::Records(RecordError::ReadConnectionFailed));
+        let before = state.finish(check, offline()).unwrap();
+        let retry = state.begin().unwrap();
+        assert!(state.retrying(retry).unwrap() == before);
+        let after = state.finish(retry, offline()).unwrap();
+        let details = |status: Status| serde_json::to_value(status.problem.unwrap()).unwrap();
+        assert_eq!(details(before)["id"], details(after)["id"]);
+        assert_eq!(details(after)["failedChecks"], 2);
+        let manual = state.request(false, false).unwrap();
+        assert!(manual.problem.is_none() && manual.phase == Phase::Checking);
     }
 
     #[test]
