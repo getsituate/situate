@@ -1,4 +1,4 @@
-{{starting_context}} This identifies a starting point, not an access grant or package allowlist. Work in this conversation and preserve unrelated packages and data.
+{{starting_context}} This identifies a starting point, not an access grant or package allowlist. Work in this conversation unless the user requests a separate chat. Preserve unrelated packages and data.
 
 Inspect existing packages, exports and consumers before changing shared behavior. Update affected consumers within scope. Use `inspect_plugin` for structure and revision-aware file tools under `.situate/plugins/<pluginId>/code/` for source.
 
