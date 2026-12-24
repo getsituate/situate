@@ -63,8 +63,6 @@ security-framework = "=3.5.1"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSProcessInfo", "NSLocale", "NSDateFormatter", "NSNumberFormatter", "NSFormatter"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-objc2 = "=0.6.4"
-objc2-ui-kit = { version = "=0.3.2", default-features = false, features = ["std", "UIDevice"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSTimeZone"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "ios"))'.dependencies]

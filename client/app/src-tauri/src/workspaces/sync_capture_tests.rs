@@ -21,7 +21,7 @@ pub(crate) struct Source {
     pub(crate) authorization: AuthorizationSession,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn seed_chat_archive(storage: &situate_core::ai_storage::Storage) {
     use situate_core::conversation_history::HistoryEntry;
     for index in 0..96 {
@@ -77,7 +77,7 @@ impl Source {
         Self::admit(root, location, preparation, store)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn copy_with_edits(&self, edit: impl FnOnce(&mut ContentStore)) -> Self {
         fn copy_tree(from: &Path, to: &Path) {
             for entry in fs::read_dir(from).unwrap() {
@@ -163,7 +163,7 @@ impl Source {
             .unwrap();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn with_available_lease(&self, action: impl FnOnce()) {
         self.state
             .with_authorization_lease(
@@ -179,7 +179,7 @@ impl Source {
             .unwrap();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn reopen_session(&self) -> AuthorizationSession {
         self.with_available_lease(|| {
             let mut inner = self.state.inner.lock().unwrap();
@@ -236,7 +236,7 @@ impl Source {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn saved_turn(
     device: u8,
     answer: &str,
@@ -257,7 +257,7 @@ pub(crate) fn saved_turn(
         }).collect()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn sync_waits_for_the_last_live_response_in_this_workspace() {
     let ai = crate::ai::Ai::default();

@@ -131,7 +131,8 @@ def bootstrap(root=ROOT, home=None, system=None, machine=None, fetch=download, e
     root = pathlib.Path(root)
     system = system or platform.system()
     machine = machine or platform.machine()
-    if system == "Windows" and machine.lower() == "amd64":
+    # Volta's x64 shims also run on Windows 11 ARM; Rust verifies its native host separately.
+    if system == "Windows" and machine.lower() in ("amd64", "arm64"):
         return bootstrap_windows(root, home, fetch, execute)
     home = pathlib.Path(home or os.environ.get("VOLTA_HOME", pathlib.Path.home() / ".volta"))
     pins = json.loads((root / "client/docker/ci-volta.json").read_text())

@@ -3,22 +3,8 @@ use crate::{
     durable_storage::{SyncBatch, rename_noreplace, sync_directory},
     sync_git_snapshot::ValidatedGitHistory,
 };
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-
-pub(crate) fn require_staging_space(dir: &Dir, bytes: u64) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: the directory stays open and fstatfs initializes stat on success.
-    if unsafe { libc::fstatfs(dir.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let stat = unsafe { stat.assume_init() };
-    let available = stat.f_bavail.saturating_mul(u64::from(stat.f_bsize));
-    if bytes > available {
-        return Err(io::ErrorKind::StorageFull.into());
-    }
-    Ok(())
-}
 
 pub(crate) fn restore_history(
     history: ValidatedGitHistory,
@@ -30,11 +16,15 @@ pub(crate) fn restore_history(
     let source = Dir::open_ambient_dir(path, ambient_authority())?;
     {
         let repo = Repository::open_bare(path)?;
+        // Plugin import may add read-only loose objects before the first workspace open.
+        #[cfg(windows)]
+        let repo = git_storage::configure(repo, &source)?;
         let roots = read_roots(&repo, &source)?;
         if &roots != history.roots() {
             return Err(invalid());
         }
         let tree = repo.find_commit(roots.active)?.tree()?;
+        validate_checkout_paths(&repo, &tree)?;
         require_staging_space(root, validate_active_tree_size(&repo, &tree)?)?;
         let mut batch = SyncBatch::default();
         let mut remaining = CheckoutBudget::default();
@@ -49,6 +39,7 @@ pub(crate) fn restore_history(
         )?;
     }
     sync_tree(&source)?;
+    drop(source);
     let (parent, name) = path
         .parent()
         .zip(path.file_name().and_then(|name| name.to_str()))
@@ -87,6 +78,9 @@ fn check_out(
                 )?;
             }
             mode @ (0o100644 | 0o100755) => {
+                if cfg!(windows) && mode == 0o100755 {
+                    return Err(io::Error::from(io::ErrorKind::Unsupported).into());
+                }
                 let database = repo.odb()?;
                 let (size, kind) = database.read_header(entry.id())?;
                 remaining.charge(entry.id(), size, kind)?;
@@ -102,6 +96,7 @@ fn check_out(
                 situate_host::fs::private_file_options(&mut options);
                 let mut file = destination.open_with(name, &options)?.into_std();
                 file.write_all(blob.data())?;
+                #[cfg(unix)]
                 file.set_permissions(std::fs::Permissions::from_mode(if mode == 0o100755 {
                     0o700
                 } else {

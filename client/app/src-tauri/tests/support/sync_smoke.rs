@@ -1,16 +1,19 @@
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::Duration,
 };
 
+#[cfg(target_os = "macos")]
 use security_framework::os::macos::keychain::{
     CreateOptions, KeychainUserInteractionLock, SecKeychain,
 };
 use serde::Deserialize;
+use situate_host::{SyncStorage, SyncStorageHost};
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::MetadataExt;
 use tauri::{Manager, utils::config::AppDirectoriesOverride};
 
 use crate::sync_account::{Service, local_http::LocalHttp};
@@ -26,7 +29,9 @@ const COPY_DELETION_SUBJECT: &str = "Situate synced copy deletion code";
 const ACCOUNT_DELETION_SUBJECT: &str = "Situate account deletion code";
 static STEP: OnceLock<&str> = OnceLock::new();
 static HOSTED: OnceLock<()> = OnceLock::new();
+#[cfg(target_os = "macos")]
 static VAULT: OnceLock<Mutex<SecKeychain>> = OnceLock::new();
+#[cfg(target_os = "macos")]
 static NO_DIALOGS: OnceLock<KeychainUserInteractionLock> = OnceLock::new();
 static LEGACY_SIGN_IN_LEASE: Mutex<Option<fs::File>> = Mutex::new(None);
 static QUOTA_CAPTURE_FAULT: Mutex<Option<QuotaCaptureFault>> = Mutex::new(None);
@@ -188,6 +193,8 @@ pub(crate) fn prepare_context(
         };
     };
     let step = match step {
+        #[cfg(windows)]
+        "cleanup" => "cleanup",
         "setup" => "setup",
         "resume-setup" => "resume-setup",
         "returning" => "returning",
@@ -219,6 +226,17 @@ pub(crate) fn prepare_context(
         return Err(INVALID);
     };
     let owner = std::env::var("SITUATE_SMOKE_OWNER").map_err(|_| INVALID)?;
+    let run = uuid::Uuid::parse_str(&owner).map_err(|_| INVALID)?;
+    if run.to_string() != owner {
+        return Err(INVALID);
+    }
+    #[cfg(target_os = "macos")]
+    let valid_parent = parent.ends_with(format!(".situate-test-runs/{owner}/isolation"));
+    #[cfg(windows)]
+    let valid_parent = parent
+        == &PathBuf::from(std::env::var_os("USERPROFILE").ok_or(INVALID)?)
+            .join(format!(".sync-{}", &owner[..18]))
+            .join("data");
     let root = parent.join(match step {
         "returning"
         | "previous-connection"
@@ -237,13 +255,12 @@ pub(crate) fn prepare_context(
         || args.next().is_some()
         || crate::agent_e2e::enabled()
         || context.config().identifier != "dev.situate.client.smoke"
-        || !parent.ends_with(format!(".situate-test-runs/{owner}/isolation"))
-        || uuid::Uuid::parse_str(&owner).is_err()
+        || !valid_parent
         || std::env::var_os("SITUATE_SMOKE_ROOT")
             .map(PathBuf::from)
             .as_ref()
             != Some(&root)
-        || root.canonicalize().map_err(|_| INVALID)? != root
+        || !canonical_root(&root)?
         || !private_directory(parent)?
         || !private_directory(&root)?
         || read_private(&parent.join(".smoke-owner"), 36)? != owner
@@ -251,26 +268,39 @@ pub(crate) fn prepare_context(
     {
         return Err(INVALID);
     }
+    #[cfg(windows)]
+    {
+        if step == "cleanup" {
+            situate_host_windows::test_support::clear_sync_credentials(run).map_err(|_| INVALID)?;
+            println!("SITUATE_SYNC_CREDENTIALS_CLEARED");
+            std::process::exit(0);
+        }
+        let profile = root.file_name().and_then(|s| s.to_str()).ok_or(INVALID)?;
+        situate_host_windows::test_support::use_sync_profile(run, profile).map_err(|_| INVALID)?;
+    }
     aging::configure(step)?;
     STEP.set(step).map_err(|_| INVALID)?;
     context.config_mut().app.app_directories_override = Some(AppDirectoriesOverride::Root(root));
     Ok(())
 }
 
+fn canonical_root(path: &Path) -> Result<bool, &'static str> {
+    let real = path.canonicalize().map_err(|_| INVALID)?;
+    #[cfg(windows)]
+    let real = situate_host_windows::fs::display_path(&real);
+    Ok(real == path)
+}
+
 fn private_directory(path: &Path) -> Result<bool, &'static str> {
-    let info = fs::symlink_metadata(path).map_err(|_| INVALID)?;
-    Ok(info.is_dir() && info.mode() & 0o077 == 0)
+    SyncStorage::open_directory(path)
+        .map(|_| true)
+        .map_err(|_| INVALID)
 }
 
 fn read_private(path: &Path, max: u64) -> Result<String, &'static str> {
     use std::io::Read;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| INVALID)?;
-    let info = file.metadata().map_err(|_| INVALID)?;
-    if !info.is_file() || info.nlink() != 1 || info.mode() & 0o077 != 0 || info.len() > max {
+    let mut file = SyncStorage::open_record(path).map_err(|_| INVALID)?;
+    if file.metadata().map_err(|_| INVALID)?.len() > max {
         return Err(INVALID);
     }
     let mut text = String::new();
@@ -292,6 +322,9 @@ pub(super) fn service(
     if handoff.api_port == 0 || handoff.mail_port == 0 || handoff.api_port == handoff.mail_port {
         return Err(INVALID.into());
     }
+    if cfg!(windows) && handoff.hosted_token.is_some() {
+        return Err(INVALID.into());
+    }
     if let Some(token) = &handoff.hosted_token {
         if !matches!(STEP.get().copied(), Some("publisher" | "receiver"))
             || token.len() != 64
@@ -311,51 +344,8 @@ pub(super) fn service(
         Some(&handoff.namespace),
     )
     .ok_or(INVALID)?;
-    NO_DIALOGS
-        .set(SecKeychain::disable_user_interaction()?)
-        .map_err(|_| INVALID)?;
-    let keychain = root.join("sync-smoke.keychain");
-    let password_file = root.join("sync-smoke.keychain-password");
-    let (mut vault, password) = if reuses_profile() {
-        let password = read_private(&password_file, 32)?;
-        if password.len() != 32 || !password.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(INVALID.into());
-        }
-        let mut exists = false;
-        for path in [&keychain, &root.join("sync-smoke.keychain-db")] {
-            match fs::symlink_metadata(path) {
-                Ok(metadata) if metadata.is_file() && metadata.nlink() == 1 => exists = true,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                _ => return Err(INVALID.into()),
-            }
-        }
-        if !exists {
-            return Err(INVALID.into());
-        }
-        (SecKeychain::open(&keychain)?, password)
-    } else {
-        let password = uuid::Uuid::new_v4().simple().to_string();
-        let vault = CreateOptions::new()
-            .password(&password)
-            .prompt_user(false)
-            .create(&keychain)?;
-        if matches!(
-            STEP.get().copied(),
-            Some(
-                "setup"
-                    | "receiver"
-                    | "restore"
-                    | "quota-setup"
-                    | "quota-restore"
-                    | "copy-deletion"
-            )
-        ) {
-            write_private(&password_file, &password)?;
-        }
-        (vault, password)
-    };
-    vault.unlock(Some(&password))?;
-    VAULT.set(Mutex::new(vault)).map_err(|_| INVALID)?;
+    #[cfg(target_os = "macos")]
+    open_vault(root)?;
     app.manage(handoff);
     if matches!(
         STEP.get().copied(),
@@ -373,7 +363,14 @@ pub(super) fn service(
             use situate_core::content::OperationOutcome;
             files.create_text("Café.md", "The garden opens on Friday.\n")?;
             if !matches!(
-                files.move_entry("Café.md", "Café \"open\"?.md")?,
+                files.move_entry(
+                    "Café.md",
+                    if cfg!(windows) {
+                        "Café (open).md"
+                    } else {
+                        "Café \"open\"?.md"
+                    }
+                )?,
                 OperationOutcome::Complete { .. }
             ) {
                 return Err(INVALID.into());
@@ -439,6 +436,14 @@ pub(super) fn service(
             super::progress("", "aging-open-start", serde_json::Value::Null);
         }
         let mut registry = situate_core::workspace_registry::Registry::default();
+        if STEP.get().copied() == Some("setup") {
+            let local = situate_core::workspaces::create(root, "Local notebook")?;
+            fs::write(
+                Path::new(&local.handle).join("private.md"),
+                b"Only in the local notebook",
+            )?;
+            registry.known.push(local);
+        }
         registry.opened(location, true);
         registry.save(&root.join("workspaces-v1.json"))?;
     }
@@ -632,6 +637,57 @@ fn seed_plugin_history(path: &Path, id: &str) -> Result<(), String> {
     store::save_progress(path, id, "daily", store::Stream::manual(device), &progress)
 }
 
+#[cfg(target_os = "macos")]
+fn open_vault(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    NO_DIALOGS
+        .set(SecKeychain::disable_user_interaction()?)
+        .map_err(|_| INVALID)?;
+    let keychain = root.join("sync-smoke.keychain");
+    let password_file = root.join("sync-smoke.keychain-password");
+    let (mut vault, password) = if reuses_profile() {
+        let password = read_private(&password_file, 32)?;
+        if password.len() != 32 || !password.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(INVALID.into());
+        }
+        let mut exists = false;
+        for path in [&keychain, &root.join("sync-smoke.keychain-db")] {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_file() && metadata.nlink() == 1 => exists = true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                _ => return Err(INVALID.into()),
+            }
+        }
+        if !exists {
+            return Err(INVALID.into());
+        }
+        (SecKeychain::open(&keychain)?, password)
+    } else {
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        let vault = CreateOptions::new()
+            .password(&password)
+            .prompt_user(false)
+            .create(&keychain)?;
+        if matches!(
+            STEP.get().copied(),
+            Some(
+                "setup"
+                    | "receiver"
+                    | "restore"
+                    | "quota-setup"
+                    | "quota-restore"
+                    | "copy-deletion"
+            )
+        ) {
+            write_private(&password_file, &password)?;
+        }
+        (vault, password)
+    };
+    vault.unlock(Some(&password))?;
+    VAULT.set(Mutex::new(vault)).map_err(|_| INVALID)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn with_vault<T>(
     operation: impl FnOnce(&SecKeychain) -> Result<T, crate::device_secret::Error>,
 ) -> Option<Result<T, crate::device_secret::Error>> {
@@ -773,7 +829,9 @@ async fn pair_message(
     value: Option<String>,
 ) -> Result<String, &'static str> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[cfg(target_os = "macos")]
     let run = root.ancestors().nth(2).ok_or(INVALID)?;
+    #[cfg(target_os = "macos")]
     let socket = run
         .parent()
         .ok_or(INVALID)?
@@ -796,7 +854,26 @@ async fn pair_message(
         format!("{role} {action} {value}")
     };
     tokio::time::timeout(Duration::from_secs(3), async {
+        #[cfg(target_os = "macos")]
         let mut connection = tokio::net::UnixStream::connect(socket).await?;
+        #[cfg(windows)]
+        let mut connection = {
+            let input = read_private(&root.join("pair-bridge"), 80)
+                .map_err(|_| std::io::ErrorKind::InvalidData)?;
+            let (port, token) = input
+                .split_once(':')
+                .ok_or(std::io::ErrorKind::InvalidData)?;
+            let port = port
+                .parse::<u16>()
+                .map_err(|_| std::io::ErrorKind::InvalidData)?;
+            if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            let mut socket =
+                tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+            socket.write_all(token.as_bytes()).await?;
+            socket
+        };
         connection.write_all(request.as_bytes()).await?;
         connection.shutdown().await?;
         let mut reply = String::new();
@@ -809,11 +886,7 @@ async fn pair_message(
 }
 
 fn write_private(path: &Path, contents: &str) -> Result<String, &'static str> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    SyncStorage::create_record(path)
         .and_then(|mut file| file.write_all(contents.as_bytes()))
         .map_err(|_| INVALID)?;
     Ok(String::new())
@@ -899,7 +972,7 @@ fn preserved_folder_digest(root: &Path) -> std::io::Result<String> {
     if !registry.restore.is_empty()
         || workspace.name != "Preserved garden"
         || folder.file_name().and_then(|name| name.to_str()) != Some("Preserved garden")
-        || parent.parent() != Some(isolated)
+        || parent.parent() != Some(isolated.canonicalize()?.as_path())
         || !parent
             .file_name()
             .and_then(|name| name.to_str())
@@ -1563,6 +1636,8 @@ pub(super) async fn invoke(
                 return Err(INVALID);
             }
             let destination = parent.join(name);
+            #[cfg(windows)]
+            let destination = situate_host_windows::fs::display_path(&destination);
             write_private(
                 &root.join("interrupted-destination"),
                 destination.to_str().ok_or(INVALID)?,

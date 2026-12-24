@@ -40,7 +40,11 @@ const BUDGET: u64 = 4 * 1024 * 1024;
 const NOTE: &str = "The garden gate opens at ten.";
 const DRAFT: &str = "Confirm the opening time before Friday.";
 const UPDATE: &str = "Bring the spare key on Friday.";
-const MAC_NOTE: &str = "Notes/Überblick \"offen\"?.md";
+const UNICODE_NOTE: &str = if cfg!(windows) {
+    "Notes/Überblick (offen).md"
+} else {
+    "Notes/Überblick \"offen\"?.md"
+};
 const FINDER_METADATA: &str = ".situate/history.git/refs/.DS_Store";
 
 #[tokio::test]
@@ -372,7 +376,7 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
     );
     assert_eq!(history.read_text("Notes/Friday.md").unwrap().text, UPDATE);
     assert_eq!(
-        history.read_text(MAC_NOTE).unwrap().text,
+        history.read_text(UNICODE_NOTE).unwrap().text,
         "Check the opening time."
     );
     assert!(!root.join(FINDER_METADATA).exists());
@@ -468,7 +472,7 @@ fn make_workspace(parent: &Path) -> (Location, ContentReference, ContentReferenc
         })
         .unwrap();
     history
-        .create_text(MAC_NOTE, "Check the opening time.")
+        .create_text(UNICODE_NOTE, "Check the opening time.")
         .unwrap();
     drop(history);
     fs::write(root.join(FINDER_METADATA), b"Finder metadata").unwrap();

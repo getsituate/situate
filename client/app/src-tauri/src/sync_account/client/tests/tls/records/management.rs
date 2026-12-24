@@ -208,7 +208,7 @@ async fn management_deletion_verifies_then_confirms_and_resolves_only_the_origin
     tls.stop().await;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn chooser_deletion_reopens_only_for_its_account_and_never_resends() {

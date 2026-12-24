@@ -256,11 +256,11 @@ impl RunKey {
 
 type ActiveRuns = std::sync::Arc<Mutex<HashMap<RunKey, Active>>>;
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Default)]
 pub(crate) struct TurnActivity(ActiveRuns);
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl TurnActivity {
     pub(crate) fn idle(&self, scope: &str) -> bool {
         self.0.try_lock().is_ok_and(|active| {
@@ -284,7 +284,7 @@ pub struct Ai {
 }
 
 impl Ai {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn turn_activity(&self) -> TurnActivity {
         TurnActivity(self.active.clone())
     }
@@ -1805,7 +1805,7 @@ pub async fn ai_create_conversation(
                 }
             },
         );
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         if result.is_ok() {
             authorization.note_sync_change();
         }
@@ -2113,7 +2113,7 @@ mod transport_tests;
 pub(crate) mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn retain_turn(ai: &Ai, scope: &str, chat: &str) -> impl FnOnce() {
         let key = RunKey::new(scope, chat);
         ai.reserve(key.clone(), "run-1".into()).unwrap();

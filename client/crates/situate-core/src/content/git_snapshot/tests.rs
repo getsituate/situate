@@ -34,9 +34,9 @@ fn reader(staged: &StagedPack, files: &[(&str, &str)]) -> (tempfile::TempDir, Co
     (root, reader)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod authenticated;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) use authenticated::receive;
 mod migration;
 #[cfg(unix)]
@@ -128,14 +128,14 @@ fn long_wide_history_round_trips_and_stages_only_new_objects() {
             .is_empty()
     );
     let capture = selection.export(NETWORK_PREFLIGHT_CAPS.pack_bytes).unwrap();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let staged = receive(capture, staging.path());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let staged =
         stage_local_history(capture, staging.path(), NETWORK_PREFLIGHT_CAPS.pack_bytes).unwrap();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let restored = Repository::open_bare(staged.path()).unwrap();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let restored = staged.repository();
     assert_eq!(restored.head().unwrap().target(), Some(parent.id()));
     let mut walk = restored.revwalk().unwrap();
@@ -698,21 +698,32 @@ fn finder_metadata_beside_loose_refs_is_neither_a_root_nor_removed() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn windows_path_check_applies_to_the_tip_without_rewriting_packed_history() {
-    let (source, mut store) = fixture(&[("Frage?.md", "old"), ("Überblick.md", "keep")]);
+    let (source, store) = fixture(&[("Frage.md", "old"), ("Überblick.md", "keep")]);
     let staging = tempfile::tempdir().unwrap();
-    let before = store.repo.head().unwrap().peel_to_commit().unwrap();
-    let tree = before.tree().unwrap();
-    let original = before.id();
+    let tip = store.repo.head().unwrap().peel_to_tree().unwrap();
+    // Only the historical Git tree can contain this name on Windows.
+    let mut builder = store.repo.treebuilder(Some(&tip)).unwrap();
+    builder.remove("Frage.md").unwrap();
+    let blob = tip.get_name("Frage.md").unwrap().id();
+    builder.insert("Frage?.md", blob, 0o100644).unwrap();
+    let tree = store.repo.find_tree(builder.write().unwrap()).unwrap();
+    let original =
+        git_storage::commit(&store.repo, &store.history_dir, &tree, &[], "synthetic").unwrap();
     assert!(matches!(
         validate_windows_tree(&store.repo, &tree, ""),
         Err(ContentError::UnsupportedCheckoutPath { path }) if path == "Frage?.md"
     ));
-    drop(tree);
-    drop(before);
-    store.move_entry("Frage?.md", "Frage.md").unwrap();
+    git_storage::commit(
+        &store.repo,
+        &store.history_dir,
+        &tip,
+        &[&store.repo.find_commit(original).unwrap()],
+        "native.history.externalChanges",
+    )
+    .unwrap();
     let staged = stage(source.path(), &store, staging.path());
     let repo = staged.repository();
     validate_windows_tree(repo, &repo.head().unwrap().peel_to_tree().unwrap(), "").unwrap();

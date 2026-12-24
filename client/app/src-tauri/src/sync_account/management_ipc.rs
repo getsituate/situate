@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), allow(dead_code))]
 #[serde(
     tag = "action",
     rename_all = "camelCase",
@@ -45,26 +45,26 @@ pub(crate) enum Request {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Reply {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     DeletionCode { challenge_id: Uuid, expires_at: u64 },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     DeletionVerified { confirmation_id: Uuid },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Idle,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Pending { operation: Operation },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Resolved {
         operation: Operation,
         outcome: Outcome,
     },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Acknowledged,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Cancelled,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Operation {
@@ -72,7 +72,7 @@ pub(crate) struct Operation {
     intent: Intent,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Serialize)]
 #[serde(
     tag = "kind",
@@ -83,7 +83,7 @@ enum Intent {
     Delete,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Outcome {
@@ -91,7 +91,7 @@ pub(crate) enum Outcome {
     Rejected { reason: Rejection },
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Rejection {
@@ -106,25 +106,25 @@ pub(crate) enum Rejection {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Failure {
     Unavailable,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Inactive,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     NotBound,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     InvalidIntent,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Busy,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Pending,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     SessionExpired,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Rejected,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Capacity,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Unconfirmed,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Storage,
 }
 
@@ -134,29 +134,29 @@ pub(crate) async fn workspace_sync_management<R: tauri::Runtime>(
     scope: String,
     request: Request,
 ) -> Result<Reply, Failure> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     {
         use tauri::Manager;
         let app = webview.app_handle().clone();
         let window = webview.window().label().to_owned();
         let runtime = tauri::async_runtime::handle();
         tauri::async_runtime::spawn_blocking(move || {
-            runtime.block_on(macos::dispatch(app, &window, &scope, request))
+            runtime.block_on(native::dispatch(app, &window, &scope, request))
         })
         .await
         .map_err(|_| Failure::Storage)?
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         let _ = (webview, scope, request);
         Err(Failure::Unavailable)
     }
 }
 
-#[cfg(target_vendor = "apple")]
-pub(super) mod macos;
-#[cfg(target_vendor = "apple")]
-pub(crate) use macos::Sessions;
+#[cfg(any(target_vendor = "apple", windows))]
+pub(super) mod native;
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) use native::Sessions;
 
 #[cfg(test)]
 mod tests {

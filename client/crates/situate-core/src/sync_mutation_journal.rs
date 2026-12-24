@@ -182,7 +182,10 @@ impl MutationJournal {
             Path::new(DIRECTORY),
         )?);
         #[cfg(windows)]
-        situate_host::fs::check_cap_std_mutation_dir(&dir)?;
+        {
+            use situate_host::{SyncStorage, SyncStorageHost};
+            SyncStorage::check_directory(&dir.try_clone()?.into_std_file())?;
+        }
         // A previous process may have stopped between creating the directory and syncing its parent.
         sync_directory(&parent)?;
         Ok(Self {
@@ -391,6 +394,11 @@ impl MutationJournal {
         let mut options = private_options();
         options.write(true).create_new(true);
         let mut stage = self.dir.open_with(stage_name, &options)?;
+        #[cfg(windows)]
+        {
+            use situate_host::{SyncStorage, SyncStorageHost};
+            SyncStorage::check_record(&stage.try_clone()?.into_std())?;
+        }
         let written = stage
             .write_all(header)
             .and_then(|_| stage.write_all(body))
@@ -453,6 +461,11 @@ impl MutationJournal {
         options.read(true).write(true).create(true);
         // Keep this inode even when the pending slot is empty so handles cannot lock different files.
         let file = self.dir.open_with(&self.lock, &options)?.into_std();
+        #[cfg(windows)]
+        {
+            use situate_host::{SyncStorage, SyncStorageHost};
+            SyncStorage::check_record(&file)?;
+        }
         if !file.metadata()?.is_file() {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -509,10 +522,8 @@ impl MutationJournal {
         self.check_record_metadata(&file.metadata()?)?;
         #[cfg(windows)]
         {
-            let handle = file.try_clone()?.into_std();
-            if !situate_host::fs::is_single_link(&handle, &handle.metadata()?)? {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+            use situate_host::{SyncStorage, SyncStorageHost};
+            SyncStorage::check_record(&file.try_clone()?.into_std())?;
         }
         Ok(file)
     }

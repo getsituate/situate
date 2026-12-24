@@ -61,7 +61,7 @@ struct Scenario {
     before: RecoveryLogPage,
     opening: Vec<u8>,
     manifest: SealedUnit,
-    #[cfg(unix)]
+
     units: Vec<SealedUnit>,
 }
 
@@ -202,7 +202,7 @@ impl Scenario {
             before,
             opening: opening.encode(open).unwrap(),
             manifest,
-            #[cfg(unix)]
+
             units,
         }
     }
@@ -665,7 +665,7 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     tls.stop().await;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn reconnect_authenticates_the_current_manifest_without_advancing_the_saved_pin() {
@@ -847,7 +847,6 @@ async fn a_valid_admission_does_not_pin_a_key_that_cannot_open_the_signed_manife
     tls.stop().await;
 }
 
-#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
@@ -959,7 +958,7 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
             scenario.send_committed_page(&mut tls).await;
             scenario.send_manifest(&mut tls).await;
             // The manifest is always fresh. Only authenticated ciphertext survives the failed stage.
-            for unit in &scenario.units[usize::from(cfg!(target_os = "macos"))..] {
+            for unit in &scenario.units[usize::from(cfg!(any(target_os = "macos", windows)))..] {
                 scenario.send_unit(&mut tls, unit).await;
             }
         },

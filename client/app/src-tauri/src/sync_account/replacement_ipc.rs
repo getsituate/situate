@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), allow(dead_code))]
 #[serde(
     tag = "action",
     rename_all = "camelCase",
@@ -38,29 +38,29 @@ pub(crate) enum Request {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Reply {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Ready,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Key {
         key: DisplayKey,
         expires_in_seconds: u64,
     },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Pending { operation_id: [u8; 32] },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Committed,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     RejectedStale,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Unconfirmed,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Cancelled,
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) struct DisplayKey(zeroize::Zeroizing<String>);
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 impl Serialize for DisplayKey {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.0)
@@ -71,17 +71,17 @@ impl Serialize for DisplayKey {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Failure {
     Unavailable,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Inactive,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     InvalidIntent,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Busy,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     SessionExpired,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Storage,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Unconfirmed,
 }
 
@@ -91,29 +91,29 @@ pub(crate) async fn workspace_sync_replacement<R: tauri::Runtime>(
     scope: String,
     request: Request,
 ) -> Result<Reply, Failure> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     {
         use tauri::Manager;
         let app = webview.app_handle().clone();
         let window = webview.window().label().to_owned();
         let runtime = tauri::async_runtime::handle();
         tauri::async_runtime::spawn_blocking(move || {
-            runtime.block_on(macos::dispatch(app, &window, &scope, request))
+            runtime.block_on(native::dispatch(app, &window, &scope, request))
         })
         .await
         .map_err(|_| Failure::Storage)?
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         let _ = (webview, scope, request);
         Err(Failure::Unavailable)
     }
 }
 
-#[cfg(target_vendor = "apple")]
-mod macos;
-#[cfg(target_vendor = "apple")]
-pub(crate) use macos::Sessions;
+#[cfg(any(target_vendor = "apple", windows))]
+mod native;
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) use native::Sessions;
 
 #[cfg(test)]
 mod tests {

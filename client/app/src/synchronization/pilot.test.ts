@@ -68,6 +68,22 @@ it("reads even without notifications and accepts only confirmed preference write
   expect(pilot.enabled.value).toBe(true);
 });
 
+it("ignores notifications when the native build has no sync pilot", async () => {
+  let change!: () => void;
+  vi.mocked(listen).mockImplementation(async (event, handler) => {
+    change = () => handler({ event, payload: true, id: 1 });
+    change();
+    return vi.fn<() => void>();
+  });
+  vi.mocked(invoke).mockResolvedValueOnce(null);
+  const pilot = scope.run(() => useSyncPilot(() => true))!;
+  await flushPromises();
+  expect(pilot.available.value).toBe(false);
+  change();
+  expect(pilot.enabled.value).toBe(false);
+  expect(pilot.available.value).toBe(false);
+});
+
 it("keeps the pilot unavailable when the preference cannot be read", async () => {
   vi.mocked(listen).mockResolvedValueOnce(vi.fn());
   vi.mocked(invoke).mockRejectedValueOnce(new Error());

@@ -16,7 +16,7 @@ pub struct ConversationAddition<'a> {
     pub(super) after: [u8; 32],
     pub(super) byte_limit: u64,
     pub(super) addition: Addition,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) previous: Option<String>,
 }
 
@@ -40,7 +40,7 @@ impl StagedConversations {
                     after,
                     byte_limit,
                     addition,
-                    #[cfg(target_vendor = "apple")]
+                    #[cfg(any(target_vendor = "apple", windows))]
                     previous: None,
                 }
             }),
@@ -82,11 +82,11 @@ impl ConversationAddition<'_> {
         if let Some(chats) = &destination_chats {
             check_unused(chats, &self.addition.id)?;
         }
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         let write = destination
             .begin_chat_write(&self.addition.id)
             .map_err(lock_error)?;
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         if let Some(wire) = &self.previous {
             let chats = destination_chats.as_ref().ok_or_else(invalid_bundle)?;
             publish_attachments(&source, &destination.dir, &self.addition.attachments)?;
@@ -102,7 +102,7 @@ impl ConversationAddition<'_> {
             drop(write);
             return verify_install(digest(destination, self.byte_limit)?, self.after);
         }
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         if let Some(chats) = &destination_chats {
             use crate::conversation_history::portable::identities;
             let next = source_chats.open_dir_nofollow(&self.addition.id)?;
@@ -120,7 +120,7 @@ impl ConversationAddition<'_> {
             rename_noreplace(&source, "conversations", &destination.dir, "conversations")?;
             sync_directory(&destination.dir)?;
         }
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         drop(write);
         verify_install(digest(destination, self.byte_limit)?, self.after)
     }
@@ -172,7 +172,7 @@ pub fn confirm_conversation_addition(
         .ok_or_else(invalid_bundle)?;
     sync_directory(&storage.dir)?;
     sync_directory(&chats)?;
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     super::fork::confirm(&chats)?;
     Ok(())
 }

@@ -11,8 +11,40 @@ use std::{collections::btree_map::Entry, fmt, io};
 #[path = "conversation_history_portable/addition.rs"]
 mod addition;
 pub(crate) use addition::{Addition, conversation_addition};
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) use addition::{Continuation, history_extension};
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) type ChangeStamp =
+    <situate_host::SyncStorage as situate_host::SyncStorageHost>::ChangeStamp;
+
+#[cfg(any(target_vendor = "apple", windows))]
+fn checked_record(dir: &Dir, name: &str) -> io::Result<Option<cap_std::fs::File>> {
+    use cap_fs_ext::MetadataExt;
+
+    let Some(file) = super::file(dir, name, false, false).map_err(io::Error::other)? else {
+        return Ok(None);
+    };
+    let metadata = file.metadata()?;
+    if metadata.nlink() != 1 || situate_host::fs::executable(&metadata) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(file))
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn record_stamp(
+    dir: &Dir,
+    name: &str,
+) -> io::Result<Option<(ChangeStamp, cap_std::fs::Metadata)>> {
+    use situate_host::{SyncStorage, SyncStorageHost};
+    checked_record(dir, name)?
+        .map(|file| {
+            let metadata = file.metadata()?;
+            Ok((SyncStorage::change_stamp(&file.into_std())?, metadata))
+        })
+        .transpose()
+}
 
 // Only the inline JSON bundle holds every payload in memory.
 const MAX_RECORDS: usize = 64;
@@ -207,7 +239,7 @@ fn text(bytes: Vec<u8>) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| invalid())
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[path = "conversation_history_portable/fork.rs"]
 pub(crate) mod fork;
 #[path = "conversation_history_portable/graph.rs"]

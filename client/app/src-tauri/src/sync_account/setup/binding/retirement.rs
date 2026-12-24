@@ -1,6 +1,6 @@
 use super::*;
 use crate::sync_account::{
-    setup::exchange::cursor::Store,
+    setup::cursor::Store,
     setup_ipc::{Previous, PreviousReason},
 };
 
@@ -75,16 +75,13 @@ impl BindingStore {
             .read(true)
             .write(true)
             .create(true)
-            .mode(0o600)
-            .follow(FollowSymlinks::No)
-            .custom_flags(libc::O_NONBLOCK);
+            .follow(FollowSymlinks::No);
+        private_file_options(&mut options);
+        nonblocking_file_options(&mut options);
         let file = dir
             .open_with(format!("{}.lock", self.file), &options)?
             .into_std();
-        let metadata = file.metadata()?;
-        validate_record(&metadata)?;
-        require_no_acl(&file)?;
-        if metadata.len() != 0 {
+        if validate_record(&file)? != 0 {
             return Err(invalid());
         }
         if exclusive {

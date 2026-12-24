@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  buildEnvironment,
   installerConfig,
   prepareInstaller,
   qualificationBaseline,
@@ -40,6 +41,17 @@ test("stable installer builds reject missing Google inputs on both architectures
     );
     assert.doesNotMatch(result.stderr, /synthetic/);
   }
+});
+
+test("Windows installer builds do not inherit a hosted sync namespace", () => {
+  assert.deepEqual(
+    buildEnvironment({
+      SITUATE_SYNC_SERVICE_NAMESPACE: "ab".repeat(32),
+      situate_sync_service_namespace: "cd".repeat(32),
+      SITUATE_UPDATER_PUBLIC_KEY: "fixture public key",
+    }),
+    { SITUATE_UPDATER_PUBLIC_KEY: "fixture public key" },
+  );
 });
 
 test("runtime downloads depend on the target, not the build machine", () => {

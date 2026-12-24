@@ -13,7 +13,9 @@ use situate_sync_protocol::{
     manifest::{Chunk, Manifest, ManifestPolicy, Payload, RetainedRoot},
     seal,
 };
-use std::{io::Read, num::NonZeroU64, os::unix::fs::PermissionsExt, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::{io::Read, num::NonZeroU64, path::Path};
 
 const LIMIT: u64 = NETWORK_PREFLIGHT_CAPS.pack_bytes;
 
@@ -48,6 +50,7 @@ fn publish(
     Manifest,
     Vec<situate_sync_protocol::AuthenticatedPack>,
 ) {
+    #[cfg(unix)]
     std::fs::set_permissions(stage, std::fs::Permissions::from_mode(0o700)).unwrap();
     let workspace::WorkspaceCapture {
         roots,

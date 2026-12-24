@@ -30,11 +30,15 @@ pub(super) fn fits_pack_limits(manifest: &Manifest) -> bool {
         .all(|pack| pack.byte_length <= PACK_LIMITS.pack_bytes)
 }
 
-#[cfg(unix)]
 pub(super) fn private_data_root(data: &Path) -> io::Result<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        use situate_host::{SyncStorage, SyncStorageHost};
+        SyncStorage::open_directory(data)?;
+    }
     let parent = data.canonicalize()?;
     #[cfg(target_os = "ios")]
-    let ancestors = situate_host_macos::fs::storage_ancestors(&parent)?;
+    let ancestors = situate_host::fs::storage_ancestors(&parent)?;
     #[cfg(not(target_os = "ios"))]
     let ancestors = parent.ancestors();
     for ancestor in ancestors {
@@ -62,7 +66,13 @@ pub(super) fn staging_dir(data: &Path, prefix: &str) -> io::Result<tempfile::Tem
         .tempdir_in(private_data_root(data)?)
 }
 
-#[cfg(not(unix))]
-pub(super) fn staging_dir(_data: &Path, _prefix: &str) -> io::Result<tempfile::TempDir> {
-    Err(io::ErrorKind::Unsupported.into())
+#[cfg(windows)]
+pub(super) fn staging_dir(data: &Path, prefix: &str) -> io::Result<tempfile::TempDir> {
+    use situate_host::{SyncStorage, SyncStorageHost};
+
+    let stage = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(private_data_root(data)?)?;
+    SyncStorage::open_directory(stage.path())?;
+    Ok(stage)
 }

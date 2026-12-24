@@ -22,7 +22,7 @@ pub(super) fn roundtrip(bytes: &[u8]) -> Vec<u8> {
     output
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(super) fn check_history_append(before: &[u8], after: &[u8]) {
     let private = tempfile::tempdir().unwrap();
     let repo = Repository::init_bare(private.path()).unwrap();
@@ -58,7 +58,7 @@ pub(super) fn reject_stream(bytes: &[u8]) {
     assert!(write_git_tree(&repo, bytes, bytes.len() as u64).is_err());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "Creates more than 16,384 chat directories and verifies the complete portable stream"]
 fn wide_chat_tree_reuses_verified_records_after_a_single_addition() {
@@ -107,7 +107,7 @@ fn wide_chat_tree_reuses_verified_records_after_a_single_addition() {
     assert_eq!(actual, expected);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn registered_checkpoints_follow_writers_without_discovering_unrelated_changes() {
     use crate::{ai_storage::ConversationDevice, conversation_history::HistoryEntry};
@@ -167,7 +167,7 @@ fn registered_checkpoints_follow_writers_without_discovering_unrelated_changes()
     assert_eq!(observed.stream_digest().unwrap(), snapshot(&storage).1);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn git_receive_rechecks_the_destination_but_defers_unrelated_edits() {
     use crate::{ai_storage::ConversationDevice, conversation_history::HistoryEntry};
@@ -252,7 +252,7 @@ fn git_receive_rechecks_the_destination_but_defers_unrelated_edits() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn missing_or_reopened_registration_requires_discovery() {
     use crate::ai_storage::ConversationDevice;
@@ -276,7 +276,7 @@ fn missing_or_reopened_registration_requires_discovery() {
     assert_eq!(current.tree, original.tree);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn git_status_tracks_the_bound_folder_without_inheriting_workspace_rules() {
     let source = Fixture::new();
@@ -327,10 +327,9 @@ fn git_status_tracks_the_bound_folder_without_inheriting_workspace_rules() {
     assert!(!switched.shares_chat(&original, "retained"));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn status_rejects_replaced_records_and_rebuilds_after_repair() {
-    use std::os::unix::fs::symlink;
     let source = Fixture::new();
     let storage = source.storage();
     let trees = ChatTrees::default();
@@ -339,13 +338,19 @@ fn status_rejects_replaced_records_and_rebuilds_after_repair() {
     let journal = source.chat.join("history.jsonl");
     let other = source.root.path().join("outside");
     fs::rename(&journal, &other).unwrap();
-    symlink(&other, &journal).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other, &journal).unwrap();
+    #[cfg(windows)]
+    fs::hard_link(&other, &journal).unwrap();
     assert!(capture().is_err());
+    fs::remove_file(&journal).unwrap();
     fs::rename(&other, &journal).unwrap();
     assert_eq!(capture().unwrap().tree, original.tree);
     let modified = journal.metadata().unwrap().modified().unwrap();
     fs::write(&journal, vec![b'x'; HISTORY.len()]).unwrap();
-    fs::File::open(&journal)
+    fs::File::options()
+        .write(true)
+        .open(&journal)
         .unwrap()
         .set_modified(modified)
         .unwrap();
@@ -356,7 +361,7 @@ fn status_rejects_replaced_records_and_rebuilds_after_repair() {
     assert!(capture().is_err());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn projecting_one_chat_reuses_the_other_verified_git_subtrees() {
     let source = Fixture::new();
@@ -392,14 +397,16 @@ fn projecting_one_chat_reuses_the_other_verified_git_subtrees() {
     let history = source.chat.join("history.jsonl");
     let time = history.metadata().unwrap().modified().unwrap();
     fs::write(&history, vec![b'x'; HISTORY.len()]).unwrap();
-    fs::File::open(&history)
+    fs::File::options()
+        .write(true)
+        .open(&history)
         .unwrap()
         .set_modified(time)
         .unwrap();
     assert!(trees.git_snapshot(&storage, STREAM_LIMIT).is_err());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn rechecks_attachment_bytes_and_rejects_a_damaged_cached_chat() {
     let source = Fixture::new();
@@ -440,7 +447,7 @@ fn rechecks_attachment_bytes_and_rejects_a_damaged_cached_chat() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_fresh_chat_projection_does_not_depend_on_file_history() {
     let source = Fixture::new();
@@ -458,7 +465,7 @@ fn a_fresh_chat_projection_does_not_depend_on_file_history() {
     assert_eq!(next.stream_digest().unwrap(), snapshot(&storage).1);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn reopened_chat_projection_reads_checked_objects_without_copying_or_freshening_them() {
     let source = Fixture::new();
@@ -496,7 +503,7 @@ fn reopened_chat_projection_reads_checked_objects_without_copying_or_freshening_
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn an_interrupted_checkpoint_with_an_existing_tree_still_needs_its_blobs() {
     let source = Fixture::new();

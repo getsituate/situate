@@ -100,7 +100,10 @@ impl PinStore {
             Path::new(DIRECTORY),
         )?);
         #[cfg(windows)]
-        situate_host::fs::check_cap_std_mutation_dir(&dir)?;
+        {
+            use situate_host::{SyncStorage, SyncStorageHost};
+            SyncStorage::check_directory(&dir.try_clone()?.into_std_file())?;
+        }
         #[cfg(unix)]
         {
             use cap_std::fs::{MetadataExt, PermissionsExt};
@@ -272,14 +275,8 @@ impl PinStore {
         }
         #[cfg(windows)]
         {
-            use cap_std::fs::MetadataExt;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-            let handle = file.try_clone()?.into_std();
-            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-                || !situate_host::fs::is_single_link(&handle, &handle.metadata()?)?
-            {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+            use situate_host::{SyncStorage, SyncStorageHost};
+            SyncStorage::check_record(&file.try_clone()?.into_std())?;
         }
         Ok(file)
     }

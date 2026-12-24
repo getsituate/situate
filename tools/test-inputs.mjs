@@ -120,7 +120,9 @@ const windowsNative = (file) =>
       file,
     ) ||
     file === ".github/workflows/verify.yml" ||
-    file === "tools/test-windows-arm64.ps1" ||
+    /^tools\/(?:test-windows-(?:arm64|cargo|sync)|windows-vm-smoke)\.ps1$/.test(
+      file,
+    ) ||
     /^tools\/(?:test(?:-windows[^/]*)?|test-(?:inputs|scope)|pipeline(?:-[^/]*)?|source-verification[^/]*|actions-adapter)\.(?:mjs|py)$/.test(
       file,
     ));

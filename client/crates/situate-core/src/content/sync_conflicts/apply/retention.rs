@@ -111,7 +111,7 @@ pub fn retain_reviewed_merge(
 
 // Only the synchronous application path may borrow these ODBs. It validates
 // the whole merge closure before import and keeps both owners alive.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(in crate::content) fn borrow_for_application(
     stage: StagedConflictTree,
     local: &Repository,

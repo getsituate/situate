@@ -330,8 +330,9 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - run: python tools/pipeline-bootstrap.py
       - shell: pwsh
-        run: ./tools/test-windows-arm64.ps1
+        run: ./tools/test-windows-arm64.ps1 -IncludeClient
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/situate-arm64-target
 

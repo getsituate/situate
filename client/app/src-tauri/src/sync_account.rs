@@ -1,17 +1,20 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[cfg(all(windows, hosted_sync))]
+compile_error!("Hosted sync on Windows requires native release qualification on x64 and ARM64.");
+
 pub(crate) mod chooser_management_ipc;
 #[cfg(any(desktop, target_os = "ios"))]
 mod client;
 pub(crate) mod deletion_ipc;
 #[cfg(any(desktop, target_os = "ios"))]
-#[cfg_attr(not(target_vendor = "apple"), expect(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), expect(dead_code))]
 mod download;
 #[cfg(any(desktop, target_os = "ios"))]
 pub(crate) mod local_http;
 #[cfg(any(desktop, target_os = "ios"))]
-#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), allow(dead_code))]
 pub(crate) mod management;
 pub(crate) mod management_ipc;
 #[cfg(any(desktop, target_os = "ios"))]
@@ -20,12 +23,12 @@ pub(crate) mod pairing;
 pub(crate) mod pairing_ipc;
 #[cfg(any(desktop, target_os = "ios"))]
 mod portable;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 mod recipient_keys;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) mod reconnect_ipc;
 #[cfg(any(desktop, target_os = "ios"))]
-#[cfg_attr(not(target_vendor = "apple"), expect(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), expect(dead_code))]
 mod reconstruct;
 #[cfg(any(desktop, target_os = "ios"))]
 pub(crate) mod records;
@@ -36,7 +39,7 @@ pub(crate) mod records;
 )]
 pub(crate) mod recovery;
 #[cfg(any(desktop, target_os = "ios"))]
-#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), allow(dead_code))]
 mod replacement;
 pub(crate) mod replacement_ipc;
 #[cfg(any(desktop, target_os = "ios"))]
@@ -50,7 +53,7 @@ pub(crate) mod restart;
 pub(crate) mod restart_ipc;
 pub(crate) mod restore_ipc;
 #[cfg(any(desktop, target_os = "ios"))]
-#[cfg_attr(not(any(test, target_vendor = "apple")), allow(dead_code))]
+#[cfg_attr(not(any(test, target_vendor = "apple", windows)), allow(dead_code))]
 pub(crate) mod setup;
 pub(crate) mod setup_ipc;
 #[cfg(any(desktop, target_os = "ios"))]
@@ -183,7 +186,7 @@ enum Reason {
     Cancelled,
     Expired,
     SessionExpired,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     DeletionUnconfirmed,
     Conflict,
     Throttled {
@@ -225,7 +228,7 @@ const CREDENTIAL_SCOPE: &[u8] = if cfg!(hosted_sync) {
 };
 
 // iOS can relocate the sandbox across upgrades. The Keychain access group is app-specific.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 fn credential_directory(data: &std::path::Path) -> &[u8] {
     if cfg!(target_os = "ios") {
         b"ios-app-data"
@@ -264,7 +267,7 @@ impl Service {
         self.client.as_ref().map(|client| &client.http)
     }
 
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     pub(crate) fn hold_account_for_smoke(
         &self,
         data: &std::path::Path,
@@ -279,7 +282,7 @@ impl Service {
 
     /// Each exchange checks the current saved session and holds the account lock through its reply.
     #[cfg(any(desktop, target_os = "ios"))]
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn records(
         &self,
         data: &std::path::Path,
@@ -332,7 +335,7 @@ fn workspace_account_locator(
     data: &std::path::Path,
     scope: &str,
 ) -> Result<Option<[u8; 32]>, Reason> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     {
         use crate::workspaces;
         use setup::{binding::OpenLinkedBinding, exchange::runtime::saved_account_locator};
@@ -363,7 +366,7 @@ fn workspace_account_locator(
             Err(_) => Err(Reason::Storage),
         }
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         let _ = (app, window, client, data, scope);
         Ok(None)

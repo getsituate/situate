@@ -11,7 +11,7 @@ use crate::sync_account::{
     management::{ManagementSelection, ManagementState, lookup_chooser_deletion},
     management_ipc::{
         Failure,
-        macos::{Sessions, Target, checked_records, drive, to_uuid},
+        native::{Sessions, Target, checked_records, drive, to_uuid},
     },
     portable::private_data_root,
 };

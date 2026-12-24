@@ -15,18 +15,18 @@ use std::{
 const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 
 mod addition;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 mod continuation;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 mod git_change;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub use git_change::ChatChange;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 mod fork;
 pub use addition::{ConversationAddition, confirm_conversation_addition};
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub use fork::ConversationFork;
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 pub use stream::git_tree::incremental::{ChatSnapshot, ChatTrees};
 pub use stream::git_tree::{read_git_tree, write_git_tree};
 
@@ -79,7 +79,7 @@ impl StagedConversations {
         self.0.path()
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn defer_cleanup(&mut self) {
         self.0.disable_cleanup(true);
     }

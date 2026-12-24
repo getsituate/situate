@@ -19,6 +19,15 @@ export function syncSocketPaths(root) {
   return paths;
 }
 
+export function syncEndpoints(root, sync) {
+  if (process.platform === "win32") {
+    validateSyncHandoff(sync);
+    return { api: sync.apiPort, mail: sync.mailPort };
+  }
+  const paths = syncSocketPaths(root);
+  return { ...paths, pair: join(dirname(paths.api), "pair.sock") };
+}
+
 export function validateSyncHandoff(value, hosted = false) {
   const invalid = () =>
     new Error("Invalid disposable synchronization handoff.");

@@ -5,18 +5,18 @@ use std::{
 
 use super::DecodedPack;
 
-#[cfg(target_vendor = "apple")]
-mod macos;
+#[cfg(any(target_vendor = "apple", windows))]
+mod staged;
 
 /// A private bare repository with verified ordinary Git objects and no populated
 /// refs. Dropping this handle attempts to remove the stage. Its path must not
 /// be used as a live repository or retained independently of this handle.
 pub struct MaterializedPack {
     path: PathBuf,
-    #[cfg(target_vendor = "apple")]
-    stage: macos::Stage,
-    #[cfg(target_vendor = "apple")]
-    basis: Box<macos::Basis>,
+    #[cfg(any(target_vendor = "apple", windows))]
+    stage: staged::Stage,
+    #[cfg(any(target_vendor = "apple", windows))]
+    basis: Box<staged::Basis>,
 }
 
 impl MaterializedPack {
@@ -30,20 +30,20 @@ impl MaterializedPack {
         limits: super::PackPreflightLimits,
         private: &Path,
     ) -> io::Result<Self> {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         {
-            let mut stage = macos::empty(private, super::WORKSPACE_STORAGE_BYTES)?;
+            let mut stage = staged::empty(private, super::WORKSPACE_STORAGE_BYTES)?;
             stage.extend_ranges(packs, roots, limits)?;
             Ok(stage)
         }
-        #[cfg(not(target_vendor = "apple"))]
+        #[cfg(not(any(target_vendor = "apple", windows)))]
         {
             let _ = (packs, roots, limits, private);
             Err(io::ErrorKind::Unsupported.into())
         }
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn extend_ranges(
         &mut self,
         packs: Vec<situate_sync_protocol::AuthenticatedPack>,
@@ -53,21 +53,44 @@ impl MaterializedPack {
         self.basis.receive_ranges(&self.stage, packs, roots, limits)
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn check_workspace(&self) -> io::Result<()> {
         self.basis.check_workspace(&self.stage)
     }
 
     pub(super) fn verified_graph(&self) -> io::Result<&super::graph::VerifiedGraph> {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", windows))]
         {
             Ok(&self.basis.graph)
         }
-        #[cfg(not(target_vendor = "apple"))]
+        #[cfg(not(any(target_vendor = "apple", windows)))]
         {
             Err(io::ErrorKind::Unsupported.into())
         }
     }
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[test]
+fn live_stage_excludes_competitors_and_reopens_after_cleanup() {
+    use situate_host::{SyncStorage, SyncStorageHost};
+
+    let root = tempfile::tempdir().unwrap();
+    let private = root.path().join("private");
+    SyncStorage::create_directory(&private).unwrap();
+    let stage = staged::empty(&private, 4096).unwrap();
+    assert!(staged::empty(&private, 4096).is_err());
+    stage.check_workspace().unwrap();
+    let alias = private.join("alias");
+    std::fs::hard_link(stage.path().join("config"), &alias).unwrap();
+    assert!(stage.check_workspace().is_err());
+    let path = stage.path().to_owned();
+    drop(stage);
+    assert!(!path.exists());
+    staged::empty(&private, 4096)
+        .unwrap()
+        .check_workspace()
+        .unwrap();
 }
 
 impl fmt::Debug for MaterializedPack {
@@ -91,11 +114,11 @@ pub fn materialize_decoded_pack(
     roots: &[[u8; 20]],
     private_staging: &Path,
 ) -> io::Result<MaterializedPack> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     {
-        macos::materialize(pack, roots, private_staging)
+        staged::materialize(pack, roots, private_staging)
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         let _ = (pack, roots, private_staging);
         Err(io::Error::new(

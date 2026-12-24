@@ -8,11 +8,8 @@ use crate::{
     sync_portable_conversations::StagedConversations,
     sync_portable_plugins::StagedPlugins,
 };
-use std::{
-    fs::{self, File},
-    os::unix::fs::MetadataExt,
-    path::PathBuf,
-};
+use situate_host::{SyncStorage, SyncStorageHost};
+use std::{fs::File, path::PathBuf};
 
 mod installation;
 pub use installation::{InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder};
@@ -57,12 +54,7 @@ impl NamespaceLease {
             }
         }
         let dir = app_root.open_dir_nofollow(STAGING)?;
-        let lock = dir.try_clone()?.into_std_file();
-        require_private_directory(&lock.metadata()?)?;
-        if installation::has_acl_grant(&lock)? {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        lock.try_lock().map_err(io::Error::from)?;
+        let lock = SyncStorage::lock_reconstruction(&app_root, &dir)?;
         let lease = Self {
             app_data,
             app_root,
@@ -76,7 +68,7 @@ impl NamespaceLease {
 
     fn verify(&self) -> io::Result<()> {
         let current = installation::verified_parent(&self.app_data, None)?;
-        if identity(&current)? != identity(&self.app_root)? {
+        if directory_id(&current)? != directory_id(&self.app_root)? {
             return Err(invalid("Application data directory changed"));
         }
         verify_child(&self.app_root, STAGING, &self.dir)
@@ -89,8 +81,14 @@ fn create_private_dir(parent: &Dir, name: &str) -> io::Result<()> {
     parent.create_dir_with(name, &builder)
 }
 
+type DirectoryId = (u64, <SyncStorage as SyncStorageHost>::ObjectId);
+
+fn directory_id(dir: &Dir) -> io::Result<DirectoryId> {
+    SyncStorage::identity(&dir.try_clone()?.into_std_file())
+}
+
 fn verify_child(parent: &Dir, name: &str, expected: &Dir) -> io::Result<()> {
-    if identity(&parent.open_dir_nofollow(name)?)? != identity(expected)? {
+    if directory_id(&parent.open_dir_nofollow(name)?)? != directory_id(expected)? {
         return Err(invalid("Private reconstruction directory changed"));
     }
     Ok(())
@@ -136,7 +134,7 @@ impl WorkspaceReservation {
         let name = format!("pending-{}", uuid::Uuid::new_v4());
         let path = namespace.app_data.join(STAGING).join(&name);
         create_private_dir(&namespace.dir, &name)?;
-        let pending = namespace.dir.open_dir_nofollow(&name)?;
+        let pending = host::open_workspace_stage(&namespace.dir, &name)?;
         let reserved = Self {
             namespace,
             path,
@@ -229,10 +227,16 @@ impl WorkspaceReservation {
         }
         let expected = WorkspaceHeader::read(&header.marker)?;
         create_private_dir(&self.pending, WORKSPACE)?;
-        self.workspace = Some(self.pending.open_dir_nofollow(WORKSPACE)?);
+        self.workspace = Some(SyncStorage::open_install_child(&self.pending, WORKSPACE)?);
         let root = self.workspace.as_ref().unwrap();
         rename_noreplace(&header_root, STAGED_MARKER, root, UNPUBLISHED_MARKER)?;
-        self.marker = Some(header.marker);
+        let marker = SyncStorage::open_install_child(root, UNPUBLISHED_MARKER)?;
+        if directory_id(&marker)? != directory_id(&header.marker)? {
+            self.cleanup_pending = false;
+            return Err(invalid("Workspace marker changed during assembly").into());
+        }
+        drop(header.marker);
+        self.marker = Some(marker);
         self.verify()?;
         let marker = self.marker.as_ref().unwrap();
         restore_history(history, root, marker, UNPUBLISHED_MARKER)?;
@@ -332,20 +336,11 @@ fn mark_private(parent: &Dir, create: bool) -> io::Result<()> {
     }
 }
 
-fn require_private_directory(metadata: &fs::Metadata) -> io::Result<()> {
-    if metadata.is_dir()
-        && metadata.mode() & 0o077 == 0
-        && metadata.uid() == unsafe { libc::geteuid() }
-    {
-        Ok(())
-    } else {
-        Err(io::ErrorKind::PermissionDenied.into())
-    }
-}
-
 impl Drop for WorkspaceReservation {
     fn drop(&mut self) {
         if self.cleanup_pending && self.verify().is_ok() {
+            self.marker.take();
+            self.workspace.take();
             let _ = self.pending.try_clone().and_then(Dir::remove_open_dir_all);
             let _ = sync_directory(&self.namespace.dir);
         }

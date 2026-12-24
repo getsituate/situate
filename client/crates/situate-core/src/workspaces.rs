@@ -44,7 +44,7 @@ pub fn location(path: &Path) -> Result<Location, String> {
     let path = path
         .canonicalize()
         .map_err(|_| "native.workspace.folder.accessFailed")?;
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     if crate::sync_portable_inventory::is_private_stage(&path) {
         return Err("native.workspace.folder.notWorkspace".into());
     }

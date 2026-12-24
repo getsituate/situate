@@ -520,7 +520,7 @@ impl<R: tauri::Runtime> Reporter<'_, R> {
         self.set(Some(Transfer::Working {
             progress: Some(progress),
         }));
-        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+        #[cfg(sync_smoke)]
         crate::native_smoke::sync::after_first_staged_unit(uploaded, total);
     }
 
@@ -664,7 +664,7 @@ async fn change<R: tauri::Runtime>(
         binding: binding_id,
         lease: &lease,
     };
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     if matches!(request, Request::StartUpload { .. }) {
         crate::native_smoke::sync::publication_trace(match &phase {
             Phase::ShowKey(_) => "sync-start-upload-phase-show-key",
@@ -716,11 +716,11 @@ async fn change<R: tauri::Runtime>(
                     && draft.target.scope == target.scope
                     && draft.target.device == target.device
             }) {
-                #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+                #[cfg(sync_smoke)]
                 crate::native_smoke::sync::publication_trace("sync-start-upload-intent-mismatch");
                 return Err(FAILED.into());
             }
-            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+            #[cfg(sync_smoke)]
             crate::native_smoke::sync::publication_trace("sync-start-upload-intent-matched");
             let draft = slot.take().ok_or(FAILED)?;
             first_upload(
@@ -801,7 +801,7 @@ async fn first_upload<R: tauri::Runtime>(
         GenesisIntent::Confirmed(confirmed) => (GenesisAttempt::Start(confirmed), None),
         GenesisIntent::Resume(operation) => (GenesisAttempt::Lookup, operation),
     };
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     crate::native_smoke::sync::publication_trace("sync-genesis-started");
     let mut state = service
         .creator_genesis(&native.data, email, target, attempt, reporter.lease.clone())
@@ -809,7 +809,7 @@ async fn first_upload<R: tauri::Runtime>(
         .map_err(first_upload_genesis_error)?;
     if let GenesisState::Pending(operation) = state {
         if expected != Some(operation) {
-            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+            #[cfg(sync_smoke)]
             crate::native_smoke::sync::publication_trace("sync-genesis-unconfirmed-receipt");
             return Err(FAILED.into());
         }
@@ -828,7 +828,7 @@ async fn first_upload<R: tauri::Runtime>(
     let GenesisState::Ready(creator) = state else {
         return Err(FAILED.into());
     };
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     if crate::native_smoke::sync::active() {
         crate::native_smoke::progress(
             &native.window,
@@ -859,7 +859,7 @@ async fn first_upload<R: tauri::Runtime>(
             MAX_STAGED_BYTES,
         )
         .map_err(|error| {
-            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+            #[cfg(sync_smoke)]
             if crate::native_smoke::sync::active() {
                 let details = match &error {
                     PrepareError::Storage(error) => serde_json::json!({
@@ -1016,7 +1016,7 @@ async fn inspect(
     local_io(move || {
         let _lease = lease;
         let phase = binding.phase(&data);
-        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+        #[cfg(sync_smoke)]
         if let Err(error) = &phase {
             crate::native_smoke::sync::publication_trace(
                 if error.kind() == io::ErrorKind::WouldBlock {
@@ -1067,7 +1067,7 @@ fn rejected(reason: ReservationRejection) -> String {
 }
 
 fn first_upload_genesis_error(error: GenesisError) -> String {
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     crate::native_smoke::sync::publication_trace(match &error {
         GenesisError::Unavailable => "sync-genesis-unavailable",
         GenesisError::ScopeMismatch => "sync-genesis-scope-mismatch",

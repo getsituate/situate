@@ -3,7 +3,7 @@ use crate::{
     durable_storage::SyncBatch,
     sync_pin::{Pin, PinScope, PinStore},
 };
-use std::{os::fd::AsRawFd, path::Component};
+use std::path::Component;
 
 const DRAFTS: &str = "file-drafts";
 const ACTIVATION: &str = "plugin-activation";
@@ -76,7 +76,7 @@ impl InstalledWorkspace {
         admit: impl FnOnce(&InstalledAdmission<'_>) -> T,
     ) -> std::result::Result<T, InstallError> {
         let namespace = NamespaceLease::acquire(&self.app_data, false)?;
-        if identity(&namespace.app_root)? != identity(&self.app_root)? {
+        if directory_id(&namespace.app_root)? != directory_id(&self.app_root)? {
             return Err(invalid("Application data directory changed").into());
         }
         PinStore::open_in(&namespace.app_root, self.pin.scope)?.with_stable_pin(|current| {
@@ -165,8 +165,8 @@ impl NewWorkspaceFolder {
 
     fn verify(&self, namespace: &NamespaceLease) -> io::Result<()> {
         namespace.verify()?;
-        let current = verified_parent(&self.parent, Some(&identity(&namespace.app_root)?))?;
-        if identity(&self.directory)? != identity(&current)? {
+        let current = verified_parent(&self.parent, Some(&directory_id(&namespace.app_root)?))?;
+        if directory_id(&self.directory)? != directory_id(&current)? {
             return Err(invalid("Workspace installation parent changed"));
         }
         host::check_directory_write(&self.directory)
@@ -191,14 +191,7 @@ impl CompleteWorkspace {
         let pending = &reservation.pending;
         let root = reservation.workspace.as_ref().unwrap();
         let marker = reservation.marker.as_ref().unwrap();
-        if root.try_clone()?.into_std_file().metadata()?.dev()
-            != target
-                .directory
-                .try_clone()?
-                .into_std_file()
-                .metadata()?
-                .dev()
-        {
+        if directory_id(root)?.0 != directory_id(&target.directory)?.0 {
             return Err(io::Error::from(io::ErrorKind::CrossesDevices).into());
         }
         let plugins = pending.open_dir_nofollow(reservation.child_name(self.plugins.path())?)?;
@@ -207,7 +200,7 @@ impl CompleteWorkspace {
             rename_noreplace(&plugins, "activation", pending, ACTIVATION)?;
         }
         let draft_name = reservation.child_name(self.drafts.recovery_root())?;
-        let drafts = pending.open_dir_nofollow(draft_name)?;
+        let drafts = SyncStorage::open_install_child(pending, draft_name)?;
         rename_noreplace(pending, draft_name, pending, DRAFTS)?;
         let detached = Detached {
             bundle: pending.try_clone()?,
@@ -221,7 +214,14 @@ impl CompleteWorkspace {
         reservation.marker_name = MARKER;
         reservation.verify()?;
         let mut batch = SyncBatch::default();
-        content::sync_tree_in_batch(pending, &mut batch).map_err(io::Error::other)?;
+        // Windows cannot reopen immutable Git objects for flushing. Their creation
+        // handles flush the bytes; sync_history flushes directories and controls.
+        let history: &[&str] = if cfg!(windows) {
+            &[WORKSPACE, MARKER, "history.git"]
+        } else {
+            &[]
+        };
+        content::sync_tree_with_history(pending, &mut batch, history).map_err(io::Error::other)?;
         batch.finish()?;
 
         reservation.verify()?;
@@ -238,7 +238,7 @@ impl CompleteWorkspace {
             target.verify(namespace)?;
             detached.verify(namespace, &bundle)?;
             verify_child(pending, WORKSPACE, root)?;
-            require_private_directory(&root.try_clone()?.into_std_file().metadata()?)?;
+            SyncStorage::check_directory(&root.try_clone()?.into_std_file())?;
             verify_child(root, MARKER, marker)?;
             rename_noreplace(pending, WORKSPACE, &target.directory, &target.name).map_err(
                 |error| {
@@ -299,7 +299,7 @@ fn flush_directories(dirs: &[&Dir]) -> io::Result<()> {
 }
 
 fn optional_directory(dir: &Dir, name: &str) -> io::Result<Option<Dir>> {
-    match dir.open_dir_nofollow(name) {
+    match SyncStorage::open_install_child(dir, name) {
         Ok(child) => Ok(Some(child)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -314,16 +314,12 @@ pub(super) fn require_absent(dir: &Dir, name: &str) -> io::Result<()> {
     }
 }
 
-pub(super) fn verified_parent(
-    path: &Path,
-    excluded: Option<&same_file::Handle>,
-) -> io::Result<Dir> {
-    let (anchor, components) = situate_host::fs::storage_root(path)?;
+pub(super) fn verified_parent(path: &Path, excluded: Option<&DirectoryId>) -> io::Result<Dir> {
+    let (anchor, components) = host::storage_root(path)?;
     if path.to_str().is_none() || components.as_path().as_os_str().is_empty() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut dir = durable_storage::open_sync_storage_parent(&anchor)?;
-    let uid = unsafe { libc::geteuid() };
     for component in components {
         let Component::Normal(name) = component else {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -332,16 +328,9 @@ pub(super) fn verified_parent(
             return Err(invalid("Workspace storage cannot be inside Git metadata"));
         }
         dir = dir.open_dir_nofollow(name)?;
-        let file = dir.try_clone()?.into_std_file();
-        let metadata = file.metadata()?;
-        if (metadata.uid() != uid && metadata.uid() != 0)
-            || metadata.mode() & 0o022 != 0
-            || has_acl_grant(&file)?
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        SyncStorage::check_install_ancestor(&dir.try_clone()?.into_std_file())?;
         if let Some(excluded) = excluded
-            && &identity(&dir)? == excluded
+            && &directory_id(&dir)? == excluded
         {
             return Err(invalid(
                 "Workspace destination is inside application storage",
@@ -352,68 +341,8 @@ pub(super) fn verified_parent(
         }
         require_absent(&dir, PRIVATE_STAGE)?;
     }
-    let file = dir.try_clone()?.into_std_file();
-    if file.metadata()?.uid() != uid {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    if unsafe { libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let flags = unsafe { stat.assume_init() }.f_flags;
-    if flags & (libc::MNT_LOCAL | libc::MNT_IGNORE_OWNERSHIP) as u32 != libc::MNT_LOCAL as u32 {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
+    SyncStorage::check_install_destination(&dir.try_clone()?.into_std_file())?;
     Ok(dir)
-}
-
-pub(super) fn has_acl_grant(file: &File) -> io::Result<bool> {
-    use std::{ffi::c_void, ptr::null_mut};
-
-    const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
-    const ACL_FIRST_ENTRY: libc::c_int = 0;
-    const ACL_NEXT_ENTRY: libc::c_int = -1;
-    const ACL_EXTENDED_DENY: libc::c_int = 2;
-    unsafe extern "C" {
-        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut c_void;
-        fn acl_get_entry(acl: *mut c_void, id: libc::c_int, entry: *mut *mut c_void)
-        -> libc::c_int;
-        fn acl_get_tag_type(entry: *mut c_void, tag: *mut libc::c_int) -> libc::c_int;
-        fn acl_free(acl: *mut c_void) -> libc::c_int;
-    }
-    let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
-    if acl.is_null() {
-        let error = io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTSUP) => Ok(false),
-            _ => Err(error),
-        };
-    }
-    let result = (|| {
-        let mut id = ACL_FIRST_ENTRY;
-        loop {
-            let mut entry = null_mut();
-            if unsafe { acl_get_entry(acl, id, &mut entry) } != 0 {
-                let error = io::Error::last_os_error();
-                // Darwin returns EINVAL at the end of a valid ACL.
-                return if error.raw_os_error() == Some(libc::EINVAL) {
-                    Ok(false)
-                } else {
-                    Err(error)
-                };
-            }
-            let mut tag = 0;
-            if unsafe { acl_get_tag_type(entry, &mut tag) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if tag != ACL_EXTENDED_DENY {
-                return Ok(true);
-            }
-            id = ACL_NEXT_ENTRY;
-        }
-    })();
-    unsafe { acl_free(acl) };
-    result
 }
 
 fn invalid_input(message: String) -> io::Error {

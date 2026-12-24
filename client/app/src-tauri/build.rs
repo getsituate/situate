@@ -176,6 +176,12 @@ fn main() {
         );
     }
     let target_os = std::env::var("CARGO_CFG_TARGET_OS");
+    println!("cargo:rustc-check-cfg=cfg(sync_smoke)");
+    if matches!(target_os.as_deref(), Ok("macos" | "windows"))
+        && std::env::var_os("CARGO_FEATURE_NATIVE_SMOKE").is_some()
+    {
+        println!("cargo:rustc-cfg=sync_smoke");
+    }
     println!(
         "cargo:rustc-check-cfg=cfg(ios_shell_preview, ios_shell_device_smoke, ios_shell_worker)"
     );

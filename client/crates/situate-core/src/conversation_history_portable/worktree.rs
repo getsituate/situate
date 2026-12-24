@@ -1,6 +1,7 @@
 use super::*;
 use crate::content::git_worktree;
-use cap_std::fs::MetadataExt;
+use crate::conversation_history::portable::checked_record;
+use cap_fs_ext::DirExt;
 use git2::IndexEntry;
 use same_file::Handle;
 use std::{collections::BTreeSet, path::Path};
@@ -57,11 +58,12 @@ impl Worktree {
         self.repo.set_index(index).map_err(io::Error::other)
     }
 
-    pub(super) fn changes(&self) -> io::Result<BTreeSet<String>> {
+    pub(super) fn changes(&self, root: &Dir) -> io::Result<BTreeSet<String>> {
         let mut options = git_worktree::status_options();
+        let index = self.index()?;
         let status = self
             .repo
-            .diff_index_to_workdir(Some(&self.index()?), Some(&mut options))
+            .diff_index_to_workdir(Some(&index), Some(&mut options))
             .map_err(io::Error::other)?;
         let mut ids = BTreeSet::new();
         for change in status.deltas() {
@@ -70,10 +72,24 @@ impl Worktree {
             }
             let file = change.new_file();
             let path = file.path().and_then(Path::to_str).ok_or_else(invalid)?;
-            if let Some((id, "archive.json" | "metadata.json" | "history.jsonl")) =
+            if let Some((id, name @ ("archive.json" | "metadata.json" | "history.jsonl"))) =
                 path.split_once('/')
             {
                 validate_portable_id(id)?;
+                // Windows status includes metadata matches: a same-size edit can restore mtime.
+                if change.status() == git2::Delta::Unmodified {
+                    let expected = index.get_path(Path::new(path), 0).ok_or_else(invalid)?;
+                    let dir = root.open_dir_nofollow(id)?;
+                    let mut record = checked_record(&dir, name)?.ok_or_else(invalid)?;
+                    let size = record.metadata()?.len();
+                    if size == u64::from(expected.file_size)
+                        && crate::content::git_snapshot::hash_working_file(&mut record, size)
+                            .map_err(io::Error::other)?
+                            == expected.id
+                    {
+                        continue;
+                    }
+                }
                 ids.insert(id.to_owned());
             }
         }
@@ -81,21 +97,20 @@ impl Worktree {
     }
 }
 
-fn entry(dir: &Dir, id: &str, name: &str) -> io::Result<IndexEntry> {
-    let file = dir.symlink_metadata(name)?;
-    if !file.is_file() || situate_host::fs::executable(&file) || file.nlink() != 1 {
-        return Err(invalid());
-    }
-    Ok(git_worktree::entry(
-        &format!("{id}/{name}"),
-        &file,
-        Oid::ZERO_SHA1,
-        FILE,
-    ))
+struct Entry {
+    index: IndexEntry,
+    stamp: ChangeStamp,
 }
 
-fn entries_for_chat(root: &Dir, id: &str) -> io::Result<Vec<IndexEntry>> {
-    use cap_fs_ext::DirExt;
+fn entry(dir: &Dir, id: &str, name: &str) -> io::Result<Entry> {
+    let (stamp, file) = record_stamp(dir, name)?.ok_or(io::ErrorKind::NotFound)?;
+    Ok(Entry {
+        index: git_worktree::entry(&format!("{id}/{name}"), &file, Oid::ZERO_SHA1, FILE),
+        stamp,
+    })
+}
+
+fn entries_for_chat(root: &Dir, id: &str) -> io::Result<Vec<Entry>> {
     let dir = root.open_dir_nofollow(id)?;
     let mut files = vec![
         entry(&dir, id, "metadata.json")?,
@@ -118,10 +133,10 @@ pub(super) fn stage(
 ) -> io::Result<()> {
     let mut files = entries_for_chat(root, id)?;
     let mut chat = Chat::read(root, id, remaining)?;
-    files[0].id =
+    files[0].index.id =
         Oid::hash_object(ObjectType::Blob, chat.metadata.as_bytes()).map_err(io::Error::other)?;
     if let Some(value) = chat.archive {
-        files.get_mut(2).ok_or_else(invalid)?.id =
+        files.get_mut(2).ok_or_else(invalid)?.index.id =
             Oid::hash_object(ObjectType::Blob, boolean(value)).map_err(io::Error::other)?;
     }
     // Git status compares one physical journal, even when the commit needs
@@ -129,16 +144,12 @@ pub(super) fn stage(
     let mut digest = sha1collisiondetection::Sha1CD::default();
     digest.update(format!("blob {}\0", chat.length));
     write(&mut chat, &mut digest)?;
-    files[1].id =
+    files[1].index.id =
         Oid::from_bytes(&digest.finalize_cd().map_err(|_| invalid())?).map_err(io::Error::other)?;
     let after = entries_for_chat(root, id)?;
     if after.len() != files.len()
         || files.iter().zip(after).any(|(a, b)| {
-            a.id.is_zero()
-                || a.ctime != b.ctime
-                || a.mtime != b.mtime
-                || a.ino != b.ino
-                || a.file_size != b.file_size
+            a.index.id.is_zero() || a.stamp != b.stamp || a.index.file_size != b.index.file_size
         })
     {
         return Err(io::ErrorKind::WouldBlock.into());
@@ -152,7 +163,7 @@ pub(super) fn stage(
         }
     }
     for file in files {
-        index.add(&file).map_err(io::Error::other)?;
+        index.add(&file.index).map_err(io::Error::other)?;
     }
     Ok(())
 }

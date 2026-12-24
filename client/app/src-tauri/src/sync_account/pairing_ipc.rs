@@ -4,7 +4,7 @@ use uuid::Uuid;
 use super::restore_ipc::Selection;
 
 #[derive(Deserialize)]
-#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), allow(dead_code))]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub(crate) enum Request {
     Start {
@@ -40,7 +40,7 @@ pub(crate) enum Request {
     },
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Serialize)]
 pub(crate) struct Offer {
     attempt: [u8; 32],
@@ -50,34 +50,34 @@ pub(crate) struct Offer {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Reply {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Offers {
         offers: Vec<Offer>,
         #[serde(flatten)]
         names: super::records::labels::DisplayNames,
         next: Option<[u8; 32]>,
     },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     GrantSent,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Started { attempt: Uuid, request: [u8; 32] },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     References { copy: Uuid, device: Uuid },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Comparing { code: String },
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     WaitingForCode,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     AwaitingDecision,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     WaitingForPeer,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     AccountBusy,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Admitted,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Declined,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     Closed,
 }
 
@@ -87,12 +87,12 @@ pub(crate) async fn sync_pairing(
     window: tauri::WebviewWindow,
     request: Request,
 ) -> Result<Reply, String> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     {
-        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+        #[cfg(sync_smoke)]
         let trace =
             matches!(request, Request::References { .. }) && crate::native_smoke::sync::publisher();
-        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+        #[cfg(sync_smoke)]
         if trace {
             crate::native_smoke::progress(
                 window.label(),
@@ -100,8 +100,8 @@ pub(crate) async fn sync_pairing(
                 serde_json::Value::Null,
             );
         }
-        let result = macos::dispatch(&app, window.label(), request).await;
-        #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+        let result = native::dispatch(&app, window.label(), request).await;
+        #[cfg(sync_smoke)]
         if trace {
             let stage = match &result {
                 Ok(Reply::References { .. }) => "sync-approver-references-ready",
@@ -119,14 +119,14 @@ pub(crate) async fn sync_pairing(
         }
         result
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         let _ = (app, window, request);
         Err("syncPairing.unavailable".into())
     }
 }
 
-#[cfg(target_vendor = "apple")]
-mod macos;
-#[cfg(target_vendor = "apple")]
-pub(crate) use macos::Sessions;
+#[cfg(any(target_vendor = "apple", windows))]
+mod native;
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) use native::Sessions;

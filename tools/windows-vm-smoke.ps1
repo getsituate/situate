@@ -1,5 +1,7 @@
+param([switch]$DesktopOnly)
 $ErrorActionPreference = 'Stop'
 trap {
+    if ($DesktopOnly) { throw }
     [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'state\failure'), $_.Exception.Message)
     exit 1
 }
@@ -54,6 +56,7 @@ function Assert-Desktop {
     } finally { [void][SmokeDesktop]::CloseDesktop($handle) }
 }
 Assert-Desktop
+if ($DesktopOnly) { return }
 $profileRoot = Join-Path $PSScriptRoot 'profile'
 if (Test-Path -LiteralPath $profileRoot) { throw 'Expected a fresh profile.' }
 New-Item -ItemType Directory -Path $profileRoot | Out-Null

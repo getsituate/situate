@@ -1,15 +1,12 @@
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    },
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use ring::digest::{Context, Digest, SHA256};
+use situate_host::{SyncStorage, SyncStorageHost};
 
 use super::{DecodedPack, MaterializedPack};
 use crate::sync_pack::graph::{Graph, VerifiedGraph, check_deadline};
@@ -39,10 +36,9 @@ pub(super) fn materialize(
 pub(super) fn empty(private_staging: &Path, capacity: u64) -> io::Result<MaterializedPack> {
     let stage = Stage::create(private_staging)?;
     let path = &stage.path;
-    fs::create_dir(path.join("objects"))?;
-    fs::create_dir(path.join("objects/pack"))?;
-    fs::create_dir(path.join("refs"))?;
-    fs::create_dir(path.join("refs/heads"))?;
+    for name in ["objects", "objects/pack", "refs", "refs/heads"] {
+        SyncStorage::create_directory(&path.join(name))?;
+    }
     new_file(&path.join("HEAD"))?.write_all(HEAD)?;
     new_file(&path.join("config"))?.write_all(CONFIG)?;
     let basis = Basis {
@@ -92,9 +88,9 @@ impl Basis {
     fn recheck(&self, stage: &Stage, deadline: Instant) -> io::Result<()> {
         let path = &stage.path;
         let objects = path.join("objects");
-        if !owned_directory(&fs::symlink_metadata(path)?)
-            || !fs::symlink_metadata(&objects)?.is_dir()
-            || !record_matches(&path.join("config"), CONFIG)?
+        SyncStorage::open_directory(path)?;
+        SyncStorage::open_directory(&objects)?;
+        if !record_matches(&path.join("config"), CONFIG)?
             || !record_matches(&path.join("HEAD"), HEAD)?
         {
             return Err(not_private());
@@ -102,20 +98,14 @@ impl Basis {
         // A loose object can shadow a verified pack. Alternates and untracked
         // indexes must not contribute objects to the next range either.
         let directory = objects.join("pack");
-        if !fs::symlink_metadata(&directory)?.is_dir()
-            || !has_entry_count(&objects, 1)?
-            || !has_entry_count(&directory, self.files.len())?
-        {
+        SyncStorage::open_directory(&directory)?;
+        if !has_entry_count(&objects, 1)? || !has_entry_count(&directory, self.files.len())? {
             return Err(not_private());
         }
         let mut buffer = [0; 16 * 1024];
         for prior in &self.files {
-            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(directory.join(&prior.name))?;
-            let metadata = file.metadata()?;
-            if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != prior.bytes {
+            let file = SyncStorage::open_record(&directory.join(&prior.name))?;
+            if file.metadata()?.len() != prior.bytes {
                 return Err(not_private());
             }
             let mut reader = file.take(prior.bytes + 1);
@@ -182,10 +172,7 @@ fn has_entry_count(path: &Path, expected: usize) -> io::Result<bool> {
 
 fn record_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
     let mut bytes = Vec::new();
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?
+    SyncStorage::open_record(path)?
         .take(expected.len() as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok(bytes == expected)
@@ -198,26 +185,22 @@ pub(super) struct Stage {
 
 impl Stage {
     fn create(private: &Path) -> io::Result<Self> {
-        if !owned_directory(&fs::symlink_metadata(private)?) {
-            return Err(not_private());
-        }
+        let lock = SyncStorage::lock_stage(private)?;
         let private = private.canonicalize()?;
         if !crate::durable_storage::git_staging_is_independent(&private)? {
             return Err(not_private());
         }
-        // Lock the stable parent so cleanup cannot unlink another process's lock.
-        let lock = File::open(&private)?;
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
         let path = private.join(STAGE_NAME);
         match path.symlink_metadata() {
-            Ok(metadata) if owned_directory(&metadata) => fs::remove_dir_all(&path)?,
-            Ok(_) => return Err(not_private()),
+            Ok(metadata) if !metadata.is_dir() => return Err(not_private()),
+            Ok(_) => {
+                SyncStorage::open_directory(&path)?;
+                fs::remove_dir_all(&path)?;
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
         }
-        DirBuilder::new().mode(0o700).create(&path)?;
+        SyncStorage::create_directory(&path)?;
         Ok(Self { path, _lock: lock })
     }
 }
@@ -228,12 +211,6 @@ impl Drop for Stage {
     }
 }
 
-fn owned_directory(metadata: &fs::Metadata) -> bool {
-    metadata.is_dir()
-        && metadata.mode() & 0o077 == 0
-        && metadata.uid() == unsafe { libc::geteuid() }
-}
-
 fn not_private() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -242,11 +219,7 @@ fn not_private() -> io::Error {
 }
 
 fn new_file(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    SyncStorage::create_record(path)
 }
 
 fn lowercase_hex(id: [u8; 20]) -> String {

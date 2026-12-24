@@ -114,7 +114,7 @@ impl Graph {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(in crate::content::git_snapshot) fn merged_history(root: &std::path::Path, count: u8) {
     let mut graph = Graph::new(&root.join(".situate/history.git"));
     for i in 1..=count {

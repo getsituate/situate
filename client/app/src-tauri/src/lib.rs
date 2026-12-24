@@ -169,15 +169,15 @@ macro_rules! application_handler {
             crate::sync_account::management_ipc::workspace_sync_management,
             crate::sync_account::chooser_management_ipc::sync_chooser_management,
             crate::sync_account::replacement_ipc::workspace_sync_replacement,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             crate::sync_account::setup::exchange::runtime::workspace_sync_runtime,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             crate::sync_account::reconnect_ipc::workspace_sync_reconnect,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_offer,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_compare,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", windows))]
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_choose_source,
             crate::workspaces::workspace_snapshot,
             crate::workspace_preparation::workspace_migrating,
@@ -271,7 +271,7 @@ pub fn run() {
     let builder = builder.plugin(display_division::init());
     #[cfg(any(target_os = "macos", windows))]
     let builder = builder.manage(window_placement::LastFocused::default());
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     let builder = builder
         .manage(sync_account::setup::product::Sessions::default())
         .manage(sync_account::management_ipc::Sessions::default())
@@ -317,7 +317,7 @@ pub fn run() {
             #[cfg(any(target_os = "macos", windows))]
             window_placement::window_event(window, event);
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                #[cfg(target_vendor = "apple")]
+                #[cfg(any(target_vendor = "apple", windows))]
                 window
                     .app_handle()
                     .state::<sync_account::pairing_ipc::Sessions>()
@@ -347,7 +347,7 @@ pub fn run() {
         .manage(sync_account::Service::capture())
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
-                #[cfg(target_vendor = "apple")]
+                #[cfg(any(target_vendor = "apple", windows))]
                 webview
                     .app_handle()
                     .state::<sync_account::pairing_ipc::Sessions>()
@@ -375,7 +375,7 @@ pub fn run() {
             #[cfg(not(ios_shell_device_smoke))]
             {
                 #[cfg(target_os = "ios")]
-                sync_account::records::labels::capture_device_family();
+                situate_host::capture_device_family();
                 analytics::setup(app.handle());
                 diagnostics::setup(app.handle());
                 document_thumbnails::setup(app.handle());
@@ -397,7 +397,7 @@ pub fn run() {
 
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
-    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    #[cfg(sync_smoke)]
     native_smoke::sync::prepare_context(&mut context)
         .expect("configure isolated synchronization smoke");
     #[cfg(target_os = "macos")]
@@ -409,7 +409,7 @@ pub fn run() {
     }
 
     let app = builder.build(context).expect("could not run Situate");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let _wake = sync_account::setup::exchange::runtime::observe_wake(app.handle());
     #[cfg(target_os = "macos")]
     let _shutdown = updates::observe_shutdown(app.handle());
@@ -427,4 +427,16 @@ pub fn run() {
             agent_e2e::cleanup_on_exit();
         }
     });
+}
+
+// The test harness owns main, so the isolated child enters through its test filter.
+#[cfg(all(test, windows))]
+#[test]
+fn situate_pack_worker_v1() {
+    use situate_host::{PackWorker, PackWorkerHost};
+    let code = situate_core::sync_pack::run_pack_preflight_worker();
+    if PackWorker::is_isolated() {
+        std::process::exit(i32::from(code != Some(std::process::ExitCode::SUCCESS)));
+    }
+    assert_ne!(code, Some(std::process::ExitCode::SUCCESS));
 }

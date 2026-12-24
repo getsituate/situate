@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 use super::client::Vault;
 use crate::device_secret::Store;
 
+#[cfg(any(target_vendor = "apple", windows))]
 pub(super) const VAULT: Store = Store::new(
     "dev.situate.sync-recipient.local.v1",
     "Situate synchronization device key",
@@ -111,6 +112,44 @@ mod tests {
             self.0.lock().unwrap().remove(key);
             Ok(())
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn credential_manager_reopens_only_the_selected_workspace_device_key() {
+        const TEST_STORE: Store = Store::new("dev.situate.sync-recipient.test.v1", "");
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = TEST_STORE.delete(&self.0);
+            }
+        }
+
+        let id = || UuidV4::from_bytes(*Uuid::new_v4().as_bytes()).unwrap();
+        let scope = Scope {
+            service: [2; 32],
+            account: id(),
+            copy: id(),
+        };
+        let device = id();
+        let address = scope_hash(b"situate-recipient-device-v1", scope, device);
+        let address = format!("{address:x}");
+        assert_eq!(TEST_STORE.read(&address), Ok(None));
+        let cleanup = Cleanup(address);
+        let first = RecipientKeys::load(&TEST_STORE, scope, device, true).unwrap();
+        let reopened = RecipientKeys::load(&TEST_STORE, scope, device, false).unwrap();
+        assert_eq!(
+            first.signing.public_key().as_ref(),
+            reopened.signing.public_key().as_ref()
+        );
+        assert!(*first.hpke == *reopened.hpke);
+        let other = Scope {
+            copy: id(),
+            ..scope
+        };
+        assert!(RecipientKeys::load(&TEST_STORE, other, device, false).is_err());
+        TEST_STORE.delete(&cleanup.0).unwrap();
+        assert!(RecipientKeys::load(&TEST_STORE, scope, device, false).is_err());
     }
 
     #[test]

@@ -65,6 +65,96 @@ test("the native pairing script registers both device journeys", async () => {
   assert.equal(typeof window.syncSmokePair.receiver, "function");
 });
 
+test("restore changes the new device preference only through the chooser", async () => {
+  const script = await readFile(
+    new URL("../app/src-tauri/tests/support/sync-smoke.js", import.meta.url),
+    "utf8",
+  );
+  const actions = [];
+  let enabled = false;
+  let page = "chooser";
+  const controls = () => {
+    const labels = {
+      chooser: ["Application actions"],
+      menu: ["Experimental Features"],
+      dialog: [
+        enabled ? "Disable on this device" : "Enable on this device",
+        "Close",
+      ],
+    };
+    return labels[page].map((label) => ({
+      getClientRects: () => [1],
+      closest: () => null,
+      getAttribute: () => label,
+      querySelector: () => null,
+      cloneNode: () => ({ textContent: label, querySelectorAll: () => [] }),
+      click: () => {
+        actions.push(label);
+        if (label === "Application actions") page = "menu";
+        else if (label === "Experimental Features") page = "dialog";
+        else if (label === "Close") page = "chooser";
+        else enabled = !enabled;
+      },
+    }));
+  };
+  const document = {
+    querySelector: (selector) =>
+      selector === ".workspace-entry" || selector === "dialog[open]"
+        ? document
+        : null,
+    querySelectorAll: (selector) =>
+      selector === "button"
+        ? controls()
+        : [
+            {
+              getClientRects: () => [1],
+              closest: () => null,
+              querySelector: () => null,
+              cloneNode: () => ({
+                textContent: "Experimental Features",
+                querySelectorAll: () => [],
+              }),
+            },
+          ],
+  };
+  let checkpoint;
+  const window = {
+    syncSmokeStep: "restore",
+    nativeSmokeWait: {
+      wait: async (condition) => {
+        const result = await condition();
+        assert.ok(result);
+        return result;
+      },
+      invoke: async (method, args) => {
+        if (method === "workspace_snapshot")
+          return { ready: true, current: null };
+        if (method === "sync_pilot_preference") {
+          assert.equal(args, undefined);
+          return enabled;
+        }
+        if (
+          method === "smoke_progress" &&
+          args.stage === "sync-restore-account"
+        ) {
+          checkpoint = actions.slice();
+          throw new Error("End of chooser fixture");
+        }
+      },
+    },
+  };
+  await runInNewContext(script, { window, document });
+  assert.deepEqual(checkpoint, [
+    "Application actions",
+    "Experimental Features",
+    "Enable on this device",
+    "Disable on this device",
+    "Enable on this device",
+    "Close",
+  ]);
+  assert.equal(enabled, true);
+});
+
 test("the restarted receiver opens and later reopens the same remembered workspace", async () => {
   const [pair, script] = await Promise.all(
     ["sync-smoke-pair.js", "sync-smoke.js"].map((name) =>
@@ -511,6 +601,43 @@ test("SSH forwards only fixed reverse Unix sockets to IPv4 loopback on the host"
       }),
     /Invalid/,
   );
+});
+
+test("the Windows pairing bridge accepts only the current run's token", async (t) => {
+  const bridge = await pairBridge(undefined, {}, { reconnectOnly: true });
+  t.after(() => bridge.close());
+  const [port, token] = bridge.loopback.split(":");
+  assert.match(token, /^[a-f0-9]{64}$/);
+  async function send(prefix) {
+    const client = createConnection({ host: "127.0.0.1", port: Number(port) });
+    client.end(prefix + "publisher reconnectOnly");
+    let reply = "";
+    for await (const chunk of client) reply += chunk;
+    return reply;
+  }
+  assert.equal(await send(""), "!");
+  assert.equal(await send("x".repeat(64)), "!");
+  assert.equal(await send(token), "1");
+});
+
+test("Windows sync relays can take a client offline without stopping the service", async (t) => {
+  const server = createServer((client) => client.end("ready"));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const relay = await loopbackRelay(server.address().port);
+  t.after(() => relay.close());
+  async function request() {
+    const socket = createConnection({ host: "127.0.0.1", port: relay.port });
+    let reply = "";
+    for await (const chunk of socket) reply += chunk;
+    return reply;
+  }
+  assert.equal(await request(), "ready");
+  relay.setOnline(false);
+  assert.equal(await request(), "");
+  relay.setOnline(true);
+  assert.equal(await request(), "ready");
 });
 
 test("the guest relay reaches the owned Unix socket through an ephemeral loopback listener", async (t) => {

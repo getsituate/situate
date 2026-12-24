@@ -1,7 +1,7 @@
 use super::*;
 use git2::{Oid, Repository};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[path = "choice.rs"]
 mod choice;
 
@@ -282,7 +282,7 @@ fn a_fork_is_not_an_update_and_restore_cannot_discard_unrecorded_edits() {
     assert!(prepare_source_restore(local.path(), &dirty, &reused, stage.path()).is_err());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn divergent_source_requires_selection_and_restore_appends_without_activation() {
     let (local, remote, base) = fork_sources();

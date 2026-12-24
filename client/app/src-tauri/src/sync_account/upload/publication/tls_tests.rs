@@ -22,9 +22,9 @@ use crate::sync_account::upload::{
 
 type Units = Vec<(UnitRef, Vec<u8>)>;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use situate_core::content::ContentStore;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[path = "open_exchange_tls.rs"]
 mod open_exchange;
 
@@ -231,16 +231,16 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
     };
     let progress = std::cell::RefCell::new(Vec::new());
     let authorized = std::cell::Cell::new(true);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let baseline =
         || crate::sync_account::setup::exchange::read_integrated(data.path(), s.pin.scope).unwrap();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let expected_domains = match &begin {
         PublicationAttempt::Begin(proposal) => proposal.prepared.owner_states,
         _ => unreachable!(),
     };
     let run = |attempt| {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let (publish, target) = (
             crate::sync_account::setup::exchange::publish_first,
             crate::sync_account::setup::creator::CreatorTarget {
@@ -249,7 +249,7 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
                 device: UuidV4::from_bytes(*s.pin.scope.device.as_bytes()).unwrap(),
             },
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let (publish, target) = (
             crate::sync_account::upload::publication::coordinate_with_progress,
             s.pin.scope,
@@ -309,7 +309,7 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
     ));
 
     assert_eq!(progress.borrow().as_slice(), &[(0, total)]);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     assert_eq!(baseline(), None);
     progress.borrow_mut().clear();
     let (result, ()) = tokio::join!(run(PublicationAttempt::Lookup), async {
@@ -392,7 +392,7 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
         s.send_log(&mut tls, Some(entry)).await;
     });
     assert_eq!(&result.unwrap(), entry);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     assert_eq!(baseline().unwrap().domains, expected_domains);
     assert!(journal.pending().unwrap().is_none());
     let pin = pins.load().unwrap();

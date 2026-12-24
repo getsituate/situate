@@ -12,7 +12,7 @@ use super::*;
 const KEY: [u8; 32] = [9; 32];
 const REVISION: Id = [10; 32];
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[path = "incremental_tests.rs"]
 mod incremental;
 
@@ -66,14 +66,14 @@ pub(in crate::sync_account) fn transport_revision(
         1 << 20,
         WorkspaceBinding {
             base,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             owners: Default::default(),
         },
     )
     .unwrap()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 static PACK_DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn snapshot(source: &Path, staging: &Path) -> OpenWorkspaceCapture {
@@ -266,11 +266,11 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
         fs::read(source.path().join("Garden.md")).unwrap(),
         b"Read at the destination"
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     reconstruct_example(prepared, version, identity, source.path());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn reconstruct_example(
     mut prepared: PreparedRevision,
     version: &str,

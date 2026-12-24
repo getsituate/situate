@@ -44,7 +44,7 @@ libc = "0.2"
 [dev-dependencies]
 situate-host = { path = "../situate-host", features = ["test-support"] }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(any(target_os = "macos", windows))'.dev-dependencies]
 situate-sync-protocol = { path = "../../../services/backend/sync-protocol", features = ["client"] }
 ring = "0.17.14"
 sha2 = "0.11.0"

@@ -169,12 +169,22 @@ observe_authorization() {
 }
 
 usage() {
-  die "Usage: ${0##*/} [--all | --ongoing | --reconnect | --quota | --authorization | --aging-small | --aging-chat | --aging-calibration | --aging-extreme | --aging-five-years | --restart | --copy-deletion | --account-deletion] sha256:<local-sync-image-id>"
+  die "Usage: ${0##*/} [--windows [--ongoing | --reconnect] | --all | --ongoing | --reconnect | --quota | --authorization | --aging-small | --aging-chat | --aging-calibration | --aging-extreme | --aging-five-years | --restart | --copy-deletion | --account-deletion] sha256:<local-sync-image-id>"
 }
 
 main() {
   local journey=--sync-workspace option script failed=0 status
   local -a arguments
+  local windows_step=''
+  if [[ ${1:-} == --windows ]]; then
+    shift
+    case ${1:-} in
+      --ongoing) windows_step=ongoing ;;
+      --reconnect) windows_step=reconnect ;;
+      sha256:*) windows_step=setup ;;
+      *) usage ;;
+    esac
+  fi
   if [[ ${1:-} == --all ]]; then
     shift
     [[ $# == 1 && "$1" =~ ^sha256:[0-9a-f]{64}$ ]] || usage
@@ -205,9 +215,15 @@ main() {
     --account-deletion) journey=--sync-workspace-account-deletion; shift ;;
   esac
   [[ $# == 1 && "$1" =~ ^sha256:[0-9a-f]{64}$ ]] || usage
-  [[ "$(uname -s)" == Darwin ]] || die 'Native synchronization smoke requires macOS.'
+  if [[ -n "$windows_step" ]]; then
+    [[ -n "${WSL_INTEROP:-}" ]] || die 'Windows synchronization smoke requires WSL with Windows interoperability.'
+    require pwsh.exe
+    require wslpath
+  else
+    [[ "$(uname -s)" == Darwin ]] || die 'Native synchronization smoke requires macOS.'
+    require node
+  fi
   require openssl
-  require node
   local root namespace ca_der handoff
   root="$(cd "$stack_dir/../.." && pwd -P)"
   if [[ "$journey" == --sync-workspace-aging-extreme ]]; then
@@ -244,7 +260,15 @@ main() {
     observe_authorization "$namespace" &
     observer=$!
   fi
-  SITUATE_NATIVE_EXECUTOR=vm STACK_JOURNEY="$journey" stack_run native-vm || native_status=$?
+  if [[ -n "$windows_step" ]]; then
+    local script_path
+    script_path="$(wslpath -w "$root/tools/test-windows-sync.ps1")"
+    [[ "$script_path" =~ ^[A-Za-z]: ]] || die 'Use a Windows checkout on a local drive.'
+    pwsh.exe -NoProfile -NonInteractive -File "$script_path" -Journey "$windows_step" \
+      -Revision "$(git rev-parse HEAD)" < "$handoff" || native_status=$?
+  else
+    SITUATE_NATIVE_EXECUTOR=vm STACK_JOURNEY="$journey" stack_run native-vm || native_status=$?
+  fi
   if [[ -n "$observer" ]]; then
     : > "$work_dir/authorization-stop"
     wait "$observer" || true

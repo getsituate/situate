@@ -471,6 +471,8 @@ To make Usage analytics available in a macOS build, supply `SITUATE_POSTHOG_TOKE
 
 In macOS direct releases and the internal iOS TestFlight beta, open **Application actions → Experimental Features → Enable on this device** in the workspace chooser. Signing in does not upload a workspace. Choose **Settings → Synchronization → Set up synchronization** in each workspace you want to sync. Follow the [sync guide](app/src/user-guide/content/articles/synchronize-a-workspace.adoc) to save the recovery key and connect another device. On iOS, use a folder in Situate’s Documents directory and keep the app in the foreground until transfers finish.
 
+Windows direct releases do not offer the pilot. Before enabling it, verify isolated Git pack import, workspace recovery and directory exchange on both Windows x64 and ARM64.
+
 For macOS direct builds and TestFlight archives, set `SITUATE_SYNC_SERVICE_NAMESPACE` in the build environment. In GitHub Actions, set it as a variable in the `macos-release` environment. Obtain the 64 lowercase hexadecimal digits from the [verified deployment journal](../infrastructure/backend/README.md#test-the-private-connection). This public identifier binds the client to the existing store. Keep it unchanged across releases and host replacements.
 
 The app only connects to `https://sync.getsituate.com` for synchronization. Runtime environment variables cannot change the destination or namespace. Development builds and local test packages do not enable the hosted service.

@@ -155,7 +155,7 @@ impl PreparedWorkspace {
         Ok(&self._lease)
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn matches_installation(
         &self,
         installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
@@ -308,7 +308,7 @@ fn prepare_ios(
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn prepare_installation(
     profile: &std::path::Path,
     installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
@@ -321,7 +321,7 @@ pub(crate) fn prepare_installation(
     })
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 fn installed_lease(
     installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
     origin: Option<(&tauri::AppHandle, &str)>,
@@ -340,7 +340,7 @@ fn installed_lease(
     .map_err(localized_error)
 }
 
-#[cfg(all(test, unix, desktop))]
+#[cfg(all(test, desktop))]
 pub(crate) fn prepare_capture_fixture(root: &std::path::Path) -> PreparedWorkspace {
     PreparedWorkspace {
         _conversations: None,

@@ -125,35 +125,21 @@ pub(in crate::sync_account) fn workspace_label(name: &str) -> Option<&str> {
         .then_some(name)
 }
 
-#[cfg(target_os = "ios")]
-static FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-
-// UIKit is main-thread only. Account and pairing requests run on worker threads.
-#[cfg(target_os = "ios")]
-pub(crate) fn capture_device_family() {
-    use objc2_ui_kit::{UIDevice, UIUserInterfaceIdiom};
-    if let Some(main) = objc2::MainThreadMarker::new() {
-        let family = match UIDevice::currentDevice(main).userInterfaceIdiom() {
-            UIUserInterfaceIdiom::Phone => "iPhone",
-            UIUserInterfaceIdiom::Pad => "iPad",
-            _ => "iOS",
-        };
-        let _ = FAMILY.set(family);
-    }
-}
-
 // Sign-in precedes the service assigning a device ID. Publish the suffix when
 // the authenticated session first updates its labels.
 #[cfg(target_os = "ios")]
 pub(crate) fn hostname() -> Option<String> {
-    Some(FAMILY.get().copied().unwrap_or("iOS").to_owned())
+    situate_host::hostname()
 }
 
 fn device_name(device: super::UuidV4) -> Option<String> {
     #[cfg(target_os = "ios")]
     return Some(short_name(&hostname()?, device));
     #[cfg(not(target_os = "ios"))]
-    Some(hostname().unwrap_or_else(|| short_name("Mac", device)))
+    Some(
+        hostname()
+            .unwrap_or_else(|| short_name(if cfg!(windows) { "Windows" } else { "Mac" }, device)),
+    )
 }
 
 fn short_name(family: &str, device: super::UuidV4) -> String {
@@ -169,13 +155,7 @@ fn short_name(family: &str, device: super::UuidV4) -> String {
 
 #[cfg(not(target_os = "ios"))]
 pub(crate) fn hostname() -> Option<String> {
-    let mut buffer = [0; 256];
-    if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 {
-        return None;
-    }
-    let end = buffer.iter().position(|byte| *byte == 0)?;
-    let hostname = std::str::from_utf8(&buffer[..end]).ok()?;
-    desktop_name(hostname).map(str::to_owned)
+    situate_host::hostname().filter(|name| desktop_name(name).is_some())
 }
 
 #[cfg(any(test, not(target_os = "ios")))]

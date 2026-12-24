@@ -305,12 +305,14 @@
       throw new Error("The selected workspace name changed");
     return { copy: request.selected.copy.replaceAll("-", ""), name };
   };
-  const openCatalog = async () => {
-    await mark("restore-account");
-    await wait(() => {
+  const waitForChooser = () =>
+    wait(() => {
       document.querySelector(".unfolding-place button.skip")?.click();
       return document.querySelector(".workspace-entry");
     }, "Workspace chooser did not open");
+  const openCatalog = async () => {
+    await mark("restore-account");
+    await waitForChooser();
     if (window.syncSmokeStep === "restore") {
       await click("Application actions");
       await click("Situate account");
@@ -917,6 +919,32 @@
       if (reusesPreference) {
         if (pilotEnabled !== true)
           throw new Error("The reopened profile did not retain its preference");
+      } else if (step === "restore") {
+        if (pilotEnabled !== false)
+          throw new Error("New device already opted in");
+        await waitForChooser();
+        await click("Application actions");
+        await wait(
+          () => button("Experimental Features"),
+          "Missing pilot setting",
+        );
+        if (button("Situate account"))
+          throw new Error("Account available before opt-in");
+        await click("Experimental Features");
+        await heading("Experimental Features");
+        for (const enabled of [true, false, true]) {
+          await click(
+            enabled ? "Enable on this device" : "Disable on this device",
+          );
+          await wait(
+            async () =>
+              button(
+                enabled ? "Disable on this device" : "Enable on this device",
+              ) && (await invoke("sync_pilot_preference")) === enabled,
+            "The saved device preference did not match the chooser",
+          );
+        }
+        await click("Close", document.querySelector("dialog[open]"));
       } else if (
         pilotEnabled !== false ||
         (await invoke("sync_pilot_preference", { enabled: true })) !== true

@@ -1,7 +1,7 @@
 = Einen Arbeitsbereich synchronisieren
 :description: Richte die Synchronisierung unter macOS und iOS ein, öffne denselben Arbeitsbereich auf einem anderen Gerät und verwalte Zugriff und Wiederherstellung.
 
-In der macOS-Direktversion und der iOS-Beta über TestFlight entscheidest du, welche Arbeitsbereiche du synchronisierst. Auf jedem Gerät arbeitest du in einem lokalen Ordner. Beim ersten Upload erstellt Situate eine verschlüsselte Online-Kopie des Arbeitsbereichs. Über diese Kopie gleichen deine Geräte Änderungen ab.
+In der macOS-Direktversion und der iOS-Beta über TestFlight entscheidest du, welche Arbeitsbereiche du synchronisierst. Auf jedem Gerät arbeitest du in einem lokalen Ordner. Beim ersten Upload erstellt Situate eine verschlüsselte Online-Kopie des Arbeitsbereichs. Über diese Kopie gleichen deine Geräte Änderungen ab. Unter Windows kannst du lokal arbeiten, aber keinen Arbeitsbereich mit dem Synchronisierungsdienst verbinden.
 
 Wähle unter iOS einen Ordner im Dokumentenverzeichnis von Situate. Ordner anderer Dateianbieter kannst du nicht synchronisieren. Lass Situate im Vordergrund, bis die Übertragung abgeschlossen ist.
 

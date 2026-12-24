@@ -156,7 +156,7 @@ async fn transports_exact_pairing_admission_and_refuses_misbound_replies() {
     tls.stop().await;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn workspace_approver_selects_an_exact_offer_and_stops_dispatch_after_close() {
@@ -735,7 +735,7 @@ async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_sign
     })
     .encode(identify)
     .unwrap();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let original = journal.pending().unwrap().unwrap();
     let (result, ()) = tokio::join!(
         async {
@@ -929,7 +929,7 @@ async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_sign
     assert_eq!(key_vault.read(&address).unwrap(), Some([b'W'; 32]));
     assert!(journal.pending().unwrap().is_none());
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         use crate::sync_account::{
             recipient_keys::RecipientKeys,

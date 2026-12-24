@@ -10,7 +10,7 @@ use super::*;
 
 mod sessions;
 mod tls;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod workspace_smoke;
 
 impl Client {

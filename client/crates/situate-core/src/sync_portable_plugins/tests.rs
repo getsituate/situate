@@ -61,7 +61,7 @@ fn edit_source(root: &Path, text: &str) -> sources::PackageRevision {
     sources::snapshot(root, ID).unwrap()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_draft_after_publication_syncs_without_becoming_the_suggested_revision() {
     let (local, remote, _) = fork_sources();
@@ -84,7 +84,7 @@ fn a_draft_after_publication_syncs_without_becoming_the_suggested_revision() {
     assert!(!runtime::list(local.path()).unwrap().plugins[0].enabled);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn an_inactive_selection_follows_the_source_but_not_unrelated_settings() {
     let (local, remote, _) = fork_sources();
@@ -126,7 +126,7 @@ fn an_inactive_selection_follows_the_source_but_not_unrelated_settings() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_portable_successor_does_not_replace_a_locally_running_revision() {
     let (local, remote, base) = fork_sources();
@@ -163,7 +163,7 @@ fn a_portable_successor_does_not_replace_a_locally_running_revision() {
     assert_ne!(base.revision, next.revision);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn an_inactive_plugin_adopts_a_successor_without_discarding_local_files() {
     let (local, remote, _) = fork_sources();
@@ -213,9 +213,9 @@ fn an_inactive_plugin_adopts_a_successor_without_discarding_local_files() {
     assert!(!runtime::list(local.path()).unwrap().plugins[0].enabled);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
-fn source_update_keeps_the_displaced_package_for_later_external_writes() {
+fn source_update_preserves_writes_through_an_open_editor() {
     use std::io::Write as _;
     let (receiver, publisher, _) = fork_sources();
     let before = capture(receiver.path()).unwrap();
@@ -240,32 +240,47 @@ fn source_update_keeps_the_displaced_package_for_later_external_writes() {
     );
     fs::remove_file(extra).unwrap();
 
-    package
+    let installed = package
         .plan_change(&before)
         .unwrap()
         .unwrap()
-        .install(receiver.path())
-        .unwrap();
+        .install(receiver.path());
     drop(package);
     editor.write_all(b"Late local edit\n").unwrap();
     editor.sync_all().unwrap();
-    let recovery = receiver.path().join(".situate").join(SOURCE_RECOVERY);
-    let entries: Vec<_> = fs::read_dir(recovery)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(
-        fs::read(entries[0].join("code/SKILL.md")).unwrap(),
-        b"Before\nLate local edit\n"
-    );
-    assert_eq!(
-        fs::read(entries[0].join("code/.SKILL.md.swp")).unwrap(),
-        b"unsaved"
-    );
-    assert_eq!(fs::read(local).unwrap(), b"Remote notes\n");
-    assert_eq!(capture(receiver.path()).unwrap(), incoming);
-    confirm_plugin_addition(receiver.path()).unwrap();
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            installed.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(fs::read(&local).unwrap(), b"Before\nLate local edit\n");
+        assert_eq!(
+            fs::read(local.with_file_name(".SKILL.md.swp")).unwrap(),
+            b"unsaved"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        installed.unwrap();
+        let recovery = receiver.path().join(".situate").join(SOURCE_RECOVERY);
+        let entries: Vec<_> = fs::read_dir(recovery)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            fs::read(entries[0].join("code/SKILL.md")).unwrap(),
+            b"Before\nLate local edit\n"
+        );
+        assert_eq!(
+            fs::read(entries[0].join("code/.SKILL.md.swp")).unwrap(),
+            b"unsaved"
+        );
+        assert_eq!(fs::read(local).unwrap(), b"Remote notes\n");
+        assert_eq!(capture(receiver.path()).unwrap(), incoming);
+        confirm_plugin_addition(receiver.path()).unwrap();
+    }
 }
 
 #[test]

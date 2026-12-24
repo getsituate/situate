@@ -111,6 +111,7 @@ pub(super) fn publish(
     write_alias(&staged, identities.physical(wire), wire)?;
     rename_noreplace(source, fork, &staged, PENDING)?;
     sync_directory(&staged)?;
+    drop(staged);
     sync_directory(&source_records)?;
     sync_directory(source)?;
     let destination_records = records(target)?;
@@ -120,6 +121,7 @@ pub(super) fn publish(
             let old = destination_records.open_dir_nofollow(fork)?;
             // An installed identity is never replaced, including after chat deletion.
             old.open_dir_nofollow(PENDING)?;
+            drop(old);
             exchange_directories(&source_records, &destination_records, fork)?;
         }
         Err(error) => return Err(error),
