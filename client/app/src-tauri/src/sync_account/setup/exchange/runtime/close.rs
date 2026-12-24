@@ -422,6 +422,7 @@ mod tests {
     #[test]
     fn unconfirmed_close_notification_cannot_reuse_a_quiet_ticket() {
         let old = Status {
+            problem: None,
             binding_id: Uuid::new_v4(),
             phase: Phase::Quiet,
             reason: None,

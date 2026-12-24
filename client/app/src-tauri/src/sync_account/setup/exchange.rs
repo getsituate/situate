@@ -120,6 +120,7 @@ pub(crate) enum ExchangeError {
     WorkspaceMismatch,
     AccountChanged,
     AccessUnknown(RecordError),
+    BlockedProbe(RecordError),
     Storage(io::Error),
     Capture(PrepareError),
     Apply(ApplyError),
@@ -151,6 +152,7 @@ pub(crate) enum Exchange {
     Unchanged,
     RemoteCurrent,
     LocalCurrent,
+    BlockedUnchanged,
     /// Acknowledges exactly one capture, not edits made after that capture.
     Published,
     Integrated,
@@ -200,6 +202,7 @@ pub(crate) struct Reconciliation {
 
 #[derive(Default)]
 struct Caches {
+    observed: Option<Idle>,
     idle: Option<Idle>,
     events: Option<crate::sync_account::client::events::Subscription>,
     log: Option<verified::Cache>,
@@ -227,6 +230,7 @@ pub(in crate::sync_account) enum Scan {
     Local,
     Remote,
     Both,
+    Blocked,
 }
 
 struct Poll<'a> {
@@ -424,8 +428,31 @@ async fn exchange_bound(
         cursor: state,
     };
     let records = records.with_dispatch_check(&check)?;
+    // A matching tip can only defer another failed import. It never proves
+    // integration, even when the local workspace has not changed.
+    if poll.scan == Scan::Blocked
+        && poll.choice.is_none()
+        && pending.is_none()
+        && let Some(observed) = &poll.cache.observed
+        && observed.owner == owner
+        && PinStore::open(data, target.pin_scope())?.load()? == observed.pin
+        && remote_unchanged(&records, target, observed)
+            .await
+            .map_err(|error| match error {
+                ExchangeError::Recovery(RecoveryError::Transport(cause)) => {
+                    ExchangeError::BlockedProbe(cause)
+                }
+                other => other,
+            })?
+    {
+        if !check() {
+            return Err(ExchangeError::Closed);
+        }
+        return Ok(Exchange::BlockedUnchanged);
+    }
+    poll.cache.observed = None;
     let mut captured = None;
-    if poll.scan != Scan::Full
+    if !matches!(poll.scan, Scan::Full | Scan::Blocked)
         && !poll.manual
         && poll.choice.is_none()
         && pending.is_none()
@@ -553,6 +580,11 @@ async fn exchange_bound(
     if state.is_settled() && poll.choice.is_none() && state.integrated == Some(exact) {
         return finish(poll.cache, member, state).await;
     }
+    poll.cache.observed = Some(Idle {
+        owner: verified::Owner { ..owner },
+        pin,
+        session: records.selected_binding().await?,
+    });
     let bytes = read_manifest_unit(&records, log)
         .await
         .map_err(download_error)?;

@@ -24,13 +24,21 @@ import SyncLocalOnly from "./SyncLocalOnly.vue";
 import type { PreviousConnection } from "./setup";
 import { previousConnectionDescription } from "./previous-connection";
 import {
+  checkMessage,
   exchangeLabel,
   exchangeNeedsAttention,
-  isStorageBlocked,
+  isFailedCheck,
+  problemCode,
   workspaceExchange,
   type ExchangeStatus,
-  type StorageBlockedPhase,
+  type FailedCheck,
 } from "./exchange-status";
+import SyncProblemDetails from "./SyncProblemDetails.vue";
+import {
+  checkUpdates,
+  updates,
+  updateRequestPending,
+} from "../updates/runtime";
 
 const props = defineProps<{
   scope: string;
@@ -42,7 +50,15 @@ const props = defineProps<{
 const emit = defineEmits<{
   local: [previous: PreviousConnection];
   account: [];
+  updates: [];
 }>();
+const canCheckUpdates = computed(() =>
+  ["current", "check-failed", "download-failed"].includes(updates.phase),
+);
+function openUpdates() {
+  if (canCheckUpdates.value) void checkUpdates();
+  emit("updates");
+}
 const canKeepLocal = computed(
   () => !!props.exchange.reason && props.exchange.phase === "unavailable",
 );
@@ -53,12 +69,7 @@ const signIn = ref(false);
 const confirmStop = ref(false);
 const busy = ref(false);
 const error = ref<
-  | "pause"
-  | "continue"
-  | "dismiss"
-  | "choice"
-  | "accessUnknown"
-  | StorageBlockedPhase
+  "pause" | "continue" | "dismiss" | "choice" | "accessUnknown" | FailedCheck
 >();
 const errorMessage = computed(() => {
   switch (error.value) {
@@ -72,14 +83,8 @@ const errorMessage = computed(() => {
       return t("syncExchange.actionFailed");
     case "accessUnknown":
       return t("syncConnection.accessUnknown");
-    case "serviceStorageFull":
-      return t("syncExchange.serviceStorageFull");
-    case "localStorageFull":
-      return t("syncExchange.localStorageFull");
-    case "snapshotTooLarge":
-      return t("syncExchange.snapshotTooLarge");
     default:
-      return "";
+      return error.value ? checkMessage(error.value) : "";
   }
 });
 async function chooseSource(choice: SourceChoice) {
@@ -113,9 +118,10 @@ function finishCheck() {
     check = undefined;
   } else if (check.observedId === check.ticket && check.outcome) {
     const { phase, reason } = check.outcome;
-    if (isStorageBlocked(phase)) error.value = phase;
-    else if (check.checkingAccess && phase === "unavailable") {
+    if (check.checkingAccess && phase === "unavailable") {
       error.value = reason === "accessUnknown" ? "accessUnknown" : "continue";
+    } else if (isFailedCheck(phase) && !reason) {
+      error.value = phase;
     }
     check = undefined;
   }
@@ -272,8 +278,8 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
     <p v-else-if="exchange.reason">
       {{ previousConnectionDescription(exchange.reason, workspaceName) }}
     </p>
-    <p v-else-if="exchange.phase === 'unavailable'">
-      {{ t("syncExchange.unavailableHelp") }}
+    <p v-else-if="isFailedCheck(exchange.phase)">
+      {{ checkMessage(exchange.phase) }}
     </p>
     <SyncConflictReview
       v-if="exchange.phase === 'reconciliationRequired'"
@@ -284,6 +290,18 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
       @choose="chooseSource"
     />
     <div class="exchange-actions">
+      <SituateButton
+        v-if="
+          updates.supported &&
+          (exchange.phase === 'updateRequired' ||
+            exchange.phase === 'pluginManifestUnreadable')
+        "
+        size="small"
+        :disabled="busy || updateRequestPending"
+        @click="openUpdates"
+      >
+        {{ t(canCheckUpdates ? "updates.check" : "updates.title") }}
+      </SituateButton>
       <SyncLocalOnly
         :hide-action="!canKeepLocal"
         :primary="!!exchange.reason"
@@ -310,9 +328,8 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
       />
       <SituateButton
         v-else-if="
-          (exchange.phase === 'unavailable' && !exchange.reason) ||
-          exchange.reason === 'accessUnknown' ||
-          isStorageBlocked(exchange.phase)
+          (isFailedCheck(exchange.phase) && !exchange.reason) ||
+          exchange.reason === 'accessUnknown'
         "
         :variant="exchange.reason ? 'secondary' : 'primary'"
         size="small"
@@ -345,6 +362,13 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
         {{ t("syncExchange.stop") }}
       </SituateButton>
     </div>
+    <SyncProblemDetails
+      v-if="exchange.problem && !exchange.reason"
+      :key="exchange.problem.id"
+      :scope="scope"
+      :problem="exchange.problem"
+      :code="problemCode(exchange.phase)"
+    />
   </section>
   <SituateDialog
     :open="confirmStop"

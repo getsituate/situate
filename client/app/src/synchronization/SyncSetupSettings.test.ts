@@ -2,7 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t, type MessageKey } from "@situate/localization";
-import { recoveryState, resetIncidents } from "../errors/runtime";
+import {
+  dismissIncident,
+  recoveryState,
+  resetIncidents,
+} from "../errors/runtime";
+import { incidentDetails, recoveryReportEvidence } from "../errors/report";
+import { updates } from "../updates/runtime";
 import SyncSetupSettings from "./SyncSetupSettings.vue";
 import SyncExchangeSettings from "./SyncExchangeSettings.vue";
 import SyncLocalOnly from "./SyncLocalOnly.vue";
@@ -311,6 +317,11 @@ describe("exchange actions", () => {
     "localStorageFull",
     "serviceStorageFull",
     "snapshotTooLarge",
+    "pluginManifestUnreadable",
+    "updateRequired",
+    "connectionFailed",
+    "downloadInvalid",
+    "uploadUnconfirmed",
   ] as const)(
     "reports %s only after the check ticket matches an early status",
     async (phase) => {
@@ -334,6 +345,135 @@ describe("exchange actions", () => {
       expect(view.find("dialog[open]").exists()).toBe(false);
     },
   );
+
+  it.each(["pluginManifestUnreadable", "updateRequired"] as const)(
+    "explains %s after a background check without opening a dialog",
+    (phase) => {
+      const view = exchange({ phase });
+      expect(view.get("section").text()).toContain(t(`syncExchange.${phase}`));
+      expect(view.text()).toContain(t("syncExchange.checkAgain"));
+      expect(view.text()).not.toContain(t("syncExchange.unavailableHelp"));
+      expect(view.find("dialog[open]").exists()).toBe(false);
+    },
+  );
+
+  it("checks for updates only on request and routes to the existing update controls", async () => {
+    const view = exchange({ phase: "updateRequired" });
+    expect(view.text()).not.toContain(t("updates.check"));
+    try {
+      updates.supported = true;
+      await flushPromises();
+      expect(ipc).not.toHaveBeenCalled();
+      await click("updates.check");
+      expect(ipc).toHaveBeenCalledWith("updates_check", undefined);
+      expect(view.emitted("updates")).toHaveLength(1);
+      updates.phase = "ready";
+      await flushPromises();
+      await click("updates.title");
+      expect(view.emitted("updates")).toHaveLength(2);
+      expect(ipc).toHaveBeenCalledTimes(1);
+    } finally {
+      updates.supported = false;
+      updates.phase = "current";
+    }
+  });
+
+  it("offers a safe diagnostic snapshot and starts neither reporting nor repair in the background", async () => {
+    const problem = {
+      id: "c243306c-af11-493c-9671-6135df741db6",
+      stage: "sync_session",
+      code: "http_status",
+      httpStatus: 503,
+      failedChecks: 3,
+      firstAt: Date.UTC(2026, 8, 1, 8),
+      lastAt: Date.UTC(2026, 8, 1, 9),
+      version: "2026.12.42",
+      platform: "macos",
+      message: "private raw failure",
+    };
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("denied"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const view = exchange({ phase: "connectionFailed", problem });
+      expect(recoveryState.page).toBeNull();
+      expect(view.find("dialog[open]").exists()).toBe(false);
+      expect(view.get("details").attributes("open")).toBeUndefined();
+      await view.get("summary").trigger("click");
+      await click("syncProblem.copy");
+      const details = writeText.mock.calls[0][0];
+      expect(details).toBe(view.get("pre").text());
+      for (const token of [
+        problem.id,
+        "503",
+        "sync_session",
+        "http_status",
+        "2026-09-01T08:00:00",
+        "2026-09-01T09:00:00",
+        "macos",
+        "2026.12.42",
+      ])
+        expect(details).toContain(token);
+      for (const token of [
+        scope,
+        previous.bindingId,
+        "Garden",
+        problem.message,
+      ])
+        expect(details).not.toContain(token);
+      expect(view.text()).toContain(t("syncProblem.copied"));
+      await click("syncProblem.copy");
+      expect(view.get('[role="alert"]').text()).toBe(
+        t("syncProblem.copyFailed"),
+      );
+      await click("errorRecovery.dismiss");
+      await click("errorRecovery.report");
+      expect(recoveryState.page).toBe("report");
+      const incident = recoveryState.active!;
+      expect(incident.code).toBe("syncExchange.connectionFailed");
+      const report = recoveryReportEvidence(incident, "0.1.0");
+      expect(report).toContain("http_status");
+      expect(report).not.toContain(problem.id);
+      expect(report).not.toContain(problem.message);
+      dismissIncident();
+      await click("errorRecovery.repair");
+      expect(recoveryState.page).toBe("repair");
+      expect(recoveryState.active).toBe(incident);
+      expect(incidentDetails(incident, "0.1.0")).toContain("sync_session");
+      dismissIncident();
+      await view.setProps({ exchange: { ...status, phase: "quiet" } });
+      expect(view.find("details").exists()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps unexpected diagnostic values out of the displayed and shared evidence", async () => {
+    const privateText = "/private/Notes";
+    const view = exchange({
+      phase: "unavailable",
+      problem: {
+        id: privateText,
+        stage: "sync_" + privateText,
+        code: privateText,
+        version: privateText,
+        platform: privateText,
+        firstAt: -1,
+        lastAt: Number.MAX_SAFE_INTEGER,
+        failedChecks: -1,
+        httpStatus: 900,
+      },
+    });
+    const details = view.get("pre").text();
+    expect(details).not.toContain(privateText);
+    expect(details).not.toContain("900");
+    await click("errorRecovery.report");
+    expect(
+      recoveryReportEvidence(recoveryState.active!, "0.1.0"),
+    ).not.toContain(privateText);
+  });
 
   it("ignores stale checks and distinguishes unknown access from a changed account", async () => {
     const blocked = { ...status, reason: "accessUnknown" } as const;

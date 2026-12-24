@@ -1,4 +1,5 @@
-import { t } from "@situate/localization";
+import { t, localizeError } from "@situate/localization";
+import { syncDetails } from "../diagnostics/sync";
 import type { Incident } from "./runtime";
 
 export const REPORT_RECIPIENT = "bugs@getsituate.com";
@@ -26,6 +27,11 @@ export function fitsRecoveryDraft(body: string): boolean {
 }
 
 export function incidentDetails(incident: Incident, version: string): string {
+  if (incident.syncProblem)
+    return [
+      localizeError(incident.code),
+      syncDetails(incident.syncProblem, true),
+    ].join("\n");
   return t("errorRecovery.technical", {
     id: incident.id,
     boundary: incident.boundary,
@@ -37,6 +43,11 @@ export function recoveryReportEvidence(
   incident: Incident,
   version: string,
 ): string {
+  if (incident.syncProblem)
+    return [
+      localizeError(incident.code),
+      syncDetails(incident.syncProblem, false),
+    ].join("\n");
   return t("errorRecovery.reportTechnical", {
     boundary: incident.boundary,
     code: incident.code,

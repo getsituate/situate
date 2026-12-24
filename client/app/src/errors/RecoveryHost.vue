@@ -236,7 +236,8 @@ async function repair() {
       <p id="incident-description" class="incident-message">
         {{
           incident.boundary === "synchronization" &&
-          incident.code.startsWith("syncSetup.")
+          (incident.code.startsWith("syncSetup.") ||
+            incident.code.startsWith("syncExchange."))
             ? localizeError(incident.code)
             : t("errorRecovery.body")
         }}

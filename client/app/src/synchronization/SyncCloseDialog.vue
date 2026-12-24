@@ -3,7 +3,11 @@ import { useId } from "vue";
 import { SituateButton, SituateDialog, SituateProgress } from "@situate/ui";
 import { t } from "@situate/localization";
 import type { Transfer } from "./setup";
-import { isStorageBlocked, type ExchangeStatus } from "./exchange-status";
+import {
+  checkMessage,
+  isFailedCheck,
+  type ExchangeStatus,
+} from "./exchange-status";
 
 defineProps<{
   phase: "checking" | "choice" | "waiting";
@@ -13,6 +17,15 @@ defineProps<{
 }>();
 const emit = defineEmits<{ choose: [choice: "wait" | "keep" | "close"] }>();
 const id = useId();
+
+function exchangeReason({ phase }: ExchangeStatus) {
+  if (phase === "signInRequired") return t("syncClose.exchangeSignIn");
+  if (phase === "reconciliationRequired") return t("syncClose.exchangeReview");
+  if (phase === "paused") return t("syncClose.exchangePaused");
+  if (phase === "unavailable") return t("syncClose.exchangeUnavailable");
+  if (isFailedCheck(phase)) return checkMessage(phase);
+  return t("syncClose.exchangeChecking");
+}
 </script>
 
 <template>
@@ -43,26 +56,17 @@ const id = useId();
     </template>
     <p :id="`${id}-reason`" role="status">
       {{
-        t(
-          unavailable
-            ? "syncClose.exchangeKeepLocal"
-            : exchange
-              ? exchange.phase === "signInRequired"
-                ? "syncClose.exchangeSignIn"
-                : exchange.phase === "reconciliationRequired"
-                  ? "syncClose.exchangeReview"
-                  : exchange.phase === "paused"
-                    ? "syncClose.exchangePaused"
-                    : exchange.phase === "unavailable" ||
-                        isStorageBlocked(exchange.phase)
-                      ? "syncClose.exchangeUnavailable"
-                      : "syncClose.exchangeChecking"
-              : transfer?.state === "working"
-                ? "syncClose.uploading"
-                : transfer?.capacity
-                  ? "syncClose.capacity"
-                  : "syncClose.interrupted",
-        )
+        unavailable
+          ? t("syncClose.exchangeKeepLocal")
+          : exchange
+            ? exchangeReason(exchange)
+            : t(
+                transfer?.state === "working"
+                  ? "syncClose.uploading"
+                  : transfer?.capacity
+                    ? "syncClose.capacity"
+                    : "syncClose.interrupted",
+              )
       }}
     </p>
     <SituateProgress

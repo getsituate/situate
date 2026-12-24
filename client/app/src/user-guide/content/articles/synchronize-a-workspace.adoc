@@ -111,10 +111,16 @@ Sign in again with the same account to resume sync for open workspaces on this d
 [[recover-synchronization]]
 == If you can’t continue syncing
 
-* If sync is unavailable, check your connection and choose *Check again* when offered. If Situate says the device is out of space, free up space before retrying. Your saved local changes are still available.
+Open *Settings → Synchronization* to see what stopped sync and when the workspace last synced. Until sync finishes, other devices may not have your latest changes.
+
+* If the service is unreachable, check your connection. Situate retries while the workspace is open. Choose *Check again* to try immediately.
+* If Situate can’t read a plugin’s configuration, check for an app update on this device. Situate checks for changes to the online copy without repeatedly opening the same unreadable version.
+* If the device is out of space, free up space before retrying. Your saved local changes are still available.
 * If Situate needs you to sign in again, use the account linked to the workspace. If access to the previous connection can’t be checked, use *Check access* when offered. A failed check doesn’t mean the online copy was deleted.
 * If you replace a workspace folder with a copy, the copy can’t use the original folder’s sync connection, even at the same location.
 * If the previous connection is unavailable, choose *Keep working locally* to keep this folder and its unsynced changes without deleting anything from the sync service. To create a separate online copy from this folder, choose *Set up synchronization again*. This won’t retrieve changes from the previous online copy.
+
+If the problem persists, open *Technical details* to copy the diagnostics, or choose *Report a problem* to review a draft before sending it.
 
 [[restart-from-local-copy]]
 === Replace the online copy with a local folder

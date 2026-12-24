@@ -25,7 +25,7 @@ use crate::{
         pairing::{PairingError, PairingKeys, PairingTarget},
         portable::MAX_STAGED_BYTES,
         recipient_keys,
-        reconstruct::ReconstructionError,
+        reconstruct::{ReconstructionError, invalid_plugin_manifest, required_update},
         records::{RecordError, Records},
         recovery::{
             RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget, confirm_content_key,
@@ -586,22 +586,17 @@ fn download_failure(error: DownloadError) -> &'static str {
 
 fn reconstruction_failure(error: ReconstructionError) -> String {
     use situate_core::content::ContentError;
-    use situate_migrations::{MigrationError, MigrationErrorKind};
 
     let (ReconstructionError::Storage(error)
     | ReconstructionError::Content(ContentError::Io(error))) = error
     else {
         return "syncRestore.invalidCopy".into();
     };
-    if let Some(migration) = error
-        .get_ref()
-        .and_then(|cause| cause.downcast_ref::<MigrationError>())
-        && matches!(
-            migration.kind(),
-            MigrationErrorKind::UpdateRequired | MigrationErrorKind::ReaderUpdateRequired
-        )
-    {
+    if let Some(migration) = required_update(&error) {
         return crate::workspace_preparation::migration_message(migration);
+    }
+    if invalid_plugin_manifest(&error) {
+        return "syncRestore.pluginManifestUnreadable".into();
     }
     storage_failure(&error).into()
 }
@@ -667,6 +662,11 @@ mod tests {
     fn restore_keeps_storage_and_inventory_failures_distinct_from_updates() {
         let storage =
             |kind| reconstruction_failure(ReconstructionError::Storage(io::Error::from(kind)));
+        let manifest = io::Error::other(situate_core::plugins::PluginError::InvalidManifest);
+        assert_eq!(
+            reconstruction_failure(manifest.into()),
+            "syncRestore.pluginManifestUnreadable"
+        );
         assert_eq!(storage(io::ErrorKind::StorageFull), "syncRestore.diskFull");
         assert_eq!(storage(io::ErrorKind::PermissionDenied), INTERRUPTED);
         assert_eq!(

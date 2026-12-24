@@ -35,6 +35,29 @@ pub(crate) enum ReconstructionError {
     Content(ContentError),
 }
 
+pub(super) fn required_update(error: &io::Error) -> Option<&situate_migrations::MigrationError> {
+    use situate_migrations::{MigrationError, MigrationErrorKind};
+
+    error
+        .get_ref()?
+        .downcast_ref::<MigrationError>()
+        .filter(|migration| {
+            matches!(
+                migration.kind(),
+                MigrationErrorKind::UpdateRequired | MigrationErrorKind::ReaderUpdateRequired
+            )
+        })
+}
+
+pub(super) fn invalid_plugin_manifest(error: &io::Error) -> bool {
+    use situate_core::plugins::PluginError;
+
+    error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<PluginError>())
+        == Some(&PluginError::InvalidManifest)
+}
+
 impl From<io::Error> for ReconstructionError {
     fn from(error: io::Error) -> Self {
         Self::Storage(error)
