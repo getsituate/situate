@@ -66,49 +66,84 @@ function api(path) {
   });
 }
 
-function checkRunnerLoss() {
+function completedJob(name, conclusion) {
   const result = api(attemptJobs);
   assert.equal(
     result.status,
     0,
-    `Cannot verify Windows job (${ghFailureReason(result)}).`,
+    `Cannot verify ${name} (${ghFailureReason(result)}).`,
   );
   const matches = JSON.parse(result.stdout).jobs.filter(
-    (job) => job.name === producer["windows-qualification"],
+    (job) => job.name === name,
   );
   const [job] = matches;
   assert(
     matches.length === 1 &&
       job.status === "completed" &&
-      job.conclusion === "failure" &&
+      job.conclusion === conclusion &&
       job.head_sha === env.GITHUB_SHA &&
       Number.isSafeInteger(job.id) &&
-      job.steps.some(
-        (step) =>
-          step.name === "Run ./tools/test-windows-arm64.ps1" &&
-          step.status === "in_progress" &&
-          step.conclusion === null,
-      ) &&
-      job.steps.every(
-        (step) => step.conclusion === null || step.conclusion === "success",
-      ),
-    "Retry requires an interrupted Windows ARM64 test step with no recorded failure.",
+      job.id > 0,
+    `Expected one ${conclusion} job for ${name} in this attempt.`,
   );
-  const annotations = api(`check-runs/${job.id}/annotations`);
+  return job;
+}
+
+function runnerFailure(job) {
+  const annotations = api(`check-runs/${job.id}/annotations?per_page=100`);
   assert.equal(
     annotations.status,
     0,
     `Cannot verify runner loss (${ghFailureReason(annotations)}).`,
   );
-  const failures = JSON.parse(annotations.stdout).filter(
+  const entries = JSON.parse(annotations.stdout);
+  const failures = entries.filter(
     (entry) => entry.annotation_level === "failure",
   );
-  assert(
+  if (
+    entries.length < 100 &&
     failures.length === 1 &&
-      failures[0].path === ".github" &&
-      failures[0].message.startsWith(
-        "The hosted runner lost communication with the server.",
+    failures[0].path === ".github"
+  )
+    return failures[0].message;
+}
+
+function checkUnassignedCreator() {
+  const job = completedJob(producer["windows-reservation"], "cancelled");
+  assert(
+    job.runner_id === 0 &&
+      job.runner_name === "" &&
+      job.labels.length === 1 &&
+      job.labels[0] === "xcode-27" &&
+      Array.isArray(job.steps) &&
+      job.steps.length === 0,
+    "Retry requires an unassigned release Mac with no steps.",
+  );
+  assert.equal(
+    runnerFailure(job),
+    "The job was not acquired by Runner of type hosted even after multiple attempts",
+    "GitHub did not confirm an unassigned release Mac.",
+  );
+}
+
+function checkRunnerLoss() {
+  const job = completedJob(producer["windows-qualification"], "failure");
+  assert(
+    job.steps.some(
+      (step) =>
+        step.name === "Run ./tools/test-windows-arm64.ps1" &&
+        step.status === "in_progress" &&
+        step.conclusion === null,
+    ) &&
+      job.steps.every(
+        (step) => step.conclusion === null || step.conclusion === "success",
       ),
+    "Retry requires an interrupted Windows ARM64 test step with no recorded failure.",
+  );
+  assert(
+    runnerFailure(job)?.startsWith(
+      "The hosted runner lost communication with the server.",
+    ),
     "GitHub did not confirm a lost Windows runner.",
   );
 }
@@ -118,6 +153,16 @@ function checkArtifactProducer(name) {
   if (result.status !== 0) return ghFailureReason(result);
   const { jobs } = JSON.parse(result.stdout);
   let job = jobs.find(({ name: title }) => title === producer[name]);
+  if (name === "windows-reservation" && job?.conclusion === "cancelled") {
+    const gate = jobs.find(({ name }) => name === "create-runner-check");
+    if (gate?.status !== "completed") return;
+    assert.equal(
+      gate.conclusion,
+      "success",
+      "Release creation cannot be retried.",
+    );
+    job = jobs.find(({ name }) => name === "create-retry");
+  }
   if (name === "windows-qualification") {
     const gate = jobs.find(({ name }) => name === "windows-runner-loss");
     if (gate?.status !== "completed") return;
@@ -204,6 +249,9 @@ function boundInputs(manifestFile, catalogFile, source, version, inputDigest) {
 }
 
 switch (process.argv[2]) {
+  case "check-unassigned-creator":
+    checkUnassignedCreator();
+    break;
   case "check-runner-loss":
     checkRunnerLoss();
     break;

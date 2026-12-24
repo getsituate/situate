@@ -378,26 +378,26 @@ jobs:
       ]
     # Implicit success() rejects skipped lanes; the aggregate verifies selected receipts.
     if: ${{ !cancelled() && needs.plan.outputs.enabled == 'true' && needs.required.result == 'success' && needs.hosting-ready.result == 'success' && needs.plan.outputs.app_impact == 'true' }}
-    concurrency:
+    concurrency: &release-lock
       group: situate-release-effects
       cancel-in-progress: false
     runs-on: xcode-27
     environment: macos-release
     timeout-minutes: 360
-    outputs:
+    outputs: &creator-outputs
       release_id: ${{ steps.attest_release.outcome == 'success' && steps.github_release.outputs.release_id || '' }}
-    permissions:
+    permissions: &creator-permissions
       actions: read
       contents: write
       deployments: read
       id-token: write
       attestations: write
-    env:
+    env: &creator-env
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       PIPELINE_RELEASE_ENABLED: ${{ vars.MACOS_RELEASE_ENABLED }}
       SITUATE_RELEASE_CONFIG_SHA256: ${{ vars.SITUATE_RELEASE_CONFIG_SHA256 }}
       WEBSITE_DEPLOY_HOST: ${{ vars.WEBSITE_DEPLOY_HOST }}
-    steps:
+    steps: &creator-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -560,12 +560,59 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  publish:
+  create-runner-check:
     needs: create
+    if: ${{ !cancelled() && github.ref_protected && needs.create.result == 'cancelled' && needs.create.outputs.release_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 tools/pipeline-bootstrap.py
+      - run: node tools/actions-windows-release.mjs check-unassigned-creator
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  create-retry:
+    needs:
+      [
+        create-runner-check,
+        plan,
+        required,
+        hosting-ready,
+        policy,
+        tooling,
+        pr-status,
+        docker-integration,
+        frontend,
+        rust,
+        browser,
+        browser-webkit,
+      ]
+    if: ${{ !cancelled() && needs.create-runner-check.result == 'success' && needs.create-runner-check.outputs.attempt == github.run_attempt && needs.plan.outputs.enabled == 'true' && needs.required.result == 'success' && needs.hosting-ready.result == 'success' && needs.plan.outputs.app_impact == 'true' }}
+    concurrency: *release-lock
+    runs-on: xcode-27
+    environment: macos-release
+    timeout-minutes: 360
+    outputs: *creator-outputs
+    permissions: *creator-permissions
+    env: *creator-env
+    steps: *creator-steps
+
+  publish:
+    needs: [create, create-retry]
     concurrency:
       group: situate-release-effects
       cancel-in-progress: false
-    if: ${{ !cancelled() && needs.create.outputs.release_id != '' }}
+    if: ${{ !cancelled() && (needs.create.outputs.release_id != '' || needs.create-retry.outputs.release_id != '') }}
     runs-on: ubuntu-24.04
     environment: macos-publication
     timeout-minutes: 60
@@ -590,7 +637,7 @@ jobs:
       - id: plan
         run: node tools/actions-adapter.mjs publish-prepare --workflow publish
         env:
-          PIPELINE_RELEASE_ID: ${{ needs.create.outputs.release_id }}
+          PIPELINE_RELEASE_ID: ${{ needs.create.outputs.release_id || needs.create-retry.outputs.release_id }}
           SITUATE_RELEASE_CONFIG_JSON: ${{ secrets.SITUATE_RELEASE_CONFIG_JSON }}
           GH_TOKEN: ${{ github.token }}
       - run: node tools/wait-for-hosting.mjs --probe
