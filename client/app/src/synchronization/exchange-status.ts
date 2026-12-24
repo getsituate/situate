@@ -1,7 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
-import { t } from "@situate/localization";
+import { t, type MessageKey } from "@situate/localization";
+import type { SyncProblem } from "../diagnostics/sync";
 import type { PreviousReason } from "./previous-connection";
 
+const checkMessages = {
+  serviceStorageFull: "syncExchange.serviceStorageFull",
+  localStorageFull: "syncExchange.localStorageFull",
+  snapshotTooLarge: "syncExchange.snapshotTooLarge",
+  pluginManifestUnreadable: "syncExchange.pluginManifestUnreadable",
+  updateRequired: "syncExchange.updateRequired",
+  connectionFailed: "syncExchange.connectionFailed",
+  downloadInvalid: "syncExchange.downloadInvalid",
+  uploadUnconfirmed: "syncExchange.uploadUnconfirmed",
+  unavailable: "syncExchange.unavailableHelp",
+} as const satisfies Record<string, MessageKey>;
+
+export type FailedCheck = keyof typeof checkMessages;
 export type ExchangePhase =
   | "checking"
   | "quiet"
@@ -9,26 +23,30 @@ export type ExchangePhase =
   | "signInRequired"
   | "reconciliationRequired"
   | "pending"
-  | StorageBlockedPhase
-  | "unavailable";
+  | FailedCheck;
 
-export type StorageBlockedPhase =
-  "serviceStorageFull" | "localStorageFull" | "snapshotTooLarge";
+export function isFailedCheck(phase: ExchangePhase): phase is FailedCheck {
+  return Object.hasOwn(checkMessages, phase);
+}
 
-export function isStorageBlocked(
-  phase: ExchangePhase,
-): phase is StorageBlockedPhase {
-  return (
-    phase === "serviceStorageFull" ||
-    phase === "localStorageFull" ||
-    phase === "snapshotTooLarge"
-  );
+export function checkMessage(phase: FailedCheck) {
+  const key: MessageKey = checkMessages[phase];
+  return t(key);
+}
+
+export function problemCode(phase: ExchangePhase) {
+  if (isFailedCheck(phase)) return checkMessages[phase];
+  if (phase === "signInRequired") return "syncExchange.signInRequired";
+  if (phase === "reconciliationRequired")
+    return "syncExchange.reconciliationHelp";
+  return "syncExchange.pending";
 }
 
 export type ExchangeStatus = {
   bindingId: string;
   phase: ExchangePhase;
   reason?: PreviousReason;
+  problem?: SyncProblem;
   checkId: number | null;
   lastIntegratedAt: number | null;
   knownPending: boolean;
@@ -75,6 +93,16 @@ export function exchangeLabel(status: ExchangeStatus) {
     case "localStorageFull":
     case "snapshotTooLarge":
       return t("syncExchange.storageBlocked");
+    case "connectionFailed":
+      return t("syncExchange.connectionFailedTitle");
+    case "downloadInvalid":
+      return t("syncExchange.downloadInvalidTitle");
+    case "uploadUnconfirmed":
+      return t("syncExchange.uploadUnconfirmedTitle");
+    case "pluginManifestUnreadable":
+      return t("syncExchange.pluginManifestUnreadableTitle");
+    case "updateRequired":
+      return t("syncExchange.updateRequiredTitle");
     case "paused":
       return t("syncExchange.paused");
     case "unavailable":
@@ -95,6 +123,8 @@ export function exchangeNeedsAttention(status: ExchangeStatus) {
     !!status.reason ||
     status.phase === "signInRequired" ||
     status.phase === "reconciliationRequired" ||
-    isStorageBlocked(status.phase)
+    (isFailedCheck(status.phase) &&
+      status.phase !== "connectionFailed" &&
+      (status.phase !== "unavailable" || !!status.problem))
   );
 }

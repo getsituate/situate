@@ -640,6 +640,54 @@ test("storage blocks mark synchronization but only the requested check opens an 
   await expect(error).toHaveCount(0);
 });
 
+test("a blocked plugin shows the last sync and lets the user review a report without workspace details", async ({
+  page,
+}) => {
+  const id = "c243306c-af11-493c-9671-6135df741db6";
+  await page.addInitScript((id) => {
+    const status: ExchangeStatus = {
+      bindingId: "429debbc-9aba-4f82-84c6-775f8abec96a",
+      phase: "pluginManifestUnreadable",
+      checkId: null,
+      knownPending: true,
+      lastIntegratedAt: Date.UTC(2026, 8, 1, 7),
+      problem: {
+        id,
+        stage: "sync_reconstruct",
+        code: "invalid_plugin_manifest",
+        failedChecks: 1,
+        firstAt: Date.UTC(2026, 8, 1, 8),
+        lastAt: Date.UTC(2026, 8, 1, 8),
+        version: "2026.12.42",
+        platform: "macos",
+      },
+    };
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      ({ scope }: { scope: string }) => ({ scope, status }),
+    );
+  }, id);
+  await settings(page, true, true, "linked");
+  await button(page, "Synchronization: A plugin is blocking sync").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".sync-time time")).toHaveAttribute(
+    "datetime",
+    "2026-09-01T07:00:00.000Z",
+  );
+  await page.getByText("Technical details", { exact: true }).click();
+  await expect(page.getByText(id, { exact: false })).toBeVisible();
+  await button(page, "Report a problem").click();
+  const report = page.getByRole("dialog", { name: "Review problem report" });
+  await report.getByText("Technical details", { exact: true }).click();
+  await expect(report).toContainText("invalid_plugin_manifest");
+  await expect(report).not.toContainText(id);
+  await expect(report).not.toContainText(email);
+  await expect(report).not.toContainText(garden.display);
+  await button(page, "Keep working").click();
+  await expect(button(page, "Report a problem")).toBeFocused();
+});
+
 test("an open close prompt closes automatically when its own native check finishes", async ({
   page,
 }) => {

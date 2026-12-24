@@ -173,6 +173,8 @@
       "key_storage_timeout",
       "outcome_unknown",
       "snapshot_limit",
+      "invalid_plugin_manifest",
+      "update_required",
       "credential_unavailable"
     ],
     "check_stage": [

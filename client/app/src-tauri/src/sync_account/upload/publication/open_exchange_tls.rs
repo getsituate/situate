@@ -445,6 +445,101 @@ async fn a_returning_reader_downloads_only_new_units_when_prior_ciphertext_is_ca
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn blocked_revision_polls_the_authenticated_tip_without_replaying_or_acknowledging_it() {
+    let mut s = Scenario::new(false);
+    let source = Source::new();
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
+    s.prefix = Some(first.clone());
+    let data = source.data.path();
+    let pki = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let client = fixture_client(&tls.read().await, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    let (_, pin) = link_creator(&s, &source, &first, &vault);
+    let run = async |poll: &mut TestPoll, version: &'static str| {
+        exchange_with_poll(
+            client.records(data, vault.clone(), ADDRESS).unwrap(),
+            (data, s.scope.service),
+            OpenSession {
+                workspaces: &source.state,
+                window: WINDOW,
+                authorization: &source.authorization,
+                quit_pending: &|| false,
+            },
+            version,
+            vault.clone(),
+            |_, _, _| panic!("the receiver did not author a publication"),
+            poll,
+        )
+        .await
+    };
+    let mut poll = TestPoll::default();
+    let (result, ()) = tokio::join!(run(&mut poll, "0.1.6"), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, true).await;
+    });
+    assert!(matches!(result, Err(ExchangeError::Reconstruction(_))));
+    poll.scan = Scan::Blocked;
+    let request = RecoveryLogRequest::new(s.scope, Some(pin.entry_hash), 1, None).unwrap();
+    let page = RecoveryLogPage {
+        tip: pin.entry_hash,
+        entries: vec![],
+    };
+    let (result, ()) = tokio::join!(run(&mut poll, "0.1.6"), async {
+        reply(
+            &mut tls,
+            &request.encode(),
+            &record_reply(&page.encode(request).unwrap()),
+        )
+        .await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::BlockedUnchanged));
+    assert!(read_integrated(data, pin.scope).unwrap().is_none());
+
+    poll.scan = Scan::Full;
+    let (result, ()) = tokio::join!(run(&mut poll, "0.1.6"), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, true).await;
+    });
+    assert!(matches!(result, Err(ExchangeError::Reconstruction(_))));
+
+    let sender = source.copy_with_edits(|store| {
+        store.create_text("Incoming.md", "A later change").unwrap();
+    });
+    let (next, units) = chain.capture(&s, &sender, 20);
+    let page = RecoveryLogPage {
+        tip: next.hash(&s.scope),
+        entries: vec![(next.clone(), None)],
+    };
+    poll.scan = Scan::Blocked;
+    let (result, ()) = tokio::join!(run(&mut poll, VERSION), async {
+        reply(
+            &mut tls,
+            &request.encode(),
+            &record_reply(&page.encode(request).unwrap()),
+        )
+        .await;
+        s.identify(&mut tls).await;
+        send_publication_log(&mut tls, &s, &[&next]).await;
+        retained(&mut tls, s.scope, &units, true).await;
+    });
+    let Exchange::Reconcile(review) = result.unwrap() else {
+        panic!("without an integrated baseline, the new revision needs review");
+    };
+    assert_eq!(review.incoming_head.head.revision, [20; 32]);
+    assert!(review.base.is_none());
+    assert!(!source.root.path().join("Incoming.md").exists());
+    assert!(read_integrated(data, pin.scope).unwrap().is_none());
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_prefix() {
     let mut s = Scenario::new(false);
     let source = Source::new();

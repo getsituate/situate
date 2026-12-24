@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-compatibility-messages",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "sync-compatibility-messages",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Clearer messages when sync stops",
+          "paragraphs": [
+            "Synchronization settings now explain what went wrong, when Situate will try again and whether you need to update the app. You can copy technical details or review a problem report before sending it."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "sync-compatibility-messages",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Genauere Hinweise bei Synchronisierungsproblemen",
+          "paragraphs": [
+            "In den Synchronisierungseinstellungen siehst du, was schiefgelaufen ist, wann Situate es erneut versucht und ob du die App aktualisieren musst. Du kannst technische Details kopieren oder eine Problemmeldung vor dem Senden prüfen."
+          ]
+        }
+      ]
+    }
+  }
+}

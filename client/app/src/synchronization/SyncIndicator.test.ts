@@ -124,7 +124,12 @@ it("explains why an exchange cannot finish and removes waiting if status becomes
     ["signInRequired", "syncClose.exchangeSignIn"],
     ["reconciliationRequired", "syncClose.exchangeReview"],
     ["paused", "syncClose.exchangePaused"],
-    ["localStorageFull", "syncClose.exchangeUnavailable"],
+    ["localStorageFull", "syncExchange.localStorageFull"],
+    ["connectionFailed", "syncExchange.connectionFailed"],
+    ["uploadUnconfirmed", "syncExchange.uploadUnconfirmed"],
+    ["downloadInvalid", "syncExchange.downloadInvalid"],
+    ["pluginManifestUnreadable", "syncExchange.pluginManifestUnreadable"],
+    ["updateRequired", "syncExchange.updateRequired"],
   ] as const) {
     await view.setProps({ phase: "waiting", exchange: { ...exchange, phase } });
     expect(view.get('[role="status"]').text()).toBe(t(message));

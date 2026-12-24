@@ -768,6 +768,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
                 :workspace-display="workspaceDisplay"
                 @local="useLocal"
                 @account="openPage('situate-account', true)"
+                @updates="openPage('updates')"
               >
                 <template #help>
                   <SyncSettingsHelp

@@ -1,5 +1,6 @@
 import { shallowReactive } from "vue";
 import { en } from "@situate/localization";
+import type { SyncProblem } from "../diagnostics/sync";
 
 export type FailureBoundary =
   | "vue"
@@ -20,6 +21,7 @@ export interface Incident {
   scope?: string;
   code: string;
   description: string;
+  syncProblem?: SyncProblem;
   gestureSeen: boolean;
   dismissed: boolean;
 }
@@ -41,7 +43,7 @@ export function safeFailureCode(failure: unknown): string {
     return "unknown";
   }
   return typeof value === "string" &&
-    /^(native\.|plugins\.|files\.|references\.|ai\.|syncSetup\.)[A-Za-z0-9.]+$/.test(
+    /^(native\.|plugins\.|files\.|references\.|ai\.|syncSetup\.|syncExchange\.)[A-Za-z0-9.]+$/.test(
       value,
     ) &&
     Object.hasOwn(en, value)
@@ -54,6 +56,7 @@ export function captureIncident(
   failure: unknown,
   scope?: string,
   show = true,
+  syncProblem?: SyncProblem,
 ): Incident {
   const identity =
     (typeof failure === "object" && failure !== null) ||
@@ -65,9 +68,13 @@ export function captureIncident(
   const code = safeFailureCode(failure);
   const previous = recoveryState.incidents.find(
     (item) =>
-      item.boundary === boundary && item.scope === scope && item.code === code,
+      item.boundary === boundary &&
+      item.scope === scope &&
+      item.code === code &&
+      item.syncProblem?.id === syncProblem?.id,
   );
   if (previous) {
+    if (syncProblem) previous.syncProblem = syncProblem;
     if (identity) failureIdentities.set(identity, previous);
     return previous;
   }
@@ -77,6 +84,7 @@ export function captureIncident(
     ...(scope ? { scope } : {}),
     code,
     description: "",
+    ...(syncProblem ? { syncProblem } : {}),
     gestureSeen: false,
     dismissed: false,
   });
