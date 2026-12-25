@@ -115,11 +115,13 @@ async function send() {
         {{ t("diagnostics.noLogs") }}
       </p>
       <SituateDisclosure :label="t('diagnostics.review')">
-        <pre
-          data-dialog-document
-          data-localization-content="user"
-          tabindex="0"
-          >{{ JSON.stringify(preview.details, null, 2) }}</pre>
+        <SituateTextarea
+          readonly
+          rows="10"
+          class="report-details"
+          :aria-label="t('diagnostics.technical')"
+          :model-value="JSON.stringify(preview.details, null, 2)"
+        />
       </SituateDisclosure>
     </template>
     <template #actions>
@@ -155,15 +157,9 @@ textarea {
   width: 100%;
   margin-top: var(--situate-space-2);
 }
-pre {
+.report-details {
   max-height: 28dvh;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  margin: var(--situate-space-2) 0 0;
-  padding: var(--situate-space-3);
-  border-radius: var(--situate-radius-inset);
-  background: var(--situate-paper);
+  font-family: var(--situate-font-mono);
   font-size: var(--situate-text-caption);
 }
 </style>

@@ -98,7 +98,8 @@ test("can cancel a report or send without text when history is unavailable", asy
   await button("Report a bug").trigger("click");
   await flushPromises();
   expect(view.get("dialog").text()).toContain("No log entries");
-  expect(JSON.parse(view.get("pre").text())).toEqual(preview.details);
+  const details = view.get<HTMLTextAreaElement>("textarea[readonly]");
+  expect(JSON.parse(details.element.value)).toEqual(preview.details);
   await view.get("textarea").setValue("Discard this text");
   await view.get("dialog").trigger("cancel");
   expect(invoke).toHaveBeenCalledTimes(2);

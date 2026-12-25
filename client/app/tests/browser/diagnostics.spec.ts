@@ -225,7 +225,10 @@ test(
     await text.fill(description);
     await visual.capture("diagnostics.submit");
     await dialog.getByText("Review diagnostic data").click();
-    await expect(dialog.locator("pre")).toContainText("app.started");
+    const details = dialog.getByRole("textbox", { name: "Technical details" });
+    await expect(details).toHaveValue(/app\.started/);
+    await expect(details).not.toBeEditable();
+    await visual.capture("diagnostics.submission-details");
     expect(await calls(page, "diagnostic_report_send")).toEqual([]);
     await dialog.getByRole("button", { name: "Send report" }).click();
     const confirmation = page.getByRole("dialog", { name: "Report received" });
