@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@situate/localization";
-import { SituateButton, SituateDialog, SituateTextarea } from "@situate/ui";
+import {
+  SituateButton,
+  SituateDialog,
+  SituateDisclosure,
+  SituateTextarea,
+} from "@situate/ui";
 import { nextTick, ref, shallowRef, useId } from "vue";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 
@@ -109,14 +114,13 @@ async function send() {
       >
         {{ t("diagnostics.noLogs") }}
       </p>
-      <details>
-        <summary>{{ t("diagnostics.review") }}</summary>
+      <SituateDisclosure :label="t('diagnostics.review')">
         <pre
           data-dialog-document
           data-localization-content="user"
           tabindex="0"
           >{{ JSON.stringify(preview.details, null, 2) }}</pre>
-      </details>
+      </SituateDisclosure>
     </template>
     <template #actions>
       <SituateButton v-if="sent" @click="close">{{
@@ -150,10 +154,6 @@ async function send() {
 textarea {
   width: 100%;
   margin-top: var(--situate-space-2);
-}
-summary {
-  cursor: pointer;
-  font-weight: 600;
 }
 pre {
   max-height: 28dvh;
