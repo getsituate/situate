@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "diagnostic-reports",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "diagnostic-reports",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Report a bug",
+          "paragraphs": [
+            "In Settings → Diagnostics, you can describe a bug, review the diagnostic data and send the report directly to Situate."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "diagnostic-reports",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Fehler melden",
+          "paragraphs": [
+            "Unter „Einstellungen“ → „Diagnose“ kannst du einen Fehler beschreiben, die Diagnosedaten prüfen und den Bericht direkt an Situate senden."
+          ]
+        }
+      ]
+    }
+  }
+}

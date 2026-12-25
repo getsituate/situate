@@ -341,6 +341,11 @@ The native host selects related events by causal context, not timestamp proximit
 Missing, rotated or dropped records can leave a report incomplete.
 The user can review the recipient, subject and selected technical details, add a description, and open an email draft.
 Situate does not send the draft or attach the full logs or optional model-response recording.
+*Report a bug* is separate from the email draft and works without a recorded incident.
+The native host prepares a snapshot for the requesting window: app and platform versions, processor architecture, up to 48 recent validated log entries, up to 16 earlier errors and up to eight recent incidents with related events.
+It omits plugin events, correlation identifiers, raw log files and model recordings.
+The user can inspect the snapshot and add an optional description before sending it to the link:{architecture-repository-root}/services/backend/README.md#diagnostic-reports[report endpoint].
+The client does not queue or automatically retry submissions. Retrying an unchanged report in the open dialog reuses its submission ID.
 Receiving diagnostic events does not grant plugins access to the incident reader or an installation-wide export.
 
 ==== Future delivery boundary

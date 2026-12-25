@@ -1,3 +1,5 @@
+pub(crate) mod reports;
+
 use serde::Serialize;
 use situate_core::diagnostics::{Incident, IncidentReader};
 use std::{
@@ -28,6 +30,7 @@ impl Default for DiagnosticIncidents {
 #[derive(Default)]
 struct State {
     reader: IncidentReader,
+    reports: reports::Previews,
     // Store only the latest occurrence of each incident in the current snapshot.
     seen: HashMap<String, bool>,
 }

@@ -13,6 +13,7 @@ pub(crate) fn sweep(store: &mut Store) {
         Ok(removed) if removed > 0 => tracing::info!(event = "uploads_expired", removed),
         result => report("staged_uploads", result.map(drop)),
     }
+    report("diagnostic_reports", store.expire_reports());
     report("pairing_attempts", store.expire_pairing_batch());
     match store.collect_v1_retired_payloads() {
         Ok(removed) if removed > 0 => {

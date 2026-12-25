@@ -219,6 +219,15 @@ fn numeric_version(value: &str) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_version() -> String {
+    let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    format!(
+        "{}.{}.{}",
+        version.majorVersion, version.minorVersion, version.patchVersion
+    )
+}
+
 #[cfg(desktop)]
 fn platform_version() -> String {
     #[cfg(any(target_os = "macos", target_os = "linux"))]

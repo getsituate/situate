@@ -133,23 +133,26 @@ impl Connected<IncomingStream<'_, WriteDeadline<tokio::net::TcpListener>>> for P
 }
 
 #[derive(Clone)]
-pub(super) struct Ingress(Arc<Mutex<IngressAdmission>>);
+pub(super) struct Ingress {
+    accounts: Arc<Mutex<IngressAdmission>>,
+    reports: Arc<Mutex<IngressAdmission>>,
+}
 
 impl Ingress {
     fn new(peer: IpAddr) -> Option<Self> {
-        let admission = IngressAdmission::for_peer(
-            peer,
-            Duration::from_secs(60),
-            NonZeroU32::new(60)?,
-            NonZeroUsize::new(4096)?,
-        )?;
-        Some(Self(Arc::new(Mutex::new(admission))))
-    }
-
-    fn admission(&self) -> HttpResult<std::sync::MutexGuard<'_, IngressAdmission>> {
-        self.0
-            .lock()
-            .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))
+        let budget = |seconds, attempts| {
+            let admission = IngressAdmission::for_peer(
+                peer,
+                Duration::from_secs(seconds),
+                NonZeroU32::new(attempts)?,
+                NonZeroUsize::new(4096)?,
+            )?;
+            Some(Arc::new(Mutex::new(admission)))
+        };
+        Some(Self {
+            accounts: budget(60, 60)?,
+            reports: budget(3600, 5)?,
+        })
     }
 
     pub(super) fn protect(self, router: Router) -> Router {
@@ -159,15 +162,20 @@ impl Ingress {
 
 #[derive(Clone)]
 pub(super) struct Source {
-    ingress: Ingress,
+    budget: Arc<Mutex<IngressAdmission>>,
     peer: SocketAddr,
     ip: IpAddr,
 }
 
 impl Source {
+    fn admission(&self) -> HttpResult<std::sync::MutexGuard<'_, IngressAdmission>> {
+        self.budget
+            .lock()
+            .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))
+    }
+
     pub(super) fn spend(&self) -> HttpResult<()> {
-        self.ingress
-            .admission()?
+        self.admission()?
             .admit(Some(self.peer), Some(self.ip))
             .map_err(|error| {
                 HttpError(match error {
@@ -195,20 +203,23 @@ async fn check(
     if values.next().is_some() {
         return Err(forbidden);
     }
+    let path = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or("", MatchedPath::as_str);
     let source = Source {
-        ingress,
+        budget: if path == super::REPORT_PATH {
+            ingress.reports
+        } else {
+            ingress.accounts
+        },
         peer,
         ip: ip.ok_or(forbidden)?,
     };
-    if request
-        .extensions()
-        .get::<MatchedPath>()
-        .is_some_and(|path| path.as_str().starts_with("/v1/account/"))
-    {
+    if path.starts_with("/v1/account/") {
         source.spend()?;
     } else {
         source
-            .ingress
             .admission()?
             .verify_source(Some(peer), Some(source.ip))
             .map_err(|_| HttpError(StatusCode::FORBIDDEN))?;

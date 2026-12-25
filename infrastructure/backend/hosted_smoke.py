@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import tempfile
 import time
+import uuid
 
 from host.runtime import BACKEND_IP, GATEWAY_IP, database_info
 from preflight import DIGEST, HEX_256, matches
@@ -262,12 +263,22 @@ class Stack:
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self.context.load_verify_locations(cadata=self.docker("edge-ca"))
         self.account("email-code", {"email": EMAIL}, 503)
+        self.request("/v1/account/diagnostic-reports", expected=503)
         (self.directory / "gate/public").touch()
         for path in ("/healthz", "/readyz", "/v1/local/mail"):
             self.request(path, headers={"X-Situate-Probe": self.env["PROBE_KEY"]}, expected=404)
         self.request("/v1/sync/events", headers={"X-Situate-Source": "invalid"}, expected=401)
         for _ in range(2):
             self.account("email-code", {"email": "invalid"}, 403)
+
+    def diagnostic_report(self):
+        self.request("/v1/account/diagnostic-reports", expected=405)
+        self.account("diagnostic-reports", {
+            "id": str(uuid.uuid4()),
+            "description": "Empty view",
+            "details": {"appVersion": "1.0.0", "platform": "macos", "platformVersion": "26.0",
+                        "architecture": "aarch64", "events": [], "incidents": []},
+        }, 204)
 
     def sign_in(self):
         self.admit()
@@ -335,6 +346,8 @@ def main():
             identity = stack.identity(namespace, session)
             for image in images:
                 stack.replace(image)
+                if image == args.image:
+                    stack.diagnostic_report()
                 require(stack.identity(namespace, session) == identity, "Replacement changed the session identity.")
                 stack.events(session)
         finally:

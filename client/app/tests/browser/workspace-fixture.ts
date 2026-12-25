@@ -1920,6 +1920,27 @@ export async function workspaceFixture(
             if (command === "recovery_register")
               return "fixture-recovery-registration";
             if (command === "recovery_open_email") return false;
+            if (command === "diagnostic_report_preview") {
+              return {
+                token: "fixture-preview",
+                details: {
+                  appVersion: "0.1.6",
+                  platform: "macos",
+                  platformVersion: "25.1",
+                  architecture: "aarch64",
+                  events: [
+                    {
+                      occurredAt: 1791988320000,
+                      event: "app.started",
+                      category: "app",
+                      level: "info",
+                    },
+                  ],
+                  incidents: [],
+                },
+              };
+            }
+            if (command === "diagnostic_report_send") return;
             if (command === "diagnostic_incidents_snapshot") {
               if (options.diagnostics?.unavailable) throw "PRIVATE_IPC_ERROR";
               return structuredClone({
