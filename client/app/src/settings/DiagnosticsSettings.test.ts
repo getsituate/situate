@@ -82,6 +82,75 @@ test("retries unavailable history, distinguishes an empty list and labels partia
   expect(view.get("li").text()).toContain("3 occurrences");
 });
 
+const preview = {
+  token: "local-preview",
+  details: { appVersion: "1.2.3", events: [], incidents: [] },
+};
+
+test("can cancel a report or send without text when history is unavailable", async () => {
+  invoke
+    .mockRejectedValueOnce(new Error("no history"))
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce(undefined);
+  const { view, button } = render(undefined, true);
+  await flushPromises();
+  await button("Report a bug").trigger("click");
+  await flushPromises();
+  expect(view.get("dialog").text()).toContain("No log entries");
+  expect(JSON.parse(view.get("pre").text())).toEqual(preview.details);
+  await view.get("textarea").setValue("Discard this text");
+  await view.get("dialog").trigger("cancel");
+  expect(invoke).toHaveBeenCalledTimes(2);
+  await button("Report a bug").trigger("click");
+  await flushPromises();
+  expect(view.get<HTMLTextAreaElement>("textarea").element.value).toBe("");
+  await button("Send report").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("diagnostic_report_send", {
+    token: preview.token,
+    id: expect.any(String),
+    description: "",
+  });
+  expect(view.get("dialog").text()).toContain("Report received");
+  await button("Close").trigger("click");
+  await flushPromises();
+  expect(button("Report a bug").element).toBe(document.activeElement);
+});
+
+test("keeps the description after an uncertain send and retries the same report only on request", async () => {
+  let reject!: (error: Error) => void;
+  const pending = new Promise<void>((_, fail) => {
+    reject = fail;
+  });
+  invoke
+    .mockResolvedValueOnce({ incidents: [] })
+    .mockResolvedValueOnce(preview)
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(undefined);
+  const { view, button } = render();
+  await flushPromises();
+  await button("Report a bug").trigger("click");
+  await flushPromises();
+  const text = "Blank window\nGrüße";
+  await view.get("textarea").setValue(text);
+  await button("Send report").trigger("click");
+  await view.get("dialog").trigger("cancel");
+  expect(view.get("textarea").attributes("readonly")).toBeDefined();
+  reject(new Error("PRIVATE_IPC_ERROR"));
+  await flushPromises();
+  expect(view.findAll("dialog")).toHaveLength(2);
+  expect(view.text()).not.toContain("PRIVATE_IPC_ERROR");
+  expect(view.text()).not.toContain("Report received");
+  await button("Dismiss").trigger("click");
+  expect(view.get<HTMLTextAreaElement>("textarea").element.value).toBe(text);
+  expect(invoke).toHaveBeenCalledTimes(3);
+  await button("Send report").trigger("click");
+  await flushPromises();
+  expect(invoke.mock.calls[3]).toEqual(invoke.mock.calls[2]);
+  expect(view.get("dialog").text()).toContain("Report received");
+});
+
 test("opens the log folder without depending on incident history", async () => {
   invoke.mockRejectedValueOnce(new Error("history unavailable"));
   invoke.mockResolvedValueOnce(undefined);

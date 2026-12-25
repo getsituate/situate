@@ -38,6 +38,14 @@ pub struct Incident {
 pub struct IncidentEvent {
     occurred_at: u64,
     event: String,
+    level: Level,
+    category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     action: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,6 +60,60 @@ pub struct IncidentEvent {
     script_line: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     script_column: Option<u64>,
+}
+
+#[derive(Default, Serialize)]
+pub struct ReportLog {
+    events: Vec<IncidentEvent>,
+    incidents: Vec<ReportedIncident>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportedIncident {
+    occurred_at: u64,
+    source: &'static str,
+    code: &'static str,
+    count: usize,
+    app_version: String,
+    events: Vec<IncidentEvent>,
+}
+
+impl ReportLog {
+    pub fn read(log_dir: &Path) -> io::Result<Self> {
+        let (stamps, files, mut truncated) = recent_segments(&open_directory(log_dir)?)?;
+        let mut records = read_records(&stamps, files, &mut truncated)?;
+        let mut history = IncidentHistory::default();
+        derive_incidents(&mut records, &mut history);
+        // Keep recent failures even when routine activity has pushed them out of the tail.
+        let mut events: Vec<_> = records
+            .iter()
+            .take(48)
+            .map(StoredRecord::evidence)
+            .collect();
+        events.extend(
+            records
+                .iter()
+                .skip(48)
+                .filter(|record| record.input.level == Level::Error)
+                .take(16)
+                .map(StoredRecord::evidence),
+        );
+        let incidents = history
+            .incidents
+            .into_iter()
+            .take(8)
+            .map(|incident| ReportedIncident {
+                occurred_at: incident.occurred_at,
+                source: incident.source,
+                code: incident.code,
+                count: incident.count,
+                app_version: incident.app_version,
+                events: incident.events,
+            })
+            .collect();
+        Ok(Self { events, incidents })
+    }
 }
 
 #[derive(Default)]
@@ -105,8 +167,8 @@ impl IncidentReader {
             truncated: older_segments,
             ..Default::default()
         };
-        let records = read_records(&stamps, files, &mut history.truncated)?;
-        derive_incidents(records, &mut history);
+        let mut records = read_records(&stamps, files, &mut history.truncated)?;
+        derive_incidents(&mut records, &mut history);
         self.cached = Some((stamps, older_segments, history));
         Ok(())
     }
@@ -243,6 +305,23 @@ impl StoredRecord {
         IncidentEvent {
             occurred_at: self.received_at_ms,
             event: self.input.event.clone(),
+            level: self.input.level,
+            category: self.input.category.clone(),
+            stage: self
+                .attr("stage")
+                .or_else(|| self.attr("check_stage"))
+                .map(str::to_owned),
+            duration_ms: self
+                .input
+                .attributes
+                .get("duration_ms")
+                .and_then(|v| v.as_f64()),
+            http_status: self
+                .input
+                .attributes
+                .get("http_status")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as u16),
             action: self.attr("action").map(str::to_owned),
             component: self.attr("component").map(str::to_owned),
             outcome: self.attr("outcome").map(str::to_owned),
@@ -359,7 +438,7 @@ fn opaque_id(key: impl AsRef<[u8]>) -> String {
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn derive_incidents(mut records: Vec<StoredRecord>, history: &mut IncidentHistory) {
+fn derive_incidents(records: &mut [StoredRecord], history: &mut IncidentHistory) {
     records.sort_by_key(|record| std::cmp::Reverse(record.received_at_ms));
     let mut groups = HashMap::<String, usize>::new();
     for (index, record) in records.iter().enumerate() {

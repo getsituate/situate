@@ -58,13 +58,7 @@ struct Analytics {
 }
 
 #[cfg(target_os = "macos")]
-fn os_version() -> String {
-    let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
-    format!(
-        "{}.{}.{}",
-        version.majorVersion, version.minorVersion, version.patchVersion
-    )
-}
+use crate::diagnostics::macos_version as os_version;
 
 #[cfg(not(target_os = "macos"))]
 fn os_version() -> String {

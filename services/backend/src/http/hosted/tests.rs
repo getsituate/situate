@@ -69,6 +69,7 @@ fn app() -> Router {
         "/readyz",
         "/v1/account/email-code",
         "/v1/account/sessions",
+        "/v1/account/diagnostic-reports",
         "/v1/sync/records",
         "/v1/sync/events",
     ]
@@ -138,6 +139,7 @@ async fn only_the_socket_peer_and_one_source_address_admit_requests() {
         "/healthz",
         "/readyz",
         "/v1/account/email-code",
+        "/v1/account/diagnostic-reports",
         "/v1/sync/records",
         "/v1/sync/events",
     ] {
@@ -164,6 +166,27 @@ async fn only_the_socket_peer_and_one_source_address_admit_requests() {
 }
 
 #[tokio::test]
+async fn reports_have_a_separate_budget_per_verified_source() {
+    let app = app();
+    let path = "/v1/account/diagnostic-reports";
+    for _ in 0..5 {
+        assert_eq!(status(&app, path, PEER, &[SOURCE]).await, StatusCode::OK);
+    }
+    assert_eq!(
+        status(&app, path, PEER, &["::ffff:192.0.2.1"]).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        status(&app, path, PEER, &["192.0.2.2"]).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status(&app, "/v1/account/email-code", PEER, &[SOURCE]).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn account_attempts_share_a_source_budget_without_throttling_sync_or_probes() {
     let app = app();
     for _ in 0..60 {
@@ -178,6 +201,10 @@ async fn account_attempts_share_a_source_budget_without_throttling_sync_or_probe
     );
     assert_eq!(
         status(&app, "/v1/account/sessions", PEER, &["2001:db8::1"]).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status(&app, "/v1/account/diagnostic-reports", PEER, &[SOURCE]).await,
         StatusCode::OK
     );
     for path in ["/readyz", "/v1/sync/records", "/v1/sync/events"] {

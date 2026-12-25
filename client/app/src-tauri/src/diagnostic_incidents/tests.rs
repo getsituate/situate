@@ -59,7 +59,7 @@ fn preference_and_seen_state_are_independent_from_retained_incidents() {
             "id": id, "latestOccurrenceId": first, "latestOccurrenceSeen": false,
             "occurredAt": 601, "firstOccurredAt": 601, "count": 1,
             "source": "conversation", "code": "io", "appVersion": "0.1.6",
-            "events": [{"occurredAt": 601, "event": "operation.finished", "component": "conversation",
+            "events": [{"occurredAt": 601, "event": "operation.finished", "level": "error", "category": "storage", "component": "conversation",
                 "action": "save", "outcome": "failure", "code": "io"}]
         })
     );

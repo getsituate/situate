@@ -46,6 +46,9 @@ pub(crate) fn open(
         check_schema(&mut tx)?;
         read_limits(&mut tx)?
     };
+    if initialize || service {
+        ensure_reports(&mut tx)?;
+    }
     let namespace = read_namespace(&mut tx)?;
     tx.commit()?;
     Ok((db, limits, namespace))
@@ -180,9 +183,37 @@ fn checked_fingerprint(tx: &mut Transaction<'_>) -> Result<Digest> {
     Ok(fingerprint)
 }
 
+fn ensure_reports(tx: &mut Transaction<'_>) -> Result<()> {
+    // Older services ignore this independent schema. Never rewrite their store marker.
+    if !tx
+        .query_one("SELECT to_regnamespace('diagnostics') IS NOT NULL", &[])?
+        .get::<_, bool>(0)
+    {
+        tx.batch_execute(include_str!("diagnostics.sql"))?;
+    }
+    // PostgreSQL 18 also lists NOT NULL in pg_constraint; attnotnull already covers it.
+    let catalog = include_str!("catalog.sql")
+        .replace("'public', 'account', 'sync'", "'diagnostics'")
+        .replace(
+            "r.oid = c.conrelid",
+            "r.oid = c.conrelid AND c.contype <> 'n'",
+        );
+    let fingerprint = catalog_fingerprint(tx, &catalog)?;
+    if hex::encode(fingerprint)
+        != "cb519008f401e1d3e7e3256c8bfccb2ab85c511f7baf42621a0eff2a9545f7a2"
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    Ok(())
+}
+
 fn schema_fingerprint(tx: &mut Transaction<'_>) -> Result<[u8; 32]> {
+    catalog_fingerprint(tx, include_str!("catalog.sql"))
+}
+
+fn catalog_fingerprint(tx: &mut Transaction<'_>, query: &str) -> Result<Digest> {
     // Catalog definitions detect schema drift without depending on installation-specific OIDs.
-    let rows = tx.query(include_str!("catalog.sql"), &[])?;
+    let rows = tx.query(query, &[])?;
     let mut definitions = rows
         .iter()
         .map(|row| row.try_get::<_, &str>(0))

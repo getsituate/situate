@@ -306,9 +306,23 @@ fn projects_only_safe_fields_from_complete_supported_records() {
         view["events"],
         json!([{
             "event": "runtime.failed", "code": "unknown", "occurredAt": 1001,
+            "level": "error", "category": "app",
             "errorType": "type_error", "scriptLine": 408, "scriptColumn": 12,
         }])
     );
+    let report = serde_json::to_value(ReportLog::read(&dir).unwrap()).unwrap();
+    assert_eq!(report["incidents"][0]["events"], view["events"]);
+    assert_eq!(report["events"], view["events"]);
+    let serialized = report.to_string();
+    for private in [
+        "PRIVATE_",
+        "/private/",
+        "00000000-",
+        &history.incidents[0].id,
+        "latestOccurrenceId",
+    ] {
+        assert!(!serialized.contains(private));
+    }
     let output = view.to_string();
     assert!(!output.contains("PRIVATE_"));
     assert!(!output.contains("/private/"));
@@ -321,6 +335,36 @@ fn projects_only_safe_fields_from_complete_supported_records() {
         reader.snapshot(&dir).unwrap().incidents[0].occurred_at,
         1005
     );
+}
+
+#[test]
+fn report_keeps_older_errors_and_excludes_plugin_records() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("diagnostics");
+    let mut writer = FileDestination::open(&dir).unwrap();
+    for i in 1..=20 {
+        writer.write(&line(&script(i))).unwrap();
+    }
+    for i in 21..=80 {
+        writer
+            .write(&line(&record(
+                i,
+                Origin::Native,
+                "app.started",
+                "app",
+                json!({}),
+            )))
+            .unwrap();
+    }
+    let mut plugin = script(81);
+    plugin.bound.origin = Origin::Plugin;
+    writer.write(&line(&plugin)).unwrap();
+    let report = ReportLog::read(&dir).unwrap();
+    assert_eq!(report.events.len(), 64);
+    assert_eq!(report.events[0].occurred_at, 1080);
+    assert_eq!(report.events[48].occurred_at, 1020);
+    assert_eq!(report.incidents.len(), 8);
+    assert_eq!(report.incidents[0].occurred_at, 1020);
 }
 
 #[test]

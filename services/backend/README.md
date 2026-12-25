@@ -113,7 +113,7 @@ When initializing a new store with the image or `local-stack.sh`, set `SITUATE_S
 
 ### Hosted mode
 
-By default the backend serves only probes. To enable accounts, sync records and the event stream behind Caddy, set `SITUATE_SYNC_DATABASE_URL`, `SITUATE_SYNC_CODE_KEY` (32 random bytes as 64 hex digits) and `SITUATE_SYNC_HOSTED_FILE`. Keep the code key stable across restarts. Leave all `SITUATE_SYNC_LOCAL_*` settings unset and omit `--allow-local-http`.
+By default the backend serves only probes. To enable accounts, sync records, diagnostic reports and the event stream behind Caddy, set `SITUATE_SYNC_DATABASE_URL`, `SITUATE_SYNC_CODE_KEY` (32 random bytes as 64 hex digits) and `SITUATE_SYNC_HOSTED_FILE`. Keep the code key stable across restarts. Leave all `SITUATE_SYNC_LOCAL_*` settings unset and omit `--allow-local-http`.
 
 Point `SITUATE_SYNC_HOSTED_FILE` at a private JSON file of at most 64 KiB. Mount it read-only and restrict access to the service user. The file requires these fields:
 
@@ -123,9 +123,17 @@ Point `SITUATE_SYNC_HOSTED_FILE` at a private JSON file of at most 64 KiB. Mount
 
 Terminate HTTPS at Caddy and keep the backend’s plain HTTP listener private. Caddy must replace any incoming `X-Situate-Source` headers with one verified client IP, without a port or list. Every request, including `/healthz` and `/readyz`, requires both the configured peer and that header. Other forwarding headers do not establish identity. Restrict probe access at the edge.
 
-Each source gets 60 attempts per 60-second window across account routes and verification requests for copy deletion and sync restart. The backend tracks up to 4,096 sources per window and returns HTTP 429 when the budget is exhausted. Ordinary record transfers, streams and probes do not spend this budget.
+Each source gets 60 attempts per 60-second window across sign-in, session and account deletion routes and verification requests for copy deletion and sync restart. The backend tracks up to 4,096 sources per window and returns HTTP 429 when the budget is exhausted. Ordinary record transfers, streams and probes do not spend this budget.
 
 After changing `allowed_emails`, stop the old process completely before starting the replacement. This closes existing streams. Removed addresses cannot use outstanding codes, creation tickets or existing sessions, including for records or stream reconnects. Removal does not delete accounts or revoke stored sessions; adding an address back can restore access through a still-valid session.
+
+### Diagnostic reports
+
+`POST /v1/account/diagnostic-reports` accepts up to 64 KiB of JSON without a sign-in. Hosted deployments allow five attempts per source per hour, separately from sign-in limits. The [report format](src/reports.rs) includes a random submission ID, a description (up to 4,000 characters, possibly empty) and structured technical details. HTTP 204 confirms storage. Repeating the same ID and payload returns 204 without another row. Changing the payload under the same ID returns 409. At 10,000 retained reports, new submissions return 429. There is no public read endpoint.
+
+The service creates the [diagnostics schema](src/diagnostics.sql) on initialization or on first service startup against a compatible older store. Grant schema creation rights for that startup. The service checks this schema separately and refuses an unexpected layout. Rolling back to a version without reports leaves the table intact.
+
+Treat `diagnostics.reports` as private, untrusted support data. Unlike encrypted workspace copies, reports are readable by the operator. They have no account link and account deletion does not remove them. At startup and once a minute, the service deletes up to 500 reports older than 30 days. Backups have their own retention schedule.
 
 ### Optional PostHog analytics
 

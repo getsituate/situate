@@ -207,6 +207,39 @@ test(
 );
 
 test(
+  "sends a diagnostic report only after review even without an incident",
+  { tag: "@visual-desktop" },
+  async ({ page, visual }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await workspaceFixture(page, shellState, {
+      diagnostics: { incidents: [] },
+    });
+    await page.goto("/");
+    await openDiagnostics(page);
+    const open = page.getByRole("button", { name: "Report a bug" });
+    await open.click();
+    const dialog = page.getByRole("dialog", { name: "Report a bug" });
+    const text = dialog.getByLabel("What went wrong? (optional)");
+    await expect(text).toBeFocused();
+    const description = "The window stayed blank after I opened a second tab.";
+    await text.fill(description);
+    await visual.capture("diagnostics.submit");
+    await dialog.getByText("Review diagnostic data").click();
+    await expect(dialog.locator("pre")).toContainText("app.started");
+    expect(await calls(page, "diagnostic_report_send")).toEqual([]);
+    await dialog.getByRole("button", { name: "Send report" }).click();
+    const confirmation = page.getByRole("dialog", { name: "Report received" });
+    await expect(confirmation).toBeVisible();
+    expect(await calls(page, "diagnostic_report_send")).toEqual([
+      { token: "fixture-preview", id: expect.any(String), description },
+    ]);
+    await visual.capture("diagnostics.received");
+    await confirmation.getByRole("button", { name: "Close" }).click();
+    await expect(open).toBeFocused();
+  },
+);
+
+test(
   "keeps unavailable and empty history distinct and reports a rejected toggle separately",
   { tag: "@visual-desktop" },
   async ({ page, visual }) => {

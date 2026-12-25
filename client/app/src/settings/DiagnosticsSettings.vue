@@ -12,6 +12,7 @@ import type {
   DiagnosticIncident,
   IncidentHistory,
 } from "../diagnostics/incidents";
+import DiagnosticReport from "./DiagnosticReport.vue";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import ReportDraftDialog from "../errors/ReportDraftDialog.vue";
 import { prepareProblemReport } from "../errors/report";
@@ -215,8 +216,13 @@ async function closeReport() {
 
 <template>
   <div v-if="!detail">
-    <h3 ref="historyTitle" tabindex="-1">{{ t("diagnostics.history") }}</h3>
-    <p class="incident-meta">{{ t("diagnostics.localHistory") }}</p>
+    <div class="incident-header">
+      <div>
+        <h3 ref="historyTitle" tabindex="-1">{{ t("diagnostics.history") }}</h3>
+        <p class="incident-meta">{{ t("diagnostics.localHistory") }}</p>
+      </div>
+      <DiagnosticReport />
+    </div>
     <div v-if="history.state.unavailable" class="incident-empty">
       <p>{{ t("diagnostics.unavailable") }}</p>
       <SituateButton variant="secondary" @click="history.refresh()">{{
@@ -336,6 +342,17 @@ async function closeReport() {
 </template>
 
 <style scoped>
+.incident-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--situate-space-3);
+  margin-bottom: var(--situate-space-3);
+}
+.incident-header p {
+  margin: var(--situate-space-1) 0 0;
+}
 .incident-list,
 .incident-events {
   list-style: none;

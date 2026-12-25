@@ -35,6 +35,7 @@ use crate::{
     probes, retention,
 };
 
+const REPORT_PATH: &str = "/v1/account/diagnostic-reports";
 const MAX_BODY_BYTES: usize = 4096;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -232,6 +233,12 @@ fn account_router<M: MailDelivery + Send + 'static>(
         .route("/v1/account/sign-out-all", post(sign_out::<M, true>))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .with_state(state.clone())
+        .route(
+            REPORT_PATH,
+            post(submit_report::<M>)
+                .layer(RequestBodyLimitLayer::new(64 * 1024))
+                .with_state(state.clone()),
+        )
         .merge(account_deletion::routes(state.clone()))
         .merge(reservations::routes(state.clone()))
         .layer(TimeoutLayer::with_status_code(
@@ -258,6 +265,26 @@ fn account_router<M: MailDelivery + Send + 'static>(
             HeaderValue::from_static("no-store"),
         ))
         .layer(middleware::from_fn(request_log::observe))
+}
+
+async fn submit_report<M: Send + 'static>(
+    State(state): State<AccountState<M>>,
+    body: Result<Json<situate_backend::reports::Report>, JsonRejection>,
+) -> HttpResult<StatusCode> {
+    let report = json_body(body)?;
+    blocking(state, move |account| {
+        account.store.save_report(report).map_err(|error| {
+            request_log::reason(error.diagnostic_code());
+            HttpError(match error {
+                Error::Invalid(_) => StatusCode::BAD_REQUEST,
+                Error::Conflict => StatusCode::CONFLICT,
+                Error::Capacity(_) => StatusCode::TOO_MANY_REQUESTS,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            })
+        })
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn ready<M: Send + 'static>(State(state): State<AccountState<M>>) -> HttpResult<StatusCode> {

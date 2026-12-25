@@ -1003,6 +1003,13 @@
         const incident = await scriptIncident();
         return incident && incident.latestOccurrenceId !== previous;
       }, "recorded-script-incident");
+      const { details } = await invoke("diagnostic_report_preview");
+      assert(
+        details.platform === "ios" &&
+          details.incidents.some(({ source }) => source === "script") &&
+          !JSON.stringify(details).includes("Synthetic failure"),
+        "diagnostic-report-preview",
+      );
       await invoke("smoke_unavailable_restore");
     } else {
       assert(await scriptIncident(), "retained-script-incident");

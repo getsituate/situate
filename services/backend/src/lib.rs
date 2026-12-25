@@ -1,5 +1,6 @@
 pub mod account;
 pub mod events;
+pub mod reports;
 mod schema;
 mod sync;
 

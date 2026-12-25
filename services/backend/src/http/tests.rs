@@ -16,6 +16,7 @@ mod events;
 #[path = "../../tests/support/postgres.rs"]
 mod fixture_database;
 mod hosted_access;
+mod reports;
 mod reservations;
 
 fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Router {
