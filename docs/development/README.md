@@ -215,8 +215,9 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 - `w`: build the website, serve the generated files locally and open the browser.
 - `r`: build the requirements viewer, serve the generated files locally and open the browser.
 - `v`: [review screenshot changes](#review-screenshot-changes) in the browser.
-- `S` (Shift+s): build and start the backend with this worktree's database.
+- `S` (Shift+s): start the backend with this worktree’s database and open the admin portal.
 - `D` (Shift+d): open this worktree’s PostgreSQL database in DbGate once the backend is ready.
+- `M` (Shift+m): open the running backend’s Mailpit inbox in your browser.
 - `B` (Shift+b): confirm deletion of that database, then build and start the backend with an empty replacement.
 - `R` (Shift+r): workflow menu (`1`: create a macOS GitHub Release, `2`: publish an exact GitHub Release, `3`: verify source, `4`: read-only retained artifacts and drafts).
 - `Tab`: switch focus; arrows or `j`/`k`: select or scroll.
@@ -227,7 +228,15 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 
 Click an action to run it, a run to inspect it, or the visible buttons to stop, rerun, switch results/logs, and confirm dialogs. The mouse wheel scrolls the pane under the pointer; scrolling logs pauses following until **Follow** is clicked. Process and application logs wrap to the pane width. Use the left and right arrow keys to scroll results horizontally. On narrow terminals, use **Actions** and **Output** to switch views. Dialog text scrolls with the wheel or Page Up/Down. On macOS, drag within the visible logs to select text, then click **Copy** to copy only the selection. The log view stays still during selection while tasks and log recording continue. **Esc**, a click, or scrolling clears the selection; changing views or resizing also clears it. **Cmd-C** copies if the terminal forwards it to the console. Most terminals also allow their native text selection with Shift held while dragging.
 
-The development console does not connect to the hosted service. The [sync pilot](../../client/README.md#sync-pilot) is available in macOS direct releases and the internal iOS TestFlight beta. To test the service with two clients, use the [native synchronization tests](testing.md#native-synchronization-journeys). To run the backend separately, start Docker with the Compose plugin, select a local Docker context and press `S`. This starts the sync API, PostgreSQL and Mailpit.
+To test synchronization locally on macOS:
+
+1. Start Docker with Compose, select a local Docker context and press `Shift+S`. The console starts PostgreSQL, the sync API and Mailpit, then opens the admin portal in your browser.
+2. Press `C` twice in the same console. Both clients wait for the backend to be ready and use separate profiles. If startup fails, the console cancels the waiting launches.
+3. In each workspace chooser, open **Application actions → Experimental Features → Enable on this device**. Sign in with the same test address (for example, `alex@example.test`) and press `Shift+M` to read the codes in Mailpit. Follow the [sync guide](../../client/app/src/user-guide/content/articles/synchronize-a-workspace.adoc) to sync a test workspace and open it on the second client.
+
+You can start a client without Docker by pressing `C` without starting the backend. That client has no sync option. Restart clients after starting or restarting the backend: running clients never switch to a new endpoint. Development clients cannot connect to the hosted sync service. For automated checks, see [native synchronization tests](testing.md#native-synchronization-journeys).
+
+To inspect reports and accounts, sign in to the portal as `admin@support.test` with the six-digit code from Mailpit. Use a trusted machine: anyone with access to the local inbox can read the code. Vite reloads changes to `client/admin/src/`. Stopping the backend also stops the portal. If you configured a real mail relay, the backend runs without the portal. Unset `SITUATE_SYNC_LOCAL_SMTP_FILE` and restart the console to use Mailpit again.
 
 [DbGate Community](https://github.com/dbgate/dbgate/tree/v7.3.7) opens the running database in your browser. Double-click a table to see its rows. For the full schema, choose **Add New → ER Diagram → Add all tables**. To see one table and its neighbors, right-click it and choose **Show diagram**. The connection defaults to read-only. The browser interface is available without a login on a random loopback port, so use it only on a trusted machine. Stop the DbGate run with `s` to close access without stopping the backend. Stopping the backend also removes DbGate.
 
@@ -235,7 +244,7 @@ Select the backend run to see its live JSON logs, including debug events, in **O
 
 Press `s` on the selected backend run to stop it. Both start actions build from the current checkout using Docker's build cache. They share one PostgreSQL volume per worktree on the selected Docker engine.
 
-- **Situate Backend** (`S`) keeps the database. If the schema is incompatible, startup stops without migrating or replacing it.
+- **Backend + admin UI** (`S`) keeps the database. If the schema is incompatible, startup stops without migrating or replacing it.
 - **Reset backend DB** (`B`) asks for confirmation, including on rerun. After a successful build, it permanently deletes the database, including all test accounts and synced copies, and starts with an empty database. The next `S` uses that new database.
 
 Stopping the backend or quitting the console removes its containers and network, not the database. Neither action deletes local workspace folders or desktop profiles. If shutdown was interrupted, the next start can remove stopped containers and their unused network from one verified run of this worktree. If startup still fails, [check the project in Docker](../../services/backend/README.md#local-development) before retrying. The stack uses Docker configuration from `HOME`; it does not load the checkout's `.env` or inherit shell credentials.

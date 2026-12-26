@@ -94,6 +94,11 @@ const productUnit = (file) =>
   file !== "client/app/src/plugins/executor-boundary.test.ts" && product(file);
 const productBrowser = (file) =>
   product(file) || guideBuildInput(file) || file === guideVite;
+const adminInput = (file) =>
+  file.startsWith("client/admin/") ||
+  /^client\/scripts\/ui-boundary\.(?:mjs|d\.mts)$/.test(file) ||
+  file === "client/scripts/browser-server.mjs" ||
+  file === "tools/browser-server.mjs";
 const workshopInput = (file) =>
   workshop.test(file) ||
   workshopConfig.test(file) ||
@@ -265,6 +270,10 @@ const rules = {
       file,
     ),
   "client-visual-fixture": productBrowser,
+  "admin-vue": adminInput,
+  "admin-types": adminInput,
+  "admin-build": adminInput,
+  "admin-browser": adminInput,
   "workshop-vue": workshopInput,
   "workshop-types": workshopInput,
   "workshop-chromium": workshopInput,
@@ -314,7 +323,8 @@ const rules = {
       file,
     ) ||
     /^client\/package(?:-lock)?\.json$/.test(file),
-  "backend-docker": backendSource,
+  "backend-docker": (file) =>
+    backendSource(file) || (adminInput(file) && !isClientTest(file)),
   "backend-preflight": (file) =>
     backendPreflight(file) ||
     file === ".github/workflows/deploy-backend.yml" ||
@@ -393,6 +403,7 @@ function knownInput(file) {
     onboarding.test(file) ||
     capabilityCatalog.test(file) ||
     app.test(file) ||
+    adminInput(file) ||
     workshop.test(file) ||
     workshopConfig.test(file) ||
     ui.test(file) ||
@@ -494,6 +505,8 @@ export function suiteAffectedFiles(suite, files) {
     if (clientConfig.test(file))
       return (
         id.startsWith("client-") ||
+        ((id.startsWith("admin-") || id === "backend-docker") &&
+          /^client\/package(?:-lock)?\.json$/.test(file)) ||
         id.startsWith("workshop-") ||
         id === "root-rust" ||
         id === "root-swift" ||
@@ -510,6 +523,8 @@ export function suiteAffectedFiles(suite, files) {
             file,
           ))
       );
+    if (file === "client/admin/package.json" && id === "client-docker-context")
+      return true;
     if (appConfig.test(file))
       return id.startsWith("client-") || id === "runner-unit";
     if (/^requirements\/(package(?:-lock)?\.json|[^/]*config[^/]*)$/.test(file))

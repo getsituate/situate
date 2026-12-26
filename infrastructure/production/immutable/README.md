@@ -83,7 +83,7 @@ If recovery stops, do not reboot again or recreate the permission file. Check th
 
 ## Replace, fail back or restore
 
-With a [synchronization backend](../../backend/README.md), set repository variable `BACKEND_VOLUME_ID` before resuming hosting changes. Before freezing publication, the workflow checks the replacement's backend Compose file, gateway and public sync routes against the installed configuration and takes the backup lock. A changed configuration needs a separately qualified transition; do not override the stored binding. An active or failed backup blocks the transfer. With both protected volumes present, the workflow suspends the backend, stops its timers and includes the suspension digest in the private receipt. Verify both attachments after each transfer. Confirm the same backend namespace, publication heads and CA before switching DNS or retiring the predecessor. A deliberately stopped backend stays stopped. Verify the replacement's SSH certificate against the hosting CA and refresh any separate test tunnel pin. For manual observation include `backendVolumeId` alongside `volumeId`. Without a configured backend only the publication volume may be attached.
+With a [synchronization backend](../../backend/README.md), set repository variable `BACKEND_VOLUME_ID` before resuming hosting changes. Before freezing publication, the workflow checks the replacement's backend Compose file and both Caddy files against the installed configuration and takes the backup lock. Only the [reviewed admin route change](#change-the-admin-route) can cross different ingress scopes. Do not override the stored binding. An active or failed backup blocks the transfer. With both protected volumes present, the workflow suspends the backend, stops its timers and includes the suspension digest in the private receipt. Verify both attachments after each transfer. Confirm the same backend namespace, publication heads and CA before switching DNS or retiring the predecessor. A deliberately stopped backend stays stopped. Verify the replacement's SSH certificate against the hosting CA and refresh any separate test tunnel pin. For manual observation include `backendVolumeId` alongside `volumeId`. Without a configured backend only the publication volume may be attached.
 
 The GitHub workflow stages one qualified replacement, installs its SSH identity, and freezes the old publisher. Before detaching the volume it saves a root-only receipt at `/var/lib/situate-handoffs/<source-revision>.json` on both hosts. This binds the deployment ID, both hosts, publication volume, and frozen publication digests. The old host must be stopped and unmounted before the volume is detached. After attach, the new host mounts and serves the same bytes with publication still read-only. Only then does the workflow switch the existing apex A and AAAA records, one at a time. Mail, aliases, firewall rules and the volume are not recreated.
 
@@ -101,6 +101,65 @@ The GitHub hosting check runs without production credentials. It does not build 
 
 On any uncertain mount, bind, unmount or serving operation, inspect `/run/situate-state`, exact `findmnt` sources/options, volume attachments, container/listener state and the pending publisher records. Host-local markers are not evidence that a provider operation failed. Resolve the state before any detach, remount, traffic or publication action.
 
+### Change the admin route
+
+Use this procedure only to move an **existing backend volume** between the two [reviewed ingress scopes](../../backend/host/runtime.py). A new installation records its scope during preparation and verifies it at bootstrap. An ordinary replacement with unchanged routes needs no ingress approval. Enabling or revoking [admin access](../../backend/README.md#manage-admin-access) after the route change needs no replacement.
+
+Before merging, obtain approval for each replacement, the target update and the rollback plan. Each replacement interrupts the website, downloads, update feeds and synchronization while the volumes move. Schedule a maintenance window, drain deployments and pause other changes to `main`. Keep `BACKEND_VOLUME_ID` set. Confirm the latest backup and isolated restore, a settled hosting operation and the expected running or stopped backend state. The receiver rejects the transfer if `admin_email` is present, even when the backend is stopped.
+
+Run the [offline checks](#offline-checks), `node tools/test.mjs --suite backend-preflight` and the [local gateway checks](../../backend/README.md#ingress-verification). Separately rehearse both directions with synthetic publication and backend volumes in an approved isolated environment. Include a stopped backend, interruption after suspension, mismatched receipts and a failed resume. Use test certificates for both public backend names and block public certificate requests. Require the same store, sync session, publication heads, website and feeds after a successful move. The publication-only cloud rehearsal does not qualify a backend transfer.
+
+#### 1. Install compatible tooling on the old routes
+
+The original receiver refuses any change to the proxy files. If the serving image already contains the compatible receiver, verify its recorded revision against the reviewed source and skip the intermediate replacement. Otherwise, first merge the updated receiver, hosting runner and workflow **without changing** `infrastructure/backend/host/{Caddyfile,compose.yaml,sync.caddy}`. Let **Deploy hosting** complete on this intermediate revision with `backend_ingress` empty. Do not merge the new routes until this host is serving.
+
+On the authenticated serving host, use the backend volume ID for `ID`. Run these commands in a private operator session:
+
+```sh
+sudo /usr/local/lib/situate/backend-host.py check ID
+sudo /usr/local/lib/situate/backend-host.py scope
+sudo /usr/local/lib/situate/backend-host.py target ID
+```
+
+Compare the scope with the sync-only digest below. Check the target against the approved inventory and retain the verified JSON privately for comparison after the move. Resolve any discrepancy before continuing. Do not edit installed files or the deployment journal.
+
+#### 2. Approve the exact route change
+
+Coordinate the [approved DNS alias](../../backend/README.md#manage-admin-access) and certificate issuance. Merge the reviewed Caddy files, retaining the compatible tooling. The push run refuses a changed scope before staging. Confirm the run stopped at qualification without opening a production operation. If another step failed, investigate before continuing. In a clean checkout of the exact new protected `main` revision, run the following from the repository root:
+
+```sh
+SYNC=sha256:e1cc541dbed806dd4d7defac4bbc68c92b0ae760ffc47094bc47cb1dadc4d354
+ADMIN=sha256:087a87d3813a933c0ee8bb61dd7d4a19ae66f99ddd447e3b8eac450dedb333fd
+git rev-parse HEAD
+(cd infrastructure/backend && python3 -B -c 'from host.runtime import ingress_scope; print(ingress_scope())')
+```
+
+The checkout must report `$ADMIN`. Compare the full commit ID and both digests with the approved change. Generate the **forward** input locally:
+
+```sh
+printf 'admin-v1:%s:%s:%s\n' "$(git rev-parse HEAD)" "$SYNC" "$ADMIN"
+```
+
+Start a **new** [Deploy hosting](../../../.github/workflows/deploy-hosting.yml) run on `main`. Paste the single output line into `backend_ingress`. Never rerun jobs. The runner checks the installed scope and receiver before staging. The candidate must match the checkout and baked revision before the old host freezes. Both private receipts and the suspended backend journal bind the approval. If any step fails, [reconcile the operation](#recover-an-interrupted-deployment) before another attempt.
+
+#### Verify and re-pin the backend
+
+After successful replacement, verify the sole serving host, both attachments, website, redirects, release feeds and publisher access. Repeat `backend-host.py check ID` and check both the backup and health timers. Verify the expected public sync response over IPv4 and IPv6. A stopped service must still be stopped.
+
+In a private operator session run `sudo /usr/local/lib/situate/backend-host.py target ID`. Compare the full result with the private target recorded before the move. Only the independently verified server ID, SSH host key digest and approved ingress scope may differ. The inventory project, platform, Compose project and service, mount, volume and both PostgreSQL identifiers must match. Stop on any unexplained difference. Replace the `backend-production` secret `BACKEND_TARGET` with the verified JSON. Never put it in logs or workflow inputs. Until then, backend delivery rejects the new scope, even for a stopped service.
+
+The host resumes the cached backend image. If image changes are outstanding, use a fresh **Deploy backend** `rollout` after re-pinning and any authorized restart. Do not bootstrap again. Verify the [portal while disabled](../../backend/README.md#manage-admin-access) before granting access.
+
+#### Reverse a completed change
+
+[Revoke access](../../backend/README.md#manage-admin-access) first. If only access needs to end, stop there. To remove the routes, record the current target as in step 1, then merge a reviewed revert of the two Caddy files on `main`, keeping the compatible tooling. Repeat step 2 with the installed scope `$ADMIN` and checkout scope `$SYNC`. For this **reverse** input use the new revert commit:
+
+```sh
+printf 'admin-v1:%s:%s:%s\n' "$(git rev-parse HEAD)" "$ADMIN" "$SYNC"
+```
+
+Repeat verification and re-pinning. Confirm sync is available if previously open and that the admin host no longer serves the portal. Retire the alias only with separate DNS approval. Keep the authoritative volumes and current data. This procedure cannot resume an interrupted transfer or roll back a backend image.
+
 ## GitHub Actions
 
 Restrict the `hosting-production` GitHub environment to protected `main`. Supply `HCLOUD_TOKEN`, `HOSTING_OPERATOR_KEY`, `HOSTING_PUBLISHER_KEY` and `HOSTING_HOST_CA_KEY` as environment secrets. Use the existing dedicated production Hetzner project. **Deploy hosting** skips replacement when the last successful GitHub deployment matches the desired hosting inputs. Otherwise it reads the serving host, volume and apex records in Hetzner. The workflow qualifies the exact image using run-scoped hosts and synthetic state in that project, never the live volume.
@@ -112,6 +171,8 @@ Establish the first immutable host's SSH host CA trust during migration. Configu
 ### Recover an interrupted deployment
 
 Do not rerun an interrupted production change. After isolated image qualification and before staging, the serialized job opens a GitHub record in `hosting-production-operation`. An unresolved record blocks replacements and publication. If the run stops while opening the GitHub record, staging has not started, but GitHub may have created the record before the response was lost. Check the operation environment for the exact revision before retrying. Inspect the live Hetzner actions, exact host IDs and protections, attachment, mount flags from `findmnt`, pending publisher operations, authoritative A and AAAA, and HTTPS on both addresses. If the job reached the freeze, look for the private receipt on the replacement or the fenced predecessor. Match its GitHub deployment ID, revision and host/volume identities to the observed resources. An HTTP timeout is not evidence that a mutation did not happen.
+
+For a backend move, reconcile both volumes, both timers, the backend journal and admission state. Compare `backendSuspension` and, for a route change, `backendIngress` in the private receipts. While suspended, match the approved direction and revision to the journal's `ingress_transition` and the candidate image provenance. A missing receipt after suspension or a journal stuck at `suspending` or `resuming` requires investigation. Keep writers fenced; do not edit the journal, replay a token, start a second backend or dispatch a reverse move to clear the failure.
 
 A failure during isolated image qualification creates no new production operation record. When cleanup is unverified, inspect only resources labeled `rehearsal=sit-prod-RUN_ID-RUN_ATTEMPT`. Verify that none is referenced by a live host or serving config before removing it. A new run uses a different label.
 

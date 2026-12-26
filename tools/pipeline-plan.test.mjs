@@ -134,6 +134,33 @@ test("Verify selects the iOS Simulator for shared and iOS build inputs only", ()
   }
 });
 
+test("admin changes verify the portal and backend image without releasing a desktop app", () => {
+  for (const file of [
+    "client/admin/src/View.vue",
+    "client/admin/src/brand/tokens.css",
+    "client/admin/index.html",
+  ]) {
+    const plan = planPaths([file]);
+    assert.equal(plan.appImpact, false, file);
+    for (const id of [
+      "admin-vue",
+      "admin-types",
+      "admin-build",
+      "admin-browser",
+      "backend-docker",
+      "client-scripts-unit",
+    ])
+      assert.ok(suites(plan).includes(id), id);
+    assert.ok(!suites(plan).includes("client-vue"));
+  }
+  for (const file of [
+    "client/app/src/View.vue",
+    "client/packages/ui/src/Button.vue",
+    "design/brand/tokens.css",
+  ])
+    assert.ok(!suites(planPaths([file])).includes("backend-docker"));
+});
+
 test("sync input selects only service suites and shared policy", () => {
   for (const path of [
     "services/backend/src/main.rs",

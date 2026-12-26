@@ -66,6 +66,7 @@ impl HostedSmtpConfig<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct HostedSmtp {
     transport: SmtpTransport,
     sender: Address,
@@ -78,6 +79,10 @@ impl MailDelivery for HostedSmtp {
 
     fn deliver(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
         self.send(email, code.expose(), CodeEmail::SignIn)
+    }
+
+    fn deliver_admin(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
+        self.send(email, code.expose(), CodeEmail::Admin)
     }
 
     fn deliver_restart(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {

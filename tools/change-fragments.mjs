@@ -143,7 +143,9 @@ function isLegacyUpgrade(root, base, head, file, before, after) {
 function isDependencyFile(file) {
   return (
     /^(?:client\/|requirements\/)?package(?:-lock)?\.json$/u.test(file) ||
-    /^client\/(?:app|workshop|packages\/[^/]+)\/package\.json$/u.test(file) ||
+    /^client\/(?:admin|app|workshop|packages\/[^/]+)\/package\.json$/u.test(
+      file,
+    ) ||
     /^(?:client|tools\/dev-tui)\/Cargo\.(?:toml|lock)$/u.test(file) ||
     /^client\/(?:app\/src-tauri|crates\/[^/]+)\/Cargo\.toml$/u.test(file)
   );

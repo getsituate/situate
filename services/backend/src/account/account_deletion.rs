@@ -2,7 +2,7 @@ use postgres::Transaction;
 
 use super::{
     AccountAuth, CODE_ATTEMPTS, CODE_LIFETIME, CodeMac, CodeRequest, MailDelivery, address, prune,
-    random, sample_code, spend_email_request,
+    random, sample_code,
 };
 use crate::{Digest, Error, Result, Session, Store, check_session};
 use hmac::{KeyInit, Mac};
@@ -21,7 +21,7 @@ impl AccountAuth {
         let now = self.advance_clock(&mut tx)?;
         prune(&mut tx, now)?;
         if let Some(retry_after_seconds) =
-            spend_email_request(&mut tx, &email, now, super::MailPurpose::Verification)?
+            self.spend_email_request(&mut tx, &email, now, super::MailPurpose::Verification)?
         {
             tx.commit()?;
             return Ok(CodeRequest::Throttled {

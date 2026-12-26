@@ -8,9 +8,13 @@ RUN cargo build --locked --release --bin situate-backend
 COPY LICENSE image-notices.sh ./
 RUN bash image-notices.sh
 
+FROM scratch AS admin
+
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 COPY --from=build /build/target/release/situate-backend /usr/local/bin/situate-backend
 COPY --from=build /build/notices/ /usr/share/doc/situate-backend/
+COPY --from=admin /index.html /usr/share/situate-admin/index.html
+COPY --from=admin /assets/* /usr/share/situate-admin/assets/
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/situate-backend"]

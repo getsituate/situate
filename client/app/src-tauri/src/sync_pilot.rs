@@ -68,7 +68,11 @@ pub(crate) fn available() -> bool {
     #[cfg(sync_smoke)]
     return crate::native_smoke::sync::active();
     #[cfg(not(sync_smoke))]
-    cfg!(hosted_sync)
+    {
+        cfg!(hosted_sync)
+            || (cfg!(all(target_os = "macos", dev, debug_assertions))
+                && crate::sync_account::local_http::LocalHttp::capture().is_some())
+    }
 }
 
 #[tauri::command]
@@ -139,6 +143,62 @@ mod tests {
         assert!(!preference(temp.path(), Some(true)).unwrap());
         assert!(!preference(temp.path(), Some(false)).unwrap());
         assert_eq!(fs::read(path).unwrap(), b"true\n");
+    }
+
+    #[cfg(all(target_os = "macos", dev, debug_assertions, not(sync_smoke)))]
+    #[test]
+    fn desktop_pilot_requires_a_local_handoff_and_explicit_opt_in() {
+        const CHILD: &str = "SITUATE_TEST_PILOT_HANDOFF";
+        if let Ok(expected) = std::env::var(CHILD) {
+            let enabled = expected == "local";
+            let dir = tempfile::tempdir().unwrap();
+            let service = crate::sync_account::Service::capture();
+            assert_eq!(service.local_http().is_some(), enabled);
+            assert_eq!(available(), enabled);
+            assert!(!preference(dir.path(), None).unwrap());
+            assert_eq!(preference(dir.path(), Some(true)).unwrap(), enabled);
+            assert_eq!(preference(dir.path(), None).unwrap(), enabled);
+            assert!(!preference(dir.path(), Some(false)).unwrap());
+            if let Some(http) = service.local_http() {
+                let request = http
+                    .request(reqwest::Method::POST, "/v1/sync/records")
+                    .build()
+                    .unwrap();
+                assert_eq!(
+                    request.url().as_str(),
+                    "https://127.0.0.1:41231/v1/sync/records"
+                );
+            }
+            return;
+        }
+
+        for (case, url, profile) in [
+            ("local", "https://127.0.0.1:41231", "primary"),
+            ("external", "https://sync.example.invalid", "primary"),
+            ("invalid-profile", "https://127.0.0.1:41231", "../primary"),
+        ] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sync_pilot::tests::desktop_pilot_requires_a_local_handoff_and_explicit_opt_in",
+                ])
+                .env(CHILD, case)
+                .env("SITUATE_DEV_SYNC_API_URL", url)
+                .env(
+                    "SITUATE_DEV_SYNC_API_CA",
+                    include_str!("../../../../tools/dev-tui/tests/fixtures/sync-first-ca.b64")
+                        .trim_end(),
+                )
+                .env("SITUATE_DEV_SYNC_SERVICE_NAMESPACE", "ab".repeat(32))
+                .env("SITUATE_DEV_SYNC_PROFILE", profile)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{case}: {output:?}"
+            );
+        }
     }
 
     #[cfg(windows)]

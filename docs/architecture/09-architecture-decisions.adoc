@@ -103,10 +103,13 @@
 |Accepted; extends <<adr-0027>>. Access amended by <<adr-0039>>.
 |link:09-architecture-decisions/ADR-0039-publish-the-sync-api-through-caddy.adoc[ADR-0039]
 |Serve the synchronization API over public HTTPS without exposing the application or database ports.
-|Accepted; amends <<adr-0038>>
+|Accepted; amends <<adr-0038>>. Public routes amended by <<adr-0041>>.
 |link:09-architecture-decisions/ADR-0040-resume-the-serving-host-after-reboot.adoc[ADR-0040]
 |Resume hosting on the same VM and volumes after a reboot.
 |Accepted; extends <<adr-0027>> and <<adr-0038>>.
+|link:09-architecture-decisions/ADR-0041-isolate-the-support-portal.adoc[ADR-0041]
+|Serve a read-only support portal on a separate HTTPS origin with its own staff sessions.
+|Accepted; amends <<adr-0039>>.
 |===
 
 :architecture-repository-root: ../..
@@ -181,6 +184,8 @@ include::09-architecture-decisions/ADR-0038-isolate-the-internal-backend-on-the-
 include::09-architecture-decisions/ADR-0039-publish-the-sync-api-through-caddy.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0040-resume-the-serving-host-after-reboot.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0041-isolate-the-support-portal.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

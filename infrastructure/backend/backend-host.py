@@ -35,16 +35,20 @@ def main(args):
                 print(json.dumps(rollout.inspect(volume, request["inspect"])))
             else:
                 rollout.deploy(request, volume)
-        elif args == ["scope"]:
+        elif len(args) in (1, 2) and args[0] == "scope":
+            if len(args) == 2:
+                rt.ingress_transition(args[1], candidate=True)
             print(rt.ingress_scope())
-        elif len(args) == 3 and args[0] == "fence" and args[1] == rollout.VOLUME.read_text():
-            rollout.fence(args[1], args[2])
-        elif len(args) == 4 and args[0] == "suspend" and args[1] == rollout.VOLUME.read_text():
-            rollout.fence(args[1], args[2], args[3])
+        elif len(args) == 4 and args[0] == "verify-ingress" and args[1] == rollout.VOLUME.read_text():
+            rollout.handoff_source(*args[1:])
+        elif len(args) in (3, 4) and args[0] == "fence" and args[1] == rollout.VOLUME.read_text():
+            rollout.fence(args[1], args[2], approval=args[3] if len(args) == 4 else None)
+        elif len(args) in (4, 5) and args[0] == "suspend" and args[1] == rollout.VOLUME.read_text():
+            rollout.fence(*args[1:])
         elif len(args) == 2 and args[0] == "prepare":
             rollout.prepare(args[1])
-        elif len(args) == 3 and args[0] == "resume":
-            rollout.resume(args[1], args[2])
+        elif len(args) in (3, 4) and args[0] == "resume":
+            rollout.resume(*args[1:])
         elif len(args) == 2 and args[1] == rollout.VOLUME.read_text():
             action, volume = args
             if action == "check":
@@ -70,8 +74,7 @@ def main(args):
                 rt.mounted(volume)
                 rollout.reopen(rollout.read("stopped"), volume, activate=True)
             elif action == "target":
-                rt.mounted(volume)
-                print(json.dumps(rollout.read("settled")["current"]["target"]))
+                print(json.dumps(rollout.check(volume)["current"]["target"]))
             else:
                 raise pf.Refusal("Unknown operation.")
         else:

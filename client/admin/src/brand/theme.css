@@ -1,0 +1,23 @@
+/*! Mini Bend by Situate contributors, unchanged geometry.
+ * https://github.com/getsituate/situate/blob/main/design/brand/bend/mini/mini.svg
+ * CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ */
+/* Palette and type from design/brand/tokens.css (MIT). */
+:root {
+  --paper: #f6f3ee;
+  --surface: #fffefa;
+  --ink: #30203e;
+  --muted: #6a5c70;
+  --violet: #6232bc;
+  --line: #d9d0df;
+  --control: #8c7a97;
+  --lilac: #eee7f9;
+  --peach: #ffc3a3;
+  --lemon: #f4f06d;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font:
+    1rem/1.5 "Avenir Next",
+    system-ui,
+    sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}

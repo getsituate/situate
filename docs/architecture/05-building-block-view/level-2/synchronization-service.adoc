@@ -11,7 +11,7 @@ endif::[]
 The client publishes <<adr-0031,one workspace commit>> and transfers encrypted Git ranges. The service orders opaque ranges and checks the signed publication, not the contents of the resulting Git tree.
 
 .Implemented responsibilities on either side of the official synchronization boundary
-image::{architecture-diagrams-root}/synchronization-building-blocks.svg["On the device, the native sync coordinator uses workspace owners to capture and apply Git and portable records, and device-private storage to track keys and exchange state. The Rust API receives sessions, signed records and ciphertext. PostgreSQL holds grants, the signed log, receipts and ciphertext, but no usable workspace keys."]
+image::{architecture-diagrams-root}/synchronization-building-blocks.svg["On the device, the native sync coordinator uses workspace owners to capture and apply Git and portable records, and device-private storage to track keys and exchange state. The Rust API receives sessions, signed records and ciphertext. A separate support API reads selected metadata and reports for a staff browser. PostgreSQL holds grants, the signed log, receipts and ciphertext, but no usable workspace keys."]
 
 This view expands the <<situate-synchronization-service,synchronization capability at Level 1>> and its client boundary. In the macOS client, the link:{architecture-repository-root}/client/app/src-tauri/src/sync_account[native sync coordinator] owns the exchange. Core workspace stores own portable formats, Git identity, reconciliation and durable local writes. Device-private state includes OS-protected credentials, the verified-log pin, the pending operation journal and the integration cursor. It is not part of a portable workspace.
 
@@ -20,3 +20,12 @@ The link:{architecture-repository-root}/services/backend/src/http/reservations.r
 The link:{architecture-repository-root}/services/backend/src/events.rs[listener registry] runs in the same process. After a successful publication it checks which other devices are authorized and signals their live sessions. The link:{architecture-repository-root}/client/app/src-tauri/src/sync_account/client/events.rs[client listener] shares one connection across workspaces on the same account session. Each workspace checks its own signed log and keeps its own cursor. Neither side stores an event backlog.
 
 The <<building-block-interfaces,Sync Transport interface>> describes the core's ownership boundary for other transports as well. The official v1 protocol applies only to official synchronization; local-only workspaces need neither an account nor a recovery key. See <<synchronization-service-deployment,placement>>, <<authorizing-a-synchronization-device,admission>> and <<synchronizing-an-open-workspace,exchange>>.
+
+[[support-portal]]
+===== Support portal
+
+The `client/admin` Vue application runs in a staff browser. It shares the client build toolchain but owns its components, styles and local brand assets. Neither the installed application nor the workshop supplies its UI. Its typed HTTP client talks only to the portal origin.
+
+Within <<situate-backend,Situate Backend>>, the Axum router in `src/http/admin.rs` serves the built files and guards the support API. It owns staff challenges, sessions and permission checks. The read module in `src/admin.rs` uses a dedicated PostgreSQL reader for bounded queries against the existing store. Only the mail dispatcher needs the account writer to reserve delivery budget. The portal has no customer write interface or separate support database.
+
+See <<support-runtime,sign-in and lookup>> and <<support-data,what staff can read>>.

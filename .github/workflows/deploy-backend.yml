@@ -181,6 +181,8 @@ jobs:
       - name: Verify the checkout
         shell: bash
         run: test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+      - run: python3 tools/pipeline-bootstrap.py
+      - run: node tools/npm-ci.mjs client
       - name: Check and test the backend
         working-directory: services/backend
         shell: bash
@@ -214,8 +216,11 @@ jobs:
         run: |
           tag="situate-backend-verified:$GITHUB_SHA"
           archive="$RUNNER_TEMP/backend-image.tar"
+          work="$(mktemp -d "$RUNNER_TEMP/situate-sync.XXXXXXXX")"
+          STACK_WORK="$work" python3 services/backend/docker-command.py 0 admin
           git archive "$GITHUB_SHA:services/backend" |
             docker buildx build --platform "$PLATFORM" --load --provenance=false --sbom=false \
+              --build-context "admin=$work/admin" \
               --label org.opencontainers.image.source=https://github.com/getsituate/situate \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$tag" -
           identity="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag")"

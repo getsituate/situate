@@ -15,14 +15,20 @@ import { assertUiModule } from "./ui-boundary.mjs";
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "situate-ui-boundary-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const name of ["app", "workshop", "node_modules", "packages/ui"])
+  for (const name of [
+    "admin",
+    "app",
+    "workshop",
+    "node_modules",
+    "packages/ui",
+  ])
     mkdirSync(join(root, name), { recursive: true });
   return root;
 }
 
 test("each app permits its own source and external dependencies, not sibling UI", (t) => {
   const root = fixture(t);
-  for (const name of ["app", "workshop"]) {
+  for (const name of ["admin", "app", "workshop"]) {
     const roots = [join(root, name), join(root, "node_modules")];
     assert.doesNotThrow(() =>
       assertUiModule(
@@ -34,7 +40,7 @@ test("each app permits its own source and external dependencies, not sibling UI"
       assertUiModule(join(root, "node_modules/vue/index.js"), roots),
     );
     assert.doesNotThrow(() => assertUiModule("\0vite:helper", roots));
-    for (const sibling of ["app", "workshop", "packages/ui"].filter(
+    for (const sibling of ["admin", "app", "workshop", "packages/ui"].filter(
       (other) => other !== name,
     )) {
       assert.throws(

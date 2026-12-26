@@ -20,6 +20,9 @@ export function needsBuildLease(suite) {
     ["browser", "coverage"].includes(suite.kind) ||
     [
       "npm-dependencies",
+      "admin-vue",
+      "admin-types",
+      "admin-build",
       "client-vue",
       "client-executor-integration",
       "client-scripts-integration",
@@ -39,6 +42,7 @@ export function isFeedbackSuite(suite) {
       "dev-tui-format",
       "root-lint",
       "root-format",
+      "admin-types",
       "client-types",
       "client-architecture",
       "workshop-types",

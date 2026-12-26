@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn both_alternatives_explain_the_action_and_preserve_the_code() {
     for (purpose, action, context) in [
+        (CodeEmail::Admin, "admin sign-in", "bug reports"),
         (CodeEmail::SignIn, "sign-in", "recovery key"),
         (
             CodeEmail::Restart,
@@ -30,7 +31,10 @@ fn both_alternatives_explain_the_action_and_preserve_the_code() {
             let (before, after) = body.split_once("012345").unwrap();
             assert!(after.contains("10 minutes"));
             assert!(after.contains(SAFETY));
-            if matches!(purpose, CodeEmail::SignIn) {
+            if matches!(purpose, CodeEmail::Admin) {
+                assert!(before.contains("admin.getsituate.com"));
+                assert!(after.contains(context));
+            } else if matches!(purpose, CodeEmail::SignIn) {
                 assert!(after.contains(context));
             } else {
                 assert!(before.contains(context));

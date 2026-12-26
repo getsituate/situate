@@ -1,4 +1,5 @@
 mod account_deletion;
+mod admin;
 mod events;
 mod hosted;
 mod posthog;
@@ -50,6 +51,7 @@ pub(crate) enum Config {
     LocalMail {
         key: [u8; 32],
         mail: Box<LocalMail>,
+        admin_token: Option<Arc<str>>,
     },
 }
 
@@ -58,6 +60,12 @@ impl Config {
         let hosted = env::var_os("SITUATE_SYNC_HOSTED_FILE");
         let local = env::var_os("SITUATE_SYNC_LOCAL_MAIL");
         let relay = env::var_os("SITUATE_SYNC_LOCAL_SMTP_FILE");
+        let admin_token = env::var_os("SITUATE_SYNC_LOCAL_ADMIN_TOKEN");
+        if admin_token.is_some()
+            && (hosted.is_some() || relay.is_some() || local.as_deref() != Some(OsStr::new("1")))
+        {
+            return Err("the local admin portal requires Mailpit");
+        }
         if hosted.is_some() && (local.is_some() || relay.is_some()) {
             return Err("hosted mode cannot use local mail settings");
         }
@@ -81,6 +89,15 @@ impl Config {
         Ok(Self::LocalMail {
             key,
             mail: Box::new(mail),
+            admin_token: admin_token
+                .map(|value| {
+                    value
+                        .to_str()
+                        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .map(Arc::from)
+                        .ok_or("invalid local admin token")
+                })
+                .transpose()?,
         })
     }
 }
@@ -98,28 +115,54 @@ pub(crate) fn serve(
             announce(&listener)?;
             probes::serve(listener, store)
         }
-        Config::LocalMail { key, mail } => {
+        Config::LocalMail {
+            key,
+            mail,
+            admin_token,
+        } => {
+            let routes = match admin_token {
+                Some(token) => Some(Routes::LocalAdmin {
+                    token,
+                    key,
+                    portal: admin::data(&store, url)?,
+                }),
+                None => None,
+            };
             let account = LocalAccount {
                 store,
-                auth: AccountAuth::new(key),
+                auth: AccountAuth::new(key)
+                    .with_admin_mailbox(routes.as_ref().map(|_| admin::LOCAL_EMAIL)),
                 mail: *mail,
             };
-            serve_accounts(listener, account, tls, None, None, url, announce)
+            serve_accounts(listener, account, tls, routes, None, url, announce)
         }
         Config::Hosted { key, settings } => {
+            let admin = match settings.admin_email {
+                Some(email) => Some(Box::new(admin::Config {
+                    email,
+                    key,
+                    mail: settings.smtp.clone(),
+                    portal: admin::open(&store, url)?,
+                })),
+                None => None,
+            };
             let account = LocalAccount {
                 store: match settings.allowed_emails {
                     Some(emails) => store.with_allowed_emails(emails),
                     None => store,
                 },
-                auth: AccountAuth::new(key),
+                auth: AccountAuth::new(key)
+                    .with_admin_mailbox(admin.as_ref().map(|admin| admin.email.as_str())),
                 mail: settings.smtp,
             };
             serve_accounts(
                 listener,
                 account,
                 None,
-                Some(settings.ingress),
+                Some(Routes::Hosted {
+                    ingress: settings.ingress,
+                    admin,
+                }),
                 settings.posthog_token,
                 url,
                 announce,
@@ -128,11 +171,24 @@ pub(crate) fn serve(
     }
 }
 
+#[derive(Clone)]
+enum Routes {
+    Hosted {
+        ingress: hosted::Ingress,
+        admin: Option<Box<admin::Config<situate_backend::hosted_accounts::HostedSmtp>>>,
+    },
+    LocalAdmin {
+        token: Arc<str>,
+        key: [u8; 32],
+        portal: Router,
+    },
+}
+
 fn serve_accounts<M: MailDelivery + Send + 'static>(
     listener: TcpListener,
     mut account: LocalAccount<M>,
     tls: Option<tokio_rustls::TlsAcceptor>,
-    ingress: Option<hosted::Ingress>,
+    routes: Option<Routes>,
     posthog_token: Option<String>,
     url: &str,
     announce: impl FnOnce(&TcpListener) -> io::Result<()>,
@@ -172,7 +228,7 @@ fn serve_accounts<M: MailDelivery + Send + 'static>(
                 }
             }
         });
-        let router = account_router(state.clone(), ingress);
+        let router = account_router(state.clone(), routes.clone());
         match tls {
             Some(tls) => {
                 axum::serve(TlsListener::new(listener, tls, WRITE_STALL_TIMEOUT), router).await
@@ -220,7 +276,7 @@ type HttpResult<T> = Result<T, HttpError>;
 
 fn account_router<M: MailDelivery + Send + 'static>(
     state: AccountState<M>,
-    ingress: Option<hosted::Ingress>,
+    routes: Option<Routes>,
 ) -> Router {
     let account = Router::new()
         .route("/v1/sync/events", events::route::<M>())
@@ -254,10 +310,25 @@ fn account_router<M: MailDelivery + Send + 'static>(
                 Duration::from_secs(2),
             )),
         )
-        .with_state(state)
+        .with_state(state.clone())
         .merge(account);
-    if let Some(ingress) = ingress {
-        router = ingress.protect(router);
+    match routes {
+        Some(Routes::Hosted { ingress, admin }) => {
+            if let Some(config) = admin {
+                router = router.merge(admin::routes(state, *config, None));
+            }
+            router = ingress.protect(router);
+        }
+        Some(Routes::LocalAdmin { token, key, portal }) => {
+            let config = admin::Config {
+                key,
+                portal,
+                email: admin::LOCAL_EMAIL.into(),
+                mail: Mailpit::new(),
+            };
+            router = router.merge(admin::routes(state, config, Some(token)));
+        }
+        None => {}
     }
     router
         .layer(SetResponseHeaderLayer::overriding(

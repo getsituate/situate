@@ -75,7 +75,10 @@ export async function startBrowserServer(
 }
 
 // Install handlers before asynchronous setup so cancellation also covers startup.
-export async function serveBrowserTests(start) {
+export async function serveBrowserTests(
+  start,
+  announce = (url) => console.log(`SITUATE_BROWSER_URL=${url}`),
+) {
   let stopping = false,
     stopped;
   const shutdown = new Promise((resolve) => {
@@ -91,7 +94,7 @@ export async function serveBrowserTests(start) {
   try {
     server = await start();
     if (!stopping) {
-      console.log(`SITUATE_BROWSER_URL=${server.url}`);
+      announce(server.url);
       await shutdown;
     }
   } finally {

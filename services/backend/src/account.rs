@@ -3,8 +3,10 @@
 //! address and mail budgets do not replace this gate.
 
 mod account_deletion;
+mod admin;
 mod deletion;
 mod email;
+mod mail_budget;
 mod restart;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
@@ -22,7 +24,9 @@ fn a_code_keeps_leading_zeroes_and_rejects_biased_draws() {
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use admin::{AdminCode, AdminReservation};
 pub use email::CodeEmail;
+use mail_budget::MailPurpose;
 
 use hmac::{Hmac, KeyInit, Mac};
 use postgres::Transaction;
@@ -36,8 +40,9 @@ const CODE_LIFETIME: i64 = 10 * 60;
 const TICKET_LIFETIME: i64 = 10 * 60;
 const RESEND_DELAY: i64 = 60;
 const REQUEST_WINDOW: i64 = 60 * 60;
-const REQUESTS_PER_ADDRESS: i64 = 5;
-const REQUESTS_PER_STORE: i64 = 512;
+const REQUESTS_PER_ADDRESS: usize = 5;
+const REQUESTS_PER_STORE: usize = 512;
+const STAFF_RESERVE: usize = 2;
 const CODE_ATTEMPTS: i64 = 5;
 
 type CodeMac = Hmac<Sha256>;
@@ -61,6 +66,14 @@ pub trait MailDelivery {
 
     /// Acknowledge handoff of the six-digit code, not arrival in the inbox. An uncertain handoff is a failure.
     fn deliver(&mut self, email: &str, code: &Secret) -> std::result::Result<(), DeliveryFailed>;
+
+    fn deliver_admin(
+        &mut self,
+        _email: &str,
+        _code: &Secret,
+    ) -> std::result::Result<(), DeliveryFailed> {
+        Err(DeliveryFailed)
+    }
 
     fn deliver_restart(
         &mut self,
@@ -105,6 +118,7 @@ pub enum VerifiedCode {
 /// restarts to verify outstanding codes; replacing it does not revoke sessions or creation tickets.
 pub struct AccountAuth {
     code_key: [u8; 32],
+    staff_domain: Option<String>,
     #[cfg(test)]
     time: Option<std::cell::Cell<i64>>,
 }
@@ -113,6 +127,7 @@ impl AccountAuth {
     pub fn new(code_key: [u8; 32]) -> Self {
         Self {
             code_key,
+            staff_domain: None,
             #[cfg(test)]
             time: None,
         }
@@ -133,7 +148,7 @@ impl AccountAuth {
         let now = self.advance_clock(&mut tx)?;
         prune(&mut tx, now)?;
         if let Some(retry_after_seconds) =
-            spend_email_request(&mut tx, &email, now, MailPurpose::SignIn)?
+            self.spend_email_request(&mut tx, &email, now, MailPurpose::SignIn)?
         {
             tx.commit()?;
             return Ok(CodeRequest::Throttled {
@@ -504,58 +519,16 @@ fn issue_session(
     Ok(bearer)
 }
 
-enum MailPurpose {
-    SignIn,
-    Verification,
-}
-
-// All purposes share the rolling budgets. Only sign-in resends depend on an outstanding code.
-fn spend_email_request(
-    tx: &mut Transaction<'_>,
-    email: &str,
-    now: i64,
-    purpose: MailPurpose,
-) -> Result<Option<i64>> {
-    let row = tx.query_one(
-        "SELECT count(*) AS total, min(requested_at) AS first_send,
-                count(*) FILTER (WHERE email = $1) AS address_count,
-                min(requested_at) FILTER (WHERE email = $1) AS first_for_address,
-                max(requested_at) FILTER (WHERE email = $1) AS latest_for_address,
-                (SELECT expires_at FROM email_challenges WHERE email = $1) AS sign_in_expiry
-         FROM email_requests",
-        &[&email],
-    )?;
-    let mut next = now;
-    if row.try_get::<_, i64>("total")? >= REQUESTS_PER_STORE {
-        next = next.max(row.try_get::<_, i64>("first_send")? + REQUEST_WINDOW);
-    }
-    if row.try_get::<_, i64>("address_count")? >= REQUESTS_PER_ADDRESS {
-        next = next.max(row.try_get::<_, i64>("first_for_address")? + REQUEST_WINDOW);
-    }
-    let previous = match purpose {
-        MailPurpose::SignIn => row
-            .try_get::<_, Option<i64>>("sign_in_expiry")?
-            .map(|expires| expires - CODE_LIFETIME),
-        MailPurpose::Verification => row.try_get::<_, Option<i64>>("latest_for_address")?,
-    };
-    if let Some(sent) = previous {
-        next = next.max(sent + RESEND_DELAY);
-    }
-    if next > now {
-        return Ok(Some(next - now));
-    }
-    tx.execute(
-        "INSERT INTO email_requests (email, requested_at) VALUES ($1, $2)",
-        &[&email, &now],
-    )?;
-    Ok(None)
-}
-
-fn prune(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
+fn prune_mail_requests(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
     tx.execute(
         "DELETE FROM email_requests WHERE requested_at <= $1",
         &[&(now - REQUEST_WINDOW)],
     )?;
+    Ok(())
+}
+
+fn prune(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
+    prune_mail_requests(tx, now)?;
     tx.execute(
         "DELETE FROM email_challenges WHERE expires_at <= $1",
         &[&now],

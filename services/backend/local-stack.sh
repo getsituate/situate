@@ -38,7 +38,9 @@ main() {
   local usage="Usage: ${0##*/} [--disposable|--reset-database] [--debug-logs] --project <worktree-unique slug> --ready-file <new path>"
   local ready_file='' ready_dir ca_der namespace debug_logs=0 reset_database=0
   local smtp_file="${SITUATE_SYNC_LOCAL_SMTP_FILE:-}"
-  unset SITUATE_SYNC_LOCAL_SMTP_FILE
+  local admin_target="${SITUATE_DEV_ADMIN_TARGET:-}" admin_token=''
+  unset SITUATE_SYNC_LOCAL_SMTP_FILE SITUATE_DEV_ADMIN_TARGET
+  [[ -z "$admin_target" || -z "$smtp_file" ]] || die 'The local admin portal requires Mailpit.'
   if [[ $# == 1 && "$1" == --help ]]; then printf '%s\n' "$usage"; return; fi
   while (( $# )); do
     case "$1" in
@@ -87,10 +89,14 @@ main() {
   fi
   if (( debug_logs )); then export SITUATE_BACKEND_LOG_LEVEL=debug; fi
   start_dependencies
-  start_backend
+  if [[ -n "$admin_target" ]]; then admin_token="$(openssl rand -hex 32)"; fi
+  start_backend "$admin_token"
   namespace="$(read_store_namespace "${SITUATE_DEV_DBGATE_TARGET:-}")"
   if (( debug_logs )); then follow_sync_logs; fi
   ca_der="$(openssl x509 -in "$SYNC_STACK_TLS_DIR/ca.crt" -outform DER | openssl base64 -A)"
+  if [[ -n "$admin_target" ]]; then
+    (set -C; printf '%s\n' "$api_url" "$mail_url" "$ca_der" "$admin_token" > "$admin_target")
+  fi
   printf '%s\n' "$api_url" "$mail_url" "$ca_der" "$namespace" > "$ready_tmp"
   python3 -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$ready_tmp" "$ready_file"
   rm -f -- "$ready_tmp"

@@ -16,8 +16,15 @@ import preflight as pf
 
 REPO = "getsituate/situate"
 DEPLOY = ".github/workflows/deploy-backend.yml"
-IMAGE_INPUTS = ("Dockerfile", ".dockerignore", "Cargo.toml", "Cargo.lock", "src",
-                "LICENSE", "image-notices.sh", "sync-protocol/Cargo.toml", "sync-protocol/src")
+IMAGE_INPUTS = (
+    "services/backend/Dockerfile", "services/backend/.dockerignore", "services/backend/Cargo.toml",
+    "services/backend/Cargo.lock", "services/backend/src", "services/backend/LICENSE",
+    "services/backend/image-notices.sh", "services/backend/sync-protocol/Cargo.toml",
+    "services/backend/sync-protocol/src", "services/backend/docker-command.py",
+    "package.json", "client/package.json", "client/package-lock.json", "client/admin/package.json",
+    "client/admin/index.html", "client/admin/src", "client/admin/tsconfig.json",
+    "client/admin/vite.config.ts", "client/scripts/ui-boundary.mjs", "client/scripts/ui-boundary.d.mts",
+)
 
 
 def execute(*command, data=None, github=False, docker_config=None):
@@ -68,7 +75,7 @@ def authenticate(env):
 
 def image_inputs(revision):
     pf.require(pf.matches(revision, pf.SOURCE_SHA), "Missing delivery revision.")
-    tree = execute("git", "ls-tree", "-r", "--end-of-options", revision + ":services/backend", "--",
+    tree = execute("git", "ls-tree", "-r", "--end-of-options", revision, "--",
                    *IMAGE_INPUTS)
     pf.require(tree, "Cannot identify backend image inputs.")
     return tree

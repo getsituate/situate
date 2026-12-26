@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -314,19 +315,20 @@ for (const kind of ["production", "preview"]) {
       const production = join(directory, "production");
       const preview = join(directory, "preview");
       const base = kind === "production" ? production : preview;
-      const config = join(production, "edge/Caddyfile");
-      for (const path of [
-        production,
-        preview,
-        join(production, "edge"),
-        join(directory, "bin"),
-      ])
+      const edge = join(production, "edge");
+      const config = join(edge, "Caddyfile");
+      for (const path of [production, preview, edge, join(directory, "bin")])
         mkdirSync(path, { recursive: true });
       writeFileSync(
         config,
         "{\n auto_https off\n}\nimport /config/sites/*.caddy\ngetsituate.com {\n respond original\n}\n",
       );
       chmodSync(config, 0o644);
+      const configInode = lstatSync(config, { bigint: true }).ino;
+      // Docker Desktop on macOS caches a bind-mounted file's old length. Reading
+      // its parent directory before validation refreshes it even after repeated writes.
+      const mountDirectory =
+        kind === "production" && process.platform === "darwin";
       const scriptPath =
         kind === "production"
           ? "./configure-proxy.sh"
@@ -406,7 +408,9 @@ for (const kind of ["production", "preview"]) {
         "--volume",
         `${volume}:/config`,
         "--volume",
-        `${config}:/etc/caddy/Caddyfile:ro`,
+        mountDirectory
+          ? `${edge}:/etc/caddy:ro`
+          : `${config}:/etc/caddy/Caddyfile:ro`,
         "--entrypoint",
         "sh",
         image,
@@ -439,8 +443,12 @@ if (args.includes('reload')) {
  process.exit(0);
 }
 if (failure === 'restore-copy' && args.includes('cp') && args.includes('-p')) process.exit(1);
+const docker = ${JSON.stringify(realDocker)};
+if (${mountDirectory} && args.includes('validate') && args.includes('/etc/caddy/Caddyfile')) {
+  cp.execFileSync(docker, ['exec', container, 'ls', '-la', '/etc/caddy']);
+}
 const forwarded = args.map(arg => arg.replace(/^getsituate-caddy-1(?=:|$)/, container));
-const result = cp.spawnSync(${JSON.stringify(realDocker)}, forwarded, {stdio:'inherit'});
+const result = cp.spawnSync(docker, forwarded, {stdio:'inherit'});
 process.exit(result.status ?? 1);
 `,
         { mode: 0o700 },
@@ -462,8 +470,8 @@ process.exit(result.status ?? 1);
         "/config/caddy/cert.fixture",
       ];
       const privateBefore = snapshot(privatePaths);
-      const run = (mode = "website") =>
-        spawnSync(
+      const run = (mode = "website") => {
+        const result = spawnSync(
           "bash",
           [
             join(base, "configure-proxy.sh"),
@@ -477,6 +485,20 @@ process.exit(result.status ?? 1);
             },
           },
         );
+        assert.equal(
+          lstatSync(config, { bigint: true }).ino,
+          configInode,
+          "The proxy must update the mounted Caddyfile in place",
+        );
+        assert.equal(
+          docker(["exec", name, "sha256sum", "/etc/caddy/Caddyfile"]).split(
+            " ",
+          )[0],
+          createHash("sha256").update(readFileSync(config)).digest("hex"),
+          "Caddy must see the complete configuration written by the host",
+        );
+        return result;
+      };
       for (const mode of ["feeds", "website"]) {
         const result = run(mode);
         assert.equal(result.status, 0, result.stderr);

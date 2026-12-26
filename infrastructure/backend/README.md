@@ -1,6 +1,6 @@
 # Synchronization backend deployment
 
-[Deploy backend](../../.github/workflows/deploy-backend.yml) builds, tests and installs the backend on the existing hosting VM when its image inputs change on protected `main`. The public API uses `https://sync.getsituate.com`. Once the route opens, anyone can request a sign-in code, even when released apps do not offer synchronization. Use synthetic workspaces for qualification.
+[Deploy backend](../../.github/workflows/deploy-backend.yml) builds, tests and installs the backend on the existing hosting VM when its image inputs change on protected `main`. The public sync API uses `https://sync.getsituate.com`. Once the route opens, anyone can request a sign-in code, even when released apps do not offer synchronization. Use synthetic workspaces for qualification.
 
 ## Create the public package before the first installation
 
@@ -29,7 +29,7 @@ Restrict both `backend-image-publication` and `backend-production` to the branch
 
 - `BACKEND_HOST_CA`: the independently verified Ed25519 **public** key of the hosting SSH certificate authority, without a comment. Never copy the signing key.
 - `BACKEND_DEPLOY_KEY`: the private key corresponding to `rollout.pub`. SSH forces the deployment receiver and denies forwarding.
-- `BACKEND_TARGET`: the private JSON from `prepare` for first installation. After bootstrap, replace it once with the complete binding from `sudo /usr/local/lib/situate/backend-host.py target ID`, including the PostgreSQL identifiers.
+- `BACKEND_TARGET`: the private JSON from `prepare` for first installation. After bootstrap, replace it with the complete binding from `sudo /usr/local/lib/situate/backend-host.py target ID`, including the PostgreSQL identifiers. An approved [ingress change](../production/immutable/README.md#change-the-admin-route) requires a new, independently verified binding.
 
 With hosting enabled and the empty target prepared, set repository variable `BACKEND_DEPLOY_ENABLED=true`. Run **Deploy backend** on current `main` with `bootstrap`. Only this operation initializes an empty store. It restarts the backend without initialization. Verify `sudo /usr/local/lib/situate/backend-host.py check ID`, update `BACKEND_TARGET` and verify the [first backup and isolated restore](backups.md). Ordinary pushes cannot initialize a store and will fail until the complete binding is in place.
 
@@ -60,11 +60,47 @@ Bootstrap leaves the public route closed. Complete the [delivery gates](#deliver
 4. After the first verified upload and isolated restore, run `sudo /usr/local/lib/situate/backend-host.py open-public ID` as the operator. This checks the running deployment, monitoring and closed HTTPS route, records activation in the journal and expects 401 from the unauthenticated event route. Verify that result externally over IPv4 and IPv6 and check the website and both feeds.
 5. If activation fails, inspect the journal, gate files, socket and TLS state before taking further action. Use `stop ID` on a settled service to suspend access. Do not edit the journal or create gate files manually.
 
+### Manage admin access
+
+When enabled, the portal at `https://admin.getsituate.com/` lets one authorized operator read bug reports and sync account metadata in a normal browser. The portal shares the backend process and public admission gate with sync, but uses a separate sign-in and session. The private test tunnel cannot serve the portal. Neither a sync account nor `allowed_emails` grants admin access. Leave `admin_email` **absent** until activation.
+
+#### Verify the route with access disabled
+
+1. Obtain separate approval for the hostname, DNS, certificate issuance and access to diagnostic reports and sync account metadata. Check for existing records and conflicting uses of `admin.getsituate.com`. If the name is unused, create a CNAME to `getsituate.com.` so the alias follows both apex addresses. If the intended alias already exists, verify it without replacing it. The hosting workflow changes the apex A and AAAA records, not this alias.
+2. For an existing sync-only host, follow the [two-stage route change](../production/immutable/README.md#change-the-admin-route), including the target update. Verify that the installed backend image supports the portal and that the [public route](#open-the-public-route-once) is open. Do not repeat `open-public` or change the journal.
+3. From an authorized external client, confirm the alias resolves to the serving host over **both IPv4 and IPv6**. Verify that the certificate covers the admin hostname and chains to a trusted root. Run the checks below without cookies. Do not follow redirects or disable certificate checks. A closed public gate returns 503, which does not tell you whether the mailbox is configured.
+
+```sh
+for family in -4 -6; do
+  curl -q "$family" --noproxy '*' -sS --max-time 12 -o /dev/null -w '%{http_code}\n' \
+    https://admin.getsituate.com/
+  curl -q "$family" --noproxy '*' -sS --max-time 12 -o /dev/null -w '%{http_code}\n' \
+    -H 'Origin: https://admin.getsituate.com' -H 'X-Situate-CSRF: 1' \
+    -H 'Content-Type: application/json' --data '{}' https://admin.getsituate.com/api/session
+done
+```
+
+With access disabled, expect **404, 404** for each address family. With access enabled, expect **200, 401**: the sign-in page is public, but there is no session. Neither request sends mail. Check that the admin host returns 404 for `GET /v1/sync/events`, `/readyz` and `/healthz`. The sync host must still return 401 for unauthenticated `GET /v1/sync/events` and 404 for the same session POST.
+
+#### Grant or revoke access
+
+Use a publicly known company domain, not a shared email provider. While the portal is enabled, the service reserves two of the 512 hourly sends for support. Sync can use 510 sends per hour, up to three per address on the staff domain and five per address elsewhere. The lower limit applies to every address on the staff domain, so throttling can reveal the domain but not which mailbox has access. Confirm these limits before activation. Existing sends can delay the first code. Failed deliveries count toward the limit.
+
+Schedule a brief customer sync outage. Stopping the backend also interrupts sign-in and report submission. Wait for deployments to finish and keep other operators and automation from changing the host. On the verified serving VM, substitute the backend volume ID for `ID`:
+
+1. Run `sudo /usr/local/lib/situate/backend-host.py check ID`, then `sudo /usr/local/lib/situate/backend-host.py stop ID` if running. Confirm `operation` is `stopped` in the private journal `/srv/situate-backend/deployment.json` before editing.
+2. Privately edit `/srv/situate-backend/private/hosted.json`. To grant access, add one top-level field with the approved individual mailbox, for example `"admin_email": "operator@example.test"`. Match the case of the part before `@` when signing in. To revoke access, **remove the field**. A list, wildcard, bare domain or `null` makes the configuration invalid. Preserve all other settings.
+3. Validate the JSON and mailbox before restarting. A malformed file can keep sync offline. Verify UID and GID `65532` and mode `0400` on the replacement, then rename it atomically in the same root-only directory. Keep the file, address, codes and cookies out of command lines, logs, tickets and Git.
+4. When authorized to resume, run `sudo /usr/local/lib/situate/backend-host.py start ID`, then `sudo /usr/local/lib/situate/backend-host.py check ID`. Do not start a deliberately paused service without approval. Repeat the checks above. If startup fails, follow [recovery](#recovery); never create gate files by hand.
+5. After activation, use the approved mailbox to request a code in a normal browser. With authorized test data, verify read-only access and sign-out. After revocation, reload a previously signed-in browser and verify that the old session cannot read data. Confirm sync still works. Removing DNS alone does not revoke access.
+
+Changing the mailbox needs no new image or VM. Updates to the analytics setting preserve `admin_email`. Remove the field before reverting either the proxy routes or the backend to a version that predates the portal. Older images reject unknown settings. For a planned downgrade, allow an hour after revocation for the last support sends to expire. Older images count them against the store limit but not the individual address limit. For a route rollback, follow [the reverse handoff](../production/immutable/README.md#reverse-a-completed-change).
+
 ### Automatic updates
 
 On each push to `main`, the workflow waits for verified hosting. The inventory job uses the existing `HCLOUD_TOKEN` in `hosting-production` for GET requests only. Keep this write-capable token in that environment. The deployment job receives a digest binding the hosting operation, server and volume. A replacement VM needs a valid hosting certificate and a matching inventory. The database, mount, volume and ingress must still match the pinned target.
 
-The workflow compares the Dockerfile, build context rules, Cargo manifests, lockfile and Rust source trees with the last delivery revision in the host journal. A later push picks up an outstanding change even if the latest commit touched only documentation. When the inputs match or an operator has stopped the backend, no image is built or published and no service restarts.
+The workflow compares [backend image inputs](deploy.py) with the last delivery revision in the host journal. These include the Rust sources, Dockerfile, portal sources, build tools and shared client lockfile. The backend image serves the compiled portal. Publishing the website does not update it. A later push picks up an outstanding change even if the latest commit touched only documentation. When the inputs match or an operator has stopped the backend, no image is built or published and no service restarts.
 
 For an update, the workflow rehearses the upgrade and rollback with the installed image and a disposable store. It publishes only the tested image and deploys its immutable digest in the same run. The host pulls and verifies the candidate before shutting down the running service. It keeps the installed image archive until the candidate passes the live checks. No separate release, approval or per-image secret is needed.
 
@@ -83,7 +119,7 @@ Run the [two-profile macOS VM journey](../../docs/development/testing.md#private
 
 ## Stop, restart and handoff
 
-Use `sudo /usr/local/lib/situate/backend-host.py stop ID` to close access and stop the private gateway and backend. PostgreSQL, nightly backups and public hosting remain running. Use `start ID` to resume. After public activation this reopens the public route. Stopping the service does not delete accounts or revoke sessions.
+Use `sudo /usr/local/lib/situate/backend-host.py stop ID` to close access and stop the private gateway and backend. PostgreSQL, nightly backups and public hosting remain running. Use `start ID` to resume. After public activation this reopens the public route. Stopping the service preserves customer accounts and sync sessions. The admin session expires after 30 minutes. Signing out, signing in again or stopping the backend ends it sooner.
 
 On the verified serving VM, [boot recovery](../production/immutable/README.md#restart-the-serving-vm) mounts the existing volumes and checks the store automatically. If it stops, inspect the mounts, journal, Docker state and volume ownership before intervening. Use `boot ID` manually only after reconciling the host and confirming an empty backend mountpoint and a running website. Both reboot recovery and host replacement preserve an intentional stop: PostgreSQL, monitoring and backups run, but only `start ID` reopens access. After starting, use `rollout` or the next push to pick up outstanding changes. Do not use it to recover an interrupted deployment. For replacement, the [hosting workflow](../production/immutable/README.md) suspends the writer and timers, transfers the original volume and resumes from its cached image. A failed or interrupted transfer requires reconciliation of both volumes and the private receipt. Never attach a second writer or initialize a replacement database.
 
@@ -105,11 +141,27 @@ Measure memory, file descriptors, reconnect rates and records latency at the lis
 
 ## Ingress verification
 
-The [public Caddy route](host/sync.caddy) terminates HTTPS, strips the probe header and replaces the source header with the socket peer's IP. It forwards account, record and event requests to the backend gateway over a root-only Unix socket. The public proxy mounts the socket directory read-only. The gateway also serves private HTTPS on host loopback, replacing the source header there with its own peer's IP.
+The [public Caddy routes](host/sync.caddy) terminate HTTPS, set the canonical host and client IP and strip incoming probe and admin headers. The sync host forwards account, record and event requests. The admin host forwards only the sign-in page, approved assets and specific API POST requests. Both use a root-only Unix socket. The public proxy mounts the socket directory read-only. The [backend gateway](host/Caddyfile) adds the admin marker only for the public admin routes. Its private HTTPS listener on host loopback sets the source to its own peer's IP and does not provide admin access.
 
-[Compose](host/compose.yaml) publishes no application or database ports. Verify that only the gateway and backend occupy the ingress network. The backend accepts source addresses only from the gateway. The source limiter resets on restart; mail budgets persist in PostgreSQL.
+[Compose](host/compose.yaml) publishes no application or database ports. Verify that only the gateway and backend occupy the ingress network. The backend accepts source addresses only from the gateway. The source limiter resets on restart; customer mail budgets persist in PostgreSQL.
 
-With the pinned PostgreSQL, Caddy and Mailpit images cached on a local Docker Engine, run `python3 -B infrastructure/backend/hosted_smoke.py IMAGE_ID` against the full local image ID. It uses disposable volumes and an isolated TLS mail relay. For an update, append `--previous PREVIOUS_IMAGE_ID` to initialize with the predecessor, upgrade, then return to the predecessor at the same store. The test verifies session continuity and the event stream after each replacement. It submits a synthetic diagnostic report through the public and internal gateways only on the candidate image. On success it prints the observed PostgreSQL format for the qualification record. This test does not send external mail or exercise the production host.
+Cache the pinned PostgreSQL, Caddy and Mailpit images and the two distinct Linux backend images on the local Docker Engine. Run the command that matches the checked-out routes from the repository root. Use full local `sha256:` image IDs. For a first installation, omit `--previous` and its value.
+
+**Sync-only routes** (before the switch or after reversal): the test checks that the admin site does not accept a TLS connection. Do not pass `--browser`.
+
+```sh
+node tools/run-coordinated.mjs -- python3 -B infrastructure/backend/hosted_smoke.py \
+  "$IMAGE_ID" --previous "$PREVIOUS_IMAGE_ID"
+```
+
+**Portal routes:** install the client dependencies and matching Playwright Chromium to check sign-in and the report and account views in the browser.
+
+```sh
+node tools/run-coordinated.mjs -- python3 -B infrastructure/backend/hosted_smoke.py \
+  "$IMAGE_ID" --previous "$PREVIOUS_IMAGE_ID" --browser
+```
+
+Omit `--browser` for HTTP checks alone. Both configurations use disposable storage, local TLS and isolated Mailpit delivery. Only the portal test enables the mailbox on the candidate. It removes the setting before returning to the predecessor. Both update checks verify the same sync session and event stream across the switch. On success it prints the observed PostgreSQL format. This does not test public DNS, certificate issuance or a host replacement.
 
 ## Offline checker
 

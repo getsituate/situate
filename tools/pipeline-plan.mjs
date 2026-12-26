@@ -77,6 +77,9 @@ const families = [
     "frontend",
     "linux",
     [
+      "admin-vue",
+      "admin-types",
+      "admin-build",
       "client-vue",
       "client-types",
       "client-architecture",
@@ -111,6 +114,7 @@ const families = [
     "browser",
     "linux",
     [
+      "admin-browser",
       "client-browser-chromium",
       "client-visual",
       "backend-email-visual",

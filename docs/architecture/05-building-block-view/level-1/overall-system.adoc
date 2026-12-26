@@ -8,11 +8,11 @@ endif::[]
 [[system-building-blocks]]
 === Level 1: Overall system
 
-The Situate product boundary includes the application, Situate Backend and optional managed AI access. The backend runs synchronization and is the planned deployment unit for the deferred plugin marketplace.
+The Situate product boundary includes the application, Situate Backend and optional managed AI access. The backend runs synchronization, accepts diagnostic reports and hosts an optional support portal. The plugin marketplace is deferred.
 External model endpoints and connected email, calendar and document systems remain outside this boundary, as defined in <<context-scope>>.
 
 .Product components and external dependencies. Arrows point from the caller to the capability it uses; responses can flow in the reverse direction.
-image::{architecture-diagrams-root}/system-building-blocks.svg["The Situate application uses synchronization in Situate Backend, which will also house the deferred marketplace. Managed AI access retains its own boundary. Model endpoints and connected external systems remain outside the Situate product boundary."]
+image::{architecture-diagrams-root}/system-building-blocks.svg["The Situate application can sync and send reports to Situate Backend. Staff use a separate support portal in the backend, which will also house the deferred marketplace. Managed AI access retains its own boundary. Model endpoints and connected external systems remain outside the Situate product boundary."]
 
 [cols="1,3,2",options="header"]
 |===
@@ -21,11 +21,14 @@ image::{architecture-diagrams-root}/system-building-blocks.svg["The Situate appl
 |Local content management, manual interaction, plugin execution and agent execution. It remains usable for local manual work without either Situate service or an AI model.
 |Workspace content, conversations, plugins, configuration and histories reside on the device.
 |[[situate-backend]]Situate Backend
-|One Rust deployment for hosted product capabilities. It implements synchronization; the plugin marketplace is planned in the same service.
+|One Rust deployment for hosted product capabilities. The application and the staff browser use separate interfaces.
 |Each capability keeps its own authorization and data access. Sharing a deployment does not share access to workspace data.
 |[[situate-synchronization-service]]Synchronization (Situate Backend)
 |Optional exchange of end-to-end encrypted workspace data between the user's devices. Clients retain responsibility for versioning, merge decisions and content recovery. See the <<synchronization-service-building-blocks,target decomposition>>.
 |Encrypted workspace data and associated service authorization and publication metadata. The service has no usable decryption keys. Device-local AI settings and credentials are excluded from synchronization; see <<glossary-device-local-ai-settings>>.
+|Diagnostics and support (Situate Backend)
+|Accept user-submitted bug reports. The <<support-portal,support portal>> lets authorized staff read reports and look up synchronization accounts.
+|Reports have no account link. Staff can read selected account metadata but cannot act as a customer.
 |Plugin marketplace (Situate Backend; deferred)
 |Shared template discovery, marketplace publication submissions, per-version manual approval, reports and blocking. Local plugin management does not depend on marketplace delivery.
 |Public templates and store pages, submission state and administrator review feedback; not personal workspace content. Marketplace internals remain unspecified.

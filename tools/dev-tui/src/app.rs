@@ -1,5 +1,5 @@
 use crate::{
-    actions::{Task, browser, client_dependencies_ready, prepare_client},
+    actions::{Task, browser, browser_target, client_dependencies_ready, prepare_client},
     application_logs::ApplicationLogs,
     inspection::{self, Evidence},
     log_view::LogView,
@@ -70,6 +70,7 @@ pub struct Run {
     pub task: Task,
     pub status: Status,
     pub sync_endpoints: Option<crate::sync_service::Endpoints>,
+    waiting_desktops: usize,
     pub started: Instant,
     pub duration: Option<std::time::Duration>,
     pub code: Option<i32>,
@@ -248,9 +249,10 @@ impl App {
             {
                 return Some(text::RELEASE_CONFLICT);
             }
-            if run.task.needs_client_dependencies()
-                && task.needs_client_dependencies()
-                && (run.preparing || !client_dependencies_ready(&self.root))
+            if task.needs_client_dependencies()
+                && (run.preparing
+                    || (run.task.needs_client_dependencies()
+                        && !client_dependencies_ready(&self.root)))
             {
                 return Some(text::CLIENT_INSTALL_CONFLICT);
             }
@@ -280,6 +282,16 @@ impl App {
             self.notice = "Select a workflow and review its plan first.".into();
             return;
         }
+        if task == Task::Desktop
+            && let Some(backend) = self
+                .runs
+                .iter_mut()
+                .find(|run| run.task.is_sync_service() && run.status == Status::Starting)
+        {
+            backend.waiting_desktops += 1;
+            self.notice = format!("{}: {}", text::DESKTOP_WAITING, backend.waiting_desktops);
+            return;
+        }
         let needs_install =
             task.needs_client_dependencies() && !client_dependencies_ready(&self.root);
         if task == Task::FreshSyncService || needs_install {
@@ -287,10 +299,10 @@ impl App {
             if let Some(reason) = self.conflict(task) {
                 self.notice = reason.into();
             } else {
-                self.dialog = Some(if needs_install {
-                    Dialog::Install(task)
-                } else {
+                self.dialog = Some(if task == Task::FreshSyncService {
                     Dialog::ResetDatabase
+                } else {
+                    Dialog::Install(task)
                 });
             }
             return;
@@ -311,25 +323,28 @@ impl App {
                     return;
                 }
             }
-        } else if install {
-            prepare_client(&self.root)
-        } else {
-            task.command(&self.root)
-        };
-        if task == Task::DbGate {
+        } else if matches!(task, Task::DbGate | Task::Mailpit) {
             let Some(endpoints) = self
                 .runs
                 .iter()
                 .filter(|run| run.task.is_sync_service() && run.status == Status::Ready)
                 .find_map(|run| run.sync_endpoints.as_ref())
             else {
-                self.notice = text::DBGATE_NEEDS_BACKEND.into();
+                self.notice = text::NEEDS_BACKEND.into();
                 return;
             };
-            spec.dbgate_target = Some(endpoints.dbgate_target.clone());
-        }
+            if task == Task::Mailpit {
+                browser_target(&self.root, &endpoints.mailpit)
+            } else {
+                let mut spec = task.command(&self.root);
+                spec.backend_target = Some(endpoints.target_dir.join("postgres"));
+                spec
+            }
+        } else {
+            task.command(&self.root)
+        };
         let mut after_success = if install {
-            Some(task.command(&self.root))
+            Some(std::mem::replace(&mut spec, prepare_client(&self.root)))
         } else {
             (task == Task::Docs).then(|| browser(&self.root))
         };
@@ -407,7 +422,7 @@ impl App {
             .map(|command| {
                 let mut recorded = command.clone();
                 recorded.sync_service = None;
-                recorded.dbgate_target = None;
+                recorded.backend_target = None;
                 recorded.desktop = None;
                 recorded
             })
@@ -422,6 +437,7 @@ impl App {
                 Status::Running
             },
             sync_endpoints: None,
+            waiting_desktops: 0,
             started: Instant::now(),
             duration: None,
             code: None,
@@ -502,6 +518,9 @@ impl App {
                 {
                     run.status = Status::Ready;
                     run.sync_endpoints = Some(endpoints);
+                    for _ in 0..std::mem::take(&mut run.waiting_desktops) {
+                        self.launch(Task::Desktop);
+                    }
                 }
             }
             Event::SyncEnding(id) => {
@@ -513,6 +532,9 @@ impl App {
             }
             Event::Finished(id, outcome) => {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
+                    if run.waiting_desktops > 0 && !self.quitting {
+                        self.notice = text::DESKTOP_CANCELLED.into();
+                    }
                     if run.task.is_sync_service() && outcome.sync_shutdown_confirmed == Some(false)
                     {
                         self.sync_shutdown_unconfirmed = true;
@@ -620,7 +642,13 @@ impl App {
                 }
                 KeyCode::Char('y') if dialog == Dialog::ResetDatabase => {
                     self.dialog = None;
-                    self.launch_with_setup(Task::FreshSyncService, false);
+                    if Task::FreshSyncService.needs_client_dependencies()
+                        && !client_dependencies_ready(&self.root)
+                    {
+                        self.dialog = Some(Dialog::Install(Task::FreshSyncService));
+                    } else {
+                        self.launch_with_setup(Task::FreshSyncService, false);
+                    }
                 }
                 KeyCode::Char('y') if dialog == Dialog::Full => {
                     self.dialog = None;
@@ -710,6 +738,7 @@ impl App {
             KeyCode::Char('S') => self.launch(Task::SyncService),
             KeyCode::Char('B') => self.launch(Task::FreshSyncService),
             KeyCode::Char('D') => self.launch(Task::DbGate),
+            KeyCode::Char('M') => self.launch(Task::Mailpit),
             KeyCode::Char('a') => self.launch(Task::Docs),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Tab => self.output_focus = !self.output_focus,
@@ -726,6 +755,7 @@ impl App {
                     9 => self.launch(Task::SyncService),
                     10 => self.launch(Task::FreshSyncService),
                     11 => self.launch(Task::DbGate),
+                    12 => self.launch(Task::Mailpit),
                     _ => {
                         self.notice.clear();
                         self.dialog = Some(Dialog::Releases);
@@ -834,6 +864,7 @@ pub(crate) mod tests {
             task,
             status: Status::Running,
             sync_endpoints: None,
+            waiting_desktops: 0,
             started: Instant::now(),
             duration: None,
             code: None,
@@ -860,6 +891,7 @@ pub(crate) mod tests {
             (9, 'S', Task::SyncService),
             (10, 'B', Task::FreshSyncService),
             (11, 'D', Task::DbGate),
+            (12, 'M', Task::Mailpit),
         ] {
             let mut app = app();
             app.runs.push(fake_run(task));
@@ -875,20 +907,45 @@ pub(crate) mod tests {
         }
     }
     #[tokio::test]
-    async fn dbgate_requires_a_ready_backend() {
+    async fn failed_start_cancels_waiting_clients_instead_of_launching_offline() {
         let mut app = app();
-        app.key(key('D'));
-        assert_eq!(app.notice, text::DBGATE_NEEDS_BACKEND);
-        assert!(app.runs.is_empty());
-        app.runs.push(fake_run(Task::SyncService));
-        app.key(key('D'));
-        assert_eq!(app.notice, text::DBGATE_NEEDS_BACKEND);
+        let mut backend = fake_run(Task::SyncService);
+        backend.status = Status::Starting;
+        app.runs.push(backend);
+        app.key(key('C'));
+        assert!(app.dialog.is_none());
         assert_eq!(app.runs.len(), 1);
+        app.event(Event::Finished(
+            0,
+            Outcome {
+                error: Some("startup failed".into()),
+                ..Outcome::default()
+            },
+        ));
+        assert_eq!(app.notice, text::DESKTOP_CANCELLED);
+        assert_eq!(app.runs.len(), 1);
+        assert_eq!(app.runs[0].status, Status::Failed);
+    }
+
+    #[tokio::test]
+    async fn dbgate_and_mailpit_require_a_ready_backend() {
+        for shortcut in ['D', 'M'] {
+            let mut app = app();
+            app.key(key(shortcut));
+            assert_eq!(app.notice, text::NEEDS_BACKEND);
+            assert!(app.runs.is_empty());
+            let mut backend = fake_run(Task::SyncService);
+            backend.status = Status::Starting;
+            app.runs.push(backend);
+            app.key(key(shortcut));
+            assert_eq!(app.notice, text::NEEDS_BACKEND);
+            assert_eq!(app.runs.len(), 1);
+        }
     }
     #[test]
     fn release_shortcut_uses_shift_and_retired_bindings_do_not_start_tasks() {
         let mut app = app();
-        for shortcut in ['b', 'm'] {
+        for shortcut in ['b', 'm', 'A'] {
             app.key(key(shortcut));
             assert!(app.dialog.is_none());
             assert!(app.runs.is_empty());

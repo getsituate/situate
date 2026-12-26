@@ -335,6 +335,12 @@ test(
   bash() { [[ "$*" == "services/backend/docker-smoke.sh --image $TEST_ID" ]] && touch "$RUNNER_TEMP/smoked"; }
   awk() { printf 'caddy@sha256:%064d' 0; }
   python3() {
+    if [[ "$*" == "services/backend/docker-command.py 0 admin" ]]; then
+      [[ "$STACK_WORK" == "$RUNNER_TEMP"/situate-sync.* ]] || return 99
+      mkdir "$STACK_WORK/admin"
+      printf '%s' "$STACK_WORK/admin" > "$RUNNER_TEMP/context"
+      return
+    fi
     local expected="-B infrastructure/backend/hosted_smoke.py $TEST_ID"
     if [[ "$BACKEND_ACTION" == rollout ]]; then expected+=" --previous $PREVIOUS_ID"; fi
     [[ "$*" == "$expected" ]] || return 99
@@ -344,7 +350,7 @@ test(
   docker() {
     case "$1 $2" in
       'pull --platform') [[ "$3" == "linux/amd64" && "$4" == caddy@sha256:* ]];;
-      'buildx build') [[ "$*" == *' --platform linux/amd64 --load '* ]];;
+      'buildx build') [[ "$*" == *' --platform linux/amd64 --load '* && "$*" == *" --build-context admin=$(<"$RUNNER_TEMP/context") "* ]];;
       'image inspect') printf '%s' "$TEST_IDENTITY";;
       'image save') [[ "$5" == "$TEST_ID" && -f "$RUNNER_TEMP/smoked" && -f "$RUNNER_TEMP/hosted" ]] && printf archive > "$4";;
       *) return 99;;

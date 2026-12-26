@@ -17,21 +17,28 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "situate-context-"));
 const context = join(scratch, "input");
 const output = join(scratch, "output");
-const included = [
-  "LICENSE",
+const manifests = [
+  "package.json",
   "client/package.json",
+  "client/package-lock.json",
+  "client/app/package.json",
+  "client/workshop/package.json",
+  "client/packages/ui/package.json",
+  "client/packages/localization/package.json",
+];
+const included = [
+  ...manifests,
+  "LICENSE",
   "client/docker/ci-tool-notices.py",
   "client/docker/ci-tool-notices-update.py",
   "client/docker/ci-tool-notices.json",
   "client/app/src/main.ts",
   "client/app/src-tauri/src/lib.rs",
-  "client/workshop/package.json",
   "client/scripts/ui-boundary.mjs",
   "client/scripts/ui-boundary.d.mts",
   "client/crates/situate-core/src/lib.rs",
   "client/packages/ui/src/index.ts",
   "design/brand/tokens.css",
-  "client/packages/localization/package.json",
   "client/packages/localization/src/index.ts",
   ...[
     "en.json",
@@ -58,6 +65,10 @@ const excluded = [
   ".env",
   "notes.md",
   "design/brand/private.txt",
+  "client/admin/package.json",
+  "client/admin/src/main.ts",
+  "client/admin/dist/index.html",
+  "client/admin/.env",
   "client/workshop/src/main.ts",
   "client/workshop/src/brand/tokens.css",
   "client/workshop/src-tauri/src/lib.rs",
@@ -92,6 +103,8 @@ try {
     mkdirSync(dirname(join(context, path)), { recursive: true });
     writeFileSync(join(context, path), "fixture");
   }
+  for (const path of manifests)
+    cpSync(join(root, "..", path), join(context, path));
   mkdirSync(join(context, "client/docker"), { recursive: true });
   for (const file of ["Dockerfile", "Dockerfile.dockerignore"])
     cpSync(join(root, "docker", file), join(context, "client/docker", file));
@@ -119,6 +132,28 @@ try {
       !existsSync(join(output, path)),
       `Unexpected build input: ${path}`,
     );
+  const desktop = join(output, "client");
+  assert.ok(!existsSync(join(desktop, "admin")));
+  const install = spawnSync(
+    "npm",
+    ["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+    {
+      cwd: desktop,
+      stdio: "inherit",
+    },
+  );
+  if (install.error) throw install.error;
+  assert.equal(
+    install.status,
+    0,
+    "Desktop manifests must install without the admin workspace",
+  );
+  for (const name of ["client", "workshop", "ui", "localization"])
+    assert.ok(
+      existsSync(join(desktop, "node_modules/@situate", name, "package.json")),
+      name,
+    );
+  assert.ok(!existsSync(join(desktop, "node_modules/@situate/admin")));
   console.log("Docker context filtering passed.");
 } finally {
   rmSync(scratch, { recursive: true, force: true });

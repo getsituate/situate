@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "admin-workspace",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "The admin portal shares the npm workspace but ships only in the backend image."
+}

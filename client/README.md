@@ -260,6 +260,7 @@ Rig runs in the native conversation owner with application-owned provider/tool a
 
 Paths below are relative to `client/`:
 
+- `admin/`: browser-based support portal. It ships with the backend, outside the desktop and mobile apps.
 - `app/src/`: Vue interface and typed Tauri invocation.
 - `app/src-tauri/`: native host and operating-system data-directory selection.
 - `crates/situate-core/`: workspace registry, Git-backed content storage and metadata inspection, independent of Tauri.
@@ -267,6 +268,28 @@ Paths below are relative to `client/`:
 - `packages/ui/`: shared Vue buttons and icons, using the canonical [brand tokens](../design/brand/tokens.css).
 
 The requirements viewer remains a separate npm project.
+
+### Support portal
+
+The `@situate/admin` workspace shares the npm lockfile and Vue toolchain with the app. It has its own components in [admin/src/ui](admin/src/ui/) and its own [brand assets and styles](admin/src/brand/). Review [brand changes](../design/brand/README.md) before copying individual values or assets, retain their attribution and check the result at narrow widths. Do not import the live brand stylesheet, `@situate/ui`, Tauri, the workshop or app code. The app and workshop must not import portal code either.
+
+For local sign-in and hot reload, start Docker and run `./dev.sh` from the repository root. Press `Shift+S` in the [development terminal](../docs/development/README.md#development-terminal). The backend opens the portal in your browser. Sign in as `admin@support.test` with the code from the Mailpit URL shown in the backend output.
+
+For the interface alone, run these commands from the repository root with [Volta](../docs/development/README.md#install-volta):
+
+```sh
+node tools/npm-ci.mjs client
+npm --prefix client run dev --workspace @situate/admin
+```
+
+This standalone Vite command serves the interface on loopback without forwarding API requests or supporting sign-in. Stop Vite before running the checks. The browser tests supply synthetic API responses. To exercise the real session cookie, mail delivery and read-only queries, use the [local hosted test](../services/backend/README.md#test-the-hosted-portal).
+
+```sh
+node tools/test.mjs --suite admin-types --suite admin-vue --suite admin-browser --suite admin-build
+node tools/run-coordinated.mjs -- npm --prefix client run build --workspace @situate/admin
+```
+
+The local build writes `client/admin/dist/`. The backend image build uses a fresh directory, not this preview.
 
 ## Prerequisites
 
@@ -475,7 +498,9 @@ Windows direct releases do not offer the pilot. Before enabling it, verify isola
 
 For macOS direct builds and TestFlight archives, set `SITUATE_SYNC_SERVICE_NAMESPACE` in the build environment. In GitHub Actions, set it as a variable in the `macos-release` environment. Obtain the 64 lowercase hexadecimal digits from the [verified deployment journal](../infrastructure/backend/README.md#test-the-private-connection). This public identifier binds the client to the existing store. Keep it unchanged across releases and host replacements.
 
-The app only connects to `https://sync.getsituate.com` for synchronization. Runtime environment variables cannot change the destination or namespace. Development builds and local test packages do not enable the hosted service.
+Release builds with the pilot connect only to `https://sync.getsituate.com`. Runtime environment variables cannot change that destination or namespace. Development builds and local test packages do not enable the hosted service.
+
+To try the pilot locally on macOS, press `Shift+S` and then `C` in the same [development terminal](../docs/development/README.md#development-terminal). The client uses only that backend’s loopback HTTPS endpoint, temporary CA and store namespace. Clients started without a backend must restart to use sync.
 
 ## Local release packages
 

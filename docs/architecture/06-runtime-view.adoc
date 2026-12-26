@@ -20,6 +20,8 @@ include::06-runtime-view/synchronizing-an-open-workspace.adoc[]
 
 include::06-runtime-view/authorizing-a-synchronization-device.adoc[]
 
+include::06-runtime-view/support-portal.adoc[]
+
 include::06-runtime-view/closing-a-workspace-with-active-work.adoc[]
 
 include::06-runtime-view/current-client-workspace-operations-and-closure.adoc[]

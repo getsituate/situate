@@ -95,7 +95,7 @@ fn line(stream: &mut impl BufRead) -> String {
     line
 }
 
-fn verify_delivery(socket: TcpStream, server: Arc<ServerConfig>) {
+fn verify_delivery(socket: TcpStream, server: Arc<ServerConfig>, subject: &str, code: &str) {
     let tls = ServerConnection::new(server).unwrap();
     let mut smtp = BufReader::new(StreamOwned::new(tls, socket));
     smtp.get_mut()
@@ -122,14 +122,10 @@ fn verify_delivery(socket: TcpStream, server: Arc<ServerConfig>) {
         message.push_str(&line);
     }
     let (headers, body) = message.split_once("\r\n\r\n").unwrap();
-    assert!(
-        headers
-            .lines()
-            .any(|line| line == "Subject: Your Situate sign-in code")
-    );
+    assert!(headers.lines().any(|line| line == subject));
     assert!(headers.contains("Content-Type: multipart/alternative;"));
     assert!(body.contains("Content-Type: text/plain; charset=utf-8"));
-    assert!(body.contains("\r\n012345\r\n"));
+    assert!(body.contains(&format!("\r\n{code}\r\n")));
     assert!(body.contains("Content-Type: text/html; charset=utf-8"));
     assert!(body.contains("Content-ID: <header@situate>"));
     smtp.get_mut().write_all(b"250 queued\r\n").unwrap();
@@ -138,16 +134,31 @@ fn verify_delivery(socket: TcpStream, server: Arc<ServerConfig>) {
 }
 
 #[test]
-fn authenticates_and_delivers_one_synthetic_message_over_verified_tls() {
-    let listener = listen();
-    let (ca, server) = relay_cert(LOOPBACK);
-    let relay = serve_once(&listener, move |socket| verify_delivery(socket, server));
-    let transport = config(listener.local_addr().unwrap().port(), &ca)
-        .build()
-        .unwrap();
-    let delivered = transport.send(RECIPIENT, CODE, PURPOSE);
-    relay.join().unwrap();
-    assert!(delivered.is_ok());
+fn authenticates_and_delivers_sign_in_codes_over_verified_tls() {
+    let (_, secret) = crate::account::AdminCode::issue(&[42; 32], RECIPIENT).unwrap();
+    for (deliver, subject) in [
+        (
+            HostedSmtp::deliver as fn(&mut HostedSmtp, &str, &Secret) -> _,
+            "Subject: Your Situate sign-in code",
+        ),
+        (
+            HostedSmtp::deliver_admin,
+            "Subject: Your Situate admin sign-in code",
+        ),
+    ] {
+        let code = secret.expose().to_owned();
+        let listener = listen();
+        let (ca, server) = relay_cert(LOOPBACK);
+        let relay = serve_once(&listener, move |socket| {
+            verify_delivery(socket, server, subject, &code)
+        });
+        let mut transport = config(listener.local_addr().unwrap().port(), &ca)
+            .build()
+            .unwrap();
+        let delivered = deliver(&mut transport, RECIPIENT, &secret);
+        relay.join().unwrap();
+        assert!(delivered.is_ok());
+    }
 }
 
 #[test]

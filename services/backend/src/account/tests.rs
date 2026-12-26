@@ -593,6 +593,109 @@ fn request_limits_apply_to_any_address_and_expired_rows_can_be_pruned() {
 }
 
 #[test]
+fn portal_capacity_is_fixed_across_mailboxes_restarts_and_store_saturation() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let staff = |time| at(time).with_admin_mailbox(Some(ALICE));
+    let now = staff(START);
+    for email in [ALICE, BOB] {
+        send(&now, &mut store, email);
+    }
+    assert_eq!(
+        staff(START + 60)
+            .reserve_admin_email(&mut store, ALICE)
+            .unwrap(),
+        AdminReservation::Reserved
+    );
+    assert_eq!(
+        staff(START + 120)
+            .reserve_admin_email(&mut store, ALICE)
+            .unwrap(),
+        AdminReservation::Reserved
+    );
+    drop(store);
+    let mut store = Store::open(db.url(), false).unwrap();
+    let mut mail = Inbox::default();
+    for offset in [120, 180] {
+        for email in [ALICE, BOB] {
+            send(&staff(START + offset), &mut store, email);
+        }
+    }
+    let now = staff(START + 240);
+    for email in [ALICE, BOB] {
+        assert_eq!(
+            now.request_code(&mut store, &mut mail, email).unwrap(),
+            CodeRequest::Throttled {
+                retry_after_seconds: 3360
+            }
+        );
+    }
+    assert_eq!(
+        now.reserve_admin_email(&mut store, ALICE).unwrap(),
+        AdminReservation::Exhausted
+    );
+    // Six customer sends, then 504 more. Neither staff charge sets the public wait.
+    let mut conn = connect(db.url());
+    conn.execute(
+        "INSERT INTO email_requests SELECT 'user' || n || '@other.test', $1 FROM generate_series(1,504) n",
+        &[&(START + 240)],
+    ).unwrap();
+    assert_eq!(
+        now.request_code(&mut store, &mut mail, "extra@other.test")
+            .unwrap(),
+        CodeRequest::Throttled {
+            retry_after_seconds: 3360
+        }
+    );
+    assert_eq!(
+        conn.query_one("SELECT count(*) FROM email_requests", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        512
+    );
+    // Removing access cannot release capacity still in use.
+    assert_eq!(
+        at(START + 240)
+            .request_code(&mut store, &mut mail, ALICE)
+            .unwrap(),
+        CodeRequest::Throttled {
+            retry_after_seconds: 3360
+        }
+    );
+    send(&at(START + 3840), &mut store, ALICE);
+}
+
+#[test]
+fn activation_honors_customer_sends_from_before_the_reservation() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    for n in 0..5 {
+        send(&at(START + n * 60), &mut store, ALICE);
+    }
+    let now = at(START + 300).with_admin_mailbox(Some(ALICE));
+    assert_eq!(
+        now.reserve_admin_email(&mut store, ALICE).unwrap(),
+        AdminReservation::Exhausted
+    );
+    assert_eq!(
+        now.request_code(&mut store, &mut Inbox::default(), ALICE)
+            .unwrap(),
+        CodeRequest::Throttled {
+            retry_after_seconds: 3420
+        }
+    );
+    let now = at(START + 3600).with_admin_mailbox(Some(ALICE));
+    assert_eq!(
+        now.reserve_admin_email(&mut store, ALICE).unwrap(),
+        AdminReservation::Reserved
+    );
+    for n in 0..5 {
+        let now = at(START + 3600 + n * 60).with_admin_mailbox(Some(ALICE));
+        send(&now, &mut store, "other@customer.test");
+    }
+}
+
+#[test]
 fn a_failed_resend_invalidates_the_previous_code_and_preserves_cooldown() {
     struct Fails(String);
     impl MailDelivery for Fails {

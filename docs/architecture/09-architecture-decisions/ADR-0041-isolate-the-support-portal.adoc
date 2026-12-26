@@ -1,0 +1,26 @@
+[[adr-0041]]
+= ADR-0041: Isolate the support portal on a separate HTTPS origin
+:lang: en
+
+Status:: Accepted; amends the public route limit in <<adr-0039>>. Production activation requires separate approval.
+Date:: 2026-12-26
+
+== Context
+
+Support needs to read submitted bug reports and answer questions about signed-in devices and storage use in an ordinary browser. The existing public host serves customer requests. The private test listener requires a tunnel and a private certificate authority. Neither customer sign-in nor host administration is an appropriate support credential.
+
+== Decision
+
+Add `admin.getsituate.com` to the existing Caddy and Unix socket path. Keep the route list on `sync.getsituate.com` unchanged. Allow only GET for the portal entry page and selected assets and POST for the named sign-in, session and lookup endpoints. Keep probes and customer routes off the portal host. Retain the isolated network and single backend deployment of <<adr-0032>> and <<adr-0038>>.
+
+Serve the <<support-portal,Vue application>> and its API from the same origin. Authenticate one privately configured staff mailbox with a separate email challenge and <<support-runtime,process-local session>>. Grant that identity both <<support-data,read permissions>>. Do not provide customer impersonation, account changes or case management.
+
+== Alternatives
+
+A tunnel would reduce public exposure but require machine setup for each browser. A path on the customer host would share its browser origin. A separate service could isolate failures but would need its own deployment and authenticated access to the same data. The separate origin isolates browser credentials while retaining one store and one deployment.
+
+== Consequences
+
+The public sign-in surface needs abuse limits even when no customer is signed in. Mailbox compromise exposes both views. The portal shares backend capacity, mail budgets and restart downtime with synchronization. A restart ends staff access until the next sign-in.
+
+Keep the <<support-deployment,host transition and activation>> separate. Before expanding beyond one operator, provide individual identities, stronger authentication, per-person revocation and attributable access records. Sharing the configured mailbox would defeat individual accountability.

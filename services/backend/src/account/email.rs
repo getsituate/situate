@@ -8,6 +8,7 @@ use super::{CODE_LIFETIME, DeliveryFailed};
 #[derive(Clone, Copy)]
 pub enum CodeEmail {
     SignIn,
+    Admin,
     Restart,
     DeleteCopy,
     DeleteAccount,
@@ -30,6 +31,12 @@ impl CodeEmail {
                 title: "Sign in to Situate",
                 introduction: "Enter this code in the Situate app on the device where you requested it.",
                 next_step: "This code verifies your email address. To unlock a workspace on a new device, you’ll also need a connected device or that workspace’s recovery key.",
+            },
+            Self::Admin => Content {
+                subject: "Your Situate admin sign-in code",
+                title: "Sign in to Situate Admin",
+                introduction: "Enter this code at admin.getsituate.com in the browser where you requested it.",
+                next_step: "This code gives you access to bug reports and account information. Don’t enter it in the Situate app.",
             },
             Self::Restart => Content {
                 subject: "Code to restart sync in Situate",

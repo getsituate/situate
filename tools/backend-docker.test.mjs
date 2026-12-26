@@ -25,7 +25,16 @@ const read = (file) => readFileSync(new URL(file, service), "utf8");
 
 test("the backend image uses pinned bases and an allowlisted build context", () => {
   const dockerfile = read("Dockerfile");
-  const bases = dockerfile.match(/^FROM .+$/gm);
+  assert.match(dockerfile, /^FROM scratch AS admin$/m);
+  const bases = dockerfile.match(/^FROM (?!scratch ).+$/gm);
+  assert.match(
+    dockerfile,
+    /^COPY --from=admin \/index\.html \/usr\/share\/situate-admin\/index\.html$/m,
+  );
+  assert.match(
+    dockerfile,
+    /^COPY --from=admin \/assets\/\* \/usr\/share\/situate-admin\/assets\/$/m,
+  );
   assert.equal(bases.length, 2);
   for (const base of bases)
     assert.match(base, /@sha256:[a-f0-9]{64}(?: AS [a-z]+)?$/);
@@ -121,6 +130,8 @@ fi
 case "$1" in
   version) echo "$ENGINE_VERSION" ;;
   build)
+    [[ "$*" == *" --build-context admin=$STACK_WORK/admin "* ]]
+    [[ -f "$STACK_WORK/admin/assets/index.js" && -f "$STACK_WORK/admin/index.html" ]]
     for proxy in HTTP_PROXY HTTPS_PROXY FTP_PROXY NO_PROXY ALL_PROXY; do
       lower="$(printf '%s' "$proxy" | tr '[:upper:]' '[:lower:]')"
       [[ "$*" == *"--build-arg $proxy= "* && "$*" == *"--build-arg $lower= "* ]]
@@ -250,6 +261,11 @@ case "$1" in
       [[ -f "$SYNC_STACK_SMTP_FILE" ]]
       shift 2
     fi
+    if [[ -n "\${SITUATE_SYNC_LOCAL_ADMIN_TOKEN:-}" ]]; then
+      [[ "$1" == up && "\${@: -1}" == backend && "$SITUATE_SYNC_LOCAL_ADMIN_TOKEN" =~ ^[0-9a-f]{64}$ ]]
+      [[ "$SITUATE_SYNC_LOCAL_ADMIN_TOKEN" != "$SYNC_STACK_CODE_KEY" && "$SITUATE_SYNC_LOCAL_ADMIN_TOKEN" != "$SYNC_STACK_DB_PASSWORD" ]]
+      printf '%s' "$SITUATE_SYNC_LOCAL_ADMIN_TOKEN" > "$TMPDIR/portal-token"
+    fi
     case "$1" in
       up)
         if [[ "$MODEL_STORE" == yes ]]; then [[ "$SYNC_STACK_IMAGE" == "$(<"$TMPDIR/build")" ]]; fi
@@ -324,6 +340,33 @@ function fixture(t, options = {}) {
   const project = `sync-${root.split("-").at(-1).toLowerCase()}`;
   for (const [command, script] of [
     ["docker", fakeDocker],
+    [
+      "node",
+      `#!/usr/bin/env bash
+set -eu
+[[ "$1" == */tools/run-coordinated.mjs && "$2 $3" == "-- npm" ]]
+echo coordinated >> "$TMPDIR/frontend"
+shift 2
+exec "$@"
+`,
+    ],
+    [
+      "npm",
+      `#!/usr/bin/env bash
+set -eu
+[[ "$1" == --prefix && "$2" == */client && "\${*:3:6}" == "run build --workspace @situate/admin -- --outDir" ]]
+[[ "\${9}" == "$STACK_WORK/admin" ]]
+echo npm >> "$TMPDIR/frontend"
+mkdir "$STACK_WORK/admin/assets"
+touch "$STACK_WORK/admin/index.html" "$STACK_WORK/admin/assets/"{index.js,licenses.txt}
+case "\${BAD_ADMIN:-}" in
+  fail) exit 77 ;;
+  map|woff|jpg|jpeg) touch "$STACK_WORK/admin/assets/file.$BAD_ADMIN" ;;
+  link) ln -s ../index.html "$STACK_WORK/admin/assets/icon.svg" ;;
+  extra) touch "$STACK_WORK/admin/.env" ;;
+esac
+`,
+    ],
     [
       "curl",
       `#!/usr/bin/env bash
@@ -456,6 +499,39 @@ for (const collision of [false, true]) {
   });
 }
 
+test("the portal gets a private per-run Mailpit target, never a relay or an inherited token", async (t) => {
+  const { args, env, root, ready, trace } = fixture(t);
+  const target = join(root, "admin");
+  env.SITUATE_DEV_ADMIN_TARGET = target;
+  env.SITUATE_SYNC_LOCAL_ADMIN_TOKEN = "ambient";
+  const refused = run(supervisor, args, {
+    ...env,
+    SITUATE_SYNC_LOCAL_SMTP_FILE: join(root, "smtp.json"),
+  });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /requires Mailpit/);
+  assert.equal(existsSync(target), false);
+
+  writeFileSync(join(root, "mail-ready"), "");
+  const child = spawn("bash", [supervisor, ...args], { env, stdio: "ignore" });
+  t.after(() => child.kill("SIGTERM"));
+  const close = once(child, "close");
+  await until(() => existsSync(ready));
+  const receipt = readFileSync(ready, "utf8").split("\n");
+  const token = readFileSync(join(root, "portal-token"), "utf8");
+  assert.match(token, /^[a-f0-9]{64}$/);
+  assert.equal(statSync(target).mode & 0o777, 0o600);
+  assert.deepEqual(readFileSync(target, "utf8").split("\n"), [
+    ...receipt.slice(0, 3),
+    token,
+    "",
+  ]);
+  assert.ok(!receipt.includes(token));
+  assert.ok(!readFileSync(trace, "utf8").includes(token));
+  child.kill("SIGTERM");
+  assert.deepEqual(await close, [0, null]);
+});
+
 test("every launch builds the checkout and only a reset replaces the retained worktree store", async (t) => {
   const { env, root, trace, project, ready } = fixture(t, {
     MODEL_STORE: "yes",
@@ -550,6 +626,42 @@ test("every launch builds the checkout and only a reset replaces the retained wo
     resets.indexOf(" build ") < resets.indexOf(`volume rm ${project}_pgdata`),
   );
   assert.equal(resets.match(/^initialize=--initialize$/gm)?.length, 1);
+});
+
+test("the admin build reuses only the current worktree's queue", (t) => {
+  const { root, env } = fixture(t);
+  const checkout = realpathSync(fileURLToPath(new URL("../../", service)));
+  for (const owner of [checkout, "", root]) {
+    const work = mkdtempSync(join(realpathSync(root), "situate-sync."));
+    const result = spawnSync(
+      "python3",
+      [fileURLToPath(new URL("docker-command.py", service)), "0", "admin"],
+      {
+        env: { ...env, STACK_WORK: work, SITUATE_COORDINATED_WORKTREE: owner },
+        encoding: "utf8",
+        timeout: 5000,
+      },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const trace = join(root, "frontend");
+    assert.equal(
+      readFileSync(trace, "utf8"),
+      owner === checkout ? "npm\n" : "coordinated\nnpm\n",
+    );
+    rmSync(trace);
+  }
+});
+
+test("failed or unsafe admin output never reaches Docker or replaces the store", (t) => {
+  const { args, env, trace } = fixture(t);
+  for (const mode of ["fail", "map", "woff", "jpg", "jpeg", "link", "extra"]) {
+    const result = run(supervisor, args, { ...env, BAD_ADMIN: mode });
+    assert.equal(result.status, mode === "fail" ? 77 : 1);
+    if (mode !== "fail")
+      assert.match(result.stderr, /admin (?:asset|build output)/);
+    assert.match(readFileSync(trace, "utf8"), / version /);
+    assert.doesNotMatch(readFileSync(trace, "utf8"), / build |volume rm | up /);
+  }
 });
 
 test("failed builds, unsafe volumes and failed removal never start a replacement", (t) => {

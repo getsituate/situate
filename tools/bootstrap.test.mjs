@@ -31,6 +31,7 @@ test("all npm projects inherit the root Volta pins", () => {
     ["client", "../package.json"],
     ["requirements", "../package.json"],
     ["client/app", "../../package.json"],
+    ["client/admin", "../../package.json"],
     ["client/workshop", "../../package.json"],
     ["client/packages/ui", "../../../package.json"],
     ["client/packages/localization", "../../../package.json"],
@@ -80,15 +81,22 @@ function checkWorkflowBootstrap(name, workflow) {
     }
     assert.ok(steps, context);
     if (name === "deploy-backend.yml" && ["verify", "publish"].includes(id)) {
-      assert.doesNotMatch(steps, /\b(?:node|npm|volta)\b/, context);
       if (id === "verify") {
+        const install =
+          "      - run: python3 tools/pipeline-bootstrap.py\n      - run: node tools/npm-ci.mjs client\n";
+        const [before, after, ...extra] = steps.split(install);
+        assert.equal(extra.length, 0, context);
+        assert.ok(after, context);
         assert.match(
-          steps,
-          /name: Validate source[\s\S]*name: Validate publication environment[\s\S]*uses: actions\/checkout@[a-f0-9]{40}\n[\s\S]*persist-credentials: false[\s\S]*cargo test --locked/,
+          before,
+          /name: Validate source[\s\S]*name: Validate publication environment[\s\S]*uses: actions\/checkout@[a-f0-9]{40}\n[\s\S]*persist-credentials: false[\s\S]*name: Verify the checkout/,
           context,
         );
+        assert.match(after, /cargo test --locked/, context);
+        assert.doesNotMatch(before + after, /\b(?:node|npm|volta)\b/, context);
       } else {
         assert.equal(id, "publish", context);
+        assert.doesNotMatch(steps, /\b(?:node|npm|volta)\b/, context);
         assert.doesNotMatch(
           steps,
           /actions\/checkout|docker (?:buildx )?build\b|^\s+cargo /m,
@@ -318,6 +326,23 @@ test("CI bootstraps portable jobs in the container and host jobs through the sha
 function workflowJob(id, runner, commands) {
   return `jobs:\n  ${id}:\n    runs-on: ${runner}\n    steps:\n      - uses: actions/checkout@${"a".repeat(40)}\n        with:\n          persist-credentials: false\n${commands.map((command) => `      - run: ${command}\n`).join("")}`;
 }
+
+test("only backend verification can install the portal after bootstrap", () => {
+  const name = "deploy-backend.yml";
+  const workflow = read(`.github/workflows/${name}`);
+  const install = "      - run: node tools/npm-ci.mjs client\n";
+  for (const invalid of [
+    workflow.replace(install, ""),
+    workflow.replace(install, install.repeat(2)),
+    workflow.replace(install, "      - run: npm ci\n"),
+    workflow.replace(
+      "      - name: Load and verify the tested image",
+      `${install}      - name: Load and verify the tested image`,
+    ),
+  ]) {
+    assert.throws(() => checkWorkflowBootstrap(name, invalid));
+  }
+});
 
 test("metadata controllers require bootstrap and cannot execute portable suites on the host", () => {
   const bootstrap = "python3 tools/pipeline-bootstrap.py";

@@ -269,6 +269,9 @@ impl Console {
         Self::spawn_with_color(respond_cursor, true)
     }
     fn spawn_with_color(respond_cursor: bool, color: bool) -> Self {
+        Self::spawn_configured(respond_cursor, color, false)
+    }
+    fn spawn_configured(respond_cursor: bool, color: bool, smtp: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         for path in ["tools", "client", "docs/architecture", "bin"] {
             fs::create_dir_all(root.path().join(path)).unwrap();
@@ -355,6 +358,7 @@ impl Console {
             .env("situate_dev_sync_api_ca", "ambient-lowercase-ca")
             .env("SITUATE_DEV_SYNC_SERVICE_NAMESPACE", "de".repeat(32))
             .env("situate_dev_sync_service_namespace", "ef".repeat(32))
+            .env_remove("SITUATE_SYNC_LOCAL_SMTP_FILE")
             .env("SITUATE_SYNC_TEST_SECRET", "synthetic-parent-value")
             .env("DOCKER_HOST", "ssh://synthetic.invalid")
             .env("DOCKER_CONTEXT", "synthetic-remote")
@@ -372,6 +376,12 @@ impl Console {
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave));
+        if smtp {
+            command.env(
+                "SITUATE_SYNC_LOCAL_SMTP_FILE",
+                root.path().join("relay.json"),
+            );
+        }
         // A separate session prevents raw-mode tests from changing the caller's terminal.
         unsafe {
             command.pre_exec(|| {
@@ -1010,6 +1020,20 @@ fn desktop_sync_args(port: u16, ca: &str, namespace: &str) -> String {
 fn sync_fixture(console: &Console) -> std::path::PathBuf {
     let root = console.root.path();
     let service = root.join("services/backend");
+    fs::rename(root.join("bin/node"), root.join("bin/setup-node")).unwrap();
+    script(
+        &root.join("bin/node"),
+        r#"set -eu
+if [ "$1" != client/scripts/admin-dev.mjs ]; then exec bin/setup-node "$@"; fi
+[ "$#" = 1 ]
+[ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}${SITUATE_DEV_SYNC_API_URL+x}" ]
+read -r target
+[ "$target" = private-admin-target ]
+echo $$ > admin.pid
+if [ -f fail-admin ]; then exit 1; fi
+echo 'Admin portal: http://127.0.0.1:41234/'
+sleep 60"#,
+    );
     fs::create_dir_all(&service).unwrap();
     fs::create_dir_all(root.join("home")).unwrap();
     fs::create_dir_all(root.join("tools/dev-tui/.sync/data")).unwrap();
@@ -1052,6 +1076,11 @@ echo "$worker" > descendant.pid
 echo $$ > service.pid
 until [ -f endpoint ]; do sleep 0.05; done
 printf '%s\n' "$project" > "$SITUATE_DEV_DBGATE_TARGET"
+if [ -n "${SITUATE_SYNC_LOCAL_SMTP_FILE:-}" ]; then
+    [ -z "${SITUATE_DEV_ADMIN_TARGET+x}" ]
+else
+    (umask 077; printf 'private-admin-target\n' > "$SITUATE_DEV_ADMIN_TARGET")
+fi
 cp endpoint "$receipt.tmp"
 mv "$receipt.tmp" "$receipt"
 if [ -f emit-log ]; then printf '%s\n' '{"level":"DEBUG","event":"server_live_log"}'; fi
@@ -1105,6 +1134,95 @@ fn assert_sync_launch(console: &Console, service: &Path) -> (String, std::path::
 }
 
 #[test]
+fn backend_opens_one_portal_and_stops_it_on_unexpected_exit() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    fs::remove_dir_all(console.root.path().join("client/node_modules")).unwrap();
+    console.keys(b"B");
+    console.wait_for(|s| s.text().contains("Permanently delete"));
+    console.keys(b"y");
+    console.wait_for(|s| s.text().contains("Client dependencies are missing"));
+    console.keys(b"n");
+    console.wait_for(|s| !s.text().contains("Client dependencies are missing"));
+    assert!(!console.file("setup.started"));
+    assert!(!service.join("args").exists());
+    console.keys(b"Sy");
+    console.wait_for(|s| s.file("setup.started") && s.file("services/backend/service.pid"));
+    assert!(!console.file("admin.pid"));
+    assert!(
+        !fs::read_to_string(service.join("args"))
+            .unwrap()
+            .contains("--reset-database")
+    );
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    console.wait_for(|s| s.file("browser.opened") && s.text().contains("Situate Backend · Ready"));
+    assert!(!console.text().contains("private-admin-target"));
+    assert_eq!(
+        fs::read_to_string(console.root.path().join("browser.args")).unwrap(),
+        "http://127.0.0.1:41234/\n"
+    );
+    let admin = fs::read_to_string(console.root.path().join("admin.pid")).unwrap();
+    fs::write(service.join("exit"), "").unwrap();
+    console.wait_for(|s| process_stopped(&admin) && s.text().contains("Situate Backend · Failed"));
+    console.keys(b"q");
+    console.finish();
+}
+
+#[test]
+fn desktop_clients_wait_for_the_same_stack_even_if_the_portal_fails() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    fs::write(console.root.path().join("fail-admin"), "").unwrap();
+    script(
+        &console.root.path().join("bin/npm"),
+        r#"set -eu
+profile=${6#--dev-client-profile=}
+printf '%s\n' "$@" > "../client.$profile.args"
+echo $$ > "../client.$profile.pid"
+sleep 60"#,
+    );
+    console.keys(b"SCC");
+    console.wait_for(|s| {
+        s.text()
+            .contains("Desktop clients waiting for the backend: 2")
+    });
+    assert!(!console.file("client.primary.pid"));
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    for profile in ["primary", "secondary"] {
+        console.wait_for(|s| s.file(&format!("client.{profile}.pid")));
+        assert_eq!(
+            fs::read_to_string(console.root.path().join(format!("client.{profile}.args"))).unwrap(),
+            desktop_sync_args(41231, FIRST_CA, &"0123456789abcdef".repeat(4))
+                .replace("=primary", &format!("={profile}"))
+        );
+    }
+    console.keys(b"\tkk");
+    console.wait_for(|s| {
+        s.text().contains("Admin portal stopped") && s.text().contains("Situate Backend · Ready")
+    });
+    assert!(!console.file("browser.opened"));
+    console.keys(b"qy");
+    console.finish();
+}
+
+#[test]
+fn mailpit_opens_the_running_backends_inbox_in_the_browser() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    fs::write(service.join("endpoint"), SECOND_ENDPOINTS).unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.file("browser.opened") && s.text().contains("Situate Backend · Ready"));
+    console.keys(b"M");
+    console.wait_for(|s| s.text().contains("Mailpit · Passed"));
+    assert_eq!(
+        fs::read_to_string(console.root.path().join("browser.args")).unwrap(),
+        "http://127.0.0.1:41234/\nhttp://127.0.0.1:48132\n"
+    );
+    console.keys(b"qy");
+    console.finish();
+}
+
+#[test]
 fn dbgate_opens_the_ready_backends_private_target() {
     let mut console = Console::start();
     let service = sync_fixture(&console);
@@ -1116,12 +1234,13 @@ fn dbgate_opens_the_ready_backends_private_target() {
 [ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}" ]
 [ "$#" = 1 ]
 cat > dbgate.project
-echo 'DbGate: http://127.0.0.1:41234/'
+echo 'DbGate: http://127.0.0.1:41235/'
 sleep 60"#,
     );
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
     console.keys(b"S");
-    console.wait_for(|s| s.text().contains("Situate Backend · Ready"));
+    console.wait_for(|s| s.file("browser.opened") && s.text().contains("Situate Backend · Ready"));
+    fs::remove_file(console.root.path().join("browser.opened")).unwrap();
     console.keys(b"D");
     console.wait_for(|s| s.file("browser.opened"));
     let args = fs::read_to_string(service.join("args")).unwrap();
@@ -1133,7 +1252,7 @@ sleep 60"#,
     );
     assert_eq!(
         fs::read_to_string(console.root.path().join("browser.args")).unwrap(),
-        "http://127.0.0.1:41234/\n"
+        "http://127.0.0.1:41234/\nhttp://127.0.0.1:41235/\n"
     );
     console.keys(b"qy");
     console.finish();
@@ -1143,7 +1262,7 @@ sleep 60"#,
 fn default_sync_reruns_with_the_retained_project_and_a_fresh_endpoint() {
     let mut console = Console::start();
     let service = sync_fixture(&console);
-    console.click("[S] Situate Backend");
+    console.click("[S] Backend + admin UI");
     console.wait_for(|s| s.file("services/backend/service.pid") && s.text().contains("Starting"));
     let first = fs::read_to_string(service.join("args")).unwrap();
     let args: Vec<_> = first.lines().collect();
@@ -1244,6 +1363,8 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
         s.text().contains("API: https://127.0.0.1:41232")
             && s.text().contains("Mailpit: http://127.0.0.1:48132")
     });
+    first.wait_for(|s| s.file("browser.opened"));
+    let admin = fs::read_to_string(first.root.path().join("admin.pid")).unwrap();
     first.keys(b"B");
     first.wait_for(|s| s.text().contains("already running"));
     let pid = fs::read_to_string(service.join("service.pid")).unwrap();
@@ -1255,6 +1376,7 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     assert!(!first.text().contains("Mailpit:"));
     assert!(process_stopped(&pid));
     assert!(process_stopped(&descendant));
+    assert!(process_stopped(&admin));
     assert!(!process_stopped(&other_pid));
     assert_eq!(
         fs::read_to_string(service.join("stopped")).unwrap(),
@@ -1441,13 +1563,12 @@ while :; do sleep 0.1; done"#,
 }
 
 #[test]
-fn desktop_setup_does_not_pass_the_endpoint_of_a_stack_stopped_during_install() {
-    let mut console = Console::start();
+fn smtp_skips_the_portal_and_desktop_setup_drops_a_stopped_endpoint() {
+    let mut console = Console::spawn_configured(true, true, true);
     let service = sync_fixture(&console);
     let root = console.root.path();
     fs::remove_dir_all(root.join("client/node_modules")).unwrap();
     fs::write(root.join("hold-install"), "").unwrap();
-    fs::rename(root.join("bin/node"), root.join("bin/setup-node")).unwrap();
     script(
         &root.join("bin/node"),
         r#"if [ "$1" = tools/prepare-client.mjs ]; then
@@ -1458,7 +1579,11 @@ exec bin/setup-node "$@""#,
     );
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
     console.keys(b"S");
-    console.wait_for(|s| s.text().contains("API: https://127.0.0.1:41231"));
+    console.wait_for(|s| {
+        s.text().contains("API: https://127.0.0.1:41231")
+            && s.text().contains("Admin portal disabled")
+    });
+    assert!(!console.file("browser.opened"));
     console.keys(b"cy");
     console.wait_for(|s| s.file("install-waiting"));
     console.keys(b"\tks");

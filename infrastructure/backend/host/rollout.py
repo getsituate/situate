@@ -244,7 +244,7 @@ def precheck(request, state, target):
     return qualified
 
 
-def hosted_update(token):
+def hosted_settings():
     path = rt.PRIVATE / "hosted.json"
     pf.require(path.is_file() and not path.is_symlink(), "Missing or unsafe hosted configuration.")
     info = path.stat()
@@ -252,6 +252,11 @@ def hosted_update(token):
                "Unexpected hosted configuration permissions.")
     settings = pf.parse_json(pf.read_bytes(path))
     pf.require(isinstance(settings, dict), "Invalid hosted configuration.")
+    return settings
+
+
+def hosted_update(token):
+    settings = hosted_settings()
     if token is None:
         if "posthog_token" not in settings:
             return None
@@ -335,9 +340,25 @@ def suspended_token():
     return digest.hexdigest()
 
 
-def fence(volume, scope, verified=None):
-    pf.require(scope == rt.ingress_scope(), "Replacement backend configuration differs.")
+def handoff_source(volume, scope, approval):
+    if approval is None:
+        pf.require(scope == rt.ingress_scope(), "Replacement backend configuration differs.")
+    else:
+        source, destination = rt.ingress_transition(approval)
+        pf.require(scope == destination, "Unexpected replacement ingress.")
     state = check(volume)
+    original = state["current"]["target"]
+    pf.target(original)
+    if state["previous"] is not None:
+        pf.deployment(state["previous"], "previous deployment", original)
+    if approval is not None:
+        pf.require(original["ingress_scope_sha256"] == source and "admin_email" not in hosted_settings(),
+                   "Expected the approved source with admin access disabled.")
+    return state
+
+
+def fence(volume, scope, verified=None, approval=None):
+    state = handoff_source(volume, scope, approval)
     with SUCCESS.with_name("transfer.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -350,6 +371,8 @@ def fence(volume, scope, verified=None):
             return
         evidence = rt.run("/usr/local/lib/situate/state.sh", "evidence")
         pf.require(pf.sha256(evidence.encode()) == verified, "Frozen publication changed after verification.")
+        if approval is not None:
+            state["ingress_transition"] = approval
         suspend(state)
 
 
@@ -377,22 +400,41 @@ def heads(pg):
     """).encode())
 
 
-def resume(volume, token):
+def resume(volume, token, approval=None):
     pf.require(pf.matches(token, rt.HEX) and not VOLUME.exists(), "Invalid suspension or occupied target.")
     rt.mount(volume)
     pf.require(suspended_token() == token, "Handoff receipt differs from attached backend storage.")
     state = read("suspended")
-    reopen(state, volume, handoff=True)
+    reopen(state, volume, handoff=True, approval=approval)
 
 
-def reopen(state, volume, handoff=False, activate=False):
+def reopen_target(state, volume, handoff, approval):
+    target = rt.binding(volume)
+    original = state["current"]["target"]
+    pf.target(original)
+    expected = dict(original)
+    if handoff:
+        expected.update(take(target, ("server_id", "host_key_sha256")))
+    if "ingress_transition" in state or approval is not None:
+        pf.require(handoff and approval is not None and state.get("ingress_transition") == approval,
+                   "Missing or inconsistent suspended ingress approval.")
+        source, destination = rt.ingress_transition(approval, candidate=True)
+        pf.require(original["ingress_scope_sha256"] == source and "admin_email" not in hosted_settings(),
+                   "Unexpected suspended ingress or active admin access.")
+        expected["ingress_scope_sha256"] = destination
+    if state["previous"] is not None:
+        pf.deployment(state["previous"], "previous deployment", original)
+    bound = {**target, **take(original, DB_IDS)}
+    pf.target(bound)
+    pf.require(bound == expected, "Backend target changed.")
+    return target
+
+
+def reopen(state, volume, handoff=False, activate=False, approval=None):
+    target = reopen_target(state, volume, handoff, approval)
     stopped = state.pop("stay_stopped") if handoff else state["operation"] == "stopped" and not activate
     pf.require(type(stopped) is bool, "Invalid backend activation state.")
-    target = rt.binding(volume)
     current = state["current"]
-    allowed = {"server_id", "host_key_sha256"} if handoff else set()
-    pf.require(all(target[k] == current["target"][k] for k in target.keys() - allowed),
-               "Backend target changed.")
     save(state, "resuming")
     close()
     if handoff:
@@ -411,11 +453,14 @@ def reopen(state, volume, handoff=False, activate=False):
                and pf.observed_format(db, "resumed store") == pf.deployment(current, "current", current["target"])
                and (not handoff or state["heads"] == heads(rt.container("postgres"))),
                "Backend handoff changed the store or trust anchor.")
+    if approval is not None:
+        pf.require(rt.binding(volume) == target, "Backend target changed during ingress transition.")
     for record in (current, state["previous"]):
         if record:
             record["target"].update(target)
     current["journal_generation"] = secrets.token_hex(16)
     state.pop("heads", None)
+    state.pop("ingress_transition", None)
     configure_backup(state["namespace"])
     if stopped:
         save(state, "stopped")
