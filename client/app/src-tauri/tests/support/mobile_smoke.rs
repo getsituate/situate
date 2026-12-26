@@ -321,7 +321,7 @@ pub(crate) fn model_discovery_endpoint(
     secret: &str,
 ) -> Result<reqwest::Url, String> {
     let run = run()?;
-    if !matches!(run.phase.as_str(), "onboarding" | "guided")
+    if !matches!(run.phase.as_str(), "onboarding" | "guided" | "exercise")
         || endpoint.as_str() != "https://api.openai.com/v1/models"
         || secret != run.token
     {
@@ -750,6 +750,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "workspace-close-authority"
             | "workspace-reopen"
             | "conversation"
+            | "model-refresh"
             | "shell-background"
             | "shell-background-timeout"
             | "native-terminal"

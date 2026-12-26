@@ -1483,7 +1483,7 @@ const modelCheck = {
   ],
 };
 
-test("First Day checks once per launch and reuses the saved connection before guided setup", async (t) => {
+test("First Day reuses the saved connection and the workspace refreshes its model list once", async (t) => {
   const { broker, post, runId, supervisor } = await provider(t);
   const discover = () =>
     fetch(new URL("/v1/models", broker.url), {
@@ -1513,6 +1513,12 @@ test("First Day checks once per launch and reuses the saved connection before gu
     assert.equal(report.providerRequests, 0);
   }
   broker.startPhase("exercise");
+  const refreshed = await discover();
+  assert.equal(refreshed.status, 200);
+  assert.deepEqual(await refreshed.json(), {
+    data: [{ id: "gpt-4o-mini" }, { id: "gpt-4.1-mini" }],
+  });
+  assert.equal((await discover()).status, 400);
   assert.equal((await post("/v1/responses", modelCheck)).status, 400);
 });
 
@@ -1739,6 +1745,12 @@ test("the synthetic conversation uses a saved reference and starts its completio
     )
       return;
     if (command === "ai_conversation_action") return { actionId: "admitted" };
+    if (command === "ai_status")
+      return {
+        available: true,
+        selectedModel: "gpt-4.1-mini",
+        catalog: { models: ["gpt-4o-mini", "gpt-4.1-mini"] },
+      };
     if (command === "mobile_smoke_resumed") {
       assert.equal(args.transition, "shell");
       return foreground;

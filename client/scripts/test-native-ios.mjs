@@ -528,14 +528,16 @@ export async function startProvider(
       if (request.method === "GET" && request.url === "/v1/models") {
         modelLists++;
         if (
-          modelLists !== { onboarding: 1, guided: 2 }[phase] ||
+          modelLists !== { onboarding: 1, guided: 2, exercise: 3 }[phase] ||
           (phase === "guided" && onboardingRequests !== 2)
         ) {
           response.writeHead(400).end();
           return;
         }
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ data: [{ id: onboardingModel }] }));
+        const data = [{ id: onboardingModel }];
+        if (phase === "exercise") data.push({ id: MODEL });
+        response.end(JSON.stringify({ data }));
         return;
       }
       if (phase === "exercise" && request.url === "/v1/responses")
@@ -1021,6 +1023,7 @@ export function nativeFailureStage(stage) {
     "workspace-close-authority",
     "workspace-reopen",
     "conversation",
+    "model-refresh",
     "shell-background",
     "shell-background-timeout",
     "native-terminal",
@@ -2060,7 +2063,7 @@ export async function nativeIos(
       );
       const requests = shellWorker ? 8 : shellKit ? 7 : 4;
       if (
-        report.modelLists !== onboarding.modelLists ||
+        report.modelLists !== onboarding.modelLists + 1 ||
         report.onboardingRequests !== onboarding.onboardingRequests ||
         report.providerRequests !== requests ||
         Object.entries({

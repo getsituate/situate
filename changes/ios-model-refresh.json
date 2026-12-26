@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-model-refresh",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The fix for workspaces freezing during model list refresh affects only the internal iOS beta."
+}
