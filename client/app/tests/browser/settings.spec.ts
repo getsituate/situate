@@ -271,7 +271,7 @@ test.describe("Privacy and troubleshooting settings", () => {
   );
 
   test(
-    "can record failed model responses from AI troubleshooting",
+    "can record failed model responses from Diagnostics",
     { tag: "@visual-desktop" },
     async ({ page, visual }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
@@ -287,6 +287,15 @@ test.describe("Privacy and troubleshooting settings", () => {
       await page
         .getByRole("button", { name: "AI & models", exact: true })
         .click();
+      await expect(
+        page.getByRole("heading", { name: "AI & models", exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("switch", { name: "Record failed model responses" }),
+      ).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "Diagnostics", exact: true })
+        .click();
       const troubleshooting = page.getByRole("region", {
         name: "Troubleshooting",
       });
@@ -296,7 +305,7 @@ test.describe("Privacy and troubleshooting settings", () => {
       await expect(recording).toBeEnabled();
       await expect(recording).not.toBeChecked();
       await expect(recording).toHaveAccessibleDescription("On this device");
-      await visual.capture("settings.ai-troubleshooting");
+      await visual.capture("diagnostics.model-recording");
 
       await recording.focus();
       await recording.press("Space");
@@ -304,10 +313,10 @@ test.describe("Privacy and troubleshooting settings", () => {
         name: "Enable recording?",
       });
       await expect(confirmation).toContainText(
-        "Situate does not send it automatically.",
+        "Bug reports include recognized provider error codes even when recording is off. They never include the log file.",
       );
       await expect(recording).not.toBeChecked();
-      await visual.capture("settings.ai-troubleshooting-confirmation");
+      await visual.capture("diagnostics.model-recording-confirmation");
       await confirmation.getByRole("button", { name: "Cancel" }).click();
       await expect(confirmation).not.toBeVisible();
       await expect(recording).not.toBeChecked();

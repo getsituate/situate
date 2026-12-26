@@ -416,6 +416,7 @@ fn refresh_catalog(
                 storage,
                 connection,
                 token.clone(),
+                None,
             ))?;
         } else {
             // A second iOS workspace write claim waits for the first one to end.

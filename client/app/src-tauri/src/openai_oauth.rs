@@ -306,6 +306,7 @@ fn token_string(value: &Value, field: &str) -> Result<String, String> {
         .map(str::to_owned)
         .ok_or_else(|| ERROR.into())
 }
+#[cfg(test)]
 fn credential(
     value: &Value,
     client_id: String,
@@ -358,20 +359,6 @@ fn credential_diagnosed(
         subject,
         scopes,
     })
-}
-async fn request_token(
-    endpoint: &str,
-    form: &[(&str, &str)],
-    cancel: &CancellationToken,
-) -> Result<Value, String> {
-    request_json(endpoint, Some(form), cancel).await
-}
-async fn request_json(
-    endpoint: &str,
-    form: Option<&[(&str, &str)]>,
-    cancel: &CancellationToken,
-) -> Result<Value, String> {
-    request_json_diagnosed(endpoint, form, cancel, None, "token_exchange").await
 }
 async fn request_json_diagnosed(
     endpoint: &str,
@@ -444,29 +431,46 @@ async fn request_json_diagnosed(
     };
     tokio::select! { biased; _ = cancel.cancelled() => Err(CANCELLED.into()), result = operation => result }
 }
-pub async fn refresh(old: &Credential, cancel: &CancellationToken) -> Result<Credential, String> {
+pub async fn refresh(
+    old: &Credential,
+    cancel: &CancellationToken,
+    trace: Trace<'_>,
+) -> Result<Credential, String> {
     if old.client_id.trim().is_empty() || old.subject.trim().is_empty() {
-        return Err(ERROR.into());
+        return Err(diagnostic_error(
+            trace,
+            "token_refresh",
+            "credential_unavailable",
+        ));
     }
-    refresh_at(TOKEN, old, cancel).await
+    refresh_at(TOKEN, old, cancel, trace).await
 }
 async fn refresh_at(
     endpoint: &str,
     old: &Credential,
     cancel: &CancellationToken,
+    trace: Trace<'_>,
 ) -> Result<Credential, String> {
-    let value = request_token(
+    let value = request_json_diagnosed(
         endpoint,
-        &[
+        Some(&[
             ("grant_type", "refresh_token"),
             ("client_id", &old.client_id),
             ("refresh_token", &old.refresh),
             ("resource", RESOURCE),
-        ],
+        ]),
         cancel,
+        trace,
+        "token_refresh",
     )
     .await?;
-    credential(&value, old.client_id.clone(), old.subject.clone(), now())
+    credential_diagnosed(
+        &value,
+        old.client_id.clone(),
+        old.subject.clone(),
+        now(),
+        trace,
+    )
 }
 
 #[cfg(test)]
@@ -678,7 +682,7 @@ mod tests {
         let mut rotated = tokens();
         rotated["refresh_token"] = json!("rotated-synthetic-refresh");
         let (url, task) = server(200, rotated.to_string()).await;
-        let next = refresh_at(&url, &credential, &CancellationToken::new())
+        let next = refresh_at(&url, &credential, &CancellationToken::new(), None)
             .await
             .unwrap();
         assert_eq!(next.refresh, "rotated-synthetic-refresh");
@@ -709,6 +713,7 @@ mod tests {
                 )
                 .unwrap(),
                 &CancellationToken::new(),
+                None,
             )
             .await
             .err()
@@ -719,7 +724,13 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/token", listener.local_addr().unwrap());
         let token = CancellationToken::new();
-        let operation = request_token(&url, &[("grant_type", "refresh_token")], &token);
+        let operation = request_json_diagnosed(
+            &url,
+            Some(&[("grant_type", "refresh_token")]),
+            &token,
+            None,
+            "token_refresh",
+        );
         let cancellation = async {
             let (_socket, _) = listener.accept().await.unwrap();
             token.cancel();

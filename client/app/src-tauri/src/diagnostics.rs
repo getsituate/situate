@@ -30,6 +30,8 @@ const MAX_BATCH_EVENTS: usize = 64;
 const MAX_BATCH_BYTES: usize = 64 * 1024;
 
 pub struct Diagnostics {
+    #[cfg(target_os = "ios")]
+    pub(crate) device_directory: std::sync::OnceLock<PathBuf>,
     runtime: Mutex<Option<Runtime>>,
     ready: tokio::sync::watch::Sender<bool>,
     registrations: tokio::sync::Semaphore,
@@ -56,6 +58,8 @@ struct Scope {
 impl Default for Diagnostics {
     fn default() -> Self {
         Self {
+            #[cfg(target_os = "ios")]
+            device_directory: std::sync::OnceLock::new(),
             runtime: Mutex::new(None),
             ready: tokio::sync::watch::channel(false).0,
             registrations: tokio::sync::Semaphore::new(MAX_REGISTRATIONS),
@@ -184,6 +188,10 @@ pub(crate) fn directories(app: &tauri::AppHandle) -> std::io::Result<(PathBuf, P
             .and_then(Value::as_str)
             .filter(|value| PathBuf::from(value).is_absolute())
             .ok_or_else(|| std::io::Error::other("diagnostic directory unavailable"))?;
+        #[cfg(target_os = "ios")]
+        app.state::<Diagnostics>()
+            .device_directory
+            .get_or_init(|| PathBuf::from(directory));
         let version = response
             .get("platformVersion")
             .and_then(Value::as_str)
@@ -710,6 +718,7 @@ pub struct Operation {
     started: Instant,
     sequence: AtomicU64,
     task_failure: AtomicU8,
+    provider_code: std::sync::OnceLock<&'static str>,
     finished: bool,
 }
 impl Operation {
@@ -754,6 +763,7 @@ impl Operation {
             started: Instant::now(),
             sequence: AtomicU64::new(0),
             task_failure: AtomicU8::new(0),
+            provider_code: std::sync::OnceLock::new(),
             finished: false,
         };
         // Conversation storage spans are emitted retrospectively for retries and failures.
@@ -816,6 +826,10 @@ impl Operation {
             attributes.insert("first_data_ms".into(), ms(first));
         }
         self.record("operation.progress", "success", None, attributes);
+    }
+
+    pub(crate) fn provider_failure(&self, code: &'static str) {
+        let _ = self.provider_code.set(code);
     }
 
     pub(crate) fn model_result(self, result: &Result<Value, String>) {
@@ -885,6 +899,11 @@ impl Operation {
             && let OperationKind::Model(kind) = self.kind
         {
             attributes.insert("request_kind".into(), json!(kind));
+            if outcome == "failure"
+                && let Some(code) = self.provider_code.get()
+            {
+                attributes.insert("provider_code".into(), json!(code));
+            }
         }
         if name == "operation.finished" || (error.is_some() && name != "operation.retry") {
             attributes.insert("outcome".into(), json!(outcome));
@@ -979,7 +998,8 @@ impl Operation {
                 self.finish("failure", Some("permission_denied"))
             }
             Err(error)
-                if error.starts_with("native.ai.request.")
+                if matches!(self.kind, OperationKind::Model(_))
+                    || error.starts_with("native.ai.request.")
                     || error.starts_with("native.ai.response.")
                     || error == "native.ai.access.rejected" =>
             {

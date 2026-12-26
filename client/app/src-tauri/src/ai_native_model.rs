@@ -184,7 +184,9 @@ async fn execute_admitted(
         })
         .await?;
     let connection = match rotation {
-        Some((_lock, storage)) => refresh(context, storage, connection, token.clone()).await?,
+        Some((_lock, storage)) => {
+            refresh(context, storage, connection, token.clone(), diagnostic).await?
+        }
         None => connection,
     };
     drop(gate);
@@ -289,12 +291,15 @@ async fn execute_admitted(
         }
     };
     if let Err(error) = &result {
-        if !token.is_cancelled()
-            && let Some(capture) = capture
-        {
-            capture
-                .failed(context.app.clone(), capture_error(error))
-                .await;
+        if !token.is_cancelled() {
+            if let (Some(diagnostic), Some(code)) = (diagnostic, assembler.provider_code) {
+                diagnostic.provider_failure(code);
+            }
+            if let Some(capture) = capture {
+                capture
+                    .failed(context.app.clone(), model_error_code(error))
+                    .await;
+            }
         }
         if let Some(progress) = progress {
             let _ = progress
@@ -347,21 +352,12 @@ impl StreamTiming {
     }
 }
 
-fn capture_error(error: &str) -> &'static str {
-    match error {
-        "native.ai.protocol.providerRejected" => "provider_rejected",
-        "native.ai.protocol.incompleteStream" => "incomplete_stream",
-        "native.ai.protocol.invalidData" => "invalid_response",
-        "native.ai.response.interrupted" => "interrupted",
-        _ => model_error_code(error),
-    }
-}
-
 pub(super) async fn refresh(
     context: &Context,
     storage: Storage,
     mut connection: Connection,
     token: CancellationToken,
+    diagnostic: Option<&crate::diagnostics::Operation>,
 ) -> Result<Connection, String> {
     let needs_refresh = connection.oauth.as_ref().is_some_and(|c| c.expired());
     if needs_refresh {
@@ -384,8 +380,9 @@ pub(super) async fn refresh(
         }
         // Rotating credentials must be retained even when Stop arrives after dispatch.
         if let Some(old) = connection.oauth.clone() {
-            connection.oauth =
-                Some(crate::openai_oauth::refresh(&old, &CancellationToken::new()).await?);
+            connection.oauth = Some(
+                crate::openai_oauth::refresh(&old, &CancellationToken::new(), diagnostic).await?,
+            );
         }
         let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
         let save_context = context.clone();
@@ -404,6 +401,29 @@ mod tests {
     use super::*;
     use crate::{diagnostics::OperationKind, openai_oauth::diagnostic_tests::Capture};
     use tokio::time::advance;
+
+    #[test]
+    fn model_failures_distinguish_protocol_and_storage_without_copying_messages() {
+        for (error, code) in [
+            ("native.ai.protocol.providerRejected", "provider_rejected"),
+            ("native.ai.protocol.incompleteStream", "incomplete_stream"),
+            ("native.ai.protocol.invalidData", "invalid_response"),
+            ("native.ai.access.keyStorage", "credential_unavailable"),
+            ("PRIVATE_MESSAGE", "unknown"),
+        ] {
+            let capture = Capture::new();
+            capture
+                .operation_kind(OperationKind::Model(RequestKind::Main), None)
+                .model_result(&Err(error.into()));
+            let records = capture.records();
+            assert_eq!(records.last().unwrap()["attributes"]["error_code"], code);
+            assert!(
+                !serde_json::to_string(&records)
+                    .unwrap()
+                    .contains("PRIVATE_MESSAGE")
+            );
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn summary_diagnostics_separate_stream_gaps_from_local_work_without_content() {

@@ -205,12 +205,12 @@ it("restores the selected category without adding a navigation entry", async () 
   wrapper.unmount();
 });
 
-it("restores the former diagnostics category in AI & models without adding a navigation entry", async () => {
+it("restores the former diagnostics category in Diagnostics", async () => {
   const wrapper = mount(SettingsView, {
     props: { ...props, presentation: { page: "diagnostics", detail: true } },
   });
   try {
-    expect(wrapper.get(".settings-page-heading").text()).toBe("AI & models");
+    expect(wrapper.get(".settings-page-heading").text()).toBe("Diagnostics");
     await vi.waitFor(() =>
       expect(wrapper.get(".model-diagnostics h3").text()).toBe(
         "Troubleshooting",
@@ -222,7 +222,7 @@ it("restores the former diagnostics category in AI & models without adding a nav
   }
 });
 
-it("does not load model diagnostics on mobile", async () => {
+it("does not load model diagnostics on the mobile AI page", async () => {
   const wrapper = mount(SettingsView, {
     props: {
       ...props,
@@ -482,61 +482,69 @@ it("offers retry without claiming settings were saved", async () => {
   wrapper.unmount();
 });
 
-it("requires confirmation to enable model failure recording but not to disable it", async () => {
-  const wrapper = mount(SettingsView, { props, attachTo: document.body });
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  const dialog = () => wrapper.get("dialog");
-  const click = (label: string) =>
-    dialog()
-      .findAll("button")
-      .find((button) => button.text().trim() === label)!
-      .trigger("click");
-  try {
-    expect(invoke).not.toHaveBeenCalledWith("model_failure_snapshot");
-    expect(wrapper.get(".settings-categories").text()).not.toContain(
-      "Model diagnostics",
-    );
-    await wrapper.setProps({ contentId: "ai" });
-    const control = () =>
-      wrapper.get<HTMLInputElement>('.model-diagnostics [role="switch"]');
-    await vi.waitFor(() => expect(control().element.disabled).toBe(false));
-    const scope = control().attributes("aria-describedby");
-    expect(wrapper.get(`#${scope}`).text()).toBe("On this device");
-    expect(invoke).toHaveBeenLastCalledWith("model_failure_snapshot");
-    expect(control().element.checked).toBe(false);
-    expect(wrapper.find("dialog").exists()).toBe(false);
-    expect(wrapper.text()).not.toContain("private information");
-
-    await control().setValue(true);
-    expect(control().element.checked).toBe(false);
-    const warning = dialog().get(`#${dialog().attributes("aria-describedby")}`);
-    expect(warning.text()).toContain("separate log file on this device");
-    expect(warning.text()).toContain("private information or secrets");
-    await click("Cancel");
-    expect(wrapper.find("dialog").exists()).toBe(false);
-    expect(invoke).toHaveBeenLastCalledWith("model_failure_snapshot");
-
-    await control().setValue(true);
-    await click("Enable recording");
-    await flushPromises();
-    expect(invoke).toHaveBeenLastCalledWith("model_failure_set", {
-      enabled: true,
+it.each([false, true])(
+  "confirms model failure recording in Diagnostics (mobile: %s)",
+  async (mobile) => {
+    const wrapper = mount(SettingsView, {
+      props: { ...props, mobile },
+      attachTo: document.body,
     });
-    expect(control().element.checked).toBe(true);
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    const dialog = () => wrapper.get("dialog");
+    const click = (label: string) =>
+      dialog()
+        .findAll("button")
+        .find((button) => button.text().trim() === label)!
+        .trigger("click");
+    try {
+      expect(invoke).not.toHaveBeenCalledWith("model_failure_snapshot");
+      expect(wrapper.get(".settings-categories").text()).not.toContain(
+        "Model diagnostics",
+      );
+      await wrapper.setProps({ contentId: "incidents" });
+      const control = () =>
+        wrapper.get<HTMLInputElement>('.model-diagnostics [role="switch"]');
+      await vi.waitFor(() => expect(control().element.disabled).toBe(false));
+      const scope = control().attributes("aria-describedby");
+      expect(wrapper.get(`#${scope}`).text()).toBe("On this device");
+      expect(invoke).toHaveBeenLastCalledWith("model_failure_snapshot");
+      expect(control().element.checked).toBe(false);
+      expect(wrapper.find("dialog").exists()).toBe(false);
+      expect(wrapper.text()).not.toContain("private information");
 
-    await control().setValue(false);
-    await flushPromises();
-    expect(invoke).toHaveBeenLastCalledWith("model_failure_set", {
-      enabled: false,
-    });
-    expect(wrapper.find("dialog").exists()).toBe(false);
-    expect(control().element.checked).toBe(false);
-  } finally {
-    wrapper.unmount();
-  }
-});
+      await control().setValue(true);
+      expect(control().element.checked).toBe(false);
+      const warning = dialog().get(
+        `#${dialog().attributes("aria-describedby")}`,
+      );
+      expect(warning.text()).toContain("separate log file on this device");
+      expect(warning.text()).toContain("private information or secrets");
+      await click("Cancel");
+      expect(wrapper.find("dialog").exists()).toBe(false);
+      expect(invoke).toHaveBeenLastCalledWith("model_failure_snapshot");
+
+      await control().setValue(true);
+      await click("Enable recording");
+      await flushPromises();
+      expect(invoke).toHaveBeenLastCalledWith("model_failure_set", {
+        enabled: true,
+      });
+      expect(control().element.checked).toBe(true);
+
+      await control().setValue(false);
+      await flushPromises();
+      expect(invoke).toHaveBeenLastCalledWith("model_failure_set", {
+        enabled: false,
+      });
+      expect(wrapper.find("dialog").exists()).toBe(false);
+      expect(control().element.checked).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  },
+);
 
 it("keeps the analytics choice when saving fails and applies a successful retry", async () => {
   const wrapper = mount(SettingsView, { props, attachTo: document.body });

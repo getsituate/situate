@@ -129,7 +129,7 @@
   "settings.modelDiagnostics.scope": "Auf diesem Gerät",
   "settings.modelDiagnostics.capture": "Fehlgeschlagene Modellantworten aufzeichnen",
   "settings.modelDiagnostics.confirmTitle": "Aufzeichnung einschalten?",
-  "settings.modelDiagnostics.warning": "Situate speichert fehlgeschlagene Modellantworten in einer separaten Logdatei auf diesem Gerät. Darin können private Informationen oder Zugangsdaten stehen, die das Modell ausgegeben hat. Situate verschickt die Datei nicht automatisch.",
+  "settings.modelDiagnostics.warning": "Situate speichert die letzte fehlgeschlagene Modellantwort in einer separaten Logdatei auf diesem Gerät. Sie kann private Informationen oder Zugangsdaten enthalten. Fehlerberichte enthalten erkannte Fehlercodes des Anbieters auch bei ausgeschalteter Aufzeichnung. Die Logdatei wird nie mitgesendet.",
   "settings.modelDiagnostics.enable": "Aufzeichnung einschalten",
   "settings.modelDiagnostics.error": "Auf die Einstellung zur Aufzeichnung konnte nicht zugegriffen werden. Versuche es erneut.",
   "settings.privacy.title": "Datenschutz",

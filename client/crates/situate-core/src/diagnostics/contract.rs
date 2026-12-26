@@ -97,6 +97,14 @@ pub(super) fn catalog() -> &'static Value {
     CATALOG.get_or_init(|| serde_json::from_str(CONTRACT).unwrap_or(Value::Null))
 }
 
+pub fn provider_code(code: &str) -> Option<&'static str> {
+    catalog()["attributes"]["provider_code"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|known| *known == code)
+}
+
 impl EventInput {
     pub fn from_json(bytes: &[u8]) -> Option<Self> {
         if bytes.len() > MAX_EVENT_BYTES {

@@ -91,6 +91,18 @@
       "diagnostics",
       "preferences"
     ],
+    "provider_code": [
+      "context_length_exceeded",
+      "insufficient_quota",
+      "invalid_api_key",
+      "invalid_request_error",
+      "model_not_found",
+      "overloaded_error",
+      "rate_limit_error",
+      "rate_limit_exceeded",
+      "server_error",
+      "usage_limit_reached"
+    ],
     "error_code": [
       "unknown",
       "resize_observer_deferred",
@@ -110,6 +122,9 @@
       "contention",
       "http_status",
       "response_too_large",
+      "provider_rejected",
+      "incomplete_stream",
+      "token_refresh_failed",
       "response_invalid",
       "client_mismatch",
       "subject_mismatch",
@@ -314,6 +329,7 @@
       "callback_wait",
       "callback_received",
       "token_exchange",
+      "token_refresh",
       "token_received",
       "identity_keys",
       "identity_verify",
