@@ -417,6 +417,9 @@ fn refresh_catalog(
                 connection,
                 token.clone(),
             ))?;
+        } else {
+            // A second iOS workspace write claim waits for the first one to end.
+            drop(storage);
         }
         with_authorization_session(app, window, session, |location| {
             let storage = unrecovered_storage(app, location)?;

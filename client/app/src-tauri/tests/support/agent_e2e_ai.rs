@@ -46,7 +46,11 @@ pub(crate) fn configure(
             catalog: Some(discovery::Catalog {
                 source: discovery::Source::Provider,
                 models: vec![model_id.into(), "gpt-4.1".into()],
-                checked_at: Some(discovery::unix_seconds()),
+                checked_at: Some(if cfg!(target_os = "ios") {
+                    0
+                } else {
+                    discovery::unix_seconds()
+                }),
                 ..Default::default()
             }),
             config: config.clone(),

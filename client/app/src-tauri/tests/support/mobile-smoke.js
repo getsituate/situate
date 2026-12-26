@@ -335,6 +335,15 @@
         },
       });
       assert(admitted.actionId, "admission-identity");
+      await progress("model-refresh");
+      await wait(async () => {
+        const status = await invoke("ai_status", { scope });
+        return (
+          status.available &&
+          status.selectedModel === "gpt-4.1-mini" &&
+          status.catalog.models.includes("gpt-4o-mini")
+        );
+      }, "automatic-model-refresh");
     }
     if (info.shellWorker && info.phase === "exercise") {
       await progress("shell-background");
