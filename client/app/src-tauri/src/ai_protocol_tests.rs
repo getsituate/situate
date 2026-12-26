@@ -1037,6 +1037,30 @@ fn non_consuming_finalization_matches_finish_on_success_including_eof_frames() {
 }
 
 #[test]
+fn failed_streams_recognize_only_fixed_provider_codes() {
+    let api = "openai-responses";
+    for (event, code) in [
+        (
+            json!({"type":"response.failed","response":{"error":{"code":"usage_limit_reached","message":"private"}}}),
+            Some("usage_limit_reached"),
+        ),
+        (
+            json!({"type":"error","code":"rate_limit_exceeded"}),
+            Some("rate_limit_exceeded"),
+        ),
+        (
+            json!({"type":"error","error":{"code":"private_code","message":"server_error"}}),
+            None,
+        ),
+    ] {
+        let mut parser = Assembler::new(api, model(api), 1).unwrap();
+        assert_eq!(parser.push(&encoded(&[event])).unwrap_err(), REJECTED);
+        assert_eq!(parser.provider_code, code);
+        assert!(!parser.partial().to_string().contains("private"));
+    }
+}
+
+#[test]
 fn responses_failed_and_cancelled_terminals_are_safe_errors_not_success() {
     let api = "openai-responses";
     for event in [

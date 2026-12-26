@@ -34,10 +34,11 @@ die Frist bis Freitag.
 
 Notiere die Fehlermeldung, den Zeitpunkt, deine Situate-Version, den Anbieter und das Modell. Gib auch an, ob eine kurze Frage ebenfalls fehlgeschlagen ist. Du musst den Inhalt deines Chats nicht weitergeben, um das Problem zu melden.
 
-Auf dem Mac kannst du fehlgeschlagene Modellantworten aufzeichnen, wenn du mehr Details brauchst. Das Protokoll bleibt auf deinem Mac und kann private Informationen oder Zugangsdaten enthalten. Situate verschickt es nicht automatisch.
+Unter *Einstellungen* → *Diagnose* → *Fehler melden* → *Diagnosedaten prüfen* siehst du, was der Bericht enthält. Erkannte Fehlercodes des Anbieters sind auch ohne Aufzeichnung enthalten.
 
-. Öffne *Einstellungen* → *KI & Modelle* → *Fehlerbehebung*.
+Wenn du die Antwort selbst brauchst, kannst du sie auf diesem Gerät aufzeichnen. Die Logdatei kann private Informationen oder Zugangsdaten enthalten. Situate hängt sie nie an einen Fehlerbericht an.
+
+. Öffne *Einstellungen* → *Diagnose* → *Fehlerbehebung*.
 . Aktiviere *Fehlgeschlagene Modellantworten aufzeichnen* und wähle *Aufzeichnung einschalten*.
-. Versuche, den Fehler mit einer Anfrage zu reproduzieren, die nichts ändert. Schalte die Aufzeichnung danach wieder aus.
-
-Prüfe das Protokoll, bevor du Auszüge daraus weitergibst.
+. Versuche, den Fehler mit einer Anfrage zu reproduzieren, die nichts ändert.
+. Schalte die Aufzeichnung danach wieder aus. Die letzte Datei bleibt auf diesem Gerät.

@@ -9,7 +9,7 @@ pub use collector::{
 };
 pub use contract::{
     BoundContext, CONTRACT, EventInput, HostIdentity, Level, MAX_BATCH_BYTES, MAX_EVENT_BYTES,
-    MAX_SAFE_INTEGER, OperationContext, Origin, Record, valid_uuid,
+    MAX_SAFE_INTEGER, OperationContext, Origin, Record, provider_code, valid_uuid,
 };
 pub use incidents::{Incident, IncidentHistory, IncidentReader, ReportLog};
 pub use storage::{FileDestination, SEGMENT_BYTES, TOTAL_BYTES, load_or_create_device_id};

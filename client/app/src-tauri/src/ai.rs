@@ -2002,6 +2002,30 @@ fn model_client() -> Result<reqwest::Client, String> {
 
 type ModelRequest = (Connection, String, String, String, HashMap<String, String>);
 
+async fn rejection_code(mut response: reqwest::Response) -> Option<&'static str> {
+    const LIMIT: usize = 16 * 1024;
+    if response
+        .content_length()
+        .is_some_and(|size| size > LIMIT as u64)
+    {
+        return None;
+    }
+    // A provider can send error headers and then stall. Never wait for the full stream timeout.
+    tokio::time::timeout(Duration::from_millis(250), async {
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > LIMIT - body.len() {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        crate::ai_protocol::provider_error_code(&serde_json::from_slice(&body).ok()?)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn send(
     (connection, api, url, body, headers): ModelRequest,
     token: CancellationToken,
@@ -2045,11 +2069,19 @@ async fn send(
         let status = response.status();
         status_code = Some(status.as_u16());
         last_activity = Instant::now();
-        if matches!(status.as_u16(), 401 | 403) {
-            return Err(REJECTED.into());
-        }
         if !status.is_success() {
-            return Err("native.ai.request.rejected".into());
+            if let Some(diagnostic) = diagnostic
+                && (status.is_client_error() || status.is_server_error())
+                && let Some(code) = rejection_code(response).await
+            {
+                diagnostic.provider_failure(code);
+            }
+            return Err(if matches!(status.as_u16(), 401 | 403) {
+                REJECTED
+            } else {
+                "native.ai.request.rejected"
+            }
+            .into());
         }
         stage = "response_body";
         if let Some(diagnostic) = diagnostic {
@@ -2098,10 +2130,23 @@ pub(crate) fn model_error_code(error: &str) -> &'static str {
         | "native.ai.request.responseTimeout"
         | "native.ai.response.idleTimeout" => "timeout",
         "native.ai.request.rejected" => "http_status",
+        "native.ai.protocol.providerRejected" => "provider_rejected",
+        "native.ai.protocol.incompleteStream" => "incomplete_stream",
+        "native.ai.protocol.invalidData" => "invalid_response",
+        "native.ai.response.interrupted" => "interrupted",
+        "native.ai.login.failed" => "token_refresh_failed",
+        "native.ai.access.keyStorage"
+        | "native.ai.access.required"
+        | "native.ai.access.invalidReconnect" => "credential_unavailable",
         "native.ai.access.rejected" => "permission_denied",
         "native.ai.response.tooLarge" => "response_too_large",
         "native.ai.response.stopped" | "native.ai.response.stoppedBilling" => "cancelled",
-        _ => "transport",
+        _ if error.starts_with("native.ai.request.")
+            || error.starts_with("native.ai.response.") =>
+        {
+            "transport"
+        }
+        _ => "unknown",
     }
 }
 

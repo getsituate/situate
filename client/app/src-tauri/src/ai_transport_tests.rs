@@ -197,6 +197,72 @@ async fn broken_streams_are_not_user_cancellation_or_timeouts() {
 }
 
 #[tokio::test]
+async fn model_errors_reach_reports_without_recording_provider_responses() {
+    use crate::{diagnostics::OperationKind, openai_oauth::diagnostic_tests::Capture};
+    use situate_core::diagnostics::{Destination, FileDestination, ReportLog};
+
+    for (code, expected) in [
+        ("insufficient_quota", "insufficient_quota"),
+        ("private_code", "http_status"),
+    ] {
+        let capture = Capture::new();
+        let operation = capture.operation_kind(OperationKind::Model(RequestKind::Main), None);
+        let fixture = StreamFixture::with_diagnostic(Some(operation)).await;
+        let body =
+            serde_json::json!({"error":{"code":code,"message":"private text: invalid_api_key"}})
+                .to_string();
+        fixture.commands.send(format!(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()
+        ).into_bytes()).unwrap();
+        assert_eq!(
+            fixture.close().await.unwrap_err(),
+            "native.ai.request.rejected"
+        );
+
+        let records = capture.records();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("logs");
+        let mut writer = FileDestination::open(&dir).unwrap();
+        for record in &records {
+            writer.write(format!("{record}\n").as_bytes()).unwrap();
+        }
+        drop(writer);
+        let report = serde_json::to_value(ReportLog::read(&dir).unwrap()).unwrap();
+        assert_eq!(report["events"][0]["event"], "operation.finished");
+        assert_eq!(report["events"][0]["code"], expected);
+        assert_eq!(report["events"][1]["httpStatus"], 429);
+        for private in ["private", "invalid_api_key", "test-secret"] {
+            assert!(!report.to_string().contains(private));
+            assert!(!serde_json::to_string(&records).unwrap().contains(private));
+        }
+    }
+}
+
+#[tokio::test]
+async fn incomplete_or_oversized_errors_keep_the_original_rejection() {
+    use crate::{diagnostics::OperationKind, openai_oauth::diagnostic_tests::Capture};
+    for length in ["", "Content-Length: 65536\r\n"] {
+        let capture = Capture::new();
+        let operation = capture.operation_kind(OperationKind::Model(RequestKind::Main), None);
+        let fixture = StreamFixture::with_diagnostic(Some(operation)).await;
+        fixture.commands.send(format!(
+            "HTTP/1.1 401 Unauthorized\r\n{length}Content-Type: application/json\r\n\r\n{{\"code\":\"invalid_api_key\"}}"
+        ).into_bytes()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), fixture.request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap_err(), REJECTED);
+        drop(fixture.commands);
+        fixture.server.await.unwrap();
+        let records = capture.records();
+        let failed = &records.last().unwrap()["attributes"];
+        assert_eq!(failed["error_code"], "permission_denied");
+        assert!(failed.get("provider_code").is_none());
+    }
+}
+
+#[tokio::test]
 async fn model_diagnostics_preserve_failure_phase_and_counts_without_content() {
     use crate::diagnostics::OperationKind;
     use crate::openai_oauth::diagnostic_tests::Capture;

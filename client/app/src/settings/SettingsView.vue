@@ -42,7 +42,6 @@ import { updates, updateReady } from "../updates/runtime";
 import UpdateSettings from "../updates/UpdateSettings.vue";
 import AboutSituate from "../updates/AboutSituate.vue";
 import AnalyticsSettings from "../analytics/AnalyticsSettings.vue";
-import ModelDiagnosticsSettings from "./ModelDiagnosticsSettings.vue";
 import DiagnosticsSettings from "./DiagnosticsSettings.vue";
 import {
   createIncidentHistory,
@@ -176,7 +175,7 @@ type SettingsPage = keyof typeof headings.value;
 const legacyPage = computed(() => {
   const value = props.presentation;
   if (!value || typeof value !== "object" || !("page" in value)) return;
-  return value.page === "diagnostics" && !props.mobile ? "ai" : value.page;
+  return value.page === "diagnostics" ? "incidents" : value.page;
 });
 const selectedPage = computed(() => {
   const requested = props.contentId ?? legacyPage.value;
@@ -695,9 +694,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :workspace-scope="workspaceScope"
             @saved="emit('ai-settings-saved', $event)"
             @connect="emit('connect')"
-          >
-            <ModelDiagnosticsSettings v-if="page === 'ai' && !mobile" />
-          </AiSettings>
+          />
           <DiagnosticsSettings
             v-if="page === 'incidents'"
             :history="incidentHistory"

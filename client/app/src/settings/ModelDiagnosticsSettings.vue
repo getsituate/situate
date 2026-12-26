@@ -117,6 +117,7 @@ function change(event: Event): void {
 
 <style scoped>
 .model-diagnostics {
+  margin-top: var(--situate-space-5);
   border-top: 1px solid var(--situate-line);
   padding-top: var(--situate-space-5);
 }

@@ -218,6 +218,38 @@ fn failure(records: &[Value], stage: &str, reason: &str) {
 }
 
 #[tokio::test]
+async fn model_refresh_records_http_failure_without_tokens_or_body() {
+    let capture = Capture::new();
+    let trace = capture.operation_kind(OperationKind::Model(crate::ai::RequestKind::Main), None);
+    let old = credential(
+        &tokens(),
+        "private-client".into(),
+        "private-subject".into(),
+        now(),
+    )
+    .unwrap();
+    let (endpoint, task) = server(400, "private-response".into()).await;
+    let result = refresh_at(&endpoint, &old, &CancellationToken::new(), Some(&trace)).await;
+    task.await.unwrap();
+    assert_eq!(result.err().as_deref(), Some(ERROR));
+    trace.model_result(&Err(ERROR.into()));
+    let records = capture.records();
+    failure(&records, "token_refresh", "http_status");
+    assert!(
+        records
+            .iter()
+            .any(|r| r["attributes"]["http_status"] == 400)
+    );
+    assert_eq!(
+        records.last().unwrap()["attributes"]["error_code"],
+        "token_refresh_failed"
+    );
+    let serialized = serde_json::to_string(&records).unwrap();
+    assert!(!serialized.contains("private-"));
+    assert!(!serialized.contains("synthetic-"));
+}
+
+#[tokio::test]
 async fn exchange_records_correlated_stages_and_status_without_credentials_or_payloads() {
     let capture = Capture::new();
     let trace = capture.operation(Some(OperationContext {

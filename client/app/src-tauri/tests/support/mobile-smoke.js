@@ -995,6 +995,11 @@
       return incidents.find(({ source }) => source === "script");
     };
     if (info.phase === "exercise") {
+      assert(
+        !(await invoke("model_failure_snapshot")),
+        "capture-off-by-default",
+      );
+      await invoke("model_failure_set", { enabled: true });
       const previous = (await scriptIncident())?.latestOccurrenceId;
       window.dispatchEvent(
         new ErrorEvent("error", { error: new Error("Synthetic failure") }),
@@ -1013,6 +1018,9 @@
       await invoke("smoke_unavailable_restore");
     } else {
       assert(await scriptIncident(), "retained-script-incident");
+      assert(await invoke("model_failure_snapshot"), "retained-model-capture");
+      await invoke("model_failure_set", { enabled: false });
+      assert(!(await invoke("model_failure_snapshot")), "capture-disabled");
     }
     await progress("verify");
     window.nativeIOSCloseTrace?.stop();

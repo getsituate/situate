@@ -598,6 +598,7 @@ struct Slot {
 }
 
 pub(crate) struct Assembler {
+    pub(crate) provider_code: Option<&'static str>,
     protocol: Protocol,
     model: Value,
     timestamp: u64,
@@ -613,6 +614,18 @@ pub(crate) struct Assembler {
     error: Option<String>,
 }
 
+pub(crate) fn provider_error_code(frame: &Value) -> Option<&'static str> {
+    [
+        &frame["response"]["error"]["code"],
+        &frame["error"]["code"],
+        &frame["code"],
+        &frame["error"]["type"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find_map(situate_core::diagnostics::provider_code)
+}
+
 impl Assembler {
     pub(crate) fn new(api: &str, model: Value, timestamp: u64) -> Result<Self, String> {
         let protocol = Protocol::parse(api)?;
@@ -620,6 +633,7 @@ impl Assembler {
             return Err(INVALID.into());
         }
         Ok(Self {
+            provider_code: None,
             protocol,
             model,
             timestamp,
@@ -846,6 +860,7 @@ impl Assembler {
                 Some("response.failed" | "response.error")
             )
         {
+            self.provider_code = provider_error_code(&frame);
             return Err(REJECTED.into());
         }
         match self.protocol {
@@ -1031,6 +1046,7 @@ impl Assembler {
                         Some("failed" | "cancelled" | "queued" | "in_progress")
                     )
                 {
+                    self.provider_code = provider_error_code(frame);
                     return Err(REJECTED.into());
                 }
                 if let Some(output) = response["output"].as_array() {

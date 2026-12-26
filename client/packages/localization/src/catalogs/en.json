@@ -129,7 +129,7 @@
   "settings.modelDiagnostics.scope": "On this device",
   "settings.modelDiagnostics.capture": "Record failed model responses",
   "settings.modelDiagnostics.confirmTitle": "Enable recording?",
-  "settings.modelDiagnostics.warning": "Situate saves failed model responses in a separate log file on this device. The file may contain private information or secrets included in the model’s response. Situate does not send it automatically.",
+  "settings.modelDiagnostics.warning": "Situate saves the latest failed model response in a separate log file on this device. It may contain private information or secrets. Bug reports include recognized provider error codes even when recording is off. They never include the log file.",
   "settings.modelDiagnostics.enable": "Enable recording",
   "settings.modelDiagnostics.error": "Could not access the recording setting. Try again.",
   "settings.privacy.title": "Privacy",

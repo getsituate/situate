@@ -416,6 +416,7 @@ fn refresh_catalog(
                 storage,
                 connection,
                 token.clone(),
+                None,
             ))?;
         }
         with_authorization_session(app, window, session, |location| {

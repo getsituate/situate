@@ -325,7 +325,10 @@ impl StoredRecord {
             action: self.attr("action").map(str::to_owned),
             component: self.attr("component").map(str::to_owned),
             outcome: self.attr("outcome").map(str::to_owned),
-            code: self.attr("error_code").map(str::to_owned),
+            code: self
+                .attr("provider_code")
+                .or_else(|| self.attr("error_code"))
+                .map(str::to_owned),
             error_type: self.attr("error_type").map(str::to_owned),
             script_line: self
                 .input

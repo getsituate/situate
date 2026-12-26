@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "model-failure-diagnostics",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "model-failure-diagnostics",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Diagnose failed AI responses",
+          "paragraphs": [
+            "Bug reports now include recognized AI provider error codes by default. To record failed model responses locally, go to Settings → Diagnostics."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "model-failure-diagnostics",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Fehler bei KI-Antworten untersuchen",
+          "paragraphs": [
+            "Fehlerberichte enthalten jetzt standardmäßig erkannte Fehlercodes des KI-Anbieters. Die lokale Aufzeichnung fehlgeschlagener Modellantworten findest du unter „Einstellungen“ → „Diagnose“."
+          ]
+        }
+      ]
+    }
+  }
+}

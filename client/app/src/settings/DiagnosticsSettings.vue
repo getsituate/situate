@@ -13,6 +13,7 @@ import type {
   IncidentHistory,
 } from "../diagnostics/incidents";
 import DiagnosticReport from "./DiagnosticReport.vue";
+import ModelDiagnosticsSettings from "./ModelDiagnosticsSettings.vue";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import ReportDraftDialog from "../errors/ReportDraftDialog.vue";
 import { prepareProblemReport } from "../errors/report";
@@ -283,6 +284,7 @@ async function closeReport() {
     >
       {{ t("diagnostics.openLogFolder") }}
     </SituateButton>
+    <ModelDiagnosticsSettings />
     <ErrorDialog
       v-if="error"
       :open="true"

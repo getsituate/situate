@@ -6,6 +6,10 @@ import {
 } from "../diagnostics/incidents";
 import DiagnosticsSettings from "./DiagnosticsSettings.vue";
 
+vi.mock("./ModelDiagnosticsSettings.vue", () => ({
+  default: { render: () => null },
+}));
+
 const { invoke, isTauri } = vi.hoisted(() => ({
   invoke: vi.fn(),
   isTauri: vi.fn(),

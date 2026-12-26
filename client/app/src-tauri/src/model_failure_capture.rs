@@ -43,13 +43,17 @@ impl Capture {
 }
 
 fn directory(app: &tauri::AppHandle) -> Result<PathBuf, &'static str> {
-    if !cfg!(target_os = "macos") {
-        return Err(ERROR);
-    }
-    app.path()
-        .app_data_dir()
-        .map(|p| p.join("model-failure-capture"))
-        .map_err(|_| ERROR)
+    // Use the backup-excluded iOS directory without calling the mobile plugin on a model request.
+    #[cfg(target_os = "ios")]
+    let root = app
+        .state::<crate::diagnostics::Diagnostics>()
+        .device_directory
+        .get()
+        .cloned()
+        .ok_or(ERROR)?;
+    #[cfg(not(target_os = "ios"))]
+    let root = app.path().app_local_data_dir().map_err(|_| ERROR)?;
+    Ok(root.join("model-failure-capture"))
 }
 
 fn remove(path: &Path) -> io::Result<()> {
@@ -108,18 +112,44 @@ impl ModelFailureCapture {
 }
 
 #[tauri::command]
-pub(crate) fn model_failure_snapshot(app: tauri::AppHandle) -> Result<bool, &'static str> {
-    directory(&app)?
-        .join(ENABLED)
-        .try_exists()
-        .map_err(|_| ERROR)
+pub(crate) async fn model_failure_snapshot(
+    window: tauri::WebviewWindow,
+) -> Result<bool, &'static str> {
+    crate::recovery::local_window(&window).map_err(|_| ERROR)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = window.app_handle();
+        #[cfg(target_os = "ios")]
+        if app
+            .state::<crate::diagnostics::Diagnostics>()
+            .device_directory
+            .get()
+            .is_none()
+        {
+            crate::diagnostics::directories(app).map_err(|_| ERROR)?;
+        }
+        directory(app)?
+            .join(ENABLED)
+            .try_exists()
+            .map_err(|_| ERROR)
+    })
+    .await
+    .map_err(|_| ERROR)?
 }
 
 #[tauri::command]
-pub(crate) fn model_failure_set(app: tauri::AppHandle, enabled: bool) -> Result<(), &'static str> {
-    app.state::<ModelFailureCapture>()
-        .set(&directory(&app)?, enabled)
-        .map_err(|_| ERROR)
+pub(crate) async fn model_failure_set(
+    window: tauri::WebviewWindow,
+    enabled: bool,
+) -> Result<(), &'static str> {
+    crate::recovery::local_window(&window).map_err(|_| ERROR)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = window.app_handle();
+        app.state::<ModelFailureCapture>()
+            .set(&directory(app)?, enabled)
+            .map_err(|_| ERROR)
+    })
+    .await
+    .map_err(|_| ERROR)?
 }
 
 #[cfg(test)]
