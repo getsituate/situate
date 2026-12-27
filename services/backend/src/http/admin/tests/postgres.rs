@@ -88,8 +88,9 @@ fn readiness_detects_loss_of_only_the_enabled_portal_connection() {
     assert_eq!(readiness(&enabled), StatusCode::OK);
     {
         let _busy = reader.blocking_lock();
-        assert_eq!(readiness(&enabled), StatusCode::OK);
+        assert_eq!(readiness(&enabled), StatusCode::SERVICE_UNAVAILABLE);
     }
+    assert_eq!(readiness(&enabled), StatusCode::OK);
     let terminated: bool = database::connect(db.url())
         .query_one(
             "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity

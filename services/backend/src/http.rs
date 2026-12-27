@@ -375,13 +375,8 @@ async fn ready<M: Send + 'static>(
         })
     }
     blocking(state.clone(), |account| check(&mut account.store)).await?;
-    for reader in &state.readers {
+    for reader in state.readers.iter().chain(portal.iter()) {
         worker(reader.clone().lock_owned().await, check).await?;
-    }
-    if let Some(reader) = portal
-        && let Ok(reader) = reader.try_lock_owned()
-    {
-        worker(reader, check).await?;
     }
     Ok(StatusCode::OK)
 }
