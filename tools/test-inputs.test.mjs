@@ -10,6 +10,28 @@ import { root, sourceFiles, suiteInventory } from "./test.mjs";
 
 const affected = (id, ...files) => suiteAffectedFiles({ id }, files);
 
+test("the desktop context install checks all workspace manifests but not their sources", () => {
+  const manifests = [
+    "package.json",
+    "client/package.json",
+    "client/package-lock.json",
+    "client/app/package.json",
+    "client/admin/package.json",
+    "client/workshop/package.json",
+    "client/packages/ui/package.json",
+    "client/packages/localization/package.json",
+  ];
+  assert.deepEqual(
+    affected(
+      "client-docker-context",
+      ...manifests,
+      "client/workshop/src/App.vue",
+      "client/packages/ui/src/index.ts",
+    ),
+    manifests,
+  );
+});
+
 test("coverage selects the Vue workspace that owns each source", () => {
   const app = "client/app/src/App.vue";
   const portal = "client/admin/src/App.vue";

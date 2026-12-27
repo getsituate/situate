@@ -492,6 +492,13 @@ export function suiteAffectedFiles(suite, files) {
         rule(file)
       );
     if (shared.test(file)) return id !== "root-audit";
+    if (
+      id === "client-docker-context" &&
+      /^client\/(?:admin|workshop|packages\/(?:ui|localization))\/package\.json$/.test(
+        file,
+      )
+    )
+      return true;
     if (workshopConfig.test(file))
       return (
         id.startsWith("workshop-") ||
@@ -524,8 +531,6 @@ export function suiteAffectedFiles(suite, files) {
             file,
           ))
       );
-    if (file === "client/admin/package.json" && id === "client-docker-context")
-      return true;
     if (appConfig.test(file))
       return id.startsWith("client-") || id === "runner-unit";
     if (/^requirements\/(package(?:-lock)?\.json|[^/]*config[^/]*)$/.test(file))
