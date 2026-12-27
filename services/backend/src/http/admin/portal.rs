@@ -14,7 +14,14 @@ use tokio::sync::Mutex;
 
 use crate::http::{HttpResult, json_body, worker};
 
-type Reader = Arc<Mutex<Store>>;
+pub(in crate::http) type Reader = Arc<Mutex<Store>>;
+
+#[derive(Clone)]
+pub(in crate::http) struct Portal {
+    pub reader: Reader,
+    pub(super) router: Router,
+}
+
 type Input<T> = Result<Json<T>, JsonRejection>;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
@@ -32,21 +39,25 @@ pub(super) async fn headers(response: Response) -> impl IntoResponse {
     )
 }
 
-pub(in crate::http) fn open(store: &Store, url: &str) -> io::Result<Router> {
+pub(in crate::http) fn open(store: &Store, url: &str) -> io::Result<Portal> {
     let files = assets(Path::new("/usr/share/situate-admin"))?;
-    Ok(data(store, url)?.merge(files))
+    let mut portal = data(store, url)?;
+    portal.router = portal.router.merge(files);
+    Ok(portal)
 }
 
-pub(in crate::http) fn data(store: &Store, url: &str) -> io::Result<Router> {
+pub(in crate::http) fn data(store: &Store, url: &str) -> io::Result<Portal> {
     let reader = store
         .open_record_reader(url)
         .map_err(|error| io::Error::other(error.diagnostic_code()))?;
-    Ok(Router::new()
+    let reader = Arc::new(Mutex::new(reader));
+    let router = Router::new()
         .route("/api/reports", post(reports))
         .route("/api/report", post(report))
         .route("/api/accounts", post(accounts))
         .route("/api/account", post(account))
-        .with_state(Arc::new(Mutex::new(reader))))
+        .with_state(reader.clone());
+    Ok(Portal { reader, router })
 }
 
 #[derive(Deserialize)]

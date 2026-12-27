@@ -180,7 +180,7 @@ enum Routes {
     LocalAdmin {
         token: Arc<str>,
         key: [u8; 32],
-        portal: Router,
+        portal: admin::Portal,
     },
 }
 
@@ -301,6 +301,13 @@ fn account_router<M: MailDelivery + Send + 'static>(
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ));
+    let portal_reader = match &routes {
+        Some(Routes::Hosted { admin, .. }) => {
+            admin.as_ref().map(|config| config.portal.reader.clone())
+        }
+        Some(Routes::LocalAdmin { portal, .. }) => Some(portal.reader.clone()),
+        None => None,
+    };
     let mut router = Router::new()
         .route("/healthz", get(|| async { StatusCode::OK }))
         .route(
@@ -310,7 +317,7 @@ fn account_router<M: MailDelivery + Send + 'static>(
                 Duration::from_secs(2),
             )),
         )
-        .with_state(state.clone())
+        .with_state((state.clone(), portal_reader))
         .merge(account);
     match routes {
         Some(Routes::Hosted { ingress, admin }) => {
@@ -358,7 +365,9 @@ async fn submit_report<M: Send + 'static>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn ready<M: Send + 'static>(State(state): State<AccountState<M>>) -> HttpResult<StatusCode> {
+async fn ready<M: Send + 'static>(
+    State((state, portal)): State<(AccountState<M>, Option<admin::Reader>)>,
+) -> HttpResult<StatusCode> {
     fn check(store: &mut Store) -> HttpResult<()> {
         store.check_connection().map_err(|error| {
             request_log::reason(error.diagnostic_code());
@@ -368,6 +377,11 @@ async fn ready<M: Send + 'static>(State(state): State<AccountState<M>>) -> HttpR
     blocking(state.clone(), |account| check(&mut account.store)).await?;
     for reader in &state.readers {
         worker(reader.clone().lock_owned().await, check).await?;
+    }
+    if let Some(reader) = portal
+        && let Ok(reader) = reader.try_lock_owned()
+    {
+        worker(reader, check).await?;
     }
     Ok(StatusCode::OK)
 }

@@ -56,6 +56,53 @@ fn account(db: &database::TestDatabase) -> AccountState<Inbox> {
     .unwrap()
 }
 
+#[test]
+fn readiness_detects_loss_of_only_the_enabled_portal_connection() {
+    let db = database::TestDatabase::new();
+    let state = account(&db);
+    let portal = data(
+        &state.account.blocking_lock().store,
+        &format!("{}&application_name=test_portal", db.url()),
+    )
+    .unwrap();
+    let reader = portal.reader.clone();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let enabled = runtime.block_on(async {
+        account_router(
+            state.clone(),
+            Some(Routes::LocalAdmin {
+                token: "test".into(),
+                key: [42; 32],
+                portal,
+            }),
+        )
+    });
+    let disabled = account_router(state.clone(), None);
+    let readiness = |app: &Router| {
+        let request = Request::get("/readyz").body(Body::empty()).unwrap();
+        runtime
+            .block_on(app.clone().oneshot(request))
+            .unwrap()
+            .status()
+    };
+    assert_eq!(readiness(&enabled), StatusCode::OK);
+    {
+        let _busy = reader.blocking_lock();
+        assert_eq!(readiness(&enabled), StatusCode::OK);
+    }
+    let terminated: bool = database::connect(db.url())
+        .query_one(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+             WHERE datname = current_database() AND application_name = 'test_portal'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!(terminated);
+    assert_eq!(readiness(&disabled), StatusCode::OK);
+    assert_eq!(readiness(&enabled), StatusCode::SERVICE_UNAVAILABLE);
+}
+
 async fn send(state: &AccountState<Inbox>, success: bool) -> (Admin, String, String) {
     let (app, admin, queue) = fixture(RIGHTS);
     let (started, delivery) = oneshot::channel();

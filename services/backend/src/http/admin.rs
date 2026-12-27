@@ -35,11 +35,11 @@ pub(super) struct Config<M> {
     pub email: String,
     pub key: [u8; 32],
     pub mail: M,
-    pub portal: Router,
+    pub portal: Portal,
 }
 
 pub(super) const LOCAL_EMAIL: &str = "admin@support.test";
-pub(super) use portal::{data, open};
+pub(super) use portal::{Portal, Reader, data, open};
 
 #[derive(Clone)]
 struct Admin {
@@ -75,7 +75,7 @@ pub(super) fn routes<M: MailDelivery + Send + 'static>(
     };
     let (admin, receiver) = Admin::new(staff, config.key);
     tokio::spawn(dispatch(account, config.mail, admin.auth.clone(), receiver));
-    secure(admin, config.portal, local_token)
+    secure(admin, config.portal.router, local_token)
 }
 
 // Keep the receiver independent of request cancellation. Only budget reservation needs the writer.
