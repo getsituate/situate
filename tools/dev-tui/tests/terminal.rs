@@ -1563,9 +1563,42 @@ while :; do sleep 0.1; done"#,
 }
 
 #[test]
+fn smtp_reset_waits_for_client_setup_and_does_not_run_on_cancellation() {
+    let mut console = Console::spawn_configured(true, true, true);
+    let service = sync_fixture(&console);
+    fs::remove_dir_all(console.root.path().join("client/node_modules")).unwrap();
+    fs::write(console.root.path().join("hold-setup"), "").unwrap();
+    console.keys(b"B");
+    console.wait_for(|s| s.text().contains("Permanently delete"));
+    console.keys(b"y");
+    console.wait_for(|s| s.text().contains("Client dependencies are missing"));
+    console.keys(b"y");
+    console.wait_for(|s| s.file("setup.started"));
+    console.keys(b"s");
+    console.wait_for(|s| s.text().contains("Reset backend DB · Stopped"));
+    assert!(!service.join("args").exists());
+    console.keys(b"q");
+    console.finish();
+}
+
+#[test]
 fn smtp_skips_the_portal_and_desktop_setup_drops_a_stopped_endpoint() {
     let mut console = Console::spawn_configured(true, true, true);
     let service = sync_fixture(&console);
+    fs::remove_dir_all(console.root.path().join("client/node_modules")).unwrap();
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.text().contains("Client dependencies are missing"));
+    assert!(!service.join("args").exists());
+    console.keys(b"y");
+    console.wait_for(|s| {
+        s.text().contains("API: https://127.0.0.1:41231")
+            && s.text().contains("Admin portal disabled")
+    });
+    assert!(console.file("setup.started"));
+    assert!(!console.file("admin.pid"));
+    assert!(!console.file("browser.opened"));
+
     let root = console.root.path();
     fs::remove_dir_all(root.join("client/node_modules")).unwrap();
     fs::write(root.join("hold-install"), "").unwrap();
@@ -1577,13 +1610,6 @@ fn smtp_skips_the_portal_and_desktop_setup_drops_a_stopped_endpoint() {
 fi
 exec bin/setup-node "$@""#,
     );
-    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
-    console.keys(b"S");
-    console.wait_for(|s| {
-        s.text().contains("API: https://127.0.0.1:41231")
-            && s.text().contains("Admin portal disabled")
-    });
-    assert!(!console.file("browser.opened"));
     console.keys(b"cy");
     console.wait_for(|s| s.file("install-waiting"));
     console.keys(b"\tks");

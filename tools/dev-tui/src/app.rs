@@ -86,6 +86,13 @@ pub struct Run {
     worker: JoinHandle<()>,
 }
 impl Run {
+    fn uses_client_dependencies(&self) -> bool {
+        if self.task.is_sync_service() && self.status == Status::Ready {
+            return self.task.is_client();
+        }
+        self.task.needs_client_dependencies()
+    }
+
     fn log(&mut self, line: String) -> bool {
         if let Some(evidence) = &mut self.evidence {
             evidence.record(&line);
@@ -251,8 +258,7 @@ impl App {
             }
             if task.needs_client_dependencies()
                 && (run.preparing
-                    || (run.task.needs_client_dependencies()
-                        && !client_dependencies_ready(&self.root)))
+                    || (run.uses_client_dependencies() && !client_dependencies_ready(&self.root)))
             {
                 return Some(text::CLIENT_INSTALL_CONFLICT);
             }
@@ -642,9 +648,7 @@ impl App {
                 }
                 KeyCode::Char('y') if dialog == Dialog::ResetDatabase => {
                     self.dialog = None;
-                    if Task::FreshSyncService.needs_client_dependencies()
-                        && !client_dependencies_ready(&self.root)
-                    {
+                    if !client_dependencies_ready(&self.root) {
                         self.dialog = Some(Dialog::Install(Task::FreshSyncService));
                     } else {
                         self.launch_with_setup(Task::FreshSyncService, false);

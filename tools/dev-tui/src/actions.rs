@@ -102,7 +102,7 @@ impl Task {
             || (self.is_sync_service() && crate::sync_service::uses_mailpit())
     }
     pub fn needs_client_dependencies(self) -> bool {
-        self.is_client() || self == Self::Website
+        self.is_sync_service() || self.is_client() || self == Self::Website
     }
     pub fn is_release(self) -> bool {
         matches!(self, Self::Workflow(_))
