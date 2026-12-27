@@ -1566,7 +1566,7 @@ while :; do sleep 0.1; done"#,
 fn smtp_reset_waits_for_client_setup_and_does_not_run_on_cancellation() {
     let mut console = Console::spawn_configured(true, true, true);
     let service = sync_fixture(&console);
-    fs::remove_dir_all(console.root.path().join("client/node_modules")).unwrap();
+    fs::remove_file(console.root.path().join("client/node_modules/.bin/vue-tsc")).unwrap();
     fs::write(console.root.path().join("hold-setup"), "").unwrap();
     console.keys(b"B");
     console.wait_for(|s| s.text().contains("Permanently delete"));
