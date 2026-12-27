@@ -123,7 +123,7 @@ onBeforeUnmount(() => {
       >
         {{ status(error) === 401 ? messages.invalid : problem(error) }}
       </p>
-      <button class="primary" :disabled="!!pending">
+      <button type="submit" class="primary" :disabled="!!pending">
         {{
           pending === "send"
             ? messages.sending

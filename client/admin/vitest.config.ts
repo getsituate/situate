@@ -13,5 +13,11 @@ export default defineConfig({
     environment: "jsdom",
     include: ["tests/*.test.ts"],
     clearMocks: true,
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,vue}"],
+      reporter: ["text", "lcov", "html"],
+      reportsDirectory: "../target/coverage/admin",
+    },
   },
 });

@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
         autocapitalize="none"
         :disabled="!page && !failure"
     /></label>
-    <button class="primary" :disabled="!page && !failure">
+    <button type="submit" class="primary" :disabled="!page && !failure">
       {{ messages.search }}
     </button>
   </form>
