@@ -80,7 +80,7 @@ class HostedSmokeTest(unittest.TestCase):
         for host in hosts:
             self.assertNotIn(f"https://{host} {{", sites)
 
-    def test_sync_only_rejects_an_accessible_admin_site(self):
+    def test_sync_only_requires_server_rejection_of_admin_tls(self):
         (self.stack.directory / "gate").mkdir()
         replies = {"socket-mode": "0:600", "edge-port": "127.0.0.1:1234", "edge-ca": "test"}
         with patch.object(self.stack, "portal", False), patch.object(self.stack, "docker", replies.__getitem__), \
@@ -90,6 +90,16 @@ class HostedSmokeTest(unittest.TestCase):
                 self.stack.admit()
             connect.assert_called_once_with(host=smoke.ADMIN)
             self.assertIn(call("/api/session", "{}", unittest.mock.ANY, 404), request.call_args_list)
+
+            for failure in (smoke.ssl.SSLCertVerificationError("wrong host"), smoke.ssl.SSLEOFError()):
+                with self.subTest(failure=failure):
+                    connect.return_value.connect.side_effect = failure
+                    with self.assertRaises(type(failure)):
+                        self.stack.admit()
+            rejection = smoke.ssl.SSLError()
+            rejection.reason = "TLSV1_ALERT_INTERNAL_ERROR"
+            connect.return_value.connect.side_effect = rejection
+            self.stack.admit()
 
     def test_unknown_ingress_rejected_before_launch(self):
         with patch.object(runtime, "ingress_scope", return_value="sha256:" + "0" * 64), \

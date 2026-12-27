@@ -324,8 +324,10 @@ class Stack:
             with closing(self.connection(host=ADMIN)) as connection:
                 try:
                     connection.connect()
-                except ssl.SSLError:
-                    pass
+                except ssl.SSLError as error:
+                    # Caddy rejects an unknown SNI before presenting a certificate.
+                    if getattr(error, "reason", None) not in ("TLSV1_ALERT_INTERNAL_ERROR", "TLSV1_UNRECOGNIZED_NAME"):
+                        raise
                 else:
                     raise RuntimeError("Unexpected admin TLS site on sync-only ingress.")
         for _ in range(2):

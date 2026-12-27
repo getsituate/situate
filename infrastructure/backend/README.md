@@ -141,7 +141,10 @@ Measure memory, file descriptors, reconnect rates and records latency at the lis
 
 ## Ingress verification
 
-The [public Caddy routes](host/sync.caddy) terminate HTTPS, set the canonical host and client IP and strip incoming probe and admin headers. The sync host forwards account, record and event requests. The admin host forwards only the sign-in page, approved assets and specific API POST requests. Both use a root-only Unix socket. The public proxy mounts the socket directory read-only. The [backend gateway](host/Caddyfile) adds the admin marker only for the public admin routes. Its private HTTPS listener on host loopback sets the source to its own peer's IP and does not provide admin access.
+The [public proxy](host/sync.caddy) terminates HTTPS for sync and forwards account, record and event requests over a root-only Unix socket. It mounts the socket directory read-only. The [backend gateway](host/Caddyfile) also has a private HTTPS listener on host loopback. That listener uses its peer's IP and does not provide admin access.
+
+- **Before the switch or after reversal (sync only):** The public proxy sets the client IP and strips the probe header. It does not serve the admin hostname.
+- **After the switch (sync and portal):** The proxy also sets the canonical host and strips incoming admin and forwarding headers. On the admin hostname it forwards only the sign-in page, approved assets and specific API POST requests. The gateway adds the admin marker only for these public admin routes.
 
 [Compose](host/compose.yaml) publishes no application or database ports. Verify that only the gateway and backend occupy the ingress network. The backend accepts source addresses only from the gateway. The source limiter resets on restart; customer mail budgets persist in PostgreSQL.
 
