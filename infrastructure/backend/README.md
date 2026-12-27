@@ -66,7 +66,7 @@ When enabled, the portal at `https://admin.getsituate.com/` lets one authorized 
 
 #### Verify the route with access disabled
 
-1. Obtain separate approval for the hostname, DNS, certificate issuance and access to diagnostic reports and sync account metadata. Check for existing records and conflicting uses of `admin.getsituate.com`. Use the [dedicated Terraform configuration](../production/README.md#admin-dns-alias) to create the CNAME to `getsituate.com.` or import the existing alias without replacing it. The alias follows both apex addresses. The hosting workflow changes the apex A and AAAA records, not this alias.
+1. Obtain separate approval for the hostname, DNS, certificate issuance and access to diagnostic reports and sync account metadata. Check for existing records and conflicting uses of `admin.getsituate.com`. If the name is unused, create the [admin CNAME](../production/README.md#dns-records) in Hetzner. If it already points to `getsituate.com.`, leave it in place. Stop on any conflict.
 2. For an existing sync-only host, follow the [two-stage route change](../production/immutable/README.md#change-the-admin-route), including the target update. Verify that the installed backend image supports the portal and that the [public route](#open-the-public-route-once) is open. Do not repeat `open-public` or change the journal.
 3. From an authorized external client, confirm the alias resolves to the serving host over **both IPv4 and IPv6**. Verify that the certificate covers the admin hostname and chains to a trusted root. Run the checks below without cookies. Do not follow redirects or disable certificate checks. A closed public gate returns 503, which does not tell you whether the mailbox is configured.
 

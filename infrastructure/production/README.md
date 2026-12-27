@@ -6,24 +6,26 @@ The registrar, DNS zone, firewall, publisher public key and publication volume a
 
 [ADR-0027](../../docs/architecture/09-architecture-decisions/ADR-0027-discover-production-hosting-in-hetzner.adoc) defines ownership. Do not initialize or apply the former Terraform configuration against the production project after the handoff.
 
-## Admin DNS alias
+## DNS records
 
-The [admin DNS configuration](admin-dns/main.tf) manages only the CNAME from `admin.getsituate.com` to `getsituate.com.` in the existing Hetzner zone. Host replacement still owns the apex addresses. It neither runs Terraform nor needs its state.
+The hosting workflow updates only the A and AAAA records at `getsituate.com` when it replaces the server. Hetzner maintains NS and SOA. Manage the following records manually in the Hetzner zone for `getsituate.com`. Names are relative to the zone; `@` denotes the zone itself.
 
-Use Terraform 1.5 or later in the 1.x series. Supply `HCLOUD_TOKEN` through the operator environment for the verified production project. Use one operator at a time: the local lock does not coordinate separate machines. Keep this state outside the checkout, separate from all previous infrastructure state.
+| Name                  | Type  | Target or purpose                                               | TTL (seconds) |
+| --------------------- | ----- | --------------------------------------------------------------- | ------------: |
+| `www`                 | CNAME | `getsituate.com.`                                               |           900 |
+| `reboot`              | CNAME | `getsituate.com.`                                               |           300 |
+| `sync`                | CNAME | `getsituate.com.`                                               |           300 |
+| `admin`               | CNAME | `getsituate.com.`                                               |           300 |
+| `@`                   | MX    | `1 smtp.google.com.`                                            |            60 |
+| `@`                   | TXT   | SPF and Google site verification (two values in one record set) |            60 |
+| `google._domainkey`   | TXT   | Google DKIM                                                     |            60 |
+| `_dmarc`              | TXT   | Domain DMARC policy                                             |           300 |
+| `mail`                | TXT   | Outbound mail SPF                                               |           300 |
+| `mta._domainkey.mail` | TXT   | Outbound mail DKIM                                              |           300 |
 
-```sh
-umask 077
-state="$HOME/.local/state/situate/admin-dns"
-mkdir -p "$state"
-cd infrastructure/production/admin-dns
-terraform init -lockfile=readonly -backend-config="path=$state/terraform.tfstate"
-terraform validate
-```
+Before changing a record, check all record types at that name. Save the output of `hcloud zone export-zonefile getsituate.com` privately after each change. Recover individual records from the latest verified export. Do not import the whole zone: the saved A and AAAA records may point to a retired server. Check TXT values against the current mail and verification settings. Preserve both values at `@` when editing either one.
 
-Check all record types at `admin` in Hetzner. If an existing CNAME already points to the intended target and is missing from this state, import it with `terraform import hcloud_zone_rrset.admin getsituate.com/admin/CNAME`. Stop on conflicting records or another state owner.
-
-Run `terraform plan`. For a free name, expect only the creation of `hcloud_zone_rrset.admin`. For an existing alias, review any differences separately. During the [approved route change](immutable/README.md#change-the-admin-route), run `terraform apply` and check its proposed changes again before confirming. Verify that a subsequent plan shows no changes, then check [both public address families](../backend/README.md#manage-admin-access). Revoking portal access does not require deleting the alias.
+After restoring an alias, query the authoritative nameservers and confirm that the alias resolves to the same IPv4 and IPv6 addresses as the zone apex. Never copy a VM address into an alias. DNS alone does not grant [admin access](../backend/README.md#manage-admin-access).
 
 ## Production services and traffic activation
 
