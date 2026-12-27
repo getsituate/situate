@@ -8,8 +8,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dockerExecutable } from "../../tools/ci-container.mjs";
 
@@ -134,8 +134,10 @@ try {
     );
   const desktop = join(output, "client");
   assert.ok(!existsSync(join(desktop, "admin")));
+  const voltaHome = process.env.VOLTA_HOME ?? join(homedir(), ".volta");
+  assert.ok(isAbsolute(voltaHome), "Expected an absolute Volta home");
   const install = spawnSync(
-    "npm",
+    join(voltaHome, "bin", "npm"),
     ["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
     {
       cwd: desktop,
