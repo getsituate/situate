@@ -271,6 +271,7 @@ const rules = {
     ),
   "client-visual-fixture": productBrowser,
   "admin-vue": adminInput,
+  "admin-vue-coverage": adminInput,
   "admin-types": adminInput,
   "admin-build": adminInput,
   "admin-browser": adminInput,

@@ -416,13 +416,38 @@ export async function diagnosticPlan(selection, target) {
 export function sonarLcov(report, appRoot) {
   let sources = 0;
   const normalized = report.replace(/^SF:(.*)$/gm, (_, path) => {
-    if (!path.startsWith("src/"))
+    if (
+      !path.startsWith("src/") ||
+      path.split("/").includes("..") ||
+      path.includes("\\")
+    )
       throw new Error("Expected an LCOV source path relative to the Vue app.");
     sources++;
     return `SF:${join(appRoot, path)}`;
   });
   if (!sources) throw new Error("Vue LCOV report has no source paths.");
   return normalized;
+}
+
+export function vueCoverage(suites, directory, execute, env) {
+  const options = { env, stdio: "inherit" };
+  execute(process.execPath, ["tools/npm-ci.mjs", "client"], options);
+  return suites
+    .map((suite) => {
+      const cwd = join(directory, suite.cwd);
+      execute(
+        process.execPath,
+        [
+          join(directory, "tools/run-coordinated.mjs"),
+          "--",
+          suite.command,
+          ...suite.args,
+        ],
+        { ...options, cwd },
+      );
+      return sonarLcov(readFileSync(join(directory, suite.lcov), "utf8"), cwd);
+    })
+    .join("\n");
 }
 
 export async function main(
@@ -445,28 +470,10 @@ export async function main(
     throw new Error("Unknown pipeline workflow.");
   if (command === "sonar-coverage") {
     if (!env.RUNNER_TEMP) throw new Error("RUNNER_TEMP is required.");
-    const {
-      suites: [suite],
-    } = await diagnosticPlan("coverage", "portable");
-    const options = { env, stdio: "inherit" };
-    execute(process.execPath, ["tools/npm-ci.mjs", suite.npm], options);
-    execute(
-      process.execPath,
-      [
-        join(root, "tools/run-coordinated.mjs"),
-        "--",
-        suite.command,
-        ...suite.args,
-      ],
-      { ...options, cwd: join(root, suite.cwd) },
-    );
-    const report = readFileSync(
-      join(root, "client/target/coverage/vue/lcov.info"),
-      "utf8",
-    );
+    const { suites } = await diagnosticPlan("coverage", "portable");
     writeFileSync(
       join(env.RUNNER_TEMP, "situate-vue.lcov"),
-      sonarLcov(report, join(root, suite.cwd)),
+      vueCoverage(suites, root, execute, env),
     );
     return;
   }

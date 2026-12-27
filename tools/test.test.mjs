@@ -243,7 +243,7 @@ test("scope composes with every profile and reports only suites deferred from it
   }
   assert.deepEqual(
     createPlan({ coverage: true, platform: "linux" }).suites.map((s) => s.id),
-    ["client-vue-coverage"],
+    ["client-vue-coverage", "admin-vue-coverage"],
   );
 });
 
@@ -335,6 +335,7 @@ test("feedback adds fast static checks; checks and coverage are explicit profile
       "dev-tui-format",
       "root-lint",
       "root-format",
+      "admin-types",
       "client-architecture",
       "client-types",
       "client-format",
@@ -352,10 +353,11 @@ test("feedback adds fast static checks; checks and coverage are explicit profile
   });
   assert.deepEqual(
     coverage.suites.map((suite) => suite.id),
-    ["client-vue-coverage", "client-rust-coverage"],
+    ["client-vue-coverage", "admin-vue-coverage", "client-rust-coverage"],
   );
   assert.equal(coverage.suites[0].npm, "client");
-  assert.deepEqual(coverage.suites[1].args, [
+  assert.equal(coverage.suites[1].npm, "client");
+  assert.deepEqual(coverage.suites[2].args, [
     "llvm-cov",
     "--workspace",
     "--locked",
@@ -688,6 +690,11 @@ test("affected projects include shared brand and browser dependencies", () => {
   assert.deepEqual(affectedProjects(["client/package-lock.json"]), [
     "client",
     "design",
+    "backend",
+  ]);
+  assert.deepEqual(affectedProjects(["client/admin/src/App.vue"]), [
+    "client",
+    "backend",
   ]);
   assert.deepEqual(
     affectedProjects(["client/workshop/src/navigation/NavigationView.vue"]),
@@ -2093,6 +2100,11 @@ test("only npm-dependent suites request workspace setup", () => {
     "client-browser-webkit",
     "client-browser-webkit-smoke",
     "client-visual-fixture",
+    "admin-vue",
+    "admin-types",
+    "admin-build",
+    "admin-browser",
+    "backend-docker",
     "client-native",
     "client-scripts-integration",
     "workshop-vue",
@@ -2114,6 +2126,7 @@ test("only npm-dependent suites request workspace setup", () => {
       "client-scripts-unit",
       "client-user-guide",
       "client-vue",
+      "admin-vue",
       "requirements-unit",
       "requirements-catalog",
       "design-unit",

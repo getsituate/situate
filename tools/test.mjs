@@ -1051,12 +1051,26 @@ export function createPlan(
   }
   if (coverage)
     suites = [
-      {
-        id: "client-vue-coverage",
+      ...[
+        {
+          id: "client-vue-coverage",
+          project: "client",
+          cwd: "client/app",
+          report: "vue",
+        },
+        {
+          id: "admin-vue-coverage",
+          project: "backend",
+          cwd: "client/admin",
+          report: "admin",
+        },
+      ].map(({ id, project, cwd, report }) => ({
+        id,
+        project,
+        cwd,
+        lcov: `client/target/coverage/${report}/lcov.info`,
         npm: "client",
-        project: "client",
         kind: "coverage",
-        cwd: "client/app",
         command: process.execPath,
         args: [
           "../node_modules/vitest/vitest.mjs",
@@ -1064,7 +1078,7 @@ export function createPlan(
           "--allowOnly=false",
           "--coverage",
         ],
-      },
+      })),
       {
         id: "client-rust-coverage",
         project: "client",

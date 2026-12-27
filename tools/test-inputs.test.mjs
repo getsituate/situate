@@ -10,6 +10,20 @@ import { root, sourceFiles, suiteInventory } from "./test.mjs";
 
 const affected = (id, ...files) => suiteAffectedFiles({ id }, files);
 
+test("coverage selects the Vue workspace that owns each source", () => {
+  const app = "client/app/src/App.vue";
+  const portal = "client/admin/src/App.vue";
+  const lock = "client/package-lock.json";
+  assert.deepEqual(affected("admin-vue-coverage", app, portal, lock), [
+    portal,
+    lock,
+  ]);
+  assert.deepEqual(affected("client-vue-coverage", app, portal, lock), [
+    app,
+    lock,
+  ]);
+});
+
 test("changelog filtering recognizes test paths and keeps similarly named app inputs", () => {
   for (const name of [
     "tests/view.ts",
