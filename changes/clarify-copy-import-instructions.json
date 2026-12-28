@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "clarify-copy-import-instructions",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Clarifies existing copy-import instructions for partial results and task IDs. The import tools and publication rules are unchanged."
+}
