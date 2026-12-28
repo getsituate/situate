@@ -1,0 +1,49 @@
+{
+  "name": "website-designer",
+  "label": "Website Designer",
+  "summary": "Public website design, copy, interactive demonstrations and example workspaces.",
+  "useWhen": [
+    "Design or review the site’s navigation, page layouts, typography, motion and accessibility.",
+    "Develop use cases, working examples, product demonstrations and landing pages.",
+    "Write or revise website copy and test it for search intent and reader understanding."
+  ],
+  "avoidWhen": [
+    "The task is to change the Situate app or explore an app interaction. Use product-designer.",
+    "The deliverable is an end-user guide. Use user-guide-writer.",
+    "The decision concerns product strategy, hosting, deployment or publication approval."
+  ],
+  "mcpServers": {
+    "ui-skills": {
+      "url": "https://www.ui-skills.com/mcp",
+      "description": "Find interface design guidelines and implementation patterns.",
+      "exposure": "codemode",
+      "timeout": 60
+    },
+    "inspo": {
+      "url": "https://inspomcp.dev/api/mcp?maxTokens=7000",
+      "description": "Find visual references and interface inspiration.",
+      "exposure": "codemode",
+      "timeout": 60
+    }
+  },
+  "skills": [
+    "website-editorial",
+    "profession-discovery",
+    "example-workspace",
+    "website-copywriting",
+    "storybrand-messaging",
+    "capturing-user-guide-screenshots",
+    "scrollytelling",
+    "discovery-questions",
+    "ux-discovery",
+    "wireframe",
+    "generate-variations",
+    "make-a-prototype",
+    "frontend-aesthetic-direction",
+    "hierarchy-rhythm-review",
+    "interaction-states-pass",
+    "accessibility-audit",
+    "javascript-animation",
+    "writing-clearly-and-concisely"
+  ]
+}

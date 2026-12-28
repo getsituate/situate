@@ -1,9 +1,9 @@
 ---
 name: capturing-user-guide-screenshots
-description: Capture native Situate screenshots for end-user guides from the matching macOS release or candidate build. Use for selecting, taking, and reviewing guide images with the existing window capture and VM workflows.
+description: Capture native Situate screenshots for website pages and end-user guides from the matching macOS release or candidate build. Use for selecting, taking, and reviewing product images with the existing window capture and VM workflows.
 ---
 
-# Capture user guide screenshots
+# Capture native Situate screenshots
 
 ## Choose the app and the shot
 
@@ -36,4 +36,9 @@ Use a new output path for each take. Keep only the target window visible. If mac
 
 Open every image. Confirm the language, visible window, and state against the article. Look for clipped labels, tooltips, stray focus rings, and overlays. If a keyboard-focus tooltip remains after moving the pointer, dismiss it in that state with Escape and check that the intended view is still visible before recapturing. Do not dismiss dialogs or change focus if they are what the image is meant to show.
 
-Keep the original PNGs and note the version, language, window size, and starting state with the working files. Only move reviewed images into the guide's asset directory for the requested article. Use the authoring conventions in `docs/user-manual/README.md` when present. Use meaningful alt text and keep the instructions usable without the images. If a useful image cannot be captured, keep the guide complete in text and report the missing state and concrete blocker in the delivery reply. Do not leave an image placeholder or claim the image was created.
+Keep the original PNGs and note the version, language, window size, and starting state with the working files. Use meaningful alt text and keep the page usable without the images.
+
+- For guides, move only reviewed images into the article's asset directory. Use the authoring conventions in `docs/user-manual/README.md` when present.
+- For the website, follow [App screenshots](../../../../website/README.md#app-screenshots). Reuse a reviewed capture only if it matches the example. For a new capture, use an isolated fixture that fits this page, convert the approved PNG to lossless WebP, and record its provenance, dimensions and checksum in `website/media/manifest.json`. Check the image at desktop and mobile widths. If the text is hard to read on a phone, compare a closer crop with a capture of the same state in a narrower app window. Keep the decision visible in both crops and the full window available in the viewer. Identify the actual capture platform regardless of the website viewport. A screenshot of the rendered page is for layout review, not a substitute for an app capture.
+
+If a useful image cannot be captured, keep the page complete in text and report the missing state and concrete blocker in the delivery reply. Do not leave an image placeholder or claim the image was created.

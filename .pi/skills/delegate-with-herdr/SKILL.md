@@ -56,7 +56,8 @@ Read the candidate role's `role.json` and `SYSTEM.md` under [`.pi/role-mode/role
 | ------------------ | ------------------------------------------------------------------------------------------------- |
 | `developer`        | Scoped implementation, bug fixes, refactoring, code review, and tests within agreed architecture. |
 | `cto`              | Architecture, security, technical trade-offs, delivery, and operational decisions.                |
-| `product-designer` | UX discovery, interaction concepts, wireframes, accessibility, and interface reviews.             |
+| `product-designer` | App UX discovery, interaction concepts, prototypes, accessibility, and interface reviews.         |
+| `website-designer` | Public website design, use cases, example workspaces, page copy, and editorial review.            |
 | `ceo`              | Customer problems, product priorities, scope, goals, and requirements.                            |
 | `off`              | Work that deliberately needs no project role guidance.                                            |
 
