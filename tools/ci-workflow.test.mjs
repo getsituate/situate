@@ -321,7 +321,7 @@ test("workflows use the shared CLI and pinned actions", () => {
         match[1],
         name === "deploy-hosting" &&
           match[1].includes("infrastructure/production/")
-          ? /^(?:node infrastructure\/production\/immutable\/continuous-deploy\.mjs|(?:timeout --signal=TERM --kill-after=30s 24m )?python3 -B infrastructure\/production\/immutable\/github-rehearsal\.py(?: cleanup)?)$/
+          ? /^node infrastructure\/production\/immutable\/continuous-deploy\.mjs$/
           : name === "deploy-website"
             ? /^(?:node tools\/wait-for-hosting\.mjs(?: --check)?|python3 tools\/pipeline-bootstrap\.py|node tools\/npm-ci\.mjs client|node website\/site\.mjs --build|python3 tools\/pipeline-container\.py website prepared website\/dist|python3 infrastructure\/production\/immutable\/website_content\.py deploy website\/dist "\$WEBSITE_SOURCE_REVISION")$/
             : name === "verify" && match[1].endsWith(" -IncludeClient")
@@ -337,20 +337,7 @@ test("workflows use the shared CLI and pinned actions", () => {
       .split(/\n {2}[a-z][a-z0-9-]*:\n/)
       .slice(1)
       .filter((body) => body.includes("    steps:"))) {
-      if (name === "deploy-hosting" && body.includes("github-rehearsal.py")) {
-        assert.ok(
-          body.indexOf("run: python3 tools/pipeline-bootstrap.py") >= 0,
-        );
-        assert.ok(
-          body.indexOf("run: python3 tools/pipeline-bootstrap.py") <
-            body.indexOf("github-rehearsal.py"),
-        );
-        assert.match(body, /environment: hosting-rehearsal/);
-        assert.doesNotMatch(
-          body,
-          /HOSTING_(?:OPERATOR|PUBLISHER|HOST_CA)_KEY|secrets\.HCLOUD_TOKEN|TF_TOKEN/,
-        );
-      } else if (
+      if (
         ["verify", "deploy-architecture"].includes(name) &&
         body.includes("run: gem install asciidoctor")
       ) {
@@ -985,7 +972,12 @@ test("hosting CD uses the provider from the protected production environment", (
   assert.match(production, /environment: hosting-production/);
   assert.match(production, /vars\.HOSTING_PRODUCTION_ENABLED == 'true'/);
   assert.match(production, /HCLOUD_TOKEN: \$\{\{ secrets\.HCLOUD_TOKEN \}\}/);
-  assert.match(production, /inputs\.handoff == 'full' && !inputs\.origin/);
+  assert.match(
+    deploy,
+    /^on:\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:\n\n/m,
+  );
+  assert.match(production, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(production, /github\.event_name == 'workflow_dispatch'/);
   assert.doesNotMatch(
     deploy + verify,
     /setup-terraform|TF_CLOUD_ORGANIZATION|SITUATE_HCP_WORKSPACE_ID|TF_TOKEN_app_terraform_io/,

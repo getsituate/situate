@@ -285,10 +285,6 @@ function checkWorkflowBootstrap(name, workflow) {
                   /^node tools\/qualification-launch-check\.mjs$/,
                 "verify-hosting.yml: offline":
                   /^node tools\/hosting-checks\.mjs$/,
-                "deploy-hosting.yml: rehearse":
-                  /^node tools\/hosting-checks\.mjs$/,
-                "deploy-hosting.yml: hetzner-rehearsal":
-                  /^(?:timeout --signal=TERM --kill-after=30s 24m )?python3 -B infrastructure\/production\/immutable\/github-rehearsal\.py(?: cleanup)?$/,
                 "deploy-backend.yml: inventory":
                   /^node (?:tools\/wait-for-hosting\.mjs|infrastructure\/backend\/verify-target\.mjs --inventory)$/,
                 "deploy-backend.yml: plan":
