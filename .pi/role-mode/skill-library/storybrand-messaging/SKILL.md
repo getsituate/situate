@@ -1,6 +1,6 @@
 ---
 name: storybrand-messaging
-description: Formulate and communicate customer-centered advertising messages with Donald Miller's SB7 framework. Use for value propositions, campaign copy, landing-page messaging, promotional storyboards, and reviews of message clarity, evidence, and calls to action.
+description: Write or review customer-facing promotional copy, value propositions, landing pages and ad storyboards using StoryBrand SB7. Excludes product controls, consent and error messages.
 ---
 
 # StoryBrand messaging
@@ -9,9 +9,13 @@ Make the customer the protagonist and the product a useful guide. Use Donald Mil
 
 ## Establish the brief and evidence
 
+For a critique, identify the exact claim or action at issue, what a reader could reasonably infer, and the smallest correction supported by evidence. Do not turn a review into a campaign.
+
 Identify the audience, their situation, one desired outcome, the offer, the channel, and the next action. Read existing research, positioning, and the actual destination before drafting. Ask only questions whose answers materially change the message; label remaining assumptions in working notes.
 
-For Situate, read repository-relative `docs/positioning.md` and `design/brand/docs/voice.md`. Read `design/brand/README.md` before visual direction. Check current product or release evidence for each capability mentioned. Approved requirements and workshop demonstrations do not establish availability. Do not silently replace approved positioning or broaden product scope.
+For Situate, read [positioning](../../../../docs/positioning.md) and [voice](../../../../design/brand/docs/voice.md). Read the [brand handbook](../../../../design/brand/README.md) before visual direction. Check current product or release evidence for each capability mentioned. Approved requirements and workshop demonstrations do not establish availability. Do not silently replace approved positioning or broaden product scope.
+
+Check the promise and destination together. For example, an internal TestFlight build does not support a public “Download for iPhone” action. If access is limited, state who qualifies and offer only a verified next step.
 
 Keep a compact claim ledger when claims need verification: proposed claim, supporting source, qualification, and whether it can be published. Missing evidence means removing or qualifying the claim, not inventing a testimonial, statistic, guarantee, integration, or release. Keep private research out of public artifacts.
 
@@ -35,11 +39,11 @@ If relevant, name the change in how the person can act or see themselves. Ground
 
 ## Turn the map into a message
 
-1. Write a plain-language sentence connecting the customer's problem, the offered help, and a concrete outcome. Treat this as a diagnostic, not a mandatory sentence template.
-2. Draft a benefit-led headline, a supporting explanation of the offer, relevant proof, and a clear action. Readers should understand what is offered without having to decode a slogan.
-3. Translate features into useful consequences while preserving the mechanism and limits. Avoid vague substitutes such as "effortless," "intelligent," or "everything in one place."
-4. If alternatives are requested, offer two or three genuinely different angles, such as the immediate problem, desired outcome, or demonstrated mechanism. Keep the offer and evidence constant so comparison is meaningful.
-5. Recommend an angle for its fit to the audience and channel, not because it sounds more impressive. Distinguish editorial judgment from tested performance.
+Write one plain sentence connecting the customer’s problem, the offer and the result. Use it to diagnose a weak message, not as a copy template.
+
+For new copy, lead with the benefit. Make the offer, relevant proof and action clear without relying on a slogan. Show what a feature lets the person do and under what conditions instead of calling it “effortless” or “intelligent.”
+
+When asked for alternatives, compare two or three angles (problem, outcome or mechanism) using the same offer and evidence. Recommend the best fit for the audience and channel. Distinguish editorial judgment from tested performance.
 
 Keep message maps, evidence notes, and rationale separate from publishable copy. Do not expose labels such as "hero," "guide," or "SB7" in an advertisement unless the advertisement is about the framework itself.
 

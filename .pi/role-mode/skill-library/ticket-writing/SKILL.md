@@ -1,11 +1,9 @@
 ---
 name: ticket-writing
-description: Write concise implementation tickets with current scope, observable outcomes, affected invariants, and proportional verification. Use when a durable GitHub task or story is actually needed.
+description: Draft a GitHub Task, Bug or story for one independently mergeable increment. Use for delivery tickets, not direct implementation or a parent coordinating several issues.
 ---
 
 # Ticket Writing
-
-A ticket should contain enough information to implement the current increment without inventing future requirements.
 
 ## Before Writing
 
@@ -22,7 +20,7 @@ Identify:
 
 ## Production-Ready Increment
 
-Production-ready means the requested behavior is coherent, secure, operable, and truthful under the invariants it actually affects. It does not mean adding every possible channel, metric, optimization, documentation category, or future extension.
+Describe what users or operators can do immediately after merge and which security, data or operational guarantees must still hold. For a bug, contrast the reported or reproduced behavior with the expected result under the same conditions. Distinguish a report from a verified reproduction.
 
 Do not split required validation, authorization, migration safety, error handling, or user truth from the behavior they protect. Do not combine unrelated improvements merely because they are nearby.
 
@@ -42,6 +40,8 @@ Do not split:
 - happy path from required failure handling;
 - implementation from documentation made inaccurate by that implementation;
 - a temporary compatibility mechanism from its necessary safety controls.
+
+If multiple increments need shared scope or coordinated completion, use [epic writing](../epic-writing/SKILL.md) for the parent.
 
 ## Lean Template
 
@@ -65,7 +65,7 @@ Do not split:
 
 ## Verification
 
-- [Smallest tests or production-like check that prove this increment.]
+- [Smallest test or production-like check, with the expected result and the regression it would catch.]
 
 ## References
 

@@ -1,6 +1,6 @@
 ---
 name: discovery-questions
-description: Clarify the decision, user situation, and evidence needed before starting UI/UX exploration. Use for an ambiguous design request or a changed brief.
+description: Clarify an ambiguous or changed UI/UX brief before choosing what to explore. Use when the task, device, constraints or design decision are unclear, not to compare known flows.
 ---
 
 # Discovery questions
@@ -14,7 +14,9 @@ Clarify only what changes the next design decision:
 - Which decision is open, and which constraints are already approved?
 - What evidence or artifact would help resolve it?
 
-Ask a few focused questions about the largest uncertainty. Offer concrete choices when useful, without restricting answers to them. Wait when the answer would change scope or direction; proceed with explicit provisional assumptions for minor reversible choices.
+For each question, identify what you would explore differently depending on the answer. For example, “make it easier to find a note” could mean reopening a recent note or locating an old one from a remembered phrase. If both are possible, ask which matters.
+
+Focus on the few questions that resolve the largest uncertainty. Offer concrete choices when useful, without restricting answers to them. Wait when the answer would change scope or direction; proceed with explicit provisional assumptions for minor reversible choices.
 
 Do not require a brand questionnaire, variant count or visual preferences before exploring a workflow. Ask about fidelity and visual references only when they affect the requested artifact.
 
