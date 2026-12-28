@@ -504,6 +504,8 @@ test("switching between website and app design replaces specialist skills but ke
   const event = { systemPromptOptions: { sections: {} } };
   const website = [
     "website-editorial",
+    "website-seo",
+    "website-geo",
     "profession-discovery",
     "website-copywriting",
     "example-workspace",

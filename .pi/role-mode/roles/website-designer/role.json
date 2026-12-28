@@ -5,7 +5,8 @@
   "useWhen": [
     "Design or review the site’s navigation, page layouts, typography, motion and accessibility.",
     "Develop use cases, working examples, product demonstrations and landing pages.",
-    "Write or revise website copy and test it for search intent and reader understanding."
+    "Write or revise website copy and check reader understanding.",
+    "Improve discoverability in search engines and the accuracy of citations in AI answers."
   ],
   "avoidWhen": [
     "The task is to change the Situate app or explore an app interaction. Use product-designer.",
@@ -28,6 +29,8 @@
   },
   "skills": [
     "website-editorial",
+    "website-seo",
+    "website-geo",
     "profession-discovery",
     "example-workspace",
     "website-copywriting",
