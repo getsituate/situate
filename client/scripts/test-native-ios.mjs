@@ -7,16 +7,10 @@ import {
 } from "node:crypto";
 import { createServer } from "node:http";
 import {
-  closeSync,
-  constants,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
-  readFileSync,
-  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -56,7 +50,9 @@ import {
   verifyInstalledApp,
 } from "./native-ios-lease.mjs";
 
-export { BUNDLE };
+import { frontendDigest, regularBytes } from "./native-smoke-files.mjs";
+
+export { BUNDLE, regularBytes };
 const SMOKE_IDENTITY = Object.freeze({
   identifier: BUNDLE,
   productName: "Situate Smoke",
@@ -77,19 +73,6 @@ export function validateSimulator(id) {
   if (typeof id !== "string" || !UUID.test(id))
     fail("An explicit simulator UUID is required.");
   return id.toUpperCase();
-}
-export function regularBytes(path, limit = 1048576) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > limit || stat.nlink !== 1)
-      fail("Unsafe smoke input file.");
-    const bytes = readFileSync(fd);
-    if (bytes.length > limit) fail("Smoke input exceeds its size limit.");
-    return bytes;
-  } finally {
-    closeSync(fd);
-  }
 }
 
 const CONTAINERS = `import json,os,pathlib,plistlib,stat,sys
@@ -1506,14 +1489,7 @@ export async function prepareSmokeFrontend(
     if (!revision) return null;
     assertLocalPath(paths.root, dist);
     if (!existsSync(dist)) return null;
-    const hash = createHash("sha256").update(revision);
-    for (const name of readdirSync(dist, { recursive: true }).sort()) {
-      const file = join(dist, name);
-      if (lstatSync(file).isDirectory()) continue;
-      const bytes = regularBytes(file, 64 * 1024 * 1024);
-      hash.update(JSON.stringify([name, bytes.length])).update(bytes);
-    }
-    return hash.digest("hex");
+    return frontendDigest(dist, revision);
   }
   const revision = receipt && (await cleanRevision());
   if (revision && duo && existsSync(receipt)) {

@@ -79,6 +79,7 @@ test("only the second journey can reuse an unchanged smoke frontend from this ve
     if (command === "git") return status;
     assert.equal(command, "npm");
     builds++;
+    writeFileSync(join(paths.app, "dist/index.html"), "<html></html>");
     writeFileSync(script, "traced");
   };
   const prepare = (duo, file = receipt) =>
@@ -92,9 +93,15 @@ test("only the second journey can reuse an unchanged smoke frontend from this ve
   writeFileSync(script, "edited");
   await prepare(true);
   assert.equal(builds, 3);
-  status += "\n? app/new-input.ts";
+  rmSync(join(paths.app, "dist/index.html"));
   await prepare(true);
   assert.equal(builds, 4);
+  status += "\n? app/new-input.ts";
+  await prepare(true);
+  assert.equal(builds, 5);
+  status = "# branch.oid abc123\n# branch.head (detached)";
+  symlinkSync(script, join(assets, "link.js"));
+  await assert.rejects(prepare(true), /Unsafe frontend build output/);
 });
 
 function directory(t) {

@@ -7,6 +7,7 @@ import {
   QUICK_EXECUTION_MS,
   BUILD_SLOTS,
   workerBudget,
+  chromiumWorkerBudget,
   nativeCompilerBudget,
   needsBuildLease,
 } from "./test-budget.mjs";
@@ -89,6 +90,18 @@ test("worker allocations leave capacity for other worktrees", () => {
     true,
   );
   assert.equal(needsBuildLease({ id: "quick-source" }), false);
+});
+
+test("Chromium uses two workers on a dedicated four-core runner", () => {
+  const cpus = [1, 2, 3, 4, 7, 8, 16];
+  assert.deepEqual(
+    cpus.map((n) => chromiumWorkerBudget(n, 1)),
+    [1, 1, 1, 2, 2, 2, 4],
+  );
+  assert.deepEqual(
+    cpus.map((n) => chromiumWorkerBudget(n)),
+    cpus.map(workerBudget),
+  );
 });
 
 test("single-slot native compilation reserves a core and caps compiler concurrency", () => {

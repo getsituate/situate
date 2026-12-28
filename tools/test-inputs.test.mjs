@@ -427,6 +427,7 @@ test("native execution helpers select their journeys and script contracts", () =
     "tools/native-vm.mjs",
     "tools/native-vm-supervisor.py",
     "client/scripts/native-vm-package.mjs",
+    "client/scripts/native-smoke-files.mjs",
     "client/scripts/test-native.mjs",
     "client/scripts/test-agent-e2e.mjs",
     "client/scripts/document-source-fixtures.mjs",

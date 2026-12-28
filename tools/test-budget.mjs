@@ -7,6 +7,13 @@ export function workerBudget(parallelism) {
   return Math.max(1, Math.min(4, Math.floor(parallelism / (2 * BUILD_SLOTS))));
 }
 
+export function chromiumWorkerBudget(parallelism, buildSlots = BUILD_SLOTS) {
+  // A dedicated four-core runner can feed two browsers and their servers.
+  if (buildSlots === 1 && parallelism >= 4)
+    return Math.max(2, workerBudget(parallelism));
+  return workerBudget(parallelism);
+}
+
 export function nativeCompilerBudget(parallelism, buildSlots = BUILD_SLOTS) {
   if (buildSlots !== 1) return workerBudget(parallelism);
   // A single native build can use two compiler jobs while reserving a core.

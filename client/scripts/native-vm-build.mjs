@@ -1,12 +1,5 @@
-import { createHash } from "node:crypto";
-import {
-  lstat,
-  readFile,
-  readdir,
-  stat,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, stat, unlink, writeFile } from "node:fs/promises";
+import { frontendDigest, regularBytes } from "./native-smoke-files.mjs";
 import { availableParallelism } from "node:os";
 import { workerBudget } from "../../tools/test-budget.mjs";
 import { join } from "node:path";
@@ -18,35 +11,13 @@ import {
   runChild,
 } from "./agent-e2e-runtime.mjs";
 
-async function frontendDigest(dist, run) {
-  if (!(await lstat(dist)).isDirectory())
-    throw new AgentRunError("blocked", "invalid-agent-frontend");
-  const files = [];
-  for (const entry of await readdir(dist, {
-    recursive: true,
-    withFileTypes: true,
-  })) {
-    if (entry.isDirectory()) continue;
-    if (!entry.isFile())
-      throw new AgentRunError("blocked", "invalid-agent-frontend");
-    files.push(join(entry.parentPath, entry.name));
-  }
-  if (!files.includes(join(dist, "index.html"))) return undefined;
-  const hash = createHash("sha256").update(run);
-  for (const path of files.sort()) {
-    const bytes = await readFile(path);
-    hash.update(JSON.stringify([path, bytes.length])).update(bytes);
-  }
-  return hash.digest("hex");
-}
-
 async function reuseFrontend(marker, dist, run) {
   try {
     if (!(await lstat(marker)).isFile())
       throw new AgentRunError("blocked", "build-cache-ownership-mismatch");
-    const expected = await readFile(marker, "utf8");
+    const expected = regularBytes(marker, 64).toString();
     await unlink(marker);
-    if (expected === (await frontendDigest(dist, run))) return expected;
+    if (expected === frontendDigest(dist, run)) return expected;
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
@@ -157,7 +128,7 @@ export async function buildApp(
       },
     );
     if (frontendRun) {
-      const digest = reuse ?? (await frontendDigest(dist, frontendRun));
+      const digest = reuse ?? frontendDigest(dist, frontendRun);
       if (!digest) throw new AgentRunError("blocked", "invalid-agent-frontend");
       await writeFile(marker, digest, { flag: "wx", mode: 0o600 });
     }
