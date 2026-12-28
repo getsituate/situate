@@ -113,6 +113,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "local TLS cannot be combined with --allow-local-http or --ready-file".into(),
             );
         }
+        (
+            http::Config::LocalMail {
+                admin_token: Some(_),
+                ..
+            },
+            false,
+            _,
+        ) => {
+            return Err("the local admin portal requires TLS".into());
+        }
         (http::Config::LocalMail { mail, .. }, false, _)
             if matches!(mail.as_ref(), mail::LocalMail::Relay { .. }) =>
         {

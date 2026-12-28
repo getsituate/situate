@@ -974,7 +974,16 @@ test("hosting CD uses the provider from the protected production environment", (
   assert.match(production, /HCLOUD_TOKEN: \$\{\{ secrets\.HCLOUD_TOKEN \}\}/);
   assert.match(
     deploy,
-    /^on:\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:\n\n/m,
+    /^on:\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:\n {4}inputs:\n/m,
+  );
+  const triggers = deploy.split("\npermissions:")[0];
+  assert.deepEqual(triggers.match(/^ {6}[\w-]+:/gm), [
+    "      backend_ingress:",
+  ]);
+  assert.match(triggers, /^ {8}type: string\n {8}required: false$/m);
+  assert.match(
+    production,
+    /BACKEND_INGRESS_APPROVAL: \$\{\{ inputs\.backend_ingress \}\}/,
   );
   assert.match(production, /github\.ref == 'refs\/heads\/main'/);
   assert.match(production, /github\.event_name == 'workflow_dispatch'/);

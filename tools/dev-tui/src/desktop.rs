@@ -8,7 +8,14 @@ use std::{
 #[derive(Debug)]
 pub struct Instance {
     pub profile: String,
-    _lease: File,
+    lease: File,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // Closing our descriptor alone can leave a forked process holding the lock until exec.
+        let _ = self.lease.unlock();
+    }
 }
 
 impl Instance {
@@ -42,10 +49,7 @@ impl Instance {
             }
             match lease.try_lock() {
                 Ok(()) => {
-                    return Ok(Self {
-                        profile,
-                        _lease: lease,
-                    });
+                    return Ok(Self { profile, lease });
                 }
                 Err(TryLockError::WouldBlock) => continue,
                 Err(TryLockError::Error(error)) => return Err(error),
@@ -74,6 +78,7 @@ mod tests {
             ],
             ["primary", "secondary", "client-3"]
         );
+        let _inherited = second.lease.try_clone().unwrap();
         drop(second);
         assert_eq!(Instance::reserve(root.path()).unwrap().profile, "secondary");
     }

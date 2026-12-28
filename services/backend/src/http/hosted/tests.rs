@@ -42,6 +42,30 @@ fn hosted_access_requires_explicit_all_or_a_nonempty_valid_list() {
     let settings = load(&config).unwrap();
     assert!(settings.allowed_emails.is_none());
     assert!(settings.posthog_token.is_none());
+    assert!(settings.admin_email.is_none());
+    for invalid in [
+        json!(null),
+        json!(""),
+        json!("all"),
+        json!(["staff@example.test"]),
+        json!("*@example.test"),
+        json!("staff@*.test"),
+        json!("a?b@example.test"),
+        json!("staff@example.test,other@example.test"),
+        json!("Staff <staff@example.test>"),
+        json!("staff@example.test\n"),
+    ] {
+        config["admin_email"] = invalid;
+        assert_eq!(
+            load(&config).err(),
+            Some("invalid SITUATE_SYNC_HOSTED_FILE")
+        );
+    }
+    config["admin_email"] = json!(" Staff@EXAMPLE.test ");
+    assert_eq!(
+        load(&config).unwrap().admin_email.as_deref(),
+        Some("Staff@example.test")
+    );
 
     for invalid in [
         "",

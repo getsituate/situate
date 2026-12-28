@@ -4,18 +4,22 @@ import argparse
 import base64
 from contextlib import closing
 from http.client import HTTPSConnection, HTTPException
+from http.cookies import SimpleCookie
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import select
 import signal
+import socket
 import ssl
 import subprocess
 import tempfile
 import time
 import uuid
 
+from host import runtime
 from host.runtime import BACKEND_IP, GATEWAY_IP, database_info
 from preflight import DIGEST, HEX_256, matches
 
@@ -23,6 +27,10 @@ from preflight import DIGEST, HEX_256, matches
 ROOT = Path(__file__).resolve().parents[2]
 HOST = ROOT / "infrastructure/backend/host"
 EMAIL = "owner@example.test"
+ADMIN_EMAIL = "staff@example.test"
+SYNC = "sync.getsituate.com"
+ADMIN = "admin.getsituate.com"
+ADMIN_HEADERS = {"Origin": "https://" + ADMIN, "X-Situate-CSRF": "1", "Content-Type": "application/json"}
 SENDER = "sync@example.test"
 DEPENDENCIES = {"postgres": "postgres:17-alpine", "gateway": "caddy",
                 "mailpit": r"axllent/mailpit:v[0-9]+\.[0-9]+\.[0-9]+"}
@@ -99,15 +107,16 @@ def mailpit(directory):
     }
 
 
-def public_edge(directory, image):
+def public_edge(directory, image, routes, portal):
     # Exercise the production handlers on loopback with a disposable trust anchor.
-    routes = (HOST / "sync.caddy").read_text()
-    site = "https://sync.getsituate.com {"
-    require(routes.count(site) == 1, "Missing public HTTPS site.")
+    for host in ((SYNC, ADMIN) if portal else (SYNC,)):
+        site = f"https://{host} {{"
+        require(routes.count(site) == 1, "Missing public HTTPS site.")
+        environment = "\n header X-Situate-Environment test" if host == ADMIN else ""
+        routes = routes.replace(site, f"https://{host}:9443 {{\n tls internal{environment}")
     edge = directory / "edge.caddy"
     edge.write_text("{\n admin off\n auto_https disable_redirects\n skip_install_trust\n"
-                    " default_sni 127.0.0.1\n}\n" +
-                    routes.replace(site, "https://127.0.0.1:9443 {\n tls internal"))
+                    "}\n" + routes)
     edge.chmod(0o644)
     return {
         "image": image, "pull_policy": "never", "ports": ["127.0.0.1::9443"],
@@ -115,11 +124,25 @@ def public_edge(directory, image):
     }
 
 
+class LoopbackHTTPS(HTTPSConnection):
+    def __init__(self, host, port, context, timeout):
+        super().__init__(host, context=context, timeout=timeout)
+        self.loopback_port = port
+
+    def connect(self):
+        with socket.create_connection(("127.0.0.1", self.loopback_port), self.timeout) as raw:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
 class Stack:
     def __init__(self, directory, image):
+        scope = runtime.ingress_scope()
+        require(scope in (runtime.SYNC_SCOPE, runtime.ADMIN_SCOPE), "Unreviewed hosted ingress configuration.")
+        self.portal = scope == runtime.ADMIN_SCOPE
         self.directory = directory
         self.project = "hosted-smoke-" + secrets.token_hex(12)
         self.image = image
+        self.public = False
         self.env = {"PATH": os.environ["PATH"], "HOME": str(directory),
                     **{name: secrets.token_hex(32) for name in ("CODE_KEY", "DB_PASSWORD", "PROBE_KEY")}}
         self.file = directory / "compose.yaml"
@@ -168,7 +191,7 @@ class Stack:
         gateway["volumes"] = ["./Caddyfile:/etc/caddy/Caddyfile:ro", "tls:/data",
                               f"{self.directory}/gate:/gate:ro", "socket:/run/sync"]
         config["volumes"] = {"pgdata": {}, "tls": {}, "socket": {}, "edge-tls": {}}
-        services["edge"] = public_edge(self.directory, gateway["image"])
+        services["edge"] = public_edge(self.directory, gateway["image"], (HOST / "sync.caddy").read_text(), self.portal)
         config["networks"]["smtp"]["internal"] = True
         services["mailpit"] = mailpit(self.directory)
         for name in DEPENDENCIES:
@@ -183,24 +206,38 @@ class Stack:
         existing = self.docker("volumes")
         require(not existing, "Disposable project volumes already exist.")
 
-    def replace(self, image):
+    def replace(self, image, admin_email=None):
         identity = self.docker("image", image)
         require(identity == "linux:" + image, "Expected the reviewed local Linux image.")
         (self.directory / "gate/public").unlink()
         self.request("/v1/sync/events", expected=503)
+        if self.portal:
+            self.request("/", host=ADMIN, expected=503)
         (self.directory / "gate/admitted").unlink()
         config = json.loads(self.file.read_text())
         config["services"]["backend"]["image"] = image
         self.file.write_text(json.dumps(config))
         self.image = image
         before = self.store
-        self.start(initialize=False)
+        self.start(initialize=False, admin_email=admin_email)
         require(self.store == before, "Replacement changed the database identity, namespace or format.")
         self.admit()
 
-    def start(self, initialize):
+    def start(self, initialize, admin_email=None):
+        require(self.portal or admin_email is None, "Admin settings require the reviewed portal routes.")
+        self.public = False
         if not initialize:
             self.docker("stop")
+            hosted = self.directory / "hosted.json"
+            settings = json.loads(hosted.read_text())
+            settings.pop("admin_email", None)
+            if admin_email:
+                settings["admin_email"] = admin_email
+            replacement = self.directory / "next.json"
+            replacement.write_text(json.dumps(settings))
+            replacement.chmod(0o444)
+            replacement.replace(hosted)
+        self.admin_email = admin_email
         self.env["INITIALIZE"] = "--initialize" if initialize else ""
         self.docker("dependencies")
         self.docker("start")
@@ -232,14 +269,18 @@ class Stack:
         self.request("/healthz", expected=403)
         self.request("/healthz", headers={"X-Situate-Probe": self.env["PROBE_KEY"]})
 
-    def connection(self, timeout=10):
+    def connection(self, timeout=10, host=SYNC):
+        if self.public:
+            return LoopbackHTTPS(host, self.port, self.context, timeout)
         return HTTPSConnection("127.0.0.1", self.port, context=self.context, timeout=timeout)
 
-    def request(self, path, body=None, headers=None, expected=200):
-        with closing(self.connection()) as connection:
+    def request(self, path, body=None, headers=None, expected=200, *, host=SYNC, response_headers=None):
+        with closing(self.connection(host=host)) as connection:
             connection.request("GET" if body is None else "POST", path, body, headers or {})
             response = connection.getresponse()
             require(response.status == expected, f"{path}: expected HTTP {expected}, got {response.status}.")
+            if response_headers is not None:
+                response_headers.update(response.headers)
             return response.read()
 
     def account(self, route, payload, expected=200):
@@ -256,50 +297,165 @@ class Stack:
         (self.directory / "gate/admitted").touch()
         self.request("/readyz")
         self.request("/healthz", expected=403)
+        spoofed = {"X-Situate-Admin": "1", "X-Situate-Source": "invalid", "X-Forwarded-Host": ADMIN}
+        self.request("/", headers=spoofed, expected=403)
+        self.request("/api/session", "{}", {**ADMIN_HEADERS, **spoofed}, 403)
         require(self.docker("socket-mode") == "0:600", "Unexpected public socket permissions.")
         address = self.docker("edge-port")
         require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address), "Expected a loopback test edge.")
         self.port = int(address.split(":")[1])
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self.context.load_verify_locations(cadata=self.docker("edge-ca"))
+        self.public = True
+        if self.portal:
+            self.request("/", host=ADMIN, expected=503)
+            self.request("/api/session", "{}", ADMIN_HEADERS, 503, host=ADMIN)
         self.account("email-code", {"email": EMAIL}, 503)
         self.request("/v1/account/diagnostic-reports", expected=503)
         (self.directory / "gate/public").touch()
         for path in ("/healthz", "/readyz", "/v1/local/mail"):
             self.request(path, headers={"X-Situate-Probe": self.env["PROBE_KEY"]}, expected=404)
-        self.request("/v1/sync/events", headers={"X-Situate-Source": "invalid"}, expected=401)
+        self.request("/v1/sync/events", headers=spoofed if self.portal else {}, expected=401)
+        self.request("/", headers=spoofed, expected=404)
+        self.request("/api/session", "{}", {**ADMIN_HEADERS, **spoofed}, 404)
+        if self.portal:
+            self.check_admin_routes(spoofed)
+        else:
+            with closing(self.connection(host=ADMIN)) as connection:
+                try:
+                    connection.connect()
+                except ssl.SSLError as error:
+                    # Caddy rejects an unknown SNI before presenting a certificate.
+                    if getattr(error, "reason", None) not in ("TLSV1_ALERT_INTERNAL_ERROR", "TLSV1_UNRECOGNIZED_NAME"):
+                        raise
+                else:
+                    raise RuntimeError("Unexpected admin TLS site on sync-only ingress.")
         for _ in range(2):
             self.account("email-code", {"email": "invalid"}, 403)
 
+    def check_admin_routes(self, spoofed):
+        for path in ("/readyz", "/healthz", "/v1/sync/events", "/v1/account/email-code",
+                     "/assets/main.js.map", "/assets/sub/main.js", "/api/session"):
+            self.request(path, host=ADMIN, headers=spoofed, expected=404)
+        self.request("/v1/account/email-code", "{}", ADMIN_HEADERS, 404, host=ADMIN)
+        if not self.admin_email:
+            self.request("/", host=ADMIN, expected=404)
+            self.request("/api/session", "{}", ADMIN_HEADERS, 404, host=ADMIN)
+
     def diagnostic_report(self):
         self.request("/v1/account/diagnostic-reports", expected=405)
+        report_id = str(uuid.uuid4())
         self.account("diagnostic-reports", {
-            "id": str(uuid.uuid4()),
+            "id": report_id,
             "description": "Empty view",
             "details": {"appVersion": "1.0.0", "platform": "macos", "platformVersion": "26.0",
                         "architecture": "aarch64", "events": [], "incidents": []},
         }, 204)
+        return report_id
 
-    def sign_in(self):
-        self.admit()
-        require(self.inbox("messages")["total"] == 0, "A denied request sent mail.")
-        challenge = self.account("email-code", {"email": EMAIL})["challengeId"]
+    def mail_code(self, email):
         for _ in range(10):
-            messages = self.inbox("messages")["messages"]
+            messages = [message for message in self.inbox("messages")["messages"]
+                        if [to["Address"] for to in message["To"]] == [email]]
             if messages:
                 break
             time.sleep(0.5)
         require(len(messages) == 1, "Expected one sign-in message in Mailpit.")
         message = messages[0]
-        require(message["From"]["Address"] == SENDER and [r["Address"] for r in message["To"]] == [EMAIL],
-                "Unexpected sign-in mail envelope.")
-        code = sign_in_code(self.inbox("message/" + message["ID"])["Text"])
+        require(message["From"]["Address"] == SENDER, "Unexpected sign-in mail envelope.")
+        return sign_in_code(self.inbox("message/" + message["ID"])["Text"])
+
+    def sign_in(self):
+        self.admit()
+        require(self.inbox("messages")["total"] == 0, "A denied request sent mail.")
+        challenge = self.account("email-code", {"email": EMAIL})["challengeId"]
+        code = self.mail_code(EMAIL)
         device = {"deviceCredential": secrets.token_hex(32), "hostname": "smoke.test"}
         verified = self.account("verify-code", {**device, "email": EMAIL, "challengeId": challenge, "code": code})
         require(verified["kind"] == "creationRequired", "Expected a new account.")
         bearer = self.account("confirm-creation", {**device, "ticket": verified["ticket"]})["bearer"]
         require(matches(bearer, HEX_256), "Unexpected session credential.")
         return {"Authorization": "Bearer " + bearer}
+
+    def admin(self, route, payload=None, *, cookie=None, expected=200, response_headers=None):
+        headers = {**ADMIN_HEADERS, "X-Situate-Admin": "spoofed", "X-Situate-Source": "invalid"}
+        if cookie:
+            headers["Cookie"] = cookie
+        body = self.request("/api/" + route, json.dumps(payload or {}), headers, expected,
+                            host=ADMIN, response_headers=response_headers)
+        if expected == 200:
+            return json.loads(body)
+
+    def admin_portal(self, report_id, sync_session):
+        headers = {}
+        page = self.request("/", host=ADMIN, response_headers=headers).decode()
+        policy = headers.get("Content-Security-Policy", "").split("; ")
+        require({"default-src 'none'", "script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'"}
+                .issubset(policy) and headers.get("Cache-Control") == "no-store"
+                and headers.get("Strict-Transport-Security") == "max-age=31536000"
+                and headers.get("Referrer-Policy") == "no-referrer", "Missing admin browser protections.")
+        assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', page)
+        require(any(asset.endswith(".js") for asset in assets), "Missing admin application script.")
+        for asset in assets:
+            require(self.request(asset, host=ADMIN), "Empty admin asset.")
+        require(self.request("/assets/licenses.txt", host=ADMIN), "Missing license notice.")
+        self.request("/assets/other.txt", host=ADMIN, expected=404)
+        session_headers = {}
+        self.admin("session", expected=401, response_headers=session_headers)
+        require(session_headers.get("X-Situate-Environment") == "test", "Missing test environment on admin session.")
+        for route in ("reports", "report", "accounts", "account"):
+            self.admin(route, expected=401)
+        self.request("/api/accounts", "{}", {**ADMIN_HEADERS, **sync_session}, 401, host=ADMIN)
+        unknown = self.admin("code", {"email": EMAIL})
+        require(unknown["challengeId"], "Missing challenge for an unlisted address.")
+        require(self.inbox("messages")["total"] == 1, "An unauthorized request sent mail.")
+
+        customer = "other@example.test"
+        sync = self.account("email-code", {"email": customer})
+        self.admin("verify", {**sync, "code": self.mail_code(customer)}, expected=401)
+        challenge = self.admin("code", {"email": self.admin_email})
+        credentials = {**challenge, "code": self.mail_code(self.admin_email)}
+        self.account("verify-code", {**credentials, "email": self.admin_email,
+                                     "deviceCredential": secrets.token_hex(32), "hostname": "smoke.test"}, 403)
+        headers = {}
+        verified = self.admin("verify", credentials, response_headers=headers)
+        self.admin("verify", credentials, expected=401)
+        require(verified["expiresIn"] > 0, "Expired admin login.")
+        cookies = SimpleCookie(headers.get("Set-Cookie", ""))
+        require(len(cookies) == 1, "Expected one admin cookie.")
+        token, = cookies.values()
+        require(token.key.startswith("__Host-") and token["secure"] and token["httponly"]
+                and token["samesite"].lower() == "strict" and token["path"] == "/" and not token["domain"],
+                "Unexpected admin cookie scope.")
+        cookie = token.key + "=" + token.coded_value
+        self.request("/v1/sync/events", headers={"Authorization": "Bearer " + token.value}, expected=401)
+        require(self.admin("session", cookie=cookie)["expiresIn"] > 0, "Missing admin session.")
+        self.request("/api/session", "{}", {**ADMIN_HEADERS, "Cookie": cookie, "X-Situate-Admin": "1"}, 404)
+        self.admin_data(cookie, report_id)
+        self.admin("logout", cookie=cookie, expected=204)
+        for route in ("session", "reports", "accounts"):
+            self.admin(route, cookie=cookie, expected=401)
+
+    def admin_data(self, cookie, report_id):
+        reports = self.admin("reports", cookie=cookie)
+        report, = reports["items"]
+        require(report["id"] == report_id and report["platform"] == "macos"
+                and report["appVersion"] == "1.0.0" and reports["next"] is None, "Unexpected report list.")
+        detail = self.admin("report", {"id": report_id}, cookie=cookie)
+        require(detail["id"] == report_id and detail["description"] == "Empty view"
+                and detail["receivedAt"] == report["receivedAt"]
+                and detail["details"]["platformVersion"] == "26.0", "Unexpected report details.")
+
+        accounts = self.admin("accounts", cookie=cookie)
+        account, = accounts["items"]
+        require(account["maskedEmail"] and EMAIL not in account["maskedEmail"] and accounts["next"] is None,
+                "Unexpected account list.")
+        for query in (EMAIL, account["id"]):
+            result = self.admin("account", {"query": query}, cookie=cookie)
+            require(result["id"] == account["id"] and result["email"] == EMAIL
+                    and result["devices"] == result["sessions"] == 1 and result["limitBytes"] > 0
+                    and result["activeCopies"] == result["usedBytes"] == result["stagedBytes"] == 0,
+                    "Unexpected support account details.")
 
     def source_budget(self):
         # Both malformed requests and the three sign-in calls spend source attempts.
@@ -327,32 +483,76 @@ class Stack:
                 require(response.read(len(frame)) == frame, "Missing ready event or heartbeat.")
 
 
-def main():
+def check_browser(stack, admin_email):
+    with closing(stack.connection(host=ADMIN)) as connection:
+        connection.connect()
+        certificate = connection.sock.getpeercert(binary_form=True)
+    config = {"port": stack.port, "certificate": base64.b64encode(certificate).decode(),
+              "admin": admin_email, "owner": EMAIL}
+    env = {name: os.environ[name] for name in ("PATH", "HOME", "VOLTA_HOME", "PLAYWRIGHT_BROWSERS_PATH")
+           if name in os.environ}
+    driver = Path(__file__).with_name("hosted_browser.mjs")
+    with subprocess.Popen(["node", str(driver)], cwd=ROOT, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as browser:
+        try:
+            browser.stdin.write(json.dumps(config) + "\n")
+            browser.stdin.flush()
+            ready, _, _ = select.select([browser.stdout], [], [], 45)
+            require(ready and browser.stdout.readline() == "code\n",
+                    "Browser sign-in failed before code entry. Check client Playwright and Chromium.")
+            output, _ = browser.communicate(stack.mail_code(admin_email) + "\n", timeout=90)
+            if browser.returncode != 0 or output != "passed\n":
+                stage = output.strip()
+                if stage not in ("login", "reports", "accounts", "logout"):
+                    stage = "unknown"
+                raise RuntimeError(f"Admin browser journey failed at stage: {stage}.")
+        finally:
+            if browser.poll() is None:
+                browser.kill()
+
+
+def main(browser_check=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", help="local sha256:<64 lowercase hex digits> image ID")
     parser.add_argument("--previous", help="initialize with the previous image and rehearse rollback")
+    parser.add_argument("--browser", action="store_true", help="exercise the hosted admin UI in local Chromium")
     args = parser.parse_args()
+    if args.browser:
+        browser_check = check_browser
     images = [args.image] if args.previous is None else [args.image, args.previous]
     if len(set(images)) != len(images) or not all(matches(image, DIGEST) for image in images):
         parser.error("Expected distinct full local image IDs.")
     signal.signal(signal.SIGTERM, terminate)
     with tempfile.TemporaryDirectory() as directory:
         stack = Stack(Path(directory), images[-1])
+        if browser_check and not stack.portal:
+            parser.error("--browser requires the reviewed admin portal routes.")
         stack.configure()
         try:
             namespace = stack.start(initialize=True)
             session = stack.sign_in()
             stack.source_budget()
             identity = stack.identity(namespace, session)
-            for image in images:
-                stack.replace(image)
-                if image == args.image:
-                    stack.diagnostic_report()
-                require(stack.identity(namespace, session) == identity, "Replacement changed the session identity.")
+            if args.previous:
+                stack.replace(args.image)
+            if stack.portal:
+                stack.replace(args.image, ADMIN_EMAIL)
+            report_id = stack.diagnostic_report()
+            if stack.portal:
+                stack.admin_portal(report_id, session)
+            require(stack.identity(namespace, session) == identity, "Replacement changed the session identity.")
+            stack.events(session)
+            if browser_check:
+                stack.replace(args.image, "browser@example.test")
+                browser_check(stack, stack.admin_email)
+            if args.previous:
+                stack.replace(args.previous)
+                require(stack.identity(namespace, session) == identity, "Rollback changed the session identity.")
                 stack.events(session)
         finally:
             stack.docker("down")
-    print("Hosted admission, TLS mail, session persistence, records and event stream passed.")
+    scope = "admin portal" if stack.portal else "admin exclusion"
+    print(f"Hosted admission, {scope}, TLS mail, session persistence, records and event stream passed.")
     print(json.dumps({key: stack.store[key] for key in ("postgres_version_num", "schema", "catalog_fingerprint")}))
 
 

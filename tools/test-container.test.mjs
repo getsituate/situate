@@ -68,7 +68,7 @@ test("canonical execution types separate portable suites from host work", () => 
     selectContainerSuites(
       createPlan({ coverage: true, platform: "darwin" }),
     ).map((suite) => suite.id),
-    ["client-vue-coverage"],
+    ["client-vue-coverage", "admin-vue-coverage"],
   );
 });
 

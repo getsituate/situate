@@ -2,6 +2,8 @@
   ".package-lock.json",
   ".bin/tauri",
   ".bin/vite",
+  ".bin/vue-tsc",
+  "vue-tsc/bin/vue-tsc.js",
   "@tauri-apps/cli/tauri.js",
   "vite/bin/vite.js",
   "markstream-vue/dist/index.js",

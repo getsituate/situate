@@ -21,6 +21,7 @@ pub enum Task {
     SyncService,
     FreshSyncService,
     DbGate,
+    Mailpit,
 }
 
 #[derive(Clone, Debug)]
@@ -37,7 +38,7 @@ pub struct CommandSpec {
         tokio::sync::watch::Receiver<bool>,
     )>,
     pub open_browser: bool,
-    pub dbgate_target: Option<PathBuf>,
+    pub backend_target: Option<PathBuf>,
     pub events: bool,
     pub interactive: bool,
     pub sync_service: Option<crate::sync_service::Launch>,
@@ -55,7 +56,7 @@ impl CommandSpec {
             desktop: None,
             desktop_sync: None,
             open_browser: false,
-            dbgate_target: None,
+            backend_target: None,
             events: false,
             interactive: false,
             sync_service: None,
@@ -87,6 +88,7 @@ impl Task {
             Self::SyncService => text::SYNC_SERVICE,
             Self::FreshSyncService => text::FRESH_SYNC_SERVICE,
             Self::DbGate => "DbGate",
+            Self::Mailpit => "Mailpit",
         }
     }
     pub fn is_sync_service(self) -> bool {
@@ -97,9 +99,10 @@ impl Task {
     }
     pub fn is_client(self) -> bool {
         matches!(self, Self::Desktop | Self::Design)
+            || (self.is_sync_service() && crate::sync_service::uses_mailpit())
     }
     pub fn needs_client_dependencies(self) -> bool {
-        self.is_client() || self == Self::Website
+        self.is_sync_service() || self.is_client() || self == Self::Website
     }
     pub fn is_release(self) -> bool {
         matches!(self, Self::Workflow(_))
@@ -107,8 +110,8 @@ impl Task {
     pub fn command(self, root: &Path) -> CommandSpec {
         match self {
             Self::Workflow(action) => crate::release::command(root, action, &[]),
-            Self::SyncService | Self::FreshSyncService => {
-                unreachable!("synchronization requires per-run preparation")
+            Self::SyncService | Self::FreshSyncService | Self::Mailpit => {
+                unreachable!("backend actions require per-run preparation")
             }
             Self::Desktop => CommandSpec::new(
                 "npm",

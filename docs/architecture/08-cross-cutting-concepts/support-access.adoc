@@ -1,0 +1,24 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+[[support-data]]
+=== Support access to reports and account metadata
+
+The <<support-runtime,staff sign-in>> shares mail delivery and hourly sending limits with <<synchronization-service-contract,customer sign-in>>, but not verification state, code purpose or credentials. Staff sign-in neither registers devices nor creates or replaces customer sessions. A synchronization account, workspace grant or test allowlist entry confers no staff rights.
+
+A shared counter would let a caller infer the configured mailbox from changes to the customer endpoint's HTTP 429 responses. The service reserves two sends per rolling hour for staff, both across the store and within the address limit on the public staff domain. Customer throttling uses only customer timestamps. Unknown staff addresses consume no mail budget. Outstanding support charges retain the reservation after revocation until they expire.
+
+The two read permissions apply independently. Both lists return at most 25 entries per page. The backend uses parameterized queries with a two-second statement timeout. Reading does not change retention, quota or business records.
+
+Reports::
+The link:{architecture-repository-root}/services/backend/src/http.rs[submission handler] accepts link:{architecture-repository-root}/services/backend/src/reports.rs[bug reports] without authentication at `/v1/account/diagnostic-reports`. Despite the route name, `diagnostics.reports` has no account ID. Never infer one from text, timing or device characteristics. Account deletion does not delete reports. Both list and detail queries exclude reports older than 30 days even if cleanup has not run. This visibility window does not determine <<adr-0037,backup retention>>.
++
+Staff can read the optional description, app and system information and selected incidents and events. Treat submitted text as untrusted: render it without interpreting HTML or Markdown or fetching linked resources.
+
+Accounts::
+The list masks email addresses. An exact account ID or full email lookup returns the ID and address, counts of registered devices, current sessions and active published copies, and storage usage and limit. Sessions do not indicate online presence. Reservations, deleted copies and superseded copies do not count as active. Staged uploads count toward usage; their size is a subtotal.
++
+The account response omits device and workspace names, credentials, verification material and workspace contents. Support cannot decrypt synchronized data or recover keys (link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013]).
+
+Keep lookup values, identifiers and cursors in request bodies, out of URLs and logs. The portal uses a restrictive content security policy, disallows framing and sends `Cache-Control: no-store`. Keep protected responses out of browser storage and analytics.

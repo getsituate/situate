@@ -1,0 +1,21 @@
+digraph HostedBackendIngress {
+  graph [bgcolor="#fffefa", pad=0.25, nodesep=0.5, ranksep=0.55];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.17,0.12"];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  app [label="Situate app"];
+  staff [label="Staff browser"];
+  public [label="Public Caddy\nTLS and host routing", fillcolor="#eee7f9"];
+  test [label="Private test client"];
+  gateway [label="Backend gateway\nHost and route checks", fillcolor="#eee7f9"];
+  customer [label="Axum · customer routes\nAccounts, reports, records, events"];
+  portal [label="Axum · support portal\nAssets, sign-in, protected reads"];
+
+  { rank=same; public; test; }
+  app -> public [label="  sync.getsituate.com  "];
+  staff -> public [label="  admin.getsituate.com  "];
+  public -> gateway [label="  Unix socket\n  Public admission gate"];
+  test -> gateway [label="  Loopback HTTPS\n  No portal access"];
+  gateway -> customer [label="  No staff marker  "];
+  gateway -> portal [label="  Staff marker  "];
+}

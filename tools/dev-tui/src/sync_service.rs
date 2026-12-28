@@ -34,7 +34,11 @@ pub struct DesktopApi {
 pub struct Endpoints {
     pub api: DesktopApi,
     pub mailpit: String,
-    pub dbgate_target: PathBuf,
+    pub target_dir: PathBuf,
+}
+
+pub fn uses_mailpit() -> bool {
+    env::var_os("SITUATE_SYNC_LOCAL_SMTP_FILE").is_none_or(|value| value.is_empty())
 }
 
 pub fn prepare(root: &Path, reset_database: bool) -> io::Result<CommandSpec> {
@@ -87,6 +91,12 @@ impl Launch {
                 "SITUATE_DEV_DBGATE_TARGET",
                 self.ready_dir.path().join("postgres"),
             );
+        if uses_mailpit() {
+            command.env(
+                "SITUATE_DEV_ADMIN_TARGET",
+                self.ready_dir.path().join("admin"),
+            );
+        }
         for name in ["PATH", "HOME", "SITUATE_SYNC_LOCAL_SMTP_FILE"] {
             if let Some(value) = env::var_os(name) {
                 command.env(name, value);
@@ -138,12 +148,12 @@ impl Launch {
                 namespace: namespace.into(),
             },
             mailpit: mailpit.into(),
-            dbgate_target: self.ready_dir.path().join("postgres"),
+            target_dir: self.ready_dir.path().to_owned(),
         }))
     }
 }
 
-pub fn open_dbgate_target(target: &Path) -> io::Result<File> {
+pub fn open_target(target: &Path) -> io::Result<File> {
     use nix::fcntl::{OFlag, openat};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
@@ -152,7 +162,10 @@ pub fn open_dbgate_target(target: &Path) -> io::Result<File> {
         || path
             .components()
             .any(|c| c == std::path::Component::ParentDir)
-        || target.file_name() != Some("postgres".as_ref())
+        || !matches!(
+            target.file_name().and_then(|name| name.to_str()),
+            Some("postgres" | "admin")
+        )
         || !path
             .file_name()
             .and_then(|s| s.to_str()?.strip_prefix("situate-sync-"))
@@ -170,11 +183,20 @@ pub fn open_dbgate_target(target: &Path) -> io::Result<File> {
     }
     let file = openat(
         dir,
-        "postgres",
+        target.file_name().expect("checked target name"),
         OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
         nix::sys::stat::Mode::empty(),
     )?;
-    Ok(file.into())
+    let file = File::from(file);
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.uid() != info.uid()
+        || meta.len() > MAX_READY_BYTES
+        || (target.ends_with("admin") && meta.mode() & 0o077 != 0)
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
 }
 
 fn loopback_port(line: &str, prefix: &str) -> Option<u16> {
@@ -198,12 +220,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dbgate_never_follows_a_replaced_receipt() {
+    fn backend_tools_never_follow_a_replaced_receipt() {
         let directory = tempfile::Builder::new()
             .prefix("situate-sync-")
             .permissions(Permissions::from_mode(0o700))
             .tempdir()
             .unwrap();
+        let admin = directory.path().join("admin");
+        fs::write(&admin, "private").unwrap();
+        fs::set_permissions(&admin, Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            open_target(&admin).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::set_permissions(&admin, Permissions::from_mode(0o600)).unwrap();
+        assert!(open_target(&admin).is_ok());
         let receipt = directory.path().join("postgres");
         let alias = directory
             .path()
@@ -211,13 +242,13 @@ mod tests {
             .join(directory.path().file_name().unwrap())
             .join("postgres");
         assert_eq!(
-            open_dbgate_target(&alias).unwrap_err().kind(),
+            open_target(&alias).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
         fs::write(directory.path().join("other"), b"unrelated").unwrap();
         std::os::unix::fs::symlink("other", &receipt).unwrap();
         assert_eq!(
-            open_dbgate_target(&receipt).unwrap_err().raw_os_error(),
+            open_target(&receipt).unwrap_err().raw_os_error(),
             Some(nix::libc::ELOOP)
         );
     }

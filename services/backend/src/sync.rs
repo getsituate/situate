@@ -6,7 +6,7 @@ mod labels;
 pub(crate) mod management;
 mod pairing;
 mod publication;
-mod quota;
+pub(crate) mod quota;
 mod recovery;
 mod replacement;
 mod reservations;

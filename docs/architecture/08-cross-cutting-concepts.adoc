@@ -27,6 +27,8 @@ include::08-cross-cutting-concepts/encrypted-git-synchronization.adoc[]
 
 include::08-cross-cutting-concepts/synchronization-service-contract.adoc[]
 
+include::08-cross-cutting-concepts/support-access.adoc[]
+
 include::08-cross-cutting-concepts/synchronization-key-protocol-v1.adoc[]
 
 include::08-cross-cutting-concepts/deferred-ai-runtime-loading.adoc[]

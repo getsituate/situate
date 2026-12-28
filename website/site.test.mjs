@@ -500,7 +500,7 @@ test("privacy notice covers production delivery and app processing without a leg
   assert.doesNotMatch(html, /prototype|new Situate client|new Situate app/i);
   assert.match(
     messages["privacy.controller.body"],
-    /website, waitlist, release delivery, synchronization service \(including analytics\) and correspondence/,
+    /website, waitlist, release delivery, synchronization service \(including analytics\), bug reports, support portal and correspondence/,
   );
   assert.doesNotMatch(
     messages["privacy.controller.body"],
@@ -512,6 +512,22 @@ test("privacy notice covers production delivery and app processing without a leg
     .blocks.map(({ key }) => messages[key])
     .join(" ");
   assert.match(messages["privacy.scope.body"], /sync\.getsituate\.com/);
+  assert.match(html, /admin\.getsituate\.com/);
+  assert.match(
+    html,
+    /support staff can read submitted reports for up to 30 days/,
+  );
+  assert.match(html, /Deleting your account does not delete a report/);
+  assert.match(html, /cookie to keep them signed in for up to 30 minutes/);
+  assert.match(
+    html,
+    /sending a bug report or visiting the public website does not set this cookie/,
+  );
+  assert.match(
+    service,
+    /support staff can look up your account ID and email address/,
+  );
+  assert.match(service, /does not show device or workspace names/);
   assert.match(service, /Mailgun, our email delivery provider/);
   assert.match(service, /names of your devices and synced workspaces/);
   assert.match(service, /three log files of 10 MiB each/);

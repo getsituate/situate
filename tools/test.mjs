@@ -122,6 +122,13 @@ export function affectedProjects(files) {
       affected.add("design");
     } else if (file.startsWith("client/")) {
       affected.add("client");
+      if (
+        file.startsWith("client/admin/") ||
+        /^client\/(?:scripts\/ui-boundary\.mjs|package(?:-lock)?\.json)$/.test(
+          file,
+        )
+      )
+        affected.add("backend");
       // Design browser tests use the client's pinned Playwright installation.
       if (
         [
@@ -422,6 +429,32 @@ export function suiteInventory(files, host = process.platform) {
       "--allowOnly=false",
     ],
     [executorBoundary],
+  );
+  add(
+    "admin-vue",
+    "backend",
+    "unit",
+    "client/admin",
+    process.execPath,
+    ["../node_modules/vitest/vitest.mjs", "run", "--allowOnly=false"],
+    matching(/^client\/admin\/tests\/[^/]+\.test\.ts$/),
+  );
+  add("admin-types", "backend", "check", "client/admin", process.execPath, [
+    "../node_modules/vue-tsc/bin/vue-tsc.js",
+    "--noEmit",
+  ]);
+  add("admin-build", "backend", "check", "client/admin", process.execPath, [
+    "../node_modules/vite/bin/vite.js",
+    "build",
+  ]);
+  add(
+    "admin-browser",
+    "backend",
+    "browser",
+    "client/admin",
+    process.execPath,
+    ["../node_modules/@playwright/test/cli.js", "test", "--forbid-only"],
+    matching(/^client\/admin\/tests\/browser\/.*\.spec\.ts$/),
   );
   add(
     "workshop-vue",
@@ -873,6 +906,11 @@ export function suiteInventory(files, host = process.platform) {
         "client-agent-e2e",
         "client-onboarding-e2e",
         "client-plugins-e2e",
+        "admin-vue",
+        "admin-types",
+        "admin-build",
+        "admin-browser",
+        "backend-docker",
         "workshop-vue",
         "workshop-types",
         "workshop-chromium",
@@ -892,6 +930,7 @@ export function suiteInventory(files, host = process.platform) {
         "client-executor-integration",
         "client-visual",
         "backend-email-visual",
+        "admin-browser",
         "requirements-browser",
       ].includes(suite.id)
     )
@@ -1012,12 +1051,26 @@ export function createPlan(
   }
   if (coverage)
     suites = [
-      {
-        id: "client-vue-coverage",
+      ...[
+        {
+          id: "client-vue-coverage",
+          project: "client",
+          cwd: "client/app",
+          report: "vue",
+        },
+        {
+          id: "admin-vue-coverage",
+          project: "backend",
+          cwd: "client/admin",
+          report: "admin",
+        },
+      ].map(({ id, project, cwd, report }) => ({
+        id,
+        project,
+        cwd,
+        lcov: `client/target/coverage/${report}/lcov.info`,
         npm: "client",
-        project: "client",
         kind: "coverage",
-        cwd: "client/app",
         command: process.execPath,
         args: [
           "../node_modules/vitest/vitest.mjs",
@@ -1025,7 +1078,7 @@ export function createPlan(
           "--allowOnly=false",
           "--coverage",
         ],
-      },
+      })),
       {
         id: "client-rust-coverage",
         project: "client",
@@ -1802,7 +1855,7 @@ async function runHostPlan(
               : {}),
             signal,
             ...(concurrency > 1 &&
-            ["client-vue", "workshop-vue"].includes(suite.id)
+            ["client-vue", "admin-vue", "workshop-vue"].includes(suite.id)
               ? {
                   environment: {
                     VITEST_MAX_WORKERS: String(

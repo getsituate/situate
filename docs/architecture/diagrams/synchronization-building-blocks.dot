@@ -16,6 +16,7 @@ digraph SynchronizationBuildingBlocks {
     { rank=same; core; private; }
   }
 
+  browser [label="Staff browser\nSupport portal"];
   subgraph cluster_service {
     label="Situate Backend · no usable workspace keys";
     labelloc=b;
@@ -23,9 +24,12 @@ digraph SynchronizationBuildingBlocks {
     color="#8c7a97";
     margin=18;
     api [label="Synchronization API", fillcolor="#eee7f9"];
-    db [label="PostgreSQL\nGrants, signed log, receipts, ciphertext", shape=cylinder];
+    support [label="Support API\nStaff sessions and permissions", fillcolor="#eee7f9"];
+    support -> db [label="Read selected fields"];
+    db [label="PostgreSQL\nAccounts, grants, signed log, receipts,\nciphertext and separate reports", shape=cylinder];
     api -> db [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Authorize, retain and publish</TD></TR></TABLE>>];
   }
 
+  browser -> support [label="Sign in and query"];
   transport -> api [minlen=2, label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6"><TR><TD>Session, signed records and ciphertext</TD></TR></TABLE>>];
 }

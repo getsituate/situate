@@ -5,7 +5,13 @@ const { expect, test } = createRequire(
   new URL("../../../../client/package.json", import.meta.url),
 )("@playwright/test");
 
-const purposes = ["sign-in", "restart", "delete-copy", "delete-account"];
+const purposes = [
+  "admin",
+  "sign-in",
+  "restart",
+  "delete-copy",
+  "delete-account",
+];
 let messages;
 test.beforeAll(() => {
   test.setTimeout(300_000);
@@ -38,6 +44,11 @@ for (const name of purposes) {
         await expect(page).toHaveScreenshot(
           `${name}-${width}x800-${colorScheme}.png`,
         );
+
+        await page.locator("img").evaluate((img) => img.removeAttribute("src"));
+        await expect(page.getByText(/Never share this code/)).toBeVisible();
+        await page.getByText(code, { exact: true }).selectText();
+        expect(await page.evaluate(() => getSelection().toString())).toBe(code);
       });
     }
   }

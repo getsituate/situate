@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 
-from preflight import DEPLOYED_IMAGE_REF, DIGEST, Refusal, image_digest, matches, parse_json, require, sha256
+from preflight import DEPLOYED_IMAGE_REF, DIGEST, SOURCE_SHA, Refusal, image_digest, matches, parse_json, require, sha256
 
 
 HERE = Path(__file__).resolve().parent
@@ -28,6 +28,8 @@ GATEWAY_IP = str(INGRESS[2])
 BACKEND_IP = str(INGRESS[3])
 ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root"}
 HEX = r"[0-9a-f]{64}"
+SYNC_SCOPE = "sha256:e1cc541dbed806dd4d7defac4bbc68c92b0ae760ffc47094bc47cb1dadc4d354"
+ADMIN_SCOPE = "sha256:087a87d3813a933c0ee8bb61dd7d4a19ae66f99ddd447e3b8eac450dedb333fd"
 
 
 def run(*args, env=ENV, timeout=120):
@@ -86,6 +88,20 @@ def mount(volume):
 
 def ingress_scope():
     return sha256(b"\0".join((HERE / name).read_bytes() for name in ("Caddyfile", "compose.yaml", "sync.caddy")))
+
+
+def ingress_transition(approval, *, candidate=False):
+    match = re.fullmatch(rf"admin-v1:({SOURCE_SHA}):({DIGEST}):({DIGEST})", approval)
+    require(match, "Invalid backend ingress approval.")
+    revision, source, destination = match.groups()
+    require((source, destination) in ((SYNC_SCOPE, ADMIN_SCOPE), (ADMIN_SCOPE, SYNC_SCOPE))
+            and ingress_scope() == (destination if candidate else source),
+            "Backend ingress does not match the approved proxy change.")
+    if candidate:
+        provenance = (HERE.parent / "image-provenance").read_text().splitlines()
+        require([line for line in provenance if line.startswith("source_revision=")] == ["source_revision=" + revision],
+                "Unexpected replacement image revision.")
+    return source, destination
 
 
 def public_probe(expected):

@@ -228,7 +228,8 @@ prepare_stack() {
   fi
   trap 'exit 1' HUP
   unset db_password SYNC_STACK_DB_PASSWORD code_key SYNC_STACK_CODE_KEY SITUATE_SYNC_CODE_KEY SITUATE_SYNC_DATABASE_URL \
-    SITUATE_SYNC_LOCAL_MAIL SITUATE_SYNC_TEST_DATABASE_URL SYNC_STACK_SMTP_FILE
+    SITUATE_SYNC_LOCAL_MAIL SITUATE_SYNC_TEST_DATABASE_URL SYNC_STACK_SMTP_FILE \
+    SITUATE_SYNC_LOCAL_ADMIN_TOKEN
   select_local_docker
   lock="/tmp/situate-sync-$project.lock"
   mkdir "$lock" || die "Cannot acquire the synchronization project lock: $lock"
@@ -323,6 +324,7 @@ prepare_image() {
     return
   fi
   image_tag="situate-backend-stack:$SYNC_STACK_RUN"
+  stack_run admin
   stack_run build
   if (( verify_round_trip )); then
     image_id="$(docker_local image inspect --format '{{.Id}}' "$image_tag")"
@@ -412,7 +414,11 @@ start_backend() {
     *) die 'Could not determine whether the synchronization store exists.' ;;
   esac
   # Only the backend can decide whether an empty or existing store is safe to open.
-  stack_compose restart-backend
+  if [[ -n "${1:-}" ]]; then
+    SITUATE_SYNC_LOCAL_ADMIN_TOKEN="$1" stack_compose restart-backend
+  else
+    stack_compose restart-backend
+  fi
   wait_ready
 }
 

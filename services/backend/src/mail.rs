@@ -177,6 +177,10 @@ impl MailDelivery for Mailpit {
         self.send(email, code, CodeEmail::SignIn)
     }
 
+    fn deliver_admin(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
+        self.send(email, code, CodeEmail::Admin)
+    }
+
     fn deliver_restart(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
         self.send(email, code, CodeEmail::Restart)
     }

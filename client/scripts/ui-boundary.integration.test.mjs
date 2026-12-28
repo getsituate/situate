@@ -6,22 +6,23 @@ import { join } from "node:path";
 import { build } from "vite";
 import { uiBoundary } from "./ui-boundary.mjs";
 
-async function compile(t, source, css = "") {
+async function compile(t, source, css = "", owner = "admin", sibling = "app") {
   const root = mkdtempSync(join(tmpdir(), "situate-ui-build-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const app = join(root, "app");
+  const app = join(root, owner);
   mkdirSync(app);
-  mkdirSync(join(root, "other"));
+  mkdirSync(join(root, sibling), { recursive: true });
   writeFileSync(
     join(app, "index.html"),
     '<script type="module" src="/main.js"></script>',
   );
-  writeFileSync(join(app, "main.js"), source);
+  writeFileSync(join(app, "main.js"), 'import "./local.js";');
+  writeFileSync(join(app, "local.js"), source);
   writeFileSync(join(app, "theme.css"), css);
-  writeFileSync(join(root, "other/view.js"), 'export default "outside";');
-  writeFileSync(join(root, "other/theme.css"), "body { color: red; }");
+  writeFileSync(join(root, sibling, "view.js"), 'export default "outside";');
+  writeFileSync(join(root, sibling, "theme.css"), "body { color: red; }");
   writeFileSync(
-    join(root, "other/mark.svg"),
+    join(root, sibling, "mark.svg"),
     '<svg xmlns="http://www.w3.org/2000/svg"/>',
   );
   return build({
@@ -58,6 +59,24 @@ for (const [label, source, css] of [
   ],
 ]) {
   test(`independent UI builds reject cross-boundary ${label}`, async (t) => {
-    await assert.rejects(compile(t, source, css), /application boundary/);
+    for (const [owner, sibling] of [
+      ["admin", "app"],
+      ["admin", "workshop"],
+      ["admin", "packages/ui"],
+      ["admin", "design/brand"],
+      ["app", "admin"],
+      ["workshop", "admin"],
+    ]) {
+      await assert.rejects(
+        compile(
+          t,
+          source.replace("other/", sibling + "/"),
+          css.replace("other/", sibling + "/"),
+          owner,
+          sibling,
+        ),
+        /application boundary/,
+      );
+    }
   });
 }

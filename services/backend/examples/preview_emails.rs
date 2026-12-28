@@ -15,6 +15,7 @@ fn main() {
             .build()
     });
     for (name, purpose, code) in [
+        ("admin", CodeEmail::Admin, "037241"),
         ("delete-account", CodeEmail::DeleteAccount, "619204"),
         ("delete-copy", CodeEmail::DeleteCopy, "758139"),
         ("restart", CodeEmail::Restart, "372581"),

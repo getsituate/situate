@@ -188,8 +188,8 @@ pub async fn execute(
         .env("FORCE_COLOR", "0")
         .kill_on_drop(true)
         .process_group(0);
-    if let Some(target) = &spec.dbgate_target {
-        let receipt = match sync_service::open_dbgate_target(target) {
+    if let Some(target) = &spec.backend_target {
+        let receipt = match sync_service::open_target(target) {
             Ok(file) => file,
             Err(error) => {
                 return Outcome {
@@ -285,6 +285,7 @@ pub async fn execute(
     ));
     let mut stderr = tokio::spawn(read_output(stderr, id, tx.clone(), false, false));
     let mut ready = false;
+    let mut portal = None;
     let mut refresh = tokio::time::interval(Duration::from_millis(200));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let exited = loop {
@@ -308,6 +309,11 @@ pub async fn execute(
                     match sync.endpoints() {
                         Ok(Some(endpoints)) => {
                             ready = true;
+                            if sync_service::uses_mailpit() && !*stop.borrow() {
+                                portal = Some(start_portal(&spec.cwd, &endpoints, id, tx.clone()));
+                            } else if !*stop.borrow() {
+                                let _ = tx.send(Event::Output(id, text::ADMIN_RELAY.into())).await;
+                            }
                             let _ = tx.send(Event::SyncReady(id, endpoints)).await;
                         }
                         Ok(None) => {}
@@ -323,6 +329,9 @@ pub async fn execute(
         }
     };
     let exited = if sync {
+        if let Some((cancel, _)) = &portal {
+            cancel.send_replace(true);
+        }
         let _ = tx.send(Event::SyncEnding(id)).await;
         // A successful exit before SIGTERM does not confirm cleanup.
         exited.or_else(|| child.try_wait().transpose())
@@ -428,6 +437,11 @@ pub async fn execute(
         }
     }
     if sync {
+        if let Some((_, worker)) = portal
+            && let Err(error) = worker.await
+        {
+            outcome.error.get_or_insert_with(|| error.to_string());
+        }
         outcome.sync_shutdown_confirmed = Some(shutdown_confirmed);
         if !outcome.cancelled && outcome.error.is_none() {
             outcome.error = Some(
@@ -445,10 +459,36 @@ pub async fn execute(
     outcome
 }
 
+fn start_portal(
+    root: &std::path::Path,
+    endpoints: &sync_service::Endpoints,
+    id: usize,
+    tx: mpsc::Sender<Event>,
+) -> (watch::Sender<bool>, JoinHandle<()>) {
+    let (cancel, stopped) = watch::channel(false);
+    let mut spec = CommandSpec::new("node", &["client/scripts/admin-dev.mjs"], root);
+    spec.backend_target = Some(endpoints.target_dir.join("admin"));
+    let opener = browser_target(root, "");
+    let worker = tokio::spawn(async move {
+        let outcome = execute_with_browser(spec, opener, id, tx.clone(), stopped).await;
+        if !outcome.cancelled {
+            let mut message = text::ADMIN_EXITED.to_owned();
+            if let Some(error) = outcome.error {
+                message.push_str(&format!(": {error}"));
+            } else if let Some(code) = outcome.code {
+                message.push_str(&format!(" (exit code {code})"));
+            }
+            let _ = tx.send(Event::Output(id, message)).await;
+        }
+    });
+    (cancel, worker)
+}
+
 fn preview_url(line: &str) -> Option<&str> {
     let url = line
         .strip_prefix(text::WEBSITE_READY)
         .or_else(|| line.strip_prefix(text::DBGATE_READY))
+        .or_else(|| line.strip_prefix(text::ADMIN_READY))
         .or_else(|| line.strip_prefix(text::REQUIREMENTS_READY))
         .or_else(|| line.strip_prefix(text::SCREENSHOT_REVIEW_READY))?;
     let port = url.strip_prefix("http://127.0.0.1:")?.strip_suffix('/')?;

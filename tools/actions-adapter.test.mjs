@@ -25,6 +25,7 @@ import {
   verificationNeeds,
   diagnosticPlan,
   sonarLcov,
+  vueCoverage,
 } from "./actions-adapter.mjs";
 
 test("large Verify plans cross the job environment without changing their digest", () => {
@@ -95,10 +96,45 @@ test("Sonar coverage maps Vue source paths without changing coverage records", (
   );
 });
 
+test("Sonar distinguishes identically named Vue sources and requires both reports", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "vue-coverage-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { suites } = await diagnosticPlan("coverage", "portable");
+  const calls = [];
+  const execute = (_, args, { cwd }) => {
+    calls.push(cwd ?? args);
+  };
+  const writeReport = (name, hits) => {
+    const folder = join(directory, "client/target/coverage", name);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "lcov.info"),
+      `SF:src/App.vue\nDA:1,${hits}\nend_of_record`,
+    );
+  };
+  writeReport("vue", 1);
+  assert.throws(() => vueCoverage(suites, directory, execute, {}), {
+    code: "ENOENT",
+  });
+  calls.length = 0;
+  writeReport("admin", 0);
+  const app = join(directory, "client/app");
+  const admin = join(directory, "client/admin");
+  assert.equal(
+    vueCoverage(suites, directory, execute, {}),
+    `SF:${join(app, "src/App.vue")}\nDA:1,1\nend_of_record\nSF:${join(admin, "src/App.vue")}\nDA:1,0\nend_of_record`,
+  );
+  assert.deepEqual(calls, [["tools/npm-ci.mjs", "client"], app, admin]);
+  assert.throws(
+    () => sonarLcov("SF:src/../../app/src/App.vue", admin),
+    /relative to the Vue app/,
+  );
+});
+
 test("optional diagnostics separate portable coverage, native coverage and Docker orchestration", async () => {
   assert.deepEqual(
     (await diagnosticPlan("coverage", "portable")).suites.map(({ id }) => id),
-    ["client-vue-coverage"],
+    ["client-vue-coverage", "admin-vue-coverage"],
   );
   assert.deepEqual(
     (await diagnosticPlan("coverage", "native")).suites.map(({ id }) => id),

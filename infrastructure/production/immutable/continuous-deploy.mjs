@@ -363,6 +363,8 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
     publisherKey,
     verifyHttps,
     observe: (host) => observeHost(host, { token }),
+    approval: credentials.ingressApproval,
+    event,
   });
   return {
     async preflight() {
@@ -372,12 +374,6 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
       });
     },
     async perform(step, j, files) {
-      if (step === "qualify") {
-        await observeHost(previous, { token });
-        ssh(previous.ipv4, `${stateTool} writable`);
-        ssh(previous.ipv4, "true", { key: publisherKey, login: "deploy" });
-        return { previous };
-      }
       if (step === "rehearse") {
         const qualification = qualifyImage(files, revision, token, event);
         requireCurrentMain(revision);
@@ -408,6 +404,23 @@ function liveDriver(root, revision, inventory, credentials, event, api) {
   };
 }
 
+class IngressApprovalError extends Error {}
+
+function checkoutScope() {
+  const read = (file) =>
+    readFileSync(new URL(`../../backend/host/${file}`, import.meta.url));
+  const separator = Buffer.alloc(1);
+  return `sha256:${hash(
+    Buffer.concat([
+      read("Caddyfile"),
+      separator,
+      read("compose.yaml"),
+      separator,
+      read("sync.caddy"),
+    ]),
+  )}`;
+}
+
 export function replacementSteps({
   previous,
   revision,
@@ -416,12 +429,44 @@ export function replacementSteps({
   publisherKey,
   verifyHttps,
   observe,
+  event,
+  approval = "",
+  expectedScope = checkoutScope(),
 }) {
   const receiptPath = `/var/lib/situate-handoffs/${revision}.json`;
   const { backendVolumeId } = previous;
   let suspended;
+  let suffix = "";
+
+  function qualifyIngress() {
+    ensure(backendVolumeId || !approval, "No backend to transition.");
+    if (!backendVolumeId) return;
+    const installed = ssh(previous.ipv4, `${backendTool} scope`);
+    if (!approval && installed === expectedScope) return;
+    if (
+      event?.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+      event.GITHUB_RUN_ATTEMPT !== "1" ||
+      !/^sha256:[a-f0-9]{64}$/.test(installed) ||
+      installed === expectedScope ||
+      approval !== `admin-v1:${revision}:${installed}:${expectedScope}`
+    )
+      throw new IngressApprovalError("Unexpected backend ingress approval.");
+    ssh(
+      previous.ipv4,
+      `${backendTool} verify-ingress ${backendVolumeId} ${expectedScope} ${approval}`,
+    );
+    suffix = ` ${approval}`;
+  }
+
   return {
     async perform(step, j) {
+      if (step === "qualify") {
+        await observe(previous);
+        ssh(previous.ipv4, `${stateTool} writable`);
+        ssh(previous.ipv4, "true", { key: publisherKey, login: "deploy" });
+        qualifyIngress();
+        return { previous };
+      }
       const candidate = j.completed.stage.candidate;
       const runNew = (command) => ssh(candidate.ipv4, command);
       const checkBackend = () => {
@@ -431,14 +476,14 @@ export function replacementSteps({
         await observe(previous);
         let scope;
         if (backendVolumeId) {
-          scope = runNew(`${backendTool} scope`);
+          scope = runNew(`${backendTool} scope${suffix}`);
           ensure(
-            /^sha256:[0-9a-f]{64}$/.test(scope),
-            "Invalid backend configuration digest.",
+            scope === expectedScope,
+            "The replacement differs from the checked-out backend configuration.",
           );
           ssh(
             previous.ipv4,
-            `${backendTool} fence ${backendVolumeId} ${scope}`,
+            `${backendTool} fence ${backendVolumeId} ${scope}${suffix}`,
           );
         } else {
           ssh(previous.ipv4, `${stateTool} freeze`);
@@ -449,13 +494,14 @@ export function replacementSteps({
         if (backendVolumeId) {
           suspended = ssh(
             previous.ipv4,
-            `${backendTool} suspend ${backendVolumeId} ${scope} sha256:${hash(evidence)}`,
+            `${backendTool} suspend ${backendVolumeId} ${scope} sha256:${hash(evidence)}${suffix}`,
           );
           ensure(sha.test(suspended), "Invalid backend suspension token.");
         }
         const receipt = JSON.stringify({
           schemaVersion: 1,
           backendSuspension: suspended,
+          backendIngress: approval || undefined,
           operationId: j.operationId,
           previous,
           candidate,
@@ -474,6 +520,19 @@ export function replacementSteps({
           `sudo -n systemctl stop ${hostingService} && ${stateTool} unmount && ${stateTool} fenced`,
         );
         return { proof, receiptHash: hash(input) };
+      }
+      if (
+        ["detach", "verifyCandidate", "route", "resume", "retire"].includes(
+          step,
+        )
+      ) {
+        const digest = runNew(`sudo -n sha256sum ${receiptPath}`).split(
+          /\s+/,
+        )[0];
+        ensure(
+          digest === j.completed.fence.receiptHash,
+          "The replacement does not hold the verified handoff receipt.",
+        );
       }
       if (step === "detach") {
         ssh(previous.ipv4, `${stateTool} fenced`);
@@ -496,7 +555,9 @@ export function replacementSteps({
         );
         if (backendVolumeId) {
           ensure(sha.test(suspended), "Missing backend suspension token.");
-          runNew(`${backendTool} resume ${backendVolumeId} ${suspended}`);
+          runNew(
+            `${backendTool} resume ${backendVolumeId} ${suspended}${suffix}`,
+          );
           checkBackend();
         }
         await verifyHttps(candidate, proof, previous);
@@ -540,13 +601,6 @@ export function replacementSteps({
           j.completed.resume?.publicEndpointsVerified === true &&
             j.completed.resume.publisherTargetVerified === true,
           "The replacement has not passed public verification.",
-        );
-        const digest = runNew(`sudo -n sha256sum ${receiptPath}`).split(
-          /\s+/,
-        )[0];
-        ensure(
-          digest === j.completed.fence.receiptHash,
-          "The replacement does not hold the verified handoff receipt.",
         );
         const ids = [candidate.serverId, candidate.volumeId];
         if (backendVolumeId) ids.push(backendVolumeId);
@@ -615,6 +669,7 @@ async function deploy(root, env, revision, gate) {
   );
   const credentials = {
     websiteKey,
+    ingressApproval: env.BACKEND_INGRESS_APPROVAL,
     env: { HCLOUD_TOKEN },
     operatorKey: keyFile(root, env.HOSTING_OPERATOR_KEY, "operator"),
   };
@@ -646,6 +701,11 @@ async function deploy(root, env, revision, gate) {
 }
 
 export function deploymentDiagnostic(error) {
+  if (
+    error instanceof IngressApprovalError ||
+    error?.cause instanceof IngressApprovalError
+  )
+    return "::error::Check the backend ingress scopes before staging. A route change requires a new manual run with approval for this revision and both scopes.";
   if (
     error instanceof MultipleProductionHostsError ||
     error?.cause instanceof MultipleProductionHostsError

@@ -32,7 +32,7 @@ fn is_desktop_profile(profile: &str) -> bool {
 
 impl LocalHttp {
     #[cfg(hosted_sync)]
-    pub(super) fn capture() -> Option<Self> {
+    pub(crate) fn capture() -> Option<Self> {
         Self::hosted(env!("SITUATE_SYNC_SERVICE_NAMESPACE"))
     }
 
@@ -51,22 +51,27 @@ impl LocalHttp {
     }
 
     #[cfg(not(hosted_sync))]
-    pub(super) fn capture() -> Option<Self> {
+    pub(crate) fn capture() -> Option<Self> {
         #[cfg(all(dev, debug_assertions))]
         {
-            let mut http = Self::from_handoff(
-                std::env::var("SITUATE_DEV_SYNC_API_URL").ok().as_deref(),
-                std::env::var("SITUATE_DEV_SYNC_API_CA").ok().as_deref(),
-                std::env::var("SITUATE_DEV_SYNC_SERVICE_NAMESPACE")
-                    .ok()
-                    .as_deref(),
-            )?;
-            http.profile = match std::env::var("SITUATE_DEV_SYNC_PROFILE") {
-                Ok(profile) if is_desktop_profile(&profile) => Some(profile),
-                Err(std::env::VarError::NotPresent) => None,
-                _ => return None,
-            };
-            Some(http)
+            // The pilot and the service must use the same validated startup target.
+            static TARGET: std::sync::LazyLock<Option<LocalHttp>> =
+                std::sync::LazyLock::new(|| {
+                    let mut http = LocalHttp::from_handoff(
+                        std::env::var("SITUATE_DEV_SYNC_API_URL").ok().as_deref(),
+                        std::env::var("SITUATE_DEV_SYNC_API_CA").ok().as_deref(),
+                        std::env::var("SITUATE_DEV_SYNC_SERVICE_NAMESPACE")
+                            .ok()
+                            .as_deref(),
+                    )?;
+                    let profile = std::env::var("SITUATE_DEV_SYNC_PROFILE").ok()?;
+                    if !is_desktop_profile(&profile) {
+                        return None;
+                    }
+                    http.profile = Some(profile);
+                    Some(http)
+                });
+            TARGET.clone()
         }
         #[cfg(not(all(dev, debug_assertions)))]
         None

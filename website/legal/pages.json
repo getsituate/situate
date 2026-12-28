@@ -307,6 +307,7 @@
           { "type": "paragraph", "key": "privacy.sync.security" },
           { "type": "paragraph", "key": "privacy.sync.content" },
           { "type": "paragraph", "key": "privacy.sync.metadata" },
+          { "type": "paragraph", "key": "privacy.sync.support" },
           { "type": "paragraph", "key": "privacy.sync.deletion" },
           { "type": "paragraph", "key": "privacy.sync.backups" }
         ]
@@ -324,6 +325,7 @@
         "headingKey": "privacy.browser.title",
         "blocks": [
           { "type": "paragraph", "key": "privacy.browser.storage" },
+          { "type": "paragraph", "key": "privacy.browser.support" },
           { "type": "paragraph", "key": "privacy.browser.analytics" },
           { "type": "paragraph", "key": "privacy.browser.analyticsData" },
           { "type": "paragraph", "key": "privacy.browser.analyticsStorage" },

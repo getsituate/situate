@@ -16,7 +16,7 @@ image::{architecture-diagrams-root}/local-synchronization-stack.svg["Situate con
 
 DevTUI builds the backend from the current worktree on every start. Both actions use the same PostgreSQL volume per worktree and Docker engine. `S` keeps the volume. After confirmation and a successful build, `B` deletes it and creates an empty replacement that subsequent starts use.
 
-The link:{architecture-repository-root}/services/backend/src/schema.sql[PostgreSQL schema] separates account authentication (`account`) from workspace synchronization (`sync`). The `public` schema holds the store format, service state and retired identifiers. The service checks all three schemas against `public.store_format` before serving requests.
+The link:{architecture-repository-root}/services/backend/src/schema.sql[PostgreSQL schema] separates account authentication (`account`) from workspace synchronization (`sync`). The `public` schema holds the store format, service state and retired identifiers. The service checks these three schemas against `public.store_format` and validates the separate link:{architecture-repository-root}/services/backend/src/diagnostics.sql[diagnostics schema] for submitted reports.
 
 A reservation identifies the creator of a server copy. Reading published content also requires an active workspace grant. The service verifies the signed history in `sync.workspace_log` and checks the <<account-session-transition,account session>> and copy status separately. A recovery key change appends a signed descriptor to the log and replaces the encrypted recovery attachment on the workspace in the same transaction.
 
@@ -29,9 +29,10 @@ Hetzner hosts the production backend VM. Under <<adr-0038>>, the link:{architect
 [cols="1,2,3",options="header"]
 |===
 |Connection |Route |Boundary
-|Public API |HTTPS on `sync.getsituate.com` → hosting Caddy → Unix socket → backend gateway |Under <<adr-0039>>, the public proxy replaces the source address. Only account, records and event routes cross the socket.
+|Synchronization API |HTTPS on `sync.getsituate.com` → hosting Caddy → Unix socket → backend gateway |Under <<adr-0039>>, the public proxy replaces the source address. This host forwards only account routes (including report submission), records and events.
+|Support portal |HTTPS on `admin.getsituate.com` → same proxy, socket and gateway |Separate host and route list under <<adr-0041>>. No portal access through the private test listener.
 |Native test profiles |VM → SSH forward → host loopback HTTPS on port 25443 |The client pins the private CA and checks the store namespace. The tunnel account can forward only this port.
-|Gateway |Private Caddy → Rust service |The service checks the gateway peer and source address. Any valid email address can request a code, subject to rate limits.
+|Gateway |Private Caddy → Rust service |The service checks the gateway peer and source address. Open registration applies only to customer accounts.
 |Persistence |Rust service → PostgreSQL 17 |No published database port. The protected backend volume follows the single writer during host replacement.
 |Verification email |Rust service → Mailgun over authenticated SMTP |Mailgun receives the recipient address and message, including the verification code. The service requires implicit TLS with a configured trust anchor.
 |Deployment |Protected `main` → forced SSH command |A dedicated key authorizes only the deployment receiver. The host checks the target, image and running store under a lock.
@@ -39,6 +40,24 @@ Hetzner hosts the production backend VM. Under <<adr-0038>>, the link:{architect
 |===
 
 On reboot, only the previously authorized serving VM can resume the same volumes automatically. It checks the website and database before allowing publication. A fenced host or an interrupted transfer requires operator review (<<adr-0040>>).
+
+[[support-deployment]]
+==== Hosted support portal
+
+The repository defines the following routes. Production activation requires separate approval (<<adr-0041>>).
+
+.Hosted request paths when the portal is enabled
+image::{architecture-diagrams-root}/hosted-backend-ingress.svg["The app and staff browser use different HTTPS hosts on the same public Caddy. A shared Unix socket leads to the private gateway. Only the portal route receives the staff marker. The private test listener bypasses the socket and cannot reach the portal."]
+
+The link:{architecture-repository-root}/infrastructure/backend/host/sync.caddy[public Caddy] sets the upstream host and source address and strips client forwarding, probe and staff headers. The link:{architecture-repository-root}/infrastructure/backend/host/Caddyfile[gateway] applies the public admission gate and checks the host and routes again. Only the portal route receives `X-Situate-Admin: 1`. Axum requires that marker, the portal host, the gateway peer and a valid forwarded source. The marker identifies the route, not a signed-in person.
+
+The link:{architecture-repository-root}/services/backend/Dockerfile[backend image] takes a fresh Vite build from the same revision in a separate build context. It carries the entry page and public assets, including license notices. No Node server, website volume or desktop release is involved. Shipping the image does not enable access.
+
+The link:{architecture-repository-root}/infrastructure/production/immutable/continuous-deploy.mjs[host handoff] requires explicit approval bound to the revision and the installed and candidate ingress fingerprints when changing these routes. Keep staff access disabled through the transfer. Follow the link:{architecture-repository-root}/infrastructure/production/immutable/README.md[hosting guide] to verify the replacement target and rehearse the return path before activation. Check DNS, public TLS, host isolation and source forwarding on both IP families separately from local tests.
+
+Only hosted mode with one valid `admin_email` in private `hosted.json` enables the router. To revoke access, stop the backend, remove the field and restart. This interrupts synchronization and discards staff sessions. Verify that the old cookie no longer works and synchronization resumes. Removing DNS alone does not revoke access. Remove the field before reversing the proxy change or reverting to an older image that rejects unknown settings. Preserve the store on rollback.
+
+==== Backend recovery and delivery
 
 *Backup and recovery.* Under <<adr-0037>>, the VM encrypts a nightly PostgreSQL dump with age before uploading it to a separate private EU bucket in Hetzner Object Storage. The lifecycle rule schedules backups to expire after seven days.
 

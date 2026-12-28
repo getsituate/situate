@@ -73,6 +73,31 @@ class QualificationTest(unittest.TestCase):
         receipt = dict.fromkeys(('siteSha256', 'downloadSha256', 'updateSha256'), 'a' * 64)
         return host, receipt
 
+    def test_rehearsal_covers_both_backend_origins_without_admitting_traffic(self):
+        with tempfile.TemporaryDirectory() as work:
+            root, ca, _ = rehearsal.fixtures(Path(work), Mock())
+            tls = root / 'tls/caddy/certificates/acme-v02.api.letsencrypt.org-directory'
+            admin = f'admin.{rehearsal.APEX}'
+            sync = f'sync.{rehearsal.APEX}'
+            self.assertTrue((tls / admin / f'{admin}.json').is_file())
+            host = Mock()
+            expected = {(sync, '/readyz'): b'404', (sync, '/v1/sync/events'): b'503', (sync, '/'): b'404',
+                        (admin, '/'): b'503', (admin, '/readyz'): b'404', (admin, '/v1/sync/events'): b'404'}
+            host.probe.side_effect = lambda _, name, path, options: Mock(stdout=expected[name, path])
+            with patch.object(rehearsal, 'ROOT', Path(work)):
+                routes = Path(work) / 'infrastructure/backend/host/sync.caddy'
+                routes.parent.mkdir(parents=True)
+                routes.write_text(f'https://{sync} {{}}')
+                rehearsal.check_backend_routes(host, ca)
+                self.assertEqual({call.args[1] for call in host.probe.call_args_list}, {sync})
+                host.reset_mock()
+                routes.write_text(f'https://{sync} {{}}\nhttps://{admin} {{}}')
+                rehearsal.check_backend_routes(host, ca)
+                self.assertEqual({call.args[1:3] for call in host.probe.call_args_list}, set(expected))
+                expected[admin, '/v1/sync/events'] = b'503'
+                with self.assertRaisesRegex(rehearsal.RehearsalError, 'Unexpected admin route'):
+                    rehearsal.check_backend_routes(host, ca)
+
     def test_activation_waits_for_the_pinned_https_listener_without_restarting(self):
         host, receipt = self.serving_host()
         with patch.object(rehearsal.subprocess, 'run', side_effect=[

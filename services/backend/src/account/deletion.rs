@@ -3,7 +3,7 @@ use situate_sync_protocol::{ManagementCode, Scope, VerificationDeadline};
 
 use super::{
     AccountAuth, CODE_ATTEMPTS, CODE_LIFETIME, CodeMac, MailDelivery, prune, random,
-    restart::verification_deadline, sample_code, spend_email_request,
+    restart::verification_deadline, sample_code,
 };
 use crate::{
     Digest, Error, Result, Session, Store, read_digest,
@@ -37,7 +37,8 @@ impl AccountAuth {
         }
         let email = super::address(&mut tx, &session.account)?;
         prune(&mut tx, mail_now)?;
-        if spend_email_request(&mut tx, &email, mail_now, super::MailPurpose::Verification)?
+        if self
+            .spend_email_request(&mut tx, &email, mail_now, super::MailPurpose::Verification)?
             .is_some()
         {
             tx.commit()?;

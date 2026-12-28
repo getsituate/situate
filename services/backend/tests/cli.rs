@@ -473,6 +473,10 @@ fn hosted_startup_never_falls_back_to_local_mail_or_reports_private_settings() {
         command().arg("--allow-local-http"),
         "hosted mode cannot use local TLS or --allow-local-http",
     );
+    fails(
+        command().env("SITUATE_SYNC_LOCAL_ADMIN_TOKEN", "ab".repeat(32)),
+        "the local admin portal requires Mailpit",
+    );
     for name in ["SITUATE_SYNC_LOCAL_MAIL", "SITUATE_SYNC_LOCAL_SMTP_FILE"] {
         fails(
             command().env(name, "1"),
@@ -490,6 +494,44 @@ fn hosted_startup_never_falls_back_to_local_mail_or_reports_private_settings() {
         data[field] = invalid;
         fs::write(config.path(), data.to_string()).unwrap();
         fails(&mut command(), "invalid SITUATE_SYNC_HOSTED_FILE");
+    }
+}
+
+#[test]
+fn the_dev_portal_rejects_plaintext_external_mail_and_invalid_tokens() {
+    for (token, relay, expected) in [
+        (
+            "private-marker".to_owned(),
+            false,
+            "invalid local admin token",
+        ),
+        (
+            "cd".repeat(32),
+            true,
+            "the local admin portal requires Mailpit",
+        ),
+        (
+            "cd".repeat(32),
+            false,
+            "the local admin portal requires TLS",
+        ),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_situate-backend"));
+        command
+            .env_clear()
+            .args(["--listen", "127.0.0.1:0", "--allow-local-http"])
+            .env("SITUATE_SYNC_LOCAL_MAIL", "1")
+            .env("SITUATE_SYNC_LOCAL_ADMIN_TOKEN", token)
+            .env("SITUATE_SYNC_CODE_KEY", "ab".repeat(32));
+        if relay {
+            command.env("SITUATE_SYNC_LOCAL_SMTP_FILE", "/unused");
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("situate-backend: {expected}\n")
+        );
     }
 }
 

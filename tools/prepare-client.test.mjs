@@ -120,6 +120,7 @@ for (const dangling of [false, true]) {
 
 for (const missing of [
   ".bin/tauri",
+  ".bin/vue-tsc",
   "markstream-vue/dist/index.js",
   "markstream-vue/dist/index.css",
 ]) {

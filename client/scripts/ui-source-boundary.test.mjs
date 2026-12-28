@@ -101,6 +101,10 @@ test("UI source boundaries include type-only and test imports", () => {
       ],
     ],
     [
+      ["admin/src", "admin/tests"],
+      ["admin", "node_modules"],
+    ],
+    [
       ["workshop/src", "workshop/tests"],
       ["workshop", "node_modules"],
     ],
@@ -110,6 +114,8 @@ test("UI source boundaries include type-only and test imports", () => {
       sources(join(client, path)),
     )) {
       for (const specifier of imports(readFileSync(file, "utf8"), file)) {
+        if (directories.includes("admin/src"))
+          assert.doesNotMatch(specifier, /^@tauri-apps\//, file);
         if (isBuiltin(specifier)) continue;
         const dependency = resolveImport(specifier, file);
         assert.ok(dependency, `Cannot resolve ${specifier} from ${file}`);

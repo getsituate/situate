@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import re
 import signal
 import subprocess
@@ -76,7 +77,8 @@ def docker_action(action, project, run, work):
               "--filter", "label=org.getsituate.sync.run=" + run]
     containers = ["ps", "--quiet", "--no-trunc", *labels, "--filter"]
     actions = {
-        "build": ["build", "--provenance=false", "--sbom=false", *proxy_flags("--build-arg"), "--tag", tag, STACK],
+        "build": ["build", "--provenance=false", "--sbom=false", *proxy_flags("--build-arg"),
+                  "--build-context", "admin=" + os.path.join(work, "admin"), "--tag", tag, STACK],
         "save-image": ["image", "save", "--output", image, tag],
         "load-image": ["image", "load", "--input", image],
         "list-image": ["image", "ls", "--quiet", "--filter", "reference=" + tag],
@@ -124,6 +126,14 @@ def stack_command():
     work = setting("STACK_WORK", r"/[^\x00-\x1f:]+/situate-sync\.[a-zA-Z0-9]+")
     if os.path.realpath(work) != work:
         sys.exit(UNSUPPORTED)
+    if action == "admin":
+        output = os.path.join(work, "admin")
+        os.mkdir(output)
+        build = ["npm", "--prefix", os.path.join(ROOT, "client"), "run", "build",
+                 "--workspace", "@situate/admin", "--", "--outDir", output]
+        if os.environ.get("SITUATE_COORDINATED_WORKTREE") == ROOT:
+            return build
+        return ["node", os.path.join(ROOT, "tools/run-coordinated.mjs"), "--", *build]
     if action == "native-test":
         return [
             "node", os.path.join(ROOT, "tools/run-coordinated.mjs"), "--", "cargo", "test",
@@ -188,5 +198,25 @@ def run(deadline):
         return status if status >= 0 else 128 - status
 
 
+def check_admin_output(root):
+    assets = root / "assets"
+    index = root / "index.html"
+    if (set(root.iterdir()) != {index, assets} or index.is_symlink() or not index.is_file()
+            or assets.is_symlink() or not assets.is_dir()):
+        sys.exit("Invalid admin build output")
+    files = list(assets.iterdir())
+    if assets / "licenses.txt" not in files or not any(path.suffix == ".js" for path in files):
+        sys.exit("Incomplete admin build output")
+    for path in files:
+        if (path.is_symlink() or not path.is_file() or
+                not re.fullmatch(r"licenses\.txt|[a-zA-Z0-9_-]+\.(?:js|css|svg|png|webp|ico|woff2)", path.name)):
+            sys.exit("Unexpected admin asset")
+    for path in [index, *files]:
+        path.chmod(0o644)
+
+
 if __name__ == "__main__":
-    sys.exit(run(float(sys.argv[1])))
+    status = run(float(sys.argv[1]))
+    if status == 0 and sys.argv[2] == "admin":
+        check_admin_output(Path(os.environ["STACK_WORK"]) / "admin")
+    sys.exit(status)

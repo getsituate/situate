@@ -1,0 +1,19 @@
+{
+  "name": "@situate/admin",
+  "version": "0.1.0",
+  "private": true,
+  "volta": {
+    "extends": "../../package.json"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "check": "vue-tsc --noEmit",
+    "test": "vitest run",
+    "test:browser": "playwright test"
+  },
+  "dependencies": {
+    "vue": "3.5.43"
+  }
+}

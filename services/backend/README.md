@@ -1,14 +1,15 @@
 # Situate Backend
 
-The backend currently runs the synchronization API. The deferred plugin marketplace is planned for the same deployment, with separate authorization and data access.
+The backend serves the synchronization API, accepts diagnostic reports and can host a read-only support portal. The deferred plugin marketplace is planned for the same deployment, with separate authorization and data access.
 
 ## Local development
 
 Use a matching client and backend. To keep an incompatible development database, start the new backend with a separate empty database.
 
-Use Docker Engine 28 or newer with Compose and a local Unix socket, plus `curl`, `openssl`, and Python 3. From the repository root:
+Use Docker Engine 28 or newer with Compose and a local Unix socket, plus `curl`, `openssl`, Python 3 and [Volta](../../docs/development/README.md#install-volta). The image build compiles the portal even when the local stack runs without it. From the repository root:
 
 ```sh
+node tools/npm-ci.mjs client
 bash services/backend/local-stack.sh --project situate-sync-my-worktree --ready-file /tmp/situate-sync-my-worktree.urls
 ```
 
@@ -27,10 +28,16 @@ After an interrupted shutdown, the next start can remove stopped containers and 
 
 Each start builds the current checkout using Docker's build cache. The development console uses the same project for both actions:
 
-- **Situate Backend** (`S`) keeps the existing database. Startup never migrates or resets an incompatible store.
+- **Backend + admin UI** (`S`) keeps the existing database. Startup never migrates or resets an incompatible store.
 - **Reset backend DB** (`B`) asks for confirmation and passes `--reset-database`. After the build succeeds, the script deletes the project's PostgreSQL volume and starts with an empty replacement. The new volume persists across restarts. **The script itself does not prompt.** Once deleted, the old data is gone even if startup fails.
 
 For a separate temporary database, run the script with `--disposable` and an unused project name. Shutdown removes only that run's volume.
+
+### Inspect local reports and accounts
+
+Press `Shift+S` in the [development terminal](../../docs/development/README.md#development-terminal) to start the backend and open the admin portal. Both the normal start and a confirmed database reset open the portal when using Mailpit. With a real SMTP relay, the portal stays disabled. Only `admin@support.test` receives a portal code. The usual support limits apply: wait at least 60 seconds between requests and request at most two codes per rolling hour. Restarting the stack does not reset the delivery budget.
+
+The console starts Mailpit stacks with a separate private file for the Vite proxy. It contains the two loopback addresses, the temporary CA and a per-run token. The proxy checks the browser origin, forwards only portal API calls over TLS and keeps the backend session cookie in memory. The browser receives a separate HTTP-only session handle for the loopback server. The standalone command above leaves the admin API disabled. Use the [hosted portal test](#test-the-hosted-portal) to check Caddy and the production cookie in a browser.
 
 ### Read the server logs
 
@@ -67,13 +74,13 @@ To diagnose frequent reconnects, compare `sync_listener_opened` and `sync_listen
 
 ### Preview verification emails
 
-With a standalone Mailpit SMTP listener on `127.0.0.1:1025`, run `cargo run --locked --example preview_emails -- 1025` from `services/backend`. Substitute the local SMTP port if it differs. Use a capture-only instance without forwarding. The example sends all four messages to `reader@example.test` with synthetic codes. It does not create an account or contact the synchronization service.
+With a standalone Mailpit SMTP listener on `127.0.0.1:1025`, run `cargo run --locked --example preview_emails -- 1025` from `services/backend`. Substitute the local SMTP port if it differs. Use a capture-only instance without forwarding. The example sends all five messages to `reader@example.test` with synthetic codes. It does not create an account or contact the synchronization service.
 
 Open each message in Mailpit and compare the HTML, text and HTML Check results against [the email client support tiers](../../docs/architecture/09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc). The default score includes clients outside those tiers.
 
 ### Compare verification email screenshots
 
-From the repository root, run `node tools/test.mjs --suite backend-email-visual`. The locked Linux/amd64 container renders all four synthetic messages in Chromium at 320 and 800 pixels, in light and dark mode. The test reads the HTML and inline images from the generated MIME messages without sending mail. It does not need a running Mailpit instance.
+From the repository root, run `node tools/test.mjs --suite backend-email-visual`. The locked Linux/amd64 container renders all five synthetic messages in Chromium at 320 and 800 pixels, in light and dark mode. The test reads the HTML and inline images from the generated MIME messages without sending mail. It does not need a running Mailpit instance.
 
 Open `test-results/email-visual/html/index.html` to compare expected and actual images. On a failed PR check, download the `email-visual-report` artifact. For an intentional change, run `python3 tools/pipeline-container.py email update` locally, review the changed PNGs in `services/backend/tests/visual/baselines/`, and rerun the comparison before committing them.
 
@@ -101,6 +108,28 @@ Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuil
 
 On macOS, run `bash services/backend/native-workspace-smoke.sh` with the local stack prerequisites and the client Rust and Volta toolchains. It uses two native client sessions with separate application data and test vaults. One publishes an encrypted workspace; the other signs in to the same account, uses the recovery key, and restores the verified workspace to a separate new folder. The test reopens it through the storage APIs and checks file history, conversations, and detached drafts. It waits for the email resend interval. No app window opens or workspace registers, and no existing PostgreSQL volume or real credentials are used.
 
+### Test the hosted portal
+
+Use a clean checkout with the client dependencies installed and the [pinned dependencies](../../infrastructure/backend/README.md#ingress-verification) cached locally. The following commands build the current checkout and run Chromium against two local HTTPS sites, PostgreSQL and a capture-only Mailpit relay. Install the client's Playwright Chromium build first. The browser uses a temporary certificate and loopback routing. No system trust or DNS change is needed.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  export STACK_WORK="$(cd "$work" && pwd -P)"
+  python3 services/backend/docker-command.py 0 admin
+  docker build --build-context "admin=$STACK_WORK/admin" \
+    --iidfile "$work/image" services/backend
+  node tools/run-coordinated.mjs -- python3 -B infrastructure/backend/hosted_smoke.py \
+    "$(cat "$work/image")" --browser
+)
+```
+
+Add `--previous "$PREVIOUS_IMAGE_ID"` to the smoke command to check an upgrade and rollback against the same disposable database. Use the full local image ID of a compatible predecessor. The test removes the private portal setting before restarting the older binary and verifies that the original sync session still works.
+
+The local HTTPS proxy marks the portal as **Test** even though the browser uses the production hostname. With the reviewed sync-only proxy configuration, omit `--browser`. The smoke test checks that the admin site is unavailable and exercises sync, report submission and the image rollback without configuring a staff mailbox.
+
 ## Running the image with PostgreSQL
 
 The image runs as UID and GID `65532`. Set `SITUATE_SYNC_DATABASE_URL` to the PostgreSQL connection URL. Use `--listen 0.0.0.0:8080 --initialize` when initializing a new database; omit `--initialize` for regular starts. Do not enable local mail in a deployment. For local mail, set `SITUATE_SYNC_LOCAL_TLS_CERT_FILE` and `SITUATE_SYNC_LOCAL_TLS_KEY_FILE` to absolute paths to PEM files, or use `--allow-local-http` with a loopback listener for standalone tests. Compose always uses TLS.
@@ -127,9 +156,19 @@ Each source gets 60 attempts per 60-second window across sign-in, session and ac
 
 After changing `allowed_emails`, stop the old process completely before starting the replacement. This closes existing streams. Removed addresses cannot use outstanding codes, creation tickets or existing sessions, including for records or stream reconnects. Removal does not delete accounts or revoke stored sessions; adding an address back can restore access through a still-valid session.
 
+### Support portal
+
+In hosted mode, the optional private setting `"admin_email": "staff@example.test"` selects one mailbox. Omit the field to disable the portal. A list, wildcard or invalid address prevents startup. Only the domain is case-insensitive. Neither `allowed_emails` nor a sync session grants support access. See the [operator guide](../../infrastructure/backend/README.md) before changing the proxy or enabling access.
+
+The service loads the Vite bundle from `/usr/share/situate-admin`. Only the portal origin at `https://admin.getsituate.com` serves the sign-in page and its assets. The browser posts JSON to the same origin. A code request returns a challenge even for an unlisted address; only the configured mailbox can receive a support code. The six-digit code expires after ten minutes or five failed attempts. Wait at least 60 seconds before requesting another. If the service cannot send a replacement, you can still enter the previous code in the same form until it expires. The portal can send at most two codes per rolling hour, including failed deliveries. Changing the mailbox or restarting the process does not reset that limit. See [mail capacity](../../infrastructure/backend/README.md#grant-or-revoke-access) before selecting a domain.
+
+A successful sign-in replaces the previous session. The host-only cookie is inaccessible to JavaScript. The session expires after 30 minutes even if the portal stays open. Signing out or restarting the process invalidates it. To revoke access, stop the service, remove `admin_email` and restart. Remove the setting before returning to an older binary that rejects it.
+
+The service checks the session and the required permission on every read. A separate read-only connection returns up to 25 reports or accounts per page. Reports older than 30 days are hidden even before cleanup. There is no account link. Account lists mask addresses. Search by full address or account ID for device, session and active copy counts and storage usage. Sessions do not indicate whether a device is online. Staged bytes are part of the total. The portal cannot change accounts, retrieve workspace content or display recovery keys.
+
 ### Diagnostic reports
 
-`POST /v1/account/diagnostic-reports` accepts up to 64 KiB of JSON without a sign-in. Hosted deployments allow five attempts per source per hour, separately from sign-in limits. The [report format](src/reports.rs) includes a random submission ID, a description (up to 4,000 characters, possibly empty) and structured technical details. HTTP 204 confirms storage. Repeating the same ID and payload returns 204 without another row. Changing the payload under the same ID returns 409. At 10,000 retained reports, new submissions return 429. There is no public read endpoint.
+`POST /v1/account/diagnostic-reports` accepts up to 64 KiB of JSON without a sign-in. Hosted deployments allow five attempts per source per hour, separately from sign-in limits. The [report format](src/reports.rs) includes a random submission ID, a description (up to 4,000 characters, possibly empty) and structured technical details. HTTP 204 confirms storage. Repeating the same ID and payload returns 204 without another row. Changing the payload under the same ID returns 409. At 10,000 retained reports, new submissions return 429. The sync host has no report read endpoint.
 
 The service creates the [diagnostics schema](src/diagnostics.sql) on initialization or on first service startup against a compatible older store. Grant schema creation rights for that startup. The service checks this schema separately and refuses an unexpected layout. Rolling back to a version without reports leaves the table intact.
 
@@ -183,6 +222,6 @@ The service also sweeps up to 64 eligible payloads per pass. It releases ciphert
 
 Only the publisher gets `packages: write`. If `ghcr.io/getsituate/situate-backend` already exists, grant this repository write access under **Manage Actions access**. Verify the intended package visibility. The verification job needs read access to pull the installed image for the [upgrade and rollback rehearsal](../../infrastructure/backend/README.md#ingress-verification).
 
-The workflow runs Cargo checks and tests, then exercises the exact image in Compose and through both Caddy proxies with an isolated TLS relay. The publisher loads the tested archive without checking out or rebuilding the source. It checks the registry manifest and records the source SHA, platform, tested image ID and immutable digest in `backend-image-provenance-<run-id>-1`. This receipt is a workflow record, not a signed attestation.
+The workflow builds the portal from the same revision and supplies its HTML, assets and license notices as a separate Docker build context. It runs Cargo checks and tests, then exercises the exact image in Compose and through both Caddy proxies with an isolated TLS relay. The publisher loads the tested archive without checking out or rebuilding the source. It checks the registry manifest and records the source SHA, platform, tested image ID and immutable digest in `backend-image-provenance-<run-id>-1`. This receipt is a workflow record, not a signed attestation.
 
 If publication stops after a possible push, inspect `sha-<source-sha>-<run-id>-1` and compare the registry digest with the Docker push receipt in the log. A tag alone does not establish that verification or deployment completed.

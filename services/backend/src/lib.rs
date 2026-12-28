@@ -1,4 +1,5 @@
 pub mod account;
+pub mod admin;
 pub mod events;
 pub mod reports;
 mod schema;

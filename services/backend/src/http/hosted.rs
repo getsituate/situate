@@ -31,8 +31,28 @@ use super::{HttpError, HttpResult, write_deadline::WriteDeadline};
 struct HostedFile {
     trusted_peer: IpAddr,
     allowed_emails: AllowedEmails,
+    #[serde(default, deserialize_with = "configured_address")]
+    admin_email: Option<String>,
     posthog_token: Option<String>,
     smtp: Smtp,
+}
+
+fn configured_address<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
+    let raw = String::deserialize(input)?;
+    admin_address(&raw)
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("invalid admin address"))
+}
+
+pub(super) fn admin_address(raw: &str) -> Option<String> {
+    if raw.contains(['*', '?']) || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let email = canonical_account_email(raw)?;
+    email.parse::<lettre::Address>().ok()?;
+    Some(email)
 }
 
 #[derive(Deserialize)]
@@ -57,6 +77,7 @@ pub(crate) struct Settings {
     pub(super) ingress: Ingress,
     pub(super) allowed_emails: Option<HashSet<String>>,
     pub(super) smtp: HostedSmtp,
+    pub(super) admin_email: Option<String>,
     pub(super) posthog_token: Option<String>,
 }
 
@@ -78,6 +99,7 @@ impl Settings {
         let HostedFile {
             trusted_peer,
             allowed_emails,
+            admin_email,
             posthog_token,
             smtp,
         } = serde_json::from_slice(&bytes).map_err(|_| ERROR)?;
@@ -117,6 +139,7 @@ impl Settings {
         Ok(Self {
             ingress,
             allowed_emails,
+            admin_email,
             posthog_token,
             smtp,
         })
@@ -124,7 +147,7 @@ impl Settings {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Peer(SocketAddr);
+pub(super) struct Peer(pub(super) SocketAddr);
 
 impl Connected<IncomingStream<'_, WriteDeadline<tokio::net::TcpListener>>> for Peer {
     fn connect_info(stream: IncomingStream<'_, WriteDeadline<tokio::net::TcpListener>>) -> Self {
@@ -139,7 +162,7 @@ pub(super) struct Ingress {
 }
 
 impl Ingress {
-    fn new(peer: IpAddr) -> Option<Self> {
+    pub(super) fn new(peer: IpAddr) -> Option<Self> {
         let budget = |seconds, attempts| {
             let admission = IngressAdmission::for_peer(
                 peer,
@@ -164,7 +187,7 @@ impl Ingress {
 pub(super) struct Source {
     budget: Arc<Mutex<IngressAdmission>>,
     peer: SocketAddr,
-    ip: IpAddr,
+    pub(super) ip: IpAddr,
 }
 
 impl Source {
@@ -186,6 +209,11 @@ impl Source {
     }
 }
 
+pub(super) fn single_header(headers: &axum::http::HeaderMap, name: &str, expected: &str) -> bool {
+    let mut values = headers.get_all(name).iter();
+    values.next().is_some_and(|value| value == expected) && values.next().is_none()
+}
+
 async fn check(
     State(ingress): State<Ingress>,
     mut request: Request,
@@ -197,7 +225,7 @@ async fn check(
         return Err(forbidden);
     };
     let mut values = request.headers().get_all("x-situate-source").iter();
-    let ip = values
+    let ip: Option<IpAddr> = values
         .next()
         .and_then(|value| value.to_str().ok()?.parse().ok());
     if values.next().is_some() {
@@ -207,6 +235,27 @@ async fn check(
         .extensions()
         .get::<MatchedPath>()
         .map_or("", MatchedPath::as_str);
+    let headers = request.headers();
+    let admin_route = path == "/" || path.starts_with("/assets/") || path.starts_with("/api/");
+    if admin_route {
+        if !single_header(headers, "host", "admin.getsituate.com")
+            || !single_header(headers, "x-situate-admin", "1")
+            || request.uri().authority().is_some()
+            || request.uri().query().is_some()
+        {
+            return Err(HttpError(StatusCode::NOT_FOUND));
+        }
+    } else if headers.contains_key("x-situate-admin")
+        || headers.get_all("host").iter().any(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|host| host.split(':').next())
+                .is_some_and(|host| host.eq_ignore_ascii_case("admin.getsituate.com"))
+        })
+    {
+        return Err(HttpError(StatusCode::NOT_FOUND));
+    }
     let source = Source {
         budget: if path == super::REPORT_PATH {
             ingress.reports
@@ -214,7 +263,7 @@ async fn check(
             ingress.accounts
         },
         peer,
-        ip: ip.ok_or(forbidden)?,
+        ip: ip.ok_or(forbidden)?.to_canonical(),
     };
     if path.starts_with("/v1/account/") {
         source.spend()?;
@@ -223,6 +272,9 @@ async fn check(
             .admission()?
             .verify_source(Some(peer), Some(source.ip))
             .map_err(|_| HttpError(StatusCode::FORBIDDEN))?;
+        if admin_route {
+            request.extensions_mut().insert(source.ip);
+        }
         request.extensions_mut().insert(source);
     }
     Ok(next.run(request).await)

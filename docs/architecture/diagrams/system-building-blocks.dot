@@ -7,13 +7,14 @@ digraph SystemBuildingBlocks {
     label="Situate product boundary";
     color="#6a5c70";
     style="rounded";
-    margin=42;
+    margin=62;
     app [label="Situate\nApplication", fillcolor="#eee7f9", color="#6232bc", penwidth=1.8];
     subgraph cluster_backend {
       label="Situate Backend";
       color="#6a5c70";
       style="rounded";
       margin=14;
+      support [label="Diagnostics and support"];
       sync [label="Synchronization\nOptional"];
       marketplace [label="Plugin marketplace\nDeferred", style="rounded,dashed,filled"];
     }
@@ -23,6 +24,9 @@ digraph SystemBuildingBlocks {
   systems [label="Email, calendar and\ndocument systems"];
   transport [label="Alternative sync\nservices or storage"];
 
+  staff [label="Staff browser"];
+  support -> staff [dir=back, label="Staff session and reads"];
+  app -> support [label="Submit bug report"];
   app -> sync [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Encrypted exchange</TD></TR></TABLE>>];
   app -> router [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Authorized<BR/>model requests</TD></TR></TABLE>>];
   router -> models [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Routed requests</TD></TR></TABLE>>];

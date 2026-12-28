@@ -145,7 +145,11 @@ export async function measure(directory, options = {}) {
       "--coverage.reporter=text",
       "--coverage.reportsDirectory=../target/coverage/vue",
     );
-    const result = await runPlan(plan, { ...options, directory });
+    // Historical comparisons use the same two reports even for revisions without a portal.
+    const result = await runPlan(
+      { ...plan, suites: [vue, rust] },
+      { ...options, directory },
+    );
     if (result.status !== "passed") return { status: "failed" };
     return {
       status: "measured",

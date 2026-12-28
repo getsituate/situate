@@ -1,5 +1,6 @@
 # Rust workspace build output
 /target/
+/admin/dist/
 
 # Local release artifacts and Apple account configuration
 /artifacts/
