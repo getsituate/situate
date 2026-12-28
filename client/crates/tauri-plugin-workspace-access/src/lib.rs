@@ -10,13 +10,6 @@ pub struct Access(PluginHandle<tauri::Wry>);
 
 #[cfg(mobile)]
 impl Access {
-    #[cfg(target_os = "ios")]
-    pub fn recovery_email(&self, url: &str) -> Result<bool, String> {
-        self.0
-            .run_mobile_plugin("recoveryEmail", serde_json::json!({"url": url}))
-            .map_err(localized_error)
-    }
-
     pub fn content(&self, payload: serde_json::Value) -> Result<serde_json::Value, String> {
         self.0
             .run_mobile_plugin("content", payload)

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "error-dialog-reports",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "error-dialog-reports",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Send problem reports directly to Situate",
+          "paragraphs": [
+            "Choose “Report a problem” in an error dialog or under Settings → Diagnostics → Recent incidents. You can review the diagnostic data and send the report without opening your email app."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "error-dialog-reports",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Problemberichte direkt an Situate senden",
+          "paragraphs": [
+            "Wähle „Problem melden“ im Fehlerdialog oder unter „Einstellungen“ → „Diagnose“ → „Letzte Vorfälle“. Du kannst die Diagnosedaten prüfen und den Bericht ohne E-Mail-Programm senden."
+          ]
+        }
+      ]
+    }
+  }
+}

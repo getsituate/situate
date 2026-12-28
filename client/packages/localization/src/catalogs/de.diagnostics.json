@@ -12,6 +12,7 @@
   "diagnostics.send": "Bericht senden",
   "diagnostics.sent": "Bericht eingegangen",
   "diagnostics.thanks": "Danke für deine Hilfe bei der Fehlersuche.",
+  "diagnostics.preparing": "Bericht wird vorbereitet …",
   "diagnostics.prepareFailed": "Der Bericht konnte nicht vorbereitet werden. Versuche es erneut.",
   "diagnostics.sendFailed": "Der Empfang konnte nicht bestätigt werden. Prüfe deine Verbindung und versuche es erneut.",
   "diagnostics.empty": "Keine unerwarteten Vorfälle aufgezeichnet.",
@@ -44,7 +45,5 @@
   "diagnostics.noEvents": "Keine zugehörigen Ereignisse verfügbar.",
   "diagnostics.occurrences": "{count} Vorkommnisse",
   "diagnostics.unknown": "Unbekannt",
-  "diagnostics.to": "An",
-  "diagnostics.subject": "Betreff",
   "diagnostics.cancel": "Abbrechen"
 }

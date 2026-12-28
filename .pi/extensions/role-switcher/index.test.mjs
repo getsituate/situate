@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
 
@@ -412,6 +412,7 @@ test("project roles load their complete skill sets and replace removed roles saf
     "developer",
     "product-designer",
     "user-guide-writer",
+    "website-designer",
   ];
   assert.deepEqual(readdirSync(join(root, "roles")).sort(), roleNames);
   const { loadSkillsFromDir } = await import(
@@ -453,13 +454,7 @@ test("project roles load their complete skill sets and replace removed roles saf
   await f.handlers.before_agent_start(event, f.ctx);
   assert.match(
     event.systemPromptOptions.sections.active_role,
-    /# User Guide Writer\b/,
-  );
-  await f.commands.role.handler("product-designer", f.ctx);
-  assert.ok(
-    !f
-      .loadedSkills()
-      .includes(join(root, "skill-library", "writing-user-guides")),
+    /# Website Designer\b/,
   );
   await f.commands.role.handler("developer", f.ctx);
   assert.equal(f.servers.size, 0);
@@ -500,6 +495,49 @@ test("project roles load their complete skill sets and replace removed roles saf
   );
   await f.handlers.before_agent_start(event, f.ctx);
   assert.equal(event.systemPromptOptions.sections.active_role, undefined);
+});
+
+test("switching between website and app design replaces specialist skills but keeps design tools", async (t) => {
+  const f = fixture(t, false, "website-designer");
+  f.ctx.cwd = fileURLToPath(new URL("../../../", import.meta.url));
+  await f.handlers.session_start({ reason: "startup" }, f.ctx);
+  const event = { systemPromptOptions: { sections: {} } };
+  const website = [
+    "website-editorial",
+    "website-seo",
+    "website-geo",
+    "profession-discovery",
+    "website-copywriting",
+    "example-workspace",
+    "capturing-user-guide-screenshots",
+    "storybrand-messaging",
+    "scrollytelling",
+  ];
+  const app = ["platform-context", "iphone-duo-ux", "design-product-motion"];
+  const shared = [
+    "accessibility-audit",
+    "frontend-aesthetic-direction",
+    "hierarchy-rhythm-review",
+    "javascript-animation",
+  ];
+
+  async function check(label, included, excluded) {
+    await f.handlers.before_agent_start(event, f.ctx);
+    assert.match(event.systemPromptOptions.sections.active_role, label);
+    const { skillPaths } = await f.handlers.resources_discover({}, f.ctx);
+    const skills = new Set(skillPaths.map((path) => basename(path)));
+    for (const skill of [...shared, ...included])
+      assert.ok(skills.has(skill), `Missing ${skill}`);
+    for (const skill of [...excluded, "writing-user-guides"])
+      assert.ok(!skills.has(skill), `Unexpected ${skill}`);
+    assert.deepEqual([...f.servers.keys()].sort(), ["inspo", "ui-skills"]);
+  }
+
+  await check(/# Website Designer\b/, website, app);
+  await f.commands.role.handler("product-designer", f.ctx);
+  await check(/# Product Designer\b/, app, website);
+  await f.commands.role.handler("website-designer", f.ctx);
+  await check(/# Website Designer\b/, website, app);
 });
 
 function configureMcp(f, mcpServers) {

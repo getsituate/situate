@@ -12,6 +12,7 @@
   "diagnostics.send": "Send report",
   "diagnostics.sent": "Report received",
   "diagnostics.thanks": "Thank you for helping us investigate this problem.",
+  "diagnostics.preparing": "Preparing report…",
   "diagnostics.prepareFailed": "The report couldn’t be prepared. Try again.",
   "diagnostics.sendFailed": "We couldn’t confirm receipt. Check your connection and try again.",
   "diagnostics.empty": "No unexpected incidents recorded.",
@@ -44,7 +45,5 @@
   "diagnostics.noEvents": "No related events are available.",
   "diagnostics.occurrences": "{count} occurrences",
   "diagnostics.unknown": "Unknown",
-  "diagnostics.to": "To",
-  "diagnostics.subject": "Subject",
   "diagnostics.cancel": "Cancel"
 }

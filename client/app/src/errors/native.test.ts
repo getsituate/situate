@@ -2,7 +2,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LifecycleCoordinator, type FileParticipant } from "../lifecycle";
 import {
   installRecoveryLifecycle,
-  openRecoveryEmail,
   requestRecovery,
   recoveryPreparing,
 } from "./native";
@@ -32,7 +31,6 @@ beforeEach(() => {
     if (command === "recovery_request") return "t";
     if (command === "recovery_status")
       return { state: "completed", workspaceIds: ["one"] };
-    if (command === "recovery_open_email") return true;
     throw new Error("unexpected command");
   });
 });
@@ -176,16 +174,6 @@ it("never reports cancellation readback as completed recovery or refreshes its w
   expect(files.cancelQuit).toHaveBeenCalledExactlyOnceWith("t");
   expect(recoveryPreparing.value).toBe(false);
   expect(lifecycle.quitting).toBe(false);
-});
-it("passes the exact report as data and returns false when unavailable or oversized", async () => {
-  const body = "Description: Grüße & ?#%\nTechnical details: 日本語";
-  expect(await openRecoveryEmail(body)).toBe(true);
-  expect(invoke).toHaveBeenLastCalledWith("recovery_open_email", { body });
-  invoke.mockRejectedValue(new Error("unavailable"));
-  expect(await openRecoveryEmail(body)).toBe(false);
-  invoke.mockClear();
-  expect(await openRecoveryEmail("界".repeat(2731))).toBe(false);
-  expect(invoke).not.toHaveBeenCalled();
 });
 it("cleans up listeners when registration fails", async () => {
   invoke.mockRejectedValue(new Error("unavailable"));

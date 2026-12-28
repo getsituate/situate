@@ -1919,7 +1919,6 @@ export async function workspaceFixture(
             }
             if (command === "recovery_register")
               return "fixture-recovery-registration";
-            if (command === "recovery_open_email") return false;
             if (command === "diagnostic_report_preview") {
               return {
                 token: "fixture-preview",

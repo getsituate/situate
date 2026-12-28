@@ -59,7 +59,7 @@ The cache does not remove worktree-local build artifacts. Incremental compilatio
 
 ## Optional agent-assisted development
 
-Pi runs the coding agent and provides CEO, CTO, Developer and Product Designer roles. Herdr manages agent terminals and isolated parallel work. Only this workflow requires access to a supported AI provider through a subscription or API key. Skip it for ordinary editing, development and tests.
+Pi runs the coding agent with project roles for different kinds of work. Herdr manages agent terminals and isolated parallel work. Only this workflow requires access to a supported AI provider through a subscription or API key. Skip it for ordinary editing, development and tests.
 
 ### Install Pi
 
@@ -103,7 +103,8 @@ npx --no-install pi
 Review the repository's `.pi/` files before approving Pi's project-trust prompt. Inside Pi:
 
 - Run `/login` to configure your AI provider if needed.
-- Run `/role ceo` for product direction, business priorities, and requirements, `/role cto` for architecture decisions, technical strategy, and operations, `/role developer` for scoped implementation, bug fixes, refactoring, and tests, or `/role product-designer` for UI/UX discovery, wireframes, prototypes, and usability evaluation. Use `/role off` to work without a role-specific prompt or skills.
+- Run `/role ceo` for product direction, business priorities, and requirements, `/role cto` for architecture decisions, technical strategy, and operations, `/role developer` for scoped implementation, bug fixes, refactoring, and tests, or `/role product-designer` for app design, workshop prototypes, and usability evaluation. Use `/role off` to work without a role-specific prompt or skills.
+- Run `/role website-designer` for public website design, use cases, example workspaces, and page copy.
 - Run `/role user-guide-writer` to write or review end-user guides, tutorials, and troubleshooting articles.
 - Developer provides clean-code, code-documentation, behavior-focused testing, risk-based test-design, and architectural-review skills. Load them for the relevant task; ordinary changes do not require a separate test plan or architecture decision.
 - The CEO role replaces `requirements-engineer` and retains its requirements skills. Sessions using the removed role fall back to Off; select `/role ceo` to continue requirements work.
@@ -137,9 +138,9 @@ Every copy contains plaintext secrets readable by processes running as your user
 
 ## Role-specific MCP servers
 
-The Product Designer role connects [UI Skills](https://www.ui-skills.com/) and [Inspo](https://inspomcp.dev/). Their configurations live in `.pi/role-mode/roles/product-designer/role.json` under `mcpServers`, using Pi's standard MCP server configuration shape. No separate install or API key is required for these hosted endpoints.
+Both Product Designer and Website Designer connect to [UI Skills](https://www.ui-skills.com/) and [Inspo](https://inspomcp.dev/). Each role lists the servers in `.pi/role-mode/roles/<role>/role.json` under `mcpServers`, using Pi's standard MCP server configuration shape. No separate install or API key is required for these hosted endpoints.
 
-The role switcher registers only the active role's servers. Switching to CEO, CTO, Developer or Off unregisters the design servers, closes their connections and makes their tools unavailable. Resume, reload and tree navigation restore the servers for the selected branch's role. Requests made before switching and content already returned to the conversation are not erased.
+The role switcher registers only the active role's servers. Switching from either design role to a non-design role or Off unregisters the design servers, closes their connections and makes their tools unavailable. Resume, reload and tree navigation restore the servers for the selected branch's role. Requests made before switching and content already returned to the conversation are not erased.
 
 Use `/mcp` inside Pi to inspect the active connections. `pi mcp list` does not load extensions and therefore does not list role-registered servers. This requires a Pi version with `registerMcpServer` and `unregisterMcpServer` support and the built-in MCP extension enabled.
 

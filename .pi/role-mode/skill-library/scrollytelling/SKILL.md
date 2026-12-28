@@ -21,9 +21,9 @@ Decide whether scrollytelling is useful at all:
 
 ## Build a narrative before choosing effects
 
-For advertising or product landing pages whose message is not yet clear, use [StoryBrand messaging](../storybrand-messaging/SKILL.md) to establish the audience, problem, outcome, evidence, and action before choosing the sequence. Do not force its seven elements into seven scroll sections.
+For an advertising brief that calls for [StoryBrand messaging](../storybrand-messaging/SKILL.md), use the message to choose the sequence. The seven elements need not become seven scroll sections.
 
-Write a short static outline first. For a product page, a possible sequence is context, problem, demonstrated change, outcome, and next action; adapt it rather than treating it as a mandatory formula. Keep the core value and primary action understandable without completing the story.
+Check that the story works as a static outline. For a product page, a possible sequence is context, problem, demonstrated change, outcome, and next action; adapt it rather than treating it as a mandatory formula. Keep the core value and primary action understandable without completing the story.
 
 Storyboard one idea per beat. Pair the reader's question and takeaway with the visible text, visual state, trigger or progress mapping, mobile treatment and static or reduced-motion equivalent.
 

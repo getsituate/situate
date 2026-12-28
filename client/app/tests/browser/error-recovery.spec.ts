@@ -110,7 +110,13 @@ for (const width of [1440, 390]) {
     { tag: width < 600 ? "@visual-mobile" : "@visual-desktop" },
     async ({ page, visual }) => {
       await page.setViewportSize({ width, height: 900 });
-      await workspaceFixture(page, { ...shellState, mobile: width < 600 });
+      await workspaceFixture(
+        page,
+        { ...shellState, mobile: width < 600 },
+        {
+          updates: { installedVersion: "0.1.6" },
+        },
+      );
       await page.goto("/");
       const composer = page.getByRole("textbox", {
         name: "Message",
@@ -152,27 +158,48 @@ for (const width of [1440, 390]) {
       const report = page.getByRole("dialog", {
         name: "Review problem report",
       });
-      await report
-        .getByLabel("What were you doing? (optional)", { exact: true })
-        .fill("Opening a view");
+      const description = report.getByLabel("What went wrong? (optional)");
+      await expect(description).toBeFocused();
+      await description.fill("Opening a view");
       await report.getByText("Technical details", { exact: true }).click();
+      await expect(report).toContainText("Boundary: promise");
+      const details = report.getByRole("textbox", {
+        name: "Technical details",
+      });
+      await expect(details).toHaveValue(/app\.started/);
+      await expect(details).not.toBeEditable();
       await expect(report).not.toContainText("PRIVATE_DRAFT_MARKER");
       await expect(report).not.toContainText("PRIVATE_EXCEPTION_MARKER");
       await expect(report).not.toContainText("/private/path");
       await visual.capture("recovery.report");
-      await report
-        .getByRole("button", { name: "Open email draft", exact: true })
-        .click();
-      const mail = page.getByRole("dialog", {
-        name: "Email draft",
-        exact: true,
+      await report.getByRole("button", { name: "Send report" }).click();
+      const confirmation = page.getByRole("dialog", {
+        name: "Report received",
       });
-      await expect(mail).toBeVisible();
-      await expect(
-        mail.getByRole("textbox", { name: "Report text", exact: true }),
-      ).toHaveValue(/Opening a view/);
-      await visual.capture("recovery.mail-unavailable");
-      await mail.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(confirmation).toBeVisible();
+      const submissions = await page.evaluate(() =>
+        Reflect.get(window, "__ipcCalls").filter(
+          ({ command }: { command: string }) =>
+            command === "diagnostic_report_send" ||
+            command === "recovery_open_email",
+        ),
+      );
+      expect(submissions).toMatchObject([
+        {
+          command: "diagnostic_report_send",
+          args: {
+            token: "fixture-preview",
+            description: expect.stringContaining(
+              "Opening a view\n\nBoundary: promise",
+            ),
+          },
+        },
+      ]);
+      expect(JSON.stringify(submissions)).not.toMatch(
+        /PRIVATE_|\/private\/path/,
+      );
+      await visual.capture("recovery.received");
+      await confirmation.getByRole("button", { name: "Close" }).click();
       await expect(composer).toHaveValue("PRIVATE_DRAFT_MARKER");
       await expect(
         page.getByRole("button", { name: "Review error", exact: true }),

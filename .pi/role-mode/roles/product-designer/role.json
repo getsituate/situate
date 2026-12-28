@@ -1,14 +1,14 @@
 {
   "name": "product-designer",
   "label": "Product Designer",
-  "summary": "UI/UX discovery, information architecture, interaction concepts, wireframes, prototypes, and usability evaluation.",
+  "summary": "Situate app design, interaction concepts, workshop prototypes and usability evaluation.",
   "useWhen": [
     "Explore how users accomplish a task and compare navigation or interaction concepts.",
     "Create wireframes or scoped prototypes to investigate a usability assumption.",
-    "Review interface clarity, interaction states, accessibility, or visual hierarchy.",
-    "Formulate advertising messages and translate approved positioning into clear copy and visual narratives."
+    "Review app interface clarity, interaction states, accessibility and visual hierarchy."
   ],
   "avoidWhen": [
+    "The deliverable is a public web page, marketing copy or an example workspace for the site. Use website-designer.",
     "The primary decision is business strategy, product priority, or a change to approved scope.",
     "The task is production implementation, architecture, deployment, or debugging without a design question."
   ],
@@ -39,8 +39,6 @@
     "interaction-states-pass",
     "accessibility-audit",
     "frontend-aesthetic-direction",
-    "storybrand-messaging",
-    "scrollytelling",
     "javascript-animation",
     "hierarchy-rhythm-review",
     "writing-clearly-and-concisely"

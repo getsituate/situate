@@ -1,39 +1,35 @@
 ---
 name: capturing-user-guide-screenshots
-description: Capture or replace native macOS screenshots for Situate user guides, including during substantive guide edits. Exclude visual baselines and text-only or review-only requests.
+description: Select, capture or verify native Situate app images for website pages and user guides. Excludes rendered web pages and visual regression baselines.
 ---
 
-# Capture user guide screenshots
+# Capture native Situate screenshots
 
-## Choose the app and the shot
+For macOS, match the signed release, language and state the page describes. Keep candidate images with the draft until release. A workshop scene or browser baseline cannot stand in for the native app. A prepared result illustrates a state; it does not prove that a model or provider produced it.
 
-Use the signed macOS release the article describes. For an unpublished feature, use the matching candidate build and keep its images with the draft. Check the app version and interface language before taking the first image. Workshop scenes, browser captures, and visual regression baselines do not represent the released macOS app.
+For macOS captures, use the [test VM](../../../../docs/development/testing.md#native-tests-in-a-macos-vm) unless the user explicitly authorizes the host desktop. Use a disposable profile and synthetic workspace. Do not use personal data, real accounts or stored credentials. A separate home directory does not isolate the keychain.
 
-Capture the few states readers need to locate a control, distinguish outcomes or recognize success. Reuse a reviewed image if it still matches the version, language and state. For missing shots, take PNGs during the task rather than returning a shot list. Use one app session for the series, with a consistent window size and appearance. Use a fresh app profile and an isolated workspace with synthetic names and files. Do not open an existing personal profile, connect real accounts, or capture private paths, notifications, or credentials. Save initial PNGs in an ignored directory under `client/test-results/`.
+## Capture
 
-When an image needs to show a reproducible state, prepare a workspace with realistic fictional content and open it in the matching native app. An example plugin list or reply draft shown in a chat does not require a live model call. Label variable results as examples so readers know their own output may differ. If the image is meant to show that an action succeeded, verify the action separately; a prepared state alone does not establish that the model or provider produced it.
+For missing guide images, capture the states readers need to recognize a control or outcome. Respect text-only and review-only requests. If the VM is unavailable, report the blocker rather than switching to the host.
 
-## Take the image
-
-Use the [macOS test VM](../../../../docs/development/testing.md#native-tests-in-a-macos-vm) by default. The [native capture command](../../../../client/README.md#visual-review-and-screenshots) captures one visible window on the Mac where it runs. It does not connect to a guest, launch the released app, or navigate it for you. If the VM is missing, busy or fails, report the blocker. Never switch to the host desktop without explicit authorization for host execution.
-
-**One-off capture:** In an available guest desktop with the matching app and capture scripts, navigate to the state manually, then run the command from `client/` in that same desktop session. Use the PID of the isolated instance you prepared, not the first process with a matching name. If needed, ask the user to prepare the state in the guest. With explicit host authorization, the same command works on the host against an isolated instance.
+For a single shot, run the [native capture command](../../../../client/README.md#visual-review-and-screenshots) from `client/` in the same desktop session as the isolated app. Target its PID, not the first matching process. Use a fresh output path. `--launch` creates a development build, not a release capture.
 
 ```sh
 npm run screenshot:native -- --pid "$app_pid" --output test-results/guide-captures/files-open.png
 ```
 
-Use a new output path for each take. Keep only the target window visible. If macOS denies capture, check Screen Recording permission for the guest process that takes the shot. `--launch` builds an isolated development variant; it is not a shortcut to screenshots of a published release.
+For automated captures, use the [host runner](../../../../tools/guide-research-capture.mjs) and [guest journey](../../../../client/scripts/guide-research-guest.mjs) as examples. They target a specific release and scenario.
 
-**Repeated states or a guest without a checkout:** Use a temporary script with the existing [native VM transport](../../../../tools/native-vm.mjs), [accessibility actions](../../../../client/scripts/qualification-accessibility.mjs), and [window capture](../../../../client/scripts/screenshot-native.mjs). No full checkout or npm install is needed in the guest:
+- Set `SITUATE_NATIVE_EXECUTOR=vm` on the host. Stage only the matching app, fixtures and required scripts. Verify the signature, identifier and version before launch.
+- In the guest, check that Situate is closed before [staging the disposable profile](../../../../client/scripts/guide-capture-profile.mjs). Write PNGs under the run’s `artifacts/` directory. Stop the owned app before restoring the profile.
+- After `execute()` completes, use [`readArtifact("name.png")`](../../../../tools/native-vm.mjs) with the filename alone (8 MiB maximum per file). Save the originals in `client/test-results/` before cleanup. If completion or profile restoration is uncertain, retain the run for recovery.
 
-1. On the host, set `SITUATE_NATIVE_EXECUTOR=vm`. Use `createNativeVmRun()` to stage and execute an entry point under the guest desktop queue. Transfer only the app artifact, synthetic fixture, and needed scripts. The [official macOS update feed](https://getsituate.com/releases/current/update.json) identifies the current release archive; use the exact version the article targets. Stage the `.app.tar.gz` as a single file, unpack it in the guest, and verify the bundle's Developer ID signature, identifier, and version before launch.
-2. Launch the app from the owned guest run directory with disposable app data. For the signed app, use a fresh guest profile or launch the bundle executable with `HOME` and `CFFIXED_USER_HOME` pointed at a private directory owned by the run. Check that Foundation resolves the home and application-support paths there before launching. A home override does not isolate the guest keychain; do not use stored credentials.
-3. Target the process you launched. Navigate by accessible role and name, wait for the expected control or content, then call `captureScreenshot({ root: guestClient, pid: String(appPid), output })` in the guest. `guestClient` is the staged `client/` directory. Stage `screenshot-native.mjs`, `native-smoke-runtime.mjs`, `native-desktop-session.mjs`, and `window-info.swift` in `client/scripts/`, and `run-coordinated.mjs` in `tools/`. For navigation also stage `qualification-accessibility.mjs` and, if using native text assertions, `qualification-ax-text.swift` in `client/scripts/`.
-4. Return the PNGs to the ignored host directory before guest cleanup. The transport has no download method; a temporary host wrapper can capture guest stdout privately and decode named base64 PNG records directly to files without printing the records. Clean up the owned guest run after execution completes. If execution status is uncertain, follow the VM recovery guidance instead of deleting its files or locks.
+## Review
 
-## Review each capture
+Inspect each image at its intended size for private details, clipped labels, stray overlays and unreadable text. Reuse an existing capture only if it matches the state and version. Keep the version, language, window size and state with the original PNG.
 
-Open every image. Confirm the language, visible window, and state against the article. Look for clipped labels, tooltips, stray focus rings, and overlays. If a keyboard-focus tooltip remains after moving the pointer, dismiss it in that state with Escape and check that the intended view is still visible before recapturing. Do not dismiss dialogs or change focus if they are what the image is meant to show.
+- **Website:** Follow [App screenshots](../../../../website/README.md#app-screenshots) for WebP conversion and the capture manifest. If the important detail disappears on a phone, try a tighter crop or a narrower native window. Keep the full window available in the viewer.
+- **Guide:** Include only reviewed images in the article’s asset directory. Follow the [guide conventions](../../../../docs/user-manual/README.md).
 
-Keep the original PNGs and note the version, language, window size, and starting state with the working files. Only move reviewed images into the guide's asset directory for the requested article. Follow the [guide asset conventions](../../../../docs/user-manual/README.md#add-or-update-an-article). Use meaningful alt text and keep the instructions usable without the images. If a useful image cannot be captured, keep the guide complete in text and report the missing state and concrete blocker in the delivery reply. Do not leave an image placeholder or claim the image was created.
+Use meaningful alt text and keep the explanation usable without the image. Report missing states and blockers rather than substituting placeholders.

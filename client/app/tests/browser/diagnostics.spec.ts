@@ -92,7 +92,7 @@ async function refreshOnReturn(page: Page) {
 }
 
 test(
-  "lists grouped and separate incidents and hands off exactly the reviewed report",
+  "lists grouped and separate incidents and sends exactly the reviewed report",
   { tag: "@visual-desktop" },
   async ({ page, visual }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -141,29 +141,25 @@ test(
     const report = page.getByRole("dialog", { name: "Review problem report" });
     await open.click();
     await report
-      .getByLabel("What were you doing? (optional)")
+      .getByLabel("What went wrong? (optional)")
       .fill("Not for submission");
     await page.keyboard.press("Escape");
     await expect(report).not.toBeVisible();
     await expect(open).toBeFocused();
-    expect(await calls(page, "recovery_open_email")).toEqual([]);
+    expect(await calls(page, "diagnostic_report_send")).toEqual([]);
 
     await open.click();
-    const description = report.getByLabel("What were you doing? (optional)");
+    const description = report.getByLabel("What went wrong? (optional)");
     await expect(description).toBeFocused();
-    await description.fill("Grüße & 日本語\nWhile saving notes.");
+    await expect(description).toHaveValue("");
+    const text = "Grüße & 日本語\nWhile saving notes.";
+    await description.fill(text);
+    await report.getByText("Technical details", { exact: true }).click();
     await expect(
-      report.getByText("bugs@getsituate.com", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      report.getByText("Situate problem report", { exact: true }),
-    ).toBeVisible();
-    const body = [
+      report.getByRole("textbox", { name: "Technical details" }),
+    ).toHaveValue(/app\.started/);
+    const evidence = [
       "Conversation storage error",
-      "",
-      "Grüße & 日本語",
-      "While saving notes.",
-      "",
       "Source: conversation",
       "Code: io",
       "App version: 0.1.6",
@@ -174,33 +170,27 @@ test(
       "Related events · latest occurrence:",
       "2026-10-14T14:32:00.000Z  operation.finished · conversation · save · failure · io",
     ].join("\n");
-    await expect.poll(() => report.locator("pre").textContent()).toBe(body);
+    await expect.poll(() => report.locator("pre").textContent()).toBe(evidence);
     await visual.capture("diagnostics.report");
     await page.evaluate(() => {
       const fixture = Reflect.get(window, "__diagnosticsFixture");
       fixture.incidents[0].code = "panic";
     });
     await refreshOnReturn(page);
-    await expect.poll(() => report.locator("pre").textContent()).toBe(body);
-    await report
-      .getByRole("button", { name: "Open email draft", exact: true })
-      .click();
-    const fallback = page.getByRole("dialog", {
-      name: "Email draft",
-      exact: true,
-    });
-    await expect(fallback).toContainText("The email draft couldn’t be opened.");
-    const copy = fallback.getByRole("textbox", { name: "Report text" });
-    await expect(copy).toHaveValue(body);
-    await visual.capture("diagnostics.mail-unavailable");
-    await fallback.getByRole("button", { name: "Select report text" }).click();
-    expect(
-      await copy.evaluate((input: HTMLTextAreaElement) =>
-        input.value.slice(input.selectionStart, input.selectionEnd),
-      ),
-    ).toBe(body);
-    expect(await calls(page, "recovery_open_email")).toEqual([{ body }]);
-    await fallback.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.poll(() => report.locator("pre").textContent()).toBe(evidence);
+    expect(await calls(page, "diagnostic_report_send")).toEqual([]);
+    await report.getByRole("button", { name: "Send report" }).click();
+    const confirmation = page.getByRole("dialog", { name: "Report received" });
+    await expect(confirmation).toBeVisible();
+    expect(await calls(page, "diagnostic_report_send")).toEqual([
+      {
+        token: "fixture-preview",
+        id: expect.any(String),
+        description: `${text}\n\n${evidence}`,
+      },
+    ]);
+    await visual.capture("diagnostics.incident-received");
+    await confirmation.getByRole("button", { name: "Close" }).click();
     await expect(open).toBeFocused();
     await expect(page.locator("article")).toContainText("panic");
   },

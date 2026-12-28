@@ -1,6 +1,6 @@
 ---
 name: storybrand-messaging
-description: Write or review customer-facing promotional copy, value propositions, landing pages and ad storyboards using StoryBrand SB7. Excludes product controls, consent and error messages.
+description: Write or review advertising, campaign concepts and value propositions using Donald Miller’s StoryBrand (SB7) framework. Not for routine website edits, interface labels, consent or errors.
 ---
 
 # StoryBrand messaging
@@ -21,7 +21,7 @@ Keep a compact claim ledger when claims need verification: proposed claim, suppo
 
 ## Clarify the seven elements
 
-Draft a short internal message map. Use plain language and one coherent customer situation.
+Use these questions to check the message. Keep a working map if it helps compare alternatives.
 
 | Element         | Question                                             | Constraint                                                                                                                              |
 | --------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |

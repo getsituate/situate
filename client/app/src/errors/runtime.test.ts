@@ -9,7 +9,7 @@ import {
   retainIncidentScopes,
   safeFailureCode,
 } from "./runtime";
-import { prepareProblemReport, recoveryReportEvidence } from "./report";
+import { recoveryReportEvidence } from "./report";
 afterEach(resetIncidents);
 test("repeated background delivery retains one dismissed incident and its description", () => {
   const first = captureIncident(
@@ -76,21 +76,16 @@ test("different incidents remain discoverable without stacking dialogs", () => {
   openIncident(next);
   expect(recoveryState.active).toBe(next);
 });
-test("reports include bounded technical evidence but no workspace path or exception", () => {
+test("report evidence excludes the incident ID, workspace path and exception", () => {
   const incident = captureIncident(
     "promise",
     new Error("TOKEN PRIVATE_ERROR"),
     "/private/workspace",
   );
-  incident.description = "x".repeat(3000);
-  const details = recoveryReportEvidence(incident, "0.1.4");
-  const report = prepareProblemReport(details.split("\n"))(
-    incident.description,
-  );
+  const report = recoveryReportEvidence(incident, "0.1.4");
   expect(report).not.toContain(incident.id);
   expect(report).toContain("0.1.4");
   expect(report).not.toContain("PRIVATE_ERROR");
   expect(report).not.toContain("/private/workspace");
   expect(report).not.toContain("TOKEN");
-  expect(report).not.toContain("x".repeat(2001));
 });
