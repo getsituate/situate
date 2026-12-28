@@ -18,6 +18,13 @@ import {
 test.use({ localizationMode: "real" });
 
 type Document = { version: 1; layout: LayoutState; pinnedViews: string[] };
+async function layoutSaveClock(page: Page, visualEnabled: boolean) {
+  // Visual checkpoints own their clock. Only advance the save timer in functional runs.
+  if (visualEnabled) return async () => {};
+  await page.clock.install();
+  return () => page.clock.fastForward(1000);
+}
+
 async function stored(page: Page): Promise<Document | null> {
   return page.evaluate(
     async () =>
@@ -928,7 +935,8 @@ for (const viewport of [
       {
         tag: viewport.width < 600 ? "@visual-mobile" : "@visual-desktop",
       },
-      async ({ page, visual }) => {
+      async ({ page, visual, visualEnabled }) => {
+        const advanceSave = await layoutSaveClock(page, visualEnabled);
         await page.setViewportSize({ width: 1440, height: 920 });
         await workspaceFixture(page, shellState);
         await page.goto("/");
@@ -951,6 +959,7 @@ for (const viewport of [
           .evaluateAll((panes) =>
             panes.map((pane) => pane.getAttribute("data-pane")!),
           );
+        await advanceSave();
         await expect
           .poll(async () => (await stored(page))?.layout.tabs[0]?.panes.length)
           .toBe(2);
@@ -1075,6 +1084,7 @@ for (const viewport of [
         );
         await expect(switcher).toHaveAccessibleName("Switch pane: Files");
         await expect(switcher).toBeFocused();
+        await advanceSave();
         await expect
           .poll(
             async () => (await stored(page))?.layout.tabs[0]?.maximizedPaneId,
@@ -1118,6 +1128,7 @@ for (const viewport of [
         }
         await restore.click();
         await expect(header).toHaveCount(0);
+        await advanceSave();
         await expect
           .poll(async () => (await stored(page))?.layout.tabs[0]?.layout)
           .toEqual(arrangement);
@@ -1159,6 +1170,7 @@ for (const viewport of [
         await visual.capture("layout.panes.move-form");
         await move.getByRole("button", { name: "Move", exact: true }).click();
         await expect(move).not.toBeVisible();
+        await advanceSave();
         await expect
           .poll(async () => (await stored(page))?.layout.tabs[0]?.layout)
           .toMatchObject({
@@ -1398,7 +1410,8 @@ for (const viewport of [
   test(
     `tabs close directly and in groups without losing drafts at ${viewport.width}px`,
     { tag: viewport.width < 600 ? "@visual-mobile" : "@visual-desktop" },
-    async ({ page, visual }) => {
+    async ({ page, visual, visualEnabled }) => {
+      const advanceSave = await layoutSaveClock(page, visualEnabled);
       await page.setViewportSize(viewport);
       await workspaceFixture(page, {
         ...shellState,
@@ -1452,6 +1465,7 @@ for (const viewport of [
         await action("Reopen closed tab");
         await page.getByRole("tab", { name: "Keep", exact: true }).click();
       }
+      await advanceSave();
       await expect
         .poll(async () =>
           (await stored(page))?.layout.tabs.map((tab) => tab.name),
@@ -1464,6 +1478,7 @@ for (const viewport of [
       ).toBeEnabled();
       await visual.capture("layout.tabs.bulk-menu");
       await action("Close other tabs");
+      await advanceSave();
       await expect
         .poll(async () => (await stored(page))?.layout.tabs)
         .toEqual([original[2]]);
@@ -1474,6 +1489,7 @@ for (const viewport of [
       await action("Reopen closed tab");
       await menu();
       await action("Reopen closed tab");
+      await advanceSave();
       await expect
         .poll(async () => (await stored(page))?.layout.tabs)
         .toEqual(original);
@@ -1485,6 +1501,7 @@ for (const viewport of [
           exact: true,
         }),
       ).toBeVisible();
+      await advanceSave();
       await expect
         .poll(async () => (await stored(page))?.layout.tabs.length)
         .toBe(1);
@@ -1513,6 +1530,7 @@ for (const viewport of [
           page.getByRole("tab", { name: "New tab", exact: true }),
         ).toBeFocused();
       } else await closeTab(page);
+      await advanceSave();
       await expect
         .poll(async () => (await stored(page))?.layout.tabs)
         .toEqual([empty]);
@@ -1533,6 +1551,7 @@ for (const viewport of [
         await expect(page.locator(".mobile-tab-trigger")).toContainText(
           "Draft",
         );
+      await advanceSave();
       await expect
         .poll(async () => (await stored(page))?.layout.activeTabId)
         .toBe(original[0]!.id);
@@ -1927,7 +1946,9 @@ for (const mode of ["maximized", "narrow"] as const) {
 
 test("pane grips move between all four edges with real pointer gestures", async ({
   page,
+  visualEnabled,
 }) => {
+  const advanceSave = await layoutSaveClock(page, visualEnabled);
   await page.setViewportSize({ width: 1440, height: 920 });
   await workspaceFixture(page, shellState);
   await page.goto("/");
@@ -1979,6 +2000,7 @@ test("pane grips move between all four edges with real pointer gestures", async 
               : b.x + b.width <= a.x;
       })
       .toBe(true);
+    await advanceSave();
     await expect
       .poll(async () => (await stored(page))?.layout.tabs[0]?.layout)
       .toMatchObject({
@@ -2932,7 +2954,8 @@ for (const viewport of [
   test(
     `tabs rename, close and reopen with their pane arrangement at ${viewport.width}px`,
     { tag: viewport.width < 600 ? "@visual-mobile" : "@visual-desktop" },
-    async ({ page, visual }) => {
+    async ({ page, visual, visualEnabled }) => {
+      const advanceSave = await layoutSaveClock(page, visualEnabled);
       await page.setViewportSize(viewport);
       await workspaceFixture(page, {
         ...shellState,
@@ -2979,6 +3002,7 @@ for (const viewport of [
       await chooser
         .getByRole("button", { name: "Unpin Files", exact: true })
         .click();
+      await advanceSave();
       await expect
         .poll(async () => (await stored(page))?.pinnedViews)
         .toEqual([]);
@@ -3021,6 +3045,7 @@ for (const viewport of [
           ? page.locator(".pane-pager")
           : page.locator('[role="separator"][aria-orientation="horizontal"]');
       await expect(split).toBeVisible();
+      await advanceSave();
       await expect
         .poll(async () => (await stored(page))?.layout.tabs[1]?.panes.length)
         .toBe(2);
@@ -3045,6 +3070,7 @@ for (const viewport of [
         .getByRole("menuitem", { name: "Reopen closed tab", exact: true })
         .click();
       await expect(split).toBeVisible();
+      await advanceSave();
       await expect
         .poll(async () => (await stored(page))?.layout.tabs[1])
         .toEqual(before);
