@@ -1,6 +1,6 @@
 ---
 name: ux-discovery
-description: Explore user journeys and information architecture and plan usability tests. Use to compare interaction concepts or investigate uncertain user behavior before implementation.
+description: Investigate how people navigate a task, organize information or recover from wrong turns. Use for journey mapping and usability test design.
 ---
 
 # UX discovery
@@ -17,7 +17,7 @@ Identify the objects users need to recognize, their relationships, useful names 
 
 For Situate, investigate only the relevant boundaries: tasks, knowledge and documents; chat and direct manipulation; local and external content; active and other open workspaces; AI proposals and approved effects; plugin capabilities and limitations. Consult the current catalog rather than inventing permission prompts or recovery protocols.
 
-Use `generate-variations` and `wireframe` for materially different approaches. Include entry, completion and the most consequential interruption. Compare discoverability, effort, learnability, user control, accessibility and technical uncertainty. An unfamiliar pattern needs a reason; novelty alone is not a benefit.
+Use `generate-variations` to compare distinct paths and `wireframe` to show where they diverge. Include entry, completion and the most consequential interruption. Compare discoverability, effort, learnability, user control, accessibility and technical uncertainty. An unfamiliar pattern needs a reason; novelty alone is not a benefit.
 
 ## Plan a small usability test
 
@@ -25,7 +25,7 @@ Specify:
 
 - The assumption and what observation would support or contradict it.
 - Participants relevant to the scenario and what remains unknown about their representativeness.
-- A neutral task describing a goal without naming the control or desired path.
+- A neutral task describing a goal without naming the control or desired path. To test retrieval, ask someone to find a note they put away last week, not to open Archive.
 - Starting state, synthetic content and the minimum prototype fidelity needed.
 - Observable outcomes: task completion, hesitation, wrong turns, recovery and understanding of consequences.
 - Follow-up questions and the decision the findings could change.

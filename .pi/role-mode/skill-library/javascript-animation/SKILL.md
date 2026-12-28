@@ -1,11 +1,11 @@
 ---
 name: javascript-animation
-description: Design, implement, or critique expressive web and app animations with JavaScript. Use for motion concepts, keyframes, springs, gestures, physics, SVG morphing, layout transitions, character rigs, shaders, particles, sprite/video playback, Rive, Lottie, and coordinated animation sequences. Covers art direction, implementation choices, interruption, accessibility, and performance.
+description: Design, implement or critique JavaScript-driven motion within a web or app scene, including gestures, springs, SVG, rigs and playback.
 ---
 
 # JavaScript animation
 
-Create motion with a clear intention, coherent visual character, and reliable interaction behavior. Choose the movement before the library. A technically smooth animation can still have poor staging, weight, or rhythm.
+Choose the movement before the library. For a Situate welcome or illustrated transition, use `design-product-motion` for the whole sequence and its handoff. Use this skill for how individual movements respond to input, interruption and playback.
 
 ## Load the relevant guidance
 
@@ -35,31 +35,11 @@ For an open creative brief, propose two or three genuinely different concepts, n
 
 Describe each concept in terms of subject, trigger, silhouette, motion path, rhythm, and ending. Compare fit, legibility, asset effort, and runtime cost. Select one direction before implementing the whole scene.
 
-Use these principles deliberately:
-
-| Principle                  | Practical application                                                                | Avoid                                                                                   |
-| -------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| Staging                    | One dominant action per beat; use stillness and contrast to direct attention         | Every element moving with equal intensity                                               |
-| Timing and spacing         | Tune both duration and how distance changes over time                                | Assuming a longer duration always feels smoother                                        |
-| Anticipation               | Brief preparation before a major illustrative action                                 | Delaying ordinary button feedback or work execution                                     |
-| Slow in/out                | Shape acceleration and deceleration to suggest weight and intent                     | One easing curve for every action; banning linear motion even for constant-speed travel |
-| Follow-through and overlap | Secondary parts settle slightly after the primary body                               | Arbitrary stagger unrelated to structure                                                |
-| Squash and stretch         | Deform an illustrative body subtly while retaining recognizable volume               | Distorting text, controls, or a mark whose geometry must remain fixed                   |
-| Arcs                       | Let organic subjects follow curved paths; use straight motion for precise mechanisms | Curves added without spatial motivation                                                 |
-| Secondary action           | Add one supportive detail, such as a shadow settling after contact                   | Competing focal points and perpetual decorative loops                                   |
-| Exaggeration               | Amplify the one property that carries the idea                                       | Maximizing bounce, blur, scale, and particles together                                  |
-| Continuity and appeal      | Preserve identity and recognizable poses across the change                           | Hiding poor intermediate shapes behind speed or effects                                 |
-
-These are design heuristics, not a requirement to apply every traditional animation principle to every interface. See the UI-principles source in [Sources](references/sources.md).
+Use [animation principles](references/sources.md) selectively. Give each beat one focal action. Shape acceleration, path and settling to suggest weight: a hinged part follows an arc, while a slider travels straight. Anticipation and follow-through can clarify a gesture but must not delay feedback or work. Preserve recognizable poses between keyframes. Limit exaggeration or squash and stretch to suitable artwork; preserve volume and never distort text, controls or fixed marks.
 
 ## 3. Specify the choreography
 
-Make a compact motion score before implementation:
-
-| Beat | Trigger and semantic state | Primary subject and properties | Timing / spring / progress mapping | Secondary action | Interruption / reverse | Reduced-motion equivalent |
-| ---- | -------------------------- | ------------------------------ | ---------------------------------- | ---------------- | ---------------------- | ------------------------- |
-
-Record start, transition, settle, and final states. Mark whether each beat is controlled by time, gesture, scroll progress, simulation, or an authored state machine. Keep business state separate from playback state.
+Before implementation, score each beat: trigger and semantic state, subject and properties, secondary action, timing or progress mapping, interruption or reversal, and reduced-motion equivalent. Define start, transition, settle and final states. Identify what drives each beat (time, gesture, scroll, simulation or authored state machine). Keep business state separate from playback state.
 
 For each property, establish one owner. For example, an outer wrapper owns layout movement, an inner layer owns press scale, and an SVG path owns shape change. Two independent engines must not overwrite the same transform.
 
@@ -118,7 +98,7 @@ Check:
 - Is the intended focal point obvious? Does the action read without explanatory copy?
 - Are acceleration, weight, deformation, and settling consistent with the chosen character?
 - Does one expressive detail contribute more than several generic effects?
-- Do rapid repeats, reverse input, and mid-flight changes preserve continuity?
+- On rapid repeats or reversal mid-flight, does the next frame follow the interruption policy without a jump or a stale completion callback?
 - Is the final state exact and usable without waiting for decorative motion?
 - Does reduced motion work both on initial load and when enabled during playback?
 - Do keyboard, touch, narrow screens, zoom, and content changes work?

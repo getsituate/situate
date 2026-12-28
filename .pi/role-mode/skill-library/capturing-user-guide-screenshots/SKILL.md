@@ -1,6 +1,6 @@
 ---
 name: capturing-user-guide-screenshots
-description: Select, capture or verify native Situate app images for website pages and user guides. Not for screenshots of rendered web pages.
+description: Select, capture or verify native Situate app images for website pages and user guides. Excludes rendered web pages and visual regression baselines.
 ---
 
 # Capture native Situate screenshots
@@ -10,6 +10,8 @@ For macOS, match the signed release, language and state the page describes. Keep
 For macOS captures, use the [test VM](../../../../docs/development/testing.md#native-tests-in-a-macos-vm) unless the user explicitly authorizes the host desktop. Use a disposable profile and synthetic workspace. Do not use personal data, real accounts or stored credentials. A separate home directory does not isolate the keychain.
 
 ## Capture
+
+For missing guide images, capture the states readers need to recognize a control or outcome. Respect text-only and review-only requests. If the VM is unavailable, report the blocker rather than switching to the host.
 
 For a single shot, run the [native capture command](../../../../client/README.md#visual-review-and-screenshots) from `client/` in the same desktop session as the isolated app. Target its PID, not the first matching process. Use a fresh output path. `--launch` creates a development build, not a release capture.
 
@@ -30,4 +32,4 @@ Inspect each image at its intended size for private details, clipped labels, str
 - **Website:** Follow [App screenshots](../../../../website/README.md#app-screenshots) for WebP conversion and the capture manifest. If the important detail disappears on a phone, try a tighter crop or a narrower native window. Keep the full window available in the viewer.
 - **Guide:** Include only reviewed images in the article’s asset directory. Follow the [guide conventions](../../../../docs/user-manual/README.md).
 
-Keep the explanation usable without the image. Report missing captures rather than substituting placeholders.
+Use meaningful alt text and keep the explanation usable without the image. Report missing states and blockers rather than substituting placeholders.

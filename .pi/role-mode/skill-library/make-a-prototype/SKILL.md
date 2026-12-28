@@ -1,11 +1,13 @@
 ---
 name: make-a-prototype
-description: Build a scoped interactive prototype to test a specific usability question. Use when static sketches cannot answer a flow or feedback question.
+description: Build an interactive prototype to test navigation, feedback or recovery when a static sketch cannot answer the question.
 ---
 
 # Make a prototype
 
 Agree on the question, scenario, entry state and observable outcome. Choose the lowest fidelity that can answer it. A clickable storyboard is enough for navigation questions; editing, feedback or recovery questions may need working state.
+
+For Situate, use the independent [Vue design workshop](../../../../docs/development/design-workshop.md) under `client/workshop/src/`. Extend an existing scenario for another state of the same interaction. Use workshop-local Vue components, styles and brand snapshot. No live product imports, standalone HTML replicas or automatic synchronization. Keep fixtures, simulated services and proposal notes separate from production services and the requirements catalog. Copy selected designs into production only with explicit implementation approval.
 
 Inspect existing tooling and components before introducing dependencies. Respect approved technology constraints for implementation-like prototypes; explicitly distinguish a disposable sketch from production architecture. Do not turn a prototype request into application implementation.
 
@@ -23,4 +25,4 @@ Add persistence, animation and simulated latency only if the test needs them. Do
 
 Run through the scenario in the rendered artifact, including its important interruption. Check console errors and relevant automated tests when available. State exactly what was exercised, what is simulated and what could not be verified. Code inspection alone is not proof of rendered behavior.
 
-Create Situate app prototypes in the independent [Vue design workshop](../../../../docs/development/design-workshop.md) under `client/workshop/`. Use its own Vue components, styles and brand snapshot, without live imports from the product. Share the technology and conventions, not mutable UI source. Keep synthetic fixtures, simulated services and proposal notes separate from production services and the requirements catalog. Copy and integrate selected designs into production only after explicit implementation approval; do not synchronize automatically or create a standalone HTML replica. Report the test question, working scope, limitations and next decision.
+Report the test question, working scope, limitations and next decision. For workshop changes, give the visible scenario and starting state names and the actions needed to reach the changed view.

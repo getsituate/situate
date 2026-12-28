@@ -1,208 +1,64 @@
 ---
 name: bash-best-practices
-description: Robust Bash scripting -- strict mode, quoting, error handling, trap cleanup, exit codes, macOS/Linux compatibility.
+description: Use for writing, changing or reviewing Bash scripts and non-trivial shell automation on macOS and Linux CI, not for running routine terminal commands.
 ---
 
-# Bash Best Practices
+# Bash scripts
 
-Follow repository conventions first. In Situate, shell tooling may run on macOS and shared Linux CI hosts; this does not expand product platform support. Use Volta for Node/npm invocations and coordinated commands for artifact-writing tests and builds. Read `.env` only through the repository's data parser, never `source` or `eval`; do not add secret-manager CLI dependencies or enable command tracing around credentials.
+Follow repository conventions first. Linux CI support does not imply Linux desktop support. Use Volta for Node/npm and coordinated commands for artifact-writing tests and builds. Read `.env` only through the repository's data parser. Never source or evaluate it, trace credentials, or add secret-manager CLI dependencies.
 
-## Script Header — Every Script Starts Here
+Choose another language for more than about 200 lines of logic, complex nested data, parallel execution requiring error handling, or designs that would require evaluating user input. Never use `eval` on user input.
+
+## Script structure
+
+Start every script with the Bash shebang and strict mode. Put the main logic in `main`, called last. Provide `--help`, validate argument count and types early, and check required tools before doing work. Use distinct exit codes for usage, missing dependencies and runtime failures. For example:
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-```
 
-- Use `#!/usr/bin/env bash` over `#!/bin/bash` — bash location varies across systems.
-- `set -euo pipefail` is mandatory:
-  - `-e` — exit on first error
-  - `-u` — error on unset variables
-  - `-o pipefail` — pipeline fails if any command in it fails
+readonly EXIT_USAGE=64 EXIT_DEPENDENCY=65 EXIT_RUNTIME=66
 
-## Quoting
-
-- **Always double-quote variables**: `"$var"`, `"${var}"`, `"$@"`.
-- Unquoted variables cause word splitting and globbing. `rm -rf $DIR/*` with `DIR="/important data"` becomes `rm -rf /important data/*` — two separate deletions.
-- Single quotes for literals: `grep 'pattern' file`.
-- Quotes can be omitted inside `$(( ))` arithmetic and `[[ ]]` tests.
-
-## Variables
-
-| Type                 | Convention                      | Example                       |
-| -------------------- | ------------------------------- | ----------------------------- |
-| Local (in functions) | `snake_case` + `local`          | `local file_path="/tmp/x"`    |
-| Local readonly       | `snake_case` + `local -r`       | `local -r file_path="/tmp/x"` |
-| Global               | `snake_case`                    | `config_dir="/etc/app"`       |
-| Constants            | `UPPER_SNAKE_CASE` + `readonly` | `readonly MAX_RETRIES=5`      |
-
-**Important:** When using `local -r`, declaration and assignment MUST be on the same line:
-
-```bash
-# BAD — fails with "readonly variable" error
-local -r filename
-filename="$(basename "$1")"
-
-# GOOD — combine on one line
-local -r filename="$(basename "$1")"
-```
-
-## Functions
-
-Structure scripts with functions. Wrap main logic in a `main()` function called at the end:
-
-```bash
-main() {
-  parse_args "$@"
-  validate_dependencies
-  # ... logic
+die() { printf '%s\n' "$2" >&2; exit "$1"; }
+require() {
+  command -v "$1" >/dev/null 2>&1 || die "$EXIT_DEPENDENCY" "Missing dependency: $1"
 }
+
+main() {
+  local usage="Usage: ${0##*/} DIRECTORY"
+  if [[ "${1:-}" == "--help" ]]; then
+    printf '%s\n' "$usage"
+    return 0
+  fi
+  [[ $# == 1 && -d "${1:-}" ]] || die "$EXIT_USAGE" "$usage"
+  require find
+  cd -- "$1" || die "$EXIT_RUNTIME" "Cannot enter directory"
+  find . -type f || die "$EXIT_RUNTIME" "Cannot list files"
+}
+
 main "$@"
 ```
 
-- Use `local` for all variables inside functions to prevent global leakage.
-- Prefer `return` over `exit` in functions (let the caller decide).
+Prefer `return` in functions so the caller can decide how to recover. Send errors to stderr. Use `snake_case` for variables, `local` inside functions and `readonly UPPER_SNAKE_CASE` for constants.
 
-## Error Handling
+## Preserve failures and argument boundaries
 
-- Check critical commands: `cd /path || die "Failed to cd"`.
-- Write errors to stderr: `echo "Error: ..." >&2`.
-- Provide a `die()` helper:
-
-```bash
-die() { printf '%s\n' "$*" >&2; exit 1; }
-```
-
-- Use meaningful exit codes, not just `exit 1` for everything:
+- Check critical commands explicitly. Bash suppresses `-e` in some contexts, including functions used as conditions. Neither strict mode nor `pipefail` propagates a failed producer's status through process substitution.
+- Initialize `local -r` on the declaration line. For fallible substitutions, declare first and check the assignment separately: `local filename; filename="$(basename "$1")" || return`. A declaration such as `local -r filename="$(...)"` returns the declaration status and can hide failure. The same applies to `readonly`.
+- Double-quote expansions including `"$@"`; use single quotes for literals. Prefer `[[ ]]` to `[ ]`. Arithmetic and conditional expressions do not require quotes to prevent splitting; quote the right side of `==` for literal comparison.
+- Use globs with an explicit no-match policy or `while IFS= read -r line` for line records, never `for f in $(command)`. Use NUL delimiters for arbitrary filenames.
+- Register an `EXIT` trap as soon as the script owns temporary resources. Clean only paths it created, on success, failure and Ctrl+C. Keep variables available until the trap runs. For example, at script scope:
 
 ```bash
-readonly EXIT_OK=0
-readonly EXIT_USAGE=64
-readonly EXIT_DEPENDENCY=65
-readonly EXIT_RUNTIME=66
-```
-
-## Cleanup with trap
-
-Register cleanup for EXIT — runs on success, failure, and Ctrl+C:
-
-```bash
-work_dir="$(mktemp -d)"
+work_dir="$(mktemp -d)" || die "$EXIT_RUNTIME" "Cannot create temporary directory"
 cleanup() {
   [[ -z "$work_dir" ]] || rm -rf -- "$work_dir"
 }
 trap cleanup EXIT
 ```
 
-For complex cleanup, use a function. For simple cases, inline:
-`trap 'rm -f "$tmpfile"' EXIT`
+## Verification
 
-## Dependency Checks
+Run [ShellCheck](https://www.shellcheck.net/) with `shellcheck -x script.sh` on every script. Integrate it into CI or pre-commit hooks within authorized scope. Check argument handling with spaces and missing inputs, and force a failing command to verify the exit status and cleanup.
 
-Fail fast — check required tools at script start:
-
-```bash
-require() {
-  command -v "$1" >/dev/null 2>&1 || die "Missing dependency: $1"
-}
-require curl
-require jq
-```
-
-## Input Validation and Help
-
-- Always support `--help` flag.
-- Validate argument count and types early.
-- Use `${1:-}` to safely reference potentially unset positional parameters under `set -u`.
-
-## Tests: Use `[[ ]]` Over `[ ]`
-
-`[[ ]]` is a Bash builtin — no word splitting, supports `&&`, `||`, pattern matching, regex.
-`[ ]` is POSIX `test` — fragile with unquoted variables, no pattern matching.
-
-## Loops: Avoid `for f in $(command)`
-
-```bash
-# Bad — word splitting on spaces
-for f in $(ls *.mp3); do ...
-
-# Good — safe glob
-for f in *.mp3; do ...
-
-# Good — line-by-line from command output
-while IFS= read -r line; do
-  ...
-done < <(some_command)
-```
-
-## ShellCheck
-
-Run [ShellCheck](https://www.shellcheck.net/) on every script. It catches most common mistakes automatically:
-
-```bash
-shellcheck -x script.sh
-```
-
-Integrate into CI or pre-commit hooks.
-
-## Anti-Patterns
-
-For a comprehensive list of mistakes to avoid, see [references/anti-patterns.md](references/anti-patterns.md).
-
-## Cross-Platform Compatibility (macOS / Linux)
-
-macOS ships BSD coreutils, Linux uses GNU coreutils. Key tools behave differently:
-`sed -i`, `date`, `find`, `readlink`, `grep`, `xargs`, `mktemp`.
-
-For detailed differences and workarounds, see [references/cross-platform.md](references/cross-platform.md).
-
-## Script Template
-
-Use this as a starting point for new scripts:
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly SCRIPT_NAME="${0##*/}"
-
-log()  { printf '%s [%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$1" "${*:2}" >&2; }
-info() { log "INFO" "$@"; }
-warn() { log "WARN" "$@"; }
-die()  { log "ERROR" "$@"; exit 1; }
-
-cleanup() { :; }
-trap cleanup EXIT
-
-require() {
-  command -v "$1" >/dev/null 2>&1 || die "Missing dependency: $1"
-}
-
-print_help() {
-  cat <<EOF
-Usage: ${SCRIPT_NAME} [OPTIONS] <args>
-
-Options:
-  --help     Show this help
-EOF
-}
-
-main() {
-  [[ "${1:-}" == "--help" ]] && { print_help; exit 0; }
-
-  # require curl
-  # require jq
-
-  info "Starting ${SCRIPT_NAME}..."
-}
-
-main "$@"
-```
-
-## When NOT to Use Bash
-
-- Script exceeds ~200 lines of logic — use Python, Go, or another language.
-- Complex data structures (nested JSON, maps) — `jq` helps only so far.
-- Parallel execution with proper error handling.
-- Anything requiring `eval` with user input.
+Consult [common mistakes](references/anti-patterns.md) for shell pitfalls and [macOS/Linux differences](references/cross-platform.md) before relying on Bash versions or BSD/GNU options for `sed -i`, `date`, `find`, `readlink`, `grep`, `xargs` or `mktemp`.

@@ -1,6 +1,6 @@
 ---
 name: delegate-with-herdr
-description: Delegate independent research, review, implementation, or verification tasks to agents through Herdr. Use when splitting repository work across agents or requesting an independent review.
+description: Delegate repository research, review, implementation or verification to another agent through Herdr. Not for a review you perform yourself or pane management alone.
 compatibility: Requires Git, Pi, Herdr on PATH, and a parent agent running inside a Herdr-managed pane (HERDR_ENV=1).
 ---
 
@@ -52,14 +52,16 @@ Herdr controls the pane and agent process; the project's [Role Switcher extensio
 
 Read the candidate role's `role.json` and `SYSTEM.md` under [`.pi/role-mode/roles`](../../role-mode/roles) in the delegate's checkout. Use its `useWhen` and `avoidWhen` guidance:
 
-| Role               | Delegated work                                                                                    |
-| ------------------ | ------------------------------------------------------------------------------------------------- |
-| `developer`        | Scoped implementation, bug fixes, refactoring, code review, and tests within agreed architecture. |
-| `cto`              | Architecture, security, technical trade-offs, delivery, and operational decisions.                |
-| `product-designer` | App UX discovery, interaction concepts, prototypes, accessibility, and interface reviews.         |
-| `website-designer` | Public website design, use cases, example workspaces, page copy, and editorial review.            |
-| `ceo`              | Customer problems, product priorities, scope, goals, and requirements.                            |
-| `off`              | Work that deliberately needs no project role guidance.                                            |
+| Role                | Delegated work                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `developer`         | Scoped implementation, bug fixes, refactoring, code review, and tests within agreed architecture. |
+| `cto`               | Architecture, security, technical trade-offs, delivery, and operational decisions.                |
+| `product-designer`  | App UX discovery, interaction concepts, prototypes, accessibility, and interface reviews.         |
+| `website-designer`  | Public website design, use cases, example workspaces, page copy, and editorial review.            |
+| `ceo`               | Customer problems, product priorities, scope, goals, and requirements.                            |
+| `dev-ops`           | CI/CD, packaging, deployment, release operations, and recovery.                                   |
+| `user-guide-writer` | End-user tutorials, troubleshooting, and guide reviews against the product.                       |
+| `off`               | Work that deliberately needs no project role guidance.                                            |
 
 Start Pi at the repository or worktree root: the extension resolves `.pi/role-mode` from Pi's working directory. Verify that the target checkout contains the extension, role definitions, and referenced skill library; a worktree based on an older commit may not contain them. Do not substitute files from the parent's checkout silently. Project extensions must be enabled and trusted; ask the user if startup is blocked on trust rather than bypassing it.
 
@@ -95,10 +97,11 @@ Verify role activation as described below before sending the scoped review assig
 
 ### Editing delegate in a worktree
 
-Choose an unused branch name and a reviewed base containing the required project resources. For example, when `HEAD` is the intended base:
+Choose an unused branch name and a reviewed base containing the required project resources. Herdr creates worktrees from the main checkout, not a linked worktree. Find the main checkout in the first entry of `git worktree list --porcelain`. Resolve the base in the assigning checkout so a different branch in the main checkout cannot change the starting revision. For example, when the current commit is the intended base:
 
 ```bash
-herdr worktree create --cwd "$PWD" --branch delegate/scoped-fix --base HEAD --no-focus
+base=$(git rev-parse --verify HEAD) &&
+  herdr worktree create --cwd "<main-checkout>" --branch delegate/scoped-fix --base "$base" --no-focus
 ```
 
 Inspect the creation response for the new workspace and shell pane. If necessary, use `herdr pane list --workspace <returned-workspace-id>` to resolve the pane; never use the parent's pane or infer an ID. Verify that its working directory is the new worktree root, then start Pi there:
@@ -108,7 +111,7 @@ herdr agent start fix-author --kind pi --pane <worktree-pane-id> -- --role devel
 herdr agent read fix-author --source recent-unwrapped --lines 80
 ```
 
-Use another role from the table when appropriate. After verification, send the assignment with owned paths, acceptance criteria, checks, and the instruction to commit only assigned changes on the delegate's branch.
+Choose the role for the assignment, not the parent’s role. After verification, send the assignment with owned paths, acceptance criteria, checks, and the instruction to commit only assigned changes on the delegate's branch.
 
 ### Verify activation before assigning work
 

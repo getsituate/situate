@@ -1,11 +1,11 @@
 ---
 name: generate-variations
-description: Compare materially different UI or interaction approaches to an open design question. Use when alternatives are needed rather than cosmetic variants.
+description: Compare alternative ways to complete the same task when navigation, grouping or interaction is undecided.
 ---
 
 # Generate variations
 
-Identify one decision and shared scenario. Keep constraints and sample content consistent so differences are interpretable.
+Frame one decision around a task with the same starting state, content, constraints and desired result. For example, compare returning to a filtered list with keeping it beside the detail: can the reader open the next result without rebuilding the filter?
 
 Choose a small useful set, normally two or three approaches. State each approach's defining difference before drawing it: navigation, grouping, interaction sequence, information density or degree of direct manipulation. Different colors alone do not constitute different interaction concepts.
 

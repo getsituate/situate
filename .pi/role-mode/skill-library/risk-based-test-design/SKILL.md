@@ -1,6 +1,6 @@
 ---
 name: risk-based-test-design
-description: Select test scenarios for changes spanning multiple boundaries, complex state transitions, or high-impact security, privacy, and data-integrity risks without redundant test layers or speculative cases.
+description: Choose scenarios and test levels for cross-boundary changes, complex state transitions or high-impact security, privacy and data-integrity risks. Use unit-testing-best-practices to implement tests.
 ---
 
 # Risk-based test design
@@ -11,7 +11,7 @@ Read the affected contract, requirements, change, nearby tests, and any reproduc
 
 For a small change, a scenario and its expected result are enough. Use a short table only when several risks or boundaries would otherwise be hard to track; do not create a separate test-plan file unless requested or needed for durable coordination.
 
-Proceed when each intended outcome has a basis in an agreed contract, a reproduced defect, or a necessary security or data-integrity invariant.
+Base each intended outcome on an agreed contract, a reproduced defect, or a necessary security or data-integrity invariant.
 
 ## Select credible failures
 
@@ -25,7 +25,7 @@ For each changed boundary, ask what could fail and what the user or stored data 
 
 Prioritize consequence, exposure, and uncertainty using the available evidence. High-impact data loss or access-control risks can merit coverage even with little incident history. Avoid numerical risk scores built from guesses and combinations with no supported execution path.
 
-Proceed when the important failure modes have a concrete cause or boundary and an observable consequence.
+For example, a write may succeed before the caller loses its acknowledgment. A test that rejects the write before storage cannot detect a duplicate on retry.
 
 ## Choose the smallest effective set
 
@@ -33,7 +33,8 @@ For each retained scenario, identify its setup, action, expected observable resu
 
 - domain tests for calculations, decisions, and state rules;
 - integration or contract tests for persistence, IPC, serialization, and adapter compatibility;
-- browser or native journeys for failures that emerge only across the actual runtime path;
+- native library tests for platform-specific behavior; name the difference they can detect;
+- browser or native journeys only for failures that need the running application; a browser cannot verify native behavior;
 - visual tests for rendered appearance;
 - static checks for structural properties they can genuinely enforce.
 

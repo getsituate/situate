@@ -1,6 +1,6 @@
 ---
 name: accessibility-audit
-description: Evaluate accessibility of a scoped concept or interface, including keyboard, semantics, contrast, feedback and touch. Use during design and prototype review.
+description: Audit a concept or UI for accessibility barriers such as keyboard traps, missing semantics, low contrast or inaccessible gestures.
 ---
 
 # Accessibility audit
@@ -18,6 +18,6 @@ Review applicable concerns:
 
 Use native semantics and platform conventions where available. Apply relevant WCAG criteria for web surfaces; use platform accessibility APIs and guidance for native surfaces. Name the criterion behind a finding rather than treating aesthetic preferences as violations.
 
-Verify using the rendered surface, keyboard operation, available automated checks and assistive technology when available. Distinguish confirmed failures, suspected barriers and untested areas. Automated checks alone do not establish conformance.
+On a rendered surface, follow the task by keyboard and use available automated checks and assistive technology. For a dialog, for example, check where focus lands on entry and after dismissal, not just whether Close is reachable. Classify barriers as confirmed or suspected and identify untested areas. Automated checks alone cannot establish conformance.
 
 Report each issue with location, user impact, evidence and a scoped remedy. Fix only when requested. Preserve intended behavior and do not add unrelated flows. State unavailable test tools or devices and avoid blanket accessibility claims.

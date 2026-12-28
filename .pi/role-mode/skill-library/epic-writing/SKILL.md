@@ -1,13 +1,9 @@
 ---
 name: epic-writing
-description: Write lean GitHub epics only for outcome-oriented work that genuinely requires multiple independently mergeable child issues.
+description: Draft a GitHub parent issue when several independently mergeable issues need shared scope or coordinated completion. Use a standalone ticket for one deliverable.
 ---
 
 # Epic Writing
-
-An Epic is a parent for several delivery issues that share one outcome. It is not a mandatory wrapper for a single task or a place to predict a complete program upfront.
-
-## When an Epic Is Warranted
 
 Create an Epic only when:
 
@@ -15,7 +11,7 @@ Create an Epic only when:
 - the children need shared context or coordinated completion; and
 - the parent remains useful even if priorities or child scope change.
 
-Use a standalone Task or Bug when one issue can deliver the outcome.
+If one issue suffices, recommend a standalone Task or Bug using [ticket writing](../ticket-writing/SKILL.md). If several issues need no coordination, leave them independent.
 
 ## Define Only Current Knowledge
 
@@ -24,7 +20,7 @@ Capture:
 - the current problem and intended outcome;
 - approved scope and applicable decisions;
 - the smallest meaningful delivery boundary;
-- known children and native dependencies;
+- known children, what each delivers and any real blockers;
 - explicit completion criteria.
 
 Do not invent dates, owners, estimates, targets, milestones, hypotheses, KPIs, go/no-go thresholds, phases, or non-functional requirements. Include one only when it already exists, the user requests it, or a concrete decision depends on it.
@@ -46,6 +42,8 @@ Publishing requires explicit authorization. Verify the exact repository before a
 
 ## Lean Template
 
+In a draft, list proposed children and dependency directions separately from the issue body so the user can review the split. When publishing, verify the resulting relationships before reporting them as set.
+
 ```markdown
 ## Problem
 
@@ -65,7 +63,7 @@ Publishing requires explicit authorization. Verify the exact repository before a
 
 ## Completion criteria
 
-- [ ] [Outcome is implemented and verified.]
+- [ ] [Observable result across children and how to verify it.]
 - [ ] [Intended child issues are complete.]
 
 ## References

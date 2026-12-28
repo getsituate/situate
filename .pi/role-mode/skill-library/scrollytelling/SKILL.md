@@ -1,11 +1,11 @@
 ---
 name: scrollytelling
-description: Design or review a narrative that unfolds as the visitor scrolls, including sticky scenes, scroll-linked transitions and static fallbacks.
+description: Design or review a web narrative where scrolling reveals steps or controls a visual transformation, including sticky scenes and static alternatives.
 ---
 
 # Scrollytelling
 
-Use scrolling to explain a sequence, relationship, or transformation. Animation must help the audience understand something, not merely delay access to it. A readable static page is the baseline; motion is an enhancement.
+Start with a page that explains the change without motion. Keep a scroll effect only if you can name what the reader learns from it.
 
 ## Establish the purpose
 
@@ -17,7 +17,6 @@ Decide whether scrollytelling is useful at all:
 
 - Use it when staged explanation makes a complex concept easier to understand or when intermediate visual states carry meaning.
 - Prefer ordinary content for quick lookup, repeated operational tasks, or information people need to scan and compare freely.
-- Compare with a static alternative. If removing motion loses no useful meaning, simplify the effect or remove it.
 - Do not claim improved conversion, engagement, or comprehension without evidence. Scroll depth and dwell time alone cannot distinguish interest from confusion.
 
 ## Build a narrative before choosing effects
@@ -26,10 +25,7 @@ For an advertising brief that calls for [StoryBrand messaging](../storybrand-mes
 
 Check that the story works as a static outline. For a product page, a possible sequence is context, problem, demonstrated change, outcome, and next action; adapt it rather than treating it as a mandatory formula. Keep the core value and primary action understandable without completing the story.
 
-For a storyboard, capture what changes and how the reader can follow it without motion:
-
-| Beat | Reader question and takeaway | Visible text and visual state | Trigger or progress mapping | Mobile treatment | Reduced-motion/static equivalent |
-| ---- | ---------------------------- | ----------------------------- | --------------------------- | ---------------- | -------------------------------- |
+Storyboard one idea per beat. Pair the reader's question and takeaway with the visible text, visual state, trigger or progress mapping, mobile treatment and static or reduced-motion equivalent.
 
 For each visual change, explain what it adds to understanding. Describe entry, hold, exit, and backward-scroll behavior. Keep explanatory text available long enough to read at the visitor's own pace. Do not make essential information transient or available only at one precise scroll position.
 
@@ -84,7 +80,7 @@ Use `make-a-prototype` when an interaction question needs a rendered test and `a
 Exercise:
 
 - Slow reading, fast scrolling, reversal, and stopping between states.
-- Section links, reload at a nonzero scroll position, and browser back navigation.
+- Open a section link halfway through the story, reload there and navigate Back. Check that the graphic matches the visible explanation without replaying earlier steps.
 - Keyboard navigation, focus visibility, text enlargement, and reduced motion.
 - Narrow screens, orientation changes, changing mobile browser chrome, and real touch input.
 - Slow media loading, unavailable JavaScript, and unsupported animation features.

@@ -1,13 +1,13 @@
 ---
 name: frontend-aesthetic-direction
-description: Develop a visual direction for an agreed interaction concept. Use when typography, density, spacing or visual tone needs exploration after structural decisions.
+description: Choose typography, color, density and component treatments for a settled interaction design.
 ---
 
 # Visual direction
 
-Read the chosen interaction concept, intended device context and any existing brand or component guidance. Do not assume a settled brand or import another project's identity.
+Read the chosen interaction concept, target device context and existing brand and component guidance. Keep the interaction fixed across samples. For Situate, start with the [brand handbook](../../../../design/brand/README.md) and existing components. Where no brand is settled, do not import another project's identity.
 
-Choose typography, density, spacing, color roles and component treatment to support reading, navigation and action recognition. Reuse existing tokens where present. Explain consequential choices through the task and audience rather than trend labels.
+Choose typography, density, spacing, color roles and component treatment to support reading, navigation and action recognition. Reuse existing tokens where present. Show how the treatment helps the intended reader, for example by keeping similar document titles distinguishable in a dense list.
 
 Compare a few visual treatments only if a visual decision remains open. Use the same content and interaction structure for fair comparison. Avoid decorative elements that compete with the user's content or imply unsupported functionality.
 

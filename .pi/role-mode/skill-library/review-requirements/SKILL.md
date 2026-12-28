@@ -1,13 +1,13 @@
 ---
 name: review-requirements
-description: Review goals, requirements, and foundations for clarity, testability, provenance, goal coverage, duplicates, and contradictions. Use for reviews, before domain decisions, or after maintaining entries.
+description: Audit Situate’s goals, requirements and foundations for testability, evidence, coverage, overlap and conflicts before decisions or after catalog edits. Review alone is read-only.
 ---
 
 # Review requirements
 
 ## Set the scope
 
-Read the [data conventions](../../../../requirements/README.md), affected entries, linked goals, and `requirements/data/foundations.md`. Repository paths are relative to the project root; the link is relative to this skill.
+Read the [data conventions](../../../../requirements/README.md), affected entries, linked goals, and `requirements/data/foundations.md`.
 
 Search the collection for related terms, user actions, and affected objects, not just identical titles. State partial review scope; do not claim complete consistency.
 
@@ -18,10 +18,10 @@ Review alone is read-only. Do not change entries, statuses, or priorities withou
 1. **Need:** Is the problem concrete and the goal an outcome rather than a technical predecision?
 2. **Clarity:** Who needs what behavior in which situation? Are terms consistent?
 3. **Scope:** One coherent capability or quality, not independent features bundled together?
-4. **Testability:** Do acceptance criteria allow clear judgment? Are conditions and failure cases named? Are measurable limits missing, without permission to invent them?
+4. **Testability:** Do acceptance criteria allow clear judgment? Are conditions and failure cases named? Flag missing limits without inventing them.
 5. **Provenance:** Are sources traceable and assumptions, individual observations, and decisions distinct?
 6. **Goal connection:** Is the goal substantively relevant? An existing ID is not enough.
-7. **Decision status:** Does `approved` or `rejected` match the user’s decision? Is rejection explained? Is approval distinct from implementation?
+7. **Decision status:** Does `approved` or `rejected` match the user’s decision? Is rejection explained? Keep product decisions distinct from progress. Markdown-only criteria have no tracked progress. Neither an `implemented` criterion nor an assigned milestone implies approval.
 8. **Foundations:** Are relevant constraints and exclusions respected, with clear sources and scope?
 
 Distinguish missing information from demonstrated errors. An explicit assumption in a rationale is not automatically false but must not appear as fact. A decided entry with unresolved central behavior needs another decision.
@@ -51,7 +51,9 @@ Before reporting conflict, check for different contexts, users, or timing. A rej
 
 ## Findings
 
-Each relevant finding contains affected IDs/locations; concrete observation with short quotes or precise summaries of both sides; impact on clarity, testability, or simultaneous feasibility; classification as proven conflict, possible overlap, or missing information; and a focused next question or options without deciding for the user.
+For each finding, cite the affected IDs and locations. Quote or summarize the relevant statements, including both sides of a comparison. Classify the evidence (proven conflict, possible overlap or missing information), explain the consequence for clarity, testing or feasibility, and ask the smallest question that would resolve it. Offer options without deciding for the user.
+
+For a claimed contradiction, give one situation in which both rules apply and satisfying one necessarily breaks the other. If applicability is uncertain, report the missing condition instead.
 
 Prioritize real contradictions and decision-relevant gaps, then refinements. Do not call stylistic preferences domain blockers. If there are no findings, say so with the reviewed scope, without guaranteeing completeness.
 

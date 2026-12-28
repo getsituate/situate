@@ -1,11 +1,13 @@
 ---
 name: writing-user-guides
-description: Structure, draft, or revise end-user guides around a reader's task, learning goal, lookup, or problem. Use for tutorials, how-to articles, reference, explanations, and troubleshooting.
+description: Plan, draft or revise Situate end-user tutorials, task guides, feature references, explanations and troubleshooting articles, not developer setup or API docs.
 ---
 
 # Write user guides
 
 ## Choose the article's job
+
+Follow the [guide authoring and preview workflow](../../../../docs/user-manual/README.md). Extend an existing article when it serves the same need. Keep section IDs stable across edits and locales. Use `verifying-user-guides` before drafting or changing product claims.
 
 Identify the reader, what they already know, and what brought them to the page. Use their goal in the title, not the feature or menu name, when the page helps them act. Make the article useful to someone who lands on it directly.
 
@@ -26,6 +28,8 @@ Write a task guide for someone who wants a result. Show the starting state, the 
 ## Teach AI-assisted work through examples
 
 Start with an everyday task and show what the reader can hand off. Carry an example across articles when the next task makes the benefit clearer: save an idea in a project note, then use that note to plan the next step in a later chat. Tell readers who arrive at the later article what they need to follow it without reading the whole series.
+
+Start first-time setup examples without the connection or tool the reader came to create. Leave routine research to Situate. Ask readers only for decisions, access or information Situate cannot obtain.
 
 Write example requests in everyday language. Name the material to use and say what should change or stay as it is when that distinction matters. If it matters whether Situate discusses an idea, acts once, or builds something reusable, make that intent explicit in the request. When introducing a working method, contrast a one-time request with a preference saved for future work. Saving a preference does not start work on its own or reorganize existing material.
 
@@ -59,11 +63,11 @@ Use descriptive headings and link text. Avoid directions that depend only on col
 
 ## Show text readers can enter
 
-Use a titled AsciiDoc literal block with the `.guide-input` role for an example message or an answer to a form. Give the block a short title that names what the reader will enter. Preserve the exact text and line breaks. Use source blocks for examples where syntax matters and quote blocks for attributed material. See `docs/user-manual/README.md` for the authoring syntax.
+Use a titled AsciiDoc literal block with the `.guide-input` role for an example message or an answer to a form. Give the block a short title that names what the reader will enter. Preserve the exact text and line breaks. Use source blocks for examples where syntax matters and quote blocks for attributed material.
 
 ## Decide what to illustrate
 
-Choose images that answer a reader’s question. In a reference, show where to find a control or how to distinguish similar states. In a task guide, show what the reader can compare with their own result, along with any control that’s hard to find on the way. Skip images that only repeat a clear instruction. Reuse an existing image if it still matches the relevant state, version, and language; otherwise capture the useful state with `capturing-user-guide-screenshots`.
+Choose images that answer a reader’s question. In a reference, show where to find a control or how to distinguish similar states. In a task guide, show what the reader can compare with their own result, along with any control that’s hard to find on the way. Skip images that only repeat a clear instruction. Reuse an existing image if it still matches the relevant state, version, and language; otherwise use `capturing-user-guide-screenshots` during the task unless the request is text only or review only.
 
 Place the image beside the step or explanation it supports. Provide meaningful alternative text and keep essential instructions in text.
 
@@ -71,7 +75,7 @@ Place the image beside the step or explanation it supports. Provide meaningful a
 
 Read the draft for repeated explanations and stiff phrasing. Use `humanizer` if available and the prose still sounds formulaic. Preserve exact interface labels, conditions, and consequences. In an introductory AI tutorial, check whether readers could apply the same approach to their own material and recognize the outcome without copying the example word for word.
 
-Open the rendered guide in its preview. At a wide and a narrow width, check whether you can find the relevant path and its first action from the headings and paragraph openings. If a reader has to read an entire block just to find their situation, separate the paths or move secondary detail closer to where it is needed. Fix unnecessary bolding in the source rather than relying on styling to hide it. If the preview cannot run, report that limitation.
+Run the documented catalog, page and link checks. Open the rebuilt guide in its preview. At a wide and a narrow width, check whether you can find the relevant path and its first action from the headings and paragraph openings. If a reader has to read an entire block just to find their situation, separate the paths or move secondary detail closer to where it is needed. Fix unnecessary bolding in the source rather than relying on styling to hide it. If the preview cannot run, report that limitation.
 
 ## References
 

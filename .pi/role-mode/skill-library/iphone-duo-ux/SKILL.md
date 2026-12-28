@@ -1,11 +1,11 @@
 ---
 name: iphone-duo-ux
-description: Design or review iPhone Duo experiences. Use for continuity across folding and unfolding, vertical bars, reserved regions, Split View multitasking, and UX checks before an iOS release.
+description: Design or review iPhone Duo layouts and task continuity across folds, reserved regions, vertical bars and Split View.
 ---
 
 # iPhone Duo UX
 
-Start with a task someone can interrupt halfway through. Ask **what should the person see and be able to do next if they fold the phone right now?** Use the same task and data throughout. Two screenshots from separate launches cannot answer this question.
+For Duo design and pre-release checks, follow one interrupted task in the same session. Compare the next input and Back destination before and after folding. Screenshots from separate launches cannot establish continuity.
 
 ## Define what must survive
 
@@ -45,7 +45,7 @@ See [Pose iPhone Duo](https://support.apple.com/guide/iphone/pose-iphone-duo-iph
 
 ## Exercise transitions in a running session
 
-Choose the rows relevant to the task. Test in both directions, including a reversal before the layout settles. Record any untested transition.
+Choose the rows relevant to the task. Test in both directions, including a reversal before the layout settles. List untested transitions. A workshop profile can show layout changes but cannot reproduce system transitions.
 
 | Transition                                                              | What to observe                                                                                                                                                                                                                                        |
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
