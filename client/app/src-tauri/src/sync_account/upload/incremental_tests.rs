@@ -18,7 +18,6 @@ use crate::{
 
 #[test]
 fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_device() {
-    let _slot = PACK_DECODER.lock().unwrap();
     let source = Source::new();
     let root = source.root.path().canonicalize().unwrap();
     let scope = source.authorization.workspace_id();
@@ -136,6 +135,7 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         let pack = inventory.open_assembled_pack(index, payload).unwrap();
         let roots = crate::sync_account::reconstruct::git::roots(manifest).unwrap();
         use situate_core::sync_git_snapshot::workspace;
+        let slot = PACK_DECODER.lock().unwrap();
         let history = match basis {
             Some(prior) => workspace::extend(
                 prior.history,
@@ -153,6 +153,7 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
             ),
         }
         .unwrap();
+        drop(slot);
         basis =
             Some(crate::sync_account::reconstruct::git::GitWorkspace::open(history, None).unwrap());
         previous = Some(manifest.clone());
@@ -227,9 +228,11 @@ fn a_hundred_small_edits_retain_only_new_units_and_restore_without_a_source_devi
         lease: None,
     };
     let destination = NewWorkspaceFolder::select(&parent, "Restored").unwrap();
-    let (installed, _) = proposal
-        .reconstruct(receiver.path(), VERSION)
-        .unwrap()
+    let detached = {
+        let _slot = PACK_DECODER.lock().unwrap();
+        proposal.reconstruct(receiver.path(), VERSION).unwrap()
+    };
+    let (installed, _) = detached
         .assemble()
         .unwrap()
         .install_new_folder(target, &destination)
