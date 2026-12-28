@@ -47,6 +47,8 @@ test("fixture default cannot spend; selecting openai explicitly permits paid exe
     ["--allow-paid"],
     ["--provider", "other"],
     ["--journey", "other"],
+    ["--frontend-run", "invalid"],
+    [...paid, "--frontend-run", "12345678-1234-4234-8234-123456789abc"],
     ["--model", "other"],
     ["--allow-shell"],
     ["--timeout", "0"],

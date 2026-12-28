@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import {
   chmod,
+  mkdir,
   mkdtemp,
   readFile,
   rm,
@@ -14,7 +15,8 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { main as nativeMain } from "./test-native.mjs";
 import { main as agentMain, runAgent } from "./test-agent-e2e.mjs";
-import { childEnvironment } from "./agent-e2e-runtime.mjs";
+import { childEnvironment, parseAgentOptions } from "./agent-e2e-runtime.mjs";
+import { buildApp } from "./native-vm-build.mjs";
 import { localSyncReleaseInputs } from "./local-sync-release-inputs.mjs";
 import { readBuildReleaseHistory } from "./release-history.mjs";
 import { runNativeVm, verifyRuntimeDependencies } from "./native-vm-host.mjs";
@@ -297,6 +299,72 @@ test("host builds against guest app directory, stages before unlocking, forwards
     "upload",
     "execute",
   ]);
+});
+
+test("fixture journeys share only the successful frontend within a lane", async (t) => {
+  const client = await mkdtemp(join(tmpdir(), "agent-build-"));
+  t.after(() => rm(client, { recursive: true, force: true }));
+  const cli = join(client, "node_modules/@tauri-apps/cli");
+  await mkdir(cli, { recursive: true });
+  await writeFile(join(cli, "tauri.js"), "");
+  const dist = join(client, "app/dist");
+  const asset = join(dist, "assets/main.js");
+  const lane = "12345678-1234-4234-8234-123456789abc";
+  const configs = [];
+  async function build(journey, token, fail = false) {
+    const options = parseAgentOptions([
+      "--journey",
+      journey,
+      ...(token ? ["--frontend-run", token] : []),
+    ]);
+    const isolated = {
+      root: join(client, journey),
+      identifier: `test.${journey}`,
+    };
+    const run = async (command, args) => {
+      if (command === "rustc") return "host: aarch64-apple-darwin";
+      const config = JSON.parse(args[args.lastIndexOf("--config") + 1]);
+      assert.equal(config.identifier, isolated.identifier);
+      assert.equal(config.app.appDirectoriesOverride, isolated.root);
+      configs.push(config.build?.beforeBuildCommand);
+      if (!config.build) {
+        await mkdir(join(dist, "assets"), { recursive: true });
+        await writeFile(join(dist, "index.html"), "<html></html>");
+        await writeFile(asset, "original");
+      }
+      if (fail) throw new Error("compile failed");
+    };
+    const result = await buildApp(
+      isolated,
+      options,
+      { SITUATE_SCCACHE: "0" },
+      undefined,
+      { client, run },
+    );
+    await result.release();
+  }
+  await assert.rejects(build("workspace", lane, true), /compile failed/);
+  await build("workspace", lane);
+  await build("onboarding", lane);
+  await build("plugins", lane);
+  assert.deepEqual(configs.splice(0), [undefined, undefined, "", ""]);
+
+  await writeFile(asset, "modified");
+  await build("onboarding", lane);
+  await rm(dist, { recursive: true });
+  await build("plugins", lane);
+  await build("plugins", lane.replace("1234", "abcd"));
+  await build("workspace");
+  assert.deepEqual(configs, [undefined, undefined, undefined, undefined]);
+
+  const marker = join(client, "target/agent-e2e-build/.agent-frontend");
+  await rm(marker);
+  await symlink(asset, marker);
+  await assert.rejects(
+    build("workspace", lane),
+    /build-cache-ownership-mismatch/,
+  );
+  assert.equal(await readFile(asset, "utf8"), "original");
 });
 
 test("VM native builds preserve native profile overrides without changing agent builds", () => {
