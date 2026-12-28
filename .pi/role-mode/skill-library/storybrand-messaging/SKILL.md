@@ -1,6 +1,6 @@
 ---
 name: storybrand-messaging
-description: Formulate and communicate customer-centered advertising messages with Donald Miller's SB7 framework. Use for value propositions, campaign copy, landing-page messaging, promotional storyboards, and reviews of message clarity, evidence, and calls to action.
+description: Apply Donald Miller’s StoryBrand (SB7) framework to advertising, campaign concepts and value propositions. Not for routine website edits or interface labels.
 ---
 
 # StoryBrand messaging
@@ -17,7 +17,7 @@ Keep a compact claim ledger when claims need verification: proposed claim, suppo
 
 ## Clarify the seven elements
 
-Draft a short internal message map. Use plain language and one coherent customer situation.
+Use these questions to check the message. Keep a working map if it helps compare alternatives.
 
 | Element         | Question                                             | Constraint                                                                                                                              |
 | --------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
