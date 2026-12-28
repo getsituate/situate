@@ -160,7 +160,7 @@ Only streams started while recording is on can replace the file. Turning recordi
 
 The frontend installs Vue, script-error, resource-error and unhandled-rejection handlers before mounting the application. View boundaries that consume Vue errors record the failure before showing their fallback.
 These handlers emit `runtime.failed` with a finite boundary and error code. Where the engine supports a native error brand check, the event can also include a fixed JavaScript error type without reading exception properties. Unknown failures use `unknown`.
-For a browser-reported script error in the application entry module, the event includes bounded line and column numbers when available. Diagnostics and its report draft show these as `app:line:column`, relative to the entry module in the recorded app version. No filename, URL or stack is retained.
+For a browser-reported script error in the application entry module, the event includes bounded line and column numbers when available. Diagnostics and the report preview show these as `app:line:column`, relative to the entry module in the recorded app version. No filename, URL or stack is retained.
 Trusted browser events that mask all script error details record `script_details_unavailable`. A browser notice about deferred ResizeObserver notifications is recorded as a warning without opening error recovery or creating an incident.
 Global callbacks without explicit causal or workspace context emit application-scoped events rather than infer a context from the currently visible pane.
 Overlapping callbacks for the same object in one microtask interval are coalesced with bounded temporary identity tracking. Logging failure does not recursively invoke failure reporting or suppress browser defaults.
@@ -341,12 +341,13 @@ The optional notice changes what the app shows, not what it records or shares.
 
 The native host selects related events by causal context, not timestamp proximity.
 Missing, rotated or dropped records can leave a report incomplete.
-The user can review the recipient, subject and selected technical details, add a description, and open an email draft.
-Situate does not send the draft or attach the full logs or optional model-response recording.
-*Report a bug* is separate from the email draft and works without a recorded incident.
+*Report a bug* in *Settings → Diagnostics* works without a recorded incident.
+*Report a problem* in an error dialog or a recorded incident opens the same form with technical details about that error.
+The client appends the reviewed details to the optional description, excluding local identifiers and raw exception messages.
+For a recorded incident, it omits whole event lines as needed and marks the omission to leave at least 2,000 of the field’s 4,000 UTF-16 code units for the user’s text.
 The native host prepares a snapshot for the requesting window: app and platform versions, processor architecture, up to 48 recent validated log entries, up to 16 earlier errors and up to eight recent incidents with related events.
 For a failed model request, the report uses the provider code from the terminal event if it matches the diagnostic contract's allowlist. Otherwise it uses the client's error classification. This selection does not depend on model failure recording.
-The snapshot omits plugin events, correlation identifiers, raw log files and response bodies.
+The snapshot omits plugin events, correlation identifiers, raw log files and response bodies, including any optional model failure recording.
 The user can inspect the snapshot and add an optional description before sending it to the link:{architecture-repository-root}/services/backend/README.md#diagnostic-reports[report endpoint].
 The client does not queue or automatically retry submissions. Retrying an unchanged report in the open dialog reuses its submission ID.
 Receiving diagnostic events does not grant plugins access to the incident reader or an installation-wide export.
@@ -359,7 +360,7 @@ Keep destination-specific authentication, network retries and remote schemas out
 No vendor dependency or general-purpose exporter framework is required to establish this boundary.
 
 Continuous delivery would need a separate bounded queue, authorization/participation policy, remote retention policy and failure semantics.
-A replaceable logging API and a user-initiated email draft do not authorize continuous delivery.
+Sending a diagnostic report does not authorize continuous delivery.
 <<product-analytics,Product analytics>> is a separate data flow and must not export local diagnostic records.
 Persistent workspace/device pseudonyms enable cross-launch and cross-device workspace correlation, not person-level association across workspaces. Rotation, overload loss, launch-local plugin aliases and future participation choices still limit completeness and longitudinal analysis.
 A future analytics event contract and lawful data flow require separate decisions; adding a destination cannot retroactively make these records a complete usage dataset.

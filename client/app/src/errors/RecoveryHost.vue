@@ -7,7 +7,6 @@ import {
   SituateDialog,
   SituateDisclosure,
   SituateIconButton,
-  SituateTextarea,
 } from "@situate/ui";
 import RecoveryBend from "./RecoveryBend.vue";
 import {
@@ -18,13 +17,9 @@ import {
   retryStartupInitialization,
   safeFailureCode,
 } from "./runtime";
-import {
-  DESCRIPTION_LIMIT,
-  incidentDetails,
-  prepareProblemReport,
-  recoveryReportEvidence,
-} from "./report";
-import { openRecoveryEmail, requestRecovery } from "./native";
+import { incidentDetails, recoveryReportEvidence } from "./report";
+import DiagnosticReportDialog from "../diagnostics/DiagnosticReportDialog.vue";
+import { requestRecovery } from "./native";
 import { startErrorRepair } from "./repair";
 const props = defineProps<{
   mobile?: boolean;
@@ -35,13 +30,9 @@ const mobile = computed(
 );
 const dialog = ref<InstanceType<typeof SituateDialog>>();
 const entry = ref<HTMLElement>();
-const reportControl = ref<InstanceType<typeof SituateTextarea>>();
 const busy = ref(false);
 const error = ref("");
 const version = ref("unknown");
-const details = ref("");
-const reportBody = ref("");
-const mailOpened = ref(false);
 const assignment = ref("");
 const assignmentDurable = ref(false);
 const incident = computed(() => state.active);
@@ -50,15 +41,11 @@ const pendingIncidents = computed(() =>
 );
 const title = computed(() =>
   t(
-    state.page === "report"
-      ? "errorRecovery.reportTitle"
-      : state.page === "mail"
-        ? "errorRecovery.mailTitle"
-        : state.page === "repair"
-          ? "errorRecovery.repair"
-          : state.page === "reopen"
-            ? "errorRecovery.reopen"
-            : "errorRecovery.title",
+    state.page === "repair"
+      ? "errorRecovery.repair"
+      : state.page === "reopen"
+        ? "errorRecovery.reopen"
+        : "errorRecovery.title",
   ),
 );
 let invoker: HTMLElement | undefined;
@@ -73,17 +60,12 @@ watch(
   () => [state.active?.id, state.page] as const,
   async ([id, page], previous) => {
     error.value = "";
-    if (id !== previous?.[0]) {
-      details.value = "";
-      assignment.value = "";
-    }
+    if (id !== previous?.[0]) assignment.value = "";
     if (page && !previous?.[1])
       invoker =
         document.activeElement instanceof HTMLElement
           ? document.activeElement
           : undefined;
-    if (page === "report" && incident.value && !details.value)
-      details.value = recoveryReportEvidence(incident.value, version.value);
     await nextTick();
     if (page)
       dialog.value?.element
@@ -150,20 +132,6 @@ function restart() {
     await requestRecovery("restart", incident.value?.scope);
   });
 }
-function email() {
-  const current = incident.value;
-  if (!current) return;
-  reportBody.value = prepareProblemReport(details.value.split("\n"))(
-    current.description,
-  );
-  void perform(async () => {
-    const opened = await openRecoveryEmail(reportBody.value).catch(() => false);
-    if (incident.value !== current || !state.incidents.includes(current))
-      return;
-    mailOpened.value = opened;
-    state.page = "mail";
-  });
-}
 async function repair() {
   const current = incident.value;
   if (!current) return;
@@ -206,7 +174,16 @@ async function repair() {
       >{{ t("errorRecovery.review") }}</SituateButton
     >
   </aside>
+  <DiagnosticReportDialog
+    v-if="state.page === 'report' && incident"
+    :key="incident.id"
+    v-model="incident.description"
+    :evidence="recoveryReportEvidence(incident, version)"
+    @close="close"
+    @prepare-failed="state.page = 'unexpected'"
+  />
   <SituateDialog
+    v-else
     ref="dialog"
     :open="!!state.page"
     :class="{ 'incident-dialog': state.page === 'unexpected' }"
@@ -268,49 +245,6 @@ async function repair() {
         </div>
       </SituateDisclosure>
     </template>
-    <template v-else-if="state.page === 'report' && incident">
-      <p id="incident-description">{{ t("errorRecovery.recipient") }}</p>
-      <label for="incident-description-input">{{
-        t("errorRecovery.description")
-      }}</label>
-      <SituateTextarea
-        id="incident-description-input"
-        v-model="incident.description"
-        :maxlength="DESCRIPTION_LIMIT"
-        data-initial-focus
-      />
-      <SituateDisclosure
-        :label="t('errorRecovery.details')"
-        class="report-details"
-      >
-        <pre data-localization-content="user">{{ details }}</pre>
-      </SituateDisclosure>
-    </template>
-    <template v-else-if="state.page === 'mail'">
-      <p id="incident-description">
-        {{
-          t(
-            mailOpened
-              ? "errorRecovery.mailBody"
-              : "errorRecovery.mailUnavailable",
-          )
-        }}
-      </p>
-      <label for="incident-report-text">{{
-        t("errorRecovery.reportText")
-      }}</label>
-      <SituateTextarea
-        id="incident-report-text"
-        ref="reportControl"
-        readonly
-        :model-value="reportBody"
-        data-initial-focus
-        class="report-text"
-      />
-      <SituateButton variant="secondary" @click="reportControl?.select()">{{
-        t("errorRecovery.select")
-      }}</SituateButton>
-    </template>
     <template v-else-if="state.page === 'repair'">
       <p id="incident-description">{{ t("errorRecovery.repairBody") }}</p>
       <p v-if="assignment">
@@ -355,22 +289,6 @@ async function repair() {
           }}</SituateButton
         >
       </template>
-      <template v-else-if="state.page === 'report'">
-        <SituateButton variant="secondary" @click="close">{{
-          t("errorRecovery.cancel")
-        }}</SituateButton>
-        <SituateButton :disabled="busy" @click="email">{{
-          t("errorRecovery.email")
-        }}</SituateButton>
-      </template>
-      <template v-else-if="state.page === 'mail'">
-        <SituateButton variant="secondary" @click="state.page = 'report'">{{
-          t("errorRecovery.back")
-        }}</SituateButton>
-        <SituateButton @click="close">{{
-          t("errorRecovery.close")
-        }}</SituateButton>
-      </template>
       <template v-else>
         <SituateButton
           variant="secondary"
@@ -408,8 +326,7 @@ async function repair() {
   max-width: 370px;
   margin-inline: auto;
 }
-.incident-options,
-.report-details {
+.incident-options {
   margin-top: var(--situate-space-6);
 }
 .recovery-links {
@@ -425,14 +342,6 @@ async function repair() {
 .incident-dialog :deep(.situate-dialog-actions .situate-button) {
   min-width: 0;
   padding-inline: var(--situate-space-3);
-}
-label + textarea {
-  width: 100%;
-  margin-top: var(--situate-space-2);
-}
-.report-text {
-  min-height: 240px;
-  width: 100%;
 }
 pre {
   white-space: pre-wrap;

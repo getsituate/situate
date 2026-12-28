@@ -15,9 +15,6 @@ private struct Location: Codable {
         ["id": id, "name": name, "display": display, "kind": kind, "handle": handle]
     }
 }
-private struct RecoveryEmailArgs: Decodable {
-    var url: String
-}
 private struct AccessArgs: Decodable {
     var operation: String
     var location: Location?
@@ -49,25 +46,6 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
         label: "dev.situate.workspace-content", attributes: .concurrent)
     private let coordinations = WorkspaceWriteCoordination()
     private let sessionGrants = WorkspaceSessionGrants()
-
-    @objc public func recoveryEmail(_ invoke: Invoke) throws {
-        let args = try invoke.parseArgs(RecoveryEmailArgs.self)
-        guard args.url.utf8.count <= 24576,
-            let components = URLComponents(string: args.url),
-            components.scheme == "mailto", components.path == "bugs@getsituate.com",
-            components.fragment == nil,
-            let items = components.queryItems, items.count == 2,
-            items[0].name == "subject", items[0].value == "Situate problem report",
-            items[1].name == "body", let body = items[1].value,
-            body.utf8.count <= 8192, let url = components.url
-        else {
-            invoke.resolve(false)
-            return
-        }
-        DispatchQueue.main.async {
-            UIApplication.shared.open(url, options: [:]) { opened in invoke.resolve(opened) }
-        }
-    }
 
     @objc public func content(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(ContentArgs.self)
