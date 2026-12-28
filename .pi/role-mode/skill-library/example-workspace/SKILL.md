@@ -1,15 +1,15 @@
 ---
 name: example-workspace
-description: Build, verify or package a working Situate example for a demonstration or download.
+description: Build, verify or package a working Situate workspace for a demo or download. For a still image alone, use capturing-user-guide-screenshots.
 ---
 
 # Build a working example
 
-Use an isolated workspace with synthetic data. Include only what someone needs to understand and try the example.
+Use an isolated workspace with synthetic data. Start with the minimum records needed to try the task. Keep supporting history out of the opening view unless it changes the decision.
 
 ## Check the behavior
 
-Change a relevant input and inspect the result in Situate. For saved work, reopen the file and verify that the change persisted without losing unrelated edits.
+Change an input and inspect the result. If prior notes matter, keep the request fixed and correct one fact in the test copy. Does the answer change? If the only evidence disappears, does the answer reflect that uncertainty? Reopen saved work and check that unrelated edits survived.
 
 - **Chat:** Use an authorized model for live trials. Prepared conversations illustrate an exchange but cannot verify model behavior. To test reuse, start a [new chat with the saved note](../../../../client/app/src/user-guide/content/articles/use-a-note-in-chat.adoc).
 - **Working method:** Put reusable instructions in `.situate/working-method.md` and check **Settings → Workspace context**.
@@ -20,4 +20,4 @@ Change a relevant input and inspect the result in Situate. For saved work, reope
 
 Package only reviewed files and required licenses. Exclude credentials, device identity, local settings, activation records and pending actions. Inspect hidden files too.
 
-Open the exact archive in a fresh test profile after extraction. Check any **Plugins → Enable** steps and try the example. Report how to reproduce the result and what remains unverified.
+Extract the archive into a fresh test profile. Check any **Plugins → Enable** steps and try the task from that copy. Distinguish what works locally from what needs a live connection or remains unverified.

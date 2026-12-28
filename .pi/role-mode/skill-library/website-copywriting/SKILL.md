@@ -1,12 +1,12 @@
 ---
 name: website-copywriting
-description: Write or revise English copy for Situate’s public website.
+description: Write or revise English copy for Situate’s public website, from page headings to calls to action.
 ---
 
-# Write for someone new to Situate
+# Explain the benefit without the demo
 
-Assume readers know their work but not the app. Use their words for the task and the app’s labels when readers need to find a control. Follow the [brand voice](../../../../design/brand/docs/voice.md).
+Assume readers know their work but not Situate. For a use case, read the opening without the example names or screenshots. Can readers still tell what work they could skip and what they would need to do themselves?
 
-Make the benefit concrete. What can readers do differently? What do they still need to supply, check or decide? For recurring work, distinguish one-time setup from what happens each time.
+For recurring tasks, distinguish what people set up once from what they supply each time. Say what Situate can reuse and how it got there. Pasting a message is different from connecting an inbox. Saving a draft is different from sending it.
 
-Let an example illustrate the point. If readers need to learn its backstory or decipher a screenshot to understand the benefit, explain it more directly. Give links and calls to action names that describe what happens next.
+Use the [brand voice](../../../../design/brand/docs/voice.md). Keep setup details and generic caveats out of the pitch. State conditions that materially change the offer.

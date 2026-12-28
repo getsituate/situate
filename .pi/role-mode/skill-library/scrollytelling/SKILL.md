@@ -1,6 +1,6 @@
 ---
 name: scrollytelling
-description: Design or review scroll-driven website narratives, product landing pages, sticky visual sequences, and scroll-linked interactions. Use for scrollytelling storyboards, implementation handoffs, or reviews of narrative clarity, mobile behavior, accessibility, and motion performance.
+description: Design or review a narrative that unfolds as the visitor scrolls, including sticky scenes, scroll-linked transitions and static fallbacks.
 ---
 
 # Scrollytelling
@@ -22,11 +22,11 @@ Decide whether scrollytelling is useful at all:
 
 ## Build a narrative before choosing effects
 
-For advertising or product landing pages whose message is not yet clear, use [StoryBrand messaging](../storybrand-messaging/SKILL.md) to establish the audience, problem, outcome, evidence, and action before choosing the sequence. Do not force its seven elements into seven scroll sections.
+For an advertising brief that calls for [StoryBrand messaging](../storybrand-messaging/SKILL.md), use the message to choose the sequence. The seven elements need not become seven scroll sections.
 
-Write a short static outline first. For a product page, a possible sequence is context, problem, demonstrated change, outcome, and next action; adapt it rather than treating it as a mandatory formula. Keep the core value and primary action understandable without completing the story.
+Check that the story works as a static outline. For a product page, a possible sequence is context, problem, demonstrated change, outcome, and next action; adapt it rather than treating it as a mandatory formula. Keep the core value and primary action understandable without completing the story.
 
-Create a storyboard with one main idea per beat. Record:
+For a storyboard, capture what changes and how the reader can follow it without motion:
 
 | Beat | Reader question and takeaway | Visible text and visual state | Trigger or progress mapping | Mobile treatment | Reduced-motion/static equivalent |
 | ---- | ---------------------------- | ----------------------------- | --------------------------- | ---------------- | -------------------------------- |
