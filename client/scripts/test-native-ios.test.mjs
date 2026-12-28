@@ -38,6 +38,7 @@ import {
   smokeCoordinationEnvironment,
   smokeInitArgs,
   smokeFrontendBuildArgs,
+  prepareSmokeFrontend,
   smokeSessionArgs,
   smokeProjectSpec,
   smokeTimeoutMs,
@@ -63,6 +64,37 @@ test("the native frontend build enables only the smoke IPC trace configuration",
     "--config",
     join(root, "scripts/native-ios-trace-vite.config.mjs"),
   ]);
+});
+
+test("only the second journey can reuse an unchanged smoke frontend from this verification", async (t) => {
+  const root = directory(t);
+  const paths = { root, app: join(root, "app") };
+  const assets = join(paths.app, "dist/assets");
+  mkdirSync(assets, { recursive: true });
+  const script = join(assets, "app.js");
+  const receipt = join(root, "frontend.sha256");
+  let status = "# branch.oid abc123\n# branch.head (detached)";
+  let builds = 0;
+  const execute = async (command) => {
+    if (command === "git") return status;
+    assert.equal(command, "npm");
+    builds++;
+    writeFileSync(script, "traced");
+  };
+  const prepare = (duo, file = receipt) =>
+    prepareSmokeFrontend(paths, {}, execute, file, duo);
+
+  await prepare(false);
+  await prepare(true);
+  assert.equal(builds, 1);
+  await prepare(true, join(root, "another-verification"));
+  assert.equal(builds, 2);
+  writeFileSync(script, "edited");
+  await prepare(true);
+  assert.equal(builds, 3);
+  status += "\n? app/new-input.ts";
+  await prepare(true);
+  assert.equal(builds, 4);
 });
 
 function directory(t) {
@@ -241,6 +273,17 @@ test("the guarded smoke session serves bundled assets rather than proxying a dev
   assert.ok(args.includes("--no-dev-server"));
   const config = JSON.parse(args[args.indexOf("--config") + 1]);
   assert.equal(config.identifier, BUNDLE);
+  const duo = smokeSessionArgs(
+    { cli: "/synthetic/tauri.js" },
+    false,
+    false,
+    true,
+  );
+  assert.equal(
+    duo[duo.indexOf("--features") + 1],
+    "native-smoke,custom-protocol",
+  );
+  assert.equal(JSON.parse(duo.at(-1)).bundle.iOS.minimumSystemVersion, "26.0");
   assert.deepEqual(config.build, {
     beforeDevCommand: "",
     devUrl: null,
@@ -403,7 +446,10 @@ test("the simulator builds into the reserved products directory, booting only if
       },
     },
   });
-  for (const state of ["Shutdown", "Booted"]) {
+  for (const [state, duo] of [
+    ["Shutdown", false],
+    ["Booted", true],
+  ]) {
     const calls = [];
     const timing = [];
     const app = await buildSmokeApp(
@@ -416,6 +462,7 @@ test("the simulator builds into the reserved products directory, booting only if
       simulatorId,
       products,
       (event) => timing.push(event),
+      duo,
     );
     assert.equal(app, join(products, "Situate Smoke.app"));
     assert.deepEqual(
@@ -444,6 +491,8 @@ test("the simulator builds into the reserved products directory, booting only if
       "AD_HOC_CODE_SIGNING_ALLOWED=YES",
       "CODE_SIGN_STYLE=Manual",
       "DEVELOPMENT_TEAM=",
+      "CARGO_PROFILE_DEV_DEBUG=0",
+      ...(duo ? ["IPHONEOS_DEPLOYMENT_TARGET=26.0"] : []),
       `CONFIGURATION_BUILD_DIR=${products}`,
     ]);
   }

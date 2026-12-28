@@ -16,6 +16,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -1483,10 +1484,54 @@ export function smokeFrontendBuildArgs(paths) {
   ];
 }
 
+export async function prepareSmokeFrontend(
+  paths,
+  options,
+  execute,
+  receipt,
+  duo,
+) {
+  const dist = join(paths.app, "dist");
+  async function cleanRevision() {
+    const status = await execute(
+      "git",
+      ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"],
+      options,
+    );
+    return status.startsWith("# branch.oid ") && !/^[^#]/m.test(status)
+      ? status
+      : null;
+  }
+  function fingerprint(revision) {
+    if (!revision) return null;
+    assertLocalPath(paths.root, dist);
+    if (!existsSync(dist)) return null;
+    const hash = createHash("sha256").update(revision);
+    for (const name of readdirSync(dist, { recursive: true }).sort()) {
+      const file = join(dist, name);
+      if (lstatSync(file).isDirectory()) continue;
+      const bytes = regularBytes(file, 64 * 1024 * 1024);
+      hash.update(JSON.stringify([name, bytes.length])).update(bytes);
+    }
+    return hash.digest("hex");
+  }
+  const revision = receipt && (await cleanRevision());
+  if (revision && duo && existsSync(receipt)) {
+    const expected = regularBytes(receipt, 64).toString();
+    if (expected === fingerprint(revision)) return;
+  }
+  await execute("npm", smokeFrontendBuildArgs(paths), options);
+  if (revision && !duo && revision === (await cleanRevision())) {
+    const digest = fingerprint(revision);
+    if (digest) writeFileSync(receipt, digest, { flag: "wx", mode: 0o600 });
+  }
+}
+
 export function smokeSessionArgs(
   paths,
   shellPreview = false,
   shellWorker = false,
+  duo = false,
 ) {
   const shell = shellWorker
     ? ",ios-shell-worker-preview"
@@ -1506,7 +1551,9 @@ export function smokeSessionArgs(
     "--config",
     JSON.stringify({
       ...SMOKE_IDENTITY,
-      ...(shellWorker && { bundle: { iOS: { minimumSystemVersion: "26.0" } } }),
+      ...((shellWorker || duo) && {
+        bundle: { iOS: { minimumSystemVersion: "26.0" } },
+      }),
       build: { beforeDevCommand: "", devUrl: null, beforeBuildCommand: "" },
     }),
   ];
@@ -1560,7 +1607,13 @@ export function smokeProjectSpec(source, paths, shellKit, shellWorker = false) {
     '$1"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES',
   );
 }
-export async function buildSmokeApp(apple, simulatorId, products, onTiming) {
+export async function buildSmokeApp(
+  apple,
+  simulatorId,
+  products,
+  onTiming,
+  duo = false,
+) {
   const selected = requireSimulator(
     await apple.call("list_sims", { enabled: true }),
     simulatorId,
@@ -1578,6 +1631,9 @@ export async function buildSmokeApp(apple, simulatorId, products, onTiming) {
         "AD_HOC_CODE_SIGNING_ALLOWED=YES",
         "CODE_SIGN_STYLE=Manual",
         "DEVELOPMENT_TEAM=",
+        "CARGO_PROFILE_DEV_DEBUG=0",
+        // Match the worker's deployment target so Cargo can reuse native dependencies.
+        ...(duo ? ["IPHONEOS_DEPLOYMENT_TARGET=26.0"] : []),
         `CONFIGURATION_BUILD_DIR=${products}`,
       ],
     }),
@@ -1898,12 +1954,15 @@ export async function nativeIos(
         execute(process.execPath, smokeInitArgs(paths), appOptions),
       );
     await measure("frontend-build", () =>
-      execute("npm", smokeFrontendBuildArgs(paths), {
-        cwd: paths.root,
-        env,
-        signal,
-        capture: true,
-      }),
+      prepareSmokeFrontend(
+        paths,
+        { cwd: paths.root, env, signal, capture: true },
+        execute,
+        shellWorker || duo
+          ? process.env.SITUATE_IOS_FRONTEND_RECEIPT
+          : undefined,
+        duo,
+      ),
     );
     supervisor = createHash("sha256")
       .update(
@@ -1934,7 +1993,7 @@ export async function nativeIos(
       : "";
     session = runChild(
       process.execPath,
-      smokeSessionArgs(paths, !!shellKit, shellWorker),
+      smokeSessionArgs(paths, !!shellKit, shellWorker, duo),
       {
         cwd: paths.app,
         env,
@@ -1972,7 +2031,13 @@ export async function nativeIos(
     // Reserve a fresh output directory so only this build's bundle can be installed.
     controllerStage = "build-app";
     products = mkdtempSync(join(paths.output, "native-smoke-products-"));
-    const appPath = await buildSmokeApp(apple, simulatorId, products, onTiming);
+    const appPath = await buildSmokeApp(
+      apple,
+      simulatorId,
+      products,
+      onTiming,
+      duo,
+    );
     assertLocalPath(paths.root, appPath);
     if (!existsSync(appPath) || !lstatSync(appPath).isDirectory())
       fail("The iOS smoke bundle is missing from the reserved build output.");
