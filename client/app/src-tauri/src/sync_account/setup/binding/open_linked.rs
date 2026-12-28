@@ -3,6 +3,11 @@ use std::path::PathBuf;
 use super::*;
 use crate::sync_account::portable::private_data_root;
 #[cfg(any(target_vendor = "apple", windows))]
+use crate::sync_account::{
+    recipient_keys::{self, RecipientKeys},
+    setup::creator::{lookup_creator_device_keys, published_creator_pin},
+};
+#[cfg(any(target_vendor = "apple", windows))]
 use situate_core::sync_pin::Pin;
 
 mod local_use;
@@ -102,6 +107,34 @@ impl OpenLinkedBinding {
 
     pub(in crate::sync_account) fn is_creator(&self) -> bool {
         matches!(self.candidate.binding.origin, Origin::Creator { .. })
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(in crate::sync_account) fn creator_key_pin(&self, pin: Pin) -> io::Result<Option<Pin>> {
+        if pin.scope != self.pin_scope() {
+            return Err(invalid());
+        }
+        if self.is_creator() {
+            return Ok(Some(pin));
+        }
+        // A second folder has its own checkpoint but the same device identity.
+        let original = published_creator_pin(self.data(), pin.scope)?;
+        if original.is_some_and(|p| p.genesis_key != pin.genesis_key || p.epoch != pin.epoch) {
+            return Err(invalid());
+        }
+        Ok(original)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(in crate::sync_account) fn device_keys(&self, pin: Pin) -> io::Result<RecipientKeys> {
+        if let Some(original) = self.creator_key_pin(pin)? {
+            let keys = lookup_creator_device_keys(&original).map_err(io::Error::other)?;
+            return Ok(RecipientKeys {
+                signing: keys.signing,
+                hpke: keys.hpke,
+            });
+        }
+        RecipientKeys::load(&recipient_keys::VAULT, self.scope(), self.actor(), false)
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
@@ -304,6 +337,8 @@ mod tests {
         assert_eq!(held.actor().as_bytes(), scope.device.as_bytes());
         assert!(held.sync_enabled().unwrap());
         let saved = PinStore::open(&data, scope).unwrap().load().unwrap();
+        #[cfg(any(target_vendor = "apple", windows))]
+        assert!(held.creator_key_pin(saved).unwrap().is_none());
         held.set_sync_enabled(false).unwrap();
         assert!(!open().unwrap().sync_enabled().unwrap());
         assert!(PinStore::open(&data, scope).unwrap().load().unwrap() == saved);

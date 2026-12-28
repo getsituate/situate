@@ -14,7 +14,7 @@ use crate::{
         records::RecordError,
         recovery::{RecoveryError, RecoveryTarget, key_handoff::KEY_VAULT},
         replacement::{self, Outcome, ReplacementConsent, Resume},
-        setup::{binding::OpenLinkedBinding, creator::lookup_creator_device_keys},
+        setup::binding::OpenLinkedBinding,
     },
     workspaces::{self, AuthorizationSession},
 };
@@ -63,22 +63,13 @@ impl<R: tauri::Runtime> Authorized<'_, R> {
     fn signing(&self) -> Result<Ed25519KeyPair, Failure> {
         self.recheck()?;
         let target = self.target();
-        if self.binding.is_creator() {
-            let pin = PinStore::open(self.binding.data(), target.pin_scope())
-                .and_then(|store| store.load())
-                .map_err(|_| Failure::Storage)?;
-            return lookup_creator_device_keys(&pin)
-                .map(|keys| keys.signing)
-                .map_err(|_| Failure::Storage);
-        }
-        super::super::recipient_keys::RecipientKeys::load(
-            &super::super::recipient_keys::VAULT,
-            target.scope,
-            target.device,
-            false,
-        )
-        .map(|keys| keys.signing)
-        .map_err(|_| Failure::Storage)
+        let pin = PinStore::open(self.binding.data(), target.pin_scope())
+            .and_then(|store| store.load())
+            .map_err(|_| Failure::Storage)?;
+        self.binding
+            .device_keys(pin)
+            .map(|keys| keys.signing)
+            .map_err(|_| Failure::Storage)
     }
 }
 

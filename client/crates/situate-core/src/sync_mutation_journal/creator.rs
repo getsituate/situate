@@ -55,6 +55,49 @@ impl MutationJournal {
         self.flush()
     }
 
+    /// Locate the original device key slots, not proof of current membership.
+    /// Completion records are immutable; pending and staged packets are not candidates.
+    pub fn creator_binding(
+        app_data: &Path,
+        service: [u8; 32],
+        account: Uuid,
+        copy: Uuid,
+        device: Uuid,
+    ) -> io::Result<Option<Uuid>> {
+        let dir = Self::directory(app_data)?;
+        let mut found = None;
+        for entry in dir.entries()? {
+            let name = entry?.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_suffix(".creator-completed"))
+            else {
+                continue;
+            };
+            let Ok(binding) = Uuid::parse_str(id) else {
+                continue;
+            };
+            if !v4(binding) || binding.to_string() != id {
+                continue;
+            }
+            let journal = Self::in_directory(dir.try_clone()?, binding);
+            let (key, _) = journal
+                .read_creator_completion()?
+                .ok_or(io::ErrorKind::InvalidData)?;
+            if key.service != service
+                || key.account != account
+                || key.copy != Some(copy)
+                || key.device != device
+            {
+                continue;
+            }
+            if found.replace(binding).is_some() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        Ok(found)
+    }
+
     pub fn creator_completion(&self) -> io::Result<Option<(MutationKey, EntryHash)>> {
         let _lock = self.acquire()?;
         let completion = self.read_creator_completion()?;
@@ -139,6 +182,65 @@ impl MutationJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creator_lookup_requires_one_completed_genesis_for_the_exact_device_and_copy() {
+        let data = tempfile::tempdir().unwrap();
+        let copy = Uuid::new_v4();
+        let key = MutationKey {
+            action: GENESIS,
+            operation: [1; 32],
+            service: [2; 32],
+            account: Uuid::new_v4(),
+            copy: Some(copy),
+            device: Uuid::new_v4(),
+        };
+        let find = |key: MutationKey| {
+            MutationJournal::creator_binding(
+                data.path(),
+                key.service,
+                key.account,
+                key.copy.unwrap(),
+                key.device,
+            )
+        };
+        let prepare = |binding| {
+            let journal = MutationJournal::open(data.path(), binding).unwrap();
+            let packet = PendingMutation::new(binding, key, vec![1]).unwrap();
+            journal.prepare(&packet).unwrap();
+            (journal, packet)
+        };
+        let creator = Uuid::new_v4();
+        let (journal, packet) = prepare(creator);
+        assert_eq!(find(key).unwrap(), None);
+        journal.record_creator_completion(&packet, [3; 32]).unwrap();
+        assert_eq!(find(key).unwrap(), Some(creator));
+        for other in [
+            MutationKey {
+                service: [4; 32],
+                ..key
+            },
+            MutationKey {
+                account: Uuid::new_v4(),
+                ..key
+            },
+            MutationKey {
+                copy: Some(Uuid::new_v4()),
+                ..key
+            },
+            MutationKey {
+                device: Uuid::new_v4(),
+                ..key
+            },
+        ] {
+            assert_eq!(find(other).unwrap(), None);
+        }
+        let (duplicate, packet) = prepare(Uuid::new_v4());
+        duplicate
+            .record_creator_completion(&packet, [3; 32])
+            .unwrap();
+        assert_eq!(find(key).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn completion_rename_leaves_an_exact_retry_until_pending_removal() {

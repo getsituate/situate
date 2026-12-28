@@ -15,11 +15,7 @@ use crate::{
             actor::{AttemptActor, DeviceKeys, Owner, View},
         },
         pairing_ipc::Offer,
-        recipient_keys,
-        setup::{
-            binding::{OpenBindingCandidate, OpenLinkedBinding},
-            creator::lookup_creator_device_keys,
-        },
+        setup::binding::{OpenBindingCandidate, OpenLinkedBinding},
     },
     workspaces::{self, AuthorizationSession, Workspaces},
 };
@@ -277,8 +273,7 @@ impl Approver {
             },
             binding: target.pin_scope(),
         };
-        let data = self.held.linked.data().to_owned();
-        let creator = self.held.linked.is_creator();
+        let held = self.held.clone();
         run_start(
             sessions,
             owner.clone(),
@@ -296,7 +291,12 @@ impl Approver {
                         if !check() {
                             return Err(io::Error::other("Workspace no longer open"));
                         }
-                        device_keys(&data, target, creator)
+                        let pin = PinStore::open(held.linked.data(), target.pin_scope())?.load()?;
+                        let keys = held.linked.device_keys(pin)?;
+                        Ok(DeviceKeys {
+                            signing: keys.signing,
+                            hpke: keys.hpke,
+                        })
                     }),
                 )
                 .await
@@ -317,27 +317,5 @@ impl Approver {
             },
         )
         .await
-    }
-}
-
-fn device_keys(data: &Path, target: PairingTarget, creator: bool) -> io::Result<DeviceKeys> {
-    if creator {
-        let pin = PinStore::open(data, target.pin_scope())?.load()?;
-        let keys = lookup_creator_device_keys(&pin).map_err(io::Error::other)?;
-        Ok(DeviceKeys {
-            signing: keys.signing,
-            hpke: keys.hpke,
-        })
-    } else {
-        let keys = recipient_keys::RecipientKeys::load(
-            &recipient_keys::VAULT,
-            target.scope,
-            target.device,
-            false,
-        )?;
-        Ok(DeviceKeys {
-            signing: keys.signing,
-            hpke: keys.hpke,
-        })
     }
 }

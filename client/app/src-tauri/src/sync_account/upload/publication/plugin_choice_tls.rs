@@ -138,7 +138,7 @@ async fn exchange_fork(fork: Fork) {
             },
             VERSION,
             Arc::new(TestVault(vaults[index].path().to_owned())),
-            move |_, _, _| {
+            move |_| {
                 assert!(may_sign);
                 Ok(Ed25519KeyPair::from_seed_unchecked(&unhex(vector("rfc8032_seed"))).unwrap())
             },

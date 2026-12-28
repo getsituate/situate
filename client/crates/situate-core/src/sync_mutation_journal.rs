@@ -169,6 +169,10 @@ impl MutationJournal {
         if binding.is_nil() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        Ok(Self::in_directory(Self::directory(app_data)?, binding))
+    }
+
+    fn directory(app_data: &Path) -> io::Result<Dir> {
         let parent = open_sync_storage_parent(app_data)?;
         let mut builder = DirBuilder::new();
         situate_host::fs::private_dir_builder(&mut builder);
@@ -188,7 +192,11 @@ impl MutationJournal {
         }
         // A previous process may have stopped between creating the directory and syncing its parent.
         sync_directory(&parent)?;
-        Ok(Self {
+        Ok(dir)
+    }
+
+    fn in_directory(dir: Dir, binding: Uuid) -> Self {
+        Self {
             dir,
             binding,
             record: format!("{binding}.pending"),
@@ -196,7 +204,7 @@ impl MutationJournal {
             lock: format!("{binding}.lock"),
             reservation: format!("{binding}.reservation"),
             reservation_stage: format!("{binding}.reservation-stage"),
-        })
+        }
     }
 
     /// Reopen the original bytes without treating their presence as authorization.

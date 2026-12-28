@@ -113,9 +113,7 @@ pub(crate) async fn sync_restore(
 #[cfg(any(target_vendor = "apple", windows))]
 mod native;
 #[cfg(all(test, any(target_os = "macos", windows)))]
-pub(super) use native::check_access;
-#[cfg(all(test, any(target_os = "macos", windows)))]
-pub(super) use native::finish_install;
+pub(super) use native::{check_access, download_target, finish_install};
 
 #[cfg(any(target_vendor = "apple", windows))]
 impl Selection {

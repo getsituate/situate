@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "restore-on-creator-device",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "restore-on-creator-device",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Download another copy of a synced workspace",
+          "paragraphs": [
+            "On the Mac where you first set up sync, you can now download the workspace into a new folder without approving the same Mac again. Your original folder stays intact."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "restore-on-creator-device",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Eine weitere Kopie eines synchronisierten Arbeitsbereichs herunterladen",
+          "paragraphs": [
+            "Auf dem Mac, auf dem du die Synchronisierung eingerichtet hast, kannst du den Arbeitsbereich jetzt in einen neuen Ordner herunterladen, ohne den Mac erneut freizugeben. Der ursprüngliche Ordner bleibt unverändert."
+          ]
+        }
+      ]
+    }
+  }
+}
