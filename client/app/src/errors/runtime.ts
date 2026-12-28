@@ -25,8 +25,7 @@ export interface Incident {
   gestureSeen: boolean;
   dismissed: boolean;
 }
-export type RecoveryPage =
-  "unexpected" | "report" | "mail" | "repair" | "reopen" | null;
+export type RecoveryPage = "unexpected" | "report" | "repair" | "reopen" | null;
 let failureIdentities = new WeakMap<object, Incident>();
 export const recoveryState = shallowReactive({
   incidents: [] as Incident[],

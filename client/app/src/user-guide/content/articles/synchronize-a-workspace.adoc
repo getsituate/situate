@@ -120,7 +120,7 @@ Open *Settings → Synchronization* to see what stopped sync and when the worksp
 * If you replace a workspace folder with a copy, the copy can’t use the original folder’s sync connection, even at the same location.
 * If the previous connection is unavailable, choose *Keep working locally* to keep this folder and its unsynced changes without deleting anything from the sync service. To create a separate online copy from this folder, choose *Set up synchronization again*. This won’t retrieve changes from the previous online copy.
 
-If the problem persists, open *Technical details* to copy the diagnostics, or choose *Report a problem* to review a draft before sending it.
+If the problem persists, open *Technical details* to copy the diagnostics. To send a report to Situate, choose *Report a problem*, review the diagnostic data and select *Send report*.
 
 [[restart-from-local-copy]]
 === Replace the online copy with a local folder

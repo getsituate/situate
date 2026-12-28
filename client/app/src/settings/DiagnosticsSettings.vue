@@ -12,11 +12,10 @@ import type {
   DiagnosticIncident,
   IncidentHistory,
 } from "../diagnostics/incidents";
-import DiagnosticReport from "./DiagnosticReport.vue";
+import DiagnosticReportDialog from "../diagnostics/DiagnosticReportDialog.vue";
 import ModelDiagnosticsSettings from "./ModelDiagnosticsSettings.vue";
 import ErrorDialog from "../errors/ErrorDialog.vue";
-import ReportDraftDialog from "../errors/ReportDraftDialog.vue";
-import { prepareProblemReport } from "../errors/report";
+import { incidentReportEvidence } from "../errors/report";
 
 const props = defineProps<{
   history: IncidentHistory;
@@ -31,7 +30,7 @@ const historyTitle = ref<HTMLElement>();
 const historyList = ref<HTMLElement>();
 const incidentTitle = ref<HTMLElement>();
 const reportButton = ref<InstanceType<typeof SituateButton>>();
-const report = ref<ReturnType<typeof prepareProblemReport>>();
+const report = ref<{ evidence?: string }>();
 const error = ref<"indicator" | "logFolder">();
 const snapshot = computed(() => props.history.state.snapshot);
 const detail = computed(
@@ -192,6 +191,7 @@ async function openLogFolder() {
 }
 function openReport(incident: DiagnosticIncident) {
   const lines = [
+    title(incident.source),
     ...factsFor(incident).map(
       (fact) =>
         `${fact.label}: ${fact.time?.iso ?? fact.value ?? fact.time?.local}`,
@@ -205,8 +205,7 @@ function openReport(incident: DiagnosticIncident) {
         )
       : [t("diagnostics.noEvents")]),
   ];
-  reportButton.value?.element?.focus();
-  report.value = prepareProblemReport(lines, title(incident.source));
+  report.value = { evidence: incidentReportEvidence(lines) };
 }
 async function closeReport() {
   report.value = undefined;
@@ -222,7 +221,13 @@ async function closeReport() {
         <h3 ref="historyTitle" tabindex="-1">{{ t("diagnostics.history") }}</h3>
         <p class="incident-meta">{{ t("diagnostics.localHistory") }}</p>
       </div>
-      <DiagnosticReport />
+      <SituateButton
+        ref="reportButton"
+        variant="secondary"
+        @click="report = {}"
+      >
+        {{ t("diagnostics.reportBug") }}
+      </SituateButton>
     </div>
     <div v-if="history.state.unavailable" class="incident-empty">
       <p>{{ t("diagnostics.unavailable") }}</p>
@@ -340,7 +345,12 @@ async function closeReport() {
       <p v-else class="incident-meta">{{ t("diagnostics.noEvents") }}</p>
     </section>
   </article>
-  <ReportDraftDialog v-if="report" :format="report" @close="closeReport" />
+  <DiagnosticReportDialog
+    v-if="report"
+    :evidence="report.evidence"
+    @close="closeReport"
+    @prepare-failed="closeReport"
+  />
 </template>
 
 <style scoped>

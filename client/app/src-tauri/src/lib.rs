@@ -57,7 +57,6 @@ mod plugin_sources;
 mod plugins;
 mod provider_platform;
 mod recovery;
-mod recovery_email;
 mod shell_host;
 mod sync_account;
 mod sync_pilot;
@@ -160,7 +159,6 @@ macro_rules! application_handler {
             crate::recovery::recovery_request,
             crate::recovery::recovery_status,
             crate::recovery::recovery_ack,
-            crate::recovery_email::recovery_open_email,
             crate::sync_account::sync_account,
             crate::sync_account::deletion_ipc::sync_account_deletion,
             crate::sync_account::restore_ipc::sync_restore,

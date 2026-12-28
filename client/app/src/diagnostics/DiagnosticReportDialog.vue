@@ -7,43 +7,48 @@ import {
   SituateDisclosure,
   SituateTextarea,
 } from "@situate/ui";
-import { nextTick, ref, shallowRef, useId } from "vue";
+import { nextTick, onMounted, ref, shallowRef, useId } from "vue";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import {
+  availableDescriptionLength,
+  reportDescription,
+} from "../errors/report";
 
 interface Preview {
   token: string;
   details: { events: unknown[]; incidents: unknown[] };
 }
 
+const props = defineProps<{ evidence?: string }>();
+const emit = defineEmits<{ close: []; prepareFailed: [] }>();
+const description = defineModel<string>({ default: "" });
+const evidence = props.evidence;
+const descriptionLimit = availableDescriptionLength(evidence);
 const id = useId();
-const trigger = ref<InstanceType<typeof SituateButton>>();
 const heading = ref<HTMLElement>();
 const preview = shallowRef<Preview>();
-const description = ref("");
-const busy = ref(false);
+const sending = ref(false);
 const sent = ref(false);
 const error = ref<"prepare" | "send">();
 let submissionId: string | undefined;
 
-async function open() {
-  if (busy.value) return;
-  busy.value = true;
+onMounted(async () => {
   try {
     preview.value = await invoke<Preview>("diagnostic_report_preview");
   } catch {
     error.value = "prepare";
-  } finally {
-    busy.value = false;
   }
+});
+
+function close() {
+  if (sending.value) return;
+  if (sent.value) description.value = "";
+  emit("close");
 }
 
-async function close() {
-  if (busy.value) return;
-  preview.value = undefined;
-  sent.value = false;
-  edit("");
-  await nextTick();
-  trigger.value?.element?.focus();
+function dismissError() {
+  if (error.value === "prepare") emit("prepareFailed");
+  else error.value = undefined;
 }
 
 function edit(value: string | number) {
@@ -52,14 +57,14 @@ function edit(value: string | number) {
 }
 
 async function send() {
-  if (busy.value || !preview.value || sent.value) return;
-  busy.value = true;
+  if (sending.value || !preview.value || sent.value) return;
+  sending.value = true;
   try {
     submissionId ??= crypto.randomUUID();
     await invoke("diagnostic_report_send", {
       token: preview.value.token,
       id: submissionId,
-      description: description.value,
+      description: reportDescription(description.value, evidence),
     });
     sent.value = true;
     await nextTick();
@@ -67,29 +72,24 @@ async function send() {
   } catch {
     error.value = "send";
   } finally {
-    busy.value = false;
+    sending.value = false;
   }
 }
 </script>
 
 <template>
-  <SituateButton
-    ref="trigger"
-    variant="secondary"
-    :busy="busy && !preview"
-    @click="open"
-  >
-    {{ t("diagnostics.reportBug") }}
-  </SituateButton>
-  <SituateDialog
-    v-if="preview"
-    open
-    :aria-labelledby="`${id}-title`"
-    @cancel.prevent="close"
-  >
+  <SituateDialog open :aria-labelledby="`${id}-title`" @cancel.prevent="close">
     <template #header>
       <h3 :id="`${id}-title`" ref="heading" tabindex="-1">
-        {{ t(sent ? "diagnostics.sent" : "diagnostics.reportBug") }}
+        {{
+          t(
+            sent
+              ? "diagnostics.sent"
+              : evidence
+                ? "errorRecovery.reportTitle"
+                : "diagnostics.reportBug",
+          )
+        }}
       </h3>
     </template>
     <p v-if="sent" role="status">{{ t("diagnostics.thanks") }}</p>
@@ -100,24 +100,33 @@ async function send() {
       <SituateTextarea
         :id="`${id}-description`"
         autofocus
-        rows="4"
-        maxlength="4000"
+        :rows="evidence ? 2 : 4"
+        :maxlength="descriptionLimit"
         :model-value="description"
-        :readonly="busy"
+        :readonly="sending || !preview"
         @update:model-value="edit"
       />
       <p>{{ t("diagnostics.sharing") }}</p>
       <p
         v-if="
-          !preview.details.events.length && !preview.details.incidents.length
+          preview &&
+          !evidence &&
+          !preview.details.events.length &&
+          !preview.details.incidents.length
         "
       >
         {{ t("diagnostics.noLogs") }}
       </p>
-      <SituateDisclosure :label="t('diagnostics.review')">
+      <SituateDisclosure
+        v-if="preview"
+        :label="t(evidence ? 'errorRecovery.details' : 'diagnostics.review')"
+      >
+        <pre v-if="evidence" tabindex="0" data-localization-content="user">{{
+          evidence
+        }}</pre>
         <SituateTextarea
           readonly
-          rows="10"
+          :rows="evidence ? 5 : 10"
           class="report-details"
           :aria-label="t('diagnostics.technical')"
           :model-value="JSON.stringify(preview.details, null, 2)"
@@ -129,11 +138,11 @@ async function send() {
         t("errorRecovery.close")
       }}</SituateButton>
       <template v-else>
-        <SituateButton variant="secondary" :disabled="busy" @click="close">{{
-          t("diagnostics.cancel")
+        <SituateButton variant="secondary" :disabled="sending" @click="close">{{
+          t(evidence ? "errorRecovery.cancel" : "diagnostics.cancel")
         }}</SituateButton>
-        <SituateButton :busy="busy" @click="send">{{
-          t("diagnostics.send")
+        <SituateButton :busy="sending || !preview" @click="send">{{
+          t(preview ? "diagnostics.send" : "diagnostics.preparing")
         }}</SituateButton>
       </template>
     </template>
@@ -148,7 +157,7 @@ async function send() {
           : 'diagnostics.sendFailed',
       )
     "
-    @dismiss="error = undefined"
+    @dismiss="dismissError"
   />
 </template>
 
@@ -157,8 +166,17 @@ textarea {
   width: 100%;
   margin-top: var(--situate-space-2);
 }
+pre {
+  max-height: 15dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .report-details {
   max-height: 28dvh;
+}
+pre,
+.report-details {
   font-family: var(--situate-font-mono);
   font-size: var(--situate-text-caption);
 }

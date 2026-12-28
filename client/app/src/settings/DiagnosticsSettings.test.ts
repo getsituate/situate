@@ -240,7 +240,7 @@ test("reviews a grouped occurrence, focuses its detail, and returns focus to its
   expect(view.get("li button").element).toBe(document.activeElement);
 });
 
-test("includes the error type and app script position in the report draft", async () => {
+test("includes the error type and app script position in the reviewed report", async () => {
   const requested: DiagnosticIncident = {
     ...incident,
     source: "script",
@@ -266,7 +266,9 @@ test("includes the error type and app script position in the report draft", asyn
   await flushPromises();
   const evidence = "runtime.failed · unknown · type_error · app:408:12";
   expect(view.get(".incident-events").text()).toContain(evidence);
+  invoke.mockResolvedValueOnce(preview);
   await button("Report a problem").trigger("click");
+  await flushPromises();
   expect(view.get("pre").text()).toContain(evidence);
 });
 
@@ -284,9 +286,14 @@ test("opens a requested incident even if it is no longer in history", async () =
   expect(heading.element).toBe(document.activeElement);
   expect(view.text()).toContain("No related events are available.");
   expect(view.emitted("reviewed")).toHaveLength(1);
+  invoke.mockResolvedValueOnce(preview);
   await button("Report a problem").trigger("click");
+  await flushPromises();
   expect(view.get("pre").text()).toContain("No related events are available.");
-  await button("Cancel").trigger("click");
+  expect(view.get("dialog").text()).not.toContain(
+    "No log entries or incidents",
+  );
+  await button("Keep working").trigger("click");
   expect(view.find("dialog").exists()).toBe(false);
   expect(button("Report a problem").element).toBe(document.activeElement);
   await button("Recent incidents").trigger("click");
@@ -355,30 +362,35 @@ test("previews a bounded, frozen report without review identifiers or private ev
   const { view, history, button } = render();
   await flushPromises();
   await view.get("li button").trigger("click");
+  invoke.mockResolvedValueOnce(preview);
   await button("Report a problem").trigger("click");
-  await view.get("textarea").setValue("界".repeat(2001));
-  const preview = view.get("pre");
-  const body = preview.element.textContent!;
-  expect(body).toContain("界".repeat(2000));
-  expect(body).not.toContain("界".repeat(2001));
-  expect(body).toContain("Code: io");
-  expect(body).toContain("event0");
-  expect(body).not.toContain("event7");
-  expect(body).toContain("Additional technical details were omitted.");
-  expect(body).not.toMatch(/private[- ]/);
-  expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(8192);
-  expect(
-    `mailto:bugs@getsituate.com?subject=Situate%20problem%20report&body=${encodeURIComponent(body)}`
-      .length,
-  ).toBeLessThanOrEqual(24576);
+  await flushPromises();
+  const input = view.get<HTMLTextAreaElement>("textarea");
+  expect(input.element.maxLength).toBeGreaterThanOrEqual(2000);
+  const description = "界".repeat(input.element.maxLength);
+  await input.setValue(description);
+  const evidence = view.get("pre").element.textContent!;
+  expect(evidence).toContain("Code: io");
+  expect(evidence).toContain("event0");
+  expect(evidence).not.toContain("event7");
+  expect(evidence).toContain("Additional technical details were omitted.");
+  expect(evidence).not.toMatch(/private[- ]/);
   recorded = { ...recorded, code: "panic" };
   await history.refresh();
   await flushPromises();
   expect(view.get("article dl").text()).toContain("panic");
-  expect(preview.element.textContent).toBe(body);
-  await view.get("dialog").trigger("cancel");
-  expect(view.find("dialog").exists()).toBe(false);
+  expect(view.get("pre").element.textContent).toBe(evidence);
   expect(invoke.mock.calls.map(([command]) => command)).not.toContain(
-    "recovery_open_email",
+    "diagnostic_report_send",
   );
+  await button("Send report").trigger("click");
+  await flushPromises();
+  const body = `${description}\n\n${evidence}`;
+  expect(body.length).toBe(4000);
+  expect(invoke).toHaveBeenLastCalledWith("diagnostic_report_send", {
+    token: preview.token,
+    id: expect.any(String),
+    description: body,
+  });
+  expect(view.get("dialog").text()).toContain("Report received");
 });
