@@ -1,6 +1,6 @@
 ---
 name: unit-testing-best-practices
-description: Write and review behavior-focused tests with independent expected results, minimal fixtures, appropriate doubles, and deterministic asynchronous behavior.
+description: Use when writing, changing or reviewing tests. Check independent assertions, fixtures, doubles and deterministic completion. For complex scenario selection, use risk-based-test-design.
 ---
 
 # Unit testing best practices
@@ -29,10 +29,10 @@ Replace slow, nondeterministic, or unavailable boundaries with the simplest suit
 
 ## Control nondeterminism
 
-Control clocks and randomness where the behavior depends on them. Await observable completion or use bounded condition-based waits rather than fixed sleeps. Keep fixtures isolated, release resources, and clean temporary state even after assertion failures. Tests must not depend on execution order or shared user data.
+Control clocks and randomness where the behavior depends on them. For a stale-response regression, hold the earlier read, complete the newer one, then release the earlier result. Assert the visible value after both completions; checking only after the newer response can miss the overwrite. Await observable completion or use bounded condition-based waits rather than fixed sleeps. Keep fixtures isolated, release resources, and clean temporary state even after assertion failures. Tests must not depend on execution order or shared user data.
 
 ## Preserve failing evidence
 
-Run the narrowest relevant check, then the repository-required checks. Investigate an affected failure rather than weakening assertions, skipping the test, or updating snapshots without reviewing the behavior change. A changed expectation requires a justified contract change.
+Run the narrowest relevant check, confirm it selected the intended test, then run the repository-required checks. Investigate an affected failure rather than weakening assertions, skipping the test, or updating snapshots without reviewing the behavior change. A changed expectation requires a justified contract change.
 
 Separate confirmed pre-existing failures from regressions; preserve unrelated work and report blockers. Test counts and coverage percentages do not substitute for assertions that detect the intended failure.

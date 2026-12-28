@@ -1,6 +1,6 @@
 ---
 name: situate-client-development
-description: Development rules for the Situate client. Always load this skill before working on the Situate client, including implementation, debugging, testing, and review.
+description: Always load before Situate client work, including implementation, debugging, testing and review. Covers immediate UI feedback, concurrent edits and uncertain writes.
 ---
 
 # Situate client development
@@ -9,7 +9,7 @@ description: Development rules for the Situate client. Always load this skill be
 
 Acknowledge user actions immediately. For predictable, reversible changes that can be reconciled on failure, render the requested state without waiting for persistence. Announce success only after confirmation. For destructive, externally visible, or hard-to-reverse actions, show that the action is pending and wait for confirmation before displaying its result.
 
-For rapid changes to the same value:
+## Coordinate rapid changes to the same value
 
 - Keep the latest desired value, the value being written, and the last confirmed value separate in the state shared by the affected views. Keep pending writes independent of the lifetime of a component.
 - Allow one write at a time per affected value. Send explicit target values rather than toggle commands. After a successful write, save the latest desired value only if it differs from the confirmed one. Coalesce only changes whose intermediate states have no independent effect. Never coalesce actions such as sending messages.
@@ -19,4 +19,6 @@ For example, if the user archives a conversation and immediately restores it, mo
 
 Keep this coordination in the state owner. Extract a shared helper when multiple callers need the same guarantees; keep validation, conflict policy, and recovery specific to each action. A client-side queue does not resolve conflicts between independent writers; enforce those rules at the authoritative write boundary.
 
-When changing this behavior, test rapid opposing actions with controlled write completion, stale reads, and relevant failure paths. Verify both the visible result and the final stored state.
+## Verify the visible and stored results
+
+When changing this behavior, test rapid opposing actions with controlled write completion, stale reads and relevant failures. For example, hold the archive response until the user requests restore. A confirmed archive needs a restore write; a definite rejection that leaves the conversation active needs none. If the acknowledgment is lost, verify that readback precedes any further write. Check the visible state throughout, the final stored value and any success announcement.

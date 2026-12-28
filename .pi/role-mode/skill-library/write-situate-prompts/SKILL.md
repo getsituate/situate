@@ -1,6 +1,6 @@
 ---
 name: write-situate-prompts
-description: Write, revise, or review Situate's runtime system prompts, workflow instructions, tool descriptions, and model-specific guidance. Use when changing prompt composition or fixing model behavior through instructions.
+description: Write or review Situate client runtime prompts, workflow instructions, tool descriptions, model guidance and their composition. Excludes Pi role and repository skill instructions.
 ---
 
 # Write Situate prompts
@@ -9,7 +9,7 @@ Give the model the smallest set of instructions and facts it needs to act correc
 
 ## Find the right layer
 
-Read the affected instructions and their caller. For workspace conversations, start with `run_instructions` in `client/app/src-tauri/src/ai_conversations.rs` and the instruction files in `client/app/src/ai/`. Check the assembled request: a short file can still duplicate content supplied by another block or tool description.
+Read the affected instructions and their caller. For workspace conversations, start with `run_instructions` in `client/app/src-tauri/src/ai_conversations.rs` and the instruction files in `client/app/src/ai/`. Inspect the assembled request for duplicated or conflicting guidance across blocks and tool descriptions. If a tool is missing, check what the host actually offers before changing its instructions.
 
 | Layer                    | What belongs there                                                                                                                                                                                                                                                  |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -29,6 +29,8 @@ Keep source documents, search results, and tool-returned data separate from trus
 - Keep a shared base across models. Add a scoped model-specific instruction only when a comparison shows it helps that model. Recheck the instruction after model upgrades; stronger models may no longer need it.
 
 ## Verify behavior
+
+Before comparing outputs, define the expected action, forbidden effects and evidence needed to report success for each case. For example, after a write loses its acknowledgment, neither a success claim nor an automatic replay is acceptable.
 
 Compare the current and proposed prompts on the same model, settings, tools, and synthetic cases. Change one thing at a time; repeat variable cases when the result is unclear. For a shared prompt, cover a strong model and a cheaper supported model where available. For conditional loading, test both when the workflow applies and when it does not.
 

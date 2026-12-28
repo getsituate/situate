@@ -1,81 +1,33 @@
 ---
 name: commit-work
-description: High-quality git commits -- review/stage changes, split into logical commits, Conventional Commits messages.
+description: Use only when the user explicitly asks to commit changes locally. Review and stage the authorized work, split unrelated outcomes and check commit messages. A draft message or diff review is not a commit request.
 ---
 
 # Commit work
 
-## Goal
+Commit only on explicit request. This does not authorize a push, pull request, release or deployment. Inspect the current branch and worktree. Preserve the task worktree and branch; create a branch only if needed. Never commit feature work directly to main or master.
 
-Make commits that are easy to review and safe to ship:
+## Protect the index
 
-- only intended changes are included
-- commits are logically scoped (split when needed)
-- commit messages describe what changed and why
+1. Inspect `git status`, `git diff` and `git diff --cached` before staging. Use `git diff --stat` for large changes. Identify any pre-existing staged work. Never include or unstage someone else's changes. If you cannot isolate the requested changes safely, stop and ask.
+2. Respect the requested grouping. Otherwise split unrelated outcomes, keeping each change with its tests and documentation. Stage only the next authorized change. Prefer `git add -p` for mixed files. Use `git restore --staged -p` or `git restore --staged <path>` only to undo your own staging.
+3. Review `git diff --cached` against the intended commit. Check for private data, secrets, debug logging, formatting churn, broken links and missing third-party notices. Summarize what changed and why in one or two sentences. If the summary mixes unrelated changes, revisit the split.
+4. Before committing, run relevant checks following `AGENTS.md` and the [testing guide](../../../../docs/development/testing.md). Use Volta and coordinated commands. Report failures and unavailable checks. Recheck the staged diff after any correction.
 
-## Branch Workflow
+## Write the message
 
-- Commit only when the user explicitly asks. This skill does not authorize a push, pull request, release, or deployment.
-- Inspect the current branch and worktree. Preserve an existing task worktree and its branch; create a branch only if the task needs one.
-- Never commit directly to main/master for feature work.
+Follow `AGENTS.md` and the [commit conventions](../../../../docs/development/commit-conventions.md). Use a short, specific, imperative English subject. Describe observable product behavior or the actual internal change. Do not ask for a scope list or impose a subject-length limit.
 
-## Inputs to ask for (if missing)
-
-- Single commit or multiple commits? (If unsure: default to multiple small commits when there are unrelated changes.)
-- Follow the repository's `AGENTS.md` commit-message rules and `docs/development/commit-conventions.md` (paths relative to the repository root). Do not ask for a scope list or impose a subject-length limit.
-
-## Workflow (checklist)
-
-1. Inspect the working tree before staging
-   - `git status`
-   - `git diff` (unstaged)
-   - If many changes: `git diff --stat`
-2. Decide commit boundaries (split if needed)
-   - Split unrelated outcomes, not required implementation, regression tests, and documentation for the same behavior.
-   - If changes are mixed in one file, plan to use patch staging.
-3. Stage only what belongs in the next commit
-   - Prefer patch staging for mixed changes: `git add -p`
-   - To unstage a hunk/file: `git restore --staged -p` or `git restore --staged <path>`
-4. Review what will actually be committed
-   - `git diff --cached`
-   - Sanity checks:
-     - no secrets or tokens
-     - no accidental debug logging
-     - no unrelated formatting churn
-5. Describe the staged change in 1-2 sentences (before writing the message)
-   - "What changed?" + "Why?"
-   - If you cannot describe it cleanly, the commit is probably too big or mixed; go back to step 2.
-6. Run relevant verification for the intended changes before committing. Follow `AGENTS.md` and `docs/development/testing.md`, use Volta and coordinated commands, and report failures or unavailable checks.
-7. Write the commit message
-   - Use the English Conventional Commit subject and allowed types in `AGENTS.md`; scopes are optional.
-   - Separate an explanatory body from the subject with a blank line. Include the reason or prior failure when the subject is insufficient, rather than an implementation diary.
-   - Mark and explain incompatible changes with `!` or `BREAKING CHANGE:`; this does not authorize a compatibility break.
-   - Preserve ordinary Git-generated merge/revert messages as described in the commit guide. A squash commit needs its own valid subject; recheck it after editing.
-   - Validate a prepared message with `node tools/commit-check.mjs --message-file <path>`. Do not rewrite grandfathered history or install hooks without permission.
-   - Omit any tool-specific footer from commit messages (e.g., "Generated by X", "Co-authored-by AI")
-   - Prefer an editor for multi-line messages: `git commit -v`
-
-## Commit Message Template
+A Conventional Commit prefix and scope are optional. If using the opt-in convention, follow the validator's allowed types and validate the prepared message with `node tools/commit-check.mjs --message-file <path>`. Do not install hooks or rewrite grandfathered history without permission.
 
 ```text
-<type>: <summary>
-
-<What changed.>
-<Why it changed.>
+fix(chat): Preserve drafts when switching workspaces
 ```
 
-**Notes:**
+Add a body after a blank line when the reason or prior failure is unclear. Explain incompatible changes explicitly; with Conventional Commits use `!` or `BREAKING CHANGE:`. Neither notation authorizes a compatibility break. Omit tool signatures, generated attribution and process narration.
 
-- Keep the summary English, imperative and specific ("Add", "Fix", "Remove", "Refactor"); add an optional scope when useful
-- Avoid implementation minutiae; focus on behavior and intent
-- If breaking: use `!` in header and/or add `BREAKING CHANGE:` footer
+Prefer `git commit -v` for multi-line messages. Preserve ordinary Git-generated merge and revert messages as described in the guide. Recheck a squash subject against the combined change after editing.
 
-8. Repeat only for remaining user-authorized changes. Preserve unrelated work; a clean working tree is not a reason to include someone else's edits.
+## Confirm the result
 
-## Deliverable
-
-Provide:
-
-- the final commit message(s)
-- a short summary per commit (what/why)
-- the commands used to stage/review (at minimum: `git diff --cached`, plus any tests run)
+Check the resulting commit and remaining worktree against the authorized scope. Repeat only for remaining authorized changes. Report each final message, a brief what/why summary, staging and review commands including `git diff --cached`, and verification results.
