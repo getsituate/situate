@@ -96,10 +96,11 @@ Verify role activation as described below before sending the scoped review assig
 
 ### Editing delegate in a worktree
 
-Choose an unused branch name and a reviewed base containing the required project resources. For example, when `HEAD` is the intended base:
+Choose an unused branch name and a reviewed base containing the required project resources. Herdr creates worktrees from the main checkout, not a linked worktree. Find the main checkout in the first entry of `git worktree list --porcelain`. Resolve the base in the assigning checkout so a different branch in the main checkout cannot change the starting revision. For example, when the current commit is the intended base:
 
 ```bash
-herdr worktree create --cwd "$PWD" --branch delegate/scoped-fix --base HEAD --no-focus
+base=$(git rev-parse --verify HEAD) &&
+  herdr worktree create --cwd "<main-checkout>" --branch delegate/scoped-fix --base "$base" --no-focus
 ```
 
 Inspect the creation response for the new workspace and shell pane. If necessary, use `herdr pane list --workspace <returned-workspace-id>` to resolve the pane; never use the parent's pane or infer an ID. Verify that its working directory is the new worktree root, then start Pi there:

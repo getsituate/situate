@@ -1,12 +1,12 @@
 ---
 name: performing-penetration-testing
-description: Assess application and infrastructure security boundaries, validate suspected vulnerabilities, and report evidence and remediation. Use for requested security reviews or authorized penetration tests.
+description: Review public endpoints or trust boundaries in Situate code and deployment settings, or assess evidence from an authorized penetration test.
 license: MIT
 metadata:
   author: Jeremy Longshore <jeremy@intentsolutions.io>
 ---
 
-# Penetration Tester
+# Security boundary review
 
 ## Authorization and scope
 
@@ -14,18 +14,17 @@ Confirm the exact target, ownership, allowed techniques, environment, and data-h
 
 Do not install scanners, contact external targets, submit private code to third parties, brute-force credentials, or perform destructive tests without explicit approval. Stop when a finding crosses the agreed boundary.
 
-## Workflow
+## Check the boundary
 
-1. Read the affected code, deployment definitions, and existing security checks. Identify the trust boundary and plausible failure rather than assuming a scanner or plugin exists.
-2. Select the smallest assessment that tests the concern: configuration review, dependency checks, a local reproduction, or an authorized scan. Confirm required tools are available; report missing prerequisites instead of claiming coverage.
-3. Use synthetic data. Do not copy credentials, personal workspaces, customer data, or production logs into fixtures or reports.
-4. Record reproducible evidence, affected versions or configuration, impact, and the limits of the assessment. Separate confirmed vulnerabilities from unverified suspicions.
-5. Recommend a scoped correction and a regression check at the affected boundary. Do not claim compliance certification or absence of vulnerabilities from a limited review.
-6. Remove owned temporary resources without deleting evidence the user requested. Report incomplete tests and uncertain external effects.
+State which actor may access which resource and where the application or deployment must enforce that rule. Compare the affected code, deployment settings and existing checks. A repository default does not establish what is deployed.
 
-## Severity and reporting
+Prefer the smallest read-only check or local regression test that answers the question. Use synthetic data only. Keep credentials, personal workspaces, customer data and production logs out of fixtures and reports. Remove only temporary resources you created and retain requested evidence.
 
-Describe the attack preconditions, affected assets, demonstrated impact, remediation, and verification. Redact secrets and identifying details. Use OWASP, CWE, or CVE identifiers only when applicable and supported by evidence.
+## Report findings
+
+Separate confirmed failures from open questions. For each finding, give the affected assets and version or configuration, preconditions, reproducible evidence, demonstrated impact, proposed correction and a regression check. Redact secrets and identifying details, including in supplied reports. Use OWASP, CWE or CVE identifiers only when supported by the evidence.
+
+Name missing prerequisites, incomplete checks and uncertain external effects. A limited review cannot certify compliance or rule out other vulnerabilities.
 
 For CVSS scoring, the optional [calculator instructions](scripts/README.md) cover the bundled helper. It requires the external `cvss` Python package; do not install it automatically. A score complements evidence and does not establish exploitability.
 
