@@ -33,6 +33,7 @@ use crate::{
         },
         setup::{
             binding::{attach_restored, check_restore_destination},
+            creator::published_creator_pin,
             exchange::{Integrated, record_installed_baseline, runtime::remember_account},
         },
     },
@@ -159,7 +160,7 @@ pub(super) async fn restore(
             if progress.pending == Some(PendingAdmission::Pairing) {
                 return Ok(Reply::ApprovalPending);
             }
-            if progress.has_pinned_key() {
+            if progress.grant(target).is_some() {
                 return Err(FAILED.into());
             }
             let recovery = RecoveryKey::parse(key.trim()).map_err(|_| KEY_REJECTED)?;
@@ -231,8 +232,12 @@ pub(super) async fn restore(
                 .select_owner(target.scope, target.device)
                 .await
                 .map_err(record_failure)?;
-            records
-                .prepare_selected(move || situate_core::workspaces::preflight(&parent, &name))
+            let storage = data.clone();
+            let target = records
+                .prepare_selected(move || {
+                    situate_core::workspaces::preflight(&parent, &name)?;
+                    download_target(&storage, target)
+                })
                 .await
                 .map_err(record_failure)??;
             let (log, key, authorized) =
@@ -387,8 +392,8 @@ async fn selected_access(
             Err(_) => Err(APPROVAL_CHECK_FAILED.into()),
         };
     }
-    let unlocked = progress.has_pinned_key();
-    if unlocked {
+    let grant = progress.grant(target);
+    if let Some(target) = grant {
         let access_failure = |error| match error {
             RecoveryError::Transport(error) => record_failure(error),
             _ => FAILED,
@@ -400,7 +405,9 @@ async fn selected_access(
             .await
             .map_err(access_failure)?;
     }
-    Ok(Reply::Access { unlocked })
+    Ok(Reply::Access {
+        unlocked: grant.is_some(),
+    })
 }
 
 fn approval_record_failure(error: RecordError) -> &'static str {
@@ -467,12 +474,26 @@ struct RecoveryProgress {
 }
 
 impl RecoveryProgress {
-    fn has_pinned_key(&self) -> bool {
-        self.pending.is_none()
-            && self
-                .pin
-                .is_some_and(|pin| pin.key_ref.is_some() && pin.head_revision.is_some())
+    fn grant(&self, selection: RecoveryTarget) -> Option<RecoveryTarget> {
+        let pin = self.pin?;
+        if self.pending.is_some() || pin.key_ref.is_none() || pin.head_revision.is_none() {
+            return None;
+        }
+        Some(RecoveryTarget {
+            binding: pin.scope.binding,
+            ..selection
+        })
     }
+}
+
+pub(in crate::sync_account) fn download_target(
+    data: &Path,
+    selection: RecoveryTarget,
+) -> Result<RecoveryTarget, String> {
+    local_progress(data, selection)
+        .map_err(|_| FAILED)?
+        .grant(selection)
+        .ok_or_else(|| FAILED.to_owned())
 }
 
 fn pairing_target(target: RecoveryTarget) -> PairingTarget {
@@ -504,6 +525,9 @@ fn local_progress(data: &Path, target: RecoveryTarget) -> io::Result<RecoveryPro
     };
     let pin = match PinStore::open(data, target.pin_scope())?.load() {
         Ok(pin) => Some(pin),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && pending.is_none() => {
+            published_creator_pin(data, target.pin_scope())?
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
@@ -793,7 +817,7 @@ mod tests {
         };
         pins.initialize_new(&predecessor).unwrap();
         let progress = local_progress(data.path(), selected).unwrap();
-        assert!(!progress.has_pinned_key());
+        assert!(progress.grant(selected).is_none());
         assert!(progress.pin == Some(predecessor));
         let ready = Pin {
             key_ref: situate_core::sync_pin::KeyRef::new(Uuid::new_v4()),
@@ -803,13 +827,14 @@ mod tests {
         assert!(
             local_progress(data.path(), selected)
                 .unwrap()
-                .has_pinned_key()
+                .grant(selected)
+                .is_some()
         );
     }
 
     #[test]
-    fn a_recovery_key_admission_does_not_resume_as_device_approval() {
-        use situate_core::sync_mutation_journal::PendingMutation;
+    fn restore_uses_the_creator_grant_but_never_skips_a_pending_recovery() {
+        use situate_core::sync_mutation_journal::{MutationKey, PendingMutation};
 
         let data = tempfile::tempdir().unwrap();
         let selected = target(
@@ -821,6 +846,44 @@ mod tests {
             },
         )
         .unwrap();
+        let creator = RecoveryTarget {
+            binding: Uuid::new_v4(),
+            ..selected
+        };
+        let journal = MutationJournal::open(data.path(), creator.binding).unwrap();
+        let genesis = PendingMutation::new(
+            creator.binding,
+            MutationKey {
+                action: 0,
+                ..creator.mutation_key([3; 32])
+            },
+            vec![1],
+        )
+        .unwrap();
+        journal.prepare(&genesis).unwrap();
+        journal
+            .record_creator_completion(&genesis, [4; 32])
+            .unwrap();
+        assert!(local_progress(data.path(), selected).is_err());
+        let published = Pin {
+            scope: creator.pin_scope(),
+            genesis_key: [5; 32],
+            counter: 1,
+            entry_hash: [6; 32],
+            epoch: std::num::NonZeroU64::MIN,
+            recovery_generation: std::num::NonZeroU64::MIN,
+            head_revision: Some([7; 32]),
+            key_ref: situate_core::sync_pin::KeyRef::new(Uuid::new_v4()),
+        };
+        PinStore::open(data.path(), published.scope)
+            .unwrap()
+            .initialize_new(&published)
+            .unwrap();
+        assert_eq!(
+            download_target(data.path(), selected).unwrap().binding,
+            creator.binding
+        );
+
         let pending =
             PendingMutation::new(selected.binding, selected.mutation_key([2; 32]), vec![1])
                 .unwrap()
@@ -832,7 +895,7 @@ mod tests {
             .unwrap();
         let progress = local_progress(data.path(), selected).unwrap();
         assert!(progress.pending == Some(PendingAdmission::Recovery));
-        assert!(!progress.has_pinned_key());
+        assert!(progress.grant(selected).is_none());
     }
 
     #[test]

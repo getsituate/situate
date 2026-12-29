@@ -471,7 +471,7 @@ async fn blocked_revision_polls_the_authenticated_tip_without_replaying_or_ackno
             },
             version,
             vault.clone(),
-            |_, _, _| panic!("the receiver did not author a publication"),
+            |_| panic!("the receiver did not author a publication"),
             poll,
         )
         .await
@@ -584,7 +584,7 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
             },
             VERSION,
             vault.clone(),
-            |_, _, _| panic!("the receiver did not author a publication"),
+            |_| panic!("the receiver did not author a publication"),
             poll,
         )
         .await
@@ -763,6 +763,94 @@ async fn file_only_successors_skip_unchanged_owners_and_reuse_a_verified_pack_pr
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn restore_on_the_creator_device_verifies_existing_access_without_another_admission() {
+    use crate::sync_account::{
+        download::stage_member_revision,
+        recipient_keys::receive_binding,
+        restore_ipc::{Reply, check_access, download_target, finish_install},
+    };
+
+    let mut s = Scenario::new(false);
+    let source = Source::new();
+    let data = source.data.path();
+    let (first, units) = GitChain::new(&s).capture(&s, &source, 10);
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let (creator, pin) = link_creator(&s, &source, &first, &vault);
+    s.prefix = Some(first);
+    let selection = RecoveryTarget {
+        binding: receive_binding(s.scope, creator.device),
+        ..creator
+    };
+    assert_ne!(selection.binding, creator.binding);
+    let pki = tempfile::tempdir().unwrap();
+    let mut tls = TlsFixture::start(pki.path());
+    let client = fixture_client(&tls.read().await, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    let access = check_access(
+        client.records(data, vault.clone(), ADDRESS).unwrap(),
+        data,
+        selection,
+        vault.clone(),
+        || panic!("a creator does not need pairing"),
+    );
+    tokio::join!(
+        async {
+            let reply = access.await.unwrap();
+            assert!(matches!(reply, Reply::Access { unlocked: true }));
+        },
+        async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, None).await;
+            retained(&mut tls, s.scope, &units, false).await;
+        },
+    );
+    let grant = download_target(data, selection).unwrap();
+    let (staged, ()) = tokio::join!(
+        stage_member_revision(
+            client.records(data, vault.clone(), ADDRESS).unwrap(),
+            vault.clone(),
+            data,
+            grant,
+            1 << 20
+        ),
+        async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, None).await;
+            retained(&mut tls, s.scope, &units, true).await;
+        },
+    );
+    let parent = tempfile::tempdir().unwrap();
+    let folder = situate_core::sync_portable_inventory::NewWorkspaceFolder::select(
+        &parent.path().canonicalize().unwrap(),
+        "Second",
+    )
+    .unwrap();
+    let (copy, installed, baseline) = staged
+        .unwrap()
+        .reconstruct(data, VERSION)
+        .unwrap()
+        .assemble()
+        .unwrap()
+        .install_copy(data, grant, &CONTENT_KEY, &*vault, &folder)
+        .unwrap();
+    assert_ne!(copy.binding, creator.binding);
+    let restored = installed.path().to_owned();
+    finish_install(&installed, copy, baseline, || Ok(()), |_| Ok(())).unwrap();
+    drop(installed);
+    let location = situate_core::workspaces::sync_destination(&restored).unwrap();
+    let linked = OpenLinkedBinding::load(data, &location.id, &restored, s.scope.service).unwrap();
+    let installed_pin = PinStore::open(data, copy.pin_scope())
+        .unwrap()
+        .load()
+        .unwrap();
+    assert!(linked.creator_key_pin(installed_pin).unwrap() == Some(pin));
+    assert!(PinStore::open(data, pin.scope).unwrap().load().unwrap() == pin);
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn a_fresh_download_after_rename_installs_the_current_head_and_leaves_the_first_folder_alone()
 {
     use crate::sync_account::{download::stage_member_revision, restore_ipc::finish_install};
@@ -917,7 +1005,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
             },
             VERSION,
             vault.clone(),
-            move |_, _, _| {
+            move |_| {
                 assert!(may_sign, "only a new publication may load signing material");
                 Ok(Ed25519KeyPair::from_seed_unchecked(&unhex(vector("rfc8032_seed"))).unwrap())
             },
@@ -1215,7 +1303,7 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
             },
             VERSION,
             vault.clone(),
-            |_, _, _| panic!("a receive must not publish"),
+            |_| panic!("a receive must not publish"),
         )
     };
     let (result, ()) = tokio::join!(run(), async {
@@ -1320,7 +1408,7 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
             },
             VERSION,
             vault.clone(),
-            move |_, _, _| {
+            move |_| {
                 assert!(
                     may_sign,
                     "only the new publication may load signing material"
@@ -1470,7 +1558,7 @@ async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_
             },
             VERSION,
             vault.clone(),
-            |_, _, _| panic!("adoption must not create another publication"),
+            |_| panic!("adoption must not create another publication"),
         )
     };
     for first_read in [true, false] {

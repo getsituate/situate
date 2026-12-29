@@ -534,10 +534,31 @@ pub(in crate::sync_account) struct CreatorDeviceKeys {
     pub hpke: Zeroizing<[u8; 32]>,
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
+pub(in crate::sync_account) fn published_creator_pin(
+    data: &Path,
+    scope: PinScope,
+) -> io::Result<Option<Pin>> {
+    let Some(binding) = MutationJournal::creator_binding(
+        data,
+        scope.service,
+        scope.account,
+        scope.copy,
+        scope.device,
+    )?
+    else {
+        return Ok(None);
+    };
+    let pin = PinStore::open(data, PinScope { binding, ..scope })?.load()?;
+    if pin.head_revision.is_none() || pin.key_ref.is_none() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(pin))
+}
+
 /// The verified creator pin identifies the initial device slots. A later content
 /// epoch does not identify those slots. The caller must check the verified roster.
 #[cfg(any(target_vendor = "apple", windows))]
-#[allow(dead_code, reason = "Pairing is not connected to workspace setup.")]
 pub(in crate::sync_account) fn lookup_creator_device_keys(
     pin: &Pin,
 ) -> Result<CreatorDeviceKeys, GenesisError> {

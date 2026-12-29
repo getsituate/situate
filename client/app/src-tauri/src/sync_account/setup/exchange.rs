@@ -15,13 +15,12 @@ use situate_core::{
 };
 use situate_sync_protocol::{Id, RecoveryLogRequest, ReservationRejection, SessionIdentity};
 
-use super::{binding::OpenLinkedBinding, creator::lookup_creator_device_keys};
+use super::binding::OpenLinkedBinding;
 use crate::{
     sync_account::{
         client::Vault,
         download::{DownloadError, open_inventory, read_manifest_unit},
         portable::MAX_STAGED_BYTES,
-        recipient_keys,
         reconstruct::{DetachedWorkspace, ReconstructionError},
         records::{RecordError, Records},
         recovery::{
@@ -257,7 +256,12 @@ async fn run(
         session,
         recipient_app,
         Arc::new(KEY_VAULT),
-        load_signing,
+        |pin| {
+            binding
+                .device_keys(pin)
+                .map(|keys| keys.signing)
+                .map_err(|_| ExchangeError::SigningKey)
+        },
         poll,
     ))
     .await
@@ -276,27 +280,6 @@ fn target(binding: &OpenLinkedBinding) -> RecoveryTarget {
         scope: binding.scope(),
         device: binding.actor(),
         returning: true,
-    }
-}
-
-fn load_signing(
-    pin: Pin,
-    target: RecoveryTarget,
-    creator: bool,
-) -> Result<Ed25519KeyPair, ExchangeError> {
-    if creator {
-        Ok(lookup_creator_device_keys(&pin)
-            .map_err(|_| ExchangeError::SigningKey)?
-            .signing)
-    } else {
-        Ok(recipient_keys::RecipientKeys::load(
-            &recipient_keys::VAULT,
-            target.scope,
-            target.device,
-            false,
-        )
-        .map_err(|_| ExchangeError::SigningKey)?
-        .signing)
     }
 }
 
@@ -341,7 +324,7 @@ pub(in crate::sync_account) async fn exchange(
     session: OpenSession<'_>,
     recipient_app: &str,
     vault: Arc<dyn Vault>,
-    signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
+    signing: impl FnOnce(Pin) -> Result<Ed25519KeyPair, ExchangeError>,
 ) -> Result<Exchange, ExchangeError> {
     exchange_with_poll(
         records,
@@ -362,7 +345,7 @@ pub(in crate::sync_account) async fn exchange_with_poll(
     session: OpenSession<'_>,
     recipient_app: &str,
     vault: Arc<dyn Vault>,
-    signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
+    signing: impl FnOnce(Pin) -> Result<Ed25519KeyPair, ExchangeError>,
     tick: &mut TestPoll,
 ) -> Result<Exchange, ExchangeError> {
     let binding = session.resolve(location.0, location.1)?;
@@ -394,7 +377,7 @@ async fn exchange_bound(
     session: OpenSession<'_>,
     recipient_app: &str,
     vault: Arc<dyn Vault>,
-    signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
+    signing: impl FnOnce(Pin) -> Result<Ed25519KeyPair, ExchangeError>,
     poll: Poll<'_>,
 ) -> Result<Exchange, ExchangeError> {
     let data = binding.data();
@@ -1172,7 +1155,7 @@ async fn exchange_bound(
         }
         return Ok(Exchange::Reconcile(inputs));
     }
-    let signing = signing(pin, target, binding.is_creator())?;
+    let signing = signing(pin)?;
     let operation = random_id()?;
     let revision = random_id()?;
     let prepared = {
