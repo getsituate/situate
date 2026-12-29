@@ -513,8 +513,14 @@ test("switching between website and app design replaces specialist skills but ke
     "storybrand-messaging",
     "scrollytelling",
   ];
-  const app = ["platform-context", "iphone-duo-ux", "design-product-motion"];
+  const app = [
+    "platform-context",
+    "iphone-duo-ux",
+    "design-product-motion",
+    "ux-writing",
+  ];
   const shared = [
+    "editorial-review",
     "accessibility-audit",
     "frontend-aesthetic-direction",
     "hierarchy-rhythm-review",

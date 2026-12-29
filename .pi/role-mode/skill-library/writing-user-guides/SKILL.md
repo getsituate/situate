@@ -73,6 +73,8 @@ Place the image beside the step or explanation it supports. Provide meaningful a
 
 ## Review the draft
 
+At each choice, check whether readers can tell which option fits without reading ahead. Move any decisive condition before the choice. After the action, show how to recognize success.
+
 Read the draft for repeated explanations and stiff phrasing. Use `humanizer` if available and the prose still sounds formulaic. Preserve exact interface labels, conditions, and consequences. In an introductory AI tutorial, check whether readers could apply the same approach to their own material and recognize the outcome without copying the example word for word.
 
 Run the documented catalog, page and link checks. Open the rebuilt guide in its preview. At a wide and a narrow width, check whether you can find the relevant path and its first action from the headings and paragraph openings. If a reader has to read an entire block just to find their situation, separate the paths or move secondary detail closer to where it is needed. Fix unnecessary bolding in the source rather than relying on styling to hide it. If the preview cannot run, report that limitation.
