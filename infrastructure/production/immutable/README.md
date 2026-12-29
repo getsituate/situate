@@ -174,9 +174,15 @@ Do not rerun an interrupted production change. After isolated image qualificatio
 
 For a backend move, reconcile both volumes, both timers, the backend journal and admission state. Compare `backendSuspension` and, for a route change, `backendIngress` in the private receipts. While suspended, match the approved direction and revision to the journal's `ingress_transition` and the candidate image provenance. A missing receipt after suspension or a journal stuck at `suspending` or `resuming` requires investigation. Keep writers fenced; do not edit the journal, replay a token, start a second backend or dispatch a reverse move to clear the failure.
 
-A failure during isolated image qualification creates no new production operation record. When cleanup is unverified, inspect only resources labeled `rehearsal=sit-prod-RUN_ID-RUN_ATTEMPT`. Verify that none is referenced by a live host or serving config before removing it. A new run uses a different label.
+A failure during image qualification creates no new production operation record. If a request or action has an unknown outcome, the runner stops making changes, including cleanup. Temporary resources may still incur charges.
 
-For a partial DNS switch, keep publication frozen. Verify the new host with the current authoritative volume before either completing both apex updates or performing a same-volume failback. Do not force-detach a mounted volume. If no host can serve the latest verified bytes, keep writers disabled and restore from separately verified evidence. The test-branch checkpoint workflow does not resume production.
+After deleting temporary servers, the runner waits for Hetzner to report that each firewall is detached. It retries a rejected firewall deletion only for a temporary lock, conflict or in-use response. Before each attempt it checks the firewall ID, name, run label and attachments. A successful deletion must also be reflected in the run inventory before staging.
+
+Check the action IDs in the job log and the affected resource's action history, including any queued start or delete. A missing server or an empty inventory does not prove that the actions have finished. If the records disagree or an action stays pending, ask Hetzner to reconcile them before deleting anything or starting another run.
+
+Once the actions have settled, inspect only resources labeled `rehearsal=sit-prod-RUN_ID-RUN_ATTEMPT`. Verify that none is referenced by a live host or serving config before removing it. A new run uses a different label.
+
+For a partial DNS switch, keep publication frozen. Verify the new host with the current authoritative volume before either completing both apex updates or performing a same-volume failback. Do not force-detach a mounted volume. If no host can serve the latest verified bytes, keep writers disabled and restore from separately verified evidence.
 
 Restore one serving immutable generation with its verified current volume and DNS pointing to it. Do not restore an older release feed or lift the predecessor's delete protection just to unblock CI. Keep the GitHub record unresolved while making repairs. Once no job or writer is active and the repaired state is verified, an authorized operator can mark the **exact** unresolved record inactive:
 

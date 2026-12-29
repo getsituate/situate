@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import json
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import tempfile
@@ -143,15 +144,103 @@ class QualificationTest(unittest.TestCase):
         self.assertEqual([r for r in rules if r['direction'] == 'out'], [
             {'direction': 'out', 'protocol': 'tcp', 'port': '80', 'destination_ips': ['169.254.169.254/32']},
         ])
+
+    def test_pending_builder_blocks_cleanup_and_never_issues_a_receipt(self):
+        for pending in (42, 43):
+            with self.subTest(pending=pending), tempfile.TemporaryDirectory() as work:
+                cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
+                receipt = Path(work) / 'qualification.json'
+                output = io.StringIO()
+                writes = []
+
+                def api(method, path, *args, **kwargs):
+                    if method == 'GET':
+                        action = int(path.split('/')[1])
+                        return {'action': {'id': action, 'status': 'running' if action == pending else 'success'}}
+                    writes.append((method, path))
+                    return {'server': {'id': 7}, 'action': {'id': 42}, 'next_actions': [{'id': 43}]}
+
+                def inventory(kind):
+                    if kind == 'servers':
+                        return [{'id': 7, 'name': f'{cloud.scope}-builder', 'labels': {'rehearsal': cloud.scope}}]
+                    return []
+
+                def exercise(client, *_):
+                    rehearsal.make_server(client, 'builder', 1, 2, 'private fixture')
+
+                with patch.object(cloud, 'preflight'), patch.object(cloud, 'list', side_effect=inventory), \
+                        patch.object(cloud, 'call', side_effect=api), patch.object(rehearsal.time, 'sleep'), \
+                        patch.object(rehearsal, 'exercise', side_effect=exercise), redirect_stderr(output), \
+                        self.assertRaisesRegex(rehearsal.RehearsalError, f'action {pending} did not settle'):
+                    rehearsal.qualify(cloud, 'a' * 40, receipt)
+                self.assertEqual(writes, [('POST', 'servers')])
+                self.assertFalse(receipt.exists())
+                self.assertIn('pending action 43', output.getvalue())
+                self.assertEqual('pending action 42' in output.getvalue(), pending == 42)
+                self.assertNotIn('private fixture', output.getvalue())
+
+    def test_uncertain_delete_stops_cleanup_before_removing_the_firewall(self):
+        cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
+
+        def inventory(kind):
+            if kind not in ('servers', 'firewalls'):
+                return []
+            return [{'id': 7, 'name': f'{cloud.scope}-builder', 'labels': {'rehearsal': cloud.scope}}]
+
+        with patch.object(cloud, 'list', side_effect=inventory), patch.object(
+                cloud, 'call', side_effect=[{'action': {'id': 42}}, OSError('lost connection')]) as call, \
+                self.assertRaisesRegex(rehearsal.RehearsalError, 'pending action 42'):
+            cloud.cleanup()
+        self.assertEqual([request.args[:2] for request in call.call_args_list],
+                         [('DELETE', 'servers/7'), ('GET', 'actions/42')])
+
+    def test_lost_create_response_prevents_mutation_even_without_an_action_id(self):
+        cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
+        with patch.object(cloud, 'call', side_effect=OSError('lost connection')) as call:
+            with self.assertRaises(OSError):
+                cloud.create('servers', {})
+            with self.assertRaisesRegex(rehearsal.RehearsalError, 'unconfirmed POST servers'):
+                cloud.cleanup()
+            with self.assertRaises(rehearsal.RehearsalError):
+                cloud.create('servers', {})
+            call.assert_called_once()
+
+    def test_delayed_create_and_start_finish_before_the_next_mutation(self):
+        cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
+        replies = [{'server': {'id': 7}, 'action': {'id': 42}, 'next_actions': [{'id': 43}]},
+                   {'action': {'id': 42, 'status': 'running'}},
+                   {'action': {'id': 42, 'status': 'success'}},
+                   {'action': {'id': 43, 'status': 'success'}},
+                   {'action': {'id': 44}}, {'action': {'id': 44, 'status': 'success'}}]
+        with patch.object(cloud, 'call', side_effect=replies) as call, patch.object(rehearsal.time, 'sleep'):
+            self.assertEqual(cloud.create('servers', {}), {'id': 7})
+            cloud.action('servers', 7, 'shutdown')
+            cloud.require_settled()
+        self.assertEqual([request.args[:2] for request in call.call_args_list], [
+            ('POST', 'servers'), ('GET', 'actions/42'), ('GET', 'actions/42'), ('GET', 'actions/43'),
+            ('POST', 'servers/7/actions/shutdown'), ('GET', 'actions/44')])
+
+    def test_only_the_expected_final_action_status_permits_cleanup(self):
+        for response in (None, {'id': 42, 'status': 'unknown'}, {'id': 41, 'status': 'success'}):
+            cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
+            with self.subTest(response=response), patch.object(
+                    cloud, 'call', side_effect=[{'action': {'id': 42}}, {'action': response}]) as call:
+                with self.assertRaises(rehearsal.RehearsalError):
+                    cloud.action('volumes', 7, 'detach')
+                with self.assertRaisesRegex(rehearsal.RehearsalError, 'pending action 42'):
+                    cloud.cleanup()
+                self.assertEqual(call.call_count, 2)
+
     def test_action_failure_reports_only_the_id_command_and_error_code(self):
         cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
         data = {'id': 42, 'status': 'error', 'command': 'create_server',
                 'error': {'code': 'resource_unavailable', 'message': 'private provider data'}}
-        with patch.object(cloud, 'call', return_value={'action': data}) as call:
+        with patch.object(cloud, 'call', side_effect=[{'action': {'id': 42}}, {'action': data}]) as call:
             with self.assertRaisesRegex(rehearsal.RehearsalError,
                                         r'^Hetzner action 42 \(create_server\) failed: resource_unavailable\.$'):
-                cloud.wait_action({'id': 42})
-            call.assert_called_once_with('GET', 'actions/42')
+                cloud.create('servers', {})
+            call.assert_called_with('GET', 'actions/42')
+            cloud.require_settled()
 
     def test_reporting_cleanup_failure_preserves_an_earlier_rehearsal_error(self):
         cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
@@ -187,6 +276,94 @@ class QualificationTest(unittest.TestCase):
             cloud.cleanup(keep_image=4)
         self.assertEqual(removed, [('servers', 2)])
         self.assertEqual([entry['id'] for entry in resources['images']], [3, 4])
+
+    def firewall_fixture(self):
+        cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
+        firewall = {'id': 7, 'name': f'{cloud.scope}-runtime',
+                    'labels': {'rehearsal': cloud.scope}, 'applied_to': []}
+        return cloud, firewall
+
+    def test_cleanup_waits_for_firewall_release_and_verifies_disappearance(self):
+        cloud, fw = self.firewall_fixture()
+        attached = {**fw, 'applied_to': [{'type': 'server', 'server': {'id': 42}}]}
+        rows = iter([[attached], [fw], [], []])
+        with patch.object(cloud, 'list', side_effect=lambda k: next(rows) if k == 'firewalls' else []), \
+                patch.object(cloud, 'call', side_effect=[{'firewall': attached}, {'firewall': fw}, {}]) as call, \
+                patch.object(rehearsal.time, 'sleep') as sleep:
+            cloud.cleanup()
+        self.assertEqual([request.args[:2] for request in call.call_args_list],
+                         [('GET', 'firewalls/7'), ('GET', 'firewalls/7'), ('DELETE', 'firewalls/7')])
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_busy_firewall_rechecks_identity_before_another_delete(self):
+        for status, code in ((400, 'resource_in_use'), (409, 'conflict'), (423, 'locked')):
+            cloud, fw = self.firewall_fixture()
+            path = 'https://api.hetzner.cloud/v1/firewalls/7'
+            rejection = rehearsal.urllib.error.HTTPError(path, status, 'busy', {},
+                io.BytesIO(json.dumps({'error': {'code': code}}).encode()))
+            current = json.dumps({'firewall': fw}).encode()
+            rows = iter([[fw], [], []])
+            with self.subTest(code=code), patch.object(rehearsal.time, 'sleep'), \
+                    patch.object(cloud, 'list', side_effect=lambda k: next(rows) if k == 'firewalls' else []), \
+                    patch.object(cloud.opener, 'open', side_effect=[
+                        io.BytesIO(current), rejection, io.BytesIO(current), io.BytesIO(b'')]) as request:
+                cloud.cleanup()
+            self.assertEqual([(c.args[0].method, c.args[0].full_url) for c in request.call_args_list],
+                             [('GET', path), ('DELETE', path)] * 2)
+
+    def test_firewall_cleanup_refuses_drift_and_persistent_attachments(self):
+        cloud, fw = self.firewall_fixture()
+        for change in ({'labels': {}}, {'id': 8}, {'name': 'other'}, {'applied_to': None},
+                       {'applied_to': [{'type': 'server', 'server': {'id': 42}}]}):
+            with self.subTest(change=change), patch.object(rehearsal.time, 'sleep'), \
+                    patch.object(cloud, 'list', side_effect=lambda k: [fw] if k == 'firewalls' else []), \
+                    patch.object(cloud, 'call', return_value={'firewall': {**fw, **change}}) as call, \
+                    self.assertRaisesRegex(rehearsal.RehearsalError, '[Ff]irewall'):
+                cloud.cleanup()
+            self.assertTrue(call.called)
+            self.assertTrue(all(c.args[0] == 'GET' for c in call.call_args_list))
+            self.assertLessEqual(call.call_count, 31)
+
+    def test_unconfirmed_firewall_delete_is_never_replayed(self):
+        cloud, fw = self.firewall_fixture()
+        with patch.object(cloud, 'list', side_effect=lambda k: [fw] if k == 'firewalls' else []), \
+                patch.object(cloud, 'call', side_effect=[{'firewall': fw}, TimeoutError()]) as call, \
+                self.assertRaisesRegex(rehearsal.RehearsalError, 'unconfirmed DELETE firewalls/7'):
+            cloud.cleanup()
+        self.assertEqual([c.args[0] for c in call.call_args_list], ['GET', 'DELETE'])
+
+    def test_firewall_stops_if_ownership_changes_after_a_conflict(self):
+        cloud, fw = self.firewall_fixture()
+        changed = {**fw, 'labels': {'rehearsal': 'sit-prod-43-1'}}
+        responses = [{'firewall': fw}, rehearsal.FirewallBusy('conflict'), {'firewall': changed}]
+        with patch.object(cloud, 'list', side_effect=lambda k: [fw] if k == 'firewalls' else []), \
+                patch.object(cloud, 'call', side_effect=responses) as call, patch.object(rehearsal.time, 'sleep'), \
+                self.assertRaisesRegex(rehearsal.RehearsalError, 'Cannot verify qualification firewall'):
+            cloud.cleanup()
+        self.assertEqual([c.args[0] for c in call.call_args_list], ['GET', 'DELETE', 'GET'])
+
+    def test_ambiguous_firewall_response_stops_without_a_receipt_or_sensitive_details(self):
+        cloud, fw = self.firewall_fixture()
+        response = rehearsal.urllib.error.HTTPError('https://api.hetzner.cloud/v1/firewalls/7', 503, 'unavailable', {},
+            io.BytesIO(b'{"error":{"code":"resource_in_use","message":"private fixture"}}'))
+        with tempfile.TemporaryDirectory() as work, patch.object(cloud, 'preflight'), \
+                patch.object(rehearsal, 'exercise', return_value=42), \
+                patch.object(cloud, 'list', side_effect=lambda k: [fw] if k == 'firewalls' else []), \
+                patch.object(cloud.opener, 'open', side_effect=[
+                    io.BytesIO(json.dumps({'firewall': fw}).encode()), response]) as request:
+            receipt = Path(work) / 'qualification.json'
+            with self.assertRaisesRegex(rehearsal.RehearsalError, 'HTTP 503') as error:
+                rehearsal.qualify(cloud, 'a' * 40, receipt)
+            self.assertNotIn('private fixture', str(error.exception))
+            self.assertFalse(receipt.exists())
+            self.assertEqual(request.call_count, 2)
+
+    def test_firewall_creation_waits_for_rule_actions(self):
+        cloud, fw = self.firewall_fixture()
+        responses = [{'firewall': fw, 'actions': [{'id': 42}]}, {'action': {'id': 42, 'status': 'success'}}]
+        with patch.object(cloud, 'call', side_effect=responses) as call:
+            self.assertEqual(cloud.create('firewalls', {}), fw)
+            call.assert_called_with('GET', 'actions/42')
 
     def test_inventory_is_always_scoped_to_the_production_run(self):
         cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
