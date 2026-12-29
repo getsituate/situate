@@ -34,6 +34,10 @@ class RehearsalError(Exception):
     pass
 
 
+class FirewallBusy(RehearsalError):
+    """Hetzner explicitly rejected deletion before making a change."""
+
+
 def require(condition, message):
     if not condition:
         raise RehearsalError(message)
@@ -75,6 +79,8 @@ class Cloud:
         require(bool(token and token.strip()), 'Configure the production Hetzner token.')
         self.token = token
         self.scope = scope
+        self.unconfirmed_request = None
+        self.pending_actions = []
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def call(self, method, path, payload=None, missing=False):
@@ -98,15 +104,21 @@ class Cloud:
                 with self.opener.open(request, timeout=30) as response:
                     body = response.read(2_000_001)
         except urllib.error.HTTPError as error:
-            if missing and error.code == 404:
-                return None
-            try:
-                code = json.loads(error.read(8192)).get('error', {}).get('code', '')
-            except (ValueError, AttributeError):
-                code = ''
+            with error:
+                if missing and error.code == 404:
+                    return None
+                try:
+                    code = json.loads(error.read(8192)).get('error', {}).get('code', '')
+                except (ValueError, AttributeError):
+                    code = ''
             if not isinstance(code, str) or not re.fullmatch('[a-z_]{1,64}', code):
                 code = 'provider_error'
-            raise RehearsalError(f'Hetzner {method} {path.split("?")[0]}: HTTP {error.code} ({code}).') from None
+            detail = f'Hetzner {method} {path.split("?")[0]}: HTTP {error.code} ({code}).'
+            if method == 'DELETE' and path.startswith('firewalls/') and (
+                    (error.code in (400, 409, 422, 423) and code == 'resource_in_use') or
+                    (error.code, code) in ((409, 'conflict'), (423, 'locked'))):
+                raise FirewallBusy(detail) from None
+            raise RehearsalError(detail) from None
         except (OSError, http.client.HTTPException) as error:
             hint = 'No mutation was retried.' if method != 'GET' else 'Read did not settle.'
             raise RehearsalError(f'Hetzner {method} {path.split("?")[0]}: {type(error).__name__}. {hint}') from None
@@ -131,15 +143,29 @@ class Cloud:
         price = next((p for item in kind for p in item['prices'] if p['location'] == LOCATION), None)
         require(price and float(price['price_hourly']['gross']) <= 0.02, 'Test VM exceeds the permitted hourly rate.')
 
-    def wait_action(self, action):
-        action_id = action.get('id')
-        require(type(action_id) is int and action_id > 0, 'Missing Hetzner action ID.')
+    def require_settled(self, error=None):
+        if self.unconfirmed_request:
+            reason = f'unconfirmed {self.unconfirmed_request}'
+        elif self.pending_actions:
+            reason = ', '.join(f'pending action {aid}' for aid in self.pending_actions)
+        else:
+            return
+        detail = f' {error}' if isinstance(error, RehearsalError) else ''
+        raise RehearsalError(f'Further changes blocked: {reason}.{detail}') from None
+
+    def wait_action(self, action_id):
         for _ in range(120):
-            data = self.call('GET', f'actions/{action_id}')['action']
-            require(data.get('id') == action_id, 'Hetzner returned a different action.')
-            if data['status'] == 'success':
+            response = self.call('GET', f'actions/{action_id}')
+            data = response.get('action') if isinstance(response, dict) else None
+            require(isinstance(data, dict) and type(data.get('id')) is int and data['id'] == action_id,
+                    'Hetzner returned a different action.')
+            status = data.get('status')
+            require(status in ('running', 'success', 'error'), 'Unknown Hetzner action status.')
+            if status != 'running':
+                self.pending_actions.remove(action_id)
+            if status == 'success':
                 return
-            if data['status'] != 'running':
+            if status == 'error':
                 command = data.get('command')
                 code = (data.get('error') or {}).get('code')
                 if not isinstance(command, str) or not re.fullmatch('[a-z_]{1,64}', command):
@@ -150,46 +176,107 @@ class Cloud:
             time.sleep(2)
         raise RehearsalError(f'Hetzner action {action_id} did not settle; no mutation was retried.')
 
+    def mutate(self, method, path, body=None, *, action_required=False):
+        self.require_settled()
+        # A lost response can still mean Hetzner accepted the request.
+        self.unconfirmed_request = f'{method} {path}'
+        try:
+            result = self.call(method, path, body, missing=method == 'DELETE')
+        except FirewallBusy:
+            self.unconfirmed_request = None
+            raise
+        if result is None and method == 'DELETE':
+            self.unconfirmed_request = None
+            return
+        require(isinstance(result, dict), 'Missing Hetzner response.')
+        actions = result.get('next_actions', [])
+        extra = result.get('actions', [])
+        require(isinstance(actions, list) and isinstance(extra, list), 'Malformed Hetzner follow-up actions.')
+        actions = actions + extra
+        if action_required or result.get('action') is not None:
+            actions = [result.get('action'), *actions]
+        # Creation can also queue a start. Track both before waiting for either.
+        action_ids = [a.get('id') if isinstance(a, dict) else None for a in actions]
+        require(all(type(aid) is int and aid > 0 for aid in action_ids), 'Missing Hetzner action ID.')
+        self.pending_actions = action_ids.copy()
+        self.unconfirmed_request = None
+        for action_id in action_ids:
+            self.wait_action(action_id)
+        return result
+
     def create(self, kind, body):
         body['labels'] = {'rehearsal': self.scope}
-        result = self.call('POST', kind, body)
-        if result.get('action'):
-            self.wait_action(result['action'])
-        for action in result.get('next_actions', []):
-            self.wait_action(action)
+        result = self.mutate('POST', kind, body, action_required=kind == 'servers')
         return result[kind[:-1]]
 
     def action(self, kind, rid, action, payload=None):
-        result = self.call('POST', f'{kind}/{rid}/actions/{action}', payload or {})
-        self.wait_action(result['action'])
-        return result
+        return self.mutate('POST', f'{kind}/{rid}/actions/{action}', payload or {}, action_required=True)
 
     def drop(self, kind, rid):
-        result = self.call('DELETE', f'{kind}/{rid}', missing=True)
-        if result and result.get('action'):
-            self.wait_action(result['action'])
+        self.mutate('DELETE', f'{kind}/{rid}')
+
+    def drop_firewall(self, row):
+        rid = row['id']
+        require(type(rid) is int and rid > 0, 'Invalid qualification firewall ID.')
+        # A completed server deletion can precede release of its firewall.
+        attempts = 21
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(3)
+            result = self.call('GET', f'firewalls/{rid}', missing=True)
+            if result is None:
+                return
+            firewall = result.get('firewall') if isinstance(result, dict) else None
+            require(isinstance(firewall, dict) and type(firewall.get('id')) is int and firewall['id'] == rid and
+                    firewall.get('name') == row['name'] and
+                    firewall.get('labels') == {'rehearsal': self.scope} and
+                    isinstance(firewall.get('applied_to'), list),
+                    f'Cannot verify qualification firewall {rid}.')
+            if firewall['applied_to']:
+                continue
+            try:
+                self.drop('firewalls', rid)
+            except FirewallBusy:
+                if attempt + 1 == attempts:
+                    raise
+                continue
+            break
+        else:
+            raise RehearsalError(f'Qualification firewall {rid} is still attached.')
+
+        # Only repeat reads after an accepted deletion, never the delete itself.
+        def absent():
+            require(not any(item['id'] == rid for item in self.list('firewalls')),
+                    'Deleted firewall still listed.')
+        retry(absent, f'firewall {rid} to disappear from inventory', attempts=10, interval=2)
 
     def cleanup(self, *, keep_image=None):
+        self.require_settled()
         valid = {'servers': {'builder', 'old', 'new'}, 'volumes': {'publication', 'restore'},
                  'firewalls': {'builder', 'runtime'}, 'images': {'image'}, 'primary_ips': set()}
         problems = []
         keep_ids = {'images': {keep_image}} if keep_image is not None else {}
         for kind in ('servers', 'volumes', 'images', 'firewalls', 'primary_ips'):
             for row in self.list(kind):
-                label = row.get('name') or row.get('description')
+                label = row.get('name') or (row.get('description') if kind == 'images' else None)
                 if row.get('labels', {}).get('rehearsal') != self.scope or label not in {f'{self.scope}-{part}' for part in valid[kind]}:
                     problems.append(kind)
                     continue
                 if row['id'] in keep_ids.get(kind, ()):
                     continue
                 try:
-                    self.drop(kind, row['id'])
-                except (OSError, RehearsalError):
-                    problems.append(kind)
+                    if kind == 'firewalls':
+                        self.drop_firewall(row)
+                    else:
+                        self.drop(kind, row['id'])
+                except (OSError, RehearsalError) as error:
+                    self.require_settled(error)
+                    raise
         leftovers = [kind for kind in self.collections
                      if any(row['id'] not in keep_ids.get(kind, ())
                             for row in self.list(kind))]
-        require(not (problems or leftovers), 'Qualification cleanup is incomplete; inspect the run-scoped inventory.')
+        remaining = ', '.join(sorted(set(problems + leftovers)))
+        require(not remaining, f'Qualification cleanup is incomplete: {remaining}.')
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
