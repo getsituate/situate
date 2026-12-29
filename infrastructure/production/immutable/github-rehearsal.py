@@ -218,11 +218,11 @@ class Cloud:
     def drop_firewall(self, row):
         rid = row['id']
         require(type(rid) is int and rid > 0, 'Invalid qualification firewall ID.')
-        # A completed server deletion can precede release of its firewall.
+        # Hetzner can list deleted servers as attached for several minutes.
         attempts = 21
         for attempt in range(attempts):
             if attempt:
-                time.sleep(3)
+                time.sleep(15)
             result = self.call('GET', f'firewalls/{rid}', missing=True)
             if result is None:
                 return
