@@ -40,7 +40,11 @@ export function frontendDigest(dist, scope) {
   }
   if (!files.includes("index.html")) return undefined;
   const hash = createHash("sha256").update(scope);
-  for (const name of files.sort()) {
+  files.sort((left, right) => {
+    if (left === right) return 0;
+    return left < right ? -1 : 1;
+  });
+  for (const name of files) {
     const bytes = regularBytes(join(dist, name), 64 * 1024 * 1024);
     hash.update(JSON.stringify([name, bytes.length])).update(bytes);
   }
