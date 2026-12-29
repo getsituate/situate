@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "verification-runtime",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Changes test selection, build reuse and test fixtures without changing app behavior."
+}

@@ -33,6 +33,10 @@ rustup toolchain install "$ios_toolchain" --profile minimal --target aarch64-app
 printf '%s\n' 'Installing client dependencies.'
 node tools/npm-ci.mjs client
 ipad_id=$(simulator_id 'iPad (A16)')
+# ios_tools is private to this verification and removed on exit.
+if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+  export SITUATE_IOS_FRONTEND_RECEIPT="$ios_tools/frontend.sha256"
+fi
 printf '%s\n' 'Building the iOS Simulator shell kit.'
 kit=$(node tools/run-coordinated.mjs --resource build -- bash client/scripts/build-ios-shell-preview.sh "$ipad_id")
 printf '%s\n' 'Running the iPad shell worker journey.'

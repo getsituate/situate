@@ -119,7 +119,7 @@ export const test = base.extend<
         },
       );
       await context.addInitScript(installLocalizationAudit, {
-        catalog: en,
+        catalog: localizationMode === "keys" ? en : {},
         mode: localizationMode,
       });
       await use();

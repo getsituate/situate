@@ -41,9 +41,14 @@ test("muting the intro leaves motion running and carries through to the finale",
   });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const music = await observeMusic(page);
+  await page.clock.install();
   await page.goto("/");
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
+  async function advanceStep(name: string) {
+    await button(name).click();
+    await page.clock.runFor(2800);
+  }
   await page.getByRole("button", { name: /^Create a workspace/ }).click();
   await expect.poll(music).toEqual([10.6]);
   const intro = page.locator(".unfolding-place");
@@ -54,15 +59,15 @@ test("muting the intro leaves motion running and carries through to the finale",
   expect(await music()).toEqual([10.6]);
   await button("Skip intro").click();
   await page.locator("#workspace-name").fill("Studio");
-  await button("Create workspace").click();
+  await advanceStep("Create workspace");
   await button("OpenAI").click();
   await button("API key").click();
   await page
     .getByLabel("API key or token", { exact: true })
     .fill("fixture-key");
   await button("Save AI access").click();
-  await button("Check and continue").click();
-  await button("Skip").click();
+  await advanceStep("Check and continue");
+  await advanceStep("Skip");
   await button("Finish setup").click();
   await expect(button("Unmute music")).toBeVisible();
   await expect.poll(music).toEqual([10.6, 0, 5.8]);

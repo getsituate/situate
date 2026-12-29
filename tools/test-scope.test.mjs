@@ -60,7 +60,7 @@ test("portable checks remain available on both execution hosts without a Linux p
     for (const id of native)
       assert.equal(
         supported.suites.some((suite) => suite.id === id),
-        platform === "darwin",
+        platform === "darwin" && id !== "client-native-compatibility",
         `${platform}: ${id}`,
       );
     assert.ok(
@@ -73,6 +73,32 @@ test("portable checks remain available on both execution hosts without a Linux p
       extended.suites.some((suite) => suite.id === "client-workshop-host"),
       platform === "darwin",
     );
+  }
+});
+
+test("the Intel handoff remains independently runnable outside the combined local plan", () => {
+  const id = "client-native-compatibility";
+  const local = createPlan({ platform: "darwin" });
+  assert.ok(local.deferredSuiteIds.includes(id));
+  const explicit = createPlan({ suite: [id], platform: "darwin" });
+  assert.deepEqual(
+    explicit.suites.map((suite) => suite.id),
+    [id],
+  );
+  assert.equal(
+    suiteEnvironment(explicit.suites[0], root, {})
+      .SITUATE_ONBOARDING_HANDOFF_ONLY,
+    "1",
+  );
+  for (const mode of ["verify", "release"]) {
+    const plan = planPaths(["client/app/src/App.vue"], { mode });
+    for (const [lane, suite] of [
+      ["macos-native", "client-native"],
+      ["macos-compatibility", id],
+    ])
+      assert.ok(
+        plan.lanes.find(({ id }) => id === lane)?.suites.includes(suite),
+      );
   }
 });
 

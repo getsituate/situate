@@ -165,7 +165,11 @@ test("supported selection separates diagnostics from unavailable native hosts", 
         ? ["dev-tui-unit", "dev-tui-format", "dev-tui-clippy"]
         : []),
     ];
-    const expected = [...new Set([...diagnostics, ...unavailable])]
+    const localOnly =
+      platform === "darwin" ? ["client-native-compatibility"] : [];
+    const expected = [
+      ...new Set([...diagnostics, ...unavailable, ...localOnly]),
+    ]
       .filter((id) => inventory.some((suite) => suite.id === id))
       .sort();
     assert.equal(plan.scope, "supported");
@@ -173,7 +177,10 @@ test("supported selection separates diagnostics from unavailable native hosts", 
     assert.deepEqual([...plan.deferredSuiteIds].sort(), expected, platform);
     assert.deepEqual(
       plan.suites,
-      extended.suites.filter((suite) => !diagnostics.includes(suite.id)),
+      extended.suites.filter(
+        (suite) =>
+          !diagnostics.includes(suite.id) && !localOnly.includes(suite.id),
+      ),
     );
     assert.deepEqual(
       extended.suites.map((suite) => suite.id).sort(),
@@ -1518,6 +1525,18 @@ test("only single-slot native builds receive the bounded compiler allocation", (
   assert.equal(native.VITEST_MAX_WORKERS, "1");
   assert.equal(native.RUST_TEST_THREADS, "1");
   assert.equal(native.SITUATE_TOOL_BUILD_SLOTS, "1");
+  for (const id of ["client-core-macos", "client-host", "client-host-clippy"]) {
+    const suite = { id, command: "cargo" };
+    const env = suiteEnvironment(suite, root, environment, 3);
+    assert.equal(env.CARGO_BUILD_JOBS, "2");
+    assert.equal(env.RUST_TEST_THREADS, "1");
+    assert.equal(suiteEnvironment(suite, root, {}, 3).CARGO_BUILD_JOBS, "1");
+  }
+  const portable = { id: "client-core", command: "cargo" };
+  assert.equal(
+    suiteEnvironment(portable, root, environment, 3).CARGO_BUILD_JOBS,
+    "1",
+  );
   for (const kind of ["browser", "unit", "integration"])
     assert.equal(
       suiteEnvironment({ kind }, root, environment, 3).CARGO_BUILD_JOBS,
@@ -1650,6 +1669,42 @@ test(
     assert.ok(report.durationMs >= report.setupDurationMs);
   },
 );
+
+test("only fixture journeys in one serial plan share a frontend build", async () => {
+  const suites = createPlan({
+    platform: "darwin",
+    suite: [
+      "client-native",
+      "client-agent-e2e",
+      "client-onboarding-e2e",
+      "client-plugins-e2e",
+    ],
+  }).suites;
+  async function run(selected) {
+    const tokens = new Set();
+    const result = await runPlan(
+      { profile: "supported", suites: selected },
+      {
+        prepare: async () => ({ release() {} }),
+        execute: async ({ id, args }) => {
+          if (id === "client-native" || selected.length === 1)
+            assert.ok(!args.includes("--frontend-run"));
+          else {
+            assert.equal(args.at(-2), "--frontend-run");
+            tokens.add(args.at(-1));
+          }
+          return { status: "passed", exitCode: 0 };
+        },
+      },
+    );
+    assert.equal(result.status, "passed");
+    assert.equal(tokens.size, selected.length === 1 ? 0 : 1);
+    return [...tokens][0];
+  }
+  assert.notEqual(await run(suites), await run(suites));
+  await run(suites.slice(-1));
+  assert.ok(suites.every(({ args }) => !args.includes("--frontend-run")));
+});
 
 test("parallel Vue suites divide the host worker budget without changing other suite environments", async () => {
   for (const { parallelism, jobs, expected } of [

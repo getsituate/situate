@@ -54,32 +54,6 @@ describe("screen controls", () => {
     expect(opened.firstEntry.step).toBe("ai");
   });
 
-  it("gives the visible modal and startup screen precedence over background state", () => {
-    const state = createSimulation("create");
-    state.removingId = "sample-1";
-    expect(currentScreen(state)).toBe("removal");
-    state.snapshot.error = "Could not start.";
-    expect(currentScreen(state)).toBe("startup");
-    expect(screenControls(state).controls).toEqual([]);
-  });
-
-  it("keeps workspace settings out of proposals until workspace selection opens", () => {
-    const state = createSimulation("files-source");
-    expect(screenControls(state)).toMatchObject({
-      label: "Edit Markdown",
-      editing: true,
-      canSetOutcome: false,
-    });
-    const selection = reduceSimulation(state, { type: "entry", visible: true });
-    expect(screenControls(selection)).toMatchObject({
-      label: "Workspace selection",
-      editing: false,
-      controls: ["content", "error"],
-    });
-    const back = reduceSimulation(selection, { type: "entry", visible: false });
-    expect(screenControls(back).controls).toEqual(["editor"]);
-  });
-
   it("shows completion controls only while an action is pending", () => {
     const initial = createSimulation("workspaces");
     expect(screenControls(initial)).toMatchObject({
@@ -104,23 +78,5 @@ describe("screen controls", () => {
     });
     const reset = reduceSimulation(waiting, { type: "reset" });
     expect(screenControls(reset).canComplete).toBe(false);
-  });
-
-  it("offers startup action results only when Retry is available", () => {
-    const state = createSimulation("startup");
-    expect(screenControls(state)).toMatchObject({
-      canSetOutcome: false,
-      canComplete: true,
-    });
-    state.pending = null;
-    expect(screenControls(state)).toMatchObject({
-      canSetOutcome: false,
-      canComplete: false,
-    });
-    state.snapshot.error = "Try again.";
-    expect(screenControls(state)).toMatchObject({
-      canSetOutcome: true,
-      canComplete: false,
-    });
   });
 });

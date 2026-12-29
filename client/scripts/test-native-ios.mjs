@@ -7,15 +7,10 @@ import {
 } from "node:crypto";
 import { createServer } from "node:http";
 import {
-  closeSync,
-  constants,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -55,7 +50,9 @@ import {
   verifyInstalledApp,
 } from "./native-ios-lease.mjs";
 
-export { BUNDLE };
+import { frontendDigest, regularBytes } from "./native-smoke-files.mjs";
+
+export { BUNDLE, regularBytes };
 const SMOKE_IDENTITY = Object.freeze({
   identifier: BUNDLE,
   productName: "Situate Smoke",
@@ -76,19 +73,6 @@ export function validateSimulator(id) {
   if (typeof id !== "string" || !UUID.test(id))
     fail("An explicit simulator UUID is required.");
   return id.toUpperCase();
-}
-export function regularBytes(path, limit = 1048576) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > limit || stat.nlink !== 1)
-      fail("Unsafe smoke input file.");
-    const bytes = readFileSync(fd);
-    if (bytes.length > limit) fail("Smoke input exceeds its size limit.");
-    return bytes;
-  } finally {
-    closeSync(fd);
-  }
 }
 
 const CONTAINERS = `import json,os,pathlib,plistlib,stat,sys
@@ -1129,7 +1113,7 @@ export function firstBackgroundDue({ due, followingDue }, homeAt) {
 }
 
 export async function enterBackground(
-  { apple, container, launchId },
+  { apple, container, launchId, simulatorId, execute },
   phase,
   signal,
   setStage,
@@ -1143,13 +1127,30 @@ export async function enterBackground(
     return value;
   };
   const previous = generation();
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (const action of ["home", "home", "settings"]) {
     signal.throwIfAborted();
-    setStage(`${phase}-home`);
-    await apple.pressHome(signal);
+    setStage(`${phase}-${action}`);
+    if (action === "home") {
+      await apple.pressHome(signal);
+    } else {
+      // Home can be acknowledged without switching apps. Bring Settings
+      // forward without terminating either process or changing any settings.
+      await execute(
+        "/usr/bin/xcrun",
+        [
+          "simctl",
+          "launch",
+          validateSimulator(simulatorId),
+          "com.apple.Preferences",
+        ],
+        { env: simulatorEnvironment(), signal, capture: true },
+      );
+    }
     setStage(`${phase}-wait-background`);
-    for (let poll = 0; poll <= 20; poll++) {
-      if (poll) await pause(100, undefined, { signal });
+    // Reserve most of the six-second polling budget for a cold Settings launch.
+    const waitMs = action === "home" ? 1000 : 4000;
+    for (let elapsed = 0; elapsed <= waitMs; elapsed += 100) {
+      if (elapsed) await pause(100, undefined, { signal });
       const current = generation();
       if (current && current !== previous) return;
     }
@@ -1176,7 +1177,7 @@ async function backgroundActivity(
     AbortSignal.timeout(60000),
   ]);
   await enterBackground(
-    { apple, container, launchId },
+    { apple, container, launchId, simulatorId, execute },
     "schedule",
     transitionDeadline,
     setStage,
@@ -1207,7 +1208,7 @@ async function backgroundShell(
   )
     await delay(50, undefined, { signal: waitSignal });
   await enterBackground(
-    { apple, container, launchId },
+    { apple, container, launchId, simulatorId, execute },
     "shell",
     waitSignal,
     setStage,
@@ -1483,10 +1484,47 @@ export function smokeFrontendBuildArgs(paths) {
   ];
 }
 
+export async function prepareSmokeFrontend(
+  paths,
+  options,
+  execute,
+  receipt,
+  duo,
+) {
+  const dist = join(paths.app, "dist");
+  async function cleanRevision() {
+    const status = await execute(
+      "git",
+      ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"],
+      options,
+    );
+    return status.startsWith("# branch.oid ") && !/^[^#]/m.test(status)
+      ? status
+      : null;
+  }
+  function fingerprint(revision) {
+    if (!revision) return null;
+    assertLocalPath(paths.root, dist);
+    if (!existsSync(dist)) return null;
+    return frontendDigest(dist, revision);
+  }
+  const revision = receipt && (await cleanRevision());
+  if (revision && duo && existsSync(receipt)) {
+    const expected = regularBytes(receipt, 64).toString();
+    if (expected === fingerprint(revision)) return;
+  }
+  await execute("npm", smokeFrontendBuildArgs(paths), options);
+  if (revision && !duo && revision === (await cleanRevision())) {
+    const digest = fingerprint(revision);
+    if (digest) writeFileSync(receipt, digest, { flag: "wx", mode: 0o600 });
+  }
+}
+
 export function smokeSessionArgs(
   paths,
   shellPreview = false,
   shellWorker = false,
+  duo = false,
 ) {
   const shell = shellWorker
     ? ",ios-shell-worker-preview"
@@ -1506,7 +1544,9 @@ export function smokeSessionArgs(
     "--config",
     JSON.stringify({
       ...SMOKE_IDENTITY,
-      ...(shellWorker && { bundle: { iOS: { minimumSystemVersion: "26.0" } } }),
+      ...((shellWorker || duo) && {
+        bundle: { iOS: { minimumSystemVersion: "26.0" } },
+      }),
       build: { beforeDevCommand: "", devUrl: null, beforeBuildCommand: "" },
     }),
   ];
@@ -1560,7 +1600,13 @@ export function smokeProjectSpec(source, paths, shellKit, shellWorker = false) {
     '$1"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES',
   );
 }
-export async function buildSmokeApp(apple, simulatorId, products, onTiming) {
+export async function buildSmokeApp(
+  apple,
+  simulatorId,
+  products,
+  onTiming,
+  duo = false,
+) {
   const selected = requireSimulator(
     await apple.call("list_sims", { enabled: true }),
     simulatorId,
@@ -1578,6 +1624,9 @@ export async function buildSmokeApp(apple, simulatorId, products, onTiming) {
         "AD_HOC_CODE_SIGNING_ALLOWED=YES",
         "CODE_SIGN_STYLE=Manual",
         "DEVELOPMENT_TEAM=",
+        "CARGO_PROFILE_DEV_DEBUG=0",
+        // Match the worker's deployment target so Cargo can reuse native dependencies.
+        ...(duo ? ["IPHONEOS_DEPLOYMENT_TARGET=26.0"] : []),
         `CONFIGURATION_BUILD_DIR=${products}`,
       ],
     }),
@@ -1898,12 +1947,15 @@ export async function nativeIos(
         execute(process.execPath, smokeInitArgs(paths), appOptions),
       );
     await measure("frontend-build", () =>
-      execute("npm", smokeFrontendBuildArgs(paths), {
-        cwd: paths.root,
-        env,
-        signal,
-        capture: true,
-      }),
+      prepareSmokeFrontend(
+        paths,
+        { cwd: paths.root, env, signal, capture: true },
+        execute,
+        shellWorker || duo
+          ? process.env.SITUATE_IOS_FRONTEND_RECEIPT
+          : undefined,
+        duo,
+      ),
     );
     supervisor = createHash("sha256")
       .update(
@@ -1934,7 +1986,7 @@ export async function nativeIos(
       : "";
     session = runChild(
       process.execPath,
-      smokeSessionArgs(paths, !!shellKit, shellWorker),
+      smokeSessionArgs(paths, !!shellKit, shellWorker, duo),
       {
         cwd: paths.app,
         env,
@@ -1972,7 +2024,13 @@ export async function nativeIos(
     // Reserve a fresh output directory so only this build's bundle can be installed.
     controllerStage = "build-app";
     products = mkdtempSync(join(paths.output, "native-smoke-products-"));
-    const appPath = await buildSmokeApp(apple, simulatorId, products, onTiming);
+    const appPath = await buildSmokeApp(
+      apple,
+      simulatorId,
+      products,
+      onTiming,
+      duo,
+    );
     assertLocalPath(paths.root, appPath);
     if (!existsSync(appPath) || !lstatSync(appPath).isDirectory())
       fail("The iOS smoke bundle is missing from the reserved build output.");

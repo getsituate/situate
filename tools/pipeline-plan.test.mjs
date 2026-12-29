@@ -105,6 +105,7 @@ test("Verify selects the iOS Simulator for shared and iOS build inputs only", ()
     "client/scripts/build-ios-shell-preview.sh",
     "client/scripts/ios-shell-worker-project.mjs",
     "client/scripts/native-ios-lease.mjs",
+    "client/scripts/native-smoke-files.mjs",
     "client/scripts/plugin-api.mjs",
     "client/scripts/test-native-ios.mjs",
     "tools/ios-build-tools.sh",
@@ -132,6 +133,85 @@ test("Verify selects the iOS Simulator for shared and iOS build inputs only", ()
   ]) {
     assert.equal(planPaths([path]).iosSimulator, false, path);
   }
+});
+
+test("isolated frontend tests select their consumers, not desktop or simulator builds", () => {
+  const cases = [
+    ["client/app/src/save-text.test.ts", ["client-vue", "client-types"]],
+    [
+      "client/app/vitest.config.ts",
+      ["client-vue", "client-types", "runner-unit"],
+    ],
+    [
+      "client/app/src/test-setup.ts",
+      ["client-vue", "client-types", "client-scripts-unit"],
+    ],
+    [
+      "client/app/src/plugins/executor-boundary.test.ts",
+      ["client-executor-integration", "client-types"],
+    ],
+    [
+      "client/app/tests/browser/chat-scroll.spec.ts",
+      [
+        "client-browser-chromium",
+        "client-browser-webkit-smoke",
+        "client-visual",
+        "client-scripts-unit",
+        "client-types",
+      ],
+    ],
+    [
+      "client/app/tests/visual/baselines/mobile/chat-390x844-en-US.png",
+      ["client-visual"],
+    ],
+  ];
+  for (const [file, expected] of cases) {
+    const plan = planPaths([file]);
+    assert.equal(plan.appImpact, false, file);
+    assert.equal(plan.iosSimulator, false, file);
+    const ids = suites(plan);
+    assert.ok(ids.includes("root-secrets") && ids.includes("root-format"));
+    assert.deepEqual(
+      ids.filter((id) => !id.startsWith("root-")).sort(),
+      expected.toSorted(),
+      file,
+    );
+    assert.equal(planPaths([file], { mode: "release" }).appImpact, false);
+  }
+  for (const file of [
+    "client/app/tests/browser/auth-callback.spec.ts",
+    "client/app/playwright.config.ts",
+  ]) {
+    const plan = planPaths([file]);
+    assert.ok(suites(plan).includes("client-browser-msedge"));
+    assert.ok(!suites(plan).includes("client-host"));
+  }
+  for (const file of [
+    "client/app/src/save-text.ts",
+    "client/app/src-tauri/tests/support/mobile-smoke.js",
+    "client/app/src/App.vue",
+  ]) {
+    const mixed = planPaths([...cases.map(([path]) => path), file]);
+    assert.equal(mixed.appImpact, true, file);
+    assert.equal(mixed.iosSimulator, true, file);
+    for (const id of suites(planPaths([file])))
+      assert.ok(suites(mixed).includes(id), id);
+  }
+});
+
+test("the simulator controller tests run in tooling without starting a simulator", () => {
+  const file = "client/scripts/test-native-ios.test.mjs";
+  const plan = planPaths([file]);
+  assert.equal(plan.iosSimulator, false);
+  assert.equal(plan.appImpact, false);
+  const owners = testPlan({ platform: "linux" }).suites.filter((suite) =>
+    suite.args.includes(file),
+  );
+  assert.deepEqual(
+    owners.map(({ id }) => id),
+    ["client-scripts-integration"],
+  );
+  assert.ok(suites(plan).includes(owners[0].id));
 });
 
 test("admin changes verify the portal and backend image without releasing a desktop app", () => {

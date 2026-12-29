@@ -109,6 +109,11 @@ node() {
     tools/npm-ci.mjs) ;;
     tools/run-coordinated.mjs) echo kit ;;
     client/scripts/test-native-ios.mjs)
+      if [[ $RUNNER_ENVIRONMENT == github-hosted ]]; then
+        [[ $SITUATE_IOS_FRONTEND_RECEIPT == "$ios_tools/frontend.sha256" ]] || return 8
+      else
+        [[ -z \${SITUATE_IOS_FRONTEND_RECEIPT:-} ]] || return 8
+      fi
       echo "$@" >> calls
       if [[ "$*" == *--duo* ]]; then
         command -v duoctl >/dev/null
@@ -752,6 +757,10 @@ test("Verify runs selected ARM64 lanes on one runner with independent step resul
     assert.equal(
       execution.includes("CARGO_PROFILE_TEST_DEBUG: line-tables-only"),
       id === "macos-code",
+    );
+    assert.equal(
+      execution.includes('SITUATE_TOOL_BUILD_SLOTS: "1"'),
+      id === "macos-code" || id === "macos-native",
     );
     assert.doesNotMatch(execution, /continue-on-error/);
   }

@@ -38,6 +38,7 @@ import {
   smokeCoordinationEnvironment,
   smokeInitArgs,
   smokeFrontendBuildArgs,
+  prepareSmokeFrontend,
   smokeSessionArgs,
   smokeProjectSpec,
   smokeTimeoutMs,
@@ -63,6 +64,44 @@ test("the native frontend build enables only the smoke IPC trace configuration",
     "--config",
     join(root, "scripts/native-ios-trace-vite.config.mjs"),
   ]);
+});
+
+test("only the second journey can reuse an unchanged smoke frontend from this verification", async (t) => {
+  const root = directory(t);
+  const paths = { root, app: join(root, "app") };
+  const assets = join(paths.app, "dist/assets");
+  mkdirSync(assets, { recursive: true });
+  const script = join(assets, "app.js");
+  const receipt = join(root, "frontend.sha256");
+  let status = "# branch.oid abc123\n# branch.head (detached)";
+  let builds = 0;
+  const execute = async (command) => {
+    if (command === "git") return status;
+    assert.equal(command, "npm");
+    builds++;
+    writeFileSync(join(paths.app, "dist/index.html"), "<html></html>");
+    writeFileSync(script, "traced");
+  };
+  const prepare = (duo, file = receipt) =>
+    prepareSmokeFrontend(paths, {}, execute, file, duo);
+
+  await prepare(false);
+  await prepare(true);
+  assert.equal(builds, 1);
+  await prepare(true, join(root, "another-verification"));
+  assert.equal(builds, 2);
+  writeFileSync(script, "edited");
+  await prepare(true);
+  assert.equal(builds, 3);
+  rmSync(join(paths.app, "dist/index.html"));
+  await prepare(true);
+  assert.equal(builds, 4);
+  status += "\n? app/new-input.ts";
+  await prepare(true);
+  assert.equal(builds, 5);
+  status = "# branch.oid abc123\n# branch.head (detached)";
+  symlinkSync(script, join(assets, "link.js"));
+  await assert.rejects(prepare(true), /Unsafe frontend build output/);
 });
 
 function directory(t) {
@@ -241,6 +280,17 @@ test("the guarded smoke session serves bundled assets rather than proxying a dev
   assert.ok(args.includes("--no-dev-server"));
   const config = JSON.parse(args[args.indexOf("--config") + 1]);
   assert.equal(config.identifier, BUNDLE);
+  const duo = smokeSessionArgs(
+    { cli: "/synthetic/tauri.js" },
+    false,
+    false,
+    true,
+  );
+  assert.equal(
+    duo[duo.indexOf("--features") + 1],
+    "native-smoke,custom-protocol",
+  );
+  assert.equal(JSON.parse(duo.at(-1)).bundle.iOS.minimumSystemVersion, "26.0");
   assert.deepEqual(config.build, {
     beforeDevCommand: "",
     devUrl: null,
@@ -403,7 +453,10 @@ test("the simulator builds into the reserved products directory, booting only if
       },
     },
   });
-  for (const state of ["Shutdown", "Booted"]) {
+  for (const [state, duo] of [
+    ["Shutdown", false],
+    ["Booted", true],
+  ]) {
     const calls = [];
     const timing = [];
     const app = await buildSmokeApp(
@@ -416,6 +469,7 @@ test("the simulator builds into the reserved products directory, booting only if
       simulatorId,
       products,
       (event) => timing.push(event),
+      duo,
     );
     assert.equal(app, join(products, "Situate Smoke.app"));
     assert.deepEqual(
@@ -444,6 +498,8 @@ test("the simulator builds into the reserved products directory, booting only if
       "AD_HOC_CODE_SIGNING_ALLOWED=YES",
       "CODE_SIGN_STYLE=Manual",
       "DEVELOPMENT_TEAM=",
+      "CARGO_PROFILE_DEV_DEBUG=0",
+      ...(duo ? ["IPHONEOS_DEPLOYMENT_TARGET=26.0"] : []),
       `CONFIGURATION_BUILD_DIR=${products}`,
     ]);
   }
@@ -2221,28 +2277,85 @@ test("an acknowledged Home action needs a fresh notification from this launch", 
   ]);
 });
 
+test("when Home has no effect, switching to Settings still requires a fresh UIKit notification", async (t) => {
+  const container = directory(t);
+  const launchId = randomUUID();
+  const marker = join(container, `.native-ios-smoke-background-${launchId}`);
+  writeFileSync(marker, randomUUID());
+  const simulatorId = randomUUID().toUpperCase();
+  const signal = new AbortController().signal;
+  const actions = [];
+  let waited = 0;
+  await enterBackground(
+    {
+      container,
+      launchId,
+      simulatorId,
+      apple: { pressHome: async () => actions.push("home") },
+      async execute(command, args, options) {
+        assert.equal(command, "/usr/bin/xcrun");
+        assert.deepEqual(args, [
+          "simctl",
+          "launch",
+          simulatorId,
+          "com.apple.Preferences",
+        ]);
+        assert.equal(options.signal, signal);
+        assert.equal(options.capture, true);
+        assert.ok(
+          !Object.keys(options.env).some((key) =>
+            key.startsWith("SIMCTL_CHILD_"),
+          ),
+        );
+        actions.push("settings");
+      },
+    },
+    "schedule",
+    signal,
+    () => {},
+    async (ms) => {
+      if (actions.at(-1) !== "settings") return;
+      waited += ms;
+      if (waited === 2500) writeFileSync(marker, randomUUID());
+    },
+  );
+  assert.deepEqual(actions, ["home", "home", "settings"]);
+  assert.equal(waited, 2500);
+});
+
 test("missing background notifications stop the transition after bounded retries", async (t) => {
   const container = directory(t);
   writeFileSync(
     join(container, `.native-ios-smoke-background-${randomUUID()}`),
     randomUUID(),
   );
-  let presses = 0;
+  const actions = [];
+  const stages = [];
+  let waited = 0;
   await assert.rejects(
     enterBackground(
       {
         container,
         launchId: randomUUID(),
-        apple: { pressHome: async () => ++presses },
+        simulatorId: randomUUID(),
+        apple: { pressHome: async () => actions.push("home") },
+        execute: async () => actions.push("settings"),
       },
       "shell",
       new AbortController().signal,
-      () => {},
-      async () => {},
+      (stage) => stages.push(stage),
+      async (ms) => {
+        waited += ms;
+      },
     ),
     /did not confirm entering the background/,
   );
-  assert.equal(presses, 3);
+  assert.deepEqual(actions, ["home", "home", "settings"]);
+  assert.deepEqual(stages.slice(-2), [
+    "shell-settings",
+    "shell-wait-background",
+  ]);
+  assert.equal(waited, 6000);
 });
 
 test("a slow Home action uses the first occurrence after backgrounding", () => {

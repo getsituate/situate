@@ -4,6 +4,7 @@ use situate_core::{
     appearance::{self, Accent},
     workspaces::{self, SetupMove},
 };
+use std::time::Duration;
 
 const FAILED: &str = "native.workspace.move.failed";
 const RECOVERY: &str = "native.workspace.move.recovery";
@@ -152,12 +153,17 @@ pub(super) fn recover(app: &tauri::AppHandle, inner: &mut Inner) -> Result<(), S
     Ok(())
 }
 
-fn admit_setup_update<T>(
+fn admit_setup_update<T>(acquire: impl FnMut() -> Result<Option<T>, String>) -> Result<T, String> {
+    admit_setup_update_with_wait(acquire, std::thread::sleep)
+}
+
+fn admit_setup_update_with_wait<T>(
     mut acquire: impl FnMut() -> Result<Option<T>, String>,
+    mut wait: impl FnMut(Duration),
 ) -> Result<T, String> {
     for attempt in 0..100 {
         if attempt != 0 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            wait(Duration::from_millis(10));
         }
         if let Some(update) = acquire()? {
             return Ok(update);
@@ -190,7 +196,18 @@ fn setup_update_waits_only_for_readers_before_admission() {
 #[cfg(test)]
 #[test]
 fn setup_update_rejects_a_persistently_held_workspace() {
-    assert_eq!(admit_setup_update::<()>(|| Ok(None)).unwrap_err(), BUSY);
+    let mut attempts = 0;
+    let mut waits = Vec::new();
+    let result: Result<(), String> = admit_setup_update_with_wait(
+        || {
+            attempts += 1;
+            Ok(None)
+        },
+        |delay| waits.push(delay),
+    );
+    assert_eq!(result.unwrap_err(), BUSY);
+    assert_eq!(waits, [Duration::from_millis(10); 99]);
+    assert_eq!(attempts, 100);
 }
 
 #[tauri::command]
