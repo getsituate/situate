@@ -1696,14 +1696,11 @@ fn onboarding_flow(
 
 fn snapshot_onboarding(
     flow: Result<Option<OnboardingFlow>, String>,
-    mobile: bool,
 ) -> (bool, Option<OnboardingFlow>) {
-    let required = flow.as_ref().map_or(true, Option::is_some);
-    let visible = flow
-        .ok()
-        .flatten()
-        .filter(|flow| !mobile || *flow == OnboardingFlow::FirstDay);
-    (required, visible)
+    (
+        flow.as_ref().map_or(true, Option::is_some),
+        flow.ok().flatten(),
+    )
 }
 
 fn onboarding_incomplete(app: &tauri::AppHandle, location: &Location) -> Result<bool, String> {
@@ -1770,7 +1767,7 @@ pub async fn workspace_snapshot(
             inner.sessions.iter().find(|s| s.window == window.label())
         };
         let flow = current.map_or(Ok(None), |session| onboarding_flow(&app, &session.location));
-        let (onboarding, onboarding_flow) = snapshot_onboarding(flow, cfg!(mobile));
+        let (onboarding, onboarding_flow) = snapshot_onboarding(flow);
         #[cfg(all(feature = "native-smoke", desktop))]
         let onboarding_flow = onboarding_flow.filter(|flow| {
             *flow != OnboardingFlow::Legacy
@@ -3081,7 +3078,7 @@ mod scope_tests {
 
     #[cfg(any(desktop, target_os = "ios"))]
     #[test]
-    fn mobile_only_names_first_day_and_keeps_unfinished_beta_setup_required() {
+    fn unfinished_beta_setup_offers_replacement_without_changing_progress() {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().canonicalize().unwrap();
         let marker = root.join(".situate");
@@ -3089,7 +3086,7 @@ mod scope_tests {
         let scope = "ios-documents:Garden";
         let snapshot = || {
             let stored = stored_onboarding_flow(&root, scope).unwrap();
-            let (required, flow) = snapshot_onboarding(Ok(stored), true);
+            let (required, flow) = snapshot_onboarding(Ok(stored));
             (required, serde_json::to_value(flow).unwrap())
         };
         assert_eq!(snapshot(), (false, serde_json::Value::Null));
@@ -3100,7 +3097,7 @@ mod scope_tests {
         beta["record"]["description"] = serde_json::json!("Organize the garden");
         let progress = serde_json::to_vec(&beta).unwrap();
         std::fs::write(&native, &progress).unwrap();
-        assert_eq!(snapshot(), (true, serde_json::Value::Null));
+        assert_eq!(snapshot(), (true, serde_json::json!("legacy")));
         assert_eq!(std::fs::read(&native).unwrap(), progress);
         assert!(!marker.join("first-day.json").exists());
         beta["record"]["step"] = serde_json::json!("complete");
@@ -3116,7 +3113,7 @@ mod scope_tests {
         .unwrap();
         assert_eq!(snapshot(), (true, serde_json::json!("firstDay")));
         std::fs::write(first_day, "invalid").unwrap();
-        let (required, flow) = snapshot_onboarding(stored_onboarding_flow(&root, scope), true);
+        let (required, flow) = snapshot_onboarding(stored_onboarding_flow(&root, scope));
         assert!(required && flow.is_none());
     }
 

@@ -44,7 +44,7 @@
     }
     if (info.phase === "exercise") {
       await progress("onboarding-reopen");
-      await window.mobileOnboardingSmoke.entered(info.guidedWorkspace);
+      await window.mobileOnboardingSmoke.unfinished(info.guidedWorkspace);
       stage = "workspace-parent";
       const parent = await invoke("smoke_parent");
       stage = "workspace-create";

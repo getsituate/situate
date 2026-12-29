@@ -26,7 +26,6 @@ const clientTools = [
   "move",
   "open_conversation",
   "open_view",
-  "propose_working_method",
   "read",
   "read_conversation",
   "read_keyboard_shortcuts",

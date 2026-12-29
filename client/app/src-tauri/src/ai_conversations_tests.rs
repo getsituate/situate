@@ -585,9 +585,20 @@ fn workspace_context_remains_quoted_data_in_model_input() {
 }
 
 #[test]
-fn optional_instruction_sections_are_not_invented() {
-    let instructions = run_instructions("", None, vec![], vec![], "");
-    assert_eq!(instructions.len(), 1);
+fn ordinary_chat_identifies_the_working_method_even_before_creation() {
+    let base = include_str!("../../src/ai/workspace-chat-instructions.md").trim_end();
+    for method in ["", "Keep incoming notes in Inbox."] {
+        let instructions = run_instructions(method, None, vec![], vec![], "");
+        assert_eq!(instructions.len(), 1 + usize::from(!method.is_empty()));
+        let policy = instructions.last().unwrap()["content"].as_str().unwrap();
+        assert!(policy.starts_with(base));
+        assert!(policy.contains(".situate/working-method.md"));
+    }
+}
+
+#[test]
+fn setup_keeps_its_own_working_method_confirmation_flow() {
+    let instructions = run_instructions("", None, vec![], vec![], "Discuss the proposal.");
     assert_eq!(
         instructions[0]["content"],
         include_str!("../../src/ai/workspace-chat-instructions.md").trim_end()
