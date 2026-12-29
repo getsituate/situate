@@ -25,6 +25,8 @@ Situate is developed as a public, open-source project. Treat every tracked file,
 - Do not introduce instructions that switch repository content to another language. Conversation language may follow the user's preference.
 - For synchronization service emails, follow [ADR-0036](docs/architecture/09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc) for client support, plain text alternatives and Mailpit checks.
 
+Before drafting, establish what the reader needs to understand, decide or do. If a missing fact changes the answer, check the source or ask a focused question. Read the change in context: restore missing explanations and cut repetition that serves no purpose. Use `clear-technical-writing` for developer documentation.
+
 ## Privacy and security
 
 - Never commit credentials, tokens, private keys, customer data, raw interviews, personal correspondence, or confidential business records.

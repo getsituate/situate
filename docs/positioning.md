@@ -29,11 +29,11 @@ The primary promise is less manual coordination and support that fits the user's
 3. **Context:** Show which notes, tasks and documents the example uses. Identify any connections needed for email, calendar or other sources.
 4. **Trust:** Explain where files live, what the chosen AI provider receives and what people can inspect in the open-source code.
 
-For a first introduction:
+One possible introduction:
 
-> An AI organizer that adapts to you. Not the other way around.
+> Keep your notes. Build the tools you’re missing.
 >
-> Organize notes and tasks your way. Connect an AI provider to build a custom task list or draft a reply from your notes.
+> Situate is a free, open-source desktop app for your notes and tasks. Describe the tool you need and ask Situate to build it with AI.
 
 For a guide, lead with the task the reader wants to complete. For example, “Turn an email into a task” is more useful in a search result than a general introduction to Situate.
 
@@ -49,7 +49,7 @@ Users need understandable information about plugin access, generated-code risks,
 
 ## Trust claims and limits
 
-- The local app is free. AI features require configured access to a supported provider, which may charge for use. People can read and edit local notes without AI. Paid synchronization and managed AI are [planned services](product-concept.md#free-application-and-optional-services).
+- The local app is free. AI features require configured access to a supported provider, which may charge for use. People can still read and edit local notes if their AI provider is unavailable. Explain this when answering questions about access to files. Do not market Situate as an organizer for working without AI. Paid synchronization and managed AI are [planned services](product-concept.md#free-application-and-optional-services).
 - Public source code enables inspection; it does not prove that an independent security audit has occurred.
 - Original software and documentation use MIT; original artwork uses CC BY 4.0. Describe the [license scope and third-party exceptions](../LICENSING.md) accurately; free reuse does not imply official affiliation.
 - Encrypted synchronization does not establish end-to-end encryption or private AI processing. Describe each data flow separately.
@@ -59,7 +59,9 @@ Users need understandable information about plugin access, generated-code risks,
 
 ## Differentiation
 
-Show how a request can become a reusable tool. A one-time answer lists today’s open tasks. A [custom view](../client/app/src/user-guide/content/articles/build-your-first-plugin.adoc) lets someone return to their project notes tomorrow and see which tasks remain. Avoid claims that only Situate can do this.
+Choose the example that best explains the work saved. A conversation can be enough when someone has already made the decisions and needs to bring the answers together. A party host can ask for a reply using the meal counts in their notes and the schedule in a PDF.
+
+A [custom view](../client/app/src/user-guide/content/articles/build-your-first-plugin.adoc) makes sense when the work recurs and the person has a particular way of doing it. For example, someone who reviews projects every Friday might want overdue tasks grouped by client, with a link back to each project note. The tasks change each week; the review follows the same rules. Avoid claims that only Situate can do this.
 
 ## Avoid
 
