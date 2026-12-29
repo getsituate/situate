@@ -204,6 +204,18 @@ export function requireVolume(volume, id, role, owner) {
       true, `The protected production ${role} volume or its attachment changed.`);
 }
 
+function exactMembers(members, expected) {
+  return (
+    Array.isArray(members) &&
+    members.length === expected.length &&
+    expected.every((id) =>
+      members.some(
+        (member) => member?.type === "server" && member.server?.id === id,
+      ),
+    )
+  );
+}
+
 async function readProduction(api, { retiring, absentId, backendVolumeId }) {
   require(backendVolumeId === undefined ||
     (typeof backendVolumeId === "string" &&
@@ -304,20 +316,23 @@ async function readProduction(api, { retiring, absentId, backendVolumeId }) {
   const members = firewall.applied_to;
   const expected = [Number(host.serverId)];
   if (retiring) expected.push(Number(retiring.previous.serverId));
-  require(members?.length === expected.length &&
-    expected.every((id) =>
-      members.some(
-        (member) => member.type === "server" && member.server?.id === id,
-      ),
+  // Hetzner can still list a deleted server on the firewall for several minutes.
+  const pending =
+    absentId && exactMembers(members, [...expected, Number(absentId)]);
+  require(pending ||
+    exactMembers(
+      members,
+      expected,
     ), "The production firewall has unexpected live members.");
   await settled(api);
   return {
     host: { ...host, ...ids },
+    ...(pending && { firewallPending: true }),
     publisherPublic: key.public_key.split(/\s+/).slice(0, 2).join(" "),
   };
 }
 
-export function productionHandoff(api, previous) {
+export function productionHandoff(api, previous, { delay = sleep } = {}) {
   let staged;
   const { backendVolumeId } = previous;
   const ids = volumeIds(previous.volumeId, backendVolumeId);
@@ -501,15 +516,21 @@ export function productionHandoff(api, previous) {
       });
       await check(false);
       await api.deleteServer(previous.serverId);
-      const live = await readProduction(api, {
-        absentId: previous.serverId,
-        backendVolumeId,
-      });
-      require(isDeepStrictEqual(
-        live.host,
-        staged,
-      ), "The remaining host does not match the verified replacement.");
-      return { retired: true };
+      for (let attempt = 0; attempt < 21; attempt++) {
+        if (attempt) await delay(15_000);
+        const live = await readProduction(api, {
+          absentId: previous.serverId,
+          backendVolumeId,
+        });
+        require(isDeepStrictEqual(
+          live.host,
+          staged,
+        ), "The remaining host does not match the verified replacement.");
+        if (!live.firewallPending) return { retired: true };
+      }
+      throw new Error(
+        "The production firewall still lists the deleted predecessor.",
+      );
     },
     async verify(candidate) {
       requireStaged(candidate);
