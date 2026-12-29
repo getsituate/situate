@@ -58,6 +58,8 @@ fn long_wide_history_round_trips_and_stages_only_new_objects() {
     }
     .message(&"x".repeat(1800))
     .unwrap();
+    let odb = repo.odb().unwrap();
+    let memory = odb.add_new_mempack_backend(100).unwrap();
     for _ in 0..9000 {
         let id = repo
             .commit(None, &author, &author, &message, &empty, &[&parent])
@@ -95,6 +97,15 @@ fn long_wide_history_round_trips_and_stages_only_new_objects() {
         if i == 997 {
             base.active = id;
         }
+    }
+    {
+        use std::io::Write;
+        let mut pack = git2::Buf::new();
+        memory.dump(repo, &mut pack).unwrap();
+        memory.reset().unwrap();
+        let mut writer = odb.packwriter().unwrap();
+        writer.write_all(&pack).unwrap();
+        writer.commit().unwrap();
     }
     repo.reference(ACTIVE_REF, parent.id(), true, "").unwrap();
     fs::write(workspace.path().join("changing.md"), b"0").unwrap();

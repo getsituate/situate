@@ -28,6 +28,7 @@ const scripts = [
   "document-source-fixtures.mjs",
   "test-agent-e2e.mjs",
   "native-smoke-runtime.mjs",
+  "native-smoke-files.mjs",
   "native-smoke-phase.mjs",
   "native-smoke-upgrade.mjs",
   "qualification-accessibility.mjs",

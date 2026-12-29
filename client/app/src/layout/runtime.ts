@@ -2,6 +2,7 @@ import { t } from "@situate/localization";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   defineAsyncComponent,
+  effectScope,
   shallowReactive,
   shallowRef,
   watchEffect,
@@ -139,7 +140,9 @@ function createWorkspaceUi(workspaceId: string) {
   let previous = new Set<string>();
   const abandoned = new Set<string>();
   const dictationDetours = new Set<string>();
-  const stopChats = watchEffect(() => {
+  const chatEffects = effectScope(true);
+  chatEffects.run(() => watchEffect(syncChats));
+  function syncChats() {
     const { conversations, deletedConversationIds } = inventory.state;
     session.forgetConversations(deletedConversationIds);
     const durable = new Set(conversations.map((item) => item.id));
@@ -224,7 +227,7 @@ function createWorkspaceUi(workspaceId: string) {
         return { kind: "conversation", conversationId: target.conversationId };
       return discarded.has(target.conversationId) ? { kind: "empty" } : target;
     });
-  });
+  }
   const pluginRuntime = shallowRef<PluginRuntime>();
   let inventoryTimer: ReturnType<typeof setInterval> | undefined;
   let stopPluginLayout: (() => void) | undefined;
@@ -309,7 +312,7 @@ function createWorkspaceUi(workspaceId: string) {
       shortcuts.stop();
       if (inventoryTimer) clearInterval(inventoryTimer);
       stopPluginLayout?.();
-      stopChats();
+      chatEffects.stop();
       void plugins
         ?.then((runtime) => runtime?.dispose())
         .catch(() => undefined);

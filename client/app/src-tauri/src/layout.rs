@@ -1,11 +1,17 @@
 use serde_json::Value;
 use situate_core::layout_storage::{Incarnations, LayoutStorage, Snapshot};
+use std::time::Duration;
 use tauri::Manager;
 
 use crate::workspaces::with_open_storage_without_sync_write;
 
-fn retry_layout_admission<T>(
+fn retry_layout_admission<T>(operation: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    retry_layout_admission_with_wait(operation, std::thread::sleep)
+}
+
+fn retry_layout_admission_with_wait<T>(
     mut operation: impl FnMut() -> Result<T, String>,
+    mut wait: impl FnMut(Duration),
 ) -> Result<T, String> {
     let mut result = operation();
     for _ in 0..99 {
@@ -13,7 +19,7 @@ fn retry_layout_admission<T>(
             break;
         }
         // Busy is returned before mutation; conflict and uncertain-write errors are never replayed.
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        wait(Duration::from_millis(10));
         result = operation();
     }
     result
@@ -176,11 +182,16 @@ mod tests {
     #[test]
     fn permanent_contention_has_a_finite_admission_budget() {
         let mut attempts = 0;
-        let result: Result<(), String> = retry_layout_admission(|| {
-            attempts += 1;
-            Err("native.layout.storage.busy".into())
-        });
+        let mut waits = Vec::new();
+        let result: Result<(), String> = retry_layout_admission_with_wait(
+            || {
+                attempts += 1;
+                Err("native.layout.storage.busy".into())
+            },
+            |delay| waits.push(delay),
+        );
         assert_eq!(result.unwrap_err(), "native.layout.storage.busy");
+        assert_eq!(waits, [Duration::from_millis(10); 99]);
         assert_eq!(attempts, 100);
     }
 }

@@ -11,7 +11,7 @@ import {
   writeFileSync,
   unlinkSync,
 } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism, tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -23,6 +23,7 @@ import { compilerCacheEnvironment } from "./compiler-cache.mjs";
 import {
   supportedSuiteEnabled,
   suiteAvailable,
+  suiteHost,
   windowsNativeSuites,
 } from "./test-scope.mjs";
 import {
@@ -30,6 +31,7 @@ import {
   QUICK_EXECUTION_MS,
   isFeedbackSuite,
   workerBudget,
+  chromiumWorkerBudget,
   nativeCompilerBudget,
   needsBuildLease,
 } from "./test-budget.mjs";
@@ -220,9 +222,12 @@ export function suiteInventory(files, host = process.platform) {
   };
   const matching = (pattern) => files.filter((file) => pattern.test(file));
   const executorBoundary = "client/app/src/plugins/executor-boundary.test.ts";
+  const scriptIntegration = (file) =>
+    file.endsWith(".integration.test.mjs") ||
+    file === "client/scripts/test-native-ios.test.mjs";
   const platformOnly = (file) =>
     /^tools\/bootstrap-mobile\.test\.mjs$/.test(file) ||
-    /^client\/scripts\/(?:ios-xcode(?:\.integration)?|test-native-ios|native-ios-(?:ipc-trace|lease)|generate-mobile-permissions)\.test\.mjs$/.test(
+    /^client\/scripts\/(?:ios-xcode(?:\.integration)?|native-ios-(?:ipc-trace|lease)|generate-mobile-permissions)\.test\.mjs$/.test(
       file,
     );
   for (const [id, project, pattern] of [
@@ -391,8 +396,11 @@ export function suiteInventory(files, host = process.platform) {
     "client-scripts-unit",
     "client",
     "unit",
-    matching(/^client\/scripts\/[^/]+(?<!\.integration)\.test\.mjs$/).filter(
-      (file) => !platformOnly(file) && !guideTests.includes(file),
+    matching(/^client\/scripts\/[^/]+\.test\.mjs$/).filter(
+      (file) =>
+        !platformOnly(file) &&
+        !scriptIntegration(file) &&
+        !guideTests.includes(file),
     ),
   );
   nodeTests("client-user-guide", "client", "unit", guideTests);
@@ -400,8 +408,8 @@ export function suiteInventory(files, host = process.platform) {
     "client-scripts-integration",
     "client",
     "integration",
-    matching(/^client\/scripts\/[^/]+\.integration\.test\.mjs$/).filter(
-      (file) => !platformOnly(file),
+    matching(/^client\/scripts\/[^/]+\.test\.mjs$/).filter(
+      (file) => !platformOnly(file) && scriptIntegration(file),
     ),
   );
   add(
@@ -1102,8 +1110,16 @@ export function createPlan(
         ...suite,
         reasons: suiteSelectionReasons(suite, files),
       }));
+  // On one host the full smoke journey already creates and reopens the workspace.
+  // CI requests each suite explicitly on its own architecture.
+  const includesHandoff =
+    !explicit.length &&
+    !extended &&
+    process.env.SITUATE_PROCESS_CONNECTION_ONLY !== "1" &&
+    suites.some((suite) => suite.id === "client-native");
   const enabled = (suite) =>
     suiteAvailable(suite, platform) &&
+    !(includesHandoff && suite.id === "client-native-compatibility") &&
     (explicit.length
       ? explicit.includes(suite.id)
       : extended || coverage || supportedSuiteEnabled(suite));
@@ -1151,7 +1167,10 @@ export function suiteEnvironment(
     (suite.command === "cargo" || suite.id === "root-rust");
   const workers = String(workerBudget(parallelism));
   const compilerWorkers =
-    suite.kind === "native"
+    suite.kind === "native" ||
+    (suite.command === "cargo" &&
+      suiteHost(suite) === "macos" &&
+      suite.kind !== "coverage")
       ? String(
           nativeCompilerBudget(
             parallelism,
@@ -1311,7 +1330,14 @@ export function executeSuite(
         ? [
             ...suite.args,
             "--workers",
-            String(workerBudget(availableParallelism())),
+            String(
+              suite.id === "client-browser-chromium"
+                ? chromiumWorkerBudget(
+                    availableParallelism(),
+                    env.SITUATE_TOOL_BUILD_SLOTS === "1" ? 1 : undefined,
+                  )
+                : workerBudget(availableParallelism()),
+            ),
           ]
         : suite.args;
     const child = spawn(
@@ -1787,6 +1813,15 @@ async function runHostPlan(
     ? jobs
     : 1;
   const started = performance.now();
+  const journeys = plan.suites.filter((suite) =>
+    [
+      "client-agent-e2e",
+      "client-onboarding-e2e",
+      "client-plugins-e2e",
+    ].includes(suite.id),
+  );
+  const frontendRun =
+    concurrency === 1 && journeys.length > 1 ? randomUUID() : null;
   const results = new Array(plan.suites.length);
   const dependencyFailures = new Map();
   const prepared = new Map();
@@ -1815,7 +1850,11 @@ async function runHostPlan(
   }
   const setupDurationMs = Math.round(performance.now() - setupStarted);
   const run = async (index) => {
-    const suite = plan.suites[index];
+    const entry = plan.suites[index];
+    const suite =
+      frontendRun && journeys.includes(entry)
+        ? { ...entry, args: [...entry.args, "--frontend-run", frontendRun] }
+        : entry;
     let result;
     if (signal?.aborted)
       result = { status: "not-run", exitCode: null, durationMs: 0 };

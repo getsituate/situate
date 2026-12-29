@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use situate_core::plugins::runtime::{Listing, Sources};
+use std::time::Duration;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
@@ -114,18 +115,26 @@ pub struct Offer {
 }
 
 fn retry_inventory_admission<T>(prepare: impl FnMut() -> Result<T, String>) -> Result<T, String> {
-    retry_lock_admission("native.plugins.stateBusy", prepare)
+    retry_inventory_admission_with_wait(prepare, std::thread::sleep)
+}
+
+fn retry_inventory_admission_with_wait<T>(
+    prepare: impl FnMut() -> Result<T, String>,
+    wait: impl FnMut(Duration),
+) -> Result<T, String> {
+    retry_lock_admission("native.plugins.stateBusy", prepare, wait)
 }
 
 pub(super) fn read_pinned_source(
     read: impl FnMut() -> Result<Sources, String>,
 ) -> Result<Sources, String> {
-    retry_lock_admission("native.content.store.busy", read)
+    retry_lock_admission("native.content.store.busy", read, std::thread::sleep)
 }
 
 fn retry_lock_admission<T>(
     busy: &str,
     mut prepare: impl FnMut() -> Result<T, String>,
+    mut wait: impl FnMut(Duration),
 ) -> Result<T, String> {
     let mut result = prepare();
     for _ in 0..99 {
@@ -133,7 +142,7 @@ fn retry_lock_admission<T>(
             break;
         }
         // Retry only contention reported before a change to retained state.
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        wait(Duration::from_millis(10));
         result = prepare();
     }
     result
@@ -617,14 +626,16 @@ mod tests {
     #[test]
     fn listing_preparation_keeps_a_finite_contention_budget() {
         let mut attempts = 0;
-        assert_eq!(
-            retry_inventory_admission::<Listing>(|| {
+        let mut waits = Vec::new();
+        let result: Result<Listing, String> = retry_inventory_admission_with_wait(
+            || {
                 attempts += 1;
                 Err("native.plugins.stateBusy".into())
-            })
-            .unwrap_err(),
-            "native.plugins.stateBusy"
+            },
+            |delay| waits.push(delay),
         );
+        assert_eq!(result.unwrap_err(), "native.plugins.stateBusy");
+        assert_eq!(waits, [Duration::from_millis(10); 99]);
         assert_eq!(attempts, 100);
     }
 

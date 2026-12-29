@@ -1,4 +1,5 @@
-import { stat } from "node:fs/promises";
+import { lstat, stat, unlink, writeFile } from "node:fs/promises";
+import { frontendDigest, regularBytes } from "./native-smoke-files.mjs";
 import { availableParallelism } from "node:os";
 import { workerBudget } from "../../tools/test-budget.mjs";
 import { join } from "node:path";
@@ -10,9 +11,28 @@ import {
   runChild,
 } from "./agent-e2e-runtime.mjs";
 
-const client = fileURLToPath(new URL("../", import.meta.url));
+async function reuseFrontend(marker, dist, run) {
+  try {
+    if (!(await lstat(marker)).isFile())
+      throw new AgentRunError("blocked", "build-cache-ownership-mismatch");
+    const expected = regularBytes(marker, 64).toString();
+    await unlink(marker);
+    if (expected === frontendDigest(dist, run)) return expected;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
 
-export async function buildApp(isolated, options, environment, signal) {
+export async function buildApp(
+  isolated,
+  options,
+  environment,
+  signal,
+  {
+    client = fileURLToPath(new URL("../", import.meta.url)),
+    run = runChild,
+  } = {},
+) {
   const env = childEnvironment(isolated, environment, {
     build: true,
     nativeSmoke: options.nativeSmoke,
@@ -41,7 +61,7 @@ export async function buildApp(isolated, options, environment, signal) {
   } catch {
     throw new AgentRunError("blocked", "run-npm-ci-in-client");
   }
-  const info = await runChild("rustc", ["-vV"], {
+  const info = await run("rustc", ["-vV"], {
     cwd: client,
     env,
     signal,
@@ -56,32 +76,38 @@ export async function buildApp(isolated, options, environment, signal) {
   });
   env.CARGO_HOME = cache.cargo;
   const target = cache.target;
-  const args = [
-    cli,
-    "build",
-    ...(options.release ? [] : ["--debug"]),
-    "--no-bundle",
-    "--target",
-    host,
-    "--features",
-    "native-smoke",
-    "--config",
-    "src-tauri/tests/smoke.conf.json",
-    "--config",
-    JSON.stringify({
-      identifier: isolated.identifier,
-      ...(options.syncWorkspaceOnly && {
-        version: env.SITUATE_RELEASE_VERSION,
-      }),
-      app: { appDirectoriesOverride: isolated.root },
-    }),
-    "--",
-    "--locked",
-    "--target-dir",
-    target,
-  ];
   try {
-    await runChild(
+    const frontendRun = options["frontend-run"];
+    const marker = join(cache.root, ".agent-frontend");
+    const dist = join(client, "app/dist");
+    const reuse =
+      frontendRun && (await reuseFrontend(marker, dist, frontendRun));
+    const args = [
+      cli,
+      "build",
+      ...(options.release ? [] : ["--debug"]),
+      "--no-bundle",
+      "--target",
+      host,
+      "--features",
+      "native-smoke",
+      "--config",
+      "src-tauri/tests/smoke.conf.json",
+      "--config",
+      JSON.stringify({
+        identifier: isolated.identifier,
+        ...(reuse && { build: { beforeBuildCommand: "" } }),
+        ...(options.syncWorkspaceOnly && {
+          version: env.SITUATE_RELEASE_VERSION,
+        }),
+        app: { appDirectoriesOverride: isolated.root },
+      }),
+      "--",
+      "--locked",
+      "--target-dir",
+      target,
+    ];
+    await run(
       process.execPath,
       [
         fileURLToPath(
@@ -101,6 +127,11 @@ export async function buildApp(isolated, options, environment, signal) {
         buildDiagnostics: true,
       },
     );
+    if (frontendRun) {
+      const digest = reuse ?? frontendDigest(dist, frontendRun);
+      if (!digest) throw new AgentRunError("blocked", "invalid-agent-frontend");
+      await writeFile(marker, digest, { flag: "wx", mode: 0o600 });
+    }
     return {
       executable: join(
         target,

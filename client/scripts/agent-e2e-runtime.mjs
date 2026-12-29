@@ -35,6 +35,7 @@ export function parseAgentOptions(args) {
         help: { type: "boolean", default: false },
         provider: { type: "string", default: "fixture" },
         journey: { type: "string", default: "workspace" },
+        "frontend-run": { type: "string" },
         "max-requests": { type: "string" },
         "max-input-tokens": { type: "string" },
         "max-total-input-tokens": { type: "string" },
@@ -53,6 +54,14 @@ export function parseAgentOptions(args) {
   if (!["workspace", "onboarding", "plugins"].includes(values.journey))
     throw new AgentRunError("blocked", "unsupported-journey");
   const fixture = values.provider === "fixture";
+  if (
+    values["frontend-run"] !== undefined &&
+    (!fixture ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+        values["frontend-run"],
+      ))
+  )
+    throw new AgentRunError("blocked", "invalid-frontend-run");
   if (values.journey === "plugins" && !fixture)
     throw new AgentRunError("blocked", "plugins-fixture-required");
   for (const [key, maximum] of Object.entries({

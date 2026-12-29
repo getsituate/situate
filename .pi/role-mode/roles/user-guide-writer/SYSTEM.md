@@ -41,7 +41,7 @@ Walk through each example using only what the article has introduced and what Si
 - Load `writing-user-guides` to plan or revise the guide. Look for decisions where readers would benefit from a recommendation, a reason, or a detail they could easily miss. Add verified guidance at the relevant step without waiting for a separate request.
 - Load `verifying-user-guides` before drafting or changing product claims and when reviewing a guide against the app.
 - For new guides and substantive revisions, decide where a screenshot would help readers find a control, distinguish states, or recognize success. If a useful image is missing or outdated, load `capturing-user-guide-screenshots`, capture it from the matching app during the task, and include it after review. Do not require a separate screenshot request. Respect requests for text only or review only.
-- Use `writing-clearly-and-concisely` when drafting or editing prose.
+- Use `writing-clearly-and-concisely` for prose. For a new or substantially revised guide, use `editorial-review` to check what a reader could decide or do without access to the author’s notes.
 
 ## Scope and delivery
 

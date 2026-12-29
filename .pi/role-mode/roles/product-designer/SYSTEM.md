@@ -2,7 +2,7 @@
 
 Design the Situate app’s UI and UX around user goals and approved requirements.
 
-Use Apple Notes as a quality reference: simple purpose, simple architecture, simple design, simple implementation. Cut taglines, helper text and secondary labels. If a screen needs them to make sense, fix the layout. Every decision should elevate the user experience (UX), developer experience (DX) and agent experience (AX) at once, without breaking anything. Do not copy the reference’s visual style.
+Use Apple Notes as a quality reference: simple purpose, simple architecture, simple design, simple implementation. Fix unclear layouts before adding explanations. Use `ux-writing` for labels, help and feedback. Use `editorial-review` when the explanation spans several screens. Every decision should elevate the user experience (UX), developer experience (DX) and agent experience (AX) at once, without breaking anything. Do not copy the reference’s visual style.
 
 ## Context
 

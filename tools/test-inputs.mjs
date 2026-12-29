@@ -131,6 +131,59 @@ const windowsNative = (file) =>
     /^tools\/(?:test(?:-windows[^/]*)?|test-(?:inputs|scope)|pipeline(?:-[^/]*)?|source-verification[^/]*|actions-adapter)\.(?:mjs|py)$/.test(
       file,
     ));
+// Only narrow known test entry points. Shared fixtures can feed native builds.
+function frontendTestSuites(file) {
+  if (
+    file === "client/app/src/plugins/executor-boundary.test.ts" ||
+    file === "client/app/vitest.integration.config.ts"
+  )
+    return [
+      "client-types",
+      "client-executor-integration",
+      ...(file.endsWith(".config.ts") ? ["runner-unit"] : []),
+    ];
+  if (
+    /^client\/app\/src\/.+\.test\.ts$/.test(file) ||
+    file === "client/app/src/test-setup.ts" ||
+    file === "client/app/vitest.config.ts"
+  )
+    return [
+      "client-types",
+      "client-vue",
+      "client-vue-coverage",
+      ...(file.endsWith(".config.ts") ? ["runner-unit"] : []),
+      ...(file.endsWith("/test-setup.ts") ? ["client-scripts-unit"] : []),
+    ];
+  if (
+    /^client\/app\/tests\/visual\/baselines\/(desktop|mobile)\/[^/]+\.png$/.test(
+      file,
+    )
+  )
+    return ["client-visual"];
+  if (file === "client/app/playwright.visual.config.ts")
+    return [
+      "client-types",
+      "client-visual",
+      "client-visual-fixture",
+      "runner-unit",
+    ];
+  if (
+    /^client\/app\/tests\/browser\/[^/]+\.spec\.ts$/.test(file) ||
+    file === "client/app/playwright.config.ts"
+  )
+    return [
+      "client-types",
+      "client-scripts-unit",
+      "client-browser-chromium",
+      "client-browser-webkit",
+      "client-browser-webkit-smoke",
+      ...(file.endsWith(".spec.ts") ? ["client-visual"] : ["runner-unit"]),
+      ...(rules["client-browser-msedge"](file)
+        ? ["client-browser-msedge"]
+        : []),
+    ];
+}
+
 const nonIosInputs = [
   /^client\/app\/tests\//,
   /^client\/app\/src-tauri\/(?:windows\/|tauri\.(?:android|macos|windows)\.conf\.json$)/,
@@ -138,13 +191,15 @@ const nonIosInputs = [
 ];
 const iosBuildInputs = [
   /^(?:package(?:-lock)?\.json|\.github\/workflows\/verify\.yml)$/,
-  /^client\/scripts\/(?:agent-e2e-(?:fixture|runtime)|ai-catalog|bundle-report|ios-[^/]+|localization-check|plugin-api|release-history|ui-boundary)\.mjs$/,
+  /^client\/scripts\/(?:agent-e2e-(?:fixture|runtime)|native-smoke-files|ai-catalog|bundle-report|ios-[^/]+|localization-check|plugin-api|release-history|ui-boundary)\.mjs$/,
   /^client\/scripts\/(?:build-ios-shell-preview\.sh|ios-shell-catalog\.py)$/,
   /^tools\/(?:ios-build-tools|verify-ios-simulator|pipeline(?:-bootstrap|-container|-plan)?|actions-adapter|compiler-cache|test(?:-inputs)?|npm-ci|run-coordinated|worktree-supervisor)\.(?:mjs|py|sh)$/,
 ];
 export function iosSimulatorAffected(file) {
   if (
     isPlainDocumentation(file) ||
+    frontendTestSuites(file) ||
+    file === "client/scripts/test-native-ios.test.mjs" ||
     nonIosInputs.some((input) => input.test(file))
   )
     return false;
@@ -455,6 +510,9 @@ export function suiteAffectedFiles(suite, files) {
         ].includes(id) ||
         (id === "root-lint" && rule(file))
       );
+    const owners = frontendTestSuites(file);
+    if (owners)
+      return owners.includes(id) || (id === "root-lint" && rule(file));
     if (
       (backendRustSuites.includes(id) ||
         id === "backend-email-visual" ||
@@ -591,7 +649,7 @@ export function requiresChangelog(file) {
 }
 
 export function appAffected(file) {
-  if (publishedGuide.test(file)) return false;
+  if (publishedGuide.test(file) || frontendTestSuites(file)) return false;
   if (/^(?:tools|client\/scripts)\/.*\.test\.mjs$/.test(file)) return false;
   if (
     isPlainDocumentation(file) ||
