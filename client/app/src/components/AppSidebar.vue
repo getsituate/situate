@@ -104,6 +104,32 @@ const activeConversations = computed(() =>
 const archivedConversations = computed(() =>
   (props.conversations ?? []).filter((item) => item.archived),
 );
+function numberedTitles(conversations: ConversationSummary[]) {
+  const groups = new Map<string, string[]>();
+  for (const { id, title } of conversations) {
+    const label = title.replace(/\s+/gu, " ").trim() || t("navigation.newChat");
+    const ids = groups.get(label);
+    if (ids) ids.push(id);
+    else groups.set(label, [id]);
+  }
+  const labels = new Map<string, string>();
+  for (const [title, ids] of groups) {
+    if (ids.length < 2) continue;
+    let index = 0;
+    for (const id of ids.sort()) {
+      let label: string;
+      do {
+        label = t("chat.numberedTitle", { index: ++index, title });
+      } while (groups.has(label));
+      labels.set(id, label);
+    }
+  }
+  return labels;
+}
+const activeTitles = computed(() => numberedTitles(activeConversations.value));
+const archivedTitles = computed(() =>
+  numberedTitles(archivedConversations.value),
+);
 const archiveListId = useId();
 const archiveList = useTemplateRef<HTMLUListElement>("archiveList");
 function loadOlderConversations(event: MouseEvent) {
@@ -473,6 +499,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
           >
             <ConversationListItem
               :item="item"
+              :display-title="activeTitles.get(item.id)"
               :archive-retry="archiveRetries?.get(item.id)"
               :scope="currentWorkspaceId"
               :selected="selectedConversation === item.id"
@@ -533,6 +560,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
             >
               <ConversationListItem
                 :item="item"
+                :display-title="archivedTitles.get(item.id)"
                 :archive-retry="archiveRetries?.get(item.id)"
                 :scope="currentWorkspaceId"
                 :selected="selectedConversation === item.id"

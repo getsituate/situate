@@ -21,6 +21,7 @@
   "chat.deleting": "Deleting…",
   "chat.deleteFailed": "Deletion could not be confirmed. Running work may already have stopped. Try again.",
   "chat.conversationTitle": "Conversation title",
+  "chat.numberedTitle": "{index} · {title}",
   "chat.conversationActions": "Conversation options: {title}",
   "chat.renameConversation": "Rename conversation",
   "chat.cancelRename": "Cancel rename",

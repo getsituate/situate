@@ -152,6 +152,58 @@ it("closes additional views when switching workspaces or removing their last vie
   expect(wrapper.get(".more-views").attributes("aria-expanded")).toBe("false");
 });
 
+it("keeps duplicate labels with their conversations when activity reorders the list", async () => {
+  const first = { id: "a", title: "Garden plan", revision: 1 };
+  const second = { ...first, id: "b" };
+  const wrapper = mount(AppSidebar, {
+    props: {
+      currentWorkspaceId: "garden",
+      selectedConversation: "b",
+      conversations: [first, second],
+    },
+  });
+  const labels = () =>
+    wrapper.findAll(".conversation-title").map((row) => row.text());
+  const before = labels();
+  expect(new Set(before).size).toBe(2);
+  await wrapper.setProps({ conversations: [second, first] });
+  expect(labels()).toEqual([before[1], before[0]]);
+  await wrapper
+    .get('[aria-current="page"].conversation-destination')
+    .trigger("click");
+  expect(wrapper.emitted("conversation")).toEqual([["b"]]);
+
+  await wrapper.setProps({
+    conversations: [{ ...second, title: "Herb garden" }, first],
+  });
+  expect(labels()).toEqual(["Herb garden", "Garden plan"]);
+});
+
+it("numbers archived duplicates separately and skips existing numbered titles", () => {
+  vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", false);
+  const archived = { archived: true, revision: 1, title: "Garden plan" };
+  const wrapper = mount(AppSidebar, {
+    props: {
+      currentWorkspaceId: "garden",
+      archive: { open: true, loaded: true, loading: false, hasMore: false },
+      conversations: [
+        { id: "active", title: "Garden plan", revision: 1 },
+        { ...archived, id: "a" },
+        { ...archived, id: "b", title: "Garden  plan" },
+        { ...archived, id: "c", title: "1 · Garden plan" },
+      ],
+    },
+  });
+  expect(
+    wrapper.findAll(".conversation-title").map((row) => row.text()),
+  ).toEqual([
+    "Garden plan",
+    "2 · Garden plan",
+    "3 · Garden plan",
+    "1 · Garden plan",
+  ]);
+});
+
 it("discards title editing when switching workspaces with the same conversation ID", async () => {
   const wrapper = mount(AppSidebar, {
     attachTo: document.body,
