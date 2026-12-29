@@ -11,6 +11,9 @@
 
 (upstream) {
 	reverse_proxy 172.30.94.3:8080 {
+		header_up -Forwarded
+		header_up -X-Real-IP
+		header_up -X-Forwarded-*
 		header_up -X-Situate-Probe
 		header_up X-Situate-Source {args[0]}
 		transport http {
@@ -22,6 +25,7 @@
 https://127.0.0.1:9443 {
 	tls internal
 	header Cache-Control no-store
+	request_header -X-Situate-Admin
 
 	@probe {
 		method GET
@@ -48,15 +52,38 @@ https://127.0.0.1:9443 {
 
 http://:9080 {
 	bind unix//run/sync/api.sock|0600
-	@public {
-		path /v1/account/* /v1/sync/records /v1/sync/events
-		file {
-			root /gate
-			try_files /public
-		}
+	request_header -X-Situate-Admin
+	@public file {
+		root /gate
+		try_files /public
 	}
 	handle @public {
-		import upstream {http.request.header.X-Situate-Source}
+		@sync {
+			host sync.getsituate.com
+			path /v1/account/* /v1/sync/records /v1/sync/events
+		}
+		@portal {
+			host admin.getsituate.com
+			method GET
+			path_regexp portal ^/($|assets/licenses[.]txt$|assets/[A-Za-z0-9_.-]+[.](js|css|woff2|svg|png|ico|webp)$)
+		}
+		@admin_api {
+			host admin.getsituate.com
+			method POST
+			path_regexp admin_api ^/api/(code|verify|session|logout|reports|report|accounts|account)$
+		}
+		handle @sync {
+			import upstream {http.request.header.X-Situate-Source}
+		}
+		handle @portal {
+			request_header X-Situate-Admin 1
+			import upstream {http.request.header.X-Situate-Source}
+		}
+		handle @admin_api {
+			request_header X-Situate-Admin 1
+			import upstream {http.request.header.X-Situate-Source}
+		}
+		respond 404
 	}
 	handle {
 		respond 503
