@@ -1113,7 +1113,7 @@ export function firstBackgroundDue({ due, followingDue }, homeAt) {
 }
 
 export async function enterBackground(
-  { apple, container, launchId },
+  { apple, container, launchId, simulatorId, execute },
   phase,
   signal,
   setStage,
@@ -1127,13 +1127,30 @@ export async function enterBackground(
     return value;
   };
   const previous = generation();
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (const action of ["home", "home", "settings"]) {
     signal.throwIfAborted();
-    setStage(`${phase}-home`);
-    await apple.pressHome(signal);
+    setStage(`${phase}-${action}`);
+    if (action === "home") {
+      await apple.pressHome(signal);
+    } else {
+      // Home can be acknowledged without switching apps. Bring Settings
+      // forward without terminating either process or changing any settings.
+      await execute(
+        "/usr/bin/xcrun",
+        [
+          "simctl",
+          "launch",
+          validateSimulator(simulatorId),
+          "com.apple.Preferences",
+        ],
+        { env: simulatorEnvironment(), signal, capture: true },
+      );
+    }
     setStage(`${phase}-wait-background`);
-    for (let poll = 0; poll <= 20; poll++) {
-      if (poll) await pause(100, undefined, { signal });
+    // Reserve most of the six-second polling budget for a cold Settings launch.
+    const waitMs = action === "home" ? 1000 : 4000;
+    for (let elapsed = 0; elapsed <= waitMs; elapsed += 100) {
+      if (elapsed) await pause(100, undefined, { signal });
       const current = generation();
       if (current && current !== previous) return;
     }
@@ -1160,7 +1177,7 @@ async function backgroundActivity(
     AbortSignal.timeout(60000),
   ]);
   await enterBackground(
-    { apple, container, launchId },
+    { apple, container, launchId, simulatorId, execute },
     "schedule",
     transitionDeadline,
     setStage,
@@ -1191,7 +1208,7 @@ async function backgroundShell(
   )
     await delay(50, undefined, { signal: waitSignal });
   await enterBackground(
-    { apple, container, launchId },
+    { apple, container, launchId, simulatorId, execute },
     "shell",
     waitSignal,
     setStage,

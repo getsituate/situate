@@ -631,7 +631,9 @@ Filter the log for `ios-smoke-timing` to compare frontend and Xcode builds, simu
 
 The first launch starts with no workspaces. The test creates a workspace in **Documents — Situate** through WKWebView, saves a synthetic API key, checks the model, opens both examples and enters a description in **About you**. Subsequent launches check that setup resumes, both first-chat suggestions appear and the description survives reopening. A separate workspace with unfinished setup from an earlier beta exercises the guided conversation and retention of the working method. A local HTTP server supplies the model list and responses; the test does not contact a live provider.
 
-The exercise phase checks native files and Workers in a separate workspace through four fixture requests. It briefly sends the app to the background without terminating it and verifies that a schedule set to skip missed runs records the missed occurrence without running it. The final launch verifies unchanged conversation state and deletion of the run's exact credential accounts. Other simulator applications and credentials are outside the journey's authority.
+The exercise phase checks native files and Workers in a separate workspace through four fixture requests. It verifies that a schedule set to skip missed runs records an occurrence missed in the background without running it. The final launch verifies unchanged conversation state and deletion of the run's exact credential accounts.
+
+For each background check, the controller presses Home and waits for UIKit to confirm that the smoke app entered the background. If the simulator acknowledges Home twice without that confirmation, the controller brings Settings to the foreground on the same simulator. It does not read or change settings, other apps’ data or unrelated credentials. The check fails without a fresh notification from this launch or if the smoke app resumes in a different process.
 
 The test drives WebView controls, not system dialogs or the software keyboard. A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
 
@@ -659,7 +661,7 @@ node client/scripts/test-native-ios.mjs --simulator-id "$simulator" --shell-kit 
 
 This adds three agent shell calls to the workspace exercise: write and pipe output, time out a running command, then read the retained changes from a fresh command. Use synthetic workspaces only. By default, the shell shares the app process and changes its working directory during execution.
 
-To test the separate shell worker, add `--shell-worker` and use an iOS 26 or newer simulator. The controller presses Home while a pipeline is blocked and checks that the partial write is in history before reactivating the same app process. The journey also dismisses and then confirms the close dialog with another shell command running. It verifies the retained changes after reopening the workspace and relaunching the app. Neither variant enables direct plugin process execution or ships in device or release builds.
+To test the separate shell worker, add `--shell-worker` and use an iOS 26 or newer simulator. The controller sends the app to the background while a pipeline is blocked and checks that the partial write is in history before reactivating the same app process. The journey also dismisses and then confirms the close dialog with another shell command running. It verifies the retained changes after reopening the workspace and relaunching the app. Neither variant enables direct plugin process execution or ships in device or release builds.
 
 ## Frontend bundles
 

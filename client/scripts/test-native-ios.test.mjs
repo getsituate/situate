@@ -2277,28 +2277,85 @@ test("an acknowledged Home action needs a fresh notification from this launch", 
   ]);
 });
 
+test("when Home has no effect, switching to Settings still requires a fresh UIKit notification", async (t) => {
+  const container = directory(t);
+  const launchId = randomUUID();
+  const marker = join(container, `.native-ios-smoke-background-${launchId}`);
+  writeFileSync(marker, randomUUID());
+  const simulatorId = randomUUID().toUpperCase();
+  const signal = new AbortController().signal;
+  const actions = [];
+  let waited = 0;
+  await enterBackground(
+    {
+      container,
+      launchId,
+      simulatorId,
+      apple: { pressHome: async () => actions.push("home") },
+      async execute(command, args, options) {
+        assert.equal(command, "/usr/bin/xcrun");
+        assert.deepEqual(args, [
+          "simctl",
+          "launch",
+          simulatorId,
+          "com.apple.Preferences",
+        ]);
+        assert.equal(options.signal, signal);
+        assert.equal(options.capture, true);
+        assert.ok(
+          !Object.keys(options.env).some((key) =>
+            key.startsWith("SIMCTL_CHILD_"),
+          ),
+        );
+        actions.push("settings");
+      },
+    },
+    "schedule",
+    signal,
+    () => {},
+    async (ms) => {
+      if (actions.at(-1) !== "settings") return;
+      waited += ms;
+      if (waited === 2500) writeFileSync(marker, randomUUID());
+    },
+  );
+  assert.deepEqual(actions, ["home", "home", "settings"]);
+  assert.equal(waited, 2500);
+});
+
 test("missing background notifications stop the transition after bounded retries", async (t) => {
   const container = directory(t);
   writeFileSync(
     join(container, `.native-ios-smoke-background-${randomUUID()}`),
     randomUUID(),
   );
-  let presses = 0;
+  const actions = [];
+  const stages = [];
+  let waited = 0;
   await assert.rejects(
     enterBackground(
       {
         container,
         launchId: randomUUID(),
-        apple: { pressHome: async () => ++presses },
+        simulatorId: randomUUID(),
+        apple: { pressHome: async () => actions.push("home") },
+        execute: async () => actions.push("settings"),
       },
       "shell",
       new AbortController().signal,
-      () => {},
-      async () => {},
+      (stage) => stages.push(stage),
+      async (ms) => {
+        waited += ms;
+      },
     ),
     /did not confirm entering the background/,
   );
-  assert.equal(presses, 3);
+  assert.deepEqual(actions, ["home", "home", "settings"]);
+  assert.deepEqual(stages.slice(-2), [
+    "shell-settings",
+    "shell-wait-background",
+  ]);
+  assert.equal(waited, 6000);
 });
 
 test("a slow Home action uses the first occurrence after backgrounding", () => {
