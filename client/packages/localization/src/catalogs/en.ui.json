@@ -607,6 +607,8 @@
   "syncSetup.saved": "I saved this recovery key",
   "syncSetup.startUpload": "Start upload",
   "syncSetup.resume": "Resume upload",
+  "syncSetup.waitingForReplies": "Waiting for chat replies",
+  "syncSetup.uploadAfterReplies": "The upload will start automatically when all replies in this workspace are finished.",
   "syncSetup.uploading": "Uploading",
   "syncSetup.uploadProgress": "Upload progress",
   "syncSetup.uploadVolume": "{uploaded} of {total} MB",

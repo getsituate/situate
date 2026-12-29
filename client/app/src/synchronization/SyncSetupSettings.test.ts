@@ -137,8 +137,18 @@ describe("first upload", () => {
     expect(view.emitted("status")).toEqual([["pending"]]);
     await view.setProps({
       status: "pending",
+      transfer: { state: "waitingForReplies" },
+    });
+    expect(view.get("h3").text()).toBe(t("syncSetup.waitingForReplies"));
+    expect(view.get('[role="status"]').text()).toBe(
+      t("syncSetup.uploadAfterReplies"),
+    );
+    expect(view.find("section button").exists()).toBe(false);
+    expect(view.find('[role="progressbar"]').exists()).toBe(false);
+    await view.setProps({
       transfer: { state: "working", progress: null },
     });
+    expect(view.get("h3").text()).toBe(t("syncSetup.uploading"));
     expect(
       view.get('[role="progressbar"]').attributes("aria-valuenow"),
     ).toBeUndefined();

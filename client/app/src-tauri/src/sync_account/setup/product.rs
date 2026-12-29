@@ -775,7 +775,7 @@ async fn change<R: tauri::Runtime>(
             .lock()
             .ok()
             .and_then(|state| state.as_ref().map(|(_, transfer)| *transfer)),
-        Some(Transfer::Working { .. })
+        Some(Transfer::Working { .. } | Transfer::WaitingForReplies)
     ) {
         reporter.finish(&result);
     }
@@ -837,27 +837,50 @@ async fn first_upload<R: tauri::Runtime>(
         );
     }
     let revision = random_id().map_err(|_| FAILED)?;
-    let app = native.app.clone();
-    let window = native.window.clone();
-    let session = native.session.clone();
-    let data = native.data.clone();
-    let lease = reporter.lease.clone();
-    let (creator, prepared) = tauri::async_runtime::spawn_blocking(move || {
-        let _lease = lease;
-        let prepared = workspaces::prepare_sync_revision(
-            &app,
-            &window,
-            &session,
-            SealContext {
-                scope: target.scope,
-                epoch: creator.pin.epoch,
-                content_key: &creator.content_key,
-                revision,
-                parent: None,
+    let epoch = creator.pin.epoch;
+    let content_key = Arc::new(creator.content_key);
+    let prepared = native
+        .app
+        .state::<workspaces::Workspaces>()
+        .prepare_after_replies(
+            &native.scope,
+            || native.reauthorize(),
+            |waiting| {
+                reporter.set(Some(if waiting {
+                    Transfer::WaitingForReplies
+                } else {
+                    Transfer::Working { progress: None }
+                }));
             },
-            &data,
-            MAX_STAGED_BYTES,
+            || async {
+                let app = native.app.clone();
+                let window = native.window.clone();
+                let session = native.session.clone();
+                let data = native.data.clone();
+                let lease = reporter.lease.clone();
+                let content_key = content_key.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _lease = lease;
+                    workspaces::prepare_sync_revision(
+                        &app,
+                        &window,
+                        &session,
+                        SealContext {
+                            scope: target.scope,
+                            epoch,
+                            content_key: &content_key,
+                            revision,
+                            parent: None,
+                        },
+                        &data,
+                        MAX_STAGED_BYTES,
+                    )
+                })
+                .await
+                .map_err(io::Error::other)?
+            },
         )
+        .await
         .map_err(|error| {
             #[cfg(sync_smoke)]
             if crate::native_smoke::sync::active() {
@@ -880,7 +903,7 @@ async fn first_upload<R: tauri::Runtime>(
                         PrepareError::Storage(_) => unreachable!(),
                     }}),
                 };
-                crate::native_smoke::progress(&window, "sync-capture-rejected", details);
+                crate::native_smoke::progress(&native.window, "sync-capture-rejected", details);
             }
             match error {
                 PrepareError::Capacity => CAPACITY,
@@ -901,10 +924,6 @@ async fn first_upload<R: tauri::Runtime>(
                 _ => FAILED,
             }
         })?;
-        Ok::<_, &str>((creator, prepared))
-    })
-    .await
-    .map_err(|_| FAILED)??;
     native.recheck_source().await?;
     let authorize = || native.reauthorize().is_ok();
     let records = service

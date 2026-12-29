@@ -607,6 +607,8 @@
   "syncSetup.saved": "Ich habe diesen Wiederherstellungsschlüssel gespeichert",
   "syncSetup.startUpload": "Upload starten",
   "syncSetup.resume": "Upload fortsetzen",
+  "syncSetup.waitingForReplies": "Warten auf Chat-Antworten",
+  "syncSetup.uploadAfterReplies": "Der Upload startet automatisch, sobald alle Antworten in diesem Arbeitsbereich fertig sind.",
   "syncSetup.uploading": "Upload läuft",
   "syncSetup.uploadProgress": "Upload-Fortschritt",
   "syncSetup.uploadVolume": "{uploaded} von {total} MB",

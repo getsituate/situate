@@ -258,8 +258,10 @@ pub(crate) fn saved_turn(
 }
 
 #[cfg(any(target_os = "macos", windows))]
-#[test]
-fn sync_waits_for_the_last_live_response_in_this_workspace() {
+#[tokio::test(start_paused = true)]
+async fn sync_waits_for_the_last_live_response_in_this_workspace() {
+    use tokio::time::{Duration, timeout};
+
     let ai = crate::ai::Ai::default();
     let mut source = Source::new();
     source.state.turns = ai.turn_activity();
@@ -273,8 +275,20 @@ fn sync_waits_for_the_last_live_response_in_this_workspace() {
     let partial = storage
         .append_conversation_entries("planning", 0, &entries[..7], Some(&entries[6].id))
         .unwrap();
-    let prepare = || source.prepare(WINDOW, session);
-    assert!(matches!(prepare(), Err(PrepareError::SourceBusy)));
+    assert!(matches!(
+        source.prepare(WINDOW, session),
+        Err(PrepareError::SourceBusy)
+    ));
+    let states = std::cell::RefCell::new(Vec::new());
+    let setup = source.state.prepare_after_replies(
+        scope,
+        || session.check_sync_capture_open(),
+        |waiting| states.borrow_mut().push(waiting),
+        || async { source.prepare(WINDOW, session) },
+    );
+    tokio::pin!(setup);
+    assert!(timeout(Duration::from_secs(30), &mut setup).await.is_err());
+    source.complete_operation();
     storage
         .append_conversation_entries(
             "planning",
@@ -284,10 +298,47 @@ fn sync_waits_for_the_last_live_response_in_this_workspace() {
         )
         .unwrap();
     finish();
-    assert!(matches!(prepare(), Err(PrepareError::SourceBusy)));
+    assert!(timeout(Duration::from_secs(2), &mut setup).await.is_err());
     parallel();
-    prepare().unwrap();
+    timeout(Duration::from_secs(1), setup)
+        .await
+        .unwrap()
+        .unwrap();
     finish_other();
+    assert_eq!(*states.borrow(), [true, false]);
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test(start_paused = true)]
+async fn setup_rechecks_ownership_if_a_reply_starts_during_capture() {
+    let ai = crate::ai::Ai::default();
+    let mut source = Source::new();
+    source.state.turns = ai.turn_activity();
+    let session = &source.authorization;
+    let scope = session.workspace_id();
+    let mut finish = None;
+    let result = source
+        .state
+        .prepare_after_replies(
+            scope,
+            || {
+                source
+                    .state
+                    .with_authorized_control(WINDOW, session, || false, || Ok(()))
+            },
+            |waiting| {
+                assert!(waiting);
+                source.reopen_session();
+            },
+            || {
+                assert!(finish.is_none());
+                finish = Some(crate::ai::tests::retain_turn(&ai, scope, "planning"));
+                std::future::ready(Err(PrepareError::SourceBusy))
+            },
+        )
+        .await;
+    finish.unwrap()();
+    assert!(matches!(result, Err(PrepareError::Session(_))));
 }
 
 #[test]

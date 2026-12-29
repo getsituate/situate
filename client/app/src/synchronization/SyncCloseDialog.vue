@@ -63,9 +63,11 @@ function exchangeReason({ phase }: ExchangeStatus) {
             : t(
                 transfer?.state === "working"
                   ? "syncClose.uploading"
-                  : transfer?.capacity
-                    ? "syncClose.capacity"
-                    : "syncClose.interrupted",
+                  : transfer?.state === "waitingForReplies"
+                    ? "syncSetup.uploadAfterReplies"
+                    : transfer?.capacity
+                      ? "syncClose.capacity"
+                      : "syncClose.interrupted",
               )
       }}
     </p>

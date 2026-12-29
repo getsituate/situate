@@ -630,6 +630,37 @@ impl Workspaces {
         Ok(lease)
     }
 
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) async fn prepare_after_replies<F>(
+        &self,
+        scope: &str,
+        authorize: impl Fn() -> Result<(), String>,
+        mut waiting: impl FnMut(bool),
+        mut prepare: impl FnMut() -> F,
+    ) -> Result<PreparedRevision, PrepareError>
+    where
+        F: Future<Output = Result<PreparedRevision, PrepareError>>,
+    {
+        loop {
+            if self.turns.has_live_reply(scope) == Some(true) {
+                waiting(true);
+                while self.turns.has_live_reply(scope) == Some(true) {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    authorize().map_err(PrepareError::Session)?;
+                }
+                waiting(false);
+            }
+            let result = prepare().await;
+            // A reply may start during capture. Only retry the local snapshot,
+            // never account setup or publication.
+            if !matches!(result, Err(PrepareError::SourceBusy))
+                || self.turns.has_live_reply(scope) != Some(true)
+            {
+                return result;
+            }
+        }
+    }
+
     #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn checkpoint_stamp(
         &self,
@@ -641,7 +672,7 @@ impl Workspaces {
         // A running turn saves several recoverable journal prefixes. A peer
         // opening one would treat it as an interrupted local execution.
         #[cfg(any(target_vendor = "apple", windows))]
-        if !self.turns.idle(authorization.workspace_id()) {
+        if self.turns.has_live_reply(authorization.workspace_id()) != Some(false) {
             return Err(PrepareError::SourceBusy);
         }
         Ok(stamp)

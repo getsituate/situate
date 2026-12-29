@@ -262,9 +262,9 @@ pub(crate) struct TurnActivity(ActiveRuns);
 
 #[cfg(any(target_vendor = "apple", windows))]
 impl TurnActivity {
-    pub(crate) fn idle(&self, scope: &str) -> bool {
-        self.0.try_lock().is_ok_and(|active| {
-            !active.iter().any(|(key, run)| {
+    pub(crate) fn has_live_reply(&self, scope: &str) -> Option<bool> {
+        self.0.try_lock().ok().map(|active| {
+            active.iter().any(|(key, run)| {
                 key.scope == scope && !key.title && !key.conversation.is_empty() && !run.transient
             })
         })

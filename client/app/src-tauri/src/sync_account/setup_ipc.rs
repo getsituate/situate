@@ -103,6 +103,7 @@ pub(crate) enum PreviousReason {
 #[derive(Clone, Copy, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub(crate) enum Transfer {
+    WaitingForReplies,
     Working {
         progress: Option<Progress>,
     },
