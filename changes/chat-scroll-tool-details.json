@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-scroll-tool-details",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-scroll-tool-details",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Keep the latest reply in view",
+          "paragraphs": [
+            "Expanding or collapsing tool details while Situate is working no longer interrupts automatic scrolling at the end of the chat."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-scroll-tool-details",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Die aktuelle Antwort im Blick behalten",
+          "paragraphs": [
+            "Am Ende des Chats scrollt die Ansicht weiter mit, wenn du während der Antwort die Details zu einzelnen Arbeitsschritten auf- oder zuklappst."
+          ]
+        }
+      ]
+    }
+  }
+}

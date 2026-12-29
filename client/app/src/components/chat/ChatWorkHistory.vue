@@ -145,6 +145,7 @@ const elapsed = computed(() =>
       :id="`${id}-${segment.entry.key}`"
       :key="segment.entry.key"
       :hidden="segment.collapsible && !expanded"
+      :data-chat-live="period.active && segment.collapsible ? '' : undefined"
       :class="[
         'history-segment',
         { 'history-detail': isHistoryDetail(segment.entry) },

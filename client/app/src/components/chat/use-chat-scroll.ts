@@ -142,7 +142,12 @@ export function useChatScroll(
     const summary = (event.target as Element).closest(
       "summary, [data-chat-disclosure]",
     );
-    if (!summary || !content.value?.contains(summary)) return;
+    if (
+      !summary ||
+      !content.value?.contains(summary) ||
+      summary.closest("[data-chat-live]")
+    )
+      return;
     const element = activeViewport();
     if (!element) return;
     restoreTop = undefined;
