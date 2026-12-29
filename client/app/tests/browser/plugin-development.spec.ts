@@ -1,7 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { initialFormats } from "@situate/localization";
 import { expect, test, type Page } from "./test";
-import { shellState, workspaceFixture } from "./workspace-fixture";
+import {
+  shellState,
+  workspaceFixture,
+  type NativeConversationFixture,
+} from "./workspace-fixture";
 import { expectDialogText, expectDialogTypography } from "./dialog-typography";
 import type { PreviewRequest } from "../../src/plugins/check-renderer-client";
 import type { PreviewBridge } from "../../src/plugins/preview-transport";
@@ -426,6 +430,56 @@ for (const [language, labels] of [
       .click();
     await page.getByRole("button", { name: actions, exact: true }).click();
     await expect(menu.getByRole("menuitem")).toHaveText([toChat, showChanges]);
+  });
+}
+
+for (const mode of ["chat", "plugin development"]) {
+  test(`a new ${mode} tab adopts its conversation title after returning to the workspace`, async ({
+    page,
+  }) => {
+    await workspaceFixture(page, shellState, {
+      aiConnection: { provider: "openai", endpoint: null, auth: "api_key" },
+      aiModel: "gpt-4o-mini",
+      aiConversationTitle: "Reading notes",
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Workspace menu" }).click();
+    await page
+      .getByRole("menuitem", { name: "Create or open workspace…" })
+      .click();
+    await page
+      .getByRole("button", { name: "Garden notes /Documents/Garden notes" })
+      .click();
+
+    const sidebar = page.getByRole("region", { name: "Conversations" });
+    await sidebar
+      .getByRole("button", { name: "New chat", exact: true })
+      .click();
+    const tab = page.getByRole("tab", { selected: true });
+    await expect(tab).toHaveText("New chat");
+    if (mode === "plugin development")
+      await chatAction(page, /^Switch to plugin development$/u);
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    await message.fill(assignment);
+    await message.press("Enter");
+    await expect(page.getByText("A streamed test response.")).toBeVisible();
+
+    const title = "Reading list from book notes";
+    await page.evaluate((title) => {
+      const native = Reflect.get(
+        window,
+        "__nativeConversationFixture",
+      ) as NativeConversationFixture;
+      const { scope, conversation } = native.requests()[0]!;
+      native.saveRecord(scope, {
+        ...native.getRecord(scope, conversation),
+        title,
+      });
+    }, title);
+    await expect(
+      sidebar.getByRole("button", { name: title, exact: true }),
+    ).toBeVisible();
+    await expect(tab).toHaveText(title);
   });
 }
 
