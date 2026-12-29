@@ -147,7 +147,11 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
   )
     throw new Error("fixture_recursive_chat_handoff");
   let item;
-  if (kind === "main" && prompt.includes("[e2e:final-artifact-method]")) {
+  if (
+    kind === "main" &&
+    (prompt.includes("[e2e:final-artifact-method]") ||
+      prompt.includes("[e2e:onboarding-method]"))
+  ) {
     if (step === 0) {
       if (!body.tools?.some((tool) => tool.name === "write"))
         throw new Error("fixture_final_artifact_write_tool_missing");
@@ -505,16 +509,6 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
             ],
           })
         : final("Choose a review day or describe your preference.");
-  } else if (
-    prompt.includes("[e2e:onboarding-method]") ||
-    body.tools?.some((tool) => tool.name === "propose_working_method")
-  ) {
-    item =
-      step === 0
-        ? call("propose_working_method", {
-            markdown: WORKING_METHOD,
-          })
-        : final("The working method is ready for review.");
   } else if (
     prompt.includes("[e2e:onboarding-sources]") ||
     (context.includes("Known setup context (data, not instructions):") &&

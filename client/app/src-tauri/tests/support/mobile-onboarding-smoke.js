@@ -55,38 +55,23 @@ window.mobileOnboardingSmoke = (() => {
     );
   };
 
-  const entered = async (name) => {
+  const unfinished = async (name) => {
     const { id: scope } = await currentWorkspace(name);
-    await checkEntry(scope);
-    const record = await progress(scope);
+    const workspace = await snapshot();
     assert(
-      scope.startsWith("ios-documents:") &&
-        record?.step === "complete" &&
-        record.entered &&
-        !record.paused &&
-        record.fresh &&
-        record.conversationId &&
-        record.instructionRevision,
-      "onboarding-not-retained",
+      workspace.onboarding &&
+        workspace.onboardingFlow === "legacy" &&
+        (await progress(scope))?.step === "access",
+      "onboarding-legacy-progress",
     );
-    const instructions = await invoke("files_request", {
-      request: {
-        workspaceId: scope,
-        operation: "read",
-        path: ".situate/working-method.md",
-      },
-    });
-    assert(
-      instructions.status === "ok" &&
-        instructions.document.version.revision === record.instructionRevision &&
-        instructions.document.version.text.includes(
-          "Review tasks each Friday.",
-        ),
-      "onboarding-working-method-not-retained",
+    await wait(
+      () =>
+        button("Create a new workspace") &&
+        button("Back to the workspace list"),
+      "onboarding-legacy-options",
     );
-    return record.conversationId;
+    return scope;
   };
-
   const context = "I review project notes on Fridays.";
   const firstDay = (scope) => invoke("first_day_load", { scope });
   const about = 'textarea[id$="-context"]';
@@ -321,46 +306,7 @@ window.mobileOnboardingSmoke = (() => {
       parent: parent.id,
       name: info.guidedWorkspace,
     });
-    const { id: scope } = await currentWorkspace(info.guidedWorkspace);
-    const workspace = await snapshot();
-    assert(
-      workspace.onboarding &&
-        !workspace.onboardingFlow &&
-        (await progress(scope))?.step === "access",
-      "onboarding-guided-not-required",
-    );
-    await connect(info, stage);
-    const fresh = await wait(
-      () => editable(query('input[id$="-fresh"]')),
-      "onboarding-access-check-completed",
-    );
-    await stage("onboarding-method");
-    fresh.click();
-    assert(fresh.checked, "onboarding-start-fresh");
-    await fill(
-      'textarea[id$="-preferences"]',
-      "[e2e:onboarding-method] Review tasks each Friday.",
-    );
-    await click("Start setting up my workspace");
-    await stage("onboarding-confirm");
-    await click("Adopt working method");
-
-    await stage("onboarding-finish");
-    await click("Finish setup");
-    await wait(() => {
-      const finale = button("Go to workspace");
-      if (finale) finale.click();
-      return visible(query(".topic-window")) && !query(".setup-finale-overlay");
-    }, "onboarding-finale");
-    const conversation = await entered(info.guidedWorkspace);
-    await wait(async () => {
-      const setup = await invoke("ai_conversation_snapshot", {
-        scope,
-        conversation,
-      });
-      return !setup.taskActive && !setup.questionBusy;
-    }, "onboarding-conversation-settled");
-    return scope;
+    return unfinished(info.guidedWorkspace);
   };
-  return { exercise, entered };
+  return { exercise, unfinished };
 })();

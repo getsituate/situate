@@ -1491,8 +1491,9 @@ test("First Day reuses the saved connection and the workspace refreshes its mode
     });
   for (const phase of ["onboarding", "resume", "guided"]) {
     broker.startPhase(phase);
-    if (phase !== "resume") assert.equal((await discover()).status, 200);
-    assert.equal((await post("/v1/responses", modelCheck)).status, 200);
+    if (phase === "onboarding") assert.equal((await discover()).status, 200);
+    if (phase !== "guided")
+      assert.equal((await post("/v1/responses", modelCheck)).status, 200);
     const launchId = randomUUID();
     const response = await post("/report", {
       version: 1,
@@ -1505,11 +1506,8 @@ test("First Day reuses the saved connection and the workspace refreshes its mode
     });
     assert.equal(response.status, 200);
     const report = await broker.report(launchId, AbortSignal.timeout(1000));
-    assert.equal(report.modelLists, phase === "guided" ? 2 : 1);
-    assert.equal(
-      report.onboardingRequests,
-      { onboarding: 1, resume: 2, guided: 3 }[phase],
-    );
+    assert.equal(report.modelLists, 1);
+    assert.equal(report.onboardingRequests, phase === "onboarding" ? 1 : 2);
     assert.equal(report.providerRequests, 0);
   }
   broker.startPhase("exercise");
@@ -1610,7 +1608,7 @@ test("mobile workspace entries need no kind field and failures retain the static
           return value;
         },
       },
-      mobileOnboardingSmoke: { entered: async () => {} },
+      mobileOnboardingSmoke: { unfinished: async () => {} },
     },
   });
   assert.deepEqual(
@@ -1670,7 +1668,7 @@ test("opening a migrated queue must remain inactive and retain its draft before 
     window: {
       __TAURI_INTERNALS__: { invoke },
       nativeSmokeWait: { wait: async (probe) => probe() },
-      mobileOnboardingSmoke: { entered: async () => {} },
+      mobileOnboardingSmoke: { unfinished: async () => {} },
     },
   });
   assert.equal(calls.at(-1)[0], "mobile_smoke_finish");
@@ -1785,7 +1783,7 @@ test("the synthetic conversation uses a saved reference and starts its completio
           return probe();
         },
       },
-      mobileOnboardingSmoke: { entered: async () => {} },
+      mobileOnboardingSmoke: { unfinished: async () => {} },
     },
   });
   assert.deepEqual(waits.slice(-2), [
@@ -1847,7 +1845,7 @@ test("an IPC-capable WebView without the application shell cannot qualify native
           return value;
         },
       },
-      mobileOnboardingSmoke: { entered: async () => {} },
+      mobileOnboardingSmoke: { unfinished: async () => {} },
     },
   });
   assert.equal(calls.at(-1)[1].failure, "presentation");

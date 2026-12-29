@@ -1331,23 +1331,17 @@ impl Host for NativeHost {
                     }
                 }
                 ToolOutcome::Completed(self.retain_images(result).await?)
-            } else if matches!(
-                name.as_str(),
-                "propose_working_method" | "show_imported_files"
-            ) {
+            } else if name == "show_imported_files" {
                 let context = self.context.clone();
                 let conversation = self.conversation.clone();
                 let reply = self
                     .context
                     .blocking(move || {
-                        tauri::async_runtime::block_on(context.onboarding(&conversation)?.tool(
-                            &request.run_id,
-                            &request.id,
-                            &name,
+                        context.onboarding(&conversation)?.show_imported_files(
                             request.arguments,
                             cancel,
                             importing,
-                        ))
+                        )
                     })
                     .await?;
                 ToolOutcome::Completed(read_tool_result(reply)?)
@@ -1542,8 +1536,16 @@ fn run_instructions(
     if !method.is_empty() {
         instructions.push(json!({"role":"system","content":method}));
     }
-    let workspace_chat = include_str!("../../src/ai/workspace-chat-instructions.md");
-    instructions.push(json!({"role":"system","content":workspace_chat.trim_end()}));
+    let mut workspace_chat = include_str!("../../src/ai/workspace-chat-instructions.md")
+        .trim_end()
+        .to_owned();
+    if setup.is_empty() {
+        workspace_chat.push_str(&format!(
+            "\n\nWhen the user asks to set or change how you work across chats in this workspace, save the agreed rules in Settings → Workspace context → Working method (`{}`), not in a separate note. Create it if missing; preserve unrelated rules when editing. Do not save proposals or one-time requests as standing rules.",
+            situate_core::content::WORKING_METHOD_PATH
+        ));
+    }
+    instructions.push(json!({"role":"system","content":workspace_chat}));
     if let Some(development) = development {
         instructions.push(
             json!({"role":"system","content":crate::ai_plugin_tools::instructions(development)}),

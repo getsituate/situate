@@ -797,12 +797,11 @@
           (key) => task[key] === right.tasks[index][key],
         ),
       );
-    const setupConversation = async () => {
-      const current = await load();
-      return (await snapshot()).conversations.find(
-        (record) => record.id === current.record.conversationId,
+    let conversationId = info.checkpoint?.conversationId;
+    const setupConversation = async () =>
+      (await snapshot()).conversations.find(
+        (record) => record.id === conversationId,
       );
-    };
     const pendingQuestion = (record) => {
       const events = record?.runtime?.events ?? [];
       const shown = events
@@ -816,42 +815,6 @@
         )
         ? shown.data
         : undefined;
-    };
-    const question = (action, previousId) =>
-      wait("onboarding-question-" + action, async () => {
-        const record = await setupConversation();
-        const pending = pendingQuestion(record);
-        return (
-          !button("Stop response") &&
-          pending?.context?.action === action &&
-          pending.id !== previousId &&
-          pending
-        );
-      });
-    const choose = async (action, id) => {
-      const current = await question(action);
-      const suggestion = current.suggestions?.find((item) => item.id === id);
-      assert(suggestion, "onboarding-known-suggestion-missing");
-      await click(suggestion.label);
-      await wait("onboarding-action-durable", async () => {
-        const events = (await setupConversation()).runtime.events;
-        const answered = events.filter(
-          (event) =>
-            event.type === "question_answered" &&
-            event.data.questionId === current.id,
-        );
-        const completed = events.filter(
-          (event) =>
-            event.type === "question_action_completed" &&
-            event.data.questionId === current.id,
-        );
-        assert(
-          answered.length <= 1 && completed.length <= 1,
-          "onboarding-question-repeated",
-        );
-        return answered.length === 1 && completed.length === 1;
-      });
-      return current;
     };
     const actionPending = (record) => {
       const events = record?.runtime?.events ?? [];
@@ -874,8 +837,7 @@
     };
     const settled = (previousRuns = -1) =>
       wait("onboarding-conversation-settled", async () => {
-        const current = await load();
-        const live = await liveSnapshot(current.record.conversationId);
+        const live = await liveSnapshot(conversationId);
         if (
           live.taskActive ||
           live.questionBusy ||
@@ -898,10 +860,7 @@
       });
     const saved = await load();
     if (info.phase === "exercise") {
-      assert(
-        saved.record?.step === "access",
-        "onboarding-initial-progress-missing",
-      );
+      assert(!saved.record, "unexpected-guided-setup");
       assert(
         !(await snapshot()).conversations.some(
           (record) => record.messages.length,
@@ -912,160 +871,17 @@
         json: await read("seed.json"),
         markdown: await read("seed.md"),
       };
-      if (info.mode === "fixture")
-        await wait("onboarding-access-model-ready", async () => {
-          const status = await invoke("ai_status", { scope: info.scope });
-          const check = button("Check and continue");
-          return (
-            status.catalog?.source === "provider" &&
-            status.catalog.selectable?.some(({ id }) => id === info.model) &&
-            status.selectedModel === info.model &&
-            check &&
-            !check.disabled
-          );
-        });
-      await click("Check and continue");
-      await wait(
-        "onboarding-access-checked",
-        async () => (await load()).record.step === "method",
+      await wait("onboarding-chat-available", () => button("New chat"));
+      await click("New chat");
+      await wait("onboarding-method-composer", () => field());
+      await send(
+        "[e2e:onboarding-method] Set my working method for this workspace. Review tasks each Friday. Keep notes and tasks in Markdown with task identities. Preserve source content and task metadata, and keep created and due dates distinct. Never change source originals.",
       );
-      fill(
-        await wait("onboarding-initial-sources", () =>
-          editableInput(query('textarea[id$="-sources"]')),
-        ),
-        "I will attach a JSON task export and a Markdown note. Wait for the attachments before importing.",
-      );
-      fill(
-        await wait("onboarding-initial-preferences", () =>
-          editableInput(query('textarea[id$="-preferences"]')),
-        ),
-        "[e2e:onboarding-method] Review tasks each Friday. Keep notes and tasks in Markdown with task identities. Preserve source content and task metadata, and keep created and due dates distinct. Never change source originals.",
-      );
-      await click("Start setting up my workspace");
-      const firstMethodQuestion = await question("method");
-      const firstProposal = await load();
-      const conversationId = firstProposal.record.conversationId;
-      assert(
-        conversationId &&
-          !firstProposal.record.methodConversationId &&
-          !firstProposal.record.sourceConversationId &&
-          !firstProposal.record.supportConversationId,
-        "onboarding-conversation-split",
-      );
-      assert(
-        firstProposal.record.step === "proposal" &&
-          /Friday/i.test(firstProposal.record.proposal),
-        "onboarding-method-not-proposed",
-      );
-      const before = await files("snapshot");
-      assert(
-        !before.snapshot.entries.some(
-          (entry) =>
-            entry.path === ".situate/working-method.md" ||
-            entry.path.startsWith("imported-"),
-        ),
-        "onboarding-method-written-before-confirmation",
-      );
-      await send("Yes, but keep created and due dates separate.");
-      await question("method", firstMethodQuestion.id);
-      const proposed = await load();
-      assert(
-        proposed.record.conversationId === conversationId &&
-          !proposed.record.instructionRevision &&
-          proposed.record.step === "proposal",
-        "onboarding-free-text-confirmed-method",
-      );
-      assert(
-        !(await files("snapshot")).snapshot.entries.some(
-          (entry) => entry.path === ".situate/working-method.md",
-        ),
-        "onboarding-free-text-wrote-instructions",
-      );
-      const runsBeforeConfirmation = allRuns(await setupConversation()).length;
-      await choose("method", "confirm");
-      const confirmed = await wait(
-        "onboarding-instructions-confirmed",
-        async () => {
-          const current = await load();
-          return (
-            current.record.step === "sources" &&
-            current.record.instructionRevision &&
-            current
-          );
-        },
-      );
+      const methodChat = await completed("[e2e:onboarding-method]");
+      conversationId = methodChat.id;
       const instructions = await read(".situate/working-method.md");
-      assert(
-        instructions.text === proposed.record.proposal &&
-          instructions.revision === confirmed.record.instructionRevision,
-        "onboarding-confirmed-bytes-differ",
-      );
-      await settled(runsBeforeConfirmation);
-      const sourceRequest = await setupConversation();
-      assert(
-        sourceRequest.id === conversationId &&
-          sourceRequest.messages.some(
-            (message) =>
-              message.role === "user" &&
-              userText(message).includes("JSON task export") &&
-              userText(message).includes("[e2e:onboarding-method]"),
-          ),
-        "onboarding-import-request-context-missing",
-      );
-      const finales = new Set();
-      const retainFinales = (mutations) => {
-        for (const mutation of mutations)
-          for (const node of mutation.addedNodes)
-            if (node instanceof Element) {
-              if (node.matches(".setup-finale-overlay")) finales.add(node);
-              for (const finale of node.querySelectorAll(
-                ".setup-finale-overlay",
-              ))
-                finales.add(finale);
-            }
-      };
-      const finaleObserver = new MutationObserver(retainFinales);
-      finaleObserver.observe(document.documentElement, {
-        childList: true,
-        subtree: true,
-      });
-      try {
-        await click("Finish setup");
-        const finale = await wait("onboarding-first-finale", () => {
-          retainFinales(finaleObserver.takeRecords());
-          const skip = button("Go to workspace");
-          if (skip) return { skip };
-          return finales.size &&
-            query(".topic-window") &&
-            !query(".setup-finale-overlay")
-            ? { skip: null }
-            : null;
-        });
-        assert(finales.size === 1, "onboarding-first-finale-count");
-        if (finale.skip) finale.skip.click();
-      } finally {
-        finaleObserver.disconnect();
-      }
-      await wait(
-        "onboarding-early-app-entry",
-        async () =>
-          query(".topic-window") &&
-          !(await invoke("workspace_snapshot")).onboarding,
-      );
-      const entered = await load();
-      assert(
-        entered.record.entered &&
-          entered.record.step === "complete" &&
-          !entered.record.paused &&
-          entered.record.conversationId === conversationId,
-        "onboarding-entry-not-completed",
-      );
-      assert(
-        !button("Guided view") && !query(".setup-continuation"),
-        "onboarding-guidance-still-available",
-      );
-      await wait("onboarding-chat-available", () => field());
-      assert(!button("Go to workspace"), "onboarding-finale-repeated");
+      assert(/Friday/i.test(instructions.text), "onboarding-method-not-saved");
+      await wait("onboarding-import-composer", () => field());
       const encoder = new TextEncoder();
       await attachRetained(
         conversationId,
@@ -1084,7 +900,7 @@
       );
       const importedConversation = await settled();
       assert(
-        (await load()).record.step === "complete" &&
+        !(await load()).record &&
           importedConversation.messages.some(
             (message) =>
               message.role === "assistant" && userText(message).trim(),
@@ -1191,7 +1007,7 @@
       );
       const checkpointConversation = await setupConversation();
       assert(
-        (await load()).record.conversationId === conversationId,
+        checkpointConversation.id === conversationId,
         "onboarding-import-conversation-changed",
       );
       await invoke("agent_e2e_ready");
@@ -1212,12 +1028,7 @@
       await invoke("agent_e2e_finish", { stage: "exercise-complete" });
       return;
     }
-    assert(
-      saved.record?.step === "complete" &&
-        saved.record.entered &&
-        !saved.record.paused,
-      "onboarding-progress-not-restored",
-    );
+    assert(!saved.record, "unexpected-guided-setup");
     const source = await setupConversation();
     const baseline = info.checkpoint;
     assert(
@@ -1243,9 +1054,7 @@
     const restoredInstructions = await read(".situate/working-method.md");
     assert(
       restoredInstructions.text === instructions.text &&
-        restoredInstructions.revision === instructions.revision &&
-        instructions.text === saved.record.proposal &&
-        instructions.revision === saved.record.instructionRevision,
+        restoredInstructions.revision === instructions.revision,
       "onboarding-instructions-not-restored",
     );
     await verifyInputAttachments(
@@ -1320,7 +1129,7 @@
       "onboarding-support-analysis-failed",
     );
     assert(
-      (await load()).record.step === "complete" && !button("Finish setup"),
+      !(await load()).record && !button("Finish setup"),
       "onboarding-guidance-reopened",
     );
     assert(
@@ -1337,10 +1146,7 @@
         query(".topic-window") &&
         !(await invoke("workspace_snapshot")).onboarding,
     );
-    assert(
-      (await load()).record.step === "complete",
-      "onboarding-completion-not-durable",
-    );
+    assert(!(await load()).record, "onboarding-completion-not-durable");
     assert(
       (await read(".situate/working-method.md")).revision ===
         instructions.revision,
@@ -1357,7 +1163,7 @@
     const ordinaryConversation = await completed("[e2e:ordinary-import]");
     assert(
       ordinaryConversation.id !== baseline.conversationId &&
-        (await load()).record.step === "complete",
+        !(await load()).record,
       "ordinary-import-used-setup-conversation",
     );
     const later = await inspectImport({

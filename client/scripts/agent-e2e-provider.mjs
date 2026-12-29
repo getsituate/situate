@@ -383,7 +383,6 @@ export async function startAgentProvider(options = {}) {
               "reveal_content",
               "open_conversation",
               "ask_question",
-              "propose_working_method",
               "show_imported_files",
             ].includes(tool.name),
         )

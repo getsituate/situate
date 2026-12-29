@@ -23,8 +23,7 @@ pub(crate) struct NativeOnboarding {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Role {
-    Inspect,
-    Method,
+    Legacy,
     Import,
     Support,
 }
@@ -37,8 +36,7 @@ fn role(record: &OnboardingRecord, conversation: &str) -> Option<Role> {
         Step::Complete => None,
         Step::Support => Some(Role::Support),
         Step::Sources | Step::Review if record.instruction_revision.is_some() => Some(Role::Import),
-        Step::Proposal => Some(Role::Method),
-        _ => Some(Role::Inspect),
+        _ => Some(Role::Legacy),
     }
 }
 
@@ -105,8 +103,7 @@ impl NativeOnboarding {
                 .as_ref()
                 .and_then(|record| role(record, &self.conversation))
                 .map(|role| match role {
-                    Role::Inspect => "inspect",
-                    Role::Method => "method",
+                    Role::Legacy => "legacy",
                     Role::Import => "import",
                     Role::Support => "support",
                 }))
@@ -131,22 +128,18 @@ impl NativeOnboarding {
         })
     }
 
-    pub async fn tool(
+    pub fn show_imported_files(
         &self,
-        _run_id: &str,
-        _call_id: &str,
-        name: &str,
         args: Value,
         cancel: CancellationToken,
         importing: bool,
     ) -> Result<Value, String> {
         stopped(&cancel)?;
         self.access_content(|storage, content, language| {
-            execute_tool(
+            show_imported_files(
                 &storage,
                 content,
                 (&self.scope, &self.conversation, importing),
-                name,
                 args,
                 language,
                 &cancel,
@@ -216,17 +209,6 @@ impl NativeOnboarding {
 
 fn tool_definitions(record: Option<&OnboardingRecord>, conversation: &str) -> Vec<Value> {
     match record.and_then(|r| role(r, conversation)) {
-        Some(Role::Inspect | Role::Method) => vec![json!({
-            "name":"propose_working_method",
-            "description":"Submit the working rules explained in chat for confirmation. Include the complete revised scope when sources, import choice, preferences or intent change. The host saves the method only on confirmation.",
-            "parameters":{"type":"object","additionalProperties":false,"required":["markdown"],"properties":{
-                "markdown":{"type":"string","minLength":1,"maxLength":65536},
-                "openPoints":{"type":"array","maxItems":8,"items":{"type":"string","minLength":1,"maxLength":2048}},
-                "scope":{"type":"object","additionalProperties":false,"required":["sourceDescription","fresh","intent","description"],"properties":{
-                    "sourceDescription":{"type":"string","maxLength":65536},"fresh":{"type":"boolean"},"intent":{"type":"string","enum":["keep","change","help"]},"description":{"type":"string","maxLength":65536}
-                }}
-            }}
-        })],
         Some(Role::Import) | None => vec![json!({
             "name":"show_imported_files",
             "description":"Reconcile saved copies. Supply existing destination paths in paths and all unresolved items in missing. This reports results without writing files.",
@@ -295,94 +277,60 @@ fn record_imported(
     Ok(())
 }
 
-fn execute_tool(
+fn show_imported_files(
     storage: &OnboardingStorage,
     content: &mut ContentStore,
     identity: (&str, &str, bool),
-    name: &str,
     args: Value,
     language: situate_core::localization::Language,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
     let (scope, conversation, importing) = identity;
     stopped(cancel)?;
-    let snapshot = storage.load()?;
-    if name == "show_imported_files" {
-        let files: ImportedFiles = serde_json::from_value(args).map_err(|_| INVALID)?;
-        files.validate()?;
-        let mut references = vec![];
-        for path in files.paths {
-            stopped(cancel)?;
-            let reference = content
-                .capture_reference(scope, &path, None)
-                .map_err(|e| e.to_string())?;
-            if !references.contains(&reference) {
-                references.push(reference);
-            }
-        }
+    let files: ImportedFiles = serde_json::from_value(args).map_err(|_| INVALID)?;
+    files.validate()?;
+    let mut references = vec![];
+    for path in files.paths {
         stopped(cancel)?;
-        let mut details =
-            json!({"files":references,"missing":files.missing,"complete":files.missing.is_empty()});
-        if importing {
-            let mut record = snapshot.record.ok_or(CONFLICT)?;
-            if record.conversation_id.as_deref() != Some(conversation)
-                || !(role(&record, conversation) == Some(Role::Import)
-                    || record.step == Step::Complete)
-            {
-                return Err(CONFLICT.into());
-            }
-            merge_imported(&mut record, references, scope)?;
-            let complete = record.step == Step::Complete;
-            if !complete {
-                record.step = if files.missing.is_empty() {
-                    Step::Support
-                } else {
-                    Step::Sources
-                };
-            }
-            let saved = storage
-                .save(snapshot.revision.as_deref(), record)?
-                .record
-                .ok_or(INVALID)?;
-            if !complete {
-                if files.missing.is_empty() {
-                    details["next"] = json!("Discuss optional plugins in chat.");
-                } else {
-                    details["question"] =
-                        question(&saved, conversation, language)?.ok_or(INVALID)?;
-                }
-            }
+        let reference = content
+            .capture_reference(scope, &path, None)
+            .map_err(|e| e.to_string())?;
+        if !references.contains(&reference) {
+            references.push(reference);
         }
-        return Ok(tool_result(details));
     }
-    let mut record = snapshot.record.ok_or(INVALID)?;
-    let current_role = role(&record, conversation).ok_or(CONFLICT)?;
-    let details = match name {
-        "propose_working_method" if matches!(current_role, Role::Inspect | Role::Method) => {
-            let proposal: Proposal = serde_json::from_value(args).map_err(|_| INVALID)?;
-            if proposal.markdown.trim().is_empty() || proposal.markdown.len() > 65536 {
-                return Err(INVALID.into());
-            }
-            if let Some(scope) = proposal.scope {
-                record.source_description = scope.source_description;
-                record.fresh = scope.fresh;
-                record.intent = scope.intent;
-                record.description = scope.description;
-            }
-            record.proposal = proposal.markdown;
-            record.open_points = proposal.open_points;
-            record.step = Step::Proposal;
-            let saved = storage
-                .save(snapshot.revision.as_deref(), record)?
-                .record
-                .ok_or(INVALID)?;
-            json!({"proposed":true,"savedAsInstructions":false,"proposedMarkdown":saved.proposal,
-                        "proposedScope":{"sourceDescription":saved.source_description,"fresh":saved.fresh,"intent":saved.intent,"description":saved.description},
-                        "instructionBase":saved.instruction_base,"openPoints":saved.open_points,
-                        "question":question(&saved, conversation, language)?})
+    stopped(cancel)?;
+    let mut details =
+        json!({"files":references,"missing":files.missing,"complete":files.missing.is_empty()});
+    if importing {
+        let snapshot = storage.load()?;
+        let mut record = snapshot.record.ok_or(CONFLICT)?;
+        if record.conversation_id.as_deref() != Some(conversation)
+            || !(role(&record, conversation) == Some(Role::Import) || record.step == Step::Complete)
+        {
+            return Err(CONFLICT.into());
         }
-        _ => return Err(INVALID.into()),
-    };
+        merge_imported(&mut record, references, scope)?;
+        let complete = record.step == Step::Complete;
+        if !complete {
+            record.step = if files.missing.is_empty() {
+                Step::Support
+            } else {
+                Step::Sources
+            };
+        }
+        let saved = storage
+            .save(snapshot.revision.as_deref(), record)?
+            .record
+            .ok_or(INVALID)?;
+        if !complete {
+            if files.missing.is_empty() {
+                details["next"] = json!("Discuss optional plugins in chat.");
+            } else {
+                details["question"] = question(&saved, conversation, language)?.ok_or(INVALID)?;
+            }
+        }
+    }
     Ok(tool_result(details))
 }
 
@@ -401,10 +349,8 @@ fn instructions(record: &OnboardingRecord, conversation: &str) -> String {
 Use these preferences, sources and earlier answers as context. Respect the user's choice to keep, change or start fresh."#
     );
     let instructions = match role {
-        Role::Inspect | Role::Method => {
-            r#"Help the user agree on a working method. Inspect named sources with available read or shell tools. Keep inspection read-only even when the shell allows changes. File writes and import wait for the user's confirmation of the current proposal.
-Before each call to propose_working_method, explain in chat how you will organize notes and tasks, what you will do, what will be copied (if anything), and what remains open. A brief description is enough for a neutral proposal. Discuss corrections here. Submit exactly the rules you explained as Markdown, with unresolved questions in openPoints.
-Feedback revises the proposal. Only the host's confirmation step adopts it and starts any requested import. The host saves .situate/working-method.md then; the user reviews the proposal in chat, not a file."#
+        Role::Legacy => {
+            "This earlier setup cannot continue. Offer to start a new workspace without changing the existing one."
         }
         Role::Support => {
             r#"On entering this step, acknowledge the actual import outcome or the confirmed working method for a fresh start. Use the method and available content to suggest useful tools Situate could build as plugins.
@@ -436,22 +382,6 @@ fn tool_result(details: Value) -> Value {
         object.remove("question");
     }
     json!({"content":[{"type":"text","text":model_result.to_string()}],"details":details,"isError":false})
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Proposal {
-    markdown: String,
-    #[serde(default)]
-    open_points: Vec<String>,
-    scope: Option<ProposalScope>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProposalScope {
-    source_description: String,
-    fresh: bool,
-    intent: situate_core::onboarding::Intent,
-    description: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1371,11 +1301,10 @@ mod tests {
             content
                 .create_text("Imported.md", "Unchanged note")
                 .unwrap();
-            let result = execute_tool(
+            let result = show_imported_files(
                 &storage,
                 &mut content,
                 ("scope", "ordinary", false),
-                "show_imported_files",
                 json!({"paths":["Imported.md","Imported.md"],"missing":["Unavailable note"]}),
                 Language::En,
                 &CancellationToken::new(),
@@ -1400,11 +1329,10 @@ mod tests {
                 "Unchanged note"
             );
             assert!(
-                execute_tool(
+                show_imported_files(
                     &storage,
                     &mut content,
                     ("scope", "ordinary", false),
-                    "show_imported_files",
                     json!({"paths":["Absent.md"],"missing":[]}),
                     Language::En,
                     &CancellationToken::new(),
@@ -1430,11 +1358,10 @@ mod tests {
             assert_eq!(completed.step, Step::Complete);
             assert!(instructions(&completed, "setup").is_empty());
             content.create_text("Imported.md", "Copied note").unwrap();
-            let result = execute_tool(
+            let result = show_imported_files(
                 &storage,
                 &mut content,
                 ("scope", "setup", true),
-                "show_imported_files",
                 json!({"paths":["Imported.md"],"missing":missing}),
                 Language::En,
                 &CancellationToken::new(),
@@ -1519,11 +1446,10 @@ mod tests {
         content
             .create_text("Imported.md", "Synthetic imported note")
             .unwrap();
-        execute_tool(
+        show_imported_files(
             &storage,
             &mut content,
             ("scope", "setup", true),
-            "show_imported_files",
             json!({"paths":["Imported.md"],"missing":[]}),
             Language::En,
             &cancel,
@@ -1795,50 +1721,22 @@ mod tests {
         assert!(!root.path().join(".situate/plugin-drafts").exists());
     }
     #[test]
-    fn proposal_tool_retains_scope_without_saving_instructions() {
-        let (root, storage, _, mut content) = fixture(false);
-        let result = execute_tool(&storage, &mut content, ("scope", "setup", true), "propose_working_method", json!({
-            "markdown":"Review weekly", "openPoints":["Which day?"],
-            "scope":{"sourceDescription":"Notes export","fresh":false,"intent":"keep","description":"Keep folders"}
-        }), Language::En, &CancellationToken::new()).unwrap();
-        assert_eq!(result["isError"], false);
-        assert_eq!(result["details"]["savedAsInstructions"], false);
-        let model: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            model,
-            json!({"proposed":true,"savedAsInstructions":false,"proposedMarkdown":"Review weekly",
-            "proposedScope":{"sourceDescription":"Notes export","fresh":false,"intent":"keep","description":"Keep folders"},
-            "instructionBase":null,"openPoints":["Which day?"]})
-        );
-        assert_eq!(
-            result["details"]["question"]["context"]["record"]["sourceDescription"],
-            "Notes export"
-        );
-        assert!(!root.path().join(METHOD).exists());
-        assert!(
-            execute_tool(
-                &storage,
-                &mut content,
-                ("scope", "other", true),
-                "propose_working_method",
-                json!({"markdown":"Wrong conversation"}),
-                Language::En,
-                &CancellationToken::new()
-            )
-            .is_err()
-        );
+    fn unfinished_setup_does_not_offer_method_adoption() {
+        let (_root, _storage, mut record, _content) = fixture(false);
+        for step in [Step::Method, Step::Proposal] {
+            record.step = step;
+            assert!(tool_definitions(Some(&record), "setup").is_empty());
+        }
     }
     #[test]
     fn incomplete_import_retains_destinations_and_explicit_continuation_is_retryable() {
         let (root, storage, before, mut content) = fixture(false);
         confirm(&storage, &mut content, &before, &CancellationToken::new()).unwrap();
         content.create_text("Note.md", "Imported content").unwrap();
-        let result = execute_tool(
+        let result = show_imported_files(
             &storage,
             &mut content,
             ("scope", "setup", true),
-            "show_imported_files",
             json!({"paths":["Note.md","Note.md"],"missing":["Blocked source"]}),
             Language::En,
             &CancellationToken::new(),
@@ -1883,11 +1781,10 @@ mod tests {
         let (_root, storage, before, mut content) = fixture(false);
         confirm(&storage, &mut content, &before, &CancellationToken::new()).unwrap();
         assert!(
-            execute_tool(
+            show_imported_files(
                 &storage,
                 &mut content,
                 ("scope", "setup", true),
-                "show_imported_files",
                 json!({"paths":["Absent.md"],"missing":[]}),
                 Language::En,
                 &CancellationToken::new()
@@ -1896,11 +1793,10 @@ mod tests {
         );
         assert_eq!(storage.load().unwrap().record.unwrap().step, Step::Sources);
         content.create_text("Note.md", "Imported content").unwrap();
-        let result = execute_tool(
+        let result = show_imported_files(
             &storage,
             &mut content,
             ("scope", "setup", true),
-            "show_imported_files",
             json!({"paths":["Note.md"],"missing":[]}),
             Language::En,
             &CancellationToken::new(),
@@ -1934,11 +1830,10 @@ mod tests {
             .create_text("Note.md", "[Attachment](file.bin)")
             .unwrap();
         for missing in [vec!["Missing image"], vec![]] {
-            let result = execute_tool(
+            let result = show_imported_files(
                 &storage,
                 &mut content,
                 ("scope", "setup", true),
-                "show_imported_files",
                 json!({"paths":["Note.md","file.bin","file.bin"],"missing":missing}),
                 Language::En,
                 &CancellationToken::new(),
@@ -1966,13 +1861,9 @@ mod tests {
     #[test]
     fn native_instructions_preserve_approval_source_and_child_boundaries() {
         let (_root, _storage, mut record, _content) = fixture(false);
-        let method = instructions(&record, "setup");
-        assert!(method.contains("Before each call to propose_working_method"));
-        assert!(method.contains("File writes and import wait for the user's confirmation"));
         record.step = Step::Sources;
         record.instruction_revision = Some("a".repeat(40));
         let import = instructions(&record, "setup");
-        assert!(!method.contains("# Copy import"));
         assert!(import.contains("The user confirmed the current working method"));
         assert!(import.contains("Use show_imported_files"));
         let skill = crate::ai_builtin_tools::COPY_IMPORT_SKILL.trim_end();

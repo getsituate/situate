@@ -624,18 +624,6 @@ export async function onboardingFixture(
                 : ""),
           );
           const question = setupQuestion("method", id);
-          toolResult(
-            id,
-            run,
-            "propose_working_method",
-            { markdown: record.proposal, openPoints: record.openPoints ?? [] },
-            {
-              proposed: true,
-              savedAsInstructions: false,
-              proposedMarkdown: record.proposal,
-              question,
-            },
-          );
           present(id, run, question);
           return;
         }

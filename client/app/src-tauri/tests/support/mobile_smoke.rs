@@ -321,7 +321,7 @@ pub(crate) fn model_discovery_endpoint(
     secret: &str,
 ) -> Result<reqwest::Url, String> {
     let run = run()?;
-    if !matches!(run.phase.as_str(), "onboarding" | "guided" | "exercise")
+    if !matches!(run.phase.as_str(), "onboarding" | "exercise")
         || endpoint.as_str() != "https://api.openai.com/v1/models"
         || secret != run.token
     {
@@ -519,7 +519,7 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
 pub(crate) fn mobile_smoke_info() -> Result<Value, String> {
     let run = run()?;
     Ok(
-        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"guidedWorkspace":guided_workspace(run),"onboardingToken":matches!(run.phase.as_str(), "onboarding" | "guided").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"duo":run.phase == "reopen" && std::env::var("SITUATE_NATIVE_IOS_DUO").as_deref() == Ok("1"),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
+        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"guidedWorkspace":guided_workspace(run),"onboardingToken":(run.phase == "onboarding").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"duo":run.phase == "reopen" && std::env::var("SITUATE_NATIVE_IOS_DUO").as_deref() == Ok("1"),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
     )
 }
 
@@ -711,9 +711,6 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "onboarding-guided"
             | "onboarding-connect"
             | "onboarding-check"
-            | "onboarding-method"
-            | "onboarding-confirm"
-            | "onboarding-finish"
             | "onboarding-reopen"
             | "onboarding-working-method"
             | "onboarding-draft"
@@ -951,7 +948,7 @@ pub(crate) async fn mobile_smoke_finish(
                     let root = owned_workspace(&verify_app, location, &guided_workspace(run))?;
                     let storage = situate_core::onboarding::OnboardingStorage::open(&root, &scope)?;
                     let record = storage.load()?.record.ok_or(INVALID)?;
-                    if !record.entered || record.step != situate_core::onboarding::Step::Complete {
+                    if record.entered || record.step != situate_core::onboarding::Step::Access || record.conversation_id.is_some() {
                         return Err(INVALID.into());
                     }
                     return crate::agent_e2e::write_private(

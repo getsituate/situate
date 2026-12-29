@@ -748,10 +748,7 @@ impl<H: Host> Owner<H> {
                         };
                         let question = output.details.get("question").cloned();
                         let onboarding_question = question.is_some()
-                            && matches!(
-                                name.as_str(),
-                                "propose_working_method" | "show_imported_files"
-                            )
+                            && name.as_str() == "show_imported_files"
                             && provenance
                                 .get(name.as_str())
                                 .is_none_or(|p| p["pluginId"].is_null())
