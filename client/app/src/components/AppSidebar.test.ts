@@ -188,8 +188,8 @@ it("numbers archived duplicates separately and skips existing numbered titles", 
       archive: { open: true, loaded: true, loading: false, hasMore: false },
       conversations: [
         { id: "active", title: "Garden plan", revision: 1 },
-        { ...archived, id: "a" },
-        { ...archived, id: "b", title: "Garden  plan" },
+        { ...archived, id: "chat_1" },
+        { ...archived, id: "chat-1", title: "Garden  plan" },
         { ...archived, id: "c", title: "1 · Garden plan" },
       ],
     },
@@ -198,8 +198,8 @@ it("numbers archived duplicates separately and skips existing numbered titles", 
     wrapper.findAll(".conversation-title").map((row) => row.text()),
   ).toEqual([
     "Garden plan",
-    "2 · Garden plan",
     "3 · Garden plan",
+    "2 · Garden plan",
     "1 · Garden plan",
   ]);
 });

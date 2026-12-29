@@ -115,8 +115,12 @@ function numberedTitles(conversations: ConversationSummary[]) {
   const labels = new Map<string, string>();
   for (const [title, ids] of groups) {
     if (ids.length < 2) continue;
+    ids.sort((left, right) => {
+      if (left === right) return 0;
+      return left < right ? -1 : 1;
+    });
     let index = 0;
-    for (const id of ids.sort()) {
+    for (const id of ids) {
       let label: string;
       do {
         label = t("chat.numberedTitle", { index: ++index, title });
