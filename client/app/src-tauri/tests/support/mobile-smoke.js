@@ -412,6 +412,47 @@
       return { outcome, service };
     }
     if (info.phase === "exercise") {
+      await progress("worker-platform-probe");
+      const pluginId = "portable-skill";
+      const checkSkill = (probePlatform, processes) =>
+        invoke("plugin_changes_check", {
+          scope,
+          conversation: "00000000-0000-4000-8000-000000000001",
+          runId: crypto.randomUUID(),
+          toolCallId: crypto.randomUUID(),
+          request: {
+            operation: "check",
+            changes: [{ pluginId, probePlatform }],
+            checks: [
+              {
+                pluginId,
+                processes,
+                script:
+                  "assert.equal(plugin.skill('skill.md'), 'Sort by date.');",
+              },
+            ],
+          },
+        });
+      const unsupported = await checkSkill(true, [
+        { executable: "/fixture/program", exitCode: 0, stdout: "", stderr: "" },
+      ]);
+      assert(
+        unsupported.unavailableCapability === "process" && !unsupported.passed,
+        "worker-platform-process",
+      );
+      const probe = await checkSkill(true);
+      assert(
+        probe.platformProbe === "ios" &&
+          probe.passed &&
+          probe.results[0].assertions === 1 &&
+          !probe.checkId,
+        "worker-platform-probe",
+      );
+      const blocked = await checkSkill(false);
+      assert(
+        blocked.platformMismatch?.[0].pluginId === pluginId && !blocked.passed,
+        "worker-platform-still-restricted",
+      );
       await progress("worker-sign-in");
       const worker = await descriptor();
       const signIn = await executor({

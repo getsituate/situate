@@ -174,6 +174,29 @@ fn definitions_follow_conversation_development_mode() {
 }
 
 #[test]
+fn development_offers_platform_probes_per_selected_plugin() {
+    let development = serde_json::from_value(json!({"version":2})).unwrap();
+    let tools = definitions(
+        Some(&development),
+        "00000000-0000-4000-8000-000000000001",
+        true,
+    );
+    let check = tools
+        .iter()
+        .find(|tool| tool["name"] == "check_plugin_changes")
+        .unwrap();
+    let change = &check["parameters"]["properties"]["changes"]["items"];
+    assert_eq!(change["properties"]["probePlatform"]["type"], "boolean");
+    assert_eq!(change["required"], json!(["pluginId"]));
+    assert!(
+        check["description"]
+            .as_str()
+            .unwrap()
+            .contains("platformMismatch")
+    );
+}
+
+#[test]
 fn pending_cancellation_ipc_is_strict_and_cannot_override_native_scope() {
     let value = json!({"operation":"cancelPending","toolCallId":"call"});
     assert!(

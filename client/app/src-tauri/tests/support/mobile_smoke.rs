@@ -622,6 +622,18 @@ pub(crate) async fn mobile_smoke_prepare(
                 let _access = crate::files::CoordinatedAccess::begin(&app, location)?;
                 #[cfg(ios_shell_worker)]
                 hold_shell_fifo(&root)?;
+                let probe = "portable-skill";
+                Storage::open(&root, &scope)?.create_development_conversation(
+                    "00000000-0000-4000-8000-000000000001", probe, None, "Device setup", "", ""
+                )?;
+                sources::create(&root, probe)?;
+                let manifest = json!({"schemaVersion":3,"id":probe,"name":"Portable skill",
+                    "description":"Synthetic skill.","skills":["skill.md"],"deviceSetup":false,"platforms":["macos"]});
+                for (path, text) in [("plugin.json", manifest.to_string()), ("skill.md", "Sort by date.".into())] {
+                    if !matches!(sources::write(&root, probe, path, &text, None)?, situate_core::content::SaveOutcome::Saved { .. }) {
+                        return Err("Native iOS skill fixture was not saved".into());
+                    }
+                }
                 sources::create(&root, PLUGIN)?;
                 for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["recordRun","readEffect","signIn","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
                     match sources::write(&root, PLUGIN, path, &text, None)? {
@@ -769,6 +781,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "schedule-background-ran"
             | "schedule-manual"
             | "schedule-retained"
+            | "worker-platform-probe"
             | "worker-sign-in"
             | "worker-enter"
             | "worker-stop"

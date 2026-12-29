@@ -22,6 +22,8 @@ pub struct Selection {
     plugin_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
+    #[serde(default)]
+    probe_platform: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -118,6 +120,7 @@ struct Session {
     keys: Arc<crate::plugin_host::EphemeralKeys>,
     token: CancellationToken,
     pending: bool,
+    platform_probe: bool,
     passed: bool,
     activating: bool,
     activation: CancellationToken,
@@ -142,12 +145,15 @@ impl Session {
         self.passed = false;
         json!({"cancelled":self.outcome.is_none(),"outcome":self.outcome})
     }
-    fn finish_trial(&mut self, passed: bool) -> Result<(), String> {
+    fn finish_trial(&mut self, passed: bool, id: &str) -> Result<Value, String> {
         self.passed = false;
         self.pending = false;
         crate::plugin_development::clear_trial_storage(self.root.path())?;
+        if self.platform_probe {
+            return Ok(json!({"passed":passed,"platformProbe":std::env::consts::OS}));
+        }
         self.passed = passed;
-        Ok(())
+        Ok(json!({"passed":passed,"checkId":id}))
     }
 
     fn retained_activation(&self) -> Result<Option<Value>, String> {
@@ -345,6 +351,8 @@ fn validate(changes: &[Selection], checks: &[Test]) -> Result<(), String> {
         || checks.is_empty()
         || checks.len() > 128
         || changes.iter().any(|c| !ids.insert(&c.plugin_id))
+        || (changes.iter().any(|c| c.probe_platform)
+            && changes.iter().any(|c| c.revision.is_some()))
     {
         return Err(INVALID.into());
     }
@@ -384,6 +392,29 @@ struct PreparedChanges {
     required: Vec<String>,
 }
 impl PreparedChanges {
+    fn platform_blocker(&self, changes: &[Selection], platform: &str) -> Option<Value> {
+        let blocked: Vec<_> = self
+            .snapshots
+            .iter()
+            .filter_map(|snapshot| {
+                let manifest = &snapshot.source.manifest;
+                if manifest.supports_platform(platform)
+                    || changes
+                        .iter()
+                        .any(|c| c.plugin_id == manifest.id && c.probe_platform)
+                {
+                    return None;
+                }
+                Some(json!({"pluginId":manifest.id,"platforms":manifest.platforms}))
+            })
+            .collect();
+        (!blocked.is_empty()).then(|| {
+            json!({
+                "passed":false,"platform":platform,"platformMismatch":blocked
+            })
+        })
+    }
+
     fn missing_declarations(&self, root: &Path) -> Result<Vec<Value>, String> {
         let mut issues = Vec::new();
         for package in &self.publish {
@@ -576,6 +607,17 @@ async fn request_inner(
                     if !missing.is_empty() {
                         return Ok(json!({"passed":false,"needsManifest":missing}));
                     }
+                    if let Some(blocked) = prepared.platform_blocker(&changes, std::env::consts::OS) {
+                        return Ok(blocked);
+                    }
+                    let platform_probe = changes.iter().any(|c| c.probe_platform);
+                    if platform_probe && checks.iter().any(|c| c.processes.as_ref().is_some_and(|p| !p.is_empty())) {
+                        let capability = crate::plugin_host::process_capability(false, location.kind == "path");
+                        if !capability.available {
+                            return Ok(json!({"passed":false,"platform":capability.platform,
+                                "unavailableCapability":"process","reason":capability.unavailable_reason}));
+                        }
+                    }
                     let PreparedChanges{publish,checked,restore,snapshots,required}=prepared;
                     let supplied:HashSet<_> = checks.iter().map(|c|c.plugin_id.as_str()).collect();
                     let missing:Vec<_> = required.iter().filter(|id| !supplied.contains(id.as_str())).collect();
@@ -587,7 +629,7 @@ async fn request_inner(
                         window:label.clone(), scope:scope.clone(),conversation:conversation.clone(),run_id:run_id.clone(),tool_call_id:tool_call_id.clone(),authorization:authorization.clone(),
                         publish:publish.clone(), checked:checked.clone(), restore, tests:checks.iter().map(|c|c.plugin_id.clone()).collect(),
                         processes:checks.iter().map(|c|(c.plugin_id.clone(),c.processes.clone().unwrap_or_default())).collect(),
-                        responses:checks.into_iter().map(|c|(c.plugin_id,c.responses.unwrap_or_default())).collect(),files:Arc::default(),root:synthetic,keys:Arc::default(),token:cancel,pending:true,passed:false,activating:false,activation:CancellationToken::new(),
+                        responses:checks.into_iter().map(|c|(c.plugin_id,c.responses.unwrap_or_default())).collect(),files:Arc::default(),root:synthetic,keys:Arc::default(),token:cancel,pending:true,platform_probe,passed:false,activating:false,activation:CancellationToken::new(),
                         expires:Instant::now()+Duration::from_secs(1800),gate:None,outcome:None,
                     };
                     let state = app.state::<Changes>(); let mut sessions = state.0.lock().map_err(|_| INVALID)?;
@@ -716,8 +758,7 @@ async fn request_inner(
                         {
                             return Err(INVALID.into());
                         }
-                        s.finish_trial(results.iter().all(|r| r.passed && r.assertions > 0))?;
-                        Ok(json!({"passed":s.passed,"checkId":id}))
+                        s.finish_trial(results.iter().all(|r| r.passed && r.assertions > 0), &id)
                     }
                     Request::Cancel { .. } => {
                         let result = s.cancel();
@@ -825,7 +866,9 @@ async fn execute(
         finished["results"] = json!(evidence);
         finished["images"] = json!(images);
         finished["checked"] = begun["checked"].clone();
-        finished["publish"] = begun["publish"].clone();
+        if finished.get("platformProbe").is_none() {
+            finished["publish"] = begun["publish"].clone();
+        }
         Ok(finished)
     }.await;
     if let Err(error) = &result {
@@ -925,7 +968,7 @@ mod tests {
         assert_eq!(failed.assertions, 3);
         let mut trial = session();
         trial
-            .finish_trial(failed.passed && failed.assertions > 0)
+            .finish_trial(failed.passed && failed.assertions > 0, "test")
             .unwrap();
         assert!(!trial.passed);
         for invalid in [
@@ -961,6 +1004,7 @@ mod tests {
             keys: Arc::default(),
             token: CancellationToken::new(),
             pending: true,
+            platform_probe: false,
             passed: false,
             activating: false,
             activation: CancellationToken::new(),
@@ -1028,7 +1072,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(checked.root.path().join("keep"), b"synthetic").unwrap();
         std::os::unix::fs::symlink(outside.path(), checked.root.path().join("link")).unwrap();
-        assert!(checked.finish_trial(true).is_err());
+        assert!(checked.finish_trial(true, "test").is_err());
         checked.activating = true;
         assert!(checked.require_publication().is_err());
         assert!(!checked.passed);
@@ -1110,6 +1154,84 @@ mod tests {
         sources::snapshot(root, id).unwrap()
     }
     #[test]
+    fn platform_probes_only_admit_selected_sources_until_manifests_are_updated() {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = root.path();
+        std::fs::create_dir(root.join(".situate")).unwrap();
+        for (id, dependencies) in [("service", &[][..]), ("view", &["service"][..])] {
+            package(root, id, dependencies);
+            let path = root.join(format!(".situate/plugins/{id}/code/plugin.json"));
+            let mut manifest: Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            manifest["platforms"] = json!(["macos"]);
+            manifest["deviceSetup"] = json!(false);
+            std::fs::write(path, manifest.to_string()).unwrap();
+        }
+        let mut changes: Vec<Selection> = serde_json::from_value(json!([
+            {"pluginId":"view","probePlatform":true}, {"pluginId":"service"}
+        ]))
+        .unwrap();
+        let prepared = prepare(root, &changes).unwrap();
+        assert_eq!(
+            prepared.platform_blocker(&changes, "ios"),
+            Some(json!({
+                "passed":false,"platform":"ios",
+                "platformMismatch":[{"pluginId":"service","platforms":["macos"]}]
+            }))
+        );
+        changes[1].probe_platform = true;
+        assert!(prepared.platform_blocker(&changes, "ios").is_none());
+        for change in &mut changes {
+            change.probe_platform = false;
+        }
+        assert!(prepared.platform_blocker(&changes, "ios").is_some());
+        assert!(prepared.platform_blocker(&changes, "macos").is_none());
+
+        for package in &prepared.publish {
+            let id = &package.plugin_id;
+            assert_eq!(sources::snapshot(root, id).unwrap(), *package);
+            let current = sources::read(root, id, "plugin.json").unwrap();
+            let mut manifest: Value = serde_json::from_str(&current.text).unwrap();
+            manifest["platforms"] = json!(["macos", "ios"]);
+            sources::write(
+                root,
+                id,
+                "plugin.json",
+                &manifest.to_string(),
+                Some(&current.revision),
+            )
+            .unwrap();
+        }
+        let updated = prepare(root, &changes).unwrap();
+        assert_ne!(prepared.checked, updated.checked);
+        assert!(updated.platform_blocker(&changes, "ios").is_none());
+        assert!(updated.platform_blocker(&changes, "macos").is_none());
+        assert!(updated.platform_blocker(&changes, "windows").is_some());
+    }
+
+    #[test]
+    fn only_a_regular_successful_check_can_authorize_publication() {
+        for passed in [true, false] {
+            let mut trial = session();
+            trial.platform_probe = true;
+            assert_eq!(
+                trial.finish_trial(passed, "probe").unwrap(),
+                json!({"passed":passed,"platformProbe":std::env::consts::OS})
+            );
+            assert!(!trial.retained());
+            trial.activating = true;
+            assert!(trial.require_publication().is_err());
+        }
+        let mut regular = session();
+        assert_eq!(
+            regular.finish_trial(true, "regular").unwrap()["checkId"],
+            "regular"
+        );
+        regular.activating = true;
+        regular.require_publication().unwrap();
+    }
+
+    #[test]
     fn only_new_publications_require_explicit_compatibility() {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let root = root.path();
@@ -1127,6 +1249,7 @@ mod tests {
                 &[Selection {
                     plugin_id: "sample".into(),
                     revision,
+                    probe_platform: false,
                 }],
             )
             .unwrap()
@@ -1217,6 +1340,7 @@ mod tests {
             &[Selection {
                 plugin_id: "mail".into(),
                 revision: None,
+                probe_platform: false,
             }],
         )
         .unwrap();
@@ -1254,6 +1378,7 @@ mod tests {
             &[Selection {
                 plugin_id: "mail".into(),
                 revision: Some(connection.revision),
+                probe_platform: false,
             }],
         )
         .unwrap();
@@ -1287,6 +1412,7 @@ mod tests {
         let selection = Selection {
             plugin_id: "notes".into(),
             revision: None,
+            probe_platform: false,
         };
         let test = |script: &str| Test {
             plugin_id: "notes".into(),
@@ -1296,21 +1422,18 @@ mod tests {
             processes: None,
             timeout_ms: None,
         };
-        assert!(validate(&[selection], &[test("assert")]).is_ok());
+        assert!(validate(std::slice::from_ref(&selection), &[test("assert")]).is_ok());
+        let restore = Selection {
+            probe_platform: true,
+            revision: Some("a".repeat(40)),
+            ..selection.clone()
+        };
+        assert!(validate(&[restore], &[test("assert")]).is_err());
         let fixture = json!({"executable":crate::plugin_checks::TEST_TOOL,"args":[],"exitCode":0,"stdout":"","stderr":""});
         let wire = json!({"pluginId":"notes","script":"assert","processes":[fixture.clone()]});
         let parsed: Test = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(&parsed).unwrap(), wire);
-        assert!(
-            validate(
-                &[Selection {
-                    plugin_id: "notes".into(),
-                    revision: None
-                }],
-                &[parsed]
-            )
-            .is_ok()
-        );
+        assert!(validate(std::slice::from_ref(&selection), &[parsed]).is_ok());
         for processes in [
             json!([fixture.clone(), fixture]),
             json!([{"executable":"relative","exitCode":0,"stdout":"","stderr":""}]),
@@ -1319,36 +1442,9 @@ mod tests {
                 json!({"pluginId":"notes","script":"assert","processes":processes}),
             )
             .unwrap();
-            assert!(
-                validate(
-                    &[Selection {
-                        plugin_id: "notes".into(),
-                        revision: None
-                    }],
-                    &[parsed]
-                )
-                .is_err()
-            );
+            assert!(validate(std::slice::from_ref(&selection), &[parsed]).is_err());
         }
-        assert!(
-            validate(
-                &[Selection {
-                    plugin_id: "notes".into(),
-                    revision: None
-                }],
-                &[test(" ")]
-            )
-            .is_err()
-        );
-        assert!(
-            validate(
-                &[Selection {
-                    plugin_id: "notes".into(),
-                    revision: None
-                }],
-                &[test("x"), test("x")]
-            )
-            .is_err()
-        );
+        assert!(validate(std::slice::from_ref(&selection), &[test(" ")]).is_err());
+        assert!(validate(std::slice::from_ref(&selection), &[test("x"), test("x")]).is_err());
     }
 }

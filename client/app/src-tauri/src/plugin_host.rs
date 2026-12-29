@@ -1146,7 +1146,10 @@ fn dispatch(
         }
     }
 }
-fn process_capability(testing: bool, path_backed: bool) -> crate::shell_host::ShellCapability {
+pub(crate) fn process_capability(
+    testing: bool,
+    path_backed: bool,
+) -> crate::shell_host::ShellCapability {
     let mut capability = if testing {
         crate::shell_host::capability()
     } else {

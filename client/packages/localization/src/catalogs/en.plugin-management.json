@@ -20,6 +20,7 @@
   "pluginManagement.setupChat": "An AI chat will check the selected plugins, fill in missing details and enable the ones that are ready. Changes can affect other devices.",
   "pluginManagement.setupLater": "Later",
   "pluginManagement.setupApply": "Save",
+  "pluginManagement.verifyPlatform": "Test whether these plugins also work on {platform}: {plugins}. Respect deliberate restrictions. Only after a successful test, add this platform to the existing list and check the plugin again before enabling it.",
   "pluginManagement.setupAssignment": "Check and enable these plugins on this device ({platform}): {plugins}. Add missing platform and device setup declarations. Leave the code unchanged. Enable every selected plugin that passes its checks without asking again. If one plugin is blocked, continue with the others. Don’t delay activation for sign-in or permissions needed only when using a plugin. Tell me what you enabled, which connections or permissions I still need to set up and what blocked the rest. If any plugins need changes, ask whether I want a separate development chat for each. Don’t start those chats yet.",
   "google.editService": "Edit {service} permissions",
   "google.editFor": "Edit permissions for {service}: {email}",

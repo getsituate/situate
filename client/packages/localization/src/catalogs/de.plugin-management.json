@@ -20,6 +20,7 @@
   "pluginManagement.setupChat": "Die KI prüft die Auswahl in einem Chat, ergänzt fehlende Angaben und aktiviert alle Plugins, die keine Anpassung brauchen. Änderungen können auch andere Geräte betreffen.",
   "pluginManagement.setupLater": "Später",
   "pluginManagement.setupApply": "Speichern",
+  "pluginManagement.verifyPlatform": "Prüfe, ob diese Plugins auch auf {platform} funktionieren: {plugins}. Behalte bewusst gesetzte Einschränkungen bei. Ergänze die Plattform nur nach erfolgreichem Test in der vorhandenen Liste und prüfe das Plugin vor der Aktivierung erneut.",
   "pluginManagement.setupAssignment": "Prüfe und aktiviere diese Plugins auf diesem Gerät ({platform}): {plugins}. Ergänze fehlende Angaben zu Plattformen und Geräteeinrichtung. Aktiviere alle ausgewählten Plugins, die die Prüfung bestehen und keine Codeänderungen brauchen. Frag dafür nicht noch einmal nach. Lass den Code unverändert. Wenn ein Plugin blockiert ist, fahre mit den übrigen fort. Fehlende Anmeldungen oder Berechtigungen für die spätere Nutzung sind kein Grund, die Aktivierung aufzuschieben. Sag mir, was aktiviert wurde und welche Verbindungen oder Berechtigungen ich noch einrichten muss. Erkläre, was die übrigen Plugins blockiert. Frag mich, ob ich für nötige Anpassungen jeweils einen eigenen Entwicklungschat starten möchte. Starte noch keine weiteren Chats.",
   "google.editService": "Berechtigungen für {service} bearbeiten",
   "google.editFor": "Berechtigungen bearbeiten für {service}: {email}",
