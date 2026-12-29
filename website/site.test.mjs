@@ -36,6 +36,8 @@ import {
   menuLinks,
 } from "./components.mjs";
 import { renderLegalPage } from "./legal/render.mjs";
+import { renderBlog } from "./blog/render.mjs";
+import blog from "./blog/catalog.en.json" with { type: "json" };
 
 async function copyWebsiteBuilder(directory) {
   for (const file of [
@@ -43,6 +45,8 @@ async function copyWebsiteBuilder(directory) {
     "components.mjs",
     "sitemap.mjs",
     "legal/render.mjs",
+    "blog/render.mjs",
+    "blog/messages.en.json",
     "guides/render.mjs",
     "guides/messages.en.json",
     "messages.en.json",
@@ -223,6 +227,9 @@ test("preview serves the landing page at the root and only public assets", async
     "/legal/review.md",
     "/legal/render.mjs",
     "/legal/browser.test.mjs",
+    "/blog/catalog.en.json",
+    "/blog/messages.en.json",
+    `/blog/posts/${blog.posts[0].slug}.en.html`,
     "/media/birthday-fixture.json",
     "/media/manifest.json",
     "/media/platforms/provenance.json",
@@ -327,12 +334,22 @@ test("all pages share navigation and footer in preview and static output", async
   );
   const destination = await mkdtemp(join(tmpdir(), "situate-shared-shell-"));
   t.after(() => rm(destination, { recursive: true, force: true }));
+  await mkdir(join(destination, "blog"));
+  await writeFile(join(destination, "blog/old-post.html"), "Old post");
   await build(destination);
+  await assert.rejects(readFile(join(destination, "blog/old-post.html")), {
+    code: "ENOENT",
+  });
   const origin = `http://127.0.0.1:${server.address().port}`;
   for (const route of [
     "/",
     "/product.html",
     "/principles.html",
+    "/blog/",
+    ...blog.posts.map(({ slug }) => `/blog/${slug}.html`),
+    ...Object.keys(blog.authors).map(
+      (author) => `/blog/authors/${author}.html`,
+    ),
     ...pages.map((page) => page.path),
   ]) {
     const response = await fetch(origin + route);
@@ -346,7 +363,11 @@ test("all pages share navigation and footer in preview and static output", async
     assert.equal(
       content,
       await readFile(
-        join(destination, route === "/" ? "index.html" : route.slice(1)),
+        join(
+          destination,
+          route.slice(1),
+          route.endsWith("/") ? "index.html" : "",
+        ),
         "utf8",
       ),
     );
@@ -405,13 +426,16 @@ test("all pages share navigation and footer in preview and static output", async
         content,
         /src="(?:\.\/)?script.js"|class="motion"|class="page-progress"/,
       );
-      assert.match(content, /aria-current="page"/);
+      if (route.startsWith("/blog/") && route !== "/blog/")
+        assert.ok(content.includes('href="/blog/" aria-current="location"'));
+      else assert.match(content, /aria-current="page"/);
     }
   }
   for (const path of [
     "/components.css",
     "/product.css",
     "/principles.css",
+    "/blog/styles.css",
     "/legal/styles.css",
   ]) {
     const response = await fetch(origin + path);
@@ -439,6 +463,99 @@ test("all pages share navigation and footer in preview and static output", async
     await readFile(join(destination, "navigation.js"), "utf8"),
   );
   assert.deepEqual(await readdir(join(destination, "legal")), ["styles.css"]);
+});
+
+test("blog bylines and structured data lead to the same author profile", async (t) => {
+  const server = createPreviewServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const schema = (html) =>
+    JSON.parse(
+      html.match(/<script type="application\/ld\+json">(.+)<\/script>/)[1],
+    );
+  const index = await fetch(origin + "/blog");
+  assert.equal(index.url, origin + "/blog/");
+  const listing = await index.text();
+  const data = schema(listing);
+  assert.equal(data["@type"], "Blog");
+  const dates = data.blogPost.map((post) => post.datePublished);
+  assert.deepEqual(
+    dates,
+    blog.posts
+      .map((post) => post.date)
+      .sort()
+      .reverse(),
+  );
+  for (const { slug, title, author, date, cover, coverAlt } of blog.posts) {
+    const path = `/blog/${slug}.html`;
+    const profile = `/blog/authors/${author}.html`;
+    assert.ok(listing.includes(`href="${path}"`));
+    const html = await fetch(origin + path).then((response) => response.text());
+    assert.ok(html.includes(`<time datetime="${date}">`));
+    assert.ok(html.includes(`<a rel="author" href="${profile}">`));
+    const post = schema(html);
+    assert.equal(post["@type"], "BlogPosting");
+    assert.equal(post.headline, title);
+    assert.equal(post.datePublished, date);
+    assert.equal(post.author.name, blog.authors[author].name);
+    assert.equal(post.author.url, "https://getsituate.com" + profile);
+    assert.equal(post.mainEntityOfPage, "https://getsituate.com" + path);
+    assert.equal(post.image, `https://getsituate.com/media/blog/${cover}.jpg`);
+    assert.ok(html.includes(`alt="${coverAlt}"`));
+    const archive = await fetch(origin + profile).then((response) =>
+      response.text(),
+    );
+    assert.equal(schema(archive)["@type"], "ProfilePage");
+    assert.equal(schema(archive).mainEntity["@id"], post.author["@id"]);
+    const { photo } = blog.authors[author];
+    if (photo) {
+      const src = `/media/blog/${photo}.jpg`;
+      for (const page of [listing, html, archive])
+        assert.ok(page.includes(`class="avatar" src="${src}" alt=""`));
+      assert.equal(post.author.image, `https://getsituate.com${src}`);
+      assert.equal(schema(archive).mainEntity.image, post.author.image);
+      assert.ok(
+        archive.includes(`property="og:image" content="${post.author.image}"`),
+      );
+    }
+    assert.ok(archive.includes(`href="${path}"`));
+  }
+});
+
+test("author archives only include their own posts, ordered by publication date", async () => {
+  const shared = JSON.parse(
+    await readFile(new URL("./messages.en.json", import.meta.url)),
+  );
+  const authors = {
+    lee: { name: "Lee", bio: "Writer" },
+    sam: { name: "Sam", bio: "Editor" },
+  };
+  const posts = ["lee", "sam", "lee"].map((author, i) => ({
+    author,
+    slug: `entry-${i}`,
+    date: `2026-04-0${i + 1}`,
+    title: `Entry ${i}`,
+    description: "Notes",
+    cover: "paper",
+    coverAlt: "A folded sheet of paper.",
+  }));
+  const render = () =>
+    renderBlog({ authors, posts }, shared, () => "<p>Example</p>");
+  const { files } = await render();
+  const lee = files.get("blog/authors/lee.html");
+  assert.match(lee, /Entry 2[\s\S]*Entry 0/);
+  assert.ok(lee.includes('<span class="avatar" aria-hidden="true">L</span>'));
+  assert.doesNotMatch(lee, /Entry 1/);
+  const sam = files.get("blog/authors/sam.html");
+  assert.match(sam, /Entry 1/);
+  assert.doesNotMatch(sam, /Entry [02]/);
+  posts[0].date = "2026-02-30";
+  await assert.rejects(render, /Invalid publication date/);
+  posts[0].date = "2026-04-01";
+  posts[0].author = "missing";
+  await assert.rejects(render, /Invalid blog/);
 });
 
 test("privacy notice covers production delivery and app processing without a legacy self-link", async () => {
@@ -886,11 +1003,13 @@ test("header separates page navigation from the download action", async () => {
     { href: "/product.html", key: "nav.product" },
     { href: "/principles.html", key: "nav.principles" },
     { href: "/guides/", key: "nav.guides" },
+    { href: "/blog/", key: "nav.blog" },
   ]);
   for (const pathname of [
     "/",
     "/product.html",
     "/principles.html",
+    "/blog/",
     "/privacy.html",
   ]) {
     const header = renderHeader(messages, { home: pathname === "/", pathname });
@@ -1253,6 +1372,8 @@ test("built preview serves the generated files and excludes sources and escaping
     "index.html",
     "product.html",
     "tour.html",
+    "blog/index.html",
+    "blog/styles.css",
     "product.css",
     "principles.html",
     "principles.css",
@@ -1282,6 +1403,8 @@ test("built preview serves the generated files and excludes sources and escaping
     "/.env",
     "/messages.en.json",
     "/site.mjs",
+    "/blog/catalog.en.json",
+    `/blog/posts/${blog.posts[0].slug}.en.html`,
     "/legal/review.md",
     "/escape.html",
     "/linked.html",

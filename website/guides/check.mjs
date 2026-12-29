@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { build, createBuildServer, createPreviewServer } from "../site.mjs";
+import blog from "../blog/catalog.en.json" with { type: "json" };
 
 const article = "/guides/create-a-workspace.html";
 const heading = "Set up your first workspace";
@@ -110,6 +111,11 @@ await test("the root sitemap lists every public page at its canonical URL", asyn
       "/principles.html",
       "/privacy.html",
       "/legal-notice.html",
+      "/blog/",
+      ...blog.posts.flatMap(({ slug, author }) => [
+        `/blog/${slug}.html`,
+        `/blog/authors/${author}.html`,
+      ]),
     ].map((path) => `https://getsituate.com${path}`),
     ...(await urls("/guides/sitemap.xml")),
   ];
