@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-setup-live-replies",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Waiting for chat replies during the first upload affects only the opt-in synchronization pilot."
+}
