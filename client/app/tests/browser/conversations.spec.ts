@@ -644,6 +644,70 @@ async function clickConversationOptions(options: Locator) {
   await options.click();
 }
 
+test("a repeated prompt leaves both conversations reachable before a new title arrives", async ({
+  page,
+}) => {
+  const prompt = "Review the garden plan";
+  await workspaceFixture(page, shellState, {
+    aiConnection: { provider: "openai", endpoint: null },
+    aiModel: "gpt-4o-mini",
+    aiHoldResponse: true,
+    aiConversations: [
+      {
+        id: "legacy",
+        title: prompt,
+        messages: [{ role: "user", content: prompt, timestamp: 1 }],
+        draft: "Original follow-up",
+      },
+    ],
+  });
+  await page.goto("/");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(message).toHaveValue("Original follow-up");
+  await page.locator(".conversations .section-heading button").click();
+  await message.fill(prompt);
+  await message.press("Enter");
+  const stop = page.getByRole("button", { name: "Stop response", exact: true });
+  await expect(stop).toBeVisible();
+
+  const rows = page
+    .locator(".conversation-destination")
+    .filter({ hasText: prompt });
+  await expect(rows).toHaveCount(2);
+  const original = page.locator('[data-conversation-id="legacy"]');
+  const current = page.locator(
+    '[data-conversation-id]:not([data-conversation-id="legacy"])',
+  );
+  const originalLabel = await original
+    .locator(".conversation-title")
+    .innerText();
+  const currentLabel = await current.locator(".conversation-title").innerText();
+  expect(currentLabel).not.toBe(originalLabel);
+  await original
+    .getByRole("button", { name: originalLabel, exact: true })
+    .click();
+  await expect(message).toHaveValue("Original follow-up");
+  await expect(stop).toBeHidden();
+  await current.locator(".conversation-destination").click();
+  await expect(stop).toBeVisible();
+  await stop.click();
+  await clickConversationOptions(
+    current.getByRole("button", {
+      name: `Conversation options: ${currentLabel}`,
+      exact: true,
+    }),
+  );
+  await page.getByRole("menuitem", { name: "Rename conversation" }).click();
+  const title = page.getByRole("textbox", { name: "Conversation title" });
+  await expect(title).toHaveValue(prompt);
+  await title.fill("Herb garden");
+  await title.press("Enter");
+  await expect(current.locator(".conversation-title")).toHaveText(
+    "Herb garden",
+  );
+  await expect(original.locator(".conversation-title")).toHaveText(prompt);
+});
+
 test("right-click opens the conversation menu without selecting the row", async ({
   page,
 }) => {

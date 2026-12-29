@@ -672,6 +672,37 @@ mod tests {
     }
 
     #[test]
+    fn identical_first_messages_and_titles_reopen_as_independent_chats() {
+        let (temp, storage) = workspace();
+        let prompt = "Review the garden plan";
+        for id in ["one", "two"] {
+            storage.create_conversation(id, prompt).unwrap();
+            let entry = HistoryEntry::new(
+                "input",
+                None,
+                "message",
+                json!({"message":{"role":"user","content":prompt,"timestamp":1}}),
+            );
+            storage
+                .append_conversation_entries(id, 0, &[entry], Some("input"))
+                .unwrap();
+        }
+        drop(storage);
+        let reopened = Storage::open(&temp.path().canonicalize().unwrap(), "test").unwrap();
+        let rows = reopened
+            .list_conversation_navigation_page(false, None)
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["one", "two"]
+        );
+        assert!(rows.iter().all(|row| row.title == prompt));
+        reopened.delete_conversation("two").unwrap();
+        let original = reopened.read_conversation("one").unwrap().unwrap();
+        assert_eq!(original.messages[0]["content"], prompt);
+    }
+
+    #[test]
     fn navigation_pages_use_metadata_and_keep_archive_separate() {
         let (temp, storage) = workspace();
         for number in 0..32 {

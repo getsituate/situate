@@ -380,6 +380,9 @@ export function workspaceConversations(scope: string) {
     let after = append ? owner.cursors[partition] : undefined;
     if (append && (!after || state.loading)) return;
     const pages = append ? 1 : Math.max(1, owner.loadedPages[partition]);
+    const idsAtStart = append
+      ? undefined
+      : new Set(owner.state.conversations.map((item) => item.id));
     let loaded = 0;
     const version = ++owner[generation];
     const current = () =>
@@ -410,14 +413,16 @@ export function workspaceConversations(scope: string) {
         owner.state.conversations
           .filter(
             (item) =>
-              append ||
+              !idsAtStart?.has(item.id) ||
               !!item.archived !== archived ||
               owner.archiveChanges.has(item.id),
           )
           .map((item) => [item.id, item]),
       );
-      for (const item of rows) {
-        if (owner.state.deletedConversationIds.has(item.id)) continue;
+      const retained = rows.filter(
+        (item) => !owner.state.deletedConversationIds.has(item.id),
+      );
+      for (const item of retained) {
         const previous = next.get(item.id);
         if (previous && owner.archiveChanges.has(item.id)) continue;
         const record = owner.sessions.get(item.id)?.record;
@@ -438,7 +443,7 @@ export function workspaceConversations(scope: string) {
         );
       }
       owner.state.conversations = [...next.values()].sort(compareConversations);
-      await owner.unread.observe(rows, mode === "refresh" && !archived);
+      await owner.unread.observe(retained, mode === "refresh" && !archived);
       if (!current()) return;
       state.loaded = true;
       if (!archived) owner.state.error = null;
@@ -1295,8 +1300,6 @@ export function workspaceChat(
       };
       const { developmentPaused, ...initial } = current.initialConversation;
       if (!current.record) {
-        ++owner.listVersion;
-        owner.state.loading = false;
         let stored: ConversationRecord | undefined;
         if (current.creationAttempted) {
           const list = readConversationList(
@@ -1349,8 +1352,6 @@ export function workspaceChat(
         current.record = stored;
         current.state.title = stored.title;
         current.state.ephemeral = false;
-        ++owner.listVersion;
-        owner.state.loading = false;
         updateSummary(owner, stored, true);
       }
       if (current.draftModel != null) {
@@ -1709,10 +1710,6 @@ export function workspaceChat(
       if (current.disposed) return Promise.resolve();
       current.preparation?.abort();
       clearTimeout(current.draftTimer);
-      ++owner.listVersion;
-      ++owner.archiveVersion;
-      owner.state.loading = false;
-      owner.state.archive.loading = false;
       const deletion = (async () => {
         await Promise.allSettled([
           current.draftWrites,
@@ -1728,10 +1725,6 @@ export function workspaceChat(
         owner.sessions.delete(conversation);
         owner.state.deletedConversationIds.add(conversation);
         owner.unread.forget(conversation);
-        ++owner.listVersion;
-        ++owner.archiveVersion;
-        owner.state.loading = false;
-        owner.state.archive.loading = false;
         owner.state.conversations = owner.state.conversations.filter(
           (item) => item.id !== conversation,
         );
