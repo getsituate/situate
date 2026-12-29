@@ -5,6 +5,7 @@ export const menuLinks = [
   { href: "/product.html", key: "nav.product" },
   { href: "/principles.html", key: "nav.principles" },
   { href: "/guides/", key: "nav.guides" },
+  { href: "/blog/", key: "nav.blog" },
 ];
 
 const projectLinks = [
@@ -49,10 +50,16 @@ export function renderHeader(
   const text = translator(messages);
   const destination = (href) =>
     home && href.startsWith("/#") ? href.slice(1) : href;
+  function current(href) {
+    if (pathname === href) return ' aria-current="page"';
+    if (href !== "/" && href.endsWith("/") && pathname.startsWith(href))
+      return ' aria-current="location"';
+    return "";
+  }
   const links = menuLinks
     .map(
       ({ href, key }) =>
-        `<li><a href="${destination(href)}"${pathname === href ? ' aria-current="page"' : ""}>${text(key)}</a></li>`,
+        `<li><a href="${destination(href)}"${current(href)}>${text(key)}</a></li>`,
     )
     .join("");
   return `<header class="header">
