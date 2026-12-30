@@ -9,12 +9,14 @@ const props = defineProps<{
   paused?: boolean;
 }>();
 const volume = computed(() => {
-  if (!props.progress) return undefined;
+  if (!props.progress || props.progress.total <= 0) return undefined;
+  const { uploaded, total } = props.progress;
   const megabytes = (bytes: number) =>
     formatNumber(bytes / 1_000_000, undefined, { maximumFractionDigits: 2 });
   return t("syncSetup.uploadVolume", {
-    uploaded: megabytes(props.progress.uploaded),
-    total: megabytes(props.progress.total),
+    percent: Math.floor((uploaded * 100) / total),
+    uploaded: megabytes(uploaded),
+    total: megabytes(total),
   });
 });
 </script>
@@ -23,7 +25,7 @@ const volume = computed(() => {
   <div class="sync-upload-progress" :class="{ paused }">
     <SituateProgress
       :label="t('syncSetup.uploadProgress')"
-      :value="progress?.uploaded"
+      :value="volume ? progress?.uploaded : undefined"
       :max="progress?.total"
       :aria-valuetext="volume"
     />

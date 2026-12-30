@@ -44,9 +44,16 @@ it("updates upload details in the open menu and switches to direct settings acce
   expect(view.get('[role="progressbar"]').attributes()).toMatchObject({
     "aria-valuenow": "1234567",
     "aria-valuemax": "3500000",
-    "aria-valuetext": "1.23 of 3.5 MB",
+    "aria-valuetext": "35% (1.23 of 3.5 MB)",
   });
-  expect(view.get('[role="menu"]').text()).toContain("1.23 of 3.5 MB");
+  expect(view.get('[role="menu"]').text()).toContain("35% (1.23 of 3.5 MB)");
+  await view.setProps({
+    sync: {
+      status: "pending",
+      transfer: { state: "working", progress: { uploaded: 999, total: 1000 } },
+    },
+  });
+  expect(view.get('[role="menu"]').text()).toContain("99%");
   await view.setProps({
     sync: {
       status: "pending",
