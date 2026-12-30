@@ -16,6 +16,202 @@ fn fixture() -> tempfile::TempDir {
     root
 }
 
+fn legacy_mail(root: &Path, id: &str, service: &str) {
+    let code = root.join(".situate/plugins").join(id).join("code");
+    fs::create_dir_all(&code).unwrap();
+    let mut manifest = json!({"schemaVersion":3,"id":id,"name":"Mail","description":"Mail connection","kind":"connection","platforms":["macos"],"serviceEntry":"service.js"});
+    if id == "situate-google" {
+        manifest["deviceSetup"] = json!(false);
+    }
+    fs::write(code.join("plugin.json"), manifest.to_string()).unwrap();
+    fs::write(code.join("service.js"), service).unwrap();
+}
+
+#[test]
+fn mail_retirement_disables_only_affected_plugins_across_reopens() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let profile = temporary();
+    let bind = || device_activation::DeviceActivation::prepare(root, profile.path()).unwrap();
+    let original = bind();
+    let service = include_str!("../../tests/fixtures/retired-mail-service.txt");
+    legacy_mail(root, "situate-google", service);
+    for (id, dependency) in [
+        ("inbox", "situate-google"),
+        ("morning-briefing", "inbox"),
+        ("disabled", "situate-google"),
+    ] {
+        let code = root.join(".situate/plugins").join(id).join("code");
+        fs::create_dir_all(&code).unwrap();
+        fs::write(
+            code.join("plugin.json"),
+            json!({
+                "schemaVersion":3, "id":id, "name":id, "description":"Mail consumer",
+                "serviceEntry":"entry.js", "dependencies":[dependency]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(code.join("entry.js"), "export default () => ({})").unwrap();
+    }
+    let packages = [
+        "situate-google",
+        "inbox",
+        "morning-briefing",
+        "sample",
+        "disabled",
+    ]
+    .map(|id| sources::snapshot(root, id).unwrap());
+    let checked = publication::checked_closure(root, &packages).unwrap();
+    assert_eq!(
+        publication::publish(root, &packages, &checked, &[])
+            .unwrap()
+            .status,
+        publication::PublicationStatus::Published
+    );
+    let listing = list(root).unwrap();
+    set_enabled(root, "disabled", false, listing.revision.as_deref()).unwrap();
+    let active = || {
+        list(root)
+            .unwrap()
+            .plugins
+            .into_iter()
+            .filter(|plugin| plugin.enabled)
+            .map(|plugin| plugin.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        active(),
+        ["inbox", "morning-briefing", "sample", "situate-google"]
+    );
+    drop(original);
+    publication::inject_failure("mail-consumer");
+    assert!(device_activation::DeviceActivation::prepare(root, profile.path()).is_err());
+    assert!(root.join(".situate/plugins/situate-google").exists());
+    for _ in 0..2 {
+        let _guard = bind();
+        assert_eq!(active(), ["sample"]);
+        let listing = list(root).unwrap();
+        for package in &packages[1..] {
+            let plugin = listing
+                .plugins
+                .iter()
+                .find(|p| p.id == package.plugin_id)
+                .unwrap();
+            assert_eq!(plugin.revision.as_ref(), Some(&package.revision));
+            assert_eq!(plugin.error, None);
+            if plugin.id != "sample" {
+                assert_eq!(
+                    load(root, &plugin.id).unwrap_err(),
+                    "native.plugins.disabled"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn mail_retirement_resumes_before_activation_and_keeps_consumers_and_local_edits() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let profile = temporary();
+    let bind = || device_activation::DeviceActivation::prepare(root, profile.path());
+    let original = bind().unwrap();
+    let service = include_str!("../../tests/fixtures/retired-mail-service.txt");
+    legacy_mail(root, "situate-google", service);
+    legacy_mail(
+        root,
+        "situate-gmail",
+        &service.replace("  \"calendarRequest\",\n", ""),
+    );
+    let inventory = root.join(".situate/plugins");
+    fs::write(inventory.join("situate-google/code/local.txt"), "keep").unwrap();
+    let consumer = inventory.join("sample/code/plugin.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&consumer).unwrap()).unwrap();
+    manifest["dependencies"] = json!(["situate-google", "situate-gmail"]);
+    fs::write(&consumer, manifest.to_string()).unwrap();
+    let selected = ["situate-google", "situate-gmail", "sample"]
+        .map(|id| sources::snapshot(root, id).unwrap());
+    let checked = publication::checked_closure(root, &selected).unwrap();
+    assert_eq!(
+        publication::publish(root, &selected, &checked, &[])
+            .unwrap()
+            .status,
+        publication::PublicationStatus::Published
+    );
+    drop(original);
+    publication::inject_failure("mail-before-retire");
+    assert!(bind().is_err());
+    assert!(inventory.join("situate-google").exists());
+    let guard = bind().unwrap();
+    assert!(!inventory.join("situate-google").exists());
+    assert!(!inventory.join("situate-gmail").exists());
+    assert_eq!(fs::read_to_string(&consumer).unwrap(), manifest.to_string());
+    let listing = list(root).unwrap();
+    assert_eq!(listing.plugins.len(), 1);
+    assert_eq!(listing.plugins[0].id, "sample");
+    assert!(!listing.plugins[0].enabled);
+    assert_eq!(listing.plugins[0].error, None);
+    assert_eq!(
+        listing.plugins[0].revision.as_ref(),
+        Some(&selected[2].revision)
+    );
+    assert_eq!(sources::snapshot(root, "sample").unwrap(), selected[2]);
+    let backup = fs::read_dir(root.join(".situate"))
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("retired-situate-google-")
+        })
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(backup.path().join("code/local.txt")).unwrap(),
+        "keep"
+    );
+    assert_eq!(
+        mail_retirement::notice(root, false).unwrap(),
+        Some("removed")
+    );
+    drop(guard);
+    let guard = bind().unwrap();
+    assert_eq!(
+        mail_retirement::notice(root, false).unwrap(),
+        Some("removed")
+    );
+    mail_retirement::notice(root, true).unwrap();
+    drop(guard);
+    let guard = bind().unwrap();
+    assert_eq!(mail_retirement::notice(root, false).unwrap(), None);
+    drop(guard);
+    let other = temporary();
+    let _guard = device_activation::DeviceActivation::prepare(root, other.path()).unwrap();
+    assert_eq!(
+        mail_retirement::notice(root, false).unwrap(),
+        Some("missing")
+    );
+}
+
+#[test]
+fn mail_retirement_does_not_remove_a_user_plugin_with_the_same_id() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let profile = temporary();
+    legacy_mail(root, "situate-google", "export default () => ({})");
+    legacy_mail(root, "situate-gmail", "");
+    let invalid = root.join(".situate/plugins/situate-gmail/code/service.js");
+    fs::write(&invalid, [0xff]).unwrap();
+    let _guard = device_activation::DeviceActivation::prepare(root, profile.path()).unwrap();
+    assert_eq!(fs::read(invalid).unwrap(), [0xff]);
+    assert!(
+        root.join(".situate/plugins/situate-google/code/service.js")
+            .exists()
+    );
+    assert_eq!(mail_retirement::notice(root, false).unwrap(), None);
+}
+
 #[test]
 fn workspace_setup_survives_interruption_but_does_not_transfer() {
     let workspace = fixture();

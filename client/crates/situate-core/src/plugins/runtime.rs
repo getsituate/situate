@@ -1216,6 +1216,82 @@ fn adopt_on_platform(
     set_enabled_revision(root, id, true, Some(expected), Some(&package.revision))
 }
 
+fn dependent_ids<'a>(
+    root: &Path,
+    id: &str,
+    plugins: impl Iterator<Item = &'a EnabledState>,
+) -> HashSet<String> {
+    let mut consumers = Vec::new();
+    for plugin in plugins {
+        let manifest = match &plugin.revision {
+            Some(revision) => super::sources::manifest_at_revision(root, &plugin.id, revision),
+            None => super::validate(root, &plugin.id).map_err(|error| error.to_string()),
+        };
+        // An unreadable manifest establishes no dependency edges for this package.
+        if let Ok(manifest) = manifest {
+            consumers.push((plugin.id.clone(), manifest.dependencies.unwrap_or_default()));
+        }
+    }
+    let mut disabled = HashSet::from([id.to_string()]);
+    loop {
+        let before = disabled.len();
+        for (consumer, dependencies) in &consumers {
+            if dependencies
+                .iter()
+                .any(|dependency| disabled.contains(dependency))
+            {
+                disabled.insert(consumer.clone());
+            }
+        }
+        if disabled.len() == before {
+            break;
+        }
+    }
+    disabled
+}
+
+// The profile isn't bound yet. Read its activation records directly, never the
+// workspace's legacy state. Include disabled intermediates when resuming a partial write.
+pub(super) fn disable_retired_dependents(
+    root: &Path,
+    inventory: &Dir,
+    activation: &Dir,
+    id: &str,
+) -> Result<(), String> {
+    let mut records = Vec::new();
+    for (name, marker) in folder::records_in(inventory)? {
+        let Some(identity) = folder::read_identity(&marker)? else {
+            continue;
+        };
+        let Some(dir) = device_activation::owner(activation, &name, &identity, false)? else {
+            continue;
+        };
+        let Some(bytes) = folder::read(&dir, folder::STATE)? else {
+            continue;
+        };
+        let local = decode_local(&name, identity, Some(bytes))?;
+        records.push((dir, local.state));
+    }
+    let affected = dependent_ids(
+        root,
+        id,
+        records.iter().flat_map(|(_, state)| &state.plugins),
+    );
+    for (dir, mut state) in records {
+        let entry = &mut state.plugins[0];
+        if entry.enabled && entry.id != id && affected.contains(&entry.id) {
+            entry.enabled = false;
+            state.generation = uuid::Uuid::new_v4().to_string();
+            let bytes = serde_json::to_vec(&state).map_err(|_| INVALID)?;
+            save_result(folder::replace(&dir, folder::STATE, &bytes))?;
+            #[cfg(test)]
+            publication::fail_at("mail-consumer")
+                .map_err(|_| "native.plugins.stateOutcomeUnknown")?;
+        }
+    }
+    Ok(())
+}
+
 pub fn set_enabled(
     root: &Path,
     id: &str,
@@ -1272,40 +1348,7 @@ pub(super) fn set_enabled_revision(
         device_setup::require_ready(root, &source.manifest)?;
     }
     if !enabled {
-        let mut consumers = Vec::new();
-        for plugin in state.plugins.iter().filter(|p| p.enabled) {
-            let manifest = match &plugin.revision {
-                Some(revision) => super::sources::at_revision(
-                    root,
-                    &super::sources::PackageRevision {
-                        incarnation: None,
-                        plugin_id: plugin.id.clone(),
-                        revision: revision.clone(),
-                    },
-                )
-                .map(|source| source.manifest),
-                None => super::validate(root, &plugin.id).map_err(|error| error.to_string()),
-            };
-            // An unreadable manifest establishes no dependency edges for this package.
-            if let Ok(manifest) = manifest {
-                consumers.push((plugin.id.clone(), manifest.dependencies.unwrap_or_default()));
-            }
-        }
-        let mut disabled = HashSet::from([id.to_string()]);
-        loop {
-            let before = disabled.len();
-            for (consumer, dependencies) in &consumers {
-                if dependencies
-                    .iter()
-                    .any(|dependency| disabled.contains(dependency))
-                {
-                    disabled.insert(consumer.clone());
-                }
-            }
-            if disabled.len() == before {
-                break;
-            }
-        }
+        let disabled = dependent_ids(root, id, state.plugins.iter().filter(|p| p.enabled));
         for plugin in &mut state.plugins {
             if disabled.contains(&plugin.id) {
                 plugin.enabled = false;

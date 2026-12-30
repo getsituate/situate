@@ -19,10 +19,6 @@ import {
 } from "../../tools/pipeline-environment.mjs";
 import { windowsTarget } from "../../tools/test-windows.mjs";
 import { prepareDependencies } from "../../tools/test.mjs";
-import {
-  requireGoogleBuildInputs,
-  withGoogleBuildInputs,
-} from "./google-build-inputs.mjs";
 import { updaterSigningConfiguration } from "./updater-signing.mjs";
 import {
   readWindowsInstaller,
@@ -185,10 +181,6 @@ async function main(args) {
   if (version !== undefined && values["update-test"]) {
     throw new Error("Choose either --release-version or --update-test.");
   }
-  const googleInputs =
-    version === undefined
-      ? undefined
-      : requireGoogleBuildInputs(process.env, "windows-release");
   if (
     process.platform !== "win32" ||
     !["x64", "arm64"].includes(process.arch)
@@ -205,8 +197,7 @@ async function main(args) {
   }
   const temporary = process.env.RUNNER_TEMP ?? "";
   if (!isAbsolute(temporary)) throw new Error("RUNNER_TEMP must be absolute.");
-  const release =
-    version === undefined ? undefined : releaseInputs(version, googleInputs);
+  const release = version === undefined ? undefined : releaseInputs(version);
   const directory = join(temporary, values["update-test"] ? "swu" : "swp");
   const config = prepareInstaller(
     directory,
@@ -263,7 +254,7 @@ export function buildEnvironment(environment = process.env) {
   );
 }
 
-function releaseInputs(version, googleInputs) {
+function releaseInputs(version) {
   stableWindowsVersion(version);
   const root = resolve(client, "..");
   const git = (...args) =>
@@ -282,7 +273,6 @@ function releaseInputs(version, googleInputs) {
   return {
     source,
     version,
-    googleInputs,
     updater: updaterSigningConfiguration(client, {
       ...process.env,
       SITUATE_UPDATER_ENDPOINT: windowsStableEndpoint,
@@ -296,7 +286,7 @@ async function buildRelease(
   directory,
   config,
   target,
-  { source, version, updater, googleInputs },
+  { source, version, updater },
 ) {
   const overlay = JSON.parse(readFileSync(config, "utf8"));
   overlay.identifier = "com.getsituate.app";
@@ -310,17 +300,7 @@ async function buildRelease(
     SITUATE_UPDATER_ENDPOINT: updater.public.endpoint,
     SITUATE_UPDATER_PUBLIC_KEY: updater.public.publicKey,
   };
-  const scratch = mkdtempSync(join(directory, "google-"));
-  try {
-    await withGoogleBuildInputs(scratch, googleInputs, (googleEnv) =>
-      buildInstaller(directory, config, target, {
-        ...environment,
-        ...googleEnv,
-      }),
-    );
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  await buildInstaller(directory, config, target, environment);
   const built = join(directory, "target", target, "release");
   verifyApplicationMachine(
     readFileSync(join(built, "situate-client.exe")),
@@ -432,8 +412,6 @@ export function qualificationBaseline(version, environment) {
       SITUATE_DISTRIBUTION: "direct",
       SITUATE_UPDATER_PUBLIC_KEY: publicKey,
       SITUATE_UPDATER_ENDPOINT: "https://example.invalid/update.json",
-      SITUATE_GOOGLE_TEST_CLIENT_ID: "",
-      SITUATE_GOOGLE_TEST_CLIENT_SECRET: "",
     },
   };
 }

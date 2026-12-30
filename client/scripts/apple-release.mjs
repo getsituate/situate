@@ -58,11 +58,6 @@ import { releaseCompilerCacheEnvironment } from "../../tools/release-build-cache
 import { validateSourceVerification } from "../../tools/source-verification.mjs";
 import { canonical } from "../../tools/release-catalog.mjs";
 import { assertNoDictationTtsResources } from "./dictation-resources.mjs";
-import {
-  googleBuildInputs,
-  requireGoogleBuildInputs,
-  withGoogleBuildInputs,
-} from "./google-build-inputs.mjs";
 
 const macTargets = {
   arm64: "aarch64-apple-darwin",
@@ -509,7 +504,6 @@ async function buildMac({
   provenance,
   historyFile,
   historyBinding,
-  googleInputs,
 }) {
   const buildConfiguration = updater
     ? { ...updater.public, ...provenance }
@@ -545,49 +539,46 @@ async function buildMac({
     );
     phaseStarted = now;
   };
-  await withGoogleBuildInputs(scratch, googleInputs, (googleEnv) =>
-    execute(
-      process.execPath,
-      [
-        cli,
-        "build",
-        "--ci",
-        "--target",
-        plan.macosTarget,
-        "--runner",
-        fileURLToPath(
-          new URL("../../tools/release-build-cache-cargo.mjs", import.meta.url),
-        ),
-        "--bundles",
-        "app",
-        "--config",
-        JSON.stringify({
-          version: config.version,
-          bundle: {
-            resources: {
-              [identityFile]: "situate-distribution.json",
-              [historyFile]: releaseHistoryAsset,
-              [join(output, "release-inputs.json")]: "release-inputs.json",
-              [join(root, "app/public/situate-licenses.txt")]:
-                "licenses/situate-licenses.txt",
-              [join(root, "app/public/licenses")]: "licenses/",
-            },
-            macOS: {
-              bundleVersion: plan.buildNumber,
-              signingIdentity: "-",
-              hardenedRuntime: true,
-            },
+  await execute(
+    process.execPath,
+    [
+      cli,
+      "build",
+      "--ci",
+      "--target",
+      plan.macosTarget,
+      "--runner",
+      fileURLToPath(
+        new URL("../../tools/release-build-cache-cargo.mjs", import.meta.url),
+      ),
+      "--bundles",
+      "app",
+      "--config",
+      JSON.stringify({
+        version: config.version,
+        bundle: {
+          resources: {
+            [identityFile]: "situate-distribution.json",
+            [historyFile]: releaseHistoryAsset,
+            [join(output, "release-inputs.json")]: "release-inputs.json",
+            [join(root, "app/public/situate-licenses.txt")]:
+              "licenses/situate-licenses.txt",
+            [join(root, "app/public/licenses")]: "licenses/",
           },
-        }),
-        "--",
-        "--locked",
-      ],
-      {
-        ...options,
-        cwd: join(root, "app"),
-        env: { ...options.env, ...googleEnv },
-      },
-    ),
+          macOS: {
+            bundleVersion: plan.buildNumber,
+            signingIdentity: "-",
+            hardenedRuntime: true,
+          },
+        },
+      }),
+      "--",
+      "--locked",
+    ],
+    {
+      ...options,
+      cwd: join(root, "app"),
+    },
   );
   finishPhase("release-tauri-build");
   const staging = join(scratch, "dmg");
@@ -876,8 +867,6 @@ export async function runAppleRelease(options) {
 
 export async function buildAppleRelease(options) {
   const environment = options.environment ?? process.env;
-  if (environment.GITHUB_ACTIONS === "true")
-    requireGoogleBuildInputs(environment, "macos-release");
   assertExpectedVersion(options);
   applePlan(options);
   verifyReleaseInputs(
@@ -994,7 +983,6 @@ async function buildResolvedAppleRelease({
       "GitHub macOS releases require SITUATE_POSTHOG_TOKEN. Set the public PostHog project token in the repository's Actions variables.",
     );
   if (check) return undefined;
-  const googleInputs = googleBuildInputs(resolve(root, ".."), environment);
   const cache = join(root, "target/apple-release");
   const locks = join(root, "target/local-release");
   const artifacts = join(root, "artifacts");
@@ -1259,7 +1247,6 @@ async function buildResolvedAppleRelease({
           scratch,
           historyFile,
           historyBinding,
-          googleInputs,
           plan,
           settings,
           config,

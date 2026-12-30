@@ -8,7 +8,6 @@ import {
   generateMobilePermissions,
   generateMacPermissions,
   generateAndroidAuthResources,
-  googleCallbackTypes,
 } from "./generate-mobile-permissions.mjs";
 
 test("macOS microphone permission uses both catalogs and preserves unrelated settings", async (t) => {
@@ -132,26 +131,6 @@ test("Tauri includes permission translations and the privacy manifest as iOS bun
     /generate-mobile-permissions\.mjs/,
   );
   assert.equal(config.bundle.resources, undefined);
-});
-
-test("iOS Google callback updates only the dedicated URL type", () => {
-  const unrelated = {
-    CFBundleURLName: "another-feature",
-    CFBundleURLSchemes: ["example"],
-  };
-  const enabled = googleCallbackTypes(
-    [unrelated],
-    "123-fixture.apps.googleusercontent.com",
-  );
-  assert.deepEqual(enabled[0], unrelated);
-  assert.deepEqual(enabled[1].CFBundleURLSchemes, [
-    "com.googleusercontent.apps.123-fixture",
-  ]);
-  assert.deepEqual(googleCallbackTypes(enabled), [unrelated]);
-  assert.throws(
-    () => googleCallbackTypes(enabled, "123_bad.apps.googleusercontent.com"),
-    /valid Google iOS client ID/,
-  );
 });
 
 test("Android sign-in notification resources use catalogs and escape Android strings", async (t) => {

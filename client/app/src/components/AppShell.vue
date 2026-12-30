@@ -100,6 +100,9 @@ import {
 } from "../settings/workspace-context";
 import { workspaceSession } from "../files/sessions";
 import WorkspaceLoading from "../layout/components/WorkspaceLoading.vue";
+const MailMigration = defineAsyncComponent(
+  () => import("../plugins/MailMigration.vue"),
+);
 const PluginDeviceSetup = defineAsyncComponent(
   () => import("../plugins/PluginDeviceSetup.vue"),
 );
@@ -291,7 +294,7 @@ async function developPlugin(
   ticket: NavigationTicket,
   pluginId?: string,
   assignment?: string,
-  requireModel = false,
+  sendAssignment = false,
 ) {
   const owner = ui.value;
   const chats = conversations.value;
@@ -307,28 +310,26 @@ async function developPlugin(
   try {
     if (!current()) return;
     const chat = assignment ? workspaceChat(ticket.workspaceId, id) : undefined;
-    let modelReady = false;
     if (chat && assignment) {
       chat.state.draft = assignment;
+    }
+    if (chat && sendAssignment) {
       // The chat view refreshes on mount and can supersede a pending status read.
       await chat.refresh();
       if (!current()) return;
       const status = chat.state.status;
-      if (status?.available && status.selectedModel && !status.modelError) {
-        const settings = workspaceAiSettings(
-          ticket.workspaceId,
-          status.config?.connectionId,
-        );
-        if (
-          !settings.state.settings ||
-          settings.state.loading ||
-          settings.state.error
-        )
-          await settings.refresh();
-        modelReady = true;
-      }
-      if (requireModel && !modelReady)
+      if (!status?.available || !status.selectedModel || status.modelError)
         throw new Error("native.ai.access.required");
+      const settings = workspaceAiSettings(
+        ticket.workspaceId,
+        status.config?.connectionId,
+      );
+      if (
+        !settings.state.settings ||
+        settings.state.loading ||
+        settings.state.error
+      )
+        await settings.refresh();
     }
     if (!current()) return;
     opened = await owner.coordinator.open(
@@ -336,10 +337,12 @@ async function developPlugin(
       ticket,
       { isCurrent: current },
     );
-    if (!opened || !current()) return;
+    if (!current()) return;
+    if (!opened && assignment) throw new Error("native.ai.chat.openFailed");
+    if (!opened) return;
     if (
       chat &&
-      modelReady &&
+      sendAssignment &&
       chat.state.draft === assignment &&
       !chat.state.running &&
       !chat.state.transcript.length
@@ -1473,11 +1476,6 @@ const sidebarActions = {
                 :is="component"
                 :mobile="mobile"
                 :workspace-scope="currentWorkspaceId"
-                :plugins="ui.plugins"
-                :on-migrate-gmail="
-                  (assignment: string) =>
-                    developPlugin(ticket, undefined, assignment)
-                "
                 :on-workspace-context-chat="
                   (request: WorkspaceContextChat) =>
                     startWorkspaceContextChat(ticket, request)
@@ -1571,6 +1569,16 @@ const sidebarActions = {
           </ViewHost>
         </template>
       </WorkspaceLayout>
+      <MailMigration
+        v-if="document && conversations"
+        :key="`mail-${ui.session.workspaceId}`"
+        :scope="ui.session.workspaceId"
+        :develop="
+          (assignment) =>
+            developPlugin(ui!.session.capture(), undefined, assignment)
+        "
+        @error="operationError = $event"
+      />
       <PluginDeviceSetup
         v-if="document && conversations && ui.plugins"
         :key="ui.session.workspaceId"

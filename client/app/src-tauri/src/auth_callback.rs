@@ -147,51 +147,6 @@ pub(super) async fn listen<T>(
     }
 }
 
-#[cfg(any(not(target_os = "ios"), test))]
-pub(super) fn gmail_response(language: Language, accepted: bool) -> &'static str {
-    static ACCEPTED: OnceLock<[String; 2]> = OnceLock::new();
-    connection_response(
-        language,
-        accepted,
-        &ACCEPTED,
-        "native.gmail.browser.connected",
-    )
-}
-
-#[cfg(any(not(target_os = "ios"), test))]
-pub(super) fn google_response(language: Language, accepted: bool) -> &'static str {
-    static ACCEPTED: OnceLock<[String; 2]> = OnceLock::new();
-    connection_response(
-        language,
-        accepted,
-        &ACCEPTED,
-        "native.google.browser.connected",
-    )
-}
-
-#[cfg(any(not(target_os = "ios"), test))]
-fn connection_response(
-    language: Language,
-    accepted: bool,
-    cache: &'static OnceLock<[String; 2]>,
-    title: &'static str,
-) -> &'static str {
-    if !accepted {
-        return response(language, false);
-    }
-    &cache.get_or_init(|| {
-        [Language::En, Language::De].map(|language| {
-            render_response_for(
-                language,
-                true,
-                &format!("{TOKENS}\n{CSS}"),
-                &format!("{PERFORMANCE}\n{SCORE}\n{RUNTIME}"),
-                Some(title),
-            )
-        })
-    })[usize::from(language == Language::De)]
-}
-
 const TEMPLATE: &str = include_str!("../../src/ai/browser-callback/page.html");
 const CSS: &str = include_str!("../../src/ai/browser-callback/page.css");
 const SCORE: &str = include_str!("../../src/ai/browser-callback/score.js");
@@ -225,16 +180,6 @@ fn build_response(language: Language, accepted: bool) -> String {
 }
 
 fn render_response(language: Language, accepted: bool, style: &str, script: &str) -> String {
-    render_response_for(language, accepted, style, script, None)
-}
-
-fn render_response_for(
-    language: Language,
-    accepted: bool,
-    style: &str,
-    script: &str,
-    title: Option<&str>,
-) -> String {
     // CSP hashes apply to the inline text after HTML newline normalization.
     let normalize = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
     let style = normalize(style);
@@ -267,9 +212,6 @@ fn render_response_for(
         "wordmark" => wordmark.clone(),
         "card" => card.clone(),
         "bend" => bend.clone(),
-        "native.ai.login.browser.accepted.title" if title.is_some() => {
-            escape_html(&messages::text(language, title.unwrap_or(name)))
-        }
         key if key.starts_with("native.ai.login.browser.") => {
             escape_html(&messages::text(language, key))
         }
@@ -399,13 +341,6 @@ mod tests {
                 assert!(!policy.contains("unsafe-"));
             }
         }
-    }
-
-    #[test]
-    fn google_and_gmail_keep_their_own_success_headings() {
-        assert!(google_response(Language::En, true).contains("Google account connected"));
-        assert!(gmail_response(Language::En, true).contains("Gmail connected"));
-        assert!(!google_response(Language::En, false).contains("Google account connected"));
     }
 
     #[test]

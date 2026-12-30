@@ -83,7 +83,7 @@ final class ProviderAuthBrowserTests: XCTestCase {
     }
 
     func testOnlyMatchingSchemeIsReturnedToCallbackAttempt() async throws {
-        let scheme = "com.googleusercontent.apps.synthetic"
+        let scheme = "example-auth"
         let callback = URL(string: "\(scheme):/oauth2redirect?code=fixture")!
         var completion: ((URL?, Error?) -> Void)?
         var outcomes: [ProviderAuthExit] = []

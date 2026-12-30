@@ -84,6 +84,7 @@ final class ProviderKeyStoreTests: XCTestCase {
             permittedProviderURL("https://auth.openai.com/api/accounts/authorize?state=synthetic"))
         for url in [
             "http://auth.openai.com/codex/device",
+            "https://accounts.google.com/o/oauth2/v2/auth?state=synthetic",
             "https://auth.openai.com.evil.invalid/codex/device",
             "https://user@auth.openai.com/codex/device",
             "https://auth.openai.com/codex/device#token", "https://auth.openai.com/logout",
