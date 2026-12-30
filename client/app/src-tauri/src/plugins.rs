@@ -126,9 +126,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         std::fs::create_dir(path.join(".situate")).unwrap();
+        let _lease = situate_migrations::prepare(&path).unwrap();
         let copy = "sample-conflict-11111111111141118111111111111111";
         let draft = "1a2b3c4d-1111-4111-8111-111111111111";
         drafts::create(&path, draft, copy).unwrap();
+        assert!(
+            !path
+                .join(format!(
+                    ".situate/plugins/{copy}/drafts/{draft}/.situate/history.git"
+                ))
+                .try_exists()
+                .unwrap()
+        );
         drafts::write(&path, draft, "work.md", "Retained", None).unwrap();
         let legacy = path.join(".situate/plugin-drafts/1a2b3c4d-2222-4222-8222-222222222222");
         std::fs::create_dir_all(&legacy).unwrap();

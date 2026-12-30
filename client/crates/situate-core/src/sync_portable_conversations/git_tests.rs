@@ -288,14 +288,17 @@ fn a_remote_continuation_keeps_local_chats_but_cannot_replace_a_local_edit() {
     assert!(plan(&reopened).is_none());
 }
 
+#[cfg(any(target_os = "macos", windows))]
 const DEVELOPMENT: &str = "11111111-2222-4333-8444-555555555555";
 
+#[cfg(any(target_os = "macos", windows))]
 fn development_chat(storage: &Storage) {
     storage
         .create_development_conversation(DEVELOPMENT, "garden", Some("retained"), "Garden", "", "")
         .unwrap();
 }
 
+#[cfg(any(target_os = "macos", windows))]
 fn append_messages(storage: &Storage, ids: impl IntoIterator<Item = String>) {
     let chat = storage
         .read_conversation_metadata(DEVELOPMENT)
@@ -320,6 +323,7 @@ fn append_messages(storage: &Storage, ids: impl IntoIterator<Item = String>) {
         .unwrap();
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_shared_development_prefix_advances_in_place_even_when_both_sides_changed() {
     let receiver = Fixture::new();
@@ -390,6 +394,7 @@ fn a_shared_development_prefix_advances_in_place_even_when_both_sides_changed() 
     );
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn archive_and_continuation_cross_in_both_directions_without_a_second_chat() {
     let a = Fixture::new();
@@ -454,6 +459,7 @@ fn archive_and_continuation_cross_in_both_directions_without_a_second_chat() {
     );
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_development_continuation_cannot_consume_a_local_queue() {
     use crate::conversation_history::HistoryEntry;
@@ -506,6 +512,7 @@ fn a_development_continuation_cannot_consume_a_local_queue() {
     );
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn divergent_development_branches_keep_their_origin_and_local_identity() {
     let receiver = Fixture::new();
@@ -558,6 +565,7 @@ fn divergent_development_branches_keep_their_origin_and_local_identity() {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn unrelated_chats_and_two_concurrent_branches_are_integrated_once_each() {
     use crate::{ai_storage::ConversationDevice, conversation_history::HistoryEntry};
@@ -651,6 +659,7 @@ fn unrelated_chats_and_two_concurrent_branches_are_integrated_once_each() {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn git_receive_rechecks_the_destination_but_defers_unrelated_edits() {
     use crate::{ai_storage::ConversationDevice, conversation_history::HistoryEntry};

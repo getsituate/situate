@@ -962,6 +962,7 @@ pub fn uninstall(
 
 pub(crate) enum ReceiveState {
     Inactive,
+    #[cfg(any(target_vendor = "apple", windows))]
     Pinned(String),
     Busy,
 }
@@ -982,9 +983,12 @@ pub(crate) fn receive_state(root: &Path, id: &str) -> Result<ReceiveState, Strin
     Ok(
         match state.plugins.into_iter().find(|entry| entry.enabled) {
             None => ReceiveState::Inactive,
+            #[cfg(any(target_vendor = "apple", windows))]
             Some(entry) => entry
                 .revision
                 .map_or(ReceiveState::Busy, ReceiveState::Pinned),
+            #[cfg(not(any(target_vendor = "apple", windows)))]
+            Some(_) => ReceiveState::Busy,
         },
     )
 }
