@@ -105,28 +105,33 @@ pub struct WorkspaceSettingsChange {
     after: String,
 }
 
+#[cfg(test)]
 impl StagedWorkspaceHeader {
+    pub fn plan_settings(&self, original: &[u8]) -> io::Result<Option<WorkspaceSettingsChange>> {
+        WorkspaceHeader::read(&self.marker)?.plan_settings(original)
+    }
+}
+
+impl WorkspaceHeader {
     /// Plans the next atomic settings write without replacing workspace identity or lifecycle state.
     pub fn plan_settings(&self, original: &[u8]) -> io::Result<Option<WorkspaceSettingsChange>> {
         let mut local: WorkspaceHeader =
             serde_json::from_slice(original).map_err(io::Error::other)?;
         local.validate(None)?;
-        let remote =
-            WorkspaceHeader::read(&open_root(self.path())?.open_dir_nofollow(STAGED_MARKER)?)?;
-        if !same_workspace(&local, &remote) || local.onboarding != remote.onboarding {
+        if !same_workspace(&local, self) || local.onboarding != self.onboarding {
             return Ok(None);
         }
         let records = [
-            (appearance::FILE, &mut local.appearance, remote.appearance),
+            (appearance::FILE, &mut local.appearance, &self.appearance),
             (
                 localization::FILE,
                 &mut local.localization,
-                remote.localization,
+                &self.localization,
             ),
             (
                 keyboard_shortcuts::FILE,
                 &mut local.keyboard_shortcuts,
-                remote.keyboard_shortcuts,
+                &self.keyboard_shortcuts,
             ),
         ];
         if records
@@ -137,7 +142,7 @@ impl StagedWorkspaceHeader {
         }
         let Some((file, record, Some(after))) = records
             .into_iter()
-            .find(|(_, before, after)| **before != *after)
+            .find(|(_, before, after)| **before != **after)
         else {
             return Ok(None);
         };
@@ -151,7 +156,7 @@ impl StagedWorkspaceHeader {
             postimage,
             file,
             before,
-            after,
+            after: after.clone(),
         }))
     }
 }

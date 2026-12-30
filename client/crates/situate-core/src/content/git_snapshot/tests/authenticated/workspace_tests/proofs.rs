@@ -108,6 +108,107 @@ fn signed_chat_diff_checks_the_whole_preimage_and_installs_only_the_addition() {
 }
 
 #[test]
+fn signed_settings_update_requires_the_unchanged_plugin_tree_to_keep_its_source_parent() {
+    let source = workspace_folder();
+    let root = source.path().canonicalize().unwrap();
+    let private = tempfile::tempdir().unwrap();
+    let stage = private.path();
+    let store = ContentStore::open(&root).unwrap();
+    let empty = sync_portable_plugins::capture_portable(&root).unwrap();
+    sources::create(&root, "sample").unwrap();
+    sources::write(&root, "sample", "plugin.json", r#"{"description":"Garden","id":"sample","schemaVersion":3,"name":"Sample","skills":["SKILL.md"]}"#, None).unwrap();
+    sources::write(&root, "sample", "SKILL.md", "Start", None).unwrap();
+    let capture = || WorkspaceSnapshot::capture(&root, "sender", stage).unwrap();
+    let first = store.record_workspace(&capture()).unwrap();
+    let original = sync_portable_inventory::capture_header(&root).unwrap();
+    fs::write(
+        root.join(".situate/appearance.json"),
+        br#"{"version":1,"accent":"sky"}"#,
+    )
+    .unwrap();
+    let next = store.record_workspace(&capture()).unwrap();
+    let settings = sync_portable_inventory::capture_header(&root).unwrap();
+    assert_ne!(original, settings);
+    let repo = Repository::open_bare(root.join(".situate/history.git")).unwrap();
+    let update = repo.find_commit(next).unwrap();
+    assert_eq!(update.parent_count(), 3);
+    assert_eq!(update.parent_id(0).unwrap(), first);
+    let mut objects = Vec::new();
+    repo.odb()
+        .unwrap()
+        .foreach(|id| {
+            if *id != next {
+                objects.push(*id);
+            }
+            true
+        })
+        .unwrap();
+    let _decoder = crate::sync_pack::decode_fixture();
+    let receive = |active: git2::Oid| {
+        let mut ids = objects.clone();
+        ids.push(active);
+        ids.sort_unstable();
+        let packs = crate::sync_pack::export_workspace_ranges(
+            &repo,
+            &ids,
+            &[active.as_bytes().try_into().unwrap()],
+            stage,
+            LIMIT,
+            None,
+        )
+        .unwrap();
+        let roots = GitHistoryRoots {
+            active,
+            retained: Vec::new(),
+        };
+        let mut log = genesis();
+        let (roots, _, packs) = publish(
+            &mut log,
+            workspace::WorkspaceCapture { roots, packs },
+            stage,
+            vec![],
+        );
+        workspace::stage(
+            packs,
+            &roots,
+            log.git_targets(),
+            NETWORK_PREFLIGHT_CAPS,
+            stage,
+        )
+    };
+    let verified = receive(next).unwrap();
+    let records = verified.read_other_records().unwrap();
+    assert_eq!(records.settings, settings);
+    assert!(
+        verified
+            .plan_plugin_step(
+                &root,
+                &records.plugins,
+                &empty,
+                std::iter::empty(),
+                Sha256::digest(&records.plugins).into(),
+                stage
+            )
+            .is_err()
+    );
+
+    // Every object is still reachable through the previous checkpoint.
+    // The new checkpoint itself must attest to the selected source.
+    let bytes = crate::workspace_history::checkpoint_bytes(
+        &repo,
+        &update.tree().unwrap(),
+        &[&update.parent(0).unwrap(), &update.parent(2).unwrap()],
+    )
+    .unwrap();
+    let missing = repo
+        .odb()
+        .unwrap()
+        .write(git2::ObjectType::Commit, &bytes)
+        .unwrap();
+    assert!(receive(missing).is_err());
+}
+
+#[test]
 fn signed_native_merges_reuse_the_proofs_after_an_edit() {
     let source = workspace_folder();
     let root = source.path().canonicalize().unwrap();

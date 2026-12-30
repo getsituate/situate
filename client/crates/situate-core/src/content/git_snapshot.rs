@@ -1070,7 +1070,7 @@ impl ObjectRange {
     }
 }
 
-pub(super) fn validate_closure(
+pub(crate) fn validate_closure(
     repo: &Repository,
     roots: &GitHistoryRoots,
     deleted: Option<&mut DeletedPreimages>,

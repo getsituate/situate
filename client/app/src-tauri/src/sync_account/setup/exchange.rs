@@ -21,7 +21,7 @@ use crate::{
         client::Vault,
         download::{DownloadError, open_inventory, read_manifest_unit},
         portable::MAX_STAGED_BYTES,
-        reconstruct::{DetachedWorkspace, ReconstructionError},
+        reconstruct::ReconstructionError,
         records::{RecordError, Records},
         recovery::{
             PinnedMemberLog, RecoveryError, RecoveryTarget, key_handoff::KEY_VAULT,
@@ -131,6 +131,12 @@ pub(crate) enum ExchangeError {
     Publication(PublicationError),
 }
 
+impl ExchangeError {
+    fn incoming(error: impl Into<ReconstructionError>) -> Self {
+        Self::Reconstruction(error.into())
+    }
+}
+
 impl From<io::Error> for ExchangeError {
     fn from(error: io::Error) -> Self {
         Self::Storage(error)
@@ -225,7 +231,7 @@ fn preserved_files(
 pub(crate) struct Reconciliation {
     pub(crate) base: Option<Integrated>,
     pub(crate) incoming_head: Integrated,
-    pub(crate) incoming: DetachedWorkspace,
+    pub(in crate::sync_account) incoming: workspace::Stage,
     pub(crate) local_domains: situate_core::sync_reconciliation::OwnerStates,
     pub(crate) local_history: StagedPack,
     pub(in crate::sync_account) local_capture: WorkspaceCapture,
@@ -635,16 +641,17 @@ async fn exchange_bound(
 
     let stage = git.ok_or(ExchangeError::ApplyInterrupted)?;
     if state.integrated != Some(incoming) && !publish_resolution {
+        let (header, identity) = situate_core::sync_portable_inventory::decode_header(
+            &stage.git.records.header,
+            recipient_app,
+        )
+        .map_err(ExchangeError::incoming)?;
+        if identity != binding.workspace_identity() {
+            return Err(ExchangeError::WorkspaceMismatch);
+        }
         let same_history = local.files == incoming.domains.files;
         if local.reads != incoming.domains.reads && incoming.domains.reads.is_some() {
             let header = &stage.git.records.header;
-            if situate_core::sync_portable_inventory::validate_header_identity(
-                header,
-                recipient_app,
-            )? != binding.workspace_identity()
-            {
-                return Err(ExchangeError::WorkspaceMismatch);
-            }
             if let Some(plan) = situate_core::sync_portable_inventory::ReadMerge::plan(
                 &capture.snapshot.records.header,
                 header,
@@ -664,13 +671,6 @@ async fn exchange_bound(
             && base.domains.reads != incoming.domains.reads
             && base.head.precedes(incoming.head, log)
         {
-            if situate_core::sync_portable_inventory::validate_header_identity(
-                &stage.git.records.header,
-                recipient_app,
-            )? != binding.workspace_identity()
-            {
-                return Err(ExchangeError::WorkspaceMismatch);
-            }
             let saved = apply::integrate(
                 &session,
                 binding,
@@ -705,13 +705,6 @@ async fn exchange_bound(
                 MAX_STAGED_BYTES,
             )?
         {
-            if situate_core::sync_portable_inventory::validate_header_identity(
-                &stage.git.records.header,
-                recipient_app,
-            )? != binding.workspace_identity()
-            {
-                return Err(ExchangeError::WorkspaceMismatch);
-            }
             let intent = receive_steps(base.domains, local, incoming, combined)
                 .next()
                 .expect("only the conversation owner changed");
@@ -734,10 +727,7 @@ async fn exchange_bound(
             return Ok(Exchange::ConversationIntegrated);
         }
         if !same_history
-            && incoming.domains.plugins == local.plugins
-            && state.receiving.is_none()
-            && state.resolution.is_none()
-            && !state.has_unconfirmed_offer()
+            && state.is_settled()
             && let Some(base) = state.integrated
             && base.domains == local
             && base.head.precedes(incoming.head, log)
@@ -776,7 +766,6 @@ async fn exchange_bound(
                 Err(error) => return Err(apply::apply_error(error)),
             }
         }
-        let recipient_app = recipient_app.to_owned();
         let non_files = situate_core::sync_reconciliation::OwnerStates {
             files: local.files,
             ..combined
@@ -791,17 +780,7 @@ async fn exchange_bound(
                     integrated.head.same_epoch(incoming.head)
                         && base.reconcile(local, non_files) == Some(local)
                 }));
-        let (incoming_workspace, capture) = records
-            .prepare_selected(move || {
-                let incoming_workspace = stage
-                    .detach(&recipient_app)
-                    .map_err(ExchangeError::Reconstruction)?;
-                Ok::<_, ExchangeError>((incoming_workspace, capture))
-            })
-            .await??;
-        if incoming_workspace.header.workspace_identity()? != binding.workspace_identity() {
-            return Err(ExchangeError::WorkspaceMismatch);
-        }
+        let incoming_workspace = stage;
         if !check() {
             return Err(ExchangeError::Closed);
         }
@@ -816,10 +795,21 @@ async fn exchange_bound(
             let base = state
                 .receiving
                 .map_or(base.domains, |progress| progress.base);
+            let conversations = &capture.snapshot.records.conversations;
+            let streams = || {
+                let before = conversations.stage(capture.staging.path())?;
+                let remote = incoming_workspace
+                    .git
+                    .stage_conversations(incoming_workspace.path())
+                    .map_err(ExchangeError::Reconstruction)?;
+                let left = before.checked_stream_digest(local.conversations, MAX_STAGED_BYTES)?;
+                let right = remote
+                    .checked_stream_digest(incoming.domains.conversations, MAX_STAGED_BYTES)?;
+                Ok::<_, ExchangeError>((before, remote, left, right))
+            };
             if local.conversations != incoming.domains.conversations
                 && incoming.domains.conversations != base.conversations
             {
-                let conversations = &capture.snapshot.records.conversations;
                 let mut step = if let Some(chats) = conversations.snapshot() {
                     chats.plan_independent_change(
                         &incoming_workspace.git.history,
@@ -832,19 +822,8 @@ async fn exchange_bound(
                     None
                 };
                 if step.is_none() && local.conversations != base.conversations {
-                    let before = conversations.stage(capture.staging.path())?;
-                    let (left, right) = stream_pair(
-                        &before,
-                        &incoming_workspace.conversations,
-                        local.conversations,
-                        incoming.domains.conversations,
-                    )?;
-                    if let Some(fork) = incoming_workspace.conversations.plan_fork(
-                        before,
-                        left,
-                        right,
-                        MAX_STAGED_BYTES,
-                    )? {
+                    let (before, remote, left, right) = streams()?;
+                    if let Some(fork) = remote.plan_fork(before, left, right, MAX_STAGED_BYTES)? {
                         step = Some(
                             situate_core::sync_portable_conversations::ChatStep::from_fork(
                                 fork, true,
@@ -900,20 +879,9 @@ async fn exchange_bound(
             for intent in receive_steps(base, local, incoming, combined) {
                 let result = match intent.kind {
                     ResolutionKind::ConversationAddition => {
-                        let conversations = &capture.snapshot.records.conversations;
-                        let before = conversations.stage(capture.staging.path())?;
-                        let (left, right) = stream_pair(
-                            &before,
-                            &incoming_workspace.conversations,
-                            conversations.digest,
-                            incoming.domains.conversations,
-                        )?;
-                        let Some(plan) = incoming_workspace.conversations.plan_live_change(
-                            &before,
-                            left,
-                            right,
-                            MAX_STAGED_BYTES,
-                        )?
+                        let (before, remote, left, right) = streams()?;
+                        let Some(plan) =
+                            remote.plan_live_change(&before, left, right, MAX_STAGED_BYTES)?
                         else {
                             continue;
                         };
@@ -932,9 +900,7 @@ async fn exchange_bound(
                         Exchange::ConversationIntegrated
                     }
                     ResolutionKind::Settings => {
-                        let Some(plan) = incoming_workspace
-                            .header
-                            .plan_settings(&capture.snapshot.records.header)?
+                        let Some(plan) = header.plan_settings(&capture.snapshot.records.header)?
                         else {
                             continue;
                         };
@@ -950,28 +916,18 @@ async fn exchange_bound(
                         Exchange::SettingsIntegrated
                     }
                     ResolutionKind::PluginAddition => {
-                        let original = &capture.snapshot.records.plugins;
-                        let previous;
-                        let baseline = if local.plugins == base.plugins {
-                            original
-                        } else {
-                            previous = incoming_workspace
-                                .git
-                                .history
-                                .previous_plugins(
-                                    state.previous_targets(log, |s| s.plugins == base.plugins),
-                                    base.plugins,
-                                )
-                                .map_err(PrepareError::Content)
-                                .map_err(apply::capture_error)?;
-                            let Some(ref records) = previous else {
-                                continue;
-                            };
-                            records
-                        };
                         let Some(plan) = incoming_workspace
-                            .plugins
-                            .plan_portable_step(&source, original, baseline)?
+                            .git
+                            .history
+                            .plan_plugin_step(
+                                &source,
+                                &capture.snapshot.records.plugins,
+                                &incoming_workspace.git.records.plugins,
+                                state.previous_targets(log, |s| s.plugins == base.plugins),
+                                base.plugins,
+                                incoming_workspace.path(),
+                            )
+                            .map_err(ExchangeError::incoming)?
                         else {
                             continue;
                         };
@@ -1006,8 +962,12 @@ async fn exchange_bound(
                         }
                     }
                     ResolutionKind::DraftRecovery => {
-                        let Some(plan) = incoming_workspace
-                            .drafts
+                        let drafts = situate_core::content::portable_drafts::stage_recovery(
+                            &incoming_workspace.git.records.file_drafts,
+                            incoming_workspace.path(),
+                        )
+                        .map_err(ExchangeError::incoming)?;
+                        let Some(plan) = drafts
                             .plan_change(&capture.snapshot.records.file_drafts)
                             .map_err(ApplyError::from)
                             .map_err(apply::apply_error)?
@@ -1116,10 +1076,8 @@ async fn exchange_bound(
             return Err(ExchangeError::Closed);
         }
         if can_merge_files && state.integrated.is_some() && state.resolution.is_none() {
-            let label = situate_core::messages::text(
-                inputs.incoming.header.language()?,
-                "native.content.conflictCopyName",
-            );
+            let label =
+                situate_core::messages::text(header.language()?, "native.content.conflictCopyName");
             let capture = &inputs.local_capture.snapshot;
             let resolved = records
                 .prepare_unlocked(|| {
@@ -1159,12 +1117,7 @@ async fn exchange_bound(
                     // Publication must recheck the same signed predecessor.
                     // Keep its verified packs instead of fetching the entire
                     // workspace again immediately after applying a merge.
-                    poll.cache.workspace = workspace::Stage::retain_comparison(
-                        inputs.incoming,
-                        pin,
-                        remote,
-                        &inventory.manifest().packs,
-                    );
+                    poll.cache.workspace = inputs.incoming.retain();
                     return Ok(Exchange::Resolved(files));
                 }
                 Err(ApplyError::Unsupported | ApplyError::Stale) => {
@@ -1232,20 +1185,6 @@ async fn exchange_bound(
         (owner, &mut poll.cache.log),
     )
     .await
-}
-
-// Divergence and mixed-owner reconciliation use the stream-based planners.
-// Bind both complete stages to the reviewed Git images before converting.
-fn stream_pair(
-    local: &situate_core::sync_portable_conversations::StagedConversations,
-    incoming: &situate_core::sync_portable_conversations::StagedConversations,
-    before: [u8; 32],
-    after: [u8; 32],
-) -> io::Result<([u8; 32], [u8; 32])> {
-    Ok((
-        local.checked_stream_digest(before, MAX_STAGED_BYTES)?,
-        incoming.checked_stream_digest(after, MAX_STAGED_BYTES)?,
-    ))
 }
 
 pub(in crate::sync_account) fn record_installed_baseline(

@@ -128,6 +128,12 @@ impl<'de> Deserialize<'de> for Records {
     }
 }
 
+impl Entry {
+    fn is_history(&self) -> bool {
+        self.path.ends_with("/.situate/history.git") || self.path.contains("/.situate/history.git/")
+    }
+}
+
 impl Record for Entry {
     fn read<'de, A: MapAccess<'de>>(mut map: A, budget: &mut Budget) -> Result<Self, A::Error> {
         #[derive(Deserialize)]
@@ -251,6 +257,14 @@ impl Records {
             !classify(&entry.path, entry.bytes.is_none()).is_ok_and(|kind| kind == Kind::Activation)
         });
         self
+    }
+
+    fn package_entries(&self, id: &str) -> Entries<'_> {
+        self.0
+            .iter()
+            .filter(|e| e.path.split('/').nth(1) == Some(id))
+            .map(|e| (e.path.as_str(), e.bytes.as_deref()))
+            .collect()
     }
 
     fn packages(&self) -> BTreeMap<&str, Vec<&Entry>> {
@@ -545,7 +559,12 @@ impl Records {
         Ok(())
     }
 
-    pub(crate) fn matches_staged_package(&self, dir: &Dir, id: &str) -> io::Result<bool> {
+    pub(crate) fn matches_staged_package(
+        &self,
+        dir: &Dir,
+        id: &str,
+        direct: bool,
+    ) -> io::Result<bool> {
         if !self.check_package(dir, id, false)? {
             return Ok(false);
         }
@@ -564,9 +583,10 @@ impl Records {
         observed.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         let prefix = format!("{prefix}/");
         Ok(deleted.is_empty()
-            && observed
+            && observed.iter().eq(self
+                .0
                 .iter()
-                .eq(self.0.iter().filter(|e| e.path.starts_with(&prefix))))
+                .filter(|e| e.path.starts_with(&prefix) && !(direct && e.is_history()))))
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
@@ -843,8 +863,18 @@ impl Records {
         Ok(found)
     }
 
-    pub(crate) fn write_to_fresh_stage(&self, stage: &Dir) -> io::Result<()> {
-        for Entry { path, bytes } in &self.0 {
+    pub(crate) fn write_to_fresh_stage(
+        &self,
+        stage: &Dir,
+        package: Option<&str>,
+        direct: bool,
+    ) -> io::Result<()> {
+        for entry @ Entry { path, bytes } in &self.0 {
+            if package.is_some_and(|id| path != "plugins" && path.split('/').nth(1) != Some(id))
+                || (direct && entry.is_history() && !path.ends_with("/.situate/history.git"))
+            {
+                continue;
+            }
             let kind = classify(path, bytes.is_none())?;
             let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
             let parent = if kind == Kind::Activation {
@@ -862,11 +892,13 @@ impl Records {
             if let Some(bytes) = bytes {
                 write(&parent, name, bytes)?;
             } else {
-                parent.create_dir(name)?;
                 if path.ends_with("/.situate/history.git") {
                     write(&parent, "content.lock", b"")?;
                 }
-                sync_directory(&parent.open_dir_nofollow(name)?)?;
+                if !direct || !entry.is_history() {
+                    parent.create_dir(name)?;
+                    sync_directory(&parent.open_dir_nofollow(name)?)?;
+                }
             }
             sync_directory(&parent)?;
         }

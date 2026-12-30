@@ -3,8 +3,8 @@ use ring::digest::{Context, SHA256};
 
 pub(crate) enum Action {
     Wait,
+    Add,
     Receive,
-    Merge,
     Replace,
     Copy(String),
     Retire,
@@ -17,6 +17,16 @@ pub(crate) struct Pending<'a> {
 }
 
 impl Pending<'_> {
+    pub fn update(&self, before: &Records) -> io::Result<Option<ExistingPluginChange>> {
+        let local = before.package_entries(self.id);
+        let incoming = package_entries(
+            self.source
+                .as_deref()
+                .ok_or_else(|| invalid("Missing package"))?,
+        );
+        Records::change_between(&local, &incoming, true)
+    }
+
     pub fn candidate(&self, before: &Records) -> io::Result<Records> {
         let mut entries = before.0.clone();
         let package = self.source.as_deref().unwrap_or_default();
@@ -90,26 +100,37 @@ impl Records {
     pub(crate) fn pending<'a>(
         &'a self,
         before: &'a Self,
-        base: &'a Self,
+        repo: &git2::Repository,
+        base: Option<git2::Oid>,
+        target: git2::Oid,
     ) -> io::Result<Vec<Pending<'a>>> {
         let local = before.packages();
-        let original = base.packages();
         let remote = self.packages();
+        let live = git::project(repo, &before.checked_entries(Projection::Transport)?)?;
         let mut steps = Vec::new();
-        for id in original
+        for id in local
             .keys()
             .chain(remote.keys())
             .copied()
             .collect::<BTreeSet<_>>()
         {
-            let old = original.get(id);
-            let here = local.get(id);
-            let there = remote.get(id);
-            if there == old || there == here {
+            let here_id = git::package(repo, live, id)?;
+            let there_id = git::package(repo, target, id)?;
+            if here_id == there_id {
                 continue;
             }
+            let old = match base {
+                Some(base) => git::package(repo, base, id)?,
+                None => here_id,
+            };
+            if there_id == old {
+                continue;
+            }
+            let unchanged = here_id == old;
+            let here = local.get(id);
+            let there = remote.get(id);
             let (action, source) = if let Some(incoming) = there {
-                if here == old {
+                if unchanged {
                     // A peer may have already forked our branch. Install its exact
                     // copy first, before replacing the branch under its old name.
                     if let Some(current) = here
@@ -121,26 +142,29 @@ impl Records {
                             (Action::Replace, there)
                         }
                     } else {
-                        (Action::Receive, there)
+                        (
+                            if here.is_some() {
+                                Action::Receive
+                            } else {
+                                Action::Add
+                            },
+                            there,
+                        )
                     }
                 } else {
                     if has_copy(&local, id, incoming)? {
                         continue;
                     }
+                    let trees = [old, here_id, there_id];
                     if let Some(current) = here
-                        && let Some(merged) =
-                            merged_package(id, old.map(Vec::as_slice), current, incoming)?
+                        && let Some(merged) = merged_package(repo, id, trees, current, incoming)?
                     {
                         if merged == *current {
                             continue;
                         }
                         steps.push(Pending {
                             id,
-                            action: if merged == *incoming {
-                                Action::Receive
-                            } else {
-                                Action::Merge
-                            },
+                            action: Action::Receive,
                             source: Some(merged),
                         });
                         continue;
@@ -148,7 +172,7 @@ impl Records {
                     (Action::Copy(copy_id(id, incoming)), there)
                 }
             } else if let Some(current) = here
-                && here != old
+                && !unchanged
                 && !has_copy(&local, id, current)?
             {
                 // Retire only on a fresh capture that proves the copy is durable.
@@ -168,7 +192,7 @@ impl Records {
             });
         }
         steps.sort_by_key(|step| match step.action {
-            Action::Receive | Action::Merge => 0,
+            Action::Add | Action::Receive => 0,
             Action::Copy(_) => 1,
             Action::Wait | Action::Replace | Action::Retire => 2,
         });
@@ -177,13 +201,15 @@ impl Records {
 }
 
 fn merged_package<'a>(
+    repo: &git2::Repository,
     id: &str,
-    base: Option<&[&Entry]>,
+    trees: [Option<git2::Oid>; 3],
     current: &[&'a Entry],
     incoming: &[&'a Entry],
 ) -> io::Result<Option<Vec<&'a Entry>>> {
-    if let Some(base) = base
-        && let Some(merged) = git::merge_package(id, base, current, incoming)?
+    if let [Some(base), Some(local), Some(remote)] = trees
+        && let Some(merged) =
+            git::merge_package(repo, id, [base, local, remote], current, incoming)?
     {
         return Ok(Some(merged));
     }
@@ -211,7 +237,7 @@ fn merged_package<'a>(
     Ok(None)
 }
 
-fn package_entries<'a>(package: &[&'a Entry]) -> Entries<'a> {
+pub(super) fn package_entries<'a>(package: &[&'a Entry]) -> Entries<'a> {
     package
         .iter()
         .map(|e| (e.path.as_str(), e.bytes.as_deref()))

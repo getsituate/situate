@@ -379,6 +379,17 @@ mod tests {
     }
 
     #[test]
+    fn staging_an_incoming_package_reports_local_storage_exhaustion() {
+        let error = ExchangeError::incoming(ContentError::Io(ErrorKind::StorageFull.into()));
+        let failure = Failure::exchange(&error);
+        let entry = event(Some(failure), Duration::ZERO, 1, false);
+        assert!(entry.is_valid());
+        assert_eq!(entry.attributes["stage"], "sync_reconstruct");
+        assert_eq!(entry.attributes["error_code"], "storage_full");
+        assert!(matches!(failure.phase, Phase::LocalStorageFull));
+    }
+
+    #[test]
     fn a_busy_editor_keeps_synchronization_checking() {
         use crate::sync_account::upload::capture_open_workspace;
         use crate::workspaces::sync_capture_tests::{Source, WINDOW};

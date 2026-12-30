@@ -1144,6 +1144,11 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         .create_conversation("later", "Concurrent remote edit")
         .unwrap();
     checkpoint_workspace(&remote, &remote_root);
+    // A one-sided file addition can advance independently of a blocked chat.
+    let (_, files) = source.authorization.file_context();
+    crate::files::test_editor_store(&files, |store| {
+        store.create_text("Local.md", "Local only").unwrap();
+    });
     storage
         .create_conversation("later", "Keep this local edit")
         .unwrap();
@@ -1191,10 +1196,21 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
             assert!(path.starts_with(&temporary));
             assert!(!path.starts_with(&checkout));
         }
-        assert!(!inputs.incoming.header.path().join(".situate").exists());
+        assert!(!inputs.incoming.path().join(".situate").exists());
+        assert!(
+            !inputs
+                .incoming
+                .path()
+                .join(".sync-workspace-stage-v1")
+                .exists()
+        );
         assert_eq!(pins.load().unwrap().head_revision, Some([20; 32]));
         assert_eq!(fs::read(&tip).unwrap(), local_tip);
         assert_eq!(fs::read(&note).unwrap(), b"Keep this note");
+        assert_eq!(
+            fs::read(source.root.path().join("Local.md")).unwrap(),
+            b"Local only"
+        );
         assert!(!source.root.path().join("Remote.md").exists());
         assert!(
             MutationJournal::open(data, target.binding)

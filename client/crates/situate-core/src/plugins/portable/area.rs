@@ -205,6 +205,7 @@ pub(super) fn install(
     path: &str,
     files: &Entries<'_>,
     tip: Oid,
+    retire: bool,
 ) -> io::Result<()> {
     let owner = path
         .strip_suffix("/.situate/history.git")
@@ -233,8 +234,12 @@ pub(super) fn install(
     git_storage::sync_controls(history_dir).map_err(io::Error::other)?;
     // Only the migration backup or a private incoming stage permits retirement.
     // Unknown files and changes since verification must survive a failed upgrade.
-    retire_controls(&marker.open_dir_nofollow("history.git")?, path, files)?;
-    marker.remove_dir("history.git")?;
+    if retire {
+        retire_controls(&marker.open_dir_nofollow("history.git")?, path, files)?;
+        marker.remove_dir("history.git")?;
+    } else if marker.try_exists("history.git")? {
+        return Err(invalid("Unexpected plugin repository"));
+    }
     crate::durable_storage::rename_noreplace(marker, "content.lock", marker, &lock)?;
     sync_directory(marker)
 }

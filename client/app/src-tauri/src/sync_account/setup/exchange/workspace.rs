@@ -1,8 +1,6 @@
 use std::path::Path;
 
-use situate_core::{
-    sync_git_snapshot::workspace, sync_pin::Pin, sync_portable_inventory::WorkspaceReservation,
-};
+use situate_core::{sync_git_snapshot::workspace, sync_pin::Pin};
 use situate_sync_protocol::{VerifiedLog, assembly::AuthenticatedInventory, manifest::Payload};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
@@ -11,13 +9,13 @@ use crate::sync_account::{
     download::{release, stage_git_packs},
     portable::{PACK_LIMITS, staging_dir},
     reconstruct::{
-        DetachedWorkspace, ReconstructionError,
+        ReconstructionError,
         git::{GitWorkspace, roots},
     },
     records::Records,
 };
 
-pub(super) struct Stage {
+pub(in crate::sync_account) struct Stage {
     pub git: GitWorkspace,
     private: tempfile::TempDir,
     pin: Pin,
@@ -33,21 +31,8 @@ pub(super) struct Basis {
 }
 
 impl Stage {
-    pub(super) fn retain_comparison(
-        workspace: DetachedWorkspace,
-        pin: Pin,
-        head: ExactHead,
-        packs: &[Payload],
-    ) -> Option<Basis> {
-        let (git, private) = workspace.into_comparison()?;
-        Self {
-            git,
-            private,
-            pin,
-            head,
-            packs: packs.to_vec(),
-        }
-        .retain()
+    pub(in crate::sync_account) fn path(&self) -> &Path {
+        self.private.path()
     }
 
     pub(super) fn retain(self) -> Option<Basis> {
@@ -55,17 +40,6 @@ impl Stage {
             stage: self,
             _slot: HISTORY_BASES.try_acquire().ok()?,
         })
-    }
-
-    pub(super) fn detach(self, recipient: &str) -> Result<DetachedWorkspace, ReconstructionError> {
-        let reservation = WorkspaceReservation::reserve(self.private.path())?;
-        self.git.detach(
-            recipient,
-            self.pin,
-            self.head,
-            reservation,
-            Some(self.private),
-        )
     }
 }
 

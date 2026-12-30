@@ -172,7 +172,8 @@ fn a_pinned_successor_requires_verified_local_deletions_and_an_exact_stage() {
     assert_eq!(fs::read(retained.path()).unwrap(), b"unrecorded edit");
     fs::write(retained.path(), "previous content").unwrap();
     let pending = plan();
-    let extra = staged
+    let extra = pending
+        .stage
         .path()
         .join("plugins/sample/.situate")
         .join(retained.file_name());
@@ -181,7 +182,7 @@ fn a_pinned_successor_requires_verified_local_deletions_and_an_exact_stage() {
         pending.install(root).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
-    fs::remove_file(extra).unwrap();
+    assert!(!extra.exists());
     assert_eq!(capture_portable(root).unwrap(), before);
     plan().install(root).unwrap();
     assert_eq!(capture_portable(root).unwrap(), after);

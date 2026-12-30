@@ -86,7 +86,6 @@ pub(crate) struct DetachedWorkspace {
     reservation: WorkspaceReservation,
     pin: Pin,
     integrated: Integrated,
-    comparison_parent: Option<tempfile::TempDir>,
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
@@ -148,10 +147,6 @@ impl AssembledRevision {
 
 #[cfg(any(target_vendor = "apple", windows))]
 impl DetachedWorkspace {
-    pub(super) fn into_comparison(self) -> Option<(git::GitWorkspace, tempfile::TempDir)> {
-        Some((self.git, self.comparison_parent?))
-    }
-
     pub(crate) fn assemble(self) -> Result<AssembledRevision, ReconstructionError> {
         let workspace = self.reservation.assemble(
             self.header,

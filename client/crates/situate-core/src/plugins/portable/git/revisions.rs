@@ -209,21 +209,33 @@ impl Decoder<'_> {
         self.parents.extend(&roots);
         // Keep validation and any historical reader confined to this owner's
         // closure. Never expose the workspace ODB to an incoming package.
-        let view = tempfile::tempdir()?;
-        let mut options = git2::RepositoryInitOptions::new();
-        options
-            .bare(true)
-            .external_template(false)
-            .initial_head("main");
-        let marker = view.path().join(".situate");
-        std::fs::create_dir(&marker)?;
-        let isolated = Repository::init_opts(marker.join("history.git"), &options)
-            .map_err(io::Error::other)?;
+        let view = self
+            .source
+            .as_ref()
+            .filter(|package| path == format!("{package}/.situate/history.git"))
+            .map(|_| tempfile::tempdir())
+            .transpose()?;
+        let isolated = if let Some(view) = &view {
+            let marker = view.path().join(".situate");
+            std::fs::create_dir(&marker)?;
+            let mut options = git2::RepositoryInitOptions::new();
+            options
+                .bare(true)
+                .external_template(false)
+                .initial_head("main");
+            Repository::init_opts(marker.join("history.git"), &options).map_err(io::Error::other)?
+        } else {
+            let odb = git2::Odb::new().map_err(io::Error::other)?;
+            odb.add_new_mempack_backend(1).map_err(io::Error::other)?;
+            Repository::from_odb(odb).map_err(io::Error::other)?
+        };
+        let mut objects = 0;
         let odb = isolated.odb().map_err(io::Error::other)?;
         let mut fanout = HashSet::new();
         let limit = self.budget.as_ref().map(|_| &mut self.inflated);
         let scope = history::Scope::for_history(path);
         walk(self.repo, roots.clone(), limit, |id, kind, body| {
+            objects += 1;
             if odb.write(kind, body).map_err(io::Error::other)? != id {
                 return Err(malformed());
             }
@@ -242,20 +254,22 @@ impl Decoder<'_> {
             history::validate_graph(&isolated, roots.into_iter(), scope, None)?;
             history::validate_selectors(&isolated, &controls, path, scope, tip)?;
         }
-        crate::content::git_snapshot::install_staged_refs(
-            &isolated,
-            &crate::sync_git_snapshot::GitHistoryRoots {
-                active: tip,
-                retained,
-            },
-        )
-        .map_err(|_| malformed())?;
-        if self
-            .source
-            .as_ref()
-            .is_some_and(|package| path == format!("{package}/.situate/history.git"))
-        {
+        let roots = crate::sync_git_snapshot::GitHistoryRoots {
+            active: tip,
+            retained,
+        };
+        if let Some(view) = view {
+            crate::content::git_snapshot::install_staged_refs(&isolated, &roots)
+                .map_err(|_| malformed())?;
             self.view = Some(view);
+        } else {
+            // The walk populated an empty ODB with each object exactly once.
+            let (closure, _) =
+                crate::content::git_snapshot::validate_closure(&isolated, &roots, None)
+                    .map_err(|_| malformed())?;
+            if closure.len() != objects {
+                return Err(malformed());
+            }
         }
         Ok(())
     }

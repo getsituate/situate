@@ -16,6 +16,40 @@ const ATTEMPT: &str = "1a2b3c4d-2222-4222-8222-222222222222";
 const MANIFEST: &str = "{\n  \"description\":\"Synthetic plugin\",\n  \"id\":\"sample\", \"schemaVersion\":3, \"name\":\"Sample\",\n  \"skills\": [\"SKILL.md\"]\n}\n";
 const STATE: &str = "runtime-state.json";
 
+fn plan_step<'a>(
+    root: &Path,
+    original: &'a [u8],
+    base: &[u8],
+    incoming: &[u8],
+    private: &'a Path,
+) -> io::Result<Option<PluginStep<'a>>> {
+    let db = git2::Odb::new().unwrap();
+    db.add_new_mempack_backend(1).unwrap();
+    let repo = git2::Repository::from_odb(db).unwrap();
+    let base = (base != original)
+        .then(|| write_git_tree(&repo, base))
+        .transpose()?;
+    let tree = write_git_tree(&repo, incoming)?;
+    plan_portable_step(root, original, &repo, base, tree, incoming, private)
+}
+
+impl StagedPlugins {
+    fn plan_portable_step<'a>(
+        &'a self,
+        root: &Path,
+        original: &'a [u8],
+        base: &[u8],
+    ) -> io::Result<Option<PluginStep<'a>>> {
+        plan_step(
+            root,
+            original,
+            base,
+            &encode(self.records.as_ref().unwrap())?,
+            self.path(),
+        )
+    }
+}
+
 fn temp() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
@@ -74,16 +108,36 @@ fn first_receive_installs_only_the_selected_package_and_its_history() {
     let base = capture_portable(root).unwrap();
     assert!(!root.join(".situate/plugins").exists());
     let incoming = capture_portable(remote.path()).unwrap();
+    let pending = plan_step(root, &base, &base, &incoming, private.path())
+        .unwrap()
+        .unwrap();
+    let package = pending.change.stage.path().join("plugins/sample");
+    fs::write(package.join("code/SKILL.md"), "changed after verification").unwrap();
+    assert_eq!(
+        pending.change.install(root).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!package.exists());
+    assert_eq!(capture_portable(root).unwrap(), base);
     for (id, complete) in [(ID, false), ("second", true)] {
         let before = capture_portable(root).unwrap();
-        let stage = reconstruct(&incoming, private.path()).unwrap();
-        let step = stage
-            .plan_portable_step(root, &before, &base)
+        let step = plan_step(root, &before, &base, &incoming, private.path())
             .unwrap()
             .unwrap();
+        assert_eq!(fs::read_dir(private.path()).unwrap().count(), 1);
         assert_eq!(step.change.id(), id);
         assert_eq!(step.complete, complete);
+        let packages = step.change.stage.path().join("plugins");
+        assert!(packages.join(id).is_dir());
+        assert_eq!(fs::read_dir(&packages).unwrap().count(), 1);
+        let area = if id == ID {
+            packages.join(id)
+        } else {
+            packages.join(format!("{id}/drafts/{DRAFT}"))
+        };
+        assert!(!area.join(".situate/history.git").exists());
         step.change.install(root).unwrap();
+        assert_eq!(fs::read_dir(private.path()).unwrap().count(), 0);
         assert_eq!(root.join(".situate/plugins/second").exists(), complete);
         assert_eq!(capture_portable(root).unwrap(), step.postimage);
     }
@@ -333,6 +387,9 @@ fn concurrent_configuration_keeps_a_disabled_editable_copy_without_device_access
         .unwrap();
     let id = plan.change.id().to_owned();
     assert_eq!(plan.change.copy_name().as_deref(), Some("Sample"));
+    let packages = plan.change.stage.path().join("plugins");
+    assert!(packages.join(&id).is_dir());
+    assert!(!packages.join(ID).exists());
     assert!(plan.complete);
     let retry = stage
         .plan_portable_step(local.path(), &before, &base)
@@ -418,6 +475,14 @@ fn concurrent_configuration_keeps_a_disabled_editable_copy_without_device_access
 #[test]
 fn independent_plugin_trees_converge_without_forking_or_rewriting_history() {
     let (left, right, _) = fork_sources();
+    drafts::create(left.path(), ATTEMPT, "unrelated").unwrap();
+    let private = temp();
+    let baseline = reconstruct(&capture_portable(left.path()).unwrap(), private.path()).unwrap();
+    fs::rename(
+        baseline.path().join("plugins/unrelated"),
+        right.path().join(".situate/plugins/unrelated"),
+    )
+    .unwrap();
     let base = capture_portable(left.path()).unwrap();
     let successor = edit_source(left.path(), "Edited source");
     drafts::create(right.path(), DRAFT, ID).unwrap();
@@ -445,6 +510,7 @@ fn independent_plugin_trees_converge_without_forking_or_rewriting_history() {
             .unwrap();
         assert_eq!(step.change.id(), ID);
         assert!(step.complete);
+        assert!(!step.change.stage.path().join("plugins/unrelated").exists());
         step.change.install(root).unwrap();
         let after = capture_portable(root).unwrap();
         assert_eq!(after, step.postimage);
