@@ -31,35 +31,46 @@ pub(super) fn retire(root: &Path, marker: &Dir, local: &Dir) -> Result<(), Strin
     let Some(inventory) = optional_child(marker, "plugins").map_err(|e| e.to_string())? else {
         return Ok(());
     };
+    let mut retired = HashSet::new();
+    let mut installed = Vec::new();
     for (id, expected) in SERVICES {
-        let Ok(code) = code_from(&inventory, id) else {
+        if let Err(error) = inventory.symlink_metadata(id) {
+            if error.kind() == io::ErrorKind::NotFound {
+                retired.insert(id.to_owned());
+            }
+            continue;
+        }
+        let Ok(source) = runtime::retirement_source(root, local, id) else {
             continue;
         };
-        let Ok(manifest) = read_source_bytes(&code, "plugin.json", MAX_MANIFEST) else {
+        let Some(service) = source.service_entry else {
             continue;
         };
-        let Ok(manifest) = parse_manifest(id, &manifest) else {
-            continue;
-        };
-        if manifest.kind != Some(PluginKind::Connection)
-            || manifest.service_entry.as_deref() != Some("service.js")
+        if source.manifest.kind != Some(PluginKind::Connection)
+            || source.manifest.service_entry.as_deref() != Some("service.js")
         {
             continue;
         }
-        let Ok(service) = read_source_bytes(&code, "service.js", MAX_TEXT) else {
-            continue;
-        };
-        let hash: String = digest(&SHA256, &service)
+        let hash: String = digest(&SHA256, service.as_bytes())
             .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        if hash != expected {
-            continue;
+        if hash == expected {
+            installed.push(id);
+            retired.insert(id.to_owned());
         }
-        drop(code);
-        runtime::disable_retired_dependents(root, &inventory, local, id)?;
+    }
+    if retired.is_empty() {
+        return Ok(());
+    }
+    let affected = runtime::disable_retired_dependents(root, local, &retired)?;
+    if !installed.is_empty() {
         record(local, b"removed")?;
+    } else if affected {
+        pending(local)?;
+    }
+    for id in installed {
         #[cfg(test)]
         publication::fail_at("mail-before-retire").map_err(|_| UNCERTAIN)?;
         let backup = format!("retired-{id}-{}", uuid::Uuid::new_v4());
@@ -71,6 +82,19 @@ pub(super) fn retire(root: &Path, marker: &Dir, local: &Dir) -> Result<(), Strin
     Ok(())
 }
 
+fn pending(local: &Dir) -> Result<(), String> {
+    match folder::read(local, NOTICE)?.as_deref() {
+        None => record(local, b"missing"),
+        Some(b"removed" | b"missing" | b"dismissed") => Ok(()),
+        Some(_) => Err(INVALID.into()),
+    }
+}
+
+pub fn remember_missing(root: &Path) -> Result<(), String> {
+    let local = device_activation::local_root(root)?.ok_or(INVALID)?;
+    pending(&local)
+}
+
 pub fn notice(root: &Path, dismiss: bool) -> Result<Option<&'static str>, String> {
     let Some(local) = device_activation::local_root(root)? else {
         return Ok(None);
@@ -80,21 +104,9 @@ pub fn notice(root: &Path, dismiss: bool) -> Result<Option<&'static str>, String
         return Ok(None);
     }
     match folder::read(&local, NOTICE)?.as_deref() {
-        Some(b"removed") => return Ok(Some("removed")),
-        Some(b"dismissed") => return Ok(None),
-        Some(_) => return Err(INVALID.into()),
-        None => (),
+        Some(b"removed") => Ok(Some("removed")),
+        Some(b"missing") => Ok(Some("missing")),
+        Some(b"dismissed") | None => Ok(None),
+        Some(_) => Err(INVALID.into()),
     }
-    let listing = runtime::list(root)?;
-    let affected = listing
-        .plugins
-        .iter()
-        .filter_map(|plugin| plugin.manifest.as_ref())
-        .any(|manifest| {
-            manifest.dependencies.iter().flatten().any(|id| {
-                SERVICES.iter().any(|(name, _)| id == name)
-                    && !listing.plugins.iter().any(|plugin| &plugin.id == id)
-            })
-        });
-    Ok(affected.then_some("missing"))
 }

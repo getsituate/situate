@@ -29,6 +29,15 @@ fn legacy_mail(root: &Path, id: &str, service: &str) {
 
 #[test]
 fn mail_retirement_disables_only_affected_plugins_across_reopens() {
+    check_retired_consumers(false);
+}
+
+#[test]
+fn mail_retirement_disables_consumers_if_another_device_removed_the_connection() {
+    check_retired_consumers(true);
+}
+
+fn check_retired_consumers(already_removed: bool) {
     let workspace = fixture();
     let root = workspace.path();
     let profile = temporary();
@@ -85,12 +94,24 @@ fn mail_retirement_disables_only_affected_plugins_across_reopens() {
         ["inbox", "morning-briefing", "sample", "situate-google"]
     );
     drop(original);
+    let provider = root.join(".situate/plugins/situate-google");
+    if already_removed {
+        fs::remove_dir_all(&provider).unwrap();
+    }
     publication::inject_failure("mail-consumer");
     assert!(device_activation::DeviceActivation::prepare(root, profile.path()).is_err());
-    assert!(root.join(".situate/plugins/situate-google").exists());
+    assert_eq!(provider.exists(), !already_removed);
     for _ in 0..2 {
         let _guard = bind();
         assert_eq!(active(), ["sample"]);
+        assert_eq!(
+            mail_retirement::notice(root, false).unwrap(),
+            Some(if already_removed {
+                "missing"
+            } else {
+                "removed"
+            })
+        );
         let listing = list(root).unwrap();
         for package in &packages[1..] {
             let plugin = listing
@@ -140,6 +161,11 @@ fn mail_retirement_resumes_before_activation_and_keeps_consumers_and_local_edits
             .status,
         publication::PublicationStatus::Published
     );
+    fs::write(
+        inventory.join("situate-google/code/service.js"),
+        "unpublished change",
+    )
+    .unwrap();
     drop(original);
     publication::inject_failure("mail-before-retire");
     assert!(bind().is_err());
@@ -168,6 +194,10 @@ fn mail_retirement_resumes_before_activation_and_keeps_consumers_and_local_edits
         })
         .unwrap();
     assert_eq!(
+        fs::read_to_string(backup.path().join("code/service.js")).unwrap(),
+        "unpublished change"
+    );
+    assert_eq!(
         fs::read_to_string(backup.path().join("code/local.txt")).unwrap(),
         "keep"
     );
@@ -192,6 +222,44 @@ fn mail_retirement_resumes_before_activation_and_keeps_consumers_and_local_edits
         mail_retirement::notice(root, false).unwrap(),
         Some("missing")
     );
+}
+
+#[test]
+fn mail_retirement_leaves_unreadable_activation_records_isolated() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let profile = temporary();
+    let bind = || device_activation::DeviceActivation::prepare(root, profile.path()).unwrap();
+    let original = bind();
+    let provider = root.join(".situate/plugins/situate-google");
+    legacy_mail(
+        root,
+        "situate-google",
+        include_str!("../../tests/fixtures/retired-mail-service.txt"),
+    );
+    set_enabled(
+        root,
+        "sample",
+        true,
+        list(root).unwrap().revision.as_deref(),
+    )
+    .unwrap();
+    let activation = device_activation::local_root(root).unwrap().unwrap();
+    let id = folder::incarnation(root, "sample").unwrap();
+    let owner = device_activation::owner(&activation, "sample", &id, false)
+        .unwrap()
+        .unwrap();
+    assert!(folder::replace(&owner, folder::STATE, b"unreadable").unwrap());
+    drop(original);
+    let _guard = bind();
+    assert!(!provider.exists());
+    assert_eq!(
+        folder::read(&owner, folder::STATE).unwrap().unwrap(),
+        b"unreadable"
+    );
+    let listing = list(root).unwrap();
+    assert_eq!(listing.plugins[0].id, "sample");
+    assert!(listing.plugins[0].error.is_some());
 }
 
 #[test]

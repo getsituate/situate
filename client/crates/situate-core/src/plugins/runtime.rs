@@ -1218,21 +1218,20 @@ fn adopt_on_platform(
 
 fn dependent_ids<'a>(
     root: &Path,
-    id: &str,
-    plugins: impl Iterator<Item = &'a EnabledState>,
+    mut disabled: HashSet<String>,
+    plugins: impl Iterator<Item = (&'a str, Option<&'a str>)>,
 ) -> HashSet<String> {
     let mut consumers = Vec::new();
-    for plugin in plugins {
-        let manifest = match &plugin.revision {
-            Some(revision) => super::sources::manifest_at_revision(root, &plugin.id, revision),
-            None => super::validate(root, &plugin.id).map_err(|error| error.to_string()),
+    for (name, revision) in plugins {
+        let manifest = match revision {
+            Some(revision) => super::sources::manifest_at_revision(root, name, revision),
+            None => super::validate(root, name).map_err(|error| error.to_string()),
         };
         // An unreadable manifest establishes no dependency edges for this package.
         if let Ok(manifest) = manifest {
-            consumers.push((plugin.id.clone(), manifest.dependencies.unwrap_or_default()));
+            consumers.push((name.to_owned(), manifest.dependencies.unwrap_or_default()));
         }
     }
-    let mut disabled = HashSet::from([id.to_string()]);
     loop {
         let before = disabled.len();
         for (consumer, dependencies) in &consumers {
@@ -1251,35 +1250,74 @@ fn dependent_ids<'a>(
 }
 
 // The profile isn't bound yet. Read its activation records directly, never the
-// workspace's legacy state. Include disabled intermediates when resuming a partial write.
-pub(super) fn disable_retired_dependents(
+// workspace's legacy state.
+fn profile_state(root: &Path, activation: &Dir, id: &str) -> Result<Option<(Dir, State)>, String> {
+    let Some(identity) = folder::existing_incarnation(root, id)? else {
+        return Ok(None);
+    };
+    let Some(dir) = device_activation::owner(activation, id, &identity, false)? else {
+        return Ok(None);
+    };
+    let Some(bytes) = folder::read(&dir, folder::STATE)? else {
+        return Ok(None);
+    };
+    let local = decode_local(id, identity, Some(bytes))?;
+    Ok(Some((dir, local.state)))
+}
+
+pub(super) fn retirement_source(
     root: &Path,
-    inventory: &Dir,
     activation: &Dir,
     id: &str,
-) -> Result<(), String> {
-    let mut records = Vec::new();
-    for (name, marker) in folder::records_in(inventory)? {
-        let Some(identity) = folder::read_identity(&marker)? else {
-            continue;
-        };
-        let Some(dir) = device_activation::owner(activation, &name, &identity, false)? else {
-            continue;
-        };
-        let Some(bytes) = folder::read(&dir, folder::STATE)? else {
-            continue;
-        };
-        let local = decode_local(&name, identity, Some(bytes))?;
-        records.push((dir, local.state));
+) -> Result<Sources, String> {
+    if let Some((_, state)) = profile_state(root, activation, id)?
+        && let Some(revision) = &state.plugins[0].revision
+    {
+        return super::sources::at_revision(
+            root,
+            &super::sources::PackageRevision {
+                plugin_id: id.into(),
+                revision: revision.clone(),
+                incarnation: state.plugins[0].incarnation.clone(),
+            },
+        );
     }
+    sources(root, id).map_err(|error| error.to_string())
+}
+
+pub(super) fn disable_retired_dependents(
+    root: &Path,
+    activation: &Dir,
+    retired: &HashSet<String>,
+) -> Result<bool, String> {
+    let mut records = Vec::new();
+    for name in folder::owners(root)? {
+        // Unreadable records remain isolated by the runtime. Never rewrite them.
+        if !retired.contains(&name)
+            && let Ok(record) = profile_state(root, activation, &name)
+        {
+            records.push((name, record));
+        }
+    }
+    // Include disabled intermediates when resuming a partial write.
     let affected = dependent_ids(
         root,
-        id,
-        records.iter().flat_map(|(_, state)| &state.plugins),
+        retired.clone(),
+        records.iter().map(|(name, record)| {
+            (
+                name.as_str(),
+                record
+                    .as_ref()
+                    .and_then(|(_, state)| state.plugins[0].revision.as_deref()),
+            )
+        }),
     );
-    for (dir, mut state) in records {
+    for (name, record) in records {
+        let Some((dir, mut state)) = record else {
+            continue;
+        };
         let entry = &mut state.plugins[0];
-        if entry.enabled && entry.id != id && affected.contains(&entry.id) {
+        if entry.enabled && affected.contains(&name) {
             entry.enabled = false;
             state.generation = uuid::Uuid::new_v4().to_string();
             let bytes = serde_json::to_vec(&state).map_err(|_| INVALID)?;
@@ -1289,7 +1327,7 @@ pub(super) fn disable_retired_dependents(
                 .map_err(|_| "native.plugins.stateOutcomeUnknown")?;
         }
     }
-    Ok(())
+    Ok(affected.len() > retired.len())
 }
 
 pub fn set_enabled(
@@ -1348,7 +1386,15 @@ pub(super) fn set_enabled_revision(
         device_setup::require_ready(root, &source.manifest)?;
     }
     if !enabled {
-        let disabled = dependent_ids(root, id, state.plugins.iter().filter(|p| p.enabled));
+        let disabled = dependent_ids(
+            root,
+            HashSet::from([id.to_owned()]),
+            state
+                .plugins
+                .iter()
+                .filter(|p| p.enabled)
+                .map(|p| (p.id.as_str(), p.revision.as_deref())),
+        );
         for plugin in &mut state.plugins {
             if disabled.contains(&plugin.id) {
                 plugin.enabled = false;

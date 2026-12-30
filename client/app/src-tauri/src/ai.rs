@@ -2454,6 +2454,7 @@ pub(crate) mod tests {
     #[test]
     fn retired_mail_removes_only_the_current_workspace_and_rejects_unknown_versions() {
         use crate::mail_migration::forget_account;
+        use situate_core::plugins::{device_activation::DeviceActivation, mail_retirement};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         std::fs::create_dir(root.join(".situate")).unwrap();
@@ -2463,18 +2464,29 @@ pub(crate) mod tests {
         store
             .save(&keys, &serde_json::to_vec(&old).unwrap())
             .unwrap();
-        assert!(forget_account(&store, &keys, "garden").unwrap());
-        assert!(!forget_account(&store, &keys, "garden").unwrap());
+        assert!(forget_account(&store, &keys, "garden", &root).is_err());
+        let profile = tempfile::tempdir().unwrap();
+        let guard = DeviceActivation::prepare(&root, profile.path()).unwrap();
+        assert!(forget_account(&store, &keys, "garden", &root).unwrap());
+        assert!(!forget_account(&store, &keys, "garden", &root).unwrap());
+        drop(guard);
+        let _guard = DeviceActivation::prepare(&root, profile.path()).unwrap();
+        assert_eq!(
+            mail_retirement::notice(&root, false).unwrap(),
+            Some("missing")
+        );
+        mail_retirement::notice(&root, true).unwrap();
         let retained: Value = serde_json::from_slice(&store.load(&keys).unwrap().unwrap()).unwrap();
         assert_eq!(
             retained["workspaces"],
             serde_json::json!({"other":old["workspaces"]["other"]})
         );
-        assert!(forget_account(&store, &keys, "other").unwrap());
+        assert!(forget_account(&store, &keys, "other", &root).unwrap());
+        assert_eq!(mail_retirement::notice(&root, false).unwrap(), None);
         assert!(store.load(&keys).unwrap().is_none());
         let newer = br#"{"version":2,"workspaces":{"garden":{}}}"#;
         store.save(&keys, newer).unwrap();
-        assert!(forget_account(&store, &keys, "garden").is_err());
+        assert!(forget_account(&store, &keys, "garden", &root).is_err());
         assert_eq!(store.load(&keys).unwrap().unwrap().as_slice(), newer);
     }
 

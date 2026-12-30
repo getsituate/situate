@@ -1,4 +1,8 @@
-use situate_core::ai_storage::{KeyStore, Storage};
+use situate_core::{
+    ai_storage::{KeyStore, Storage},
+    plugins::mail_retirement,
+};
+use std::path::Path;
 use tauri::Manager;
 
 const FAILED: &str = "native.plugins.mailCleanupFailed";
@@ -7,6 +11,7 @@ pub(crate) fn forget_account(
     store: &Storage,
     keys: &impl KeyStore,
     scope: &str,
+    root: &Path,
 ) -> Result<bool, String> {
     let _lock = store.lock_credentials()?;
     let Some(bytes) = store.load_and_upgrade(keys)? else {
@@ -20,6 +25,7 @@ pub(crate) fn forget_account(
     if workspaces.remove(scope).is_none() {
         return Ok(false);
     }
+    mail_retirement::remember_missing(root)?;
     if workspaces.is_empty() && device.as_object().is_some_and(|fields| fields.len() == 2) {
         store.remove(keys)?;
     } else {
@@ -28,10 +34,9 @@ pub(crate) fn forget_account(
     Ok(true)
 }
 
-fn cleanup(app: &tauri::AppHandle, scope: &str) -> Result<bool, String> {
+fn cleanup(app: &tauri::AppHandle, scope: &str, root: &Path) -> Result<(), String> {
     let data = app.path().app_local_data_dir().map_err(|_| FAILED)?;
     let credentials = crate::provider_platform::credential_dir(app)?;
-    let mut found = false;
     for name in ["google", "gmail"] {
         match std::fs::remove_file(data.join(format!("{name}-experiment"))) {
             Ok(()) => (),
@@ -41,10 +46,10 @@ fn cleanup(app: &tauri::AppHandle, scope: &str) -> Result<bool, String> {
         let dir = credentials.join(format!("{name}-plugin"));
         if dir.join(".situate").try_exists().map_err(|_| FAILED)? {
             let store = Storage::open(&dir, &format!("{name}-plugin-device-v1"))?;
-            found |= forget_account(&store, &crate::ai::OsKeys(app.clone()), scope)?;
+            forget_account(&store, &crate::ai::OsKeys(app.clone()), scope, root)?;
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -56,13 +61,10 @@ pub(crate) struct Notice {
 
 fn report(
     notice: Option<&'static str>,
-    cleanup: Result<bool, String>,
+    cleanup: Result<(), String>,
 ) -> Result<Option<Notice>, String> {
-    let kind = match (notice, &cleanup) {
-        (Some(kind), _) => kind,
-        (None, Ok(true)) => "missing",
-        (None, Ok(false)) => return Ok(None),
-        (None, Err(_)) => return Err(FAILED.into()),
+    let Some(kind) = notice else {
+        return cleanup.map(|()| None).map_err(|_| FAILED.into());
     };
     Ok(Some(Notice {
         kind,
@@ -84,11 +86,12 @@ pub(crate) async fn mail_migration(
             let Some(root) = crate::files::local_root(&app, location)? else {
                 return Ok(None);
             };
-            let notice = situate_core::plugins::mail_retirement::notice(&root, dismiss)?;
-            if dismiss {
-                return Ok(None);
-            }
-            report(notice, cleanup(&app, &scope))
+            let result = if dismiss {
+                Ok(())
+            } else {
+                cleanup(&app, &scope, &root)
+            };
+            report(mail_retirement::notice(&root, dismiss)?, result)
         })
     })
     .await
@@ -106,7 +109,6 @@ mod tests {
         assert_eq!(notice.kind, "removed");
         assert_eq!(notice.cleanup_error, Some(FAILED));
         assert_eq!(report(None, failure()).unwrap_err(), FAILED);
-        assert_eq!(report(None, Ok(true)).unwrap().unwrap().kind, "missing");
-        assert!(report(None, Ok(false)).unwrap().is_none());
+        assert!(report(None, Ok(())).unwrap().is_none());
     }
 }
