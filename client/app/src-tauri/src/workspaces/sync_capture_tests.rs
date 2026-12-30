@@ -12,7 +12,7 @@ use crate::sync_account::upload::{
 };
 
 pub(crate) const WINDOW: &str = "workspace-1";
-pub(crate) const VERSION: &str = "2026.12.72";
+pub(crate) const VERSION: &str = "2026.12.73";
 
 pub(crate) struct Source {
     pub(crate) root: tempfile::TempDir,

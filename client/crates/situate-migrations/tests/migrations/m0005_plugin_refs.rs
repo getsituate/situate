@@ -6,11 +6,11 @@ const AFTER: &[u8] = include_bytes!("../fixtures/m0005/after/migrations.json");
 
 #[test]
 fn epoch_five_requires_a_current_receiver_and_preserves_old_checkpoints() {
-    validate_portable_bootstrap(BEFORE, Some("2026.12.72")).unwrap();
-    validate_portable_bootstrap(AFTER, Some("2026.12.72")).unwrap();
-    let error = validate_portable_bootstrap(AFTER, Some("2026.12.71")).unwrap_err();
+    validate_portable_bootstrap(BEFORE, Some("2026.12.73")).unwrap();
+    validate_portable_bootstrap(AFTER, Some("2026.12.73")).unwrap();
+    let error = validate_portable_bootstrap(AFTER, Some("2026.12.72")).unwrap_err();
     assert_eq!(error.kind(), MigrationErrorKind::UpdateRequired);
-    assert_eq!(error.required_app_version(), Some("2026.12.72"));
+    assert_eq!(error.required_app_version(), Some("2026.12.73"));
 }
 
 #[test]

@@ -191,7 +191,7 @@ test("device activation must match this installation, package and enabled revisi
     join(marker, "migrations.json"),
     JSON.stringify({
       minimumReaderEpoch: 5,
-      minimumAppVersion: "2026.12.72",
+      minimumAppVersion: "2026.12.73",
       lastAppliedMigration: 5,
     }),
   );

@@ -303,7 +303,7 @@ fn migration_preserves_released_ids_and_publishes_the_complete_tree_on_main() {
     let metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join(".situate/migrations.json")).unwrap()).unwrap();
     assert_eq!(metadata["minimumReaderEpoch"], 5);
-    assert_eq!(metadata["minimumAppVersion"], "2026.12.72");
+    assert_eq!(metadata["minimumAppVersion"], "2026.12.73");
     drop(lease);
     let _lease =
         situate_migrations::prepare_with_history(&root, sources::migrate_manifest_revision, |_| {
@@ -551,7 +551,7 @@ fn development_four_keeps_its_workspace_tip_and_does_not_repeat_the_conversion()
     );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(header).unwrap()).unwrap()["minimumAppVersion"],
-        "2026.12.72"
+        "2026.12.73"
     );
     drop(lease);
     let _lease = prepare();

@@ -34,7 +34,7 @@ Keeping the earlier readers writable would require a parallel linear representat
 
 ### Exception: plugin references in workspace Git (reader epoch 5)
 
-Migration 5 removes the Git repositories inside installed plugins, including drafts, configuration and data. Maintaining writable copies for earlier apps would require updating two sets of references across every write, recovery and package replacement. For this change only, the minimum version is 2026.12.72 with reader epoch 5. All builds without that reader, including desktop and TestFlight versions through 2026.12.71, must refuse a migrated folder before writing and request an update.
+Migration 5 removes the Git repositories inside installed plugins, including drafts, configuration and data. Maintaining writable copies for earlier apps would require updating two sets of references across every write, recovery and package replacement. For this change only, the minimum version is 2026.12.73 with reader epoch 5. All builds without that reader, including desktop and TestFlight versions through 2026.12.72, must refuse a migrated folder before writing and request an update.
 
 Preserve prior revisions, plugin identities, local activation and pending changes through upgrade, interruption and reopening. The exception applies even when synchronization is off. It does not shorten the six-month window for other changes or affect REQ-0070.
 

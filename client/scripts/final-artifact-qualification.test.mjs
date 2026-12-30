@@ -883,8 +883,8 @@ test("the first epoch 4 predecessor opens a known local workspace and must migra
 });
 
 for (const [version, epoch] of [
-  ["2026.12.71", 4],
-  ["2026.12.72", 5],
+  ["2026.12.72", 4],
+  ["2026.12.73", 5],
 ]) {
   test(`qualification expects reader epoch ${epoch} for predecessor ${version}`, (t) => {
     const fixture = deviceStateFixture(t);

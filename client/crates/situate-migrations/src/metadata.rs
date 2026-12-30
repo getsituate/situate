@@ -17,7 +17,7 @@ pub fn validate_portable_bootstrap(bytes: &[u8], recipient: Option<&str>) -> Res
         3 => "2026.11.27",
         4 if metadata.is_development_four() => "2026.12.39",
         4 => "2026.12.42",
-        5 => "2026.12.72",
+        5 => "2026.12.73",
         _ => return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata)),
     };
     let expected_fields = 2 + usize::from(metadata.reader_epoch.is_some());

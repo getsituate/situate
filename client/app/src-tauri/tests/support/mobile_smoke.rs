@@ -489,7 +489,7 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
         || regular(&root.join(".situate/opaque-state.json"), 4096)? != RELEASE_OPAQUE
         || migration["lastAppliedMigration"] != 5
         || migration["minimumReaderEpoch"] != 5
-        || migration["minimumAppVersion"] != "2026.12.72"
+        || migration["minimumAppVersion"] != "2026.12.73"
         || !context.entries.iter().any(|entry| {
             entry.kind == "legacy"
                 && entry.data["field"] == "nativeFixtureOpaque"

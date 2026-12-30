@@ -168,7 +168,7 @@ fn a_pre_upgrade_cursor_can_receive_settings_without_downgrading_the_workspace()
     let upgraded = capture_header(local.path()).unwrap();
     assert_ne!(base, upgraded);
     assert_eq!(header_digests(&upgraded), header_digests(&base));
-    assert!(validate_header_identity(&upgraded, "2026.12.71").is_err());
+    assert!(validate_header_identity(&upgraded, "2026.12.72").is_err());
     assert!(ReadMerge::plan(&upgraded, &base).unwrap().is_none());
     fs::write(
         peer.path().join(".situate/appearance.json"),
@@ -177,12 +177,12 @@ fn a_pre_upgrade_cursor_can_receive_settings_without_downgrading_the_workspace()
     .unwrap();
     let changed = capture_header(peer.path()).unwrap();
     let staging = tempfile::tempdir().unwrap();
-    let remote = stage_header(&changed, staging.path(), "2026.12.72").unwrap();
+    let remote = stage_header(&changed, staging.path(), "2026.12.73").unwrap();
     let plan = remote.plan_settings(&upgraded).unwrap().unwrap();
     assert_eq!(header_digests(plan.postimage()), header_digests(&changed));
     plan.install(&local.path().canonicalize().unwrap()).unwrap();
     let installed = capture_header(local.path()).unwrap();
-    assert!(validate_header_identity(&installed, "2026.12.71").is_err());
+    assert!(validate_header_identity(&installed, "2026.12.72").is_err());
     assert_eq!(header_digests(&installed), header_digests(&changed));
     assert!(ReadMerge::plan(&upgraded, &capture_header(fixture(V3).path()).unwrap()).is_err());
 }

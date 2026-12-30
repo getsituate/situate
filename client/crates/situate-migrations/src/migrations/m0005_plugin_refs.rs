@@ -12,7 +12,7 @@ pub(crate) fn needs_adapter(managed: &cap_std::fs::Dir) -> Result<bool> {
 
 impl crate::Migration for Migration {
     const VERSION: MigrationId = MigrationId(5);
-    const MINIMUM_APP_VERSION: Option<&'static str> = Some("2026.12.72");
+    const MINIMUM_APP_VERSION: Option<&'static str> = Some("2026.12.73");
     const AFTER_METADATA: bool = true;
 
     fn apply(workspace: &MigrationWorkspace<'_>) -> Result<()> {
