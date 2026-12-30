@@ -1460,11 +1460,8 @@ async fn cycle<R: Runtime>(
                 );
             }
             let mut outcome = Outcome::progress(check);
-            if let Exchange::PluginCopied { name, .. } = change {
-                outcome.preserved_files.push(PreservedChange::Plugin {
-                    copy: id.clone(),
-                    name: name.clone(),
-                });
+            if let Exchange::PluginCopied { copies, .. } = change {
+                outcome.preserved_files.clone_from(copies);
             }
             outcome
         }

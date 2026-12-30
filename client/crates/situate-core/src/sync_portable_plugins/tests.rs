@@ -102,6 +102,9 @@ fn first_receive_installs_only_the_selected_package_and_its_history() {
 fn draft_only_conflicts_preserve_both_edits_and_respect_deletion() {
     let remote = workspace();
     drafts::create(remote.path(), DRAFT, ID).unwrap();
+    drafts::write(remote.path(), DRAFT, "plugin.json", MANIFEST, None).unwrap();
+    drafts::write(remote.path(), DRAFT, "SKILL.md", "In progress", None).unwrap();
+    drafts::validate(remote.path(), DRAFT).unwrap();
     drafts::write(remote.path(), DRAFT, "notes.md", "Before", None).unwrap();
     let base = capture_portable(remote.path()).unwrap();
     let previous = drafts::read(remote.path(), DRAFT, "notes.md").unwrap();
@@ -131,6 +134,7 @@ fn draft_only_conflicts_preserve_both_edits_and_respect_deletion() {
             .unwrap()
             .unwrap();
         let id = step.change.id().to_owned();
+        let recovered = step.change.copied_drafts();
         assert!(id.starts_with("sample-conflict-"));
         assert!(step.complete);
         step.change.install(root).unwrap();
@@ -146,6 +150,15 @@ fn draft_only_conflicts_preserve_both_edits_and_respect_deletion() {
         assert_eq!(drafts.len(), if deleted { 1 } else { 2 });
         let copy = drafts.iter().find(|d| d.id != DRAFT).unwrap();
         assert_eq!(copy.info.as_ref().unwrap().plugin_id, id);
+        assert_eq!(recovered, [(copy.id.clone(), "Sample".to_owned())]);
+        assert_eq!(drafts::validate(root, &copy.id).unwrap().id, id);
+        assert_eq!(
+            plugins::activation::snapshot(root, &copy.id)
+                .unwrap()
+                .manifest()
+                .id,
+            id
+        );
         assert_eq!(
             drafts::read(root, &copy.id, "notes.md").unwrap().text,
             "Remote"
@@ -161,6 +174,22 @@ fn draft_only_conflicts_preserve_both_edits_and_respect_deletion() {
         if !deleted {
             assert_eq!(drafts::read(root, DRAFT, "notes.md").unwrap().text, "Local");
         }
+        let original = drafts::read(root, &copy.id, "notes.md").unwrap();
+        drafts::write(
+            root,
+            &copy.id,
+            "notes.md",
+            "Edited",
+            Some(&original.revision),
+        )
+        .unwrap();
+        let edited = capture_portable(root).unwrap();
+        assert!(
+            stage
+                .plan_portable_step(root, &edited, &base)
+                .unwrap()
+                .is_none()
+        );
         saved.push((id, copy.id.clone()));
     }
     assert_eq!(saved[0], saved[1]);

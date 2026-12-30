@@ -464,11 +464,13 @@ async fn exchange_fork(fork: Fork) {
         }
         return;
     };
-    let Exchange::PluginCopied { id: copy, name } = result.unwrap() else {
+    let Exchange::PluginCopied { id: copy, copies } = result.unwrap() else {
         panic!("expected an automatic plugin copy")
     };
     assert!(copy.starts_with("sample-conflict-"));
-    assert_eq!(name, "Sample");
+    assert!(
+        matches!(copies.as_slice(), [crate::sync_account::setup::exchange::PreservedChange::Plugin { name, copy: id }] if name == "Sample" && *id == copy)
+    );
     checkpoint_workspace(&source, &root);
     let (result, ()) = tokio::join!(run(0, &mut review, false), async {
         s.identify(&mut tls).await;

@@ -536,6 +536,7 @@
   "syncExchange.reconciliationHelp": "Damit Situate weitersynchronisieren kann, prüfe die Änderungen. Deine lokalen Änderungen bleiben erhalten.",
   "syncExchange.versionsKept": "Gespeicherte Konfliktkopien: {count}",
   "syncExchange.pluginCopy": "{name} (Konfliktkopie)",
+  "syncExchange.pluginDraftCopy": "{name} (Entwurfskopie)",
   "syncExchange.chatCopy": "Anderen Chat öffnen: {title}",
   "syncExchange.dismissConflictNotice": "Hinweis zur Konfliktkopie ausblenden",
   "syncExchange.dismissConflictNoticeFailed": "Der Hinweis konnte nicht ausgeblendet werden. Versuche es erneut.",

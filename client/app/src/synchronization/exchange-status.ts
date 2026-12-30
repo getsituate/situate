@@ -73,6 +73,7 @@ export type PreservedFiles =
   | { kind?: "file"; primary: string; copy: string }
   | { kind: "savedEdit"; copy: string }
   | { kind: "plugin"; name: string; copy: string }
+  | { kind: "pluginDraft"; name: string; plugin: string; copy: string }
   | { kind: "conversation"; title: string; copy: string };
 export type ExchangeReply = {
   scope: string;

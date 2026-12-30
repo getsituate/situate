@@ -63,11 +63,27 @@ pub(crate) fn inspect_cancellable(
     result
 }
 
+fn inspect_draft(root: &std::path::Path, draft: &str, request: Request) -> Result<Reply, String> {
+    use situate_core::plugins::drafts;
+    let (plugin, path) = match request {
+        Request::Files { plugin_id } => (plugin_id, None),
+        Request::Read { plugin_id, path } => (plugin_id, Some(path)),
+        _ => return Err("native.plugins.invalidPath".into()),
+    };
+    let code = drafts::copied_code(root, &plugin, draft).map_err(|error| error.to_string())?;
+    match path {
+        Some(path) => code.read(&path).map(|text| Reply::Read { text }),
+        None => code.files().map(|files| Reply::Files { files }),
+    }
+    .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub async fn plugins_source(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     scope: String,
+    draft_id: Option<String>,
     request: Request,
 ) -> Result<Reply, String> {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
@@ -83,7 +99,10 @@ pub async fn plugins_source(
                     crate::files::local_root(&app, location)?
                         .ok_or("native.plugins.unavailable".into())
                 },
-                |root| inspect(root, request),
+                |root| match draft_id {
+                    Some(draft) => inspect_draft(root, &draft, request),
+                    None => inspect(root, request),
+                },
             )
         })
         .await
@@ -91,7 +110,7 @@ pub async fn plugins_source(
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
     {
-        let _ = (app, window, scope, request);
+        let _ = (app, window, scope, draft_id, request);
         Err("native.plugins.unavailable".into())
     }
 }
@@ -100,6 +119,52 @@ pub async fn plugins_source(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn copied_draft_reads_require_the_matching_owner_and_stay_inside_code() {
+        use situate_core::plugins::drafts;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        std::fs::create_dir(path.join(".situate")).unwrap();
+        let copy = "sample-conflict-11111111111141118111111111111111";
+        let draft = "1a2b3c4d-1111-4111-8111-111111111111";
+        drafts::create(&path, draft, copy).unwrap();
+        drafts::write(&path, draft, "work.md", "Retained", None).unwrap();
+        let files = inspect_draft(
+            &path,
+            draft,
+            Request::Files {
+                plugin_id: copy.into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(files, Reply::Files { files } if files.len() == 1 && files[0].path == "work.md")
+        );
+        let read = |id: &str, file: &str| {
+            inspect_draft(
+                &path,
+                draft,
+                Request::Read {
+                    plugin_id: id.into(),
+                    path: file.into(),
+                },
+            )
+        };
+        assert!(matches!(read(copy, "work.md"), Ok(Reply::Read { text }) if text == "Retained"));
+        assert!(read("sample", "work.md").is_err());
+        assert!(read(copy, "../.situate/plugin-draft.json").is_err());
+        assert!(
+            inspect_draft(
+                &path,
+                draft,
+                Request::Validate {
+                    plugin_id: copy.into()
+                }
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn rejects_unknown_fields_and_invalid_operation_arguments() {

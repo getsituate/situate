@@ -23,6 +23,7 @@ import { highlightSource } from "../files/source-highlighting";
 const props = defineProps<{
   scope: string;
   pluginId: string;
+  draftId?: string;
   refreshKey?: unknown;
 }>();
 const emit = defineEmits<{ pane: [value: "tree" | "file"] }>();
@@ -61,7 +62,8 @@ async function select(path: string, focus = true) {
   const current = generation,
     request = ++selection;
   const scope = props.scope,
-    pluginId = props.pluginId;
+    pluginId = props.pluginId,
+    draftId = props.draftId;
   update({ selected: path, ...(focus ? { pane: "file" as const } : {}) });
   text.value = "";
   reading.value = true;
@@ -76,6 +78,7 @@ async function select(path: string, focus = true) {
   try {
     const reply = await invoke<{ text: string }>("plugins_source", {
       scope,
+      ...(draftId === undefined ? {} : { draftId }),
       request: { operation: "read", pluginId, path },
     });
     if (generation === current && request === selection)
@@ -101,14 +104,21 @@ async function showTree() {
 }
 const retry = ref(0);
 watch(
-  () => [props.scope, props.pluginId, props.refreshKey, retry.value],
+  () => [
+    props.scope,
+    props.pluginId,
+    props.draftId,
+    props.refreshKey,
+    retry.value,
+  ],
   async (_, previous) => {
     const current = ++generation;
     ++selection;
     const changed =
       !previous ||
       previous[0] !== props.scope ||
-      previous[1] !== props.pluginId;
+      previous[1] !== props.pluginId ||
+      previous[2] !== props.draftId;
     if (changed) {
       Object.assign(state, createCodeBrowser());
       files.value = [];
@@ -120,6 +130,7 @@ watch(
         files: { path: string; isDirectory: boolean }[];
       }>("plugins_source", {
         scope: props.scope,
+        ...(props.draftId === undefined ? {} : { draftId: props.draftId }),
         request: { operation: "files", pluginId: props.pluginId },
       });
       if (generation !== current) return;
@@ -254,6 +265,9 @@ defineExpose({ showTree });
         @focusin="state.pane !== 'file' && update({ pane: 'file' })"
       >
         <header class="code-document-header">
+          <SituateButton v-if="draftId" variant="plain" @click="showTree">
+            {{ t("pluginDevelopment.backToFiles") }}
+          </SituateButton>
           <div class="code-location">
             <p v-if="file?.path.includes('/')" data-localization-content="user">
               {{ file.path.split("/").slice(0, -1).join(" / ") }}

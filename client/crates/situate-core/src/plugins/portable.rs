@@ -926,6 +926,10 @@ fn matches_code_tree(
         .find_commit(revision)
         .and_then(|commit| commit.tree())
         .map_err(io::Error::other)?;
+    matches_tree(&tree, records, prefix)
+}
+
+fn matches_tree(tree: &git2::Tree<'_>, records: &Entries<'_>, prefix: &str) -> io::Result<bool> {
     let mut matched = 0;
     for (&path, bytes) in records {
         let Some(relative) = path.strip_prefix(prefix) else {

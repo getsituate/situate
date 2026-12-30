@@ -162,7 +162,7 @@ pub(crate) enum Exchange {
     },
     PluginCopied {
         id: String,
-        name: String,
+        copies: Vec<PreservedChange>,
     },
     SettingsIntegrated,
     ReadsIntegrated,
@@ -178,10 +178,26 @@ pub(crate) enum Exchange {
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum PreservedChange {
-    File { primary: String, copy: String },
-    SavedEdit { copy: String },
-    Plugin { name: String, copy: String },
-    Conversation { title: String, copy: String },
+    File {
+        primary: String,
+        copy: String,
+    },
+    SavedEdit {
+        copy: String,
+    },
+    Plugin {
+        name: String,
+        copy: String,
+    },
+    PluginDraft {
+        name: String,
+        plugin: String,
+        copy: String,
+    },
+    Conversation {
+        title: String,
+        copy: String,
+    },
 }
 
 fn preserved_files(
@@ -960,7 +976,20 @@ async fn exchange_bound(
                             continue;
                         };
                         let id = plan.change.id().to_owned();
-                        let name = plan.change.copy_name();
+                        let mut copies = Vec::new();
+                        if let Some(name) = plan.change.copy_name() {
+                            copies.push(PreservedChange::Plugin {
+                                name,
+                                copy: id.clone(),
+                            });
+                        }
+                        for (copy, name) in plan.change.copied_drafts() {
+                            copies.push(PreservedChange::PluginDraft {
+                                copy,
+                                name,
+                                plugin: id.clone(),
+                            });
+                        }
                         let intent = super::receive::plugin_step(intent, base, &plan);
                         apply::install_portable(
                             &session,
@@ -970,9 +999,10 @@ async fn exchange_bound(
                             intent,
                             |root, _| plan.change.install(root),
                         )?;
-                        match name {
-                            Some(name) => Exchange::PluginCopied { id, name },
-                            None => Exchange::PluginIntegrated { id },
+                        if copies.is_empty() {
+                            Exchange::PluginIntegrated { id }
+                        } else {
+                            Exchange::PluginCopied { id, copies }
                         }
                     }
                     ResolutionKind::DraftRecovery => {

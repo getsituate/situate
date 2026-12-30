@@ -424,6 +424,27 @@ pub fn inspect(root: &Path, id: &str) -> Result<DraftInfo> {
     Ok(info)
 }
 
+pub struct CopiedCode(Dir);
+
+pub fn copied_code(root: &Path, plugin: &str, id: &str) -> Result<CopiedCode> {
+    let (dir, info) = existing(root, id)?;
+    if info.plugin_id != plugin || super::portable::conflict::copy_prefix(plugin).is_none() {
+        return Err(PluginError::InvalidPath.into());
+    }
+    Ok(CopiedCode(child(&dir, "code")?))
+}
+
+impl CopiedCode {
+    pub fn files(&self) -> Result<Vec<PluginFile>> {
+        entries(&self.0)
+    }
+
+    pub fn read(&self, path: &str) -> Result<String> {
+        content::validate_portable_path(path)?;
+        Ok(read_text(&self.0, path, MAX_TEXT)?)
+    }
+}
+
 pub fn files(root: &Path, id: &str) -> Result<Vec<PluginFile>> {
     entries(&child(&existing(root, id)?.0, "code")?)
 }

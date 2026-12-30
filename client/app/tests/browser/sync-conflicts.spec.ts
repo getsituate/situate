@@ -13,6 +13,11 @@ test("opens a disabled plugin copy from a completed sync without a source choice
 }) => {
   const id = "garden-conflict-0123456789abcdef0123456789abcdef";
   await workspaceFixture(page, shellState, {
+    pluginDraftFiles: {
+      "1a2b3c4d-1111-4111-8111-111111111111": {
+        "notes.md": "Unpublished draft",
+      },
+    },
     installedPlugins: [
       {
         id,
@@ -48,7 +53,15 @@ test("opens a disabled plugin copy from a completed sync without a source choice
           lastIntegratedAt: 1700000000000,
           conflictNoticeId: "notice",
         },
-        preservedFiles: [{ kind: "plugin", name: "Garden", copy }],
+        preservedFiles: [
+          { kind: "plugin", name: "Garden", copy },
+          {
+            kind: "pluginDraft",
+            name: "Garden",
+            plugin: copy,
+            copy: "1a2b3c4d-1111-4111-8111-111111111111",
+          },
+        ],
       }),
     );
   }, id);
@@ -58,6 +71,14 @@ test("opens a disabled plugin copy from a completed sync without a source choice
       name: "Synchronization: Up to date · Conflict copies saved",
     })
     .click();
+  await page.getByRole("button", { name: "Garden (draft copy)" }).click();
+  const draft = page.getByRole("dialog", { name: "Garden (draft copy)" });
+  await draft.getByRole("button", { name: "notes.md" }).click();
+  await expect(draft.getByText("Unpublished draft")).toBeVisible();
+  await draft.getByRole("button", { name: "Back to files" }).click();
+  await expect(draft.getByRole("button", { name: "notes.md" })).toBeVisible();
+  await draft.getByRole("button", { name: "Close preview" }).click();
+  await expect(draft).toBeHidden();
   await page
     .getByRole("button", { name: "Garden (conflict copy)", exact: true })
     .click();

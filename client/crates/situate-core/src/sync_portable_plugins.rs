@@ -424,6 +424,14 @@ impl PluginChange<'_> {
             .flatten()
     }
 
+    pub fn copied_drafts(&self) -> Vec<(String, String)> {
+        if matches!(self.operation, PluginInstall::Copy(_) | PluginInstall::Add) {
+            self.target.copied_drafts(&self.id)
+        } else {
+            Vec::new()
+        }
+    }
+
     fn can_replace_package(&self, _root: &Path) -> io::Result<bool> {
         #[cfg(any(target_vendor = "apple", windows))]
         if let PluginInstall::UpdateSource { before, .. } | PluginInstall::Retire { before } =

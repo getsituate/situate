@@ -104,6 +104,53 @@ it("opens retained changes from the notice without making a sync decision", asyn
   wrapper.unmount();
 });
 
+it("opens the copied draft without reading or activating installed code", async () => {
+  const wrapper = view("quiet");
+  const entry = {
+    kind: "pluginDraft",
+    name: "Garden",
+    plugin: "garden-copy",
+    copy: "draft-copy",
+  } as const;
+  await wrapper.setProps({
+    exchange: {
+      ...exchange,
+      phase: "quiet",
+      conflictNoticeId: "notice",
+      preservedFiles: [entry],
+    },
+  });
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ files: [{ path: "work.md", isDirectory: false }] })
+    .mockResolvedValueOnce({ text: "Saved draft" });
+  const link = wrapper.get(".conflict-notice li button");
+  expect(link.text()).toContain("Garden (draft copy)");
+  await link.trigger("click");
+  await vi.waitFor(() =>
+    expect(wrapper.find('[aria-description="work.md"]').exists()).toBe(true),
+  );
+  await wrapper.get('[aria-description="work.md"]').trigger("click");
+  await flushPromises();
+  expect(wrapper.get(".code-source").text()).toBe("Saved draft");
+  expect(vi.mocked(invoke).mock.calls).toEqual(
+    ["files", "read"].map((operation) => [
+      "plugins_source",
+      {
+        scope: "workspace",
+        draftId: "draft-copy",
+        request: {
+          operation,
+          pluginId: "garden-copy",
+          ...(operation === "read" ? { path: "work.md" } : {}),
+        },
+      },
+    ]),
+  );
+  await wrapper.setProps({ scope: "other" });
+  expect(wrapper.find(".code-source").exists()).toBe(false);
+  wrapper.unmount();
+});
+
 it("restores the notice when dismissal fails without affecting synchronization", async () => {
   const wrapper = view("quiet");
   await wrapper.setProps({

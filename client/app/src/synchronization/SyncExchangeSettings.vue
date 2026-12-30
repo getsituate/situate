@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  defineAsyncComponent,
   onBeforeUnmount,
   ref,
   useId,
@@ -33,6 +34,7 @@ import {
   workspaceExchange,
   type ExchangeStatus,
   type FailedCheck,
+  type PreservedFiles,
 } from "./exchange-status";
 import SyncProblemDetails from "./SyncProblemDetails.vue";
 import {
@@ -40,6 +42,11 @@ import {
   updates,
   updateRequestPending,
 } from "../updates/runtime";
+
+const PluginCodeBrowser = defineAsyncComponent(
+  () => import("../plugins/PluginCodeBrowser.vue"),
+);
+const draft = ref<Extract<PreservedFiles, { kind: "pluginDraft" }>>();
 
 const props = defineProps<{
   scope: string;
@@ -126,6 +133,7 @@ function finishCheck() {
 }
 
 watch([() => props.scope, () => props.exchange.bindingId], () => {
+  draft.value = undefined;
   operation++;
   check = undefined;
   error.value = undefined;
@@ -287,6 +295,13 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
               {{ t("syncExchange.pluginCopy", { name: entry.name }) }}
             </SituateButton>
             <SituateButton
+              v-else-if="entry.kind === 'pluginDraft'"
+              variant="ghost"
+              @click="draft = entry"
+            >
+              {{ t("syncExchange.pluginDraftCopy", { name: entry.name }) }}
+            </SituateButton>
+            <SituateButton
               v-else-if="entry.kind === 'conversation'"
               variant="ghost"
               @click="
@@ -420,6 +435,30 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
     />
   </section>
   <SituateDialog
+    v-if="draft"
+    open
+    :aria-labelledby="`${id}-draft`"
+    @cancel.prevent="draft = undefined"
+  >
+    <template #header>
+      <h2 :id="`${id}-draft`">
+        {{ t("syncExchange.pluginDraftCopy", { name: draft.name }) }}
+      </h2>
+    </template>
+    <div class="draft-source">
+      <PluginCodeBrowser
+        :scope="scope"
+        :plugin-id="draft.plugin"
+        :draft-id="draft.copy"
+      />
+    </div>
+    <template #actions>
+      <SituateButton variant="secondary" @click="draft = undefined">{{
+        t("documents.close")
+      }}</SituateButton>
+    </template>
+  </SituateDialog>
+  <SituateDialog
     :open="confirmStop"
     :aria-labelledby="`${id}-stop`"
     :aria-describedby="`${id}-stop-effect`"
@@ -459,6 +498,10 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
 </template>
 
 <style scoped>
+.draft-source {
+  display: flex;
+  height: min(52dvh, 32rem);
+}
 .exchange-status,
 .exchange-status h3 {
   display: flex;

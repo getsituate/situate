@@ -55,11 +55,33 @@ impl Records {
             .is_some())
     }
 
+    pub(crate) fn copied_drafts(&self, id: &str) -> Vec<(String, String)> {
+        let Some(prefix) = copy_prefix(id) else {
+            return Vec::new();
+        };
+        let drafts = format!("plugins/{id}/drafts/");
+        self.0
+            .iter()
+            .filter_map(|entry| {
+                let draft = entry
+                    .path
+                    .strip_prefix(&drafts)?
+                    .strip_suffix("/.situate/plugin-draft.json")?;
+                let manifest = format!("{drafts}{draft}/code/plugin.json");
+                let name = self
+                    .0
+                    .binary_search_by(|e| e.path.cmp(&manifest))
+                    .ok()
+                    .and_then(|i| self.0[i].bytes.as_deref())
+                    .and_then(|bytes| parse_manifest(id, bytes).ok())
+                    .map_or_else(|| prefix.to_owned(), |m| m.name);
+                Some((draft.to_owned(), name))
+            })
+            .collect()
+    }
+
     pub(crate) fn copy_name(&self, id: &str) -> Option<String> {
-        let (_, suffix) = id.rsplit_once("-conflict-")?;
-        if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
+        copy_prefix(id)?;
         let path = format!("plugins/{id}/code/plugin.json");
         let bytes = self.0.iter().find(|e| e.path == path)?.bytes.as_deref()?;
         parse_manifest(id, bytes).ok().map(|m| m.name)
@@ -196,6 +218,11 @@ fn package_entries<'a>(package: &[&'a Entry]) -> Entries<'a> {
         .collect()
 }
 
+pub(in crate::plugins) fn copy_prefix(id: &str) -> Option<&str> {
+    let (prefix, suffix) = id.rsplit_once("-conflict-")?;
+    (suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit())).then_some(prefix)
+}
+
 fn copy_id(id: &str, package: &[&Entry]) -> String {
     // History refs identify the immutable objects; loose compression is local.
     let mut hash = Context::new(&SHA256);
@@ -272,7 +299,20 @@ fn preserves_copy(expected: &[Entry], existing: &[&Entry]) -> io::Result<bool> {
             })
             .map(|(&k, &v)| (k, v))
             .collect();
-        if matches_code_tree(&repo, old, &files, &prefix)? {
+        let backed = if scope == history::Scope::Draft {
+            let tree = repo
+                .find_commit(old)
+                .and_then(|c| c.tree())
+                .map_err(io::Error::other)?;
+            let Some(code) = tree.get_name("code") else {
+                continue;
+            };
+            let code = repo.find_tree(code.id()).map_err(io::Error::other)?;
+            matches_tree(&code, &files, &prefix)?
+        } else {
+            matches_code_tree(&repo, old, &files, &prefix)?
+        };
+        if backed {
             covered.push(prefix);
         }
     }
@@ -299,6 +339,7 @@ fn copy(id: &str, name: &str, package: &[&Entry]) -> io::Result<Vec<Entry>> {
     let prefix = format!("plugins/{id}");
     let target = format!("plugins/{name}");
     let mut entries = Vec::new();
+    let mut owners = Vec::new();
     for entry in package {
         let relative = &entry.path[prefix.len()..];
         if relative.starts_with("/.runtime/") && relative != "/.runtime/identity" {
@@ -306,13 +347,23 @@ fn copy(id: &str, name: &str, package: &[&Entry]) -> io::Result<Vec<Entry>> {
         }
         let mut bytes = entry.bytes.clone();
         let mut path = format!("{target}{relative}");
-        if relative == "/.runtime/identity" {
+        if relative == "/code" {
+            owners.push(target.clone());
+        } else if relative == "/.runtime/identity" {
             bytes = Some(incarnation(name, id).into_bytes());
         } else if let Some(rest) = relative.strip_prefix("/drafts/") {
             let draft = rest.split('/').next().unwrap();
             let key = incarnation(name, draft);
             path = format!("{target}/drafts/{key}{}", &rest[draft.len()..]);
-            if rest.ends_with("/.situate/plugin-draft.json") {
+            // An unfinished manifest is still editable draft text.
+            if &rest[draft.len()..] == "/code/plugin.json"
+                && bytes
+                    .as_deref()
+                    .is_some_and(|raw| parse_manifest(id, raw).is_ok())
+            {
+                owners.push(format!("{target}/drafts/{key}"));
+            }
+            if &rest[draft.len()..] == "/.situate/plugin-draft.json" {
                 bytes = Some(serde_json::to_vec(&drafts::DraftInfo {
                     id: key,
                     plugin_id: name.to_owned(),
@@ -322,9 +373,8 @@ fn copy(id: &str, name: &str, package: &[&Entry]) -> io::Result<Vec<Entry>> {
         }
         entries.push(Entry { path, bytes });
     }
-    let code = format!("{target}/code");
-    if entries.iter().any(|e| e.path == code) {
-        let manifest = format!("{target}/code/plugin.json");
+    for owner in owners {
+        let manifest = format!("{owner}/code/plugin.json");
         let original = entries
             .iter()
             .find(|e| e.path == manifest)
@@ -336,7 +386,7 @@ fn copy(id: &str, name: &str, package: &[&Entry]) -> io::Result<Vec<Entry>> {
         let identity = serde_json::value::to_raw_value(name)?;
         json.insert("id".into(), &identity);
         let rebound = serde_json::to_vec_pretty(&json)?;
-        edit(&mut entries, &target, &manifest, Some(rebound))?;
+        edit(&mut entries, &owner, &manifest, Some(rebound))?;
     }
     let config = format!("{target}/config");
     let selection = format!("{config}/{}", device_setup::SELECTION);
@@ -364,7 +414,17 @@ fn edit(
     let parent = repo.find_commit(head).map_err(io::Error::other)?;
     let tree = parent.tree().map_err(io::Error::other)?;
     let leaf = file.rsplit('/').next().unwrap();
-    let mut builder = repo.treebuilder(Some(&tree)).map_err(io::Error::other)?;
+    // Draft history starts one level above the code directory.
+    let draft = scope == history::Scope::Draft;
+    let code = if draft {
+        tree.get_name("code")
+            .map(|entry| repo.find_tree(entry.id()))
+            .transpose()
+            .map_err(io::Error::other)?
+    } else {
+        Some(tree.clone())
+    };
+    let mut builder = repo.treebuilder(code.as_ref()).map_err(io::Error::other)?;
     if let Some(bytes) = &replacement {
         builder
             .insert(leaf, repo.blob(bytes).map_err(io::Error::other)?, 0o100644)
@@ -372,9 +432,14 @@ fn edit(
     } else if tree.get_name(leaf).is_some() {
         builder.remove(leaf).map_err(io::Error::other)?;
     }
-    let next = repo
-        .find_tree(builder.write().map_err(io::Error::other)?)
-        .map_err(io::Error::other)?;
+    let mut next = builder.write().map_err(io::Error::other)?;
+    if draft {
+        let mut root = repo.treebuilder(Some(&tree)).map_err(io::Error::other)?;
+        root.insert("code", next, 0o040000)
+            .map_err(io::Error::other)?;
+        next = root.write().map_err(io::Error::other)?;
+    }
+    let next = repo.find_tree(next).map_err(io::Error::other)?;
     let tip = crate::content::git_snapshot::plugin_copy_commit(&repo, &parent, &next)
         .map_err(io::Error::other)?;
     let mut objects = Vec::new();

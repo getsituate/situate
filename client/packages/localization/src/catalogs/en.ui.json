@@ -536,6 +536,7 @@
   "syncExchange.reconciliationHelp": "Situate needs you to review some changes before it can sync them. Your local changes are still here.",
   "syncExchange.versionsKept": "Conflict copies saved: {count}",
   "syncExchange.pluginCopy": "{name} (conflict copy)",
+  "syncExchange.pluginDraftCopy": "{name} (draft copy)",
   "syncExchange.chatCopy": "Open the other chat: {title}",
   "syncExchange.dismissConflictNotice": "Dismiss conflict copy notice",
   "syncExchange.dismissConflictNoticeFailed": "Could not dismiss the notice. Try again.",

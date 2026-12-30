@@ -229,6 +229,7 @@ interface FixtureOptions {
   documentThumbnailCache?: boolean;
   holdDocumentChunks?: boolean;
   pluginSourceFiles?: Record<string, Record<string, string>>;
+  pluginDraftFiles?: Record<string, Record<string, string>>;
   pluginListError?: string;
   pluginDisablePhase?: "waiting" | "failed" | "uncertain";
   pluginDisableRunningActions?: { pluginId: string; count: number }[];
@@ -2769,13 +2770,20 @@ export async function workspaceFixture(
                 pluginId: string;
                 path?: string;
               };
+              const draft =
+                typeof args.draftId === "string"
+                  ? options.pluginDraftFiles?.[args.draftId]
+                  : undefined;
               if (
-                !pluginsFor(String(args.scope)).plugins.some(
-                  (item) => item.id === request.pluginId,
-                )
+                args.draftId !== undefined
+                  ? !draft
+                  : !pluginsFor(String(args.scope)).plugins.some(
+                      (item) => item.id === request.pluginId,
+                    )
               )
                 throw "native.plugins.unavailable";
-              const files = options.pluginSourceFiles?.[request.pluginId] ?? {};
+              const files =
+                draft ?? options.pluginSourceFiles?.[request.pluginId] ?? {};
               if (request.operation === "files") {
                 const directories = new Set(
                   Object.keys(files).flatMap((path) => {
