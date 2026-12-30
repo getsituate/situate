@@ -441,6 +441,7 @@ test("disabled controls leave the empty draft and unrelated storage untouched", 
           "plugin:event|listen",
           "workspace_snapshot",
           "workspace_migrating",
+          "mail_migration",
           "onboarding_load",
           "layout_load",
           "layout_save",
@@ -473,6 +474,9 @@ test("disabled controls leave the empty draft and unrelated storage untouched", 
   expect(
     calls.filter((call) => call.command === "workspace_migrating"),
   ).toEqual([{ command: "workspace_migrating", args: {} }]);
+  expect(calls.filter((call) => call.command === "mail_migration")).toEqual([
+    { command: "mail_migration", args: { scope: "garden", dismiss: false } },
+  ]);
   expect(
     calls.filter((call) => call.command === "sync_pilot_preference"),
   ).toEqual([{ command: "sync_pilot_preference", args: {} }]);
