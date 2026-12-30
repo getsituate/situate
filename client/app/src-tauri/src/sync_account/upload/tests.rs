@@ -227,11 +227,11 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
     let marker = source.path().join(".situate");
     let identity = br#"{"version":1,"id":"1d44dd21-3194-42cc-bb00-a2a8e77456ca"}"#;
     let compatibility =
-        br#"{"minimumAppVersion":"2026.12.71","minimumReaderEpoch":5,"lastAppliedMigration":5}"#;
+        br#"{"minimumAppVersion":"2026.12.72","minimumReaderEpoch":5,"lastAppliedMigration":5}"#;
     fs::write(marker.join("workspace.json"), identity).unwrap();
     fs::write(marker.join("migrations.json"), compatibility).unwrap();
     drop(git);
-    let version = "2026.12.71";
+    let version = "2026.12.72";
     drop(situate_migrations::prepare(source.path()).unwrap());
     let workspace = source.path().canonicalize().unwrap();
     let storage = Storage::open(&workspace, "test-workspace").unwrap();

@@ -256,7 +256,7 @@ export function verifyUpgradeWorkspace(
     assert.equal(metadata.minimumReaderEpoch, epochFour ? 4 : 5);
     assert.equal(
       metadata.minimumAppVersion,
-      epochFour ? "2026.12.42" : "2026.12.71",
+      epochFour ? "2026.12.42" : "2026.12.72",
     );
     if (!epochFour) {
       assert(

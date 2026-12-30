@@ -6,7 +6,7 @@ import {
 } from "./release-history.mjs";
 
 function syntheticRelease() {
-  const version = "2026.12.71";
+  const version = "2026.12.72";
   const history = {
     schemaVersion: 1,
     installedVersion: version,

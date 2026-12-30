@@ -72,7 +72,7 @@ Migration 3 took its minimum app version (`2026.11.27`) from its first completed
 
 Migration 4 declares a fixed minimum of `2026.12.42` in Rust. Do not assign it a version from the release manifest. Check that the release supports [reader epoch 4](../architecture/08-cross-cutting-concepts/workspace-migrations.adoc) and that earlier releases refuse a migrated workspace without writing to it.
 
-Migration 5 declares a fixed minimum of `2026.12.71`. The release must include reader epoch 5. Verify the upgrade from an epoch 4 workspace with plugins, including drafts and configuration, and verify that an epoch 4 reader refuses the upgraded folder without writing. Do not assign this migration a version in the release manifest.
+Migration 5 declares a fixed minimum of `2026.12.72`. The release must include reader epoch 5. Verify the upgrade from an epoch 4 workspace with plugins, including drafts and configuration, and verify that an epoch 4 reader refuses the upgraded folder without writing. Do not assign this migration a version in the release manifest.
 
 ## iOS beta archive
 

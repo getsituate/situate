@@ -49,7 +49,7 @@ Migration 4 introduces <<adr-0031,workspace Git history>>. It requires both read
 
 Migration 4 compares working files with their Git objects by streaming the file contents. It imports plugin objects individually, checks each package’s revision selectors and verifies the shared copies before removing the originals. Neither step requires the history to fit in a synchronization export. A successful local upgrade does not imply that another device can download and check out that state.
 
-Migration 5 moves plugin refs into the workspace repository under the format-specific exception in REQ-0069. It requires reader epoch 5 and the legacy guard `2026.12.71`. Earlier readers, including 2026.12.70, must refuse the migrated folder before writing. See <<adr-0042>>. When upgrading across both boundaries, verify the intermediate metadata before replacing it. One backup still covers the entire chain.
+Migration 5 moves plugin refs into the workspace repository under the format-specific exception in REQ-0069. It requires reader epoch 5 and the legacy guard `2026.12.72`. Earlier readers, including 2026.12.71, must refuse the migrated folder before writing. See <<adr-0042>>. When upgrading across both boundaries, verify the intermediate metadata before replacing it. One backup still covers the entire chain.
 
 Legacy guards must increase at each incompatible boundary while published readers still rely on them. Verify refusal in those older releases before publishing another incompatible format. Historical release metadata retains the guard assigned when migration 3 first shipped.
 

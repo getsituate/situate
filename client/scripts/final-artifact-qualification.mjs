@@ -139,7 +139,7 @@ export function captureQualificationDeviceState({ home, identifier, uid }) {
           profile,
           legacyWorkspace: legacy && predecessorActive,
           epochFour:
-            predecessorActive && compareVersions(version, "2026.12.71") < 0,
+            predecessorActive && compareVersions(version, "2026.12.72") < 0,
         }),
     };
   }

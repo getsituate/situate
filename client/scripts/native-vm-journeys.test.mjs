@@ -417,10 +417,10 @@ test("the sync smoke build supplies history bound to its synthetic release versi
     history: await readFile(file, "utf8"),
     ...environment,
   });
-  const history = readBuildReleaseHistory("2026.12.71", inputs);
+  const history = readBuildReleaseHistory("2026.12.72", inputs);
   assert.deepEqual(
     history.releases.map((release) => release.version),
-    ["2026.12.71"],
+    ["2026.12.72"],
   );
   assert.deepEqual(JSON.parse(inputs.SITUATE_MIGRATION_MINIMUM_VERSIONS), {
     3: "2026.11.27",

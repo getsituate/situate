@@ -30,14 +30,14 @@ fn opens_published_migration_three_metadata_without_release_build_inputs() {
                 &fs::read(root.path().join(".situate/migrations.json")).unwrap()
             )
             .unwrap(),
-            serde_json::json!({"minimumAppVersion":"2026.12.71","minimumReaderEpoch":5,"lastAppliedMigration":5,"future":{"opaque":true}})
+            serde_json::json!({"minimumAppVersion":"2026.12.72","minimumReaderEpoch":5,"lastAppliedMigration":5,"future":{"opaque":true}})
         );
     }
 }
 
 #[test]
 fn later_position_and_unknown_fields_are_preserved_byte_for_byte() {
-    let bytes = r#"{"minimumAppVersion":"2026.12.71","minimumReaderEpoch":5,"lastAppliedMigration":43,"future":{"opaque":true}}"#;
+    let bytes = r#"{"minimumAppVersion":"2026.12.72","minimumReaderEpoch":5,"lastAppliedMigration":43,"future":{"opaque":true}}"#;
     let root = workspace(Some(bytes));
     let first = prepare(root.path()).unwrap();
     let second = prepare(root.path()).unwrap();

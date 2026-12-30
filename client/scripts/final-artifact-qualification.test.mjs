@@ -882,6 +882,23 @@ test("the first epoch 4 predecessor opens a known local workspace and must migra
   assert.throws(() => workspace.verify(note, false), { expected: 5 });
 });
 
+for (const [version, epoch] of [
+  ["2026.12.71", 4],
+  ["2026.12.72", 5],
+]) {
+  test(`qualification expects reader epoch ${epoch} for predecessor ${version}`, (t) => {
+    const fixture = deviceStateFixture(t);
+    const state = captureQualificationDeviceState(fixture);
+    state.disableAnalytics();
+    const workspace = state.prepareUpgradeWorkspace(fixture.owned, version);
+    const note = fs.readFileSync(
+      join(workspace.root, "Field notes.md"),
+      "utf8",
+    );
+    assert.throws(() => workspace.verify(note, true), { expected: epoch });
+  });
+}
+
 test("an older predecessor can open the original fixture but the candidate must migrate it", (t) => {
   const fixture = deviceStateFixture(t);
   const state = captureQualificationDeviceState(fixture);
