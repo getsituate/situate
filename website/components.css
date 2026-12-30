@@ -325,50 +325,45 @@
 .analytics-panel {
   position: fixed;
   z-index: 100;
-  bottom: max(18px, env(safe-area-inset-bottom, 0px));
-  right: max(18px, env(safe-area-inset-right, 0px));
+  bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  right: max(10px, env(safe-area-inset-right, 0px));
   box-sizing: border-box;
-  width: min(432px, calc(100% - 36px));
+  width: min(464px, calc(100% - 20px));
   max-height: 85dvh;
   overflow: auto;
   padding: 0;
   border: 1px solid var(--situate-ink);
-  border-radius: 24px;
+  border-radius: 18px;
   background: var(--situate-surface);
   color: var(--situate-ink);
   font-family: var(--situate-font-body);
-  font-size: 16px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.4;
   box-shadow: 0 8px 32px #30203e24;
 }
 .analytics-panel[hidden],
 .site-footer button[hidden] {
   display: none;
 }
-.analytics-heading {
-  padding: 20px 24px;
-  background: var(--situate-peach);
-  border-bottom: 1px solid var(--situate-ink);
-}
 .analytics-panel h2 {
-  margin: 6px 0 0;
-  font-size: 20px;
+  margin: 0 0 6px;
+  font-size: 17px;
   font-weight: 650;
   line-height: 1.3;
+  letter-spacing: normal;
 }
 .analytics-panel p {
   margin: 0;
 }
-.analytics-panel .analytics-category {
-  font-size: 14px;
-  font-weight: 600;
-}
 .analytics-content {
-  padding: 20px 24px 24px;
+  padding: 16px;
 }
 .analytics-panel .analytics-details {
-  margin-top: 12px;
-  font-size: 14px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  font-size: 13px;
 }
 .analytics-panel a {
   display: inline-block;
@@ -390,7 +385,6 @@
 .analytics-actions {
   display: flex;
   gap: 8px;
-  margin-top: 16px;
 }
 .analytics-actions button {
   flex: 1 1 0;
@@ -422,13 +416,40 @@
 .analytics-actions [data-analytics-accept]:focus-visible {
   outline-color: var(--situate-surface);
 }
-@media (max-width: 360px) {
-  .analytics-heading,
+@media (min-width: 960px) {
+  .analytics-panel {
+    width: min(1120px, calc(100% - 40px));
+    left: 0;
+    right: 0;
+    margin: auto;
+  }
   .analytics-content {
-    padding-inline: 16px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 24px;
+    padding: 12px 20px 4px;
   }
   .analytics-actions {
-    flex-direction: column;
+    grid-column: 2;
+    grid-row: 1/4;
+    margin-bottom: 8px;
+  }
+  .analytics-actions button {
+    min-width: 150px;
+  }
+  .analytics-panel [data-analytics-error] {
+    grid-column: 1/-1;
+    margin: 0 0 8px;
+  }
+}
+@media (max-width: 380px) {
+  .analytics-content {
+    padding: 12px;
+  }
+  .analytics-actions button {
+    font-size: 13px;
+    padding: 8px 4px;
   }
 }
 @media print {

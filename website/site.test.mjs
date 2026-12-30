@@ -40,6 +40,8 @@ import { renderLegalPage } from "./legal/render.mjs";
 async function copyWebsiteBuilder(directory) {
   for (const file of [
     "site.mjs",
+    "meeting-demo.mjs",
+    "../client/packages/ui/src/icons.ts",
     "components.mjs",
     "sitemap.mjs",
     "legal/render.mjs",
@@ -192,7 +194,7 @@ test("preview serves the landing page at the root and only public assets", async
     assert.equal(response.status, 200, route);
     const body = await response.text();
     assert.ok(body.includes('<html lang="en">'));
-    assert.ok(body.includes("An AI organizer"));
+    assert.ok(body.includes("An AI agent that"));
     assert.ok(body.includes('class="hero"'));
     assert.ok(!body.includes("{{"), route);
     assert.equal(
@@ -218,6 +220,8 @@ test("preview serves the landing page at the root and only public assets", async
     "/website/site.mjs",
     "/messages.en.json",
     "/components.mjs",
+    "/meeting-demo.mjs",
+    "/client/packages/ui/src/icons.ts",
     "/legal/messages.en.json",
     "/legal/pages.json",
     "/legal/review.md",
@@ -235,6 +239,8 @@ test("preview serves the landing page at the root and only public assets", async
   const analytics = await fetch(`${origin}/analytics-config.js`);
   assert.equal(await analytics.text(), analyticsConfiguration(""));
   for (const asset of [
+    "meeting-demo.js",
+    "meeting-demo.css",
     "analytics.js",
     "vendor/posthog-1.447.4.min.js",
     "vendor/posthog-web-vitals-1.447.4.min.js",
@@ -361,9 +367,25 @@ test("all pages share navigation and footer in preview and static output", async
     );
     const main = content.match(/<main\b[\s\S]*?<\/main>/)?.[0];
     const guides = {
-      "/": ["turn-email-into-tasks", "save-an-email-draft"],
+      "/": [
+        "connect-your-calendar",
+        "turn-email-into-tasks",
+        "connect-an-ai-provider",
+        "understand-connections-and-sources",
+        "save-an-email-draft",
+      ],
+      "/principles.html": [
+        "understand-connections-and-sources",
+        "connect-an-ai-provider",
+        "connect-openai-compatible-server",
+      ],
       "/product.html": [
-        "build-your-first-plugin",
+        "connect-an-email-account-with-imap",
+        "save-an-email-draft",
+        "build-a-weekly-review",
+        "build-a-morning-email-briefing",
+        "build-a-personal-dashboard",
+        "connect-an-ai-provider",
         "connect-openai-compatible-server",
       ],
     };
@@ -429,6 +451,15 @@ test("all pages share navigation and footer in preview and static output", async
   const markdown = await note.text();
   assert.equal(markdown, await readFile(join(destination, notePath), "utf8"));
   assert.equal(markdown, messages["principles.note.markdown"] + "\n");
+  for (const sample of ["website", "workshop", "accountant", "leipzig"]) {
+    const path = "/examples/" + sample + ".txt";
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), /^text\/plain/);
+    const note = await response.text();
+    assert.equal(note, await readFile(join(destination, path), "utf8"));
+    assert.match(note, /^# .+\n/);
+  }
   assert.equal((await fetch(origin + "/examples/draft.txt")).status, 404);
 
   const navigation = await fetch(origin + "/navigation.js");
@@ -675,7 +706,11 @@ test("download controls identify five platforms without linking to unavailable f
   assert.match(html, /id="platform-waitlist-status"\s+role="status"/);
   assert.match(html, /href="\/privacy.html#platform-updates"/);
   assert.doesNotMatch(html, /<script[^>]*src="https:/);
-  assert.equal([...html.matchAll(/href="#download"/g)].length, 2);
+  assert.equal(
+    [...html.matchAll(/href="#download"/g)].length,
+    5,
+    "The header, introduction, demo, full-screen result and setup questions lead to the download section",
+  );
   assert.match(html, /id="download"\s+aria-labelledby="download-title"/);
 });
 
@@ -790,70 +825,123 @@ test("platform artwork preserves its sources and exposes attribution", async () 
   );
 });
 
-test("landing introduces AI help, an example, setup and costs", async () => {
-  const template = await readFile(
-    new URL("./index.html", import.meta.url),
-    "utf8",
-  );
+test("landing pairs the customizable agent with a native project check-in", async () => {
   const messages = JSON.parse(
     await readFile(new URL("./messages.en.json", import.meta.url), "utf8"),
   );
-  const html = render(template, messages);
-  const hero = html.match(
-    /<div class="hero-copy">([\s\S]*?)<div class="hero-stage"/,
-  )?.[1];
-  assert.ok(hero);
-  for (const key of [
-    "hero.product",
-    "hero.fact.free",
-    "hero.fact.ai",
-    "hero.fact.files",
-    "hero.action",
-    "hero.secondary",
-  ])
-    assert.ok(hero.includes(render("{{copy}}", { copy: messages[key] })), key);
-  assert.match(hero, /that adapts to you\./);
-  assert.match(hero, /Organize notes and tasks your way/);
-  assert.match(hero, /Connect an AI provider to build a custom task list/);
-  assert.ok(
-    hero.includes(
-      'href="https://github.com/getsituate/situate">Free and open source.</a>',
-    ),
+  const html = render(
+    await readFile(new URL("./index.html", import.meta.url), "utf8"),
+    messages,
   );
-  assert.equal([...hero.matchAll(/<p\b/g)].length, 1);
-  assert.doesNotMatch(hero, /class="eyebrow"|class="hero-lead"|unlimited AI/);
-  assert.match(hero, /<a class="button" href="#story"/);
-  assert.match(hero, /<a class="subtle-link" href="#download"/);
-  assert.match(html, /What do I need to set up/);
-  assert.match(html, /What does it cost/);
-  assert.match(html, /provider may charge/);
-  for (const id of ["story", "questions", "download"])
-    assert.ok(html.includes(`id="${id}"`));
-  const overview = html.match(
-    /<section class="overview"[\s\S]*?<\/section>/,
-  )?.[0];
-  assert.ok(overview);
-  for (const benefit of ["local", "personal", "portable"])
-    for (const part of ["title", "body"])
-      assert.ok(
-        overview.includes(
-          render("{{copy}}", { copy: messages[`overview.${benefit}.${part}`] }),
-        ),
-      );
-  assert.equal([...overview.matchAll(/<h2>/g)].length, 3);
-  assert.match(overview, /href="\/principles\.html"\s*>Read our principles/);
-  assert.match(overview, /without internet or AI/);
-  assert.match(overview, /Ask Situate to adapt/);
-  assert.match(overview, /Markdown files/);
-  assert.match(overview, /Open them in another editor\. No export needed\./);
-  assert.ok(html.indexOf('class="overview"') < html.indexOf('id="story"'));
-  assert.ok(html.indexOf('id="story"') < html.indexOf('id="questions"'));
-  assert.ok(html.indexOf('id="questions"') < html.indexOf('id="download"'));
+  const main = html.match(/<main[\s\S]*?<\/main>/)[0];
+  const hero = main.slice(0, main.indexOf("</section>"));
+  assert.match(hero, /An AI agent/);
+  assert.match(hero, /build tools that follow your rules/);
+  assert.match(hero, /Free and open source/);
+  assert.match(hero, /href="#try"/);
+  assert.match(hero, /without changing how you work/);
+  assert.match(hero, /build or adapt a plugin/);
+  assert.doesNotMatch(hero, /weekly review/i);
+  assert.match(hero, /Switch AI providers.*local Markdown files/);
   assert.match(
-    html,
-    /<section class="faq[\s\S]*?<\/section>\s*<section\s+class="downloads/,
+    hero,
+    /compatible AI model on your computer or a server you control/,
   );
-  assert.doesNotMatch(html, /class="ending"|data-bend-rig="ending"/);
+  assert.match(hero, /Optional sync is end-to-end encrypted/);
+  assert.match(hero, /coding assistant/);
+  assert.match(hero, /src="\/media\/projects\.webp"/);
+  assert.match(hero, /data-title="[^"]*Scripted example, including timing"/);
+  assert.doesNotMatch(
+    hero,
+    /accountant|Usage fees may apply|pilot|internal iOS beta|macOS and Windows|Replay opening|<figcaption>/,
+  );
+  assert.match(hero, /href="#download"/);
+  assert.doesNotMatch(main, /#sample-notes|Try a different example/);
+  assert.match(main, /href="\/principles.html"/);
+  assert.match(
+    main,
+    /plugins set up in advance for email, calendar, Paperless and Nextcloud/,
+  );
+  assert.match(main, /18 answers in your Drafts folder/);
+  assert.match(main, /before you send it/);
+  assert.match(main, /two tasks to the to-do list/);
+  assert.equal(
+    messages["story.request"],
+    "“Read my accountant’s email, pull everything together and save a draft reply.”",
+  );
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ["try", "plugins", "story", "questions", "download"])
+    assert.ok(ids.includes(id));
+  const trial = main.split('id="try"')[1].split("</section>")[0];
+  assert.doesNotMatch(trial, /projects\.webp/);
+  const [intro, stage] = trial.split('<div class="meeting-stage">');
+  assert.match(intro, /building a plugin with Situate/);
+  assert.match(intro, /calendar and your notes/);
+  assert.match(intro, /Open a meeting.*each person/);
+  assert.doesNotMatch(intro, /Maya|Daniel|website launch/i);
+  assert.equal((stage.match(/Interactive demo/g) ?? []).length, 1);
+  assert.doesNotMatch(
+    trial,
+    /sample data|simulated|scripted|limit access|no sign-in|\bdownload="/i,
+  );
+  assert.match(stage, /Studio — Situate/);
+  assert.match(trial, /href="\/guides\/connect-your-calendar.html"/);
+  assert.doesNotMatch(
+    trial,
+    /<(?:form|textarea|iframe)\b|(?:href|src)="https?:/,
+  );
+  const inputs = trial.match(/<input\b[^>]+>/g);
+  assert.equal(inputs.length, 1);
+  assert.match(inputs[0], /type="search"/);
+  assert.doesNotMatch(inputs[0], /\b(?:name|form)=/);
+  assert.ok(trial.includes(messages["demo.request"]));
+  assert.equal([...trial.matchAll(/class="demo-history"/g)].length, 2);
+  const notes = [...trial.matchAll(/class="demo-link" data-go="([^"]+)"/g)].map(
+    ([, id]) => id,
+  );
+  const files = [...trial.matchAll(/data-go="([^"]+)" data-guest=/g)].map(
+    ([, id]) => id,
+  );
+  assert.equal(new Set(notes).size, 10);
+  assert.deepEqual(files.sort(), notes.sort());
+  assert.equal([...trial.matchAll(/data-calendar="/g)].length, 2);
+  assert.equal([...trial.matchAll(/class="demo-event"/g)].length, 4);
+  const screens = [...trial.matchAll(/data-screen="([^"]+)"/g)].map(
+    (match) => match[1],
+  );
+  assert.equal(screens.length, new Set(screens).size);
+  for (const [, target] of trial.matchAll(/data-go="([^"]+)"/g)) {
+    assert.ok(screens.includes(target), target);
+  }
+  assert.match(trial, /Adapt plugin/);
+  const plugins = main.split('id="plugins"')[1].split("</section>")[0];
+  assert.ok(plugins.includes('href="/product.html#dashboard"'));
+  assert.ok(plugins.includes('href="/product.html#briefing"'));
+  assert.ok(plugins.includes('src="/guides/assets/party-dashboard.webp"'));
+  assert.ok(
+    plugins.includes('src="/guides/assets/morning-briefing-in-chat.png"'),
+  );
+  for (const [file, key] of [
+    ["accountant", "email"],
+    ["leipzig", "records"],
+  ]) {
+    assert.ok(main.includes('href="/examples/' + file + '.txt"'));
+    assert.ok(main.includes('download="' + messages["trial." + key] + '"'));
+  }
+  const records = await readFile(
+    new URL("./examples/leipzig.txt", import.meta.url),
+    "utf8",
+  );
+  for (const date of ["12 March", "18 June", "3 September", "9 October"])
+    assert.ok(records.includes(date));
+  assert.match(records, /18 June: .*video call/);
+  assert.match(records, /March hotel bill: need a copy/);
+  assert.match(records, /October train ticket: still in the rail app/);
+  assert.match(
+    main,
+    /three trips, leave out June and mention both missing receipts/,
+  );
 });
 
 test("landing and product separate the free app from AI provider charges", async () => {
@@ -868,10 +956,40 @@ test("landing and product separate the free app from AI provider charges", async
     const html = render(template, messages, { pathname });
     const content = html.replace(/<[^>]*>/g, " ");
     assert.match(content, /The entire app is free\./, file);
-    assert.match(content, /Your chosen AI provider may charge/, file);
+    assert.match(
+      content,
+      pathname === "/"
+        ? /AI pricing depends on the provider you choose/
+        : /Your chosen AI provider may charge/,
+      file,
+    );
+    if (pathname === "/") {
+      const faq = html.split('id="questions"')[1].split("</section>")[0];
+      assert.match(faq, /How do you plan to make money\?/);
+      assert.match(faq, /The app and our sync service are free today/);
+      assert.match(
+        faq,
+        /plan to keep the app free and charge a fee if you choose to sync/,
+      );
+      assert.match(faq, /A cloud provider can receive your request/);
+      assert.match(faq, /OpenAI, Anthropic and OpenRouter/);
+      assert.match(faq, /OpenAI Chat Completions API/);
+      assert.match(faq, /if your account is eligible/);
+      assert.match(faq, /without buying a plan or entering an API key/);
+      assert.match(faq, /Edit those same files in your usual editor/);
+      assert.ok(
+        faq.includes('href="/guides/create-a-workspace.html#choose-a-folder"'),
+      );
+      assert.match(faq, /direct connection over IMAP/);
+      assert.match(faq, /Outlook/);
+      assert.match(
+        faq,
+        /href="\/guides\/connect-an-email-account-with-imap.html"/,
+      );
+    }
     assert.doesNotMatch(
       content,
-      /\b(?:paid|subscription|synchroni[sz]ation)\b|managed AI|free (?:local use|on (?:one|a single) device)/i,
+      /\b(?:paid app|subscription required|unlimited AI)\b|managed AI|free (?:local use|on (?:one|a single) device)/i,
       file,
     );
   }
@@ -925,122 +1043,65 @@ test("header separates page navigation from the download action", async () => {
   }
 });
 
-test("product introduction leads with personal workflows and an illustrated request", async () => {
-  const template = await readFile(
-    new URL("./product.html", import.meta.url),
-    "utf8",
-  );
+test("the product tour links each example to its guide and offers the review files", async () => {
   const messages = JSON.parse(
     await readFile(new URL("./messages.en.json", import.meta.url), "utf8"),
   );
-  const html = render(template, messages, { pathname: "/product.html" });
-  const intro = html.match(
-    /<section class="product-intro wrap"[\s\S]*?<\/section>/,
-  )?.[0];
-  assert.ok(intro);
-  for (const key of [
-    "product.line1",
-    "product.line2",
-    "product.body",
-    ...["work", "help", "independence"].flatMap((benefit) =>
-      ["title", "body"].map((part) => `product.benefit.${benefit}.${part}`),
-    ),
-    ...Object.keys(messages).filter((key) =>
-      key.startsWith("product.example."),
-    ),
-  ])
-    assert.ok(intro.includes(render("{{copy}}", { copy: messages[key] })), key);
-  assert.match(intro, /Keep tasks in your notes\./);
-  assert.match(intro, /build a view you can reuse/);
-  assert.match(intro, /<ul class="product-benefits" role="list">/);
-  assert.equal([...intro.matchAll(/<h2>/g)].length, 3);
-  assert.deepEqual(
-    [...intro.matchAll(/href="(#[^"]+)"/g)].map((match) => match[1]),
-    ["#plugins", "#space", "#choices"],
+  const html = render(
+    await readFile(new URL("./product.html", import.meta.url), "utf8"),
+    messages,
+    { pathname: "/product.html" },
   );
-  assert.match(intro, /aria-labelledby="workstyle-caption"/);
-  assert.ok(
-    intro.indexOf('class="product-contents"') <
-      intro.indexOf('class="workstyle-example"'),
-  );
-  assert.doesNotMatch(intro, /data-motion-scene|\shidden\b/);
-});
-
-test("product chapters explain adaptation, help, independence and getting started in order", async () => {
-  const template = await readFile(
-    new URL("./product.html", import.meta.url),
-    "utf8",
-  );
-  const messages = JSON.parse(
-    await readFile(new URL("./messages.en.json", import.meta.url), "utf8"),
-  );
-  const html = render(template, messages, { pathname: "/product.html" });
-  const classes = [...html.matchAll(/<section\s+class="([^"]+)"/g)].map(
-    (match) => match[1].split(" ")[0],
-  );
-  assert.deepEqual(classes, [
-    "product-intro",
-    "plugins",
-    "space",
-    "models",
-    "free",
-    "ending",
-  ]);
-  const independence = html.match(
-    /<section\s+class="models[\s\S]*?<\/section>/,
-  )?.[0];
-  assert.ok(independence);
-  for (const copy of [
-    "models.body",
-    "models.providerBody",
-    "models.localBody",
-    "models.processing",
-    "open.body",
-  ])
-    assert.ok(
-      independence.includes(render("{{copy}}", { copy: messages[copy] })),
-      copy,
-    );
-  assert.match(independence, /Markdown files/);
-  assert.match(independence, /without exporting anything/);
-  assert.match(independence, /<h3>Open your notes/);
   assert.match(
-    independence,
-    /href="\/principles\.html"\s*>Read our principles/,
+    html,
+    /build a plugin that can read your email and draft replies/,
   );
-  assert.match(html, /Start with the built-in tools/);
-  assert.match(html, /The entire app is free/);
-  assert.match(html, /Your chosen AI provider may charge for usage/);
-  assert.match(html, /Work without AI, too/);
-});
-
-test("product page links its chapters and returns to the shared downloads", async () => {
-  const template = await readFile(
-    new URL("./product.html", import.meta.url),
-    "utf8",
+  assert.match(
+    html,
+    /href="\/guides\/connect-an-email-account-with-imap.html"/,
   );
-  const messages = JSON.parse(
-    await readFile(new URL("./messages.en.json", import.meta.url), "utf8"),
-  );
-  const html = render(template, messages, { pathname: "/product.html" });
+  assert.match(html, /src="\/media\/delivery-reply\.webp"/);
+  assert.match(html, /Scripted example, including timing/);
+  assert.match(html, /href="\/guides\/save-an-email-draft.html"/);
   assert.match(html, /href="\/product.html" aria-current="page"/);
   assert.match(html, /href="\/#download"/);
-  assert.doesNotMatch(html, /href="\/#(?:story|questions)"/);
-  assert.match(html, /href="\/product.css"/);
+  assert.doesNotMatch(html, /#sample-notes/);
+  assert.match(html, /href="\/principles.html"/);
   assert.doesNotMatch(html, /platform-waitlist.js|id="download"/);
   assert.equal([...html.matchAll(/<dialog\b/g)].length, 1);
   assert.equal([...html.matchAll(/<h1\b/g)].length, 1);
-  assert.equal([...html.matchAll(/data-tab="/g)].length, 3);
-  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length);
-  for (const id of ["space", "plugins", "choices"]) {
+  for (const id of ["space", "plugins", "choices", "review"])
     assert.ok(ids.includes(id));
-    assert.ok(html.includes(`href="#${id}"`));
+  const intro = html.split('id="review"')[1].split("</section>")[0];
+  assert.ok(intro.includes('href="/guides/build-a-weekly-review.html"'));
+  assert.ok(intro.includes(render("{{review.request}}", messages)));
+  for (const sample of ["website", "workshop"]) {
+    const name = messages["trial." + sample];
+    assert.ok(intro.includes(name));
+    assert.ok(
+      html.includes(`href="/examples/${sample}.txt" download="${name}"`),
+    );
   }
-  for (const { href } of menuLinks) assert.ok(html.includes(`href="${href}"`));
+  for (const [id, guide] of [
+    ["delivery", "connect-an-email-account-with-imap"],
+    ["briefing", "build-a-morning-email-briefing"],
+    ["dashboard", "build-a-personal-dashboard"],
+  ]) {
+    const chapter = html
+      .split('<article id="' + id + '"')[1]
+      .split("</article>")[0];
+    assert.ok(html.includes('href="#' + id + '"'));
+    assert.ok(chapter.includes('href="/guides/' + guide + '.html"'));
+    assert.ok(chapter.includes(render("{{" + id + ".request}}", messages)));
+  }
+  assert.match(html, /Connect the mailbox/);
+  assert.match(html, /Connect your calendar/);
+  assert.match(html, /Cloud providers can receive/);
 });
 
-test("birthday story and captured results use the same source material", async () => {
+test("birthday capture agrees with its source material", async () => {
   const fixture = JSON.parse(
     await readFile(
       new URL("./media/birthday-fixture.json", import.meta.url),
@@ -1051,19 +1112,12 @@ test("birthday story and captured results use the same source material", async (
     await readFile(new URL("./messages.en.json", import.meta.url), "utf8"),
   );
   const normalize = (text) => text.replace(/\s+/g, " ").trim();
-  assert.equal(messages["step2.quote"], fixture.request);
-  assert.ok(
-    fixture.sources.some((source) =>
-      source.content.includes(messages["step1.quote"]),
-    ),
-  );
   assert.equal(fixture.reply.subject, `Re: ${fixture.sources[0].subject}`);
   assert.ok(
     fixture.documents.some(
       (document) => document.filename === fixture.reply.attachment,
     ),
   );
-  assert.ok(messages["step3.two"].includes(fixture.reply.attachment));
   assert.equal(fixture.reply.status, "draft saved");
   assert.equal(fixture.reply.sent, false);
   assert.ok(
@@ -1081,7 +1135,6 @@ test("birthday story and captured results use the same source material", async (
     fixture.calendar.location,
   ])
     assert.ok(confirmation.content.includes(value));
-  assert.ok(messages["step3.three"].includes(fixture.calendar.start));
   assert.match(fixture.response, /Gmail/);
   assert.match(fixture.response, /Google Calendar/);
   for (const value of ["24 guests", "4 vegetarian", "2 vegan"]) {
@@ -1110,7 +1163,7 @@ test("app screenshots match the capture manifest and image budget", async () => 
     await readFile(new URL("manifest.json", base), "utf8"),
   );
   assert.equal(manifest.source, "client/app");
-  assert.equal(manifest.images.length, 7);
+  assert.equal(manifest.images.length, 13);
   assert.equal(manifest.syntheticData, true);
   assert.equal(manifest.language, "en");
   assert.equal(manifest.fixture.file, "birthday-fixture.json");
@@ -1134,9 +1187,17 @@ test("app screenshots match the capture manifest and image budget", async () => 
       image.sha256,
       image.file,
     );
-    const capture = manifest.captures[image.platform];
-    assert.equal(image.width, capture.width * capture.scale);
-    assert.equal(image.height, capture.height * capture.scale);
+    const capture = manifest.captures[image.capture ?? image.platform];
+    assert.ok(capture, image.file);
+    // Lossless WebP packs width−1 and height−1 into consecutive 14-bit fields.
+    assert.equal(bytes.toString("ascii", 12, 16), "VP8L");
+    const dimensions = bytes.readUInt32LE(21);
+    assert.equal(image.width, (dimensions & 0x3fff) + 1, image.file);
+    assert.equal(image.height, ((dimensions >>> 14) & 0x3fff) + 1, image.file);
+    if (capture.width) {
+      assert.equal(image.width, capture.width * capture.scale);
+      assert.equal(image.height, capture.height * capture.scale);
+    }
   }
   assert.equal(
     await readFile(new URL("provider-icons-license.txt", base), "utf8"),
@@ -1161,11 +1222,12 @@ test("static build removes retired pages and emits the landing page at the root"
     await build(destination);
     const content = await readFile(join(destination, "index.html"), "utf8");
     assert.ok(!content.includes("{{"));
-    assert.ok(content.includes("An AI organizer"));
+    assert.ok(content.includes("An AI agent that"));
     assert.ok(content.includes('class="hero"'));
     const files = await readdir(destination);
     for (const absent of [
       "messages.en.json",
+      "meeting-demo.mjs",
       "hub.css",
       "system",
       "retrieve",
@@ -1256,6 +1318,8 @@ test("built preview serves the generated files and excludes sources and escaping
     "product.css",
     "principles.html",
     "principles.css",
+    "meeting-demo.css",
+    "meeting-demo.js",
     "examples/weekend-plans.txt",
     "legal-notice.html",
     "privacy.html",

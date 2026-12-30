@@ -38,6 +38,7 @@ import {
   legalLinks,
 } from "./components.mjs";
 import { renderLegalPage } from "./legal/render.mjs";
+import { renderMeetingDemo } from "./meeting-demo.mjs";
 export { escapeHtml };
 
 export const landingContentSecurityPolicy =
@@ -100,6 +101,7 @@ export function render(template, messages, { pathname = "/" } = {}) {
     if (key === "site.repositoryUrl") return escapeHtml(repositoryUrl);
     if (key === "site.canonicalUrl") return canonicalUrl(pathname);
     if (key === "site.viewer") return renderViewer(messages);
+    if (key === "site.meetingDemo") return renderMeetingDemo(text);
     return text(key);
   });
 }
@@ -143,6 +145,14 @@ const contains = (parent, child) => {
 
 const publicSegment = (part) => /^[a-z\d_-][a-z\d_.-]*$/i.test(part);
 
+const examples = [
+  "examples/website.txt",
+  "examples/workshop.txt",
+  "examples/accountant.txt",
+  "examples/leipzig.txt",
+  "examples/weekend-plans.txt",
+];
+
 function location(pathname, parts) {
   if (pathname === "/")
     return { file: "index.html", base: website, page: true };
@@ -157,9 +167,11 @@ function location(pathname, parts) {
   if (
     [
       "/styles.css",
+      "/meeting-demo.css",
+      "/meeting-demo.js",
       "/product.css",
       "/principles.css",
-      "/examples/weekend-plans.txt",
+      ...examples.map((file) => "/" + file),
       "/script.js",
       "/platform-waitlist.js",
       "/download.js",
@@ -378,7 +390,7 @@ export function createBuildServer(directory) {
         !parts.every(publicSegment) ||
         (!mime[extension] &&
           ![
-            "examples/weekend-plans.txt",
+            ...examples,
             "media/provider-icons-license.txt",
             "vendor/posthog-LICENSE.txt",
             "vendor/web-vitals-LICENSE.txt",
@@ -538,9 +550,11 @@ async function renderBuild(destination, analyticsToken) {
   for (const file of [
     ...sitePages,
     "styles.css",
+    "meeting-demo.css",
+    "meeting-demo.js",
     "product.css",
     "principles.css",
-    "examples/weekend-plans.txt",
+    ...examples,
     "script.js",
     "platform-waitlist.js",
     "download.js",

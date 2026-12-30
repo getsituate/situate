@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { once } from "node:events";
-import { mkdtemp, mkdir } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
@@ -66,7 +66,7 @@ test("Website layout, navigation and interactions", async () => {
     const clipped = await page.evaluate(() =>
       [
         ...document.querySelectorAll(
-          "main h1, main h2, main h3, main p, main blockquote, main li",
+          "main h1, main h2, main h3, main p, main blockquote, main li, main dt, main dd",
         ),
       ]
         .filter((element) => {
@@ -89,79 +89,406 @@ test("Website layout, navigation and interactions", async () => {
     await page.route(destination, (route) =>
       route.fulfill({ contentType: "text/html", body: "" }),
     );
-    await page.locator(".hero-facts a").press("Enter");
+    await page.locator(".hero-source").press("Enter");
     await page.waitForURL(destination);
     await page.goBack();
     await page.waitForURL(origin + "/");
   }
 
   async function inspectHero(page) {
-    assert.equal(await page.locator(".hero-copy > p").count(), 1);
-    assert.equal(await page.locator(".hero .eyebrow, .hero-lead").count(), 0);
-    assert.deepEqual(await page.locator(".hero-facts li").allTextContents(), [
-      "Free and open source.",
-      "Works without AI, too.",
-      "Your files stay yours.",
-    ]);
-    assert.equal(
-      await page.locator(".hero-facts a").getAttribute("href"),
-      "https://github.com/getsituate/situate",
-    );
     assert.match(
       await page.locator(".hero-product").innerText(),
-      /Organize notes and tasks your way\./,
+      /assistant can build tools/,
+    );
+    assert.equal(
+      await page.locator(".hero-source").getAttribute("href"),
+      "https://github.com/getsituate/situate",
     );
     assert.equal(
       await page.locator(".hero-actions .button").getAttribute("href"),
-      "#story",
+      "#download",
     );
     assert.equal(
       await page.locator(".hero-actions .subtle-link").getAttribute("href"),
-      "#download",
+      "#try",
+    );
+    assert.deepEqual(
+      await page
+        .locator(".hero-choices a")
+        .evaluateAll((links) => links.map((a) => a.getAttribute("href"))),
+      [
+        "#plugins",
+        "/principles.html#your-files",
+        "/principles.html#data-access",
+        "/principles.html#open-development",
+      ],
+    );
+    assert.equal(
+      await page.locator(".hero-stage figcaption, .hero .replay").count(),
+      0,
+    );
+    const screenshot = page.locator(".hero-stage picture img");
+    assert.ok(await screenshot.isVisible());
+    const { width, height } = page.viewportSize();
+    assert.ok((await screenshot.boundingBox()).y < height);
+    const path = await screenshot.evaluate(async (img) => {
+      await img.decode();
+      return new URL(img.currentSrc).pathname;
+    });
+    assert.equal(
+      path,
+      width <= 520 || (width > 650 && width <= 900)
+        ? "/media/projects-narrow.webp"
+        : "/media/projects.webp",
+    );
+    assert.equal(
+      await page.locator(".overview-link").getAttribute("href"),
+      "/principles.html",
     );
     const layout = await page.evaluate(() => {
       const rect = (selector) =>
-        document.querySelector(selector).getBoundingClientRect().toJSON();
+        document.querySelector(selector).getBoundingClientRect();
       return {
-        width: innerWidth,
         copy: rect(".hero-copy"),
         stage: rect(".hero-stage"),
-        ribbon: rect(".ribbon"),
-        facts: rect(".hero-facts"),
-        overview: rect(".overview"),
+        choices: rect(".hero-choices"),
+        trial: rect("#try"),
         story: rect("#story"),
-        height: innerHeight,
+        width: innerWidth,
       };
     });
-    assert.ok(layout.copy.bottom < layout.ribbon.top);
-    assert.ok(layout.stage.bottom < layout.ribbon.top);
-    assert.ok(layout.facts.height >= 44);
-    assert.ok(layout.facts.left >= 0 && layout.facts.right <= layout.width);
-    assert.ok(layout.facts.bottom <= layout.height);
-    assert.ok(layout.ribbon.bottom <= layout.overview.top);
-    assert.ok(layout.overview.bottom <= layout.story.top);
-    if (layout.width <= 900) assert.ok(layout.stage.top > layout.copy.bottom);
-    const overview = page.locator(".overview");
-    assert.deepEqual(
-      (await overview.getByRole("heading").allTextContents()).map((text) =>
-        text.replace(/\s+/g, " "),
-      ),
-      [
-        "Your files. On your device.",
-        "Tools that work your way.",
-        "Your work stays yours.",
-      ],
+    assert.ok(layout.stage.bottom < layout.choices.top);
+    assert.ok(layout.choices.bottom < layout.trial.top);
+    assert.ok(layout.trial.bottom < layout.story.top);
+    if (layout.width > 650) assert.ok(layout.copy.right < layout.stage.left);
+    else assert.ok(layout.copy.bottom < layout.stage.top);
+    checks++;
+  }
+
+  async function checkMeetingChats(page) {
+    await page.clock.install();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+    const demo = page.locator(".meeting-demo");
+    const press = (name) =>
+      demo.getByRole("button", { name, exact: true }).press("Enter");
+    const today = demo.locator('.demo-sidebar [data-go="today"]');
+    const result = demo.locator(".demo-result:visible");
+    const tip = demo.locator(".demo-guide");
+    const start = async () => {
+      await press("Send request");
+      await press("Microsoft 365 / Outlook");
+      assert.ok(await today.isHidden());
+      assert.ok(await demo.locator(".demo-pending:visible").isVisible());
+    };
+
+    await start();
+    await page.clock.runFor(1300);
+    assert.equal(await demo.locator(".demo-call:visible").count(), 1);
+    await press("Skip to result");
+    assert.ok(await today.isVisible());
+    assert.match(await result.innerText(), /Today is ready/);
+    assert.ok(await demo.locator(".demo-agenda").isHidden());
+    await press("Start over");
+    await start();
+    await press("Start over");
+    await page.clock.runFor(4000);
+    assert.ok(await today.isHidden());
+    const send = demo.getByRole("button", { name: "Send request" });
+    await send.focus();
+    await demo.dispatchEvent("pointermove");
+    await page.clock.runFor(3000);
+    assert.ok(await tip.isHidden());
+    await page.clock.runFor(600);
+    assert.ok(await tip.locator('[data-tip="request"]').isVisible());
+    await page.keyboard.press("Escape");
+    await page.clock.runFor(4000);
+    assert.ok(await tip.isHidden());
+
+    await start();
+    await page.clock.runFor(3300);
+    assert.equal(await demo.locator(".demo-call:visible").count(), 3);
+    assert.ok(await result.isVisible());
+    assert.ok(await today.isVisible());
+    await page.clock.runFor(3800);
+    assert.ok(await tip.locator('[data-tip="done"]').isVisible());
+    await demo
+      .locator(".demo-scroll:visible")
+      .dispatchEvent("scroll", { bubbles: false });
+    assert.ok(await tip.isVisible());
+    await press("Dismiss hint");
+    assert.ok(await result.isVisible());
+    const call = demo.locator(".demo-call:visible").first();
+    await call.locator("summary").press("Enter");
+    assert.match(await call.innerText(), /Maya Chen and Daniel Brooks/);
+    await today.press("Enter");
+    assert.match(
+      await demo.locator(".demo-heading:visible").innerText(),
+      /Microsoft 365/,
     );
-    assert.match(await overview.innerText(), /without internet or AI/);
-    assert.match(await overview.innerText(), /Ask Situate to adapt/);
-    assert.match(await overview.innerText(), /No export needed/);
+    await press("Adapt plugin");
+    await press("What I promised each person");
+    await page.clock.runFor(1500);
+    assert.ok(await result.isHidden());
+    assert.ok(await demo.locator(".demo-agenda").isHidden());
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await result.waitFor();
+    assert.match(await result.innerText(), /I updated Today/);
     assert.equal(
-      await overview
-        .getByRole("link", { name: "Read our principles" })
-        .getAttribute("href"),
-      "/principles.html",
+      await demo.evaluate((el) => el.getAnimations({ subtree: true }).length),
+      0,
+    );
+    await today.press("Enter");
+    assert.match(
+      await demo.locator(".demo-agenda").innerText(),
+      /Send Daniel the final crop sizes/,
     );
     checks += 1;
+  }
+
+  async function browseMeetingFiles(demo, width) {
+    const tree = demo.locator(".demo-file-list");
+    assert.equal(await tree.locator("button[data-go]").count(), 10);
+    const search = tree.getByRole("searchbox");
+    await search.fill("nobody");
+    assert.ok(await tree.getByText(/No matching files/).isVisible());
+    await search.fill("Daniel");
+    assert.equal(await tree.locator("[data-go]:visible").count(), 2);
+    const folder = tree.locator("details:visible summary");
+    await folder.press("Enter");
+    assert.equal(await tree.locator("[data-go]:visible").count(), 0);
+    await folder.press("Enter");
+    await tree
+      .getByRole("button", { name: "Photo selection.md" })
+      .press("Enter");
+    const source = demo.locator(".demo-source:visible");
+    await demo.getByRole("button", { name: "View source" }).press("Enter");
+    assert.match(
+      await source.innerText(),
+      /^# Photo selection[\s\S]*frames 8 and 12/,
+    );
+    await demo
+      .getByRole("button", { name: "Read", exact: true })
+      .press("Enter");
+    assert.match(
+      await demo.locator(".demo-document:visible mark").innerText(),
+      /frames 8 and 12/,
+    );
+    await inspect(demo.page(), `meeting/files-${width}`);
+    await demo.getByRole("button", { name: "Go back" }).press("Enter");
+    assert.equal(
+      await demo.locator(":focus").innerText(),
+      "Photo selection.md",
+    );
+  }
+
+  async function tryMeetingDemo(page, width) {
+    const trial = page.locator("#try");
+    const demo = trial.locator(".meeting-demo");
+    const press = (name) =>
+      demo
+        .getByRole("button", { name, exact: typeof name === "string" })
+        .press("Enter");
+    const navigate = async (name) => {
+      if (width <= 880) await press("Open navigation");
+      await demo
+        .locator(".demo-sidebar")
+        .getByRole("button", { name, exact: true })
+        .press("Enter");
+    };
+    const viewport = page.viewportSize();
+    if (width <= 390) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 667 });
+      await trial.evaluate((el) => el.scrollIntoView());
+    }
+    const send = demo.getByRole("button", { name: "Send request" });
+    const bounds = await send.boundingBox();
+    assert.ok(bounds.y + bounds.height <= page.viewportSize().height);
+    await send.press("Enter");
+    const full = trial.locator(".meeting-full");
+    assert.equal(await full.isVisible(), width <= 880);
+    await press("Google Calendar");
+    assert.match(
+      await demo.locator(".demo-result:visible").innerText(),
+      /Today is ready/,
+    );
+    assert.ok(await demo.locator(".demo-agenda").isHidden());
+    const next = demo.locator(
+      width <= 880 ? '[data-action="menu"]' : '.demo-sidebar [data-go="today"]',
+    );
+    assert.ok(
+      await next.evaluate((button) => button === document.activeElement),
+    );
+    await press("Show hint");
+    const tip = demo.locator(".demo-guide");
+    await tip.waitFor();
+    const center = await next.boundingBox();
+    const ring = await tip.locator(".guide-target").boundingBox();
+    assert.ok(ring.x <= center.x && ring.y <= center.y);
+    assert.ok(
+      ring.x + ring.width >= center.x + center.width &&
+        ring.y + ring.height >= center.y + center.height,
+    );
+    await navigate("Today");
+    assert.ok(await tip.isHidden());
+    assert.equal(await demo.locator(".demo-event:visible").count(), 4);
+    assert.match(
+      await demo.locator(".demo-heading:visible").innerText(),
+      /Google Calendar/,
+    );
+    await press(/Website launch/);
+    const guests = demo.locator(".demo-guest:visible");
+    assert.equal(await guests.count(), 2);
+    assert.match(
+      await guests.first().innerText(),
+      /Maya Chen[\s\S]*June 10[\s\S]*Maya approved the layout/,
+    );
+    assert.match(
+      await guests.last().innerText(),
+      /Daniel Brooks[\s\S]*June 5[\s\S]*Daniel picked frames 8 and 12/,
+    );
+    await inspect(page, `meeting/guests-${width}`);
+    await press("Photo selection.md");
+    assert.match(
+      await demo.locator(".demo-document:visible mark").innerText(),
+      /frames 8 and 12/,
+    );
+    await press("Go back");
+    assert.equal(
+      await page.locator(":focus").innerText(),
+      "Photo selection.md",
+    );
+    assert.match(await demo.getByRole("status").innerText(), /Adapt plugin/);
+    const pane = await demo
+      .locator('[data-step="meeting"]:visible')
+      .boundingBox();
+    const adapt = await demo
+      .getByRole("button", { name: "Adapt plugin" })
+      .boundingBox();
+    const source = await page.locator(":focus").boundingBox();
+    assert.ok(adapt.y >= pane.y && adapt.y + adapt.height <= source.y);
+    assert.ok(source.y + source.height <= pane.y + pane.height + 1);
+    await press("Homepage sketches.md");
+    assert.match(
+      await demo.locator(".demo-document:visible").innerText(),
+      /May 27/,
+    );
+    await press("Go back");
+    await press("Adapt plugin");
+    await press("What I promised each person");
+    assert.match(
+      await demo.locator(".demo-result:visible").innerText(),
+      /I updated Today/,
+    );
+    await navigate("Today");
+    const rows = demo.locator(".demo-event");
+    assert.match(await rows.first().innerText(), /Send Maya.*Send Daniel/);
+    assert.match(await rows.last().innerText(), /uncoated paper/);
+    await press(/Coffee with James/);
+    assert.match(
+      await demo.getByRole("status").innerText(),
+      /applies to every meeting/,
+    );
+    await navigate("Files");
+    await browseMeetingFiles(demo, width);
+    await navigate("Today");
+    assert.match(await rows.last().innerText(), /uncoated paper/);
+    await press("Adapt plugin");
+    await press("What we last discussed");
+    await navigate("Today");
+    assert.match(await rows.last().innerText(), /short first print run/);
+    assert.doesNotMatch(await rows.last().innerText(), /uncoated paper/);
+    await inspect(page, `meeting/agenda-${width}`);
+    await press("Adapt plugin");
+    await press("Just the names");
+    await navigate("Today");
+    assert.equal(await demo.locator(".demo-detail:visible").count(), 0);
+    if (width > 880) await press("Enter full screen");
+    const more = demo
+      .locator(".tab-header")
+      .getByRole("button", { name: "More actions" });
+    await more.click();
+    await demo
+      .locator(".demo-actions")
+      .getByRole("button", { name: "Files" })
+      .click();
+    assert.ok(await demo.getByRole("searchbox").isVisible());
+    await press("Go back");
+    assert.ok(await rows.first().isVisible());
+    await page.keyboard.press("Escape");
+    await trial.locator('[data-action="expand"]:focus').waitFor();
+    await press("Enter full screen");
+    await demo.getByRole("link", { name: "Download Situate" }).press("Enter");
+    await page.waitForURL(origin + "/#download");
+    await trial.locator(".meeting-stage > .meeting-demo").waitFor();
+    const download = await page.locator("#download").boundingBox();
+    assert.ok(download.y >= 0 && download.y < 140);
+    await page.setViewportSize(viewport);
+    await press("Start over");
+    assert.ok(await send.isVisible());
+    assert.ok(
+      await trial.getByRole("group", { name: "Interactive demo" }).isVisible(),
+    );
+  }
+
+  async function tryExample(page, width) {
+    const tabs = page.getByRole("tab");
+    assert.equal(await tabs.count(), 3);
+    const current = page.getByRole("tabpanel");
+    const checkScreen = async (id) => {
+      assert.equal(await current.getAttribute("id"), "panel-" + id);
+      const opener = current.locator("a[data-viewer]");
+      const src = "/media/accountant-" + id + ".webp";
+      assert.equal(await opener.getAttribute("href"), src);
+      await opener.press("Enter");
+      const image = page.getByRole("dialog").locator("img");
+      await image.evaluate((img) => img.decode());
+      assert.equal(await image.getAttribute("src"), origin + src);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(
+        () => document.documentElement.style.overflow === "",
+      );
+      assert.ok(
+        await opener.evaluate((link) => document.activeElement === link),
+      );
+      await inspect(page, "accountant-" + id + "/" + width);
+    };
+    await checkScreen("trips");
+    await tabs.first().press("ArrowRight");
+    assert.equal(await tabs.nth(1).getAttribute("aria-selected"), "true");
+    await tabs.nth(1).press("Home");
+    for (const id of ["draft", "tasks"]) {
+      await current.locator("[data-next]").press("Enter");
+      assert.equal(
+        await page.locator(":focus").getAttribute("id"),
+        "tab-" + id,
+      );
+      await checkScreen(id);
+    }
+    await tabs.last().press("ArrowRight");
+    assert.equal(await current.getAttribute("id"), "panel-trips");
+    await tabs.first().press("End");
+    await current.locator("summary").press("Enter");
+    await inspect(page, "travel-trial/" + width);
+    await downloadSamples(page, current.locator(".samples a"));
+  }
+
+  async function downloadSamples(page, samples) {
+    assert.equal(await samples.count(), 2);
+    for (const link of await samples.all()) {
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        link.press("Enter"),
+      ]);
+      assert.equal(
+        download.suggestedFilename(),
+        await link.getAttribute("download"),
+      );
+      const path = await link.getAttribute("href");
+      assert.equal(
+        await readFile(await download.path(), "utf8"),
+        await readFile(new URL("." + path, import.meta.url), "utf8"),
+      );
+    }
   }
 
   async function inspectMotion(page) {
@@ -595,7 +922,12 @@ test("Website layout, navigation and interactions", async () => {
         path: join(proofs, `landing-downloads-${size.width}.png`),
       });
       checks += 1;
-      assert.equal(await page.locator("#questions + #download").count(), 1);
+      assert.equal(
+        await page
+          .locator("#try + #questions + #plugins + #story + #download")
+          .count(),
+        1,
+      );
       assert.equal(await page.locator(".ending").count(), 0);
       assert.equal(await page.locator("[data-download-platform]").count(), 5);
       assert.equal(
@@ -632,30 +964,7 @@ test("Website layout, navigation and interactions", async () => {
       await page.goto(`${origin}/`);
       await inspectMotion(page);
       await page.screenshot({ path: join(proofs, `landing-opening.png`) });
-      await page.waitForTimeout(7100);
-      assert.equal(
-        await page.evaluate(
-          () =>
-            document
-              .getAnimations()
-              .filter((animation) => animation.playState === "running").length,
-        ),
-        (await page
-          .locator(".ribbon-track")
-          .evaluate((element) =>
-            element
-              .getAnimations()
-              .some((animation) => animation.playState === "running"),
-          ))
-          ? 1
-          : 0,
-      );
-      await page.screenshot({ path: join(proofs, `landing-settled.png`) });
-      await page.locator(".replay").click();
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      await page.waitForFunction(
-        () => document.querySelector(".replay").disabled,
-      );
+      await page.waitForTimeout(4800);
       assert.equal(
         await page.evaluate(
           () =>
@@ -665,54 +974,8 @@ test("Website layout, navigation and interactions", async () => {
         ),
         0,
       );
-      await page.emulateMedia({ reducedMotion: "no-preference" });
-      await page.waitForFunction(
-        () => !document.querySelector(".replay").disabled,
-      );
-
-      for (const index of [0, 1, 2, 1, 0]) {
-        await page
-          .locator(".step")
-          .nth(index)
-          .evaluate((element) => {
-            scrollTo({
-              top:
-                element.getBoundingClientRect().top +
-                scrollY -
-                innerHeight * 0.2,
-              behavior: "instant",
-            });
-          });
-        await page.waitForFunction(
-          (index) =>
-            document.querySelector(".story-stage").dataset.step ===
-            String(index),
-          index,
-        );
-        await page.waitForFunction(
-          () =>
-            getComputedStyle(document.querySelector(".story-shot.is-current"))
-              .opacity === "1" &&
-            document
-              .querySelector(".story-stage")
-              .getAnimations({ subtree: true })
-              .every((animation) => animation.playState !== "running"),
-        );
-        await inspect(page, `landing/chapter-${index}`);
-        await page.screenshot({
-          path: join(proofs, `landing-chapter-${index}.png`),
-        });
-      }
-      await page.locator(".faq").scrollIntoViewIfNeeded();
-      assert.ok(
-        await page.evaluate(
-          () =>
-            document.querySelector(".story-bend").getBoundingClientRect()
-              .bottom <=
-            document.querySelector(".faq").getBoundingClientRect().top,
-        ),
-      );
-      await page.screenshot({ path: join(proofs, "landing-story-end.png") });
+      await page.screenshot({ path: join(proofs, `landing-settled.png`) });
+      await checkMeetingChats(page);
       assert.deepEqual(errors, [], "landing");
       await context.close();
       checks += 1;
@@ -726,9 +989,7 @@ test("Website layout, navigation and interactions", async () => {
       await page.reload({ waitUntil: "networkidle" });
       for (let cycle = 0; cycle < 2; cycle += 1) {
         await page.emulateMedia({ reducedMotion: "reduce" });
-        await page.waitForFunction(
-          () => document.querySelector(".replay").disabled,
-        );
+        await page.locator("html.motion-still").waitFor();
         assert.equal(
           await page
             .locator(".hero-stage")
@@ -737,9 +998,7 @@ test("Website layout, navigation and interactions", async () => {
         );
         assert.ok(await page.locator("html.motion-still").count());
         await page.emulateMedia({ reducedMotion: "no-preference" });
-        await page.waitForFunction(
-          () => !document.querySelector(".replay").disabled,
-        );
+        await page.locator("html.motion-still").waitFor({ state: "detached" });
         assert.equal(await page.locator("html.motion-still").count(), 0);
       }
       await context.close();
@@ -754,7 +1013,7 @@ test("Website layout, navigation and interactions", async () => {
       await page.goto(`${origin}/`);
       await inspectHero(page);
       await followSourceLink(page);
-      await page.locator(".overview").screenshot({
+      await page.locator(".more").screenshot({
         path: join(proofs, `landing-benefits-${width}.png`),
       });
       await page.locator(".overview-link").focus();
@@ -771,15 +1030,53 @@ test("Website layout, navigation and interactions", async () => {
       await page.waitForURL(`${origin}/`);
       await page.locator(".hero-actions .button").focus();
       await page.keyboard.press("Enter");
-      await page.waitForFunction(() => location.hash === "#story");
+      await page.waitForURL(origin + "/#download");
+      await page.locator(".hero-actions .subtle-link").press("Enter");
+      await page.waitForURL(origin + "/#try");
+      await tryMeetingDemo(page, width);
+      await page.locator('.hero-choices a[href="#plugins"]').press("Enter");
+      await page.waitForURL(origin + "/#plugins");
+      const examples = page.locator("#plugins a[data-viewer]");
+      assert.equal(await examples.count(), 2);
+      for (const example of await examples.all()) {
+        await example.press("Enter");
+        const dialog = page.locator(".screen-viewer");
+        assert.ok(await dialog.isVisible());
+        assert.equal(
+          await dialog.locator("img").getAttribute("src"),
+          origin + (await example.getAttribute("href")),
+        );
+        await page.keyboard.press("Escape");
+        await page.waitForFunction(
+          () => document.documentElement.style.overflow === "",
+        );
+        assert.ok(
+          await example.evaluate((el) => document.activeElement === el),
+        );
+      }
+      await page.locator('.hero-access a[href="#questions"]').press("Enter");
+      await page.waitForURL(origin + "/#questions");
+      for (const target of ["#try", "#download"]) {
+        await page.locator(`.setup-options a[href="${target}"]`).press("Enter");
+        await page.waitForURL(origin + "/" + target);
+        await page.goBack();
+        await page.waitForURL(origin + "/#questions");
+      }
       assert.equal(await page.locator(".step").count(), 3);
       assert.ok(await page.locator("#story").isVisible());
-      const opener = page
-        .locator(width > 900 ? ".story-shot.is-current a" : ".story-static a")
-        .first();
+      await tryExample(page, width);
+      const opener = page.locator(".hero-stage a[data-viewer]");
       await opener.click();
       const dialog = page.getByRole("dialog");
       assert.ok(await dialog.isVisible());
+      assert.match(
+        await dialog.locator("h2").innerText(),
+        /Scripted example, including timing/,
+      );
+      assert.equal(
+        await dialog.locator("img").getAttribute("src"),
+        await opener.locator("img").evaluate((image) => image.currentSrc),
+      );
       const closeAlignment = await page
         .locator(".viewer-close")
         .evaluate((button) => {
@@ -855,153 +1152,27 @@ test("Website layout, navigation and interactions", async () => {
         await page.evaluate(() => document.documentElement.style.overflow),
         "",
       );
-      await page.locator(".hero-screen a").click();
-      assert.ok(
-        (await page.locator(".viewer-canvas img").getAttribute("src")).endsWith(
-          width <= 650 ? "/mobile.webp" : "/workspace.webp",
-        ),
-      );
-      await page.locator(".viewer-zoom").click();
+      await page.locator('#plugins a[href="/product.html#dashboard"]').click();
+      await page.waitForURL(origin + "/product.html#dashboard");
+      await downloadSamples(page, page.locator(".ending a[download]"));
+      await page.locator(".ending .button").click();
+      await page.waitForURL(origin + "/#download");
+      const funding = page
+        .locator(".faq details")
+        .filter({ hasText: "How do you plan to make money?" });
       assert.equal(
-        await page
-          .locator(".viewer-canvas img")
-          .evaluate((image) => image.width),
-        width <= 650 ? 402 : 1368,
-      );
-      await page.keyboard.press("Escape");
-      await page.waitForFunction(
-        () => document.documentElement.style.overflow === "",
+        await funding.locator("a").getAttribute("href"),
+        "/principles.html#sync",
       );
       for (const detail of await page.locator(".faq details").all()) {
         await detail.locator("summary").focus();
         await page.keyboard.press("Enter");
         assert.ok(await detail.evaluate((element) => element.open));
-        assert.ok(await detail.locator("p").isVisible());
+        assert.ok(await detail.locator("p").first().isVisible());
         await inspect(page, `landing/questions-${width}`);
         await page.keyboard.press("Enter");
         assert.ok(!(await detail.evaluate((element) => element.open)));
       }
-      await context.close();
-      checks += 1;
-    }
-    for (const width of [1440, 390]) {
-      const context = await browser.newContext({
-        viewport: { width, height: 900 },
-      });
-      const page = await context.newPage();
-      await page.goto(`${origin}/`);
-      const ribbon = page.locator(".ribbon");
-      const track = page.locator(".ribbon-track");
-      const state = () =>
-        track.evaluate((element) => {
-          const animation = element.getAnimations()[0];
-          return {
-            time: animation?.currentTime,
-            state: animation?.playState,
-            x: new DOMMatrixReadOnly(getComputedStyle(element).transform).m41,
-          };
-        });
-      const running = () =>
-        page.waitForFunction(
-          () =>
-            document.querySelector(".ribbon-track").getAnimations()[0]
-              ?.playState === "running",
-        );
-      const center = () =>
-        ribbon.evaluate((element) =>
-          element.scrollIntoView({ block: "center", behavior: "instant" }),
-        );
-      await center();
-      await running();
-      const start = await state();
-      await page.waitForTimeout(500);
-      const moving = await state();
-      assert.ok(moving.x < start.x - 18, "ribbon moves without scrolling");
-      const seam = await track.evaluate((element) => {
-        const animation = element.getAnimations()[0];
-        const duration = animation.effect.getTiming().duration;
-        const saved = animation.currentTime;
-        animation.currentTime = duration - 1;
-        const end = element.children[1].getBoundingClientRect().left;
-        animation.currentTime = duration + 1;
-        const start = element.children[0].getBoundingClientRect().left;
-        animation.currentTime = saved;
-        return Math.abs(end - start);
-      });
-      assert.ok(seam < 1, `continuous ribbon seam: ${seam}`);
-      await page
-        .locator(".hero-screen a")
-        .evaluate((element) => element.click());
-      assert.ok(await page.getByRole("dialog").isVisible());
-      await page.waitForTimeout(100);
-      assert.equal((await state()).state, "paused");
-      const paused = await state();
-      await page.waitForTimeout(250);
-      assert.deepEqual(await state(), paused);
-      await page.keyboard.press("Escape");
-      await page.waitForFunction(
-        () => document.documentElement.style.overflow === "",
-      );
-      await center();
-      await running();
-      await page.setViewportSize({
-        width: width === 1440 ? 880 : 320,
-        height: 900,
-      });
-      await center();
-      await running();
-      await page.waitForFunction(() => {
-        const element = document.querySelector(".ribbon-track");
-        const animation = element.getAnimations()[0];
-        const distance =
-          element.firstElementChild.getBoundingClientRect().width;
-        return (
-          element.getAnimations().length === 1 &&
-          Math.abs(
-            animation.effect.getTiming().duration - (distance / 60) * 1000,
-          ) < 1
-        );
-      });
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      await page.waitForFunction(
-        () =>
-          !document.querySelector(".ribbon").classList.contains("is-marquee"),
-      );
-      assert.equal(
-        await track.evaluate((element) => element.getAnimations().length),
-        0,
-      );
-      assert.ok(await page.locator(".ribbon-group").last().isHidden());
-      assert.ok(
-        await page
-          .locator(".ribbon-group")
-          .first()
-          .evaluate((element) =>
-            [...element.querySelectorAll("span")].every((span) => {
-              const rect = span.getBoundingClientRect();
-              return (
-                rect.left >= 0 &&
-                rect.right <= innerWidth &&
-                span.scrollWidth <= span.clientWidth
-              );
-            }),
-          ),
-      );
-      await page.emulateMedia({ reducedMotion: "no-preference" });
-      await center();
-      await running();
-      await page.evaluate(() =>
-        scrollTo({ top: document.body.scrollHeight, behavior: "instant" }),
-      );
-      await page.waitForFunction(
-        () =>
-          document.querySelector(".ribbon-track").getAnimations()[0]
-            ?.playState === "paused",
-      );
-      await page.waitForTimeout(100);
-      const offscreen = await state();
-      await page.waitForTimeout(200);
-      assert.deepEqual(await state(), offscreen);
       await context.close();
       checks += 1;
     }
@@ -1067,28 +1238,31 @@ test("Website layout, navigation and interactions", async () => {
       await page.locator(".header .wordmark").click();
       await page.waitForURL(origin + "/");
       assert.equal(await page.locator(".platform-credits").count(), 0);
-      assert.equal(await page.locator(".steps .example blockquote").count(), 2);
-      assert.equal(await page.locator(".steps .example li").count(), 3);
-      for (const example of await page.locator(".steps .example").all())
-        assert.ok(await example.isVisible());
-      assert.equal(await page.locator(".story-static").count(), 3);
-      for (const image of await page.locator(".story-static").all())
-        assert.ok(await image.isVisible());
-      assert.ok(await page.locator(".ribbon-group").last().isHidden());
-      assert.ok(
-        await page
-          .locator(".ribbon-group")
-          .first()
-          .evaluate((element) =>
-            [...element.querySelectorAll("span")].every((span) => {
-              const rect = span.getBoundingClientRect();
-              return (
-                rect.left >= 0 &&
-                rect.right <= innerWidth &&
-                span.scrollWidth <= span.clientWidth
-              );
-            }),
-          ),
+      assert.ok(await page.locator(".screen-tabs").isHidden());
+      assert.equal(await page.locator(".step:visible").count(), 3);
+      assert.equal(
+        await page.locator(".step a[data-viewer]:visible").count(),
+        3,
+      );
+      assert.equal(
+        await page.locator(".hero-stage a").getAttribute("href"),
+        "/media/projects.webp",
+      );
+      assert.equal(await page.locator(".step [data-next]:visible").count(), 0);
+      assert.ok(await page.locator(".meeting-demo").isHidden());
+      const example = page.locator(".demo-static");
+      assert.match(await example.innerText(), /Website launch/);
+      const notes = example.locator("details");
+      assert.equal(await notes.count(), 2);
+      for (const note of await notes.all()) {
+        await note.locator("summary").press("Enter");
+        assert.ok(await note.locator("p").isVisible());
+      }
+      assert.equal(await page.locator("#try a[download]").count(), 0);
+      await page.locator(".travel-trial summary").click();
+      assert.equal(
+        await page.locator(".travel-trial a[download]:visible").count(),
+        2,
       );
       await page.locator(".nav-action").click();
       assert.equal(new URL(page.url()).hash, "#download");
@@ -1102,10 +1276,10 @@ test("Website layout, navigation and interactions", async () => {
       assert.ok(
         await page.locator("#platform-waitlist a[href^='mailto:']").isVisible(),
       );
-      await page.locator("main summary").first().click();
+      await page.locator(".faq summary").first().click();
       assert.ok(
         await page
-          .locator("main details")
+          .locator(".faq details")
           .first()
           .evaluate((element) => element.open),
       );

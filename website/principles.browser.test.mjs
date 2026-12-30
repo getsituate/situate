@@ -25,7 +25,7 @@ export function checkPrinciples(browser, origin, inspect) {
         await inspect(page, `principles/${width}`);
         assert.equal(
           await page.getByRole("heading", { level: 1 }).innerText(),
-          "Your work stays yours.",
+          "Where does your work go?",
         );
         assert.equal(
           await page.locator(".site-footer [aria-current=page]").innerText(),
@@ -63,6 +63,16 @@ export function checkPrinciples(browser, origin, inspect) {
           ],
         );
 
+        assert.equal(
+          await page.locator("#make-it-yours a").getAttribute("href"),
+          "/guides/understand-connections-and-sources.html",
+        );
+        const sync = page.locator("#sync");
+        assert.match(await sync.innerText(), /not on Windows/);
+        assert.match(
+          await sync.innerText(),
+          /doesn’t cover requests to your AI provider/,
+        );
         const note = page.getByRole("link", { name: "Download Markdown" });
         await page.keyboard.press("Tab");
         assert.equal(
@@ -111,6 +121,38 @@ export function checkPrinciples(browser, origin, inspect) {
           await readFile(await download.path(), "utf8"),
           (await page.locator(".principles-note pre").textContent()) + "\n",
         );
+        await page.goto(origin);
+        await page
+          .locator('.hero-choices a[href$="#open-development"]')
+          .press("Enter");
+        await page.waitForURL(origin + "/principles.html#open-development");
+        const source = page.locator("#open-development");
+        assert.match(
+          await source.locator("blockquote").innerText(),
+          /what can it send to my AI provider/,
+        );
+        assert.equal(
+          await source
+            .getByRole("link", { name: "Source code" })
+            .getAttribute("href"),
+          "https://github.com/getsituate/situate",
+        );
+        await page.goto(origin);
+        await page
+          .locator('.hero-choices a[href$="#data-access"]')
+          .press("Enter");
+        await page.waitForURL(origin + "/principles.html#data-access");
+        await page.locator('#data-access a[href="#sync"]').press("Enter");
+        await page.waitForURL(origin + "/principles.html#sync");
+        assert.ok(
+          await sync.evaluate(
+            (element) =>
+              element.getBoundingClientRect().top >=
+              document.querySelector(".header").getBoundingClientRect().bottom,
+          ),
+        );
+        await sync.locator("a").press("Enter");
+        await page.waitForURL(origin + "/privacy.html#synchronization");
       } finally {
         await context.close();
       }

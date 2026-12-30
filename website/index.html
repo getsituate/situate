@@ -13,17 +13,13 @@
     />
     <link rel="stylesheet" href="/design/brand/tokens.css" />
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="/meeting-demo.css" />
     <link rel="stylesheet" href="/components.css" />
-    <link
-      rel="preload"
-      as="image"
-      href="./media/workspace.webp"
-      media="(min-width: 651px)"
-    />
     <script src="/design/brand/bend/bend.js" defer></script>
     <script src="/design/brand/bend/performance.js" defer></script>
     <script src="/navigation.js" defer></script>
     <script src="./script.js" defer></script>
+    <script src="/meeting-demo.js" defer></script>
     <script src="./platform-waitlist.js" defer></script>
     <script src="./download.js" defer></script>
   </head>
@@ -32,22 +28,14 @@
     {{site.header}}
     <main id="main">
       <section class="hero" aria-labelledby="hero-title">
-        <div class="hero-backdrop" aria-hidden="true">
-          <div class="hero-orbit orbit-one"></div>
-          <div class="hero-orbit orbit-two"></div>
-          <img
-            class="hero-petal"
-            src="/design/brand/assets/background-petal-rosette.svg"
-            width="220"
-            height="220"
-            alt=""
-          />
-        </div>
         <div class="hero-layout wrap">
           <div class="hero-copy">
+            <a class="hero-source" href="{{site.repositoryUrl}}"
+              >{{hero.fact.free}}</a
+            >
             <h1 id="hero-title">
-              {{hero.line1}} <br />{{hero.line2}} <br /><em
-                >{{hero.line3}}<svg viewBox="0 0 470 32" aria-hidden="true">
+              {{hero.line1}} <br /><em
+                >{{hero.line2}}<svg viewBox="0 0 470 32" aria-hidden="true">
                   <path
                     d="M8 20C133 3 317 4 458 17M50 29C167 13 296 14 394 23"
                   /></svg
@@ -55,282 +43,412 @@
             </h1>
             <p class="hero-product">{{hero.product}}</p>
             <div class="hero-actions">
-              <a class="button" href="#story"
+              <a class="button" href="#download"
                 >{{hero.action}} <span aria-hidden="true">↓</span></a
-              ><a class="subtle-link" href="#download"
-                >{{hero.secondary}} <span aria-hidden="true">↗</span></a
+              ><a class="subtle-link" href="#try"
+                >{{hero.secondary}} <span aria-hidden="true">↓</span></a
               >
             </div>
-            <ul class="hero-facts" role="list">
-              <li><a href="{{site.repositoryUrl}}">{{hero.fact.free}}</a></li>
-              <li>{{hero.fact.ai}}</li>
-              <li>{{hero.fact.files}}</li>
-            </ul>
+            <p class="hero-access">
+              <a href="#questions">{{hero.fact.ai}}</a>
+            </p>
           </div>
-          <div class="hero-stage" data-motion-scene>
-            <div class="hero-sheet sheet-back" aria-hidden="true"></div>
-            <div class="hero-sheet sheet-middle" aria-hidden="true"></div>
-            <figure class="hero-screen screen-frame">
-              <figcaption>
-                <span class="frame-dot" aria-hidden="true"></span>{{hero.frame}}
-              </figcaption>
-              <a
-                href="./media/workspace.webp"
-                class="screen-link"
-                data-viewer
-                data-title="{{hero.frame}}"
-                ><picture
-                  ><source
-                    media="(max-width: 650px)"
-                    srcset="./media/mobile.webp" />
-                  <img
-                    src="./media/workspace.webp"
-                    width="1368"
-                    height="893"
-                    alt="{{hero.alt}}"
-                    fetchpriority="high" /></picture
-                ><span class="expand"
-                  >{{screen.expand}} <span aria-hidden="true">↗</span></span
-                ></a
-              >
-            </figure>
-            <div class="chore chore-one" aria-hidden="true">
-              {{hero.sort}} <span>↳</span>
-            </div>
-            <div class="chore chore-two" aria-hidden="true">
-              {{hero.tag}} <span>↳</span>
-            </div>
-            <div class="chore chore-three" aria-hidden="true">
-              {{hero.list}} <span>↳</span>
-            </div>
+          <figure class="hero-stage" data-motion-scene>
+            <img
+              class="hero-field"
+              src="/design/brand/assets/background-offset-discs.svg"
+              width="560"
+              height="370"
+              alt=""
+            />
             <div class="hero-bend" data-bend-rig="hero" aria-hidden="true">
               <img
-                src="/design/brand/bend/svg/point-curious.svg"
+                src="/design/brand/bend/svg/wave-welcome.svg"
                 width="320"
                 height="320"
                 alt=""
               />
             </div>
-          </div>
-        </div>
-        <div class="hero-foot wrap">
-          <button class="replay text-control" hidden type="button">
-            {{motion.replay}} <span aria-hidden="true">↻</span>
-          </button>
-        </div>
-      </section>
-      <div class="ribbon" aria-hidden="true" data-motion-scene>
-        <div class="ribbon-track">
-          <div class="ribbon-group">
-            <span>{{ribbon.one}}</span><i>✳</i><span>{{ribbon.two}}</span
-            ><i>✳</i>
-          </div>
-          <div class="ribbon-group">
-            <span>{{ribbon.one}}</span><i>✳</i><span>{{ribbon.two}}</span
-            ><i>✳</i>
-          </div>
-        </div>
-      </div>
-      <section class="overview" aria-label="{{overview.label}}">
-        <div class="wrap">
-          <ul class="overview-benefits" role="list">
-            <li>
-              <h2>{{overview.local.title}}</h2>
-              <p>{{overview.local.body}}</p>
-            </li>
-            <li>
-              <h2>{{overview.personal.title}}</h2>
-              <p>{{overview.personal.body}}</p>
-            </li>
-            <li>
-              <h2>{{overview.portable.title}}</h2>
-              <p>{{overview.portable.body}}</p>
-            </li>
-          </ul>
-          <a class="overview-link subtle-link" href="/principles.html"
-            >{{principles.read}} <span aria-hidden="true">↗</span></a
-          >
-        </div>
-      </section>
-      <section class="story" id="story" aria-labelledby="story-title">
-        <div class="section-heading wrap">
-          <p class="eyebrow">{{story.eyebrow}}</p>
-          <h2 id="story-title">{{story.title}}</h2>
-          <p>{{story.intro}}</p>
-        </div>
-        <div class="story-layout wrap">
-          <div class="steps">
-            <article class="step" data-step="0">
-              <p class="eyebrow">{{step1.kicker}}</p>
-              <h3>{{step1.title}}</h3>
-              <p>{{step1.body}}</p>
-              <figure class="example">
-                <figcaption>{{step1.source}}</figcaption>
-                <blockquote>{{step1.quote}}</blockquote>
-              </figure>
-              <figure class="story-static">
-                <a
-                  href="./media/notes.webp"
-                  data-viewer
-                  data-title="{{story.screen1}}"
-                  ><img
-                    src="./media/notes.webp"
-                    width="1368"
-                    height="893"
-                    alt="{{story.alt1}}"
-                    loading="lazy"
-                /></a>
-                <figcaption>{{story.screen1}}</figcaption>
-              </figure>
-              <a class="guide-link" href="/guides/turn-email-into-tasks.html"
-                >{{story.taskGuide}}</a
-              >
-            </article>
-            <article class="step" data-step="1">
-              <p class="eyebrow">{{step2.kicker}}</p>
-              <h3>{{step2.title}}</h3>
-              <p>{{step2.body}}</p>
-              <figure class="example">
-                <figcaption>{{step2.source}}</figcaption>
-                <blockquote>{{step2.quote}}</blockquote>
-              </figure>
-              <figure class="story-static">
-                <a
-                  href="./media/workspace.webp"
-                  data-viewer
-                  data-title="{{story.screen2}}"
-                  ><img
-                    src="./media/workspace.webp"
-                    width="1368"
-                    height="893"
-                    alt="{{story.alt2}}"
-                    loading="lazy"
-                /></a>
-                <figcaption>{{story.screen2}}</figcaption>
-              </figure>
-            </article>
-            <article class="step" data-step="2">
-              <p class="eyebrow">{{step3.kicker}}</p>
-              <h3>{{step3.title}}</h3>
-              <p>{{step3.body}}</p>
-              <div class="example">
-                <p class="example-label">{{step3.source}}</p>
-                <ol>
-                  <li>{{step3.one}}</li>
-                  <li>{{step3.two}}</li>
-                  <li>{{step3.three}}</li>
-                </ol>
-              </div>
-              <figure class="story-static">
-                <a
-                  href="./media/conversation.webp"
-                  data-viewer
-                  data-title="{{story.screen3}}"
-                  ><img
-                    src="./media/conversation.webp"
-                    width="1368"
-                    height="893"
-                    alt="{{story.alt3}}"
-                    loading="lazy"
-                /></a>
-                <figcaption>{{story.screen3}}</figcaption>
-              </figure>
-              <a class="guide-link" href="/guides/save-an-email-draft.html"
-                >{{story.draftGuide}}</a
-              >
-            </article>
-          </div>
-          <div class="story-stage" data-step="0" data-motion-scene>
-            <div class="story-halo" aria-hidden="true"></div>
-            <div class="stage-pages">
-              <figure class="story-shot is-current" data-shot="0">
-                <a
-                  class="screen-link"
-                  href="./media/notes.webp"
-                  data-viewer
-                  data-title="{{story.screen1}}"
-                  ><img
-                    src="./media/notes.webp"
-                    width="1368"
-                    height="893"
-                    alt="{{story.alt1}}"
-                    loading="lazy"
-                  /><span class="expand">{{screen.expand}} ↗</span></a
-                >
-                <figcaption><span>01</span>{{story.screen1}}</figcaption>
-              </figure>
-              <figure class="story-shot" data-shot="1">
-                <a
-                  class="screen-link"
-                  href="./media/workspace.webp"
-                  data-viewer
-                  data-title="{{story.screen2}}"
-                  ><img
-                    src="./media/workspace.webp"
-                    width="1368"
-                    height="893"
-                    alt="{{story.alt2}}"
-                    loading="lazy"
-                  /><span class="expand">{{screen.expand}} ↗</span></a
-                >
-                <figcaption><span>02</span>{{story.screen2}}</figcaption>
-              </figure>
-              <figure class="story-shot" data-shot="2">
-                <a
-                  class="screen-link"
-                  href="./media/conversation.webp"
-                  data-viewer
-                  data-title="{{story.screen3}}"
-                  ><img
-                    src="./media/conversation.webp"
-                    width="1368"
-                    height="893"
-                    alt="{{story.alt3}}"
-                    loading="lazy"
-                  /><span class="expand">{{screen.expand}} ↗</span></a
-                >
-                <figcaption><span>03</span>{{story.screen3}}</figcaption>
-              </figure>
-            </div>
-            <img
-              class="story-bend"
-              src="/design/brand/bend/svg/point-curious.svg"
-              width="270"
-              height="270"
-              alt=""
-            /><span class="story-aside" aria-hidden="true"
-              >{{story.aside}}</span
+            <a
+              class="screen-link"
+              data-viewer
+              data-title="{{trial.screen}}"
+              href="/media/projects.webp"
             >
-            <svg class="story-arrow" viewBox="0 0 220 120" aria-hidden="true">
-              <path d="M8 105C99 125 186 80 177 18m-15 19 15-22 20 19" />
-            </svg>
+              <picture>
+                <source
+                  media="(max-width: 520px), (min-width: 651px) and (max-width: 900px)"
+                  srcset="/media/projects-narrow.webp"
+                  width="876"
+                  height="1454"
+                />
+                <img
+                  src="/media/projects.webp"
+                  width="1440"
+                  height="1400"
+                  fetchpriority="high"
+                  alt="{{trial.alt}}"
+                />
+              </picture>
+              <span class="expand">{{screen.expand}} ↗</span>
+            </a>
+          </figure>
+        </div>
+        <dl class="hero-choices wrap">
+          <div>
+            <dt>
+              <a href="#plugins"
+                >{{hero.rules.title}} <span aria-hidden="true">↓</span></a
+              >
+            </dt>
+            <dd>{{hero.rules.body}}</dd>
+          </div>
+          <div>
+            <dt>
+              <a href="/principles.html#your-files"
+                >{{hero.independence.title}}
+                <span aria-hidden="true">↗</span></a
+              >
+            </dt>
+            <dd>{{hero.independence.body}}</dd>
+          </div>
+          <div>
+            <dt>
+              <a href="/principles.html#data-access"
+                >{{hero.privacy.title}} <span aria-hidden="true">↗</span></a
+              >
+            </dt>
+            <dd>{{hero.privacy.body}}</dd>
+          </div>
+          <div>
+            <dt>
+              <a href="/principles.html#open-development"
+                >{{hero.code.title}} <span aria-hidden="true">↗</span></a
+              >
+            </dt>
+            <dd>{{hero.code.body}}</dd>
+          </div>
+        </dl>
+      </section>
+      <section class="trial" id="try" aria-labelledby="trial-title">
+        <div class="wrap">
+          <div class="meeting-intro">
+            <h2 id="trial-title">{{trial.title}}</h2>
+            <p>{{trial.intro}}</p>
+          </div>
+          {{site.meetingDemo}}
+          <div class="trial-actions">
+            <a class="button" href="#download"
+              >{{hero.action}} <span aria-hidden="true">↓</span></a
+            >
+            <a class="guide-link" href="/guides/connect-your-calendar.html"
+              >{{trial.calendarGuide}} <span aria-hidden="true">↗</span></a
+            >
           </div>
         </div>
       </section>
-      <section class="faq section-space" id="questions">
+      <section
+        class="faq section-space"
+        id="questions"
+        aria-labelledby="questions-title"
+      >
         <div class="wrap faq-layout">
           <div>
             <p class="eyebrow">{{faq.eyebrow}}</p>
-            <h2>{{faq.title}}</h2>
-            <img
-              src="/design/brand/bend/svg/rest-curious.svg"
-              width="200"
-              height="200"
-              alt=""
-            />
+            <h2 id="questions-title">{{faq.title}}</h2>
+            <dl class="setup-options">
+              <dt>
+                <a href="#try">{{faq.web}} <span aria-hidden="true">↑</span></a>
+              </dt>
+              <dd>{{faq.web.body}}</dd>
+              <dt>
+                <a href="#download"
+                  >{{faq.app}} <span aria-hidden="true">↓</span></a
+                >
+              </dt>
+              <dd>{{faq.app.body}}</dd>
+              <dt>{{faq.beyond}}</dt>
+              <dd>{{faq.beyond.body}}</dd>
+            </dl>
+            <a class="overview-link guide-link" href="/principles.html"
+              >{{principles.read}} <span aria-hidden="true">↗</span></a
+            >
           </div>
           <div class="faq-list">
-            <details>
-              <summary>{{faq.two.q}}<span aria-hidden="true">+</span></summary>
-              <p>{{faq.two.a}}</p>
-            </details>
             <details>
               <summary>
                 {{faq.three.q}}<span aria-hidden="true">+</span>
               </summary>
-              <p>{{faq.three.a}}</p>
+              <p>
+                {{faq.three.a}} {{faq.three.api}}
+                <a href="/guides/connect-an-ai-provider.html">{{faq.start}}</a>
+              </p>
+            </details>
+            <details>
+              <summary>{{faq.one.q}}<span aria-hidden="true">+</span></summary>
+              <p>
+                {{faq.one.a}}
+                <a href="/guides/create-a-workspace.html#choose-a-folder"
+                  >{{trial.workspace}}</a
+                >
+              </p>
+            </details>
+            <details>
+              <summary>{{faq.mail.q}}<span aria-hidden="true">+</span></summary>
+              <p>
+                {{faq.mail.a}}
+                <a href="/guides/turn-email-into-tasks.html"
+                  >{{faq.mail.task}}</a
+                >
+              </p>
+              <p>
+                {{faq.mail.access}}
+                <a href="/guides/connect-an-email-account-with-imap.html"
+                  >{{faq.mail.link}}</a
+                >
+              </p>
+            </details>
+            <details>
+              <summary>
+                {{faq.local.q}}<span aria-hidden="true">+</span>
+              </summary>
+              <p>
+                {{faq.local.a}}
+                <a href="/guides/connect-openai-compatible-server.html"
+                  >{{choices.local}}</a
+                >
+              </p>
+            </details>
+            <details>
+              <summary>{{faq.two.q}}<span aria-hidden="true">+</span></summary>
+              <p>
+                {{faq.two.a}}
+                <a href="/principles.html#data-access">{{principles.read}}</a>
+              </p>
+            </details>
+            <details>
+              <summary>{{faq.docs.q}}<span aria-hidden="true">+</span></summary>
+              <p>
+                {{faq.docs.a}}
+                <a
+                  href="/guides/work-with-email-attachments.html#read-attachments"
+                  >{{faq.docs.link}}</a
+                >
+              </p>
+            </details>
+            <details>
+              <summary>
+                {{faq.business.q}}<span aria-hidden="true">+</span>
+              </summary>
+              <p>
+                {{faq.business.a}}
+                <a href="/principles.html#sync">{{faq.business.link}}</a>
+              </p>
             </details>
           </div>
+        </div>
+      </section>
+      <section class="more wrap" id="plugins" aria-labelledby="more-title">
+        <p class="eyebrow">{{more.eyebrow}}</p>
+        <h2 id="more-title">{{more.title}}</h2>
+        <p>{{more.intro}}</p>
+        <div class="plugin-examples">
+          <figure>
+            <figcaption>
+              <h3>{{more.dashboard}}</h3>
+              <blockquote>{{more.dashboard.body}}</blockquote>
+            </figcaption>
+            <a
+              class="screen-link"
+              data-viewer
+              data-title="{{dashboard.caption}}"
+              href="/guides/assets/party-dashboard.webp"
+            >
+              <img
+                src="/guides/assets/party-dashboard.webp"
+                alt="{{dashboard.alt}}"
+                width="590"
+                height="438"
+                loading="lazy"
+              />
+              <span class="expand">{{screen.expand}} ↗</span>
+            </a>
+            <a class="guide-link" href="/product.html#dashboard"
+              >{{more.dashboard.link}} <span aria-hidden="true">↗</span></a
+            >
+          </figure>
+          <figure>
+            <figcaption>
+              <h3>{{more.briefing}}</h3>
+              <blockquote>{{more.briefing.body}}</blockquote>
+            </figcaption>
+            <a
+              class="screen-link"
+              data-viewer
+              data-title="{{briefing.caption}}"
+              href="/guides/assets/morning-briefing-in-chat.png"
+            >
+              <img
+                src="/guides/assets/morning-briefing-in-chat.png"
+                alt="{{briefing.alt}}"
+                width="700"
+                height="470"
+                loading="lazy"
+              />
+              <span class="expand">{{screen.expand}} ↗</span>
+            </a>
+            <a class="guide-link" href="/product.html#briefing"
+              >{{more.briefing.link}} <span aria-hidden="true">↗</span></a
+            >
+          </figure>
+        </div>
+      </section>
+      <section
+        class="story wrap section-space"
+        id="story"
+        aria-labelledby="story-title"
+      >
+        <div class="story-opening">
+          <div>
+            <p class="eyebrow">{{story.eyebrow}}</p>
+            <h2 id="story-title">{{story.title}}</h2>
+          </div>
+          <div>
+            <blockquote>{{story.request}}</blockquote>
+            <p>{{story.intro}}</p>
+          </div>
+        </div>
+        <div
+          class="screen-tabs"
+          role="tablist"
+          aria-label="{{story.tabs}}"
+          hidden
+        >
+          <button
+            role="tab"
+            id="tab-trips"
+            aria-controls="panel-trips"
+            data-tab="trips"
+            type="button"
+          >
+            <span>01</span> {{story.trips.tab}}
+          </button>
+          <button
+            role="tab"
+            id="tab-draft"
+            aria-controls="panel-draft"
+            data-tab="draft"
+            type="button"
+          >
+            <span>02</span> {{story.draft.tab}}
+          </button>
+          <button
+            role="tab"
+            id="tab-tasks"
+            aria-controls="panel-tasks"
+            data-tab="tasks"
+            type="button"
+          >
+            <span>03</span> {{story.tasks.tab}}
+          </button>
+        </div>
+        <div id="panel-trips" class="step" data-panel="trips">
+          <div class="step-copy">
+            <h3>{{story.trips.title}}</h3>
+            <p>{{story.trips.body}}</p>
+            <p>{{story.trips.result}}</p>
+            <button type="button" class="guide-link" data-next="draft" hidden>
+              {{story.trips.next}} <span aria-hidden="true">→</span>
+            </button>
+          </div>
+          <a
+            class="screen-link"
+            data-viewer
+            data-title="{{story.trips.title}}"
+            href="/media/accountant-trips.webp"
+          >
+            <img
+              src="/media/accountant-trips.webp"
+              width="1380"
+              height="1490"
+              loading="lazy"
+              alt="{{story.trips.alt}}"
+            />
+            <span class="expand">{{screen.expand}} ↗</span>
+          </a>
+        </div>
+        <div id="panel-draft" class="step" data-panel="draft">
+          <div class="step-copy">
+            <h3>{{story.draft.title}}</h3>
+            <p>{{story.draft.body}}</p>
+            <p>{{story.draft.result}}</p>
+            <button type="button" class="guide-link" data-next="tasks" hidden>
+              {{story.draft.next}} <span aria-hidden="true">→</span>
+            </button>
+          </div>
+          <a
+            class="screen-link"
+            data-viewer
+            data-title="{{story.draft.title}}"
+            href="/media/accountant-draft.webp"
+          >
+            <img
+              src="/media/accountant-draft.webp"
+              width="1380"
+              height="1550"
+              loading="lazy"
+              alt="{{story.draft.alt}}"
+            />
+            <span class="expand">{{screen.expand}} ↗</span>
+          </a>
+        </div>
+        <div id="panel-tasks" class="step" data-panel="tasks">
+          <div class="step-copy">
+            <h3>{{story.tasks.title}}</h3>
+            <blockquote>{{story.tasks.body}}</blockquote>
+            <p>{{story.tasks.result}}</p>
+            <details class="travel-trial">
+              <summary>{{story.try}}</summary>
+              <p>{{trial.setup}}</p>
+              <div class="samples">
+                <a href="/examples/accountant.txt" download="{{trial.email}}"
+                  >{{trial.email}} <span aria-hidden="true">↓</span></a
+                >
+                <a href="/examples/leipzig.txt" download="{{trial.records}}"
+                  >{{trial.records}} <span aria-hidden="true">↓</span></a
+                >
+              </div>
+              <p>{{trial.instruction}}</p>
+              <blockquote>{{trial.request}}</blockquote>
+              <p>{{trial.check}}</p>
+            </details>
+          </div>
+          <a
+            class="screen-link"
+            data-viewer
+            data-title="{{story.tasks.title}}"
+            href="/media/accountant-tasks.webp"
+          >
+            <img
+              src="/media/accountant-tasks.webp"
+              width="1328"
+              height="1180"
+              loading="lazy"
+              alt="{{story.tasks.alt}}"
+            />
+            <span class="expand">{{screen.expand}} ↗</span>
+          </a>
+        </div>
+        <div class="story-setup">
+          <p>{{story.setup}}</p>
+          <a
+            class="guide-link"
+            href="/guides/understand-connections-and-sources.html"
+            >{{story.connections}}</a
+          >
+          <a class="guide-link" href="/guides/save-an-email-draft.html"
+            >{{story.mail}}</a
+          >
         </div>
       </section>
       <section

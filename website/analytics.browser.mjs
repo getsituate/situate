@@ -203,7 +203,7 @@ export async function checkAnalytics(browser, origin, proofs) {
     };
   }
 
-  for (const width of [1440, 390, 320]) {
+  for (const width of [1440, 390, 375, 320]) {
     const f = await fixture({ width });
     try {
       await f.context.addInitScript(() =>
@@ -228,11 +228,26 @@ export async function checkAnalytics(browser, origin, proofs) {
         "situate.analytics.consent",
       ]);
       const panel = f.page.getByRole("region", {
-        name: "Help improve this website",
+        name: "Optional website analytics",
         exact: true,
       });
       assert.ok(await panel.isVisible());
       assert.equal(await panel.getAttribute("aria-modal"), null);
+      const bounds = await panel.boundingBox();
+      assert.ok(
+        bounds.height <= (width >= 960 ? 190 : 285),
+        `Analytics panel height at ${width}: ${bounds.height}`,
+      );
+      if (width === 375) {
+        await f.page.setViewportSize({ width, height: 667 });
+        const action = await f.page
+          .locator(".hero-actions .button")
+          .boundingBox();
+        assert.ok(
+          action.y + action.height <= (await panel.boundingBox()).y,
+          "The download action remains visible on short phones",
+        );
+      }
       const accept = panel.getByRole("button", {
         name: "Allow analytics",
         exact: true,

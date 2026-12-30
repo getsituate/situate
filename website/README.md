@@ -1,6 +1,6 @@
 # Situate website
 
-The landing page introduces Situate through personal notes, tasks and documents supporting a project. Its illustrated examples describe product direction, not live application workflows or evidence of feature availability.
+The landing page introduces Situate’s customizable tools, AI providers, local files and optional sync pilot. Visitors can try a meeting view that combines a calendar with personal notes, explore a custom dashboard and morning briefing, and see how a draft reply draws on connected sources. The website does not run plugins or send requests to an AI provider.
 
 ## Preview
 
@@ -37,13 +37,13 @@ The page references the canonical [Situate brand](../design/brand/README.md) tok
 
 Downloads use platform names without logos. Platform artwork in `media/platforms/` retains its [source and rights records](media/platforms/provenance.json) and [legal attribution](/legal-notice.html#icon-credits).
 
-Hero motion is finite and optional. Both pages support native scrolling, live reduced-motion preferences, an expandable image viewer and readable HTML without JavaScript. The landing page has a replayable opening, scroll-linked screen changes and a continuously scrolling ribbon. The product tour uses finite section entrances and a keyboard-operable gallery; without JavaScript, all three gallery panels remain visible. The ribbon pauses outside the viewport, while the page is hidden and while the image viewer is open. Reduced motion and no-JavaScript views show the ribbon text without movement or clipping.
+The landing page opens with a brief greeting from Bend. The three pages support native scrolling, live reduced-motion preferences and an expandable image viewer. At `#try`, `meeting-demo.mjs` renders a scripted calendar demo using the app’s icons and sample text from `messages.en.json`. The chat shows how Situate builds and adapts **Today**. Visitors open the view from the sidebar and can find the same Markdown notes under **Files** or through a meeting. `meeting-demo.js` keeps navigation, file search and agenda changes in memory. It shows a hint after a pause and skips the simulated wait when visitors prefer reduced motion. Neither calendar choice signs in or contacts a service. Without JavaScript, visitors can read the two guests’ notes and all three steps of `#story`. The weekly review on Product and the travel example under **Follow-up** on Home use plain text files in `examples/` with Markdown download names. Keep the examples, downloads and screenshots consistent.
 
 ### App screenshots
 
-The landing page and the GitHub README share `media/workspace.webp`. For the full set of views, see [the capture manifest](media/manifest.json). It records the app builds, image dimensions and checksums. The static site includes the [provider icons’ MIT notice](media/provider-icons-license.txt).
+The landing page uses `media/projects*.webp` and `media/accountant-*.webp`. The product tour uses `media/delivery-reply.webp` for the email example. The project example uses a separate capture of the same macOS conversation in a narrower window. The landing page, Product and Principles reuse screenshots from the [user guide](../client/app/src/user-guide/content/assets/) at `/guides/assets/`. See [the capture manifest](media/manifest.json) for the project, accountant, delivery and birthday examples and the GitHub README image. It records the app builds, image dimensions and checksums. The static site includes the [provider icons’ MIT notice](media/provider-icons-license.txt).
 
-Use an isolated workspace with the [birthday example](media/birthday-fixture.json). The conversation illustrates a saved draft and a calendar entry. Use the supplied reply rather than connecting real accounts or sending invitations.
+For the project review, save `examples/website.txt` and `examples/workshop.txt` as `Website.md` and `Workshop.md` in a fresh Studio workspace. Capture the initial question with both files unchanged. For the accountant example, use a separate Studio workspace with a prepared conversation and a `To-do.md` note. `examples/accountant.txt` and `examples/leipzig.txt` cover the travel question only. For the [birthday example](media/birthday-fixture.json), use a separate workspace. The conversation illustrates a saved draft and a calendar entry. Use the supplied reply rather than connecting real accounts or sending invitations.
 
 Capture the English macOS app in the [test VM](../docs/development/testing.md#native-tests-in-a-macos-vm) with the [native window capture tool](../client/README.md#visual-review-and-screenshots). For `mobile.webp`, open the same note in the iOS app on the [registered simulator](../docs/development/testing.md#native-ios-application-journey). Review each PNG for private data, clipped text and overlays before converting it to lossless WebP with `cwebp -lossless -m 6 input.png -o output.webp`.
 
@@ -51,7 +51,7 @@ Update the manifest with the build, byte count and SHA-256 of each replacement. 
 
 ## Downloads
 
-The main hero action leads to the illustrated example at `#story`. The workspace overview and shared navigation link to `/product.html`. Download actions from either page lead to the landing page’s `#download` section.
+The primary download action leads to `#download`. **See it in action** jumps to the calendar demo at `#try`. **Set your own rules** leads to the plugin examples at `#plugins`. The other links below the introduction lead to the sections on local files, AI and source code on `/principles.html`.
 
 `download.js` highlights the visitor’s platform using browser-provided system information, including iPadOS desktop browsing. Other platforms remain in a compact list with their download or waitlist action. Unknown systems and visitors without JavaScript see a neutral list of all five platforms. Detection does not fetch additional information, store a preference, start a download or select a waitlist subscription.
 
@@ -99,7 +99,7 @@ node website/browser.test.mjs
 node website/site.mjs --build
 ```
 
-The browser check includes navigation between the landing page, product tour and legal pages, the product gallery and image viewer, narrow-screen reflow, keyboard access, reduced motion and no-JavaScript rendering. Legal-page checks also cover print output. Run `node website/legal/browser.test.mjs` for those checks alone. The browser check requires the client’s installed Playwright package and Google Chrome. `WEBSITE_PLAYWRIGHT_MODULE` can point to another existing Playwright installation; `WEBSITE_BROWSER_CHANNEL` selects an installed browser channel. It does not download browsers. Screenshots go to a temporary directory, or to `WEBSITE_SCREENSHOTS` when set. These are review images, not product visual-regression references or native-device qualification.
+The browser check includes navigation between the landing page, product tour and legal pages, the calendar demo, its source notes and agenda options, the sample downloads, the accountant example and the image viewer, narrow-screen reflow, keyboard access, reduced motion and no-JavaScript rendering. Legal-page checks also cover print output. Run `node website/legal/browser.test.mjs` for those checks alone. The browser check requires the client’s installed Playwright package and Google Chrome. `WEBSITE_PLAYWRIGHT_MODULE` can point to another existing Playwright installation; `WEBSITE_BROWSER_CHANNEL` selects an installed browser channel. It does not download browsers. Screenshots go to a temporary directory, or to `WEBSITE_SCREENSHOTS` when set. These are review images, not product visual-regression references or native-device qualification.
 
 The repository test runner includes website contracts in `design-unit`. The
 `design-website-browser` check runs on affected pull requests and merge groups.

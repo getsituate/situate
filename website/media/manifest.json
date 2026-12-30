@@ -12,6 +12,13 @@
     "sha256": "800d31ddf8f37f1f76d386f07be13c3c6673dfdba1a584ffee377d03e1698dac"
   },
   "captures": {
+    "studio": {
+      "version": "2026.12.69",
+      "build": "Signed direct release",
+      "archiveSha256": "e6c1fcd802efa94160285f42f41906b0d675d76a10986b410560909c4f9fcee1",
+      "scale": 2,
+      "method": "Native macOS window captures of the Studio workspace. The project review uses Website.md and Workshop.md from the sample downloads. The accountant example uses a sample To-do.md. A local server supplies prepared replies with scripted delays: 14 seconds for the review, 137 seconds for the initial accountant request, 4 seconds for the draft excerpt and 9 seconds for the delivery reply. These times do not measure model or integration performance. No external accounts were connected and no mail was saved or sent."
+    },
     "macOS": {
       "version": "2026.12.32",
       "build": "Signed direct release",
@@ -30,6 +37,66 @@
   },
   "method": "Native window and simulator screenshots in light mode, encoded as lossless WebP. The Personal workspace uses sample plugins, two PDFs and a prepared conversation. A local server supplies a model list. No email or calendar account is connected.",
   "images": [
+    {
+      "file": "projects.webp",
+      "platform": "macOS",
+      "capture": "studio",
+      "view": "A project check-in with a promise to Maya and a catering quote to check.",
+      "width": 1440,
+      "height": 1400,
+      "bytes": 47130,
+      "sha256": "8b5641f4fbdaeb99620bbee32a7e001731e0de046e94b2a802155dd2e13ae91f"
+    },
+    {
+      "file": "projects-narrow.webp",
+      "platform": "macOS",
+      "capture": "studio",
+      "view": "The same conversation in a narrow macOS window.",
+      "width": 876,
+      "height": 1454,
+      "bytes": 45506,
+      "sha256": "33cc1c0b78062e699ffa54f852497902017d365052efc622a1cb0cb80612ed16"
+    },
+    {
+      "file": "accountant-trips.webp",
+      "platform": "macOS",
+      "capture": "studio",
+      "view": "The trip dates and supporting records in the chat.",
+      "width": 1380,
+      "height": 1490,
+      "bytes": 45010,
+      "sha256": "a8d071794463420ce93f3927e15517b50fcaabcbe31b82f4100e09bfe99a05b1"
+    },
+    {
+      "file": "accountant-draft.webp",
+      "platform": "macOS",
+      "capture": "studio",
+      "view": "The travel paragraph of the draft in the same conversation.",
+      "width": 1380,
+      "height": 1550,
+      "bytes": 40208,
+      "sha256": "f5b008ac7702849dfbd0e743b50de89f19714dc457a8eff3189d30589267e08b"
+    },
+    {
+      "file": "accountant-tasks.webp",
+      "platform": "macOS",
+      "capture": "studio",
+      "view": "The To-do.md note with the file browser collapsed.",
+      "width": 1328,
+      "height": 1180,
+      "bytes": 32936,
+      "sha256": "f5276d6fd9822df37bf775ac60d75212022cd23ab83ca09317c5631e20c48e08"
+    },
+    {
+      "file": "delivery-reply.webp",
+      "platform": "macOS",
+      "capture": "studio",
+      "view": "The delivery request and suggested reply in a second chat, cropped to the conversation.",
+      "width": 1368,
+      "height": 964,
+      "bytes": 31226,
+      "sha256": "a0a721a4c2f9d2693ce4695d131f0b41f4c00045906fdbe2b7b6227ae1dd33a0"
+    },
     {
       "file": "workspace.webp",
       "platform": "macOS",

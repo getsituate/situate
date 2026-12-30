@@ -2,14 +2,7 @@
   const root = document.documentElement;
   const preference = matchMedia("(prefers-reduced-motion: reduce)");
   let reduced = preference.matches;
-  const replayButton = document.querySelector(".replay");
   const hero = document.querySelector(".hero-stage");
-  const ribbon = document.querySelector(".ribbon");
-  const ribbonTrack = ribbon?.querySelector(".ribbon-track");
-  const ribbonGroup = ribbon?.querySelector(".ribbon-group");
-  const stage = document.querySelector(".story-stage");
-  const steps = [...document.querySelectorAll(".step")];
-  const shots = [...document.querySelectorAll(".story-shot")];
   const scenes = [...document.querySelectorAll("[data-motion-scene]")];
   const visible = new Set();
   const played = new Set();
@@ -23,15 +16,10 @@
   let frame = 0;
   let lastTime = 0;
   let dirty = true;
-  let currentStep = -1;
   let viewerOpen = false;
-  let heroElapsed = reduced ? 6800 : 0;
-  let marquee = null;
-  let marqueeWidth = 0;
+  const greetingDuration = 4500;
+  let heroElapsed = reduced ? greetingDuration : 0;
   const canMove = () => !reduced && !document.hidden && !viewerOpen;
-
-  root.classList.add("enhanced");
-  if (replayButton) replayButton.hidden = false;
 
   for (const host of document.querySelectorAll("[data-bend-rig]")) {
     if (!window.SituateBend || !window.SituateBendPerformance) continue;
@@ -60,67 +48,26 @@
     hero.style.setProperty("--opening", smooth(t / 2.4).toFixed(4));
     const greeting = smooth((t - 0.25) / 0.55) * (1 - smooth((t - 1.9) / 0.8));
     const presentation =
-      smooth((t - 2.4) / 0.85) * (1 - 0.72 * smooth((t - 4.8) / 1.2));
+      smooth((t - 2.4) / 0.7) * (1 - 0.72 * smooth((t - 3.5) / 1));
     rigs.get("hero")?.rig.set({
       wave: greeting * 0.8,
       wavePhase: t * 6,
       present: presentation,
       gazeX: -0.8 * smooth((t - 1.9) / 0.6),
       gazeY: -0.25 * smooth((t - 1.9) / 0.6),
-      blink: Math.max(0, 1 - Math.abs(t - 4.5) / 0.13),
+      blink: Math.max(0, 1 - Math.abs(t - 3.25) / 0.13),
       lean: -2 * presentation,
       bob: -2 * Math.sin(Math.PI * clamp(t / 2.4)),
     });
   }
 
-  function syncRibbon(measure = false) {
-    if (!ribbon) return;
-    if (
-      reduced ||
-      !ribbonTrack.animate ||
-      !("IntersectionObserver" in window)
-    ) {
-      marquee?.cancel();
-      marquee = null;
-      marqueeWidth = 0;
-      ribbon.classList.remove("is-marquee");
-      return;
-    }
-    ribbon.classList.add("is-marquee");
-    const width =
-      !marquee || measure
-        ? ribbonGroup.getBoundingClientRect().width
-        : marqueeWidth;
-    if (!width) return;
-    if (!marquee || Math.abs(width - marqueeWidth) > 0.5) {
-      const phase = marquee
-        ? ((marquee.currentTime || 0) / marquee.effect.getTiming().duration) % 1
-        : 0;
-      marquee?.cancel();
-      marqueeWidth = width;
-      const duration = (width / 60) * 1000;
-      marquee = ribbonTrack.animate(
-        [
-          { transform: "translateX(0)" },
-          { transform: `translateX(${-width}px)` },
-        ],
-        { duration, iterations: Infinity, easing: "linear" },
-      );
-      marquee.currentTime = phase * duration;
-    }
-    if (canMove() && visible.has(ribbon)) marquee.play();
-    else marquee.pause();
-  }
-
   function syncMotion() {
     root.classList.toggle("motion-still", !canMove());
-    if (replayButton) replayButton.disabled = reduced;
     for (const animation of animations) {
       const scene = animation.effect.target.closest("[data-motion-scene]");
       if (canMove() && visible.has(scene)) animation.play();
       else animation.pause();
     }
-    syncRibbon();
     lastTime = 0;
     requestFrame();
   }
@@ -157,64 +104,13 @@
     );
   }
 
-  function draw(element, duration = 1100) {
-    if (!element) return;
-    const length = element.getTotalLength();
-    animate(
-      element,
-      [
-        { strokeDasharray: `${length}`, strokeDashoffset: length },
-        { strokeDasharray: `${length}`, strokeDashoffset: 0 },
-      ],
-      { duration, easing: "cubic-bezier(.22,.7,.25,1)" },
-    );
-  }
-
   function enter(scene) {
     if (played.has(scene) || !canMove()) return;
     played.add(scene);
-    if (scene.classList.contains("story-stage")) {
-      draw(scene.querySelector(".story-arrow path"));
-    } else if (scene.classList.contains("plugins")) {
-      lift(scene.querySelector(".plugin-screen"), 24, 3);
-      draw(scene.querySelector(".plugin-orbit path"), 1600);
-      const rig = rigs.get("plugins");
-      if (rig) rig.started = true;
-    } else if (scene.classList.contains("models")) {
-      lift(scene.querySelector(".model-screen"), 25, -4);
-    } else if (scene.classList.contains("free")) {
-      lift(scene.querySelector(".free-price"), 24, -9);
-      lift(scene.querySelector(".free-bend"), 18, 3, 150);
-    } else if (scene.classList.contains("open-source")) {
-      draw(scene.querySelector(".branch-line"), 1400);
-    } else if (scene.classList.contains("ending")) {
+    if (scene.classList.contains("ending")) {
       lift(scene.querySelector(".ending-fan"), 20, -12);
       const rig = rigs.get("ending");
       if (rig) rig.started = true;
-    }
-  }
-
-  function updateStory() {
-    if (!stage || !steps.length) return;
-    const focusLine = innerHeight * 0.48;
-    let index = 0;
-    steps.forEach((step, candidate) => {
-      if (step.getBoundingClientRect().top <= focusLine) index = candidate;
-    });
-    if (index !== currentStep) {
-      currentStep = index;
-      stage.dataset.step = String(index);
-      shots.forEach((shot, candidate) => {
-        const current = candidate === index;
-        shot.classList.toggle("is-current", current);
-        shot.inert = !current;
-        shot.setAttribute("aria-hidden", String(!current));
-      });
-    }
-    if (canMove()) {
-      const rect = steps[index].getBoundingClientRect();
-      const progress = clamp((focusLine - rect.top) / rect.height);
-      stage.style.setProperty("--story-lift", `${(progress - 0.5) * -12}px`);
     }
   }
 
@@ -225,7 +121,6 @@
     let running = false;
     if (dirty) {
       dirty = false;
-      updateStory();
       const travel = document.documentElement.scrollHeight - innerHeight;
       root.style.setProperty(
         "--page-progress",
@@ -234,10 +129,10 @@
     }
     if (canMove()) {
       for (const scene of visible) enter(scene);
-      if (visible.has(hero) && heroElapsed < 6800) {
-        heroElapsed = Math.min(6800, heroElapsed + delta);
+      if (visible.has(hero) && heroElapsed < greetingDuration) {
+        heroElapsed = Math.min(greetingDuration, heroElapsed + delta);
         setHeroPose();
-        running = heroElapsed < 6800;
+        running = heroElapsed < greetingDuration;
       }
       for (const [name, actor] of rigs) {
         if (
@@ -250,16 +145,11 @@
         actor.elapsed = Math.min(2400, actor.elapsed + delta);
         const t = actor.elapsed / 2400;
         const gesture = smooth(t / 0.25) * (1 - smooth((t - 0.68) / 0.32));
-        actor.rig.set(
-          name === "ending"
-            ? { wave: 0.8 * gesture, wavePhase: t * 12, lean: -1.5 * gesture }
-            : {
-                present: 0.75 * gesture,
-                gazeX: 0.6,
-                gazeY: -0.3,
-                lean: 2 * gesture,
-              },
-        );
+        actor.rig.set({
+          wave: 0.8 * gesture,
+          wavePhase: t * 12,
+          lean: -1.5 * gesture,
+        });
         running ||= actor.elapsed < 2400;
       }
     }
@@ -267,16 +157,10 @@
     else lastTime = 0;
   }
 
-  replayButton?.addEventListener("click", () => {
-    if (!canMove()) return;
-    heroElapsed = 0;
-    setHeroPose();
-    requestFrame();
-  });
   preference.addEventListener("change", (event) => {
     reduced = event.matches;
     if (reduced) {
-      heroElapsed = 6800;
+      heroElapsed = greetingDuration;
       for (const animation of animations) animation.cancel();
       animations.clear();
       for (const [name, actor] of rigs) {
@@ -295,7 +179,6 @@
       event,
       () => {
         dirty = true;
-        if (event === "resize") syncRibbon(true);
         requestFrame();
       },
       { passive: true },
@@ -317,21 +200,17 @@
           if (canMove() && visible.has(scene)) animation.play();
           else animation.pause();
         }
-        syncRibbon();
         requestFrame();
       },
       { threshold: 0.12 },
     );
     scenes.forEach((scene) => {
-      const focal =
-        scene.querySelector(
-          ".product-shot, .plugin-stage, .model-stage, .free-art, .open-art, .ending-art",
-        ) || scene;
+      const focal = scene.querySelector(".ending-art") || scene;
       focalScenes.set(focal, scene);
       observer.observe(focal);
     });
   } else {
-    heroElapsed = 6800;
+    heroElapsed = greetingDuration;
     setHeroPose();
   }
 
@@ -357,6 +236,13 @@
     }
     tablist.hidden = false;
     selectTab(tabs[0]);
+    for (const button of document.querySelectorAll("[data-next]")) {
+      button.hidden = false;
+      button.addEventListener("click", () => {
+        selectTab(document.getElementById(`tab-${button.dataset.next}`), true);
+        tablist.scrollIntoView({ block: "start" });
+      });
+    }
     tablist.addEventListener("click", (event) => {
       const tab = event.target.closest("[data-tab]");
       if (tab) selectTab(tab);
@@ -405,7 +291,10 @@
     viewerImage.alt = source?.alt || link.dataset.title;
     viewer.querySelector("h2").textContent = link.dataset.title;
     canvas.classList.remove("is-zoomed");
-    const imageWidth = viewerImage.src.endsWith("/mobile.webp") ? 402 : 1368;
+    const imageWidth =
+      source?.currentSrc !== link.href && source?.naturalWidth
+        ? source.naturalWidth
+        : (source?.getAttribute("width") ?? 1368);
     canvas.style.setProperty("--image-width", `${imageWidth}px`);
     canvas.scrollTo(0, 0);
     zoom.textContent = zoom.dataset.zoom;
@@ -444,7 +333,4 @@
 
   setHeroPose();
   syncMotion();
-  if (ribbonGroup && "ResizeObserver" in window)
-    new ResizeObserver(() => syncRibbon(true)).observe(ribbonGroup);
-  void document.fonts.ready.then(() => syncRibbon(true));
 })();

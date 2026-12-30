@@ -2,97 +2,41 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
 
-async function inspectIntroduction(page, { fitBenefits = true } = {}) {
+async function inspectIntroduction(page) {
   assert.equal(
     (await page.locator("#product-title").innerText())
       .replace(/\s+/g, " ")
       .trim(),
-    "Keep tasks in your notes. See them in one view.",
-  );
-  const benefits = page.locator(".product-benefits");
-  for (const title of [
-    "Work your way.",
-    "Get help with the work.",
-    "Stay independent.",
-  ])
-    assert.ok(
-      await benefits
-        .getByRole("heading", { name: title, exact: true })
-        .isVisible(),
-    );
-  assert.equal(await benefits.getByRole("heading").count(), 3);
-  assert.deepEqual(
-    await benefits
-      .locator("a")
-      .evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
-    ["#plugins", "#space", "#choices"],
-  );
-  assert.match(
-    await page.locator(".workstyle-example blockquote").innerText(),
-    /I keep tasks in my project notes/,
-  );
-  assert.deepEqual(
-    await page.locator(".example-task").allTextContents(),
-    await page.locator(".example-overview li > span").allTextContents(),
-  );
-  assert.deepEqual(
-    await page.locator(".example-source").allTextContents(),
-    await page.locator(".example-overview small").allTextContents(),
+    "Turn a useful answer into a weekly review.",
   );
   assert.deepEqual(
     await page
-      .locator("main > section")
-      .evaluateAll((sections) =>
-        sections.map((section) => section.classList[0]),
-      ),
-    ["product-intro", "plugins", "space", "models", "free", "ending"],
+      .locator(".product-contents a")
+      .evaluateAll((links) => links.map((a) => a.hash)),
+    ["#delivery", "#briefing", "#dashboard"],
   );
-  assert.equal(await page.locator("#choices .open-source").count(), 1);
-  assert.match(await page.locator("#choices").innerText(), /Markdown files/);
+  assert.ok(await page.locator(".product-example .review-sheet").isVisible());
+  assert.equal(await page.locator(".cases article:visible").count(), 3);
   assert.match(
-    await page.locator(".model-processing").innerText(),
-    /Cloud AI processes the content/,
+    await page.locator("#choices").innerText(),
+    /Cloud providers can receive/,
   );
   const layout = await page.evaluate(() => {
     const rect = (selector) =>
-      document.querySelector(selector).getBoundingClientRect().toJSON();
+      document.querySelector(selector).getBoundingClientRect();
     return {
+      heading: rect("#product-title"),
+      example: rect(".product-example"),
+      links: rect(".product-contents"),
       width: innerWidth,
-      height: innerHeight,
-      copy: rect(".product-intro-copy"),
-      benefits: rect(".product-benefits"),
-      example: rect(".workstyle-example"),
-      items: [...document.querySelectorAll(".product-benefits li")].map(
-        (element) => element.getBoundingClientRect().toJSON(),
-      ),
-      animations: document
-        .querySelector(".product-intro")
-        .getAnimations({ subtree: true }).length,
     };
   });
-  assert.ok(layout.copy.bottom < layout.benefits.top);
-  if (fitBenefits) assert.ok(layout.benefits.bottom <= layout.height);
-  if (layout.width <= 1100) {
-    assert.ok(layout.example.top > layout.benefits.bottom);
-  } else {
-    assert.ok(layout.example.left > layout.copy.right);
-    assert.ok(layout.example.bottom < layout.benefits.top);
-  }
-  assert.equal(layout.animations, 0);
-  for (const [index, item] of layout.items.entries()) {
-    assert.ok(item.left >= 0 && item.right <= layout.width);
-    if (index === 0) continue;
-    const previous = layout.items[index - 1];
-    if (layout.width <= 900) assert.ok(item.top > previous.bottom);
-    else {
-      assert.equal(item.top, previous.top);
-      assert.ok(item.left > previous.right);
-    }
-  }
+  assert.ok(layout.example.bottom < layout.links.top);
+  if (layout.width > 900) assert.ok(layout.example.left > layout.heading.right);
+  else assert.ok(layout.heading.bottom < layout.example.top);
 }
-
 export function checkProduct(browser, origin, proofs, inspect) {
-  return test("Product tour, gallery and image viewer", async () => {
+  return test("Product examples, navigation and image viewer", async () => {
     for (const width of [1440, 1280, 1101, 1100, 768, 390, 320]) {
       const context = await browser.newContext({
         viewport: { width, height: 900 },
@@ -130,59 +74,37 @@ export function checkProduct(browser, origin, proofs, inspect) {
         );
         assert.equal(await page.locator(".screen-viewer").count(), 1);
         assert.equal(await page.locator("#platform-waitlist").count(), 0);
-        assert.ok(
-          await page.evaluate(
-            () =>
-              document.querySelector(".plugin-aside").getBoundingClientRect()
-                .top >=
-              document.querySelector(".plugin-screen").getBoundingClientRect()
-                .bottom,
-          ),
-        );
         await page.screenshot({
           path: join(proofs, `product-${width}.png`),
           fullPage: true,
         });
-        await page.locator(".workstyle-example").screenshot({
-          path: join(proofs, `product-example-${width}.png`),
-        });
-
-        const tabs = page.getByRole("tab");
-        assert.equal(await tabs.count(), 3);
-        await tabs.first().focus();
-        await page.keyboard.press("ArrowRight");
-        assert.equal(await tabs.nth(1).getAttribute("aria-selected"), "true");
-        assert.ok(await page.locator("#panel-documents").isVisible());
-        assert.ok(await page.locator("#panel-notes").isHidden());
-        await page.keyboard.press("End");
-        assert.equal(await tabs.last().getAttribute("aria-selected"), "true");
-        await page.keyboard.press("ArrowRight");
-        assert.equal(await tabs.first().getAttribute("aria-selected"), "true");
-        await page.keyboard.press("ArrowLeft");
-        assert.equal(await tabs.last().getAttribute("aria-selected"), "true");
-        await page.keyboard.press("Home");
-        await page.keyboard.press("ArrowRight");
-        await inspect(page, `product/documents-${width}`);
-        const opener = page.locator("#panel-documents a");
-        await opener.focus();
-        await page.keyboard.press("Enter");
-        assert.ok(await page.getByRole("dialog").isVisible());
-        assert.ok(
-          (
-            await page.locator(".viewer-canvas img").getAttribute("src")
-          ).endsWith("/documents.webp"),
-        );
-        await page.keyboard.press("Escape");
-        await page.waitForFunction(
-          () => document.documentElement.style.overflow === "",
-        );
-        assert.ok(
-          await opener.evaluate(
-            (element) => element === document.activeElement,
-          ),
-        );
-
-        for (const id of ["plugins", "space", "choices"]) {
+        for (const [selector, actualWidth] of [
+          ["#delivery", 684],
+          ["#briefing", 700],
+          ["#dashboard", 590],
+        ]) {
+          const opener = page.locator(selector + " a[data-viewer]");
+          await opener.press("Enter");
+          const dialog = page.getByRole("dialog");
+          assert.ok(await dialog.isVisible());
+          assert.equal(
+            await dialog.locator("img").getAttribute("src"),
+            origin + (await opener.getAttribute("href")),
+          );
+          await page.locator(".viewer-zoom").click();
+          assert.equal(
+            await dialog.locator("img").evaluate((img) => img.width),
+            actualWidth,
+          );
+          await page.keyboard.press("Escape");
+          await page.waitForFunction(
+            () => document.documentElement.style.overflow === "",
+          );
+          assert.ok(
+            await opener.evaluate((link) => link === document.activeElement),
+          );
+        }
+        for (const id of ["delivery", "briefing", "dashboard"]) {
           const chapter = page.locator(`.product-contents a[href="#${id}"]`);
           await chapter.focus();
           await page.keyboard.press("Enter");
@@ -216,7 +138,7 @@ export function checkProduct(browser, origin, proofs, inspect) {
           1,
         );
         await page.goBack();
-        await page.waitForURL(`${origin}/product.html#choices`);
+        await page.waitForURL(`${origin}/product.html#dashboard`);
         await page.locator(".header .wordmark").click();
         await page.waitForURL(`${origin}/`);
         if (width <= 900) await page.locator(".mobile-menu summary").click();
@@ -254,12 +176,9 @@ export function checkProduct(browser, origin, proofs, inspect) {
         await page.goto(`${origin}/product.html`);
         await inspect(page, `product/no-js-${width}`);
         await inspectIntroduction(page);
-        assert.ok(await page.locator(".screen-tabs").isHidden());
-        assert.equal(await page.locator(".screen-panel").count(), 3);
-        for (const panel of await page.locator(".screen-panel").all())
-          assert.ok(await panel.isVisible());
-        await page.locator('.product-contents a[href="#choices"]').click();
-        await page.waitForURL(`${origin}/product.html#choices`);
+        assert.equal(await page.locator("a[data-viewer]:visible").count(), 3);
+        await page.locator('.product-contents a[href="#briefing"]').click();
+        await page.waitForURL(`${origin}/product.html#briefing`);
         await page.locator(".ending .button").click();
         await page.waitForURL(`${origin}/#download`);
       } finally {
@@ -289,8 +208,8 @@ export function checkProduct(browser, origin, proofs, inspect) {
           page,
           `product/compact-${viewport.width}x${viewport.height}`,
         );
-        await inspectIntroduction(page, { fitBenefits: false });
-        for (const link of await page.locator(".product-benefits a").all()) {
+        await inspectIntroduction(page);
+        for (const link of await page.locator(".product-contents a").all()) {
           await link.focus();
           await page.keyboard.press(`${linkTabModifier}Tab`);
           await page.keyboard.press(`${linkTabModifier}Shift+Tab`);
@@ -303,10 +222,10 @@ export function checkProduct(browser, origin, proofs, inspect) {
           );
         }
         await page
-          .locator('.product-contents a[href="#plugins"]')
+          .locator('.product-contents a[href="#delivery"]')
           .press("Enter");
-        await page.waitForURL(`${origin}/product.html#plugins`);
-        await page.locator(".workstyle-example").screenshot({
+        await page.waitForURL(`${origin}/product.html#delivery`);
+        await page.locator(".product-example").screenshot({
           path: join(
             proofs,
             `product-example-${viewport.width}x${viewport.height}.png`,
@@ -326,43 +245,30 @@ export function checkProduct(browser, origin, proofs, inspect) {
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(`${origin}/product.html`);
       await inspectIntroduction(page);
-      await page.goto(`${origin}/product.html#plugins`);
-      await page
-        .locator(".plugin-stage")
-        .evaluate((element) =>
-          element.scrollIntoView({ block: "center", behavior: "instant" }),
-        );
+      await page.locator(".ending-art").scrollIntoViewIfNeeded();
       await page.waitForFunction(() =>
         document
-          .querySelector(".plugins")
+          .querySelector(".ending")
           .getAnimations({ subtree: true })
-          .some((animation) => animation.playState === "running"),
+          .some((a) => a.playState === "running"),
       );
       await page.emulateMedia({ reducedMotion: "reduce" });
-      await page.waitForFunction(
-        () =>
-          !document
-            .getAnimations()
-            .some((animation) => animation.playState === "running"),
-      );
-      await page.screenshot({
-        path: join(proofs, "product-plugins-still.png"),
-      });
+      await page.waitForFunction(() => document.getAnimations().length === 0);
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await page.locator(".product-intro").scrollIntoViewIfNeeded();
-      await page.locator(".plugin-stage").scrollIntoViewIfNeeded();
+      await page.locator(".ending-art").scrollIntoViewIfNeeded();
       await page.waitForTimeout(200);
       assert.equal(
         await page.evaluate(
           () =>
-            document.querySelector(".plugins").getAnimations({ subtree: true })
+            document.querySelector(".ending").getAnimations({ subtree: true })
               .length,
         ),
         0,
       );
       await page.reload();
       await page.waitForFunction(() =>
-        document.querySelector(".plugin-bend svg"),
+        document.querySelector(".ending-bend svg"),
       );
       await inspect(page, "product/reload");
       assert.deepEqual(errors, []);
@@ -381,9 +287,8 @@ export function checkProduct(browser, origin, proofs, inspect) {
       await page.goto(`${origin}/product.html`);
       await inspect(page, "product/no-observer");
       await inspectIntroduction(page);
-      assert.equal(await page.getByRole("tab").count(), 3);
-      await page.getByRole("tab").last().click();
-      assert.ok(await page.locator("#panel-workspace").isVisible());
+      await page.locator('.product-contents a[href="#dashboard"]').click();
+      await page.waitForURL(origin + "/product.html#dashboard");
       assert.equal(
         await page.evaluate(() => document.getAnimations().length),
         0,
@@ -392,7 +297,7 @@ export function checkProduct(browser, origin, proofs, inspect) {
       await fallback.close();
     }
     console.log(
-      "Product browser checks passed: introduction, navigation, gallery, image viewer, motion, no-JS and observer fallback.",
+      "Product browser checks passed: introduction, navigation, examples, image viewer, motion, no-JS and observer fallback.",
     );
   });
 }
