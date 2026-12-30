@@ -798,10 +798,19 @@ test("release creation requests another Mac only after a confirmed allocation fa
   const create = job(workflow, "create");
   const gate = job(workflow, "create-runner-check");
   const retry = job(workflow, "create-retry");
-  assert.match(gate, /needs: create\n/);
+  assert.match(create, /checkout: \$\{\{ steps\.checkout\.outcome \}\}/);
   assert.match(
-    gate,
-    /!cancelled\(\) && github\.ref_protected && needs\.create\.result == 'cancelled' && needs\.create\.outputs\.release_id == ''/,
+    create,
+    /steps: &creator-steps\n +- uses: actions\/checkout@\w+\n +id: checkout/,
+  );
+  assert.match(gate, /needs: \[plan, required, hosting-ready, create\]/);
+  const condition = create.match(/^ {4}if: .+$/m)[0];
+  assert.equal(
+    gate.match(/^ {4}if: .+$/m)[0],
+    condition.replace(
+      "!cancelled()",
+      "always() && github.ref_protected && needs.create.outputs.checkout == '' && needs.create.outputs.release_id == ''",
+    ),
   );
   assert.match(gate, /attempt: \$\{\{ github\.run_attempt \}\}/);
   assert.match(gate, /actions: read\n +checks: read\n +contents: read/);
@@ -816,7 +825,6 @@ test("release creation requests another Mac only after a confirmed allocation fa
       .trim()
       .split(/,\s*/);
   assert.deepEqual(inputs(retry), ["create-runner-check", ...inputs(create)]);
-  const condition = create.match(/^ {4}if: .+$/m)[0];
   assert.equal(
     retry.match(/^ {4}if: .+$/m)[0],
     condition.replace(
