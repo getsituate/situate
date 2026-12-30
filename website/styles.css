@@ -281,7 +281,9 @@ h1 em path {
   position: relative;
   width: min(100%, 560px);
   justify-self: center;
-  --opening: 1;
+}
+.hero-reel {
+  display: none;
 }
 .hero-field {
   position: absolute;
@@ -295,12 +297,7 @@ h1 em path {
   width: 27%;
   right: 99%;
   bottom: 1%;
-  transform: rotate(-4deg) translateX(calc((1 - var(--opening)) * 30px));
-}
-.hero-bend svg {
-  display: block;
-  width: 100%;
-  height: auto;
+  transform: rotate(-4deg);
 }
 .hero-choices {
   display: grid;
@@ -1311,7 +1308,6 @@ h1 em path {
     right: -2%;
     bottom: calc(100% - 8px);
     width: 74px;
-    transform: rotate(-4deg) translateX(calc((1 - var(--opening)) * 8px));
   }
   .hero-field {
     right: -35%;

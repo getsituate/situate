@@ -39,6 +39,7 @@ import {
 } from "./components.mjs";
 import { renderLegalPage } from "./legal/render.mjs";
 import { renderMeetingDemo } from "./meeting-demo.mjs";
+import { renderHeroPreview } from "./hero.mjs";
 import { renderHikingDashboard } from "./hiking-dashboard.mjs";
 export { escapeHtml };
 
@@ -102,6 +103,7 @@ export function render(template, messages, { pathname = "/" } = {}) {
     if (key === "site.repositoryUrl") return escapeHtml(repositoryUrl);
     if (key === "site.canonicalUrl") return canonicalUrl(pathname);
     if (key === "site.viewer") return renderViewer(messages);
+    if (key === "site.heroPreview") return renderHeroPreview(text);
     if (key === "site.meetingDemo") return renderMeetingDemo(text);
     if (key === "site.hikingDashboard") return renderHikingDashboard(text);
     return text(key);
@@ -167,6 +169,8 @@ function location(pathname, parts) {
   if (
     [
       "/styles.css",
+      "/hero.css",
+      "/hero.js",
       "/meeting-demo.css",
       "/meeting-demo.js",
       "/plugin-examples.css",
@@ -561,6 +565,8 @@ async function renderBuild(destination, analyticsToken) {
   for (const file of [
     ...sitePages,
     "styles.css",
+    "hero.css",
+    "hero.js",
     "meeting-demo.css",
     "meeting-demo.js",
     "plugin-examples.css",

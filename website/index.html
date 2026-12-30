@@ -13,6 +13,7 @@
     />
     <link rel="stylesheet" href="/design/brand/tokens.css" />
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="/hero.css" />
     <link rel="stylesheet" href="/meeting-demo.css" />
     <link rel="stylesheet" href="/plugin-examples.css" />
     <link rel="stylesheet" href="/travel-story.css" />
@@ -21,6 +22,7 @@
     <script src="/design/brand/bend/performance.js" defer></script>
     <script src="/navigation.js" defer></script>
     <script src="./script.js" defer></script>
+    <script src="/hero.js" defer></script>
     <script src="/meeting-demo.js" defer></script>
     <script src="/briefing.js" defer></script>
     <script src="/travel-story.js" defer></script>
@@ -57,7 +59,7 @@
               <a href="#questions">{{hero.fact.ai}}</a>
             </p>
           </div>
-          <figure class="hero-stage" data-motion-scene>
+          <figure class="hero-stage">
             <img
               class="hero-field"
               src="/design/brand/assets/background-offset-discs.svg"
@@ -65,37 +67,40 @@
               height="370"
               alt=""
             />
-            <div class="hero-bend" data-bend-rig="hero" aria-hidden="true">
-              <img
-                src="/design/brand/bend/svg/wave-welcome.svg"
-                width="320"
-                height="320"
-                alt=""
-              />
-            </div>
-            <a
-              class="screen-link"
-              data-viewer
-              data-title="{{trial.screen}}"
-              href="/media/projects.webp"
-            >
-              <picture>
-                <source
-                  media="(max-width: 520px), (min-width: 651px) and (max-width: 900px)"
-                  srcset="/media/projects-narrow.webp"
-                  width="876"
-                  height="1454"
-                />
+            {{site.heroPreview}}
+            <noscript>
+              <div class="hero-bend" aria-hidden="true">
                 <img
-                  src="/media/projects.webp"
-                  width="1440"
-                  height="1400"
-                  fetchpriority="high"
-                  alt="{{trial.alt}}"
+                  src="/design/brand/bend/svg/wave-welcome.svg"
+                  width="320"
+                  height="320"
+                  alt=""
                 />
-              </picture>
-              <span class="expand">{{screen.expand}} ↗</span>
-            </a>
+              </div>
+              <a
+                class="screen-link"
+                data-viewer
+                data-title="{{trial.screen}}"
+                href="/media/projects.webp"
+              >
+                <picture>
+                  <source
+                    media="(max-width: 520px), (min-width: 651px) and (max-width: 900px)"
+                    srcset="/media/projects-narrow.webp"
+                    width="876"
+                    height="1454"
+                  />
+                  <img
+                    src="/media/projects.webp"
+                    width="1440"
+                    height="1400"
+                    fetchpriority="high"
+                    alt="{{trial.alt}}"
+                  />
+                </picture>
+                <span class="expand">{{screen.expand}} ↗</span>
+              </a>
+            </noscript>
           </figure>
         </div>
         <dl class="hero-choices wrap">

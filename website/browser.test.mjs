@@ -95,7 +95,115 @@ test("Website layout, navigation and interactions", async () => {
     await page.waitForURL(origin + "/");
   }
 
-  async function inspectHero(page) {
+  async function inspectAgenda(page) {
+    const reel = page.locator(".hero-reel");
+    assert.ok(
+      await reel
+        .getByRole("img", { name: /one click shows four meetings/ })
+        .isVisible(),
+    );
+    assert.ok(await reel.locator(".reel-controls").isHidden());
+    assert.ok(await reel.locator(".reel-board").isVisible());
+    assert.deepEqual(await reel.locator("time").allTextContents(), [
+      "09:00",
+      "11:00",
+      "14:30",
+      "16:00",
+    ]);
+    assert.match(
+      await reel.locator(".day-list").innerText(),
+      /Maya Chen · Daniel Brooks[\s\S]*Alex Reed[\s\S]*Sarah Miller[\s\S]*James Wilson/,
+    );
+    const fits = await reel.evaluate((el) => {
+      const area = el.querySelector(".reel-window").getBoundingClientRect();
+      return [...el.querySelectorAll(".day-event")].every((event) => {
+        const card = event.getBoundingClientRect();
+        return (
+          card.bottom <= area.bottom &&
+          card.right <= area.right &&
+          event.scrollWidth <= event.clientWidth + 1
+        );
+      });
+    });
+    assert.ok(fits, "All four meetings fit the window");
+    checks++;
+  }
+
+  async function checkHeroPlayback(page, mobile = false) {
+    await page.clock.install();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+    await page.goto(origin + "/");
+    const reel = page.locator(".hero-reel");
+    const stage = page.locator(".hero-stage");
+    const button = (name) => reel.getByRole("button", { name });
+    const opacity = (selector) =>
+      reel
+        .locator(selector)
+        .evaluate((el) => Number(getComputedStyle(el).opacity));
+    const advance = (ms) => page.clock.runFor(ms);
+    await button("Pause animation").waitFor();
+    if (mobile) {
+      const draft = reel.locator(".reel-chat .reel-typed");
+      const first = await draft.textContent();
+      await advance(5000);
+      assert.equal(await draft.textContent(), first);
+      await stage.scrollIntoViewIfNeeded();
+    }
+    await button("Pause animation").hover();
+    const before = await stage.boundingBox();
+    await advance(2500);
+    assert.equal(await opacity(".reel-response div:last-child"), 1);
+    assert.equal(await opacity(".reel-today"), 0);
+    await button("Pause animation").press("Space");
+    const resume = button("Resume animation");
+    const pose = await reel.locator(".reel-actor").innerHTML();
+    await advance(5000);
+    assert.equal(await reel.locator(".reel-actor").innerHTML(), pose);
+    await resume.press("Enter");
+    await advance(2100);
+    assert.ok(await reel.locator(".reel-thinker").isVisible());
+    assert.equal(await opacity(".reel-again"), 1);
+    await advance(1800);
+    assert.equal(await opacity(".reel-sketch"), 1);
+    await advance(1800);
+    const request = await reel.locator(".reel-build .reel-typed").textContent();
+    assert.match(request, /^Build me/);
+    assert.doesNotMatch(request, /left off\./);
+    await advance(3300);
+    assert.equal(await opacity(".reel-work > div:last-child"), 1);
+    assert.equal(await opacity(".reel-today"), 1);
+    assert.ok((await opacity(".reel-today .reel-spark")) > 0.5);
+    const today = await reel.locator(".reel-today").boundingBox();
+    const files = await reel.locator(".reel-side > div").first().boundingBox();
+    assert.ok(files.y < today.y && today.width > before.width * 0.45);
+    if (mobile) {
+      await button("Skip to the agenda").press("Enter");
+      assert.ok(await reel.locator(".reel-scene:focus").count());
+    } else {
+      await advance(1300);
+      assert.equal(await opacity(".reel-morning"), 1);
+      await advance(1420);
+      const cursor = await reel.locator(".reel-cursor").boundingBox();
+      assert.equal(await opacity(".reel-cursor"), 1);
+      assert.ok(
+        cursor.x > today.x &&
+          cursor.x < today.x + today.width &&
+          cursor.y > today.y &&
+          cursor.y < today.y + today.height,
+      );
+      await advance(2100);
+    }
+    await inspectAgenda(page);
+    assert.deepEqual(await stage.boundingBox(), before);
+    await advance(20000);
+    assert.ok(await reel.locator(".reel-chat").isHidden());
+    assert.ok(
+      await page.locator(".meeting-demo [data-screen=chat]").isVisible(),
+    );
+    checks++;
+  }
+
+  async function inspectHero(page, noScript = false) {
     assert.match(
       await page.locator(".hero-product").innerText(),
       /assistant can build tools/,
@@ -127,20 +235,27 @@ test("Website layout, navigation and interactions", async () => {
       await page.locator(".hero-stage figcaption, .hero .replay").count(),
       0,
     );
-    const screenshot = page.locator(".hero-stage picture img");
-    assert.ok(await screenshot.isVisible());
     const { width, height } = page.viewportSize();
-    assert.ok((await screenshot.boundingBox()).y < height);
-    const path = await screenshot.evaluate(async (img) => {
-      await img.decode();
-      return new URL(img.currentSrc).pathname;
-    });
-    assert.equal(
-      path,
-      width <= 520 || (width > 650 && width <= 900)
-        ? "/media/projects-narrow.webp"
-        : "/media/projects.webp",
-    );
+    const reel = page.locator(".hero-reel");
+    if (noScript) {
+      assert.ok(await reel.isHidden());
+      const screenshot = page.locator(".hero-stage picture img");
+      assert.ok(await screenshot.isVisible());
+      assert.ok((await screenshot.boundingBox()).y < height);
+      const path = await screenshot.evaluate(async (img) => {
+        await img.decode();
+        return new URL(img.currentSrc).pathname;
+      });
+      assert.equal(
+        path,
+        width <= 520 || (width > 650 && width <= 900)
+          ? "/media/projects-narrow.webp"
+          : "/media/projects.webp",
+      );
+    } else {
+      await inspectAgenda(page);
+      assert.ok((await reel.boundingBox()).y < height);
+    }
     assert.equal(
       await page.locator(".overview-link").getAttribute("href"),
       "/principles.html",
@@ -1185,22 +1300,9 @@ test("Website layout, navigation and interactions", async () => {
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      await page.goto(`${origin}/`);
+      await checkHeroPlayback(page);
       await inspectMotion(page);
-      await page.screenshot({ path: join(proofs, `landing-opening.png`) });
-      await page.waitForTimeout(4800);
-      assert.equal(
-        await page.evaluate(
-          () =>
-            document
-              .getAnimations()
-              .filter((animation) => animation.playState === "running").length,
-        ),
-        0,
-      );
-      await page.screenshot({ path: join(proofs, `landing-settled.png`) });
-      await page.clock.install();
-      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+      await page.screenshot({ path: join(proofs, "landing-settled.png") });
       await checkMeetingChats(page);
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await page.locator("html.motion-still").waitFor({ state: "detached" });
@@ -1208,6 +1310,13 @@ test("Website layout, navigation and interactions", async () => {
       assert.deepEqual(errors, [], "landing");
       await context.close();
       checks += 1;
+    }
+    {
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 780 },
+      });
+      await checkHeroPlayback(await context.newPage(), true);
+      await context.close();
     }
     {
       const context = await browser.newContext({
@@ -1219,16 +1328,12 @@ test("Website layout, navigation and interactions", async () => {
       for (let cycle = 0; cycle < 2; cycle += 1) {
         await page.emulateMedia({ reducedMotion: "reduce" });
         await page.locator("html.motion-still").waitFor();
-        assert.equal(
-          await page
-            .locator(".hero-stage")
-            .evaluate((element) => element.style.getPropertyValue("--opening")),
-          "1.0000",
-        );
+        await inspectAgenda(page);
         assert.ok(await page.locator("html.motion-still").count());
         await page.emulateMedia({ reducedMotion: "no-preference" });
         await page.locator("html.motion-still").waitFor({ state: "detached" });
         assert.equal(await page.locator("html.motion-still").count(), 0);
+        await inspectAgenda(page);
       }
       await context.close();
       checks += 1;
@@ -1278,13 +1383,13 @@ test("Website layout, navigation and interactions", async () => {
       await checkAccountantReply(page, width);
       if (width === 1440 || width === 390)
         await checkScrollingReply(page, width);
-      const opener = page.locator(".hero-stage a[data-viewer]");
+      const opener = page.locator('#story .story-row a[data-open="Chat"]');
       await opener.click();
       const dialog = page.getByRole("dialog");
       assert.ok(await dialog.isVisible());
       assert.match(
         await dialog.locator("h2").innerText(),
-        /Scripted example, including timing/,
+        /Your conversation with Situate/,
       );
       assert.equal(
         await dialog.locator("img").getAttribute("src"),
@@ -1435,7 +1540,7 @@ test("Website layout, navigation and interactions", async () => {
       await page.goto(`${origin}/`);
       await inspect(page, `no-js/landing`);
       await inspectMotion(page);
-      await inspectHero(page);
+      await inspectHero(page, true);
       await followSourceLink(page);
       await page.locator(".mobile-menu summary").focus();
       await page.keyboard.press("Space");

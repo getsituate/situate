@@ -1,6 +1,6 @@
 import { icons } from "../client/packages/ui/src/icons.ts";
 
-const meetings = [
+export const meetings = [
   {
     id: "launch",
     folder: "website",
@@ -12,7 +12,7 @@ const meetings = [
   { id: "coffee", folder: "book", time: "16:00", guests: ["james"] },
 ];
 
-function icon(name) {
+export function icon(name) {
   return `<svg class="situate-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
 }
 

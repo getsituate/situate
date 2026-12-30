@@ -40,6 +40,7 @@ import { renderLegalPage } from "./legal/render.mjs";
 async function copyWebsiteBuilder(directory) {
   for (const file of [
     "site.mjs",
+    "hero.mjs",
     "meeting-demo.mjs",
     "hiking-dashboard.mjs",
     "../client/packages/ui/src/icons.ts",
@@ -221,6 +222,7 @@ test("preview serves the landing page at the root and only public assets", async
     "/website/site.mjs",
     "/messages.en.json",
     "/components.mjs",
+    "/hero.mjs",
     "/meeting-demo.mjs",
     "/hiking-dashboard.mjs",
     "/client/packages/ui/src/icons.ts",
@@ -241,6 +243,8 @@ test("preview serves the landing page at the root and only public assets", async
   const analytics = await fetch(`${origin}/analytics-config.js`);
   assert.equal(await analytics.text(), analyticsConfiguration(""));
   for (const asset of [
+    "hero.js",
+    "hero.css",
     "meeting-demo.js",
     "meeting-demo.css",
     "plugin-examples.css",
@@ -837,7 +841,7 @@ test("platform artwork preserves its sources and exposes attribution", async () 
   );
 });
 
-test("landing pairs the customizable agent with a native project check-in", async () => {
+test("landing turns a morning question into a reusable agenda before the plugin demo", async () => {
   const messages = JSON.parse(
     await readFile(new URL("./messages.en.json", import.meta.url), "utf8"),
   );
@@ -861,8 +865,20 @@ test("landing pairs the customizable agent with a native project check-in", asyn
   );
   assert.match(hero, /Optional sync is end-to-end encrypted/);
   assert.match(hero, /coding assistant/);
-  assert.match(hero, /src="\/media\/projects\.webp"/);
-  assert.match(hero, /data-title="[^"]*Scripted example, including timing"/);
+  assert.match(hero, /Who am I meeting today[\s\S]*Thursday, June 11/);
+  assert.match(hero, /Build me a daily agenda[\s\S]*where we left off/);
+  assert.match(
+    hero,
+    /I ask this every morning[\s\S]*Why not build a view for it/,
+  );
+  assert.match(hero, /The next morning\./);
+  assert.match(hero, /Files[\s\S]*Today[\s\S]*Friday, June 12/);
+  const fallback = hero.match(/<noscript>([\s\S]*?)<\/noscript>/)[1];
+  assert.match(fallback, /src="\/media\/projects\.webp"/);
+  assert.match(
+    fallback,
+    /data-title="[^"]*Scripted example, including timing"/,
+  );
   assert.doesNotMatch(
     hero,
     /accountant|Usage fees may apply|pilot|internal iOS beta|macOS and Windows|Replay opening|<figcaption>/,
@@ -887,6 +903,16 @@ test("landing pairs the customizable agent with a native project check-in", asyn
     /sample data|simulated|scripted|limit access|no sign-in|\bdownload="/i,
   );
   assert.match(stage, /Studio — Situate/);
+  const appointments = [
+    ...hero.matchAll(
+      /<time>(\d\d:\d\d)<\/time>\s*<div>\s*<strong>([^<]+)<\/strong>\s*<span>([^<]+)<\/span>/g,
+    ),
+  ];
+  assert.equal(appointments.length, 4);
+  for (const [, time, title, guests] of appointments) {
+    for (const value of [time, title, ...guests.split(" · ")])
+      assert.ok(stage.includes(value), value);
+  }
   assert.match(trial, /href="\/guides\/connect-your-calendar.html"/);
   assert.doesNotMatch(
     trial,
@@ -1364,6 +1390,8 @@ test("built preview serves the generated files and excludes sources and escaping
     "product.css",
     "principles.html",
     "principles.css",
+    "hero.js",
+    "hero.css",
     "meeting-demo.css",
     "meeting-demo.js",
     "plugin-examples.css",

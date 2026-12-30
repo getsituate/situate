@@ -2,7 +2,6 @@
   const root = document.documentElement;
   const preference = matchMedia("(prefers-reduced-motion: reduce)");
   let reduced = preference.matches;
-  const hero = document.querySelector(".hero-stage");
   const scenes = [...document.querySelectorAll("[data-motion-scene]")];
   const visible = new Set();
   const played = new Set();
@@ -17,8 +16,6 @@
   let lastTime = 0;
   let dirty = true;
   let viewerOpen = false;
-  const greetingDuration = 4500;
-  let heroElapsed = reduced ? greetingDuration : 0;
   const canMove = () => !reduced && !document.hidden && !viewerOpen;
 
   for (const host of document.querySelectorAll("[data-bend-rig]")) {
@@ -40,25 +37,6 @@
     } catch {
       host.innerHTML = fallback;
     }
-  }
-
-  function setHeroPose() {
-    if (!hero) return;
-    const t = heroElapsed / 1000;
-    hero.style.setProperty("--opening", smooth(t / 2.4).toFixed(4));
-    const greeting = smooth((t - 0.25) / 0.55) * (1 - smooth((t - 1.9) / 0.8));
-    const presentation =
-      smooth((t - 2.4) / 0.7) * (1 - 0.72 * smooth((t - 3.5) / 1));
-    rigs.get("hero")?.rig.set({
-      wave: greeting * 0.8,
-      wavePhase: t * 6,
-      present: presentation,
-      gazeX: -0.8 * smooth((t - 1.9) / 0.6),
-      gazeY: -0.25 * smooth((t - 1.9) / 0.6),
-      blink: Math.max(0, 1 - Math.abs(t - 3.25) / 0.13),
-      lean: -2 * presentation,
-      bob: -2 * Math.sin(Math.PI * clamp(t / 2.4)),
-    });
   }
 
   function syncMotion() {
@@ -129,14 +107,8 @@
     }
     if (canMove()) {
       for (const scene of visible) enter(scene);
-      if (visible.has(hero) && heroElapsed < greetingDuration) {
-        heroElapsed = Math.min(greetingDuration, heroElapsed + delta);
-        setHeroPose();
-        running = heroElapsed < greetingDuration;
-      }
-      for (const [name, actor] of rigs) {
+      for (const actor of rigs.values()) {
         if (
-          name === "hero" ||
           !actor.started ||
           actor.elapsed >= 2400 ||
           !visible.has(actor.scene)
@@ -160,16 +132,13 @@
   preference.addEventListener("change", (event) => {
     reduced = event.matches;
     if (reduced) {
-      heroElapsed = greetingDuration;
       for (const animation of animations) animation.cancel();
       animations.clear();
-      for (const [name, actor] of rigs) {
-        if (name === "hero") continue;
+      for (const actor of rigs.values()) {
         actor.elapsed = 2400;
         actor.rig.reset();
       }
       for (const scene of visible) played.add(scene);
-      setHeroPose();
     }
     syncMotion();
   });
@@ -209,9 +178,6 @@
       focalScenes.set(focal, scene);
       observer.observe(focal);
     });
-  } else {
-    heroElapsed = greetingDuration;
-    setHeroPose();
   }
 
   const viewer = document.querySelector(".screen-viewer");
@@ -283,6 +249,5 @@
     canvas.scrollTo(0, 0);
   });
 
-  setHeroPose();
   syncMotion();
 })();
