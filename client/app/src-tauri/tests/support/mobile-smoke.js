@@ -871,6 +871,11 @@
         readback.value === "Synthetic iOS Worker effect\n",
       "worker-restart",
     );
+    stage = "worker-platform-probe";
+    assert(
+      !document.querySelector(".device-setup[open]"),
+      "plugin-setup-obscures-workspace",
+    );
     if (info.duo) {
       await progress("duo-split");
       await showConversation(retained.record.title);

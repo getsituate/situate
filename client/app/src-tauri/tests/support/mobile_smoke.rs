@@ -634,6 +634,8 @@ pub(crate) async fn mobile_smoke_prepare(
                         return Err("Native iOS skill fixture was not saved".into());
                     }
                 }
+                // The inactive probe must not open a setup dialog over the workspace on relaunch.
+                situate_core::plugins::device_setup::defer(&root, &sources::snapshot(&root, probe)?)?;
                 sources::create(&root, PLUGIN)?;
                 for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["recordRun","readEffect","signIn","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
                     match sources::write(&root, PLUGIN, path, &text, None)? {
