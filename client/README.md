@@ -639,7 +639,7 @@ Leave each automation gate unset or `false` until protected `main`, scoped host 
 
 Create a Slack incoming webhook for each destination channel. In GitHub, add the webhook URLs under **Settings → Secrets and variables → Actions → Repository secrets**:
 
-- `SLACK_FAILURE_WEBHOOK_URL`: Sends a message when a workflow listed in [the failure notifier](../.github/workflows/notify-slack.yml) fails on `main`. Add new workflow names to this list. Pull request runs, merge queue runs, and cancellations do not send messages.
+- `SLACK_FAILURE_WEBHOOK_URL`: Sends a message when a workflow listed in [the failure notifier](../.github/workflows/notify-slack.yml) fails on `main`. Add new workflow names to this list. Pull request runs, merge queue runs, and cancellations do not send messages. If GitHub cannot assign the first release Mac, the notifier suppresses the alert only when the replacement succeeds, publication is confirmed and no other job fails or is cancelled.
 - `SLACK_RELEASE_WEBHOOK_URL`: Sends the GitHub release notes after `Publish macOS` successfully promotes the release.
 
 Leave either secret unset to disable its notifications. Delivery errors appear as warnings in the notification job and do not change the publication result.

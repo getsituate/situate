@@ -1193,7 +1193,10 @@ test("Slack notifications skip message composition and delivery without a webhoo
     notifier,
     /id: message\s+if: steps\.webhook\.outputs\.configured == 'true'/,
   );
-  assert.match(notifier, /id: post\s+if: steps\.message\.outcome == 'success'/);
+  assert.match(
+    notifier,
+    /id: post\s+if: steps\.message\.outcome == 'success' && steps\.message\.outputs\.recovered != 'true'/,
+  );
 });
 
 test("Slack identifies failed workflows and macOS runner shortages", (t) => {
@@ -1256,7 +1259,32 @@ test("Slack identifies failed workflows and macOS runner shortages", (t) => {
       },
     ],
   }));
+  const published = [
+    creator,
+    { name: "create-runner-check", conclusion: "success" },
+    { ...retry, runner_id: 7, conclusion: "success" },
+    { name: "publish", conclusion: "success" },
+    { name: "notify-release / send", conclusion: "success" },
+    { name: "docker-integration", conclusion: "skipped" },
+  ];
   const cases = [
+    { jobs: published, recovered: true },
+    { jobs: [...published, failed], expected: "failed on main" },
+    {
+      jobs: [{ ...creator, runner_id: 7 }, ...published.slice(1)],
+      expected: "failed on main",
+    },
+    {
+      jobs: published,
+      total: published.length + 1,
+      expected: "failed on main",
+    },
+    { jobs: published, workflow: "Publish macOS", expected: "failed on main" },
+    ...published.slice(0, 5).map((missing) => ({
+      jobs: published.filter((job) => job !== missing),
+      annotations: null,
+      expected: "failed on main",
+    })),
     {
       jobs: [creator, ...windows],
       heading: "Release macOS: GitHub runner unavailable",
@@ -1333,6 +1361,8 @@ test("Slack identifies failed workflows and macOS runner shortages", (t) => {
   ];
   for (const {
     jobs,
+    total = jobs?.length,
+    recovered = false,
     annotations = [[], [annotation]],
     workflow = "Release macOS",
     runTitle = "",
@@ -1341,7 +1371,11 @@ test("Slack identifies failed workflows and macOS runner shortages", (t) => {
     expected,
   } of cases) {
     const request = join(root, "jobs-requested");
+    const output = join(root, "github-output");
+    const message = join(root, "slack-message.json");
     rmSync(request, { force: true });
+    rmSync(message, { force: true });
+    writeFileSync(output, "");
     const result = spawnSync(
       "bash",
       ["-eo", "pipefail", "-c", `${gh}\n${script}`],
@@ -1357,16 +1391,29 @@ test("Slack identifies failed workflows and macOS runner shortages", (t) => {
           RUNNER_TEMP: root,
           GITHUB_REPOSITORY: "example/app",
           GITHUB_SERVER_URL: "https://github.com",
-          JOBS: (jobs && JSON.stringify([{ jobs: [] }, { jobs }])) || "",
+          GITHUB_OUTPUT: output,
+          JOBS:
+            (jobs &&
+              JSON.stringify([
+                { total_count: total, jobs: jobs.slice(0, 1) },
+                { total_count: total, jobs: jobs.slice(1) },
+              ])) ||
+            "",
           ANNOTATIONS: (annotations && JSON.stringify(annotations)) || "",
         },
       },
     );
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
-    const payload = JSON.parse(
-      readFileSync(join(root, "slack-message.json"), "utf8"),
+    assert.equal(
+      readFileSync(output, "utf8"),
+      recovered ? "recovered=true\n" : "",
     );
+    if (recovered) {
+      assert.equal(existsSync(message), false);
+      continue;
+    }
+    const payload = JSON.parse(readFileSync(message, "utf8"));
     assert.equal(payload.blocks[0].text.text, heading);
     assert.equal(payload.blocks[1].text.text, context);
     assert.ok(payload.text.startsWith(`${heading}\n${context}`), payload.text);
