@@ -338,7 +338,7 @@ async function developPlugin(
       { isCurrent: current },
     );
     if (!current()) return;
-    if (!opened && assignment) throw new Error("native.ai.chat.openFailed");
+    if (!opened && assignment) throw new Error("chat.developmentUnavailable");
     if (!opened) return;
     if (
       chat &&

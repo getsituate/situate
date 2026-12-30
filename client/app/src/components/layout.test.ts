@@ -1012,6 +1012,51 @@ describe("workspace view host", () => {
     ).toBe(false);
   });
 
+  it("keeps the migration offer available when the draft cannot open", async () => {
+    vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", false);
+    const normal = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "mail_migration") return { kind: "removed" };
+      return normal(command, args);
+    });
+    const wrapper = await mountHost();
+    vi.spyOn(workspaceUi("garden").coordinator, "open").mockResolvedValueOnce(
+      false,
+    );
+    await hostButton(wrapper, "Adapt plugins in chat").trigger("click");
+    await settleViews();
+    expect(wrapper.get("dialog.error-dialog[open]").text()).toContain(
+      "The plugin draft could not be loaded",
+    );
+    expect(
+      hostButton(wrapper, "Adapt plugins in chat").attributes("disabled"),
+    ).toBeUndefined();
+    expect(wrapper.findComponent(ChatPane).exists()).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("mail_migration", {
+      scope: "garden",
+      dismiss: true,
+    });
+  });
+
+  it("reports an unreadable migration notice without opening a draft", async () => {
+    vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", false);
+    const normal = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "mail_migration")
+        throw new Error("native.plugins.stateInvalid");
+      return normal(command, args);
+    });
+    const wrapper = await mountHost();
+    expect(wrapper.get("dialog.error-dialog[open]").text()).toContain(
+      "The saved plugin status is invalid or unreadable",
+    );
+    expect(wrapper.findComponent(ChatPane).exists()).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("mail_migration", {
+      scope: "garden",
+      dismiss: true,
+    });
+  });
+
   it("still offers the migration chat if local credential cleanup fails", async () => {
     vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", false);
     const normal = vi.mocked(invoke).getMockImplementation()!;
