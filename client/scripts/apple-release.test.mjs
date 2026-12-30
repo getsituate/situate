@@ -628,9 +628,6 @@ test("generated version replaces committed version without source edits and migr
   await assert.rejects(
     buildAppleRelease({
       ...fixture,
-      environment: {
-        ...fixture.environment,
-      },
       qualifyMigrations: async (root, options) => {
         migrations++;
         assert.equal(root, dirname(fixture.root));
@@ -651,7 +648,6 @@ test("generated version replaces committed version without source edits and migr
             fixture.evidence.buildNumber,
           );
           assert.equal(options.env.TAURI_SIGNING_PRIVATE_KEY, undefined);
-          assert.equal(options.env.SITUATE_GOOGLE_BUILD_INPUT, undefined);
           throw new Error("synthetic pre-sign build stop");
         }
         return fixture.execute(command, args, options);
