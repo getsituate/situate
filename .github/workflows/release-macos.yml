@@ -385,6 +385,7 @@ jobs:
     environment: macos-release
     timeout-minutes: 360
     outputs: &creator-outputs
+      checkout: ${{ steps.checkout.outcome }}
       release_id: ${{ steps.attest_release.outcome == 'success' && steps.github_release.outputs.release_id || '' }}
     permissions: &creator-permissions
       actions: read
@@ -399,6 +400,7 @@ jobs:
       WEBSITE_DEPLOY_HOST: ${{ vars.WEBSITE_DEPLOY_HOST }}
     steps: &creator-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        id: checkout
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -561,8 +563,9 @@ jobs:
           retention-days: 7
 
   create-runner-check:
-    needs: create
-    if: ${{ !cancelled() && github.ref_protected && needs.create.result == 'cancelled' && needs.create.outputs.release_id == '' }}
+    needs: [plan, required, hosting-ready, create]
+    # If checkout never reported an outcome, verify runner assignment through the API rather than inferring it from the job result.
+    if: ${{ always() && github.ref_protected && needs.create.outputs.checkout == '' && needs.create.outputs.release_id == '' && needs.plan.outputs.enabled == 'true' && needs.required.result == 'success' && needs.hosting-ready.result == 'success' && needs.plan.outputs.app_impact == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
