@@ -257,6 +257,7 @@ defineExpose({ focusStatus: () => heading.value?.focus() });
   <SyncSignIn
     v-if="step === 'signIn'"
     setup
+    :choose="!transfer"
     @close="close"
     @continue="prepare"
   />

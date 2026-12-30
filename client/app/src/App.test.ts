@@ -463,6 +463,56 @@ it("reports a rejected window close without offering workspace opening actions",
   expect(wrapper.find(".app-shell").exists()).toBe(true);
 });
 
+it("keeps the original opening error and retry available when showing the folder fails", async () => {
+  const snapshotBefore = await snapshot();
+  const garden = snapshotBefore.known[0]!;
+  const entry = { ...snapshotBefore, mobile: false, current: null, open: [] };
+  vi.mocked(snapshot)
+    .mockResolvedValue(entry)
+    .mockResolvedValueOnce({
+      ...entry,
+      failures: [{ location: garden, message: "native.workspace.open.inUse" }],
+    });
+  vi.mocked(action)
+    .mockReset()
+    .mockRejectedValueOnce("native.workspace.open.showFolderFailed")
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(true);
+  const wrapper = mount(App, { attachTo: document.body });
+  await settleViews();
+  const dialog = wrapper.get("dialog.error-dialog[open]");
+  const click = async (label: string) => {
+    await dialog
+      .findAll("button")
+      .find((button) => button.text() === label)!
+      .trigger("click");
+    await settleViews();
+  };
+  expect(dialog.text()).toContain(garden.display);
+  await click("⟦workspace.showFolder⟧");
+  expect(action).toHaveBeenLastCalledWith(
+    "showFolder",
+    garden.id,
+    undefined,
+    undefined,
+  );
+  expect(dialog.text()).toContain("⟦native.workspace.open.inUse⟧");
+  expect(dialog.text()).toContain("⟦native.workspace.open.showFolderFailed⟧");
+  await click("⟦workspace.showFolder⟧");
+  expect(dialog.text()).not.toContain(
+    "⟦native.workspace.open.showFolderFailed⟧",
+  );
+  expect(dialog.text()).toContain("⟦native.workspace.open.inUse⟧");
+  await click("⟦navigation.retry⟧");
+  expect(action).toHaveBeenLastCalledWith(
+    "open",
+    garden.id,
+    undefined,
+    undefined,
+  );
+  expect(wrapper.find("dialog.error-dialog[open]").exists()).toBe(false);
+});
+
 it("distinguishes restoring workspace access from opening a workspace", async () => {
   const initial = await snapshot();
   const entry = { ...initial, current: null, open: [] };
@@ -549,10 +599,10 @@ it.each([false, true])(
     expect(action).toHaveBeenCalledTimes(2);
     dialog = openingDialog();
     expect(dialog.element.open).toBe(true);
-    expect(dialog.findAll("button")).toHaveLength(1);
-    await dialog.get("button").trigger("click");
-    await settleViews();
-    expect(document.activeElement).toBe(trigger.element);
+    expect(dialog.findAll("button").map((button) => button.text())).toEqual([
+      "⟦errorRecovery.dismiss⟧",
+      "⟦navigation.retry⟧",
+    ]);
     const garden = {
       id: "garden",
       name: "Garden",
@@ -565,7 +615,7 @@ it.each([false, true])(
       open: [garden],
       current: garden,
     });
-    await trigger.trigger("click");
+    await dialog.findAll("button")[1]!.trigger("click");
     await settleViews();
     expect(action).toHaveBeenLastCalledWith(
       "pick",

@@ -93,6 +93,48 @@ impl BindingStore {
         Ok(file)
     }
 
+    pub(in crate::sync_account::setup) fn switch_unconfirmed_account(
+        &self,
+        data: &Path,
+        workspace: &Path,
+        old: &Binding,
+        owner: ReservationOwner,
+        reservation: Id,
+    ) -> io::Result<Option<(Binding, File)>> {
+        let lease = self.lease(true)?;
+        if owner.service != self.service
+            || owner.identity == old.owner()?.identity
+            || reservation == [0; 32]
+            || directory_id(&open_dir(data)?)? != directory_id(&self.base)?
+        {
+            return Err(invalid());
+        }
+        if !matches!(old.origin, Origin::Creator { .. }) {
+            return Ok(None);
+        }
+        let journal = MutationJournal::open(data, old.id)?;
+        journal.with_preserved_state(|pending, completion, receipt| {
+            let phase = old.creator_phase(
+                data,
+                PinStore::try_load_preserved,
+                pending,
+                completion,
+                receipt,
+            )?;
+            if !matches!(phase, Phase::ShowKey(_)) {
+                return Ok(None);
+            }
+            if Source::read(workspace)? != self.source || self.load()?.as_ref() != Some(old) {
+                return Err(invalid());
+            }
+            let dir = self.directory(false)?;
+            let archive = format!("{}{}", self.retired_prefix(), old.id);
+            rename_noreplace(&dir, &self.file, &dir, &archive)?;
+            self.flush_current(&dir)?;
+            Ok(Some((self.create(owner, reservation)?, lease)))
+        })
+    }
+
     pub(in crate::sync_account::setup) fn use_local(
         &self,
         data: &Path,

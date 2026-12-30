@@ -392,7 +392,12 @@ fn binds_a_new_marker_once_and_refuses_its_replacement() {
     let root = tempdir().unwrap();
     let profile = tempdir().unwrap();
     let guard = ConversationDevice::prepare(root.path(), profile.path()).unwrap();
-    assert!(ConversationDevice::prepare(root.path(), profile.path()).is_err());
+    assert_eq!(
+        ConversationDevice::prepare(root.path(), profile.path())
+            .err()
+            .as_deref(),
+        Some("native.workspace.open.inUse")
+    );
     let marker = root.path().join(".situate");
     fs::create_dir(&marker).unwrap();
     let storage = open(&root);

@@ -44,6 +44,7 @@ export type Action =
   | "create"
   | "pick"
   | "open"
+  | "showFolder"
   | "remove"
   | "close"
   | "regrant"

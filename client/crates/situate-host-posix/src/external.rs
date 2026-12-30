@@ -8,6 +8,15 @@ use std::{
 pub struct Host;
 
 impl ExternalOpenHost for Host {
+    fn reveal(target: &std::path::Path) -> io::Result<()> {
+        Self::open(
+            target
+                .parent()
+                .ok_or(io::ErrorKind::InvalidInput)?
+                .as_os_str(),
+        )
+    }
+
     fn open(target: &OsStr) -> io::Result<()> {
         let status = Command::new("xdg-open")
             .arg(target)

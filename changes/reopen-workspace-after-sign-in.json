@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "id": "reopen-workspace-after-sign-in",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "reopen-workspace-after-sign-in",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Reopen a workspace after signing in to OpenAI",
+          "paragraphs": [
+            "After signing in to OpenAI, you could get a chat conflict message when reopening the workspace, even if it had no chats. You can now reopen it without restarting Situate.",
+            "If a workspace in your list won’t open, you can retry or show its folder in Finder from the error dialog."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "reopen-workspace-after-sign-in",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Arbeitsbereich nach der Anmeldung bei OpenAI wieder öffnen",
+          "paragraphs": [
+            "Nach der Anmeldung bei OpenAI konnte beim erneuten Öffnen eines Arbeitsbereichs eine Meldung über einen Chatkonflikt erscheinen, selbst wenn es noch keinen Chat gab. Jetzt kannst du den Arbeitsbereich ohne Neustart von Situate wieder öffnen.",
+            "Wenn sich ein Arbeitsbereich aus deiner Liste nicht öffnen lässt, kannst du es im Fehlerdialog erneut versuchen oder den Ordner im Finder anzeigen lassen."
+          ]
+        }
+      ]
+    }
+  }
+}

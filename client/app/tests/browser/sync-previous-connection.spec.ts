@@ -281,6 +281,7 @@ test("a replacement folder requires its own confirmed local choice before a new 
     },
   ]);
   await button(page, "Set up synchronization again").click();
+  await button(page, email).click();
   const key = page.getByRole("dialog", { name: "Save a recovery key" });
   await expect(key.getByText(`Local folder: ${garden.display}`)).toBeVisible();
   await expect(
