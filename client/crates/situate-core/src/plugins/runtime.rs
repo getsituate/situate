@@ -1265,33 +1265,26 @@ fn profile_state(root: &Path, activation: &Dir, id: &str) -> Result<Option<(Dir,
     Ok(Some((dir, local.state)))
 }
 
-pub(super) fn retirement_source(
+pub(super) fn profile_revision(
     root: &Path,
     activation: &Dir,
     id: &str,
-) -> Result<Sources, String> {
-    if let Some((_, state)) = profile_state(root, activation, id)?
-        && let Some(revision) = &state.plugins[0].revision
-    {
-        return super::sources::at_revision(
-            root,
-            &super::sources::PackageRevision {
-                plugin_id: id.into(),
-                revision: revision.clone(),
-                incarnation: state.plugins[0].incarnation.clone(),
-            },
-        );
-    }
-    sources(root, id).map_err(|error| error.to_string())
+) -> Result<Option<String>, String> {
+    Ok(profile_state(root, activation, id)?
+        .and_then(|(_, state)| state.plugins[0].revision.clone()))
 }
 
 pub(super) fn disable_retired_dependents(
     root: &Path,
+    inventory: &Dir,
     activation: &Dir,
     retired: &HashSet<String>,
 ) -> Result<bool, String> {
     let mut records = Vec::new();
-    for name in folder::owners(root)? {
+    // Removing an editable manifest does not unpublish the selected revision.
+    let mut names = directory_names(inventory, valid_id).map_err(|error| error.to_string())?;
+    names.sort();
+    for name in names {
         // Unreadable records remain isolated by the runtime. Never rewrite them.
         if !retired.contains(&name)
             && let Ok(record) = profile_state(root, activation, &name)

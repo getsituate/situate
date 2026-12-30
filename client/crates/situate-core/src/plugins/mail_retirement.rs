@@ -25,6 +25,27 @@ fn record(local: &Dir, state: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn connection_source(
+    root: &Path,
+    inventory: &Dir,
+    local: &Dir,
+    id: &str,
+) -> Option<(PluginManifest, Vec<u8>)> {
+    if let Some(revision) = runtime::profile_revision(root, local, id).ok()? {
+        return Some((
+            sources::manifest_at_revision(root, id, &revision).ok()?,
+            sources::revision(root, id, "service.js", &revision).ok()?,
+        ));
+    }
+    // Installation could stop after the service was written, before the UI or first publication.
+    let code = code_from(inventory, id).ok()?;
+    let manifest = read_source_bytes(&code, "plugin.json", MAX_MANIFEST).ok()?;
+    Some((
+        parse_manifest(id, &manifest).ok()?,
+        read_source_bytes(&code, "service.js", MAX_TEXT).ok()?,
+    ))
+}
+
 // The activation owner holds plugin-state.lock and no plugin can be running yet.
 // Move the whole installation atomically so history and unpublished edits remain recoverable.
 pub(super) fn retire(root: &Path, marker: &Dir, local: &Dir) -> Result<(), String> {
@@ -40,18 +61,15 @@ pub(super) fn retire(root: &Path, marker: &Dir, local: &Dir) -> Result<(), Strin
             }
             continue;
         }
-        let Ok(source) = runtime::retirement_source(root, local, id) else {
+        let Some((manifest, service)) = connection_source(root, &inventory, local, id) else {
             continue;
         };
-        let Some(service) = source.service_entry else {
-            continue;
-        };
-        if source.manifest.kind != Some(PluginKind::Connection)
-            || source.manifest.service_entry.as_deref() != Some("service.js")
+        if manifest.kind != Some(PluginKind::Connection)
+            || manifest.service_entry.as_deref() != Some("service.js")
         {
             continue;
         }
-        let hash: String = digest(&SHA256, service.as_bytes())
+        let hash: String = digest(&SHA256, &service)
             .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -64,7 +82,7 @@ pub(super) fn retire(root: &Path, marker: &Dir, local: &Dir) -> Result<(), Strin
     if retired.is_empty() {
         return Ok(());
     }
-    let affected = runtime::disable_retired_dependents(root, local, &retired)?;
+    let affected = runtime::disable_retired_dependents(root, &inventory, local, &retired)?;
     if !installed.is_empty() {
         record(local, b"removed")?;
     } else if affected {

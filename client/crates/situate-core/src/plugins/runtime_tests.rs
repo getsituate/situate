@@ -19,12 +19,13 @@ fn fixture() -> tempfile::TempDir {
 fn legacy_mail(root: &Path, id: &str, service: &str) {
     let code = root.join(".situate/plugins").join(id).join("code");
     fs::create_dir_all(&code).unwrap();
-    let mut manifest = json!({"schemaVersion":3,"id":id,"name":"Mail","description":"Mail connection","kind":"connection","platforms":["macos"],"serviceEntry":"service.js"});
+    let mut manifest = json!({"schemaVersion":3,"id":id,"name":"Mail","description":"Mail connection","kind":"connection","platforms":["macos"],"serviceEntry":"service.js","uiEntry":"ui.js"});
     if id == "situate-google" {
         manifest["deviceSetup"] = json!(false);
     }
     fs::write(code.join("plugin.json"), manifest.to_string()).unwrap();
     fs::write(code.join("service.js"), service).unwrap();
+    fs::write(code.join("ui.js"), "export default () => ({})").unwrap();
 }
 
 #[test]
@@ -98,11 +99,20 @@ fn check_retired_consumers(already_removed: bool) {
     if already_removed {
         fs::remove_dir_all(&provider).unwrap();
     }
+    let inbox = root.join(".situate/plugins/inbox/code/plugin.json");
+    let manifest = fs::read(&inbox).unwrap();
+    if !already_removed {
+        fs::remove_file(&inbox).unwrap();
+    }
     publication::inject_failure("mail-consumer");
     assert!(device_activation::DeviceActivation::prepare(root, profile.path()).is_err());
     assert_eq!(provider.exists(), !already_removed);
     for _ in 0..2 {
         let _guard = bind();
+        if !inbox.exists() {
+            assert_eq!(active(), ["sample"]);
+            fs::write(&inbox, &manifest).unwrap();
+        }
         assert_eq!(active(), ["sample"]);
         assert_eq!(
             mail_retirement::notice(root, false).unwrap(),
@@ -221,6 +231,26 @@ fn mail_retirement_resumes_before_activation_and_keeps_consumers_and_local_edits
     assert_eq!(
         mail_retirement::notice(root, false).unwrap(),
         Some("missing")
+    );
+}
+
+#[test]
+fn mail_retirement_recognizes_an_install_interrupted_before_the_ui_write() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let profile = temporary();
+    legacy_mail(
+        root,
+        "situate-google",
+        include_str!("../../tests/fixtures/retired-mail-service.txt"),
+    );
+    let provider = root.join(".situate/plugins/situate-google");
+    fs::remove_file(provider.join("code/ui.js")).unwrap();
+    let _guard = device_activation::DeviceActivation::prepare(root, profile.path()).unwrap();
+    assert!(!provider.exists());
+    assert_eq!(
+        mail_retirement::notice(root, false).unwrap(),
+        Some("removed")
     );
 }
 
