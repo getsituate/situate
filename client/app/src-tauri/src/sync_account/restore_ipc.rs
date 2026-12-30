@@ -71,13 +71,15 @@ pub(crate) async fn sync_restore(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     request: Action,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Reply, String> {
     #[cfg(any(target_vendor = "apple", windows))]
     {
         #[cfg(sync_smoke)]
         let observe =
             crate::native_smoke::sync::active() && matches!(&request, Action::Download { .. });
-        let result = native::restore(app, window.label().to_owned(), request).await;
+        let progress = progress.map(|id| id.channel_on(window.as_ref().clone()));
+        let result = native::restore(app, window.label().to_owned(), request, progress).await;
         #[cfg(sync_smoke)]
         if observe {
             let outcome = match &result {
@@ -102,7 +104,7 @@ pub(crate) async fn sync_restore(
     }
     #[cfg(not(any(target_vendor = "apple", windows)))]
     {
-        let _ = (app, window);
+        let _ = (app, window, progress);
         match request {
             Action::Availability => Ok(Reply::Availability { available: false }),
             _ => Err("syncRestore.unavailable".into()),

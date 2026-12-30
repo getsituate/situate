@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SyncPairingApprover from "./SyncPairingApprover.vue";
 import SyncRestore from "./SyncRestore.vue";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    constructor(public onmessage: (percent: number) => void) {}
+  },
+}));
 const native = vi.mocked(invoke);
 const email = "reader@example.test";
 const owner = { account: "account", device: "tablet" };
@@ -218,6 +223,7 @@ describe("workspace restore", () => {
       native.mockResolvedValueOnce({ kind: "opened" });
       await click("Download and open");
       expect(native).toHaveBeenLastCalledWith("sync_restore", {
+        progress: expect.anything(),
         request: {
           action: "download",
           email,
@@ -243,6 +249,7 @@ describe("workspace restore", () => {
     native.mockResolvedValueOnce({ kind: "opened" });
     await click("Download and open");
     expect(native).toHaveBeenLastCalledWith("sync_restore", {
+      progress: expect.anything(),
       request: {
         action: "download",
         email,
@@ -271,6 +278,7 @@ describe("workspace restore", () => {
     const download = pendingReply();
     await click("Download and open");
     expect(native).toHaveBeenLastCalledWith("sync_restore", {
+      progress: expect.anything(),
       request: {
         action: "download",
         email,
@@ -281,6 +289,20 @@ describe("workspace restore", () => {
       },
     });
     expect(view.text()).toContain("Downloading workspace");
+    const bar = () =>
+      view.get('[role="progressbar"]').attributes("aria-valuenow");
+    expect(bar()).toBeUndefined();
+    const { progress } = native.mock.lastCall![1] as {
+      progress: { onmessage: (percent: number) => void };
+    };
+    progress.onmessage(37);
+    await flushPromises();
+    expect(view.text()).toContain("37%");
+    expect(bar()).toBe("37");
+    progress.onmessage(100);
+    await flushPromises();
+    expect(view.text()).toContain("Opening workspace");
+    expect(bar()).toBe("100");
     expect(view.emitted("opened")).toBeUndefined();
     await download({ kind: "access", unlocked: true });
     expect(view.get('[role="alert"]').text()).toContain("Couldn’t continue");
@@ -288,8 +310,12 @@ describe("workspace restore", () => {
     await click("Dismiss");
     expect(document.activeElement).toBe(button("Download and open"));
     expect(view.text()).toContain("/Documents/Archive");
-    native.mockResolvedValueOnce({ kind: "opened" });
+    const retry = pendingReply();
     await click("Download and open");
+    progress.onmessage(99);
+    await flushPromises();
+    expect(bar()).toBeUndefined();
+    await retry({ kind: "opened" });
     expect(view.emitted("opened")).toHaveLength(1);
   });
 });
