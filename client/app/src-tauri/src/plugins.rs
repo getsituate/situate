@@ -130,6 +130,8 @@ mod tests {
         let draft = "1a2b3c4d-1111-4111-8111-111111111111";
         drafts::create(&path, draft, copy).unwrap();
         drafts::write(&path, draft, "work.md", "Retained", None).unwrap();
+        let legacy = path.join(".situate/plugin-drafts/1a2b3c4d-2222-4222-8222-222222222222");
+        std::fs::create_dir_all(&legacy).unwrap();
         let files = inspect_draft(
             &path,
             draft,
@@ -154,6 +156,7 @@ mod tests {
         assert!(matches!(read(copy, "work.md"), Ok(Reply::Read { text }) if text == "Retained"));
         assert!(read("sample", "work.md").is_err());
         assert!(read(copy, "../.situate/plugin-draft.json").is_err());
+        assert!(legacy.is_dir());
         assert!(
             inspect_draft(
                 &path,

@@ -219,7 +219,10 @@ pub(super) fn existing(root: &Path, id: &str) -> Result<(Dir, DraftInfo)> {
             found = Some(dir);
         }
     }
-    let dir = found.ok_or(PluginError::Unavailable)?;
+    checked_draft(found.ok_or(PluginError::Unavailable)?, id)
+}
+
+fn checked_draft(dir: Dir, id: &str) -> Result<(Dir, DraftInfo)> {
     let marker = child(&dir, ".situate")?;
     let text = read_text(&marker, METADATA, MAX_MANIFEST)?;
     let info: DraftInfo = serde_json::from_str(&text).map_err(|_| PluginError::InvalidManifest)?;
@@ -427,8 +430,15 @@ pub fn inspect(root: &Path, id: &str) -> Result<DraftInfo> {
 pub struct CopiedCode(Dir);
 
 pub fn copied_code(root: &Path, plugin: &str, id: &str) -> Result<CopiedCode> {
-    let (dir, info) = existing(root, id)?;
-    if info.plugin_id != plugin || super::portable::conflict::copy_prefix(plugin).is_none() {
+    check_id(id)?;
+    if super::portable::conflict::copy_prefix(plugin).is_none() {
+        return Err(PluginError::InvalidPath.into());
+    }
+    // A preview must not migrate unrelated legacy drafts during inventory discovery.
+    let owner = folder::plugin(root, plugin).map_err(|_| PluginError::Unavailable)?;
+    let dir = child(&child(&owner, "drafts")?, id)?;
+    let (dir, info) = checked_draft(dir, id)?;
+    if info.plugin_id != plugin {
         return Err(PluginError::InvalidPath.into());
     }
     Ok(CopiedCode(child(&dir, "code")?))
