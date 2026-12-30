@@ -10,7 +10,6 @@ mod ai_protocol;
 mod ai_user_guide;
 mod analytics;
 mod appearance;
-mod auth_callback;
 mod change_history;
 mod chat_attachments;
 mod keyboard_shortcuts;

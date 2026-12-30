@@ -62,15 +62,11 @@ class ProviderPlatformPlugin: Plugin {
             let browser = self.authBrowser ?? ProviderAuthBrowser()
             self.authBrowser = browser
             do {
-                try browser.start(
-                    url: url, attemptID: args.attemptId, window: window
-                ) { outcome in
-                    var event: [String: String] = ["attemptId": args.attemptId]
-                    switch outcome {
-                    case .cancelled: event["kind"] = "cancelled"
-                    case .failed, .callback: event["kind"] = "failed"
-                    }
-                    args.events.send(JsonValue.dictionary(event))
+                try browser.start(url: url, attemptID: args.attemptId, window: window) { outcome in
+                    args.events.send(
+                        JsonValue.dictionary([
+                            "attemptId": args.attemptId, "kind": outcome.rawValue,
+                        ]))
                 }
                 invoke.resolve([:])
             } catch let error as ProviderBrowserError { invoke.reject(error.rawValue) } catch {

@@ -29,11 +29,6 @@ targets:
   AuthLifecycle:
     type: application
     platform: iOS
-    info:
-      path: App/AuthLifecycle.Info.plist
-      properties:
-        CFBundleURLTypes:
-          - CFBundleURLSchemes: [dev.situate.tests.auth-callback]
     entitlements:
       path: App/AuthLifecycle.entitlements
       properties:

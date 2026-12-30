@@ -42,7 +42,7 @@ The tests include:
 
 - Injected Keychain policy and browser ownership/error tests in the simulator scheme.
 - A system authentication session using the production coordinator and a Rust loopback server. A synthetic page redirects after 40 seconds; the app checks continued foreground execution, prompt startup, and explicit session dismissal after Rust receives the callback.
-- User cancellation through the system browser UI, and delivery of a synthetic custom-scheme callback to the active authentication session.
+- User cancellation through the system browser UI.
 - A real Keychain roundtrip using a fresh UUID account and random 32-byte synthetic value, followed by deletion and a missing-item check. Cleanup targets only that account. The harness never probes availability or enumerates existing accounts. On an iPhone it also checks the provider directory's file protection class and backup exclusion.
 
 The [Apple authentication guide](https://developer.apple.com/documentation/authenticationservices/authenticating-a-user-through-a-web-service) describes system authentication UI and scheme-based callbacks. The SDK permits a nil callback scheme; it does not promise HTTP-loopback completion or indefinite foreground execution. This harness exercises nil-scheme behavior while Rust alone owns completion and explicitly closes the session.

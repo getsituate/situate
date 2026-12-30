@@ -21,8 +21,6 @@ import {
 import PluginCard from "./PluginCard.vue";
 import PluginUninstallDialog from "./PluginUninstallDialog.vue";
 import PluginAccountSettings from "./PluginAccountSettings.vue";
-import GmailConnection from "./GmailConnection.vue";
-import { gmailCopy, openGmailAccount } from "./gmail-experiment";
 import bend from "../brand/bend/svg/wave-welcome.svg";
 import curiousBend from "../brand/bend/svg/point-curious.svg";
 import { filesFor, codeFolderPaths } from "./fixtures";
@@ -59,7 +57,6 @@ const emit = defineEmits<{
   "update:state": [state: PluginState];
   openNavigation: [event: MouseEvent];
   settings: [];
-  gmailSettings: [];
   documents: [];
   "update:documents": [state: DocumentsState];
   abort: [id: string];
@@ -118,11 +115,7 @@ async function navigate(screen: PluginState["screen"]) {
   else focusList();
 }
 function backFromSettings() {
-  if (state.value.gmailExperiment?.selection) {
-    update((s) => {
-      s.gmailExperiment!.selection = null;
-    });
-  } else if (state.value.returnToDevelopment) void returnToAssignment();
+  if (state.value.returnToDevelopment) void returnToAssignment();
   else void navigate("list");
 }
 async function inspect(id: string) {
@@ -133,11 +126,6 @@ async function inspect(id: string) {
 const tools = computed(() =>
   state.value.plugins.filter((p) => p.kind === "tool"),
 );
-function visibleDependencies(ids: string[]) {
-  return ids.filter(
-    (id) => id !== "gmail" || state.value.gmailExperiment?.enabled !== false,
-  );
-}
 async function setupAccess(id: string) {
   update((s) => {
     s.returnToDevelopment = s.developmentId;
@@ -169,10 +157,6 @@ async function detail(id: string) {
     s.connectionError = "";
   });
   await navigate("detail");
-}
-async function gmailAccount(id: string) {
-  await detail("gmail");
-  update((s) => openGmailAccount(s, id));
 }
 async function develop(id = "") {
   update((s) => {
@@ -339,9 +323,8 @@ function value(e: Event) {
         class="plugin-settings-header"
       >
         <div class="plugin-settings-toolbar">
-          <SituateIconButton
+          <WorkspaceNavigationButton
             v-if="showNavigation"
-            icon="menu"
             :label="c.openNavigation"
             :aria-controls="navigationId"
             :aria-expanded="navigationOpen"
@@ -350,19 +333,12 @@ function value(e: Event) {
           <SituateButton variant="ghost" size="small" @click="backFromSettings">
             <span aria-hidden="true">‹</span>
             {{
-              state.gmailExperiment?.selection
-                ? gmailCopy.back
-                : state.returnToDevelopment
-                  ? c.assignment.backAssignment
-                  : c.back
+              state.returnToDevelopment ? c.assignment.backAssignment : c.back
             }}
           </SituateButton>
           <span class="plugin-settings-workspace">{{ workspaceName }}</span>
         </div>
-        <div
-          v-if="!state.gmailExperiment?.selection"
-          class="plugin-settings-title"
-        >
+        <div class="plugin-settings-title">
           <h1 ref="heading" tabindex="-1">{{ plugin.name }}</h1>
         </div>
       </header>
@@ -491,15 +467,12 @@ function value(e: Event) {
             "
           >
             <template #artwork><PluginArtwork :kind="p.id" /></template>
-            <div
-              v-if="visibleDependencies(p.dependencies).length"
-              class="plugin-dependency-links"
-            >
+            <div v-if="p.dependencies.length" class="plugin-dependency-links">
               <span>{{ c.usesLabel }}</span>
               <SituateButton
                 variant="ghost"
                 size="small"
-                v-for="id in visibleDependencies(p.dependencies)"
+                v-for="id in p.dependencies"
                 :key="id"
                 class="plugin-text"
                 @click="detail(id)"
@@ -577,13 +550,7 @@ function value(e: Event) {
       <template v-else-if="state.screen === 'detail' && plugin">
         <section class="plugin-settings-content">
           <p
-            v-if="
-              plugin.enabled &&
-              !(
-                state.gmailExperiment && plugin.dependencies.includes('gmail')
-              ) &&
-              consumerAccessReason(state, plugin)
-            "
+            v-if="plugin.enabled && consumerAccessReason(state, plugin)"
             class="plugin-muted"
           >
             {{ consumerAccessReason(state, plugin) }}
@@ -623,19 +590,11 @@ function value(e: Event) {
               @documents="emit('documents')"
               @develop="develop"
             />
-            <GmailConnection
-              v-else-if="plugin.id === 'gmail' && state.gmailExperiment"
-              :state="state"
-              @update:state="(next) => update((s) => Object.assign(s, next))"
-              @settings="emit('gmailSettings')"
-              @detail="detail"
-            />
             <PluginAccountSettings
               v-else
               :state="state"
               :plugin="plugin"
               @detail="detail"
-              @gmail-account="gmailAccount"
               @connect="
                 (id, accountId) =>
                   update((s) => startConnectionAttempt(s, id, accountId))

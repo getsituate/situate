@@ -389,11 +389,6 @@ const definitions = [
     states: ["settings-diagnostics", "settings-diagnostics-empty"],
   },
   {
-    name: "gmailExperiment",
-    topic: "Settings",
-    states: ["settings-gmail-off", "settings-gmail-accounts"],
-  },
-  {
     name: "models",
     topic: "Settings",
     states: [

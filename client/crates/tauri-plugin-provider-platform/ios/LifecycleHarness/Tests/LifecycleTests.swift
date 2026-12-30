@@ -1,9 +1,9 @@
 import XCTest
 
 final class LifecycleTests: XCTestCase {
-    private func start(_ app: XCUIApplication, button identifier: String = "start") {
+    private func start(_ app: XCUIApplication) {
         app.launch()
-        app.buttons[identifier].tap()
+        app.buttons["start"].tap()
         let proceed = NSPredicate(format: "label IN %@", ["Continue", "Fortfahren"])
         let button = app.alerts.buttons.matching(proceed).firstMatch
         if button.waitForExistence(timeout: 5) { button.tap() }
@@ -30,15 +30,6 @@ final class LifecycleTests: XCTestCase {
         cancel.tap()
         XCTAssertTrue(app.staticTexts["Cancelled"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Passed delayed Rust loopback"].exists)
-    }
-
-    func testSystemBrowserReturnsSyntheticCallbackURL() {
-        let app = XCUIApplication()
-        start(app, button: "callback")
-        let callback = app.links["Return synthetic callback"]
-        XCTAssertTrue(callback.waitForExistence(timeout: 10))
-        callback.tap()
-        XCTAssertTrue(app.staticTexts["Passed synthetic callback"].waitForExistence(timeout: 10))
     }
 
     func testSyntheticKeychainRoundtripInIsolatedAppBundle() {

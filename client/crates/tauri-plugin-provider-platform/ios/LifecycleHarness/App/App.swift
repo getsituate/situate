@@ -46,11 +46,7 @@ class AuthScene: UIResponder, UIWindowSceneDelegate {
         keychain.setTitle("Test isolated Keychain", for: .normal)
         keychain.accessibilityIdentifier = "keychain"
         keychain.addTarget(self, action: #selector(testKeychain), for: .touchUpInside)
-        let callback = UIButton(type: .system)
-        callback.setTitle("Start synthetic callback", for: .normal)
-        callback.accessibilityIdentifier = "callback"
-        callback.addTarget(self, action: #selector(testCallback), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [start, callback, keychain, status])
+        let stack = UIStackView(arrangedSubviews: [start, keychain, status])
         stack.axis = .vertical
         stack.spacing = 24
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -101,23 +97,6 @@ class AuthScene: UIResponder, UIWindowSceneDelegate {
                 }
             }
         }
-    }
-
-    @objc private func testCallback() {
-        guard let window else { return }
-        let scheme = "dev.situate.tests.auth-callback"
-        let expected = URL(string: "\(scheme):/oauth2redirect?code=fixture&state=synthetic")!
-        let port = startServer()
-        do {
-            try browser.start(
-                url: URL(string: "http://127.0.0.1:\(port)/native")!,
-                attemptID: UUID().uuidString, window: window, callbackScheme: scheme
-            ) { outcome in
-                self.status.text =
-                    outcome == .callback(expected)
-                    ? "Passed synthetic callback" : "Failed synthetic callback"
-            }
-        } catch { status.text = "Start failed" }
     }
 
     @objc private func testKeychain() {
