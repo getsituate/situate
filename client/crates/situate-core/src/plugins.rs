@@ -13,6 +13,7 @@ pub mod device_activation;
 pub mod device_setup;
 pub mod drafts;
 pub mod folder;
+pub mod mail_retirement;
 pub(crate) mod portable;
 mod portable_history;
 #[cfg(any(target_vendor = "apple", windows))]

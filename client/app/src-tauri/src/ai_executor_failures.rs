@@ -1,6 +1,6 @@
 use super::{
-    FailureOutcome, ToolOutcome, UNAVAILABLE, effectful, gmail_error, invocation_error,
-    protocol_error, service_failure, uncertain,
+    FailureOutcome, ToolOutcome, UNAVAILABLE, effectful, invocation_error, protocol_error,
+    service_failure,
 };
 use serde_json::{Value, json};
 
@@ -65,19 +65,17 @@ impl HostFailure {
                         chain[MAX_CHAIN - 1]["intermediateCallsOmitted"] = json!(true);
                     }
                 }
-                let code = gmail_error(&details["error"])
-                    .or_else(|| protocol_error(&details["error"]))
-                    .unwrap_or_else(|| {
-                        if details["error"] == UNAVAILABLE
-                            && receipts.iter().any(|r| {
-                                r["operation"] == "dependenciesInvoke" && r["error"] == UNAVAILABLE
-                            })
-                        {
-                            UNAVAILABLE.to_owned()
-                        } else {
-                            DEPENDENCY_FAILED.to_owned()
-                        }
-                    });
+                let code = protocol_error(&details["error"]).unwrap_or_else(|| {
+                    if details["error"] == UNAVAILABLE
+                        && receipts.iter().any(|r| {
+                            r["operation"] == "dependenciesInvoke" && r["error"] == UNAVAILABLE
+                        })
+                    {
+                        UNAVAILABLE.to_owned()
+                    } else {
+                        DEPENDENCY_FAILED.to_owned()
+                    }
+                });
                 outcome = dependency_outcome(request, &code, receipts);
                 code
             }
@@ -134,18 +132,12 @@ fn dependency_outcome(request: &Value, code: &str, receipts: &[Value]) -> Failur
         r["error"] == code
             && matches!(
                 r["operation"].as_str(),
-                Some("dependenciesInvoke" | "protocol" | "gmailInvoke")
+                Some("dependenciesInvoke" | "protocol")
             )
     }) {
         return FailureOutcome::Unknown;
     }
-    service_failure(request, code).unwrap_or_else(|| {
-        if gmail_error(&json!(code)).is_some() && !uncertain(request, &Err(code.to_owned())) {
-            FailureOutcome::Failed
-        } else {
-            FailureOutcome::Unknown
-        }
-    })
+    service_failure(request, code).unwrap_or(FailureOutcome::Unknown)
 }
 
 impl DependencyFailure {

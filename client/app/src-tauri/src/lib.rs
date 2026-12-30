@@ -10,7 +10,6 @@ mod ai_protocol;
 mod ai_user_guide;
 mod analytics;
 mod appearance;
-mod auth_callback;
 mod change_history;
 mod chat_attachments;
 mod keyboard_shortcuts;
@@ -29,15 +28,14 @@ mod dictation;
 mod display_division;
 mod document_original;
 mod document_thumbnails;
-mod experimental;
 mod external_links;
 mod file_tool;
 mod files;
 mod first_day;
-mod gmail;
 mod layout;
 mod lifecycle;
 mod localization;
+mod mail_migration;
 mod model_failure_capture;
 mod onboarding;
 mod openai_oauth;
@@ -128,10 +126,7 @@ macro_rules! application_handler {
             crate::plugin_host::plugin_process_abort,
             crate::plugin_development::plugin_development_status,
             crate::plugin_runtime::plugin_runtime,
-            crate::experimental::gmail_experiment,
-            crate::experimental::google_experiment,
-            crate::gmail::installation::gmail_install,
-            crate::gmail::installation::google_install,
+            crate::mail_migration::mail_migration,
             crate::appearance::appearance_snapshot,
             crate::appearance::appearance_update,
             crate::keyboard_shortcuts::keyboard_shortcuts_snapshot,
@@ -282,8 +277,6 @@ pub fn run() {
     let builder = builder
         .manage(recovery_mode)
         .manage(keyboard_shortcuts::ShortcutPlugins::default())
-        .manage(experimental::Preferences::default())
-        .manage(gmail::Attempts::default())
         .manage(recovery::Recovery::default())
         .manage(workspace_preparation::Migrations::default())
         .manage(plugin_changes::Changes::default())

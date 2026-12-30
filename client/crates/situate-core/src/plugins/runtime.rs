@@ -1216,6 +1216,113 @@ fn adopt_on_platform(
     set_enabled_revision(root, id, true, Some(expected), Some(&package.revision))
 }
 
+fn dependent_ids<'a>(
+    root: &Path,
+    mut disabled: HashSet<String>,
+    plugins: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> HashSet<String> {
+    let mut consumers = Vec::new();
+    for (name, revision) in plugins {
+        let manifest = match revision {
+            Some(revision) => super::sources::manifest_at_revision(root, name, revision),
+            None => super::validate(root, name).map_err(|error| error.to_string()),
+        };
+        // An unreadable manifest establishes no dependency edges for this package.
+        if let Ok(manifest) = manifest {
+            consumers.push((name.to_owned(), manifest.dependencies.unwrap_or_default()));
+        }
+    }
+    loop {
+        let before = disabled.len();
+        for (consumer, dependencies) in &consumers {
+            if dependencies
+                .iter()
+                .any(|dependency| disabled.contains(dependency))
+            {
+                disabled.insert(consumer.clone());
+            }
+        }
+        if disabled.len() == before {
+            break;
+        }
+    }
+    disabled
+}
+
+// The profile isn't bound yet. Read its activation records directly, never the
+// workspace's legacy state.
+fn profile_state(root: &Path, activation: &Dir, id: &str) -> Result<Option<(Dir, State)>, String> {
+    let Some(identity) = folder::existing_incarnation(root, id)? else {
+        return Ok(None);
+    };
+    let Some(dir) = device_activation::owner(activation, id, &identity, false)? else {
+        return Ok(None);
+    };
+    let Some(bytes) = folder::read(&dir, folder::STATE)? else {
+        return Ok(None);
+    };
+    let local = decode_local(id, identity, Some(bytes))?;
+    Ok(Some((dir, local.state)))
+}
+
+pub(super) fn profile_revision(
+    root: &Path,
+    activation: &Dir,
+    id: &str,
+) -> Result<Option<String>, String> {
+    Ok(profile_state(root, activation, id)?
+        .and_then(|(_, state)| state.plugins[0].revision.clone()))
+}
+
+pub(super) fn disable_retired_dependents(
+    root: &Path,
+    inventory: &Dir,
+    activation: &Dir,
+    retired: &HashSet<String>,
+) -> Result<bool, String> {
+    let mut records = Vec::new();
+    // Removing an editable manifest does not unpublish the selected revision.
+    let mut names = directory_names(inventory, valid_id).map_err(|error| error.to_string())?;
+    names.sort();
+    for name in names {
+        // Unreadable records remain isolated by the runtime. Never rewrite them.
+        if !retired.contains(&name)
+            && let Ok(record) = profile_state(root, activation, &name)
+        {
+            records.push((name, record));
+        }
+    }
+    // Include disabled intermediates when resuming a partial write.
+    let affected = dependent_ids(
+        root,
+        retired.clone(),
+        records.iter().map(|(name, record)| {
+            (
+                name.as_str(),
+                record
+                    .as_ref()
+                    .and_then(|(_, state)| state.plugins[0].revision.as_deref()),
+            )
+        }),
+    );
+    for (name, record) in records {
+        let Some((dir, mut state)) = record else {
+            continue;
+        };
+        let entry = &mut state.plugins[0];
+        if entry.enabled && affected.contains(&name) {
+            entry.enabled = false;
+            state.generation = uuid::Uuid::new_v4().to_string();
+            let bytes = serde_json::to_vec(&state).map_err(|_| INVALID)?;
+            save_result(folder::replace(&dir, folder::STATE, &bytes))?;
+            #[cfg(test)]
+            publication::fail_at("mail-consumer")
+                .map_err(|_| "native.plugins.stateOutcomeUnknown")?;
+        }
+    }
+    Ok(affected.len() > retired.len())
+}
+
 pub fn set_enabled(
     root: &Path,
     id: &str,
@@ -1272,40 +1379,15 @@ pub(super) fn set_enabled_revision(
         device_setup::require_ready(root, &source.manifest)?;
     }
     if !enabled {
-        let mut consumers = Vec::new();
-        for plugin in state.plugins.iter().filter(|p| p.enabled) {
-            let manifest = match &plugin.revision {
-                Some(revision) => super::sources::at_revision(
-                    root,
-                    &super::sources::PackageRevision {
-                        incarnation: None,
-                        plugin_id: plugin.id.clone(),
-                        revision: revision.clone(),
-                    },
-                )
-                .map(|source| source.manifest),
-                None => super::validate(root, &plugin.id).map_err(|error| error.to_string()),
-            };
-            // An unreadable manifest establishes no dependency edges for this package.
-            if let Ok(manifest) = manifest {
-                consumers.push((plugin.id.clone(), manifest.dependencies.unwrap_or_default()));
-            }
-        }
-        let mut disabled = HashSet::from([id.to_string()]);
-        loop {
-            let before = disabled.len();
-            for (consumer, dependencies) in &consumers {
-                if dependencies
-                    .iter()
-                    .any(|dependency| disabled.contains(dependency))
-                {
-                    disabled.insert(consumer.clone());
-                }
-            }
-            if disabled.len() == before {
-                break;
-            }
-        }
+        let disabled = dependent_ids(
+            root,
+            HashSet::from([id.to_owned()]),
+            state
+                .plugins
+                .iter()
+                .filter(|p| p.enabled)
+                .map(|p| (p.id.as_str(), p.revision.as_deref())),
+        );
         for plugin in &mut state.plugins {
             if disabled.contains(&plugin.id) {
                 plugin.enabled = false;

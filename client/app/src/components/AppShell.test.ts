@@ -28,6 +28,7 @@ import AppShell from "./AppShell.vue";
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => false,
   invoke: vi.fn(async (command, args) => {
+    if (command === "mail_migration") return null;
     if (command === "layout_load") return { revision: null, data: null };
     if (command === "layout_save")
       return { revision: "saved", data: args.data };

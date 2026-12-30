@@ -2,11 +2,6 @@
 import { SituateButton, SituateCheckbox } from "../ui";
 import { computed, useId } from "vue";
 import { c } from "./content";
-import type { ConnectionAccount } from "./fixtures";
-import {
-  gmailPermissionSummary,
-  type GmailPermission,
-} from "./gmail-experiment";
 import { connectionAvailability } from "./connection-readiness";
 import {
   connectorDependencies,
@@ -19,13 +14,9 @@ const emit = defineEmits<{
   detail: [id: string];
   connect: [connectorId: string, accountId?: string];
   cancel: [];
-  gmailAccount: [id: string];
   select: [pluginId: string, accountId: string, selected: boolean];
 }>();
 const accountListId = useId();
-const requiredGmailPermission = computed<GmailPermission>(() =>
-  props.plugin.id === "status-report" ? "send" : "read",
-);
 const dependencies = computed(() =>
   connectorDependencies(props.state, props.plugin),
 );
@@ -38,17 +29,6 @@ const setupUnavailable = computed(() =>
 const pending = computed(
   () => props.state.connectionAttempt?.connectorId === props.plugin.id,
 );
-function gmailAccountIssue(account: ConnectionAccount) {
-  const gmail = props.state.gmailExperiment;
-  if (!gmail) return "";
-  if (!gmail.enabled) return "Gmail paused";
-  if (account.status === "expired") return c.accountExpired;
-  if (gmail.grants[account.id]?.includes(requiredGmailPermission.value))
-    return "";
-  return requiredGmailPermission.value === "send"
-    ? "Sending not allowed"
-    : "Reading not allowed";
-}
 </script>
 <template>
   <section
@@ -159,42 +139,14 @@ function gmailAccountIssue(account: ConnectionAccount) {
           />
           <span
             >{{ account.name }}
-            <template v-if="connector.id === 'gmail' && state.gmailExperiment">
-              <small>{{
-                gmailPermissionSummary(
-                  state.gmailExperiment.grants[account.id] ?? [],
-                )
-              }}</small>
-              <small v-if="gmailAccountIssue(account)">{{
-                gmailAccountIssue(account)
-              }}</small>
-            </template>
-            <small v-else-if="account.status === 'expired'">{{
+            <small v-if="account.status === 'expired'">{{
               c.accountExpired
             }}</small>
           </span>
         </label>
-        <SituateButton
-          v-if="
-            connector.id === 'gmail' &&
-            state.gmailExperiment?.enabled &&
-            state.accountSelections[plugin.id]?.includes(account.id) &&
-            gmailAccountIssue(account)
-          "
-          variant="secondary"
-          size="small"
-          :aria-label="`Open Gmail account · ${account.name}`"
-          @click="emit('gmailAccount', account.id)"
-          >Open account</SituateButton
-        >
       </div>
       <p v-if="!state.accounts[connector.id]?.length">{{ c.noAccounts }}</p>
       <SituateButton
-        v-if="
-          connector.id !== 'gmail' ||
-          state.gmailExperiment?.enabled !== false ||
-          state.accounts.gmail?.length
-        "
         variant="ghost"
         size="small"
         class="plugin-text"

@@ -13,9 +13,7 @@ import type {
   PluginUiHost,
 } from "./types";
 
-export type InvocationHost = PluginInvocationContext & {
-  readonly gmail: { invoke(name: string, args: unknown): Promise<unknown> };
-};
+export type InvocationHost = PluginInvocationContext;
 
 export interface CheckBindings {
   plugin: {
@@ -272,13 +270,6 @@ export const invocationApi = {
     members: {
       invoke:
         "Invoke an explicitly declared export of a required plugin. A rejected call may include error.dependencyChain, up to eight entries from caller to origin with pluginId, exportName and optional declared code. The last entry marks skipped calls with intermediateCallsOmitted. The host sets error.outcome for the call, not your earlier actions. Never retry a write with unknown or missing outcome.",
-    },
-  },
-  gmail: {
-    summary: "Reserved for the bundled Gmail and Google connection plugins.",
-    members: {
-      invoke:
-        "Call an operation allowed by the bundled connection plugin's manifest.",
     },
   },
   preview,

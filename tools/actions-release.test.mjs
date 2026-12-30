@@ -321,10 +321,6 @@ test("stage credentials exclude signing and GitHub access from private qualifica
     SITUATE_POSTHOG_TOKEN: "synthetic-public-project-token",
     SITUATE_SYNC_SERVICE_NAMESPACE: "ab".repeat(32),
     TAURI_SIGNING_PRIVATE_KEY: "synthetic-updater",
-    SITUATE_GOOGLE_TEST_CLIENT_ID: "synthetic-google-id",
-    SITUATE_GOOGLE_TEST_CLIENT_SECRET: "synthetic-google-secret",
-    SITUATE_GMAIL_TEST_CLIENT_ID: "synthetic-legacy-id",
-    SITUATE_GMAIL_TEST_CLIENT_SECRET: "synthetic-legacy-secret",
     AWS_SECRET_ACCESS_KEY: "synthetic-unrelated",
     SITUATE_RELEASE_CONFIG_JSON: "synthetic-private-config",
     SITUATE_WINDOWS_UPDATER_PUBLIC_KEY: "synthetic-windows-key",
@@ -342,16 +338,6 @@ test("stage credentials exclude signing and GitHub access from private qualifica
   assert.equal(signing.GH_TOKEN, undefined);
   assert.equal(signing.SITUATE_POSTHOG_TOKEN, "synthetic-public-project-token");
   assert.equal(signing.SITUATE_SYNC_SERVICE_NAMESPACE, "ab".repeat(32));
-  assert.equal(signing.SITUATE_GOOGLE_TEST_CLIENT_ID, "synthetic-google-id");
-  assert.equal(
-    signing.SITUATE_GOOGLE_TEST_CLIENT_SECRET,
-    "synthetic-google-secret",
-  );
-  assert.equal(signing.SITUATE_GMAIL_TEST_CLIENT_ID, "synthetic-legacy-id");
-  assert.equal(
-    signing.SITUATE_GMAIL_TEST_CLIENT_SECRET,
-    "synthetic-legacy-secret",
-  );
   const inputs = stageEnvironment(env, "create", "inputs");
   assert.equal(inputs.GH_TOKEN, "synthetic-gh");
   assert.equal(inputs.APPLE_API_PRIVATE_KEY, undefined);
@@ -371,10 +357,6 @@ test("stage credentials exclude signing and GitHub access from private qualifica
   assert.equal(publisher.TAURI_SIGNING_PRIVATE_KEY, undefined);
   assert.equal(publisher.SITUATE_POSTHOG_TOKEN, undefined);
   assert.equal(publisher.SITUATE_SYNC_SERVICE_NAMESPACE, undefined);
-  assert.equal(inputs.SITUATE_GOOGLE_TEST_CLIENT_ID, undefined);
-  assert.equal(publisher.SITUATE_GOOGLE_TEST_CLIENT_SECRET, undefined);
-  assert.equal(inputs.SITUATE_GMAIL_TEST_CLIENT_ID, undefined);
-  assert.equal(publisher.SITUATE_GMAIL_TEST_CLIENT_SECRET, undefined);
   assert.equal(publisher.AWS_SECRET_ACCESS_KEY, undefined);
 });
 

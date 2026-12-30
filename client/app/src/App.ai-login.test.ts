@@ -102,6 +102,7 @@ beforeEach(() => {
             throw new Error("Unexpected executor request");
         }
       }
+      if (command === "mail_migration") return null;
       if (command === "plugin_runtime") return { plugins: [], revision: null };
       if (command === "ai_conversations_activity") return [];
       if (command === "layout_load") return { revision: null, data: null };

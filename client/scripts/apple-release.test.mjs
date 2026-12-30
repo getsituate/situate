@@ -469,8 +469,6 @@ test("hosted builds register their isolated Keychain only for the build lifetime
         GITHUB_ACTIONS: "true",
         RUNNER_ENVIRONMENT: "github-hosted",
         SITUATE_POSTHOG_TOKEN: "phc_SyntheticReleaseBuildToken000",
-        SITUATE_GOOGLE_TEST_CLIENT_ID: "synthetic.apps.googleusercontent.com",
-        SITUATE_GOOGLE_TEST_CLIENT_SECRET: "synthetic-desktop",
         APPLE_API_KEY: "EXAMPLE1234",
         APPLE_API_ISSUER: "11111111-2222-3333-4444-555555555555",
         APPLE_API_PRIVATE_KEY: privateKey,
@@ -593,8 +591,6 @@ test("GitHub releases stop before compilation when the PostHog token is missing"
         ...fixture.environment,
         GITHUB_ACTIONS: "true",
         SITUATE_POSTHOG_TOKEN: "",
-        SITUATE_GOOGLE_TEST_CLIENT_ID: "synthetic.apps.googleusercontent.com",
-        SITUATE_GOOGLE_TEST_CLIENT_SECRET: "synthetic-desktop",
       },
     }),
     /GitHub macOS releases require SITUATE_POSTHOG_TOKEN/,
@@ -626,44 +622,12 @@ test("rejects missing and malformed sync namespaces before signing or compilatio
   }
 });
 
-test("GitHub releases require both Google build inputs before signing or compilation", async (t) => {
-  for (const [id, secret] of [
-    [undefined, undefined],
-    ["", "synthetic-desktop"],
-    ["synthetic.apps.googleusercontent.com", "   "],
-  ]) {
-    const fixture = buildFixture(t);
-    await assert.rejects(
-      buildAppleRelease({
-        ...fixture,
-        environment: {
-          ...fixture.environment,
-          CI: "true",
-          GITHUB_ACTIONS: "true",
-          SITUATE_POSTHOG_TOKEN: "phc_SyntheticReleaseBuildToken000",
-          SITUATE_GOOGLE_TEST_CLIENT_ID: id,
-          SITUATE_GOOGLE_TEST_CLIENT_SECRET: secret,
-        },
-      }),
-      /Google sign-in configuration is required. In the macos-release environment/,
-    );
-    assert.deepEqual(fixture.calls, []);
-    assert.ok(!existsSync(join(fixture.root, "artifacts")));
-  }
-});
-
 test("generated version replaces committed version without source edits and migration ancestry remains mandatory", async (t) => {
   const fixture = buildFixture(t);
   let migrations = 0;
-  let googleInput;
   await assert.rejects(
     buildAppleRelease({
       ...fixture,
-      environment: {
-        ...fixture.environment,
-        SITUATE_GOOGLE_TEST_CLIENT_ID: "synthetic.apps.googleusercontent.com",
-        SITUATE_GOOGLE_TEST_CLIENT_SECRET: "synthetic-desktop",
-      },
       qualifyMigrations: async (root, options) => {
         migrations++;
         assert.equal(root, dirname(fixture.root));
@@ -684,16 +648,6 @@ test("generated version replaces committed version without source edits and migr
             fixture.evidence.buildNumber,
           );
           assert.equal(options.env.TAURI_SIGNING_PRIVATE_KEY, undefined);
-          assert.equal(
-            options.env.SITUATE_GOOGLE_TEST_CLIENT_SECRET,
-            undefined,
-          );
-          googleInput = options.env.SITUATE_GOOGLE_BUILD_INPUT;
-          assert.deepEqual(JSON.parse(readFileSync(googleInput, "utf8")), [
-            "synthetic.apps.googleusercontent.com",
-            "synthetic-desktop",
-          ]);
-          assert.equal(options.env.RUSTC_WRAPPER, "");
           throw new Error("synthetic pre-sign build stop");
         }
         return fixture.execute(command, args, options);
@@ -702,7 +656,6 @@ test("generated version replaces committed version without source edits and migr
     /synthetic pre-sign build stop/,
   );
   assert.equal(migrations, 1);
-  assert.equal(existsSync(googleInput), false);
   assert.equal(
     JSON.parse(
       readFileSync(join(fixture.root, "app/src-tauri/tauri.conf.json")),

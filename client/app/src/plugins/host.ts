@@ -162,10 +162,6 @@ export function createInvocationContext(
       invoke: (pluginId: string, exportName: string, args: unknown) =>
         call({ operation: "dependenciesInvoke", pluginId, exportName, args }),
     },
-    gmail: {
-      invoke: (name: string, args: unknown) =>
-        call({ operation: "gmailInvoke", name, args }),
-    },
     preview: {
       open: (request: unknown) => call({ operation: "previewOpen", request }),
       step: (request: unknown) => call({ operation: "previewStep", request }),

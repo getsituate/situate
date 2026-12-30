@@ -225,10 +225,6 @@ export function stageEnvironment(env, workflow, stage) {
       "SITUATE_SYNC_SERVICE_NAMESPACE",
       "TAURI_SIGNING_PRIVATE_KEY",
       "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
-      "SITUATE_GOOGLE_TEST_CLIENT_ID",
-      "SITUATE_GOOGLE_TEST_CLIENT_SECRET",
-      "SITUATE_GMAIL_TEST_CLIENT_ID",
-      "SITUATE_GMAIL_TEST_CLIENT_SECRET",
     );
   const cacheEnabled =
     workflow === "create" &&

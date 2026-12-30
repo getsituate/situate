@@ -1,6 +1,4 @@
-import { execFile } from "node:child_process";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
@@ -76,59 +74,6 @@ export async function generateMobilePermissions(
         if (generatedPlist) await updatePlist(generatedPlist, value, property);
       }
     }
-  }
-}
-
-const googleCallbackName = "com.getsituate.google-ios-test";
-
-export function googleCallbackTypes(existing, clientId = "") {
-  const match = /^([a-z0-9-]{1,128})\.apps\.googleusercontent\.com$/iu.exec(
-    clientId,
-  );
-  if (clientId && !match)
-    throw new Error(
-      "Set SITUATE_GOOGLE_IOS_TEST_CLIENT_ID to a valid Google iOS client ID.",
-    );
-  if (!Array.isArray(existing))
-    throw new Error("Invalid CFBundleURLTypes in Info.plist");
-  const types = existing.filter(
-    (type) => type?.CFBundleURLName !== googleCallbackName,
-  );
-  if (match) {
-    const scheme = `com.googleusercontent.apps.${match[1]}`;
-    if (types.some((type) => type?.CFBundleURLSchemes?.includes(scheme)))
-      throw new Error("Google OAuth callback scheme is already registered");
-    types.push({
-      CFBundleURLName: googleCallbackName,
-      CFBundleURLSchemes: [scheme],
-    });
-  }
-  return types;
-}
-
-async function registerGoogleCallback(plist, clientId) {
-  const execute = promisify(execFile);
-  const { stdout } = await execute("plutil", [
-    "-convert",
-    "json",
-    "-o",
-    "-",
-    plist,
-  ]);
-  const info = JSON.parse(stdout);
-  const previous = info.CFBundleURLTypes ?? [];
-  const types = googleCallbackTypes(previous, clientId);
-  if (JSON.stringify(previous) === JSON.stringify(types)) return;
-  if (types.length === 0) {
-    await execute("plutil", ["-remove", "CFBundleURLTypes", plist]);
-  } else {
-    await execute("plutil", [
-      info.CFBundleURLTypes ? "-replace" : "-insert",
-      "CFBundleURLTypes",
-      "-json",
-      JSON.stringify(types),
-      plist,
-    ]);
   }
 }
 
@@ -220,10 +165,5 @@ if (
       );
     }
     await generateMobilePermissions(undefined, undefined, args[1]);
-    if (args[1])
-      await registerGoogleCallback(
-        args[1],
-        process.env.SITUATE_GOOGLE_IOS_TEST_CLIENT_ID,
-      );
   }
 }
