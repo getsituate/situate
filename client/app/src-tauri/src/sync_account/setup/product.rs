@@ -577,7 +577,7 @@ async fn change<R: tauri::Runtime>(
     }
     native.reauthorize()?;
     let (store, existing, lease) = local_io(move || {
-        let lease = Arc::new(store.dispatch_lease()?);
+        let lease = store.dispatch_lease()?;
         let existing = store.load()?;
         Ok((store, existing, lease))
     })
@@ -595,23 +595,35 @@ async fn change<R: tauri::Runtime>(
     };
     native.reauthorize()?;
     let preparing = matches!(request, Request::Prepare { .. });
-    let binding = match existing {
-        Some(binding) => binding,
-        None if preparing => {
+    let (binding, lease) = match existing {
+        Some(binding) if binding.owner().map_err(|_| FAILED)?.identity == identity => {
+            (binding, lease)
+        }
+        Some(_) if !preparing || slot.is_some() => return Err(OTHER_ACCOUNT.into()),
+        None if !preparing => return Err(FAILED.into()),
+        previous => {
             native.check_portable_header().await?;
             native.recheck_source().await?;
-            let lease = lease.clone();
+            let data = data.clone();
+            let location = native.session.file_context().0;
             local_io(move || {
-                let _lease = lease;
-                store.create(owner, random_id()?)
+                let Some(old) = previous else {
+                    return Ok(Some((store.create(owner, random_id()?)?, lease)));
+                };
+                drop(lease);
+                store.switch_unconfirmed_account(
+                    &data,
+                    &location.sync_root()?,
+                    &old,
+                    owner,
+                    random_id()?,
+                )
             })
             .await?
+            .ok_or(OTHER_ACCOUNT)?
         }
-        None => return Err(FAILED.into()),
     };
-    if binding.owner().map_err(|_| FAILED)?.identity != identity {
-        return Err(OTHER_ACCOUNT.into());
-    }
+    let lease = Arc::new(lease);
     let (binding, mut phase) = inspect(data, binding, lease.clone()).await?;
     let binding_id = binding.id();
     if preparing && matches!(phase, Phase::Reserve) {

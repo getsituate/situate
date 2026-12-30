@@ -653,6 +653,7 @@
   "workspace.couldntOpenTheWorkspace": "Couldn’t open the workspace.",
   "workspace.close": "Close",
   "workspace.restoreMayRepeat": "Situate may try again the next time it starts.",
+  "workspace.showFolder": "Show folder",
   "workspace.grantAccess": "Grant access…",
   "workspace.closeWorkspace": "Close workspace",
   "workspace.closingWorkspace": "Closing workspace…",

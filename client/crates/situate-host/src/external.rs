@@ -11,3 +11,7 @@ use situate_host_windows::external::Host;
 pub fn open(target: &OsStr) -> io::Result<()> {
     Host::open(target)
 }
+
+pub fn reveal(target: &std::path::Path) -> io::Result<()> {
+    Host::reveal(target)
+}

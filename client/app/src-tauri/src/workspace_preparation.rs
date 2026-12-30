@@ -349,6 +349,17 @@ pub(crate) fn prepare_capture_fixture(root: &std::path::Path) -> PreparedWorkspa
     }
 }
 
+#[cfg(all(test, desktop))]
+pub(crate) fn prepare_device_fixture(
+    root: &std::path::Path,
+    profile: &std::path::Path,
+) -> Result<PreparedWorkspace, String> {
+    Ok(PreparedWorkspace {
+        _conversations: Some(ConversationDevice::prepare(root, profile)?),
+        ..prepare_local(root)?
+    })
+}
+
 #[cfg(all(test, not(target_os = "ios")))]
 pub(crate) fn prepare_local(root: &std::path::Path) -> Result<PreparedWorkspace, String> {
     prepare_profile(root, None)

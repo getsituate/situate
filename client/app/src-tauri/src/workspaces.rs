@@ -152,11 +152,9 @@ pub(crate) struct SyncCaptureStamp {
     pub(crate) files: super::files::FileCaptureStamp,
 }
 
-#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Clone)]
 pub(crate) struct SessionGeneration(std::sync::Weak<Mutex<u64>>);
 
-#[cfg(any(target_vendor = "apple", windows))]
 impl PartialEq for SessionGeneration {
     fn eq(&self, other: &Self) -> bool {
         self.0.ptr_eq(&other.0)
@@ -169,7 +167,6 @@ impl AuthorizationSession {
         &self.0.chat_trees
     }
 
-    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn generation(&self) -> SessionGeneration {
         SessionGeneration(Arc::downgrade(&self.0.operations))
     }
@@ -287,6 +284,15 @@ impl AuthorizationSession {
 
 #[cfg(test)]
 impl AuthorizationSession {
+    #[cfg(desktop)]
+    pub(crate) fn with_preparation(
+        mut self,
+        preparation: crate::workspace_preparation::PreparedWorkspace,
+    ) -> Self {
+        self.0.preparation = Some(Arc::new(preparation));
+        self
+    }
+
     pub(crate) fn for_test() -> Self {
         Self(Session {
             location: Location {
@@ -1933,6 +1939,32 @@ pub async fn workspace_preflight(
     .map_err(|_| "native.workspace.create.checkFailed".to_owned())?
 }
 
+fn listed_workspace(inner: &Inner, id: &str) -> Result<Location, String> {
+    inner
+        .sessions
+        .iter()
+        .map(|s| &s.location)
+        .chain(&inner.registry.known)
+        .chain(&inner.registry.restore)
+        .find(|l| l.id == id)
+        .cloned()
+        .ok_or("native.workspace.notListed".into())
+}
+
+#[cfg(desktop)]
+fn recovery_folder(location: &Location) -> Result<PathBuf, String> {
+    let path = Path::new(&location.handle);
+    if location.kind != "path" || !path.is_absolute() {
+        return Err("native.workspace.folder.unavailable".into());
+    }
+    // Access to local files must not depend on writable, readable workspace metadata.
+    let current = situate_core::workspaces::location(path)?;
+    if current.id != location.id || current.handle != location.handle {
+        return Err("native.workspace.location.mismatch".into());
+    }
+    Ok(current.handle.into())
+}
+
 #[tauri::command]
 pub async fn workspace_action(
     app: tauri::AppHandle,
@@ -1944,6 +1976,21 @@ pub async fn workspace_action(
     close_with_pending_sync: Option<bool>,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(desktop)]
+        if action == "showFolder" {
+            crate::recovery::local_window(&window)?;
+            let location = {
+                let state = app.state::<Workspaces>();
+                let inner = state
+                    .inner
+                    .lock()
+                    .map_err(|_| "native.workspace.state.unavailable")?;
+                listed_workspace(&inner, id.as_deref().ok_or("native.workspace.choose")?)?
+            };
+            situate_host::external::reveal(&recovery_folder(&location)?)
+                .map_err(|_| "native.workspace.open.showFolderFailed")?;
+            return Ok(true);
+        }
         if action == "quit" {
             {
                 let state = app.state::<Workspaces>();
@@ -2106,15 +2153,7 @@ fn act(
         }
         "open" => {
             let id = id.ok_or("native.workspace.choose")?;
-            let location = inner
-                .sessions
-                .iter()
-                .map(|s| &s.location)
-                .chain(inner.registry.known.iter())
-                .chain(inner.registry.restore.iter())
-                .find(|l| l.id == id)
-                .cloned()
-                .ok_or("native.workspace.notListed")?;
+            let location = listed_workspace(inner, id)?;
             let checked = inspect(app, &location)?;
             open(inner, app, checked, false, Some(window))
         }
@@ -3143,6 +3182,30 @@ mod scope_tests {
             preparation: None,
         }
     }
+    #[cfg(desktop)]
+    #[test]
+    fn recovery_uses_only_the_listed_directory_without_initializing_or_repairing_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let location = situate_core::workspaces::location(&path).unwrap();
+        let state = test_workspaces(&[]);
+        let mut inner = state.inner.lock().unwrap();
+        assert!(listed_workspace(&inner, &location.id).is_err());
+        inner.registry.known.push(location.clone());
+        let mut listed = listed_workspace(&inner, &location.id).unwrap();
+        assert_eq!(recovery_folder(&listed).unwrap(), path);
+        assert!(!path.join(".situate").exists());
+
+        let marker = path.join(".situate");
+        std::fs::write(&marker, b"unreadable metadata").unwrap();
+        assert_eq!(recovery_folder(&listed).unwrap(), path);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"unreadable metadata");
+        listed.handle = marker.to_str().unwrap().into();
+        assert!(recovery_folder(&listed).is_err());
+        listed.handle = path.parent().unwrap().to_str().unwrap().into();
+        assert!(recovery_folder(&listed).is_err());
+    }
+
     #[test]
     fn failed_restore_is_reported_once_and_skipped_until_manually_opened() {
         let (_root, state) = workspaces();

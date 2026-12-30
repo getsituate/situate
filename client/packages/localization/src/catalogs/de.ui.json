@@ -653,6 +653,7 @@
   "workspace.couldntOpenTheWorkspace": "Der Arbeitsbereich konnte nicht geöffnet werden.",
   "workspace.close": "Schließen",
   "workspace.restoreMayRepeat": "Beim nächsten Start versucht Situate es möglicherweise erneut.",
+  "workspace.showFolder": "Ordner anzeigen",
   "workspace.grantAccess": "Zugriff erlauben…",
   "workspace.closeWorkspace": "Arbeitsbereich schließen",
   "workspace.closingWorkspace": "Arbeitsbereich wird geschlossen…",

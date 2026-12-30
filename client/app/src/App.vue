@@ -645,13 +645,34 @@ const entry = useTemplateRef<InstanceType<typeof WorkspaceEntry>>("entry");
 const openingError = shallowRef<{
   failures: { location?: Workspace; message: unknown }[];
   restoreSaveError?: string;
+  folderError?: unknown;
 }>();
+const failedOpening = computed(() => {
+  const failures = openingError.value?.failures;
+  return failures?.length === 1 ? failures[0] : undefined;
+});
+const listedTarget = computed(() => {
+  const location = failedOpening.value?.location;
+  if (!location) return undefined;
+  const snapshot = state.value;
+  return (
+    snapshot?.known.find((item) => item.id === location.id) ??
+    snapshot?.open.find((item) => item.id === location.id)
+  );
+});
 const openingMessage = computed(() => {
   if (!openingError.value) return "";
-  const { failures, restoreSaveError } = openingError.value;
+  const { failures, restoreSaveError, folderError } = openingError.value;
   const messages = failures.map(({ location, message }) =>
     location
-      ? `${t("workspace.nameLabel", { name: displayWorkspaceName(location) })}\n${localizeError(message)}`
+      ? [
+          t("workspace.nameLabel", { name: displayWorkspaceName(location) }),
+          !state.value?.mobile &&
+            t("files.pathLabel", { path: location.display }),
+          localizeError(message),
+        ]
+          .filter(Boolean)
+          .join("\n")
       : localizeError(message),
   );
   if (restoreSaveError)
@@ -659,11 +680,12 @@ const openingMessage = computed(() => {
       localizeError(restoreSaveError),
       t("workspace.restoreMayRepeat"),
     );
+  if (folderError) messages.push(localizeError(folderError));
   return messages.join("\n\n");
 });
 const accessTarget = computed(() => {
-  if (openingError.value?.failures.length !== 1) return undefined;
-  const failure = openingError.value.failures[0]!;
+  const failure = failedOpening.value;
+  if (!failure) return undefined;
   const code =
     failure.message instanceof Error
       ? failure.message.message
@@ -681,9 +703,11 @@ async function dismissOpeningError() {
   await nextTick();
   entry.value?.focusOpenOrigin();
 }
-async function grantAccess(workspace: Workspace) {
+async function retryOpening() {
+  const target = accessTarget.value ?? listedTarget.value;
+  const command = accessTarget.value ? "regrant" : target ? "open" : "pick";
   openingError.value = undefined;
-  if (await run("regrant", workspace.id)) entryVisible.value = false;
+  if (await run(command, target?.id)) entryVisible.value = false;
   else if (!openingError.value) entry.value?.focusOpenOrigin();
 }
 const closeFailure = ref("");
@@ -945,6 +969,7 @@ const run: RunAction = async (command, id, name, accent) => {
     create: "create",
     pick: "open",
     open: "open",
+    showFolder: "navigate",
     remove: "delete",
     close: "close",
     regrant: "connect",
@@ -1058,6 +1083,9 @@ const run: RunAction = async (command, id, name, accent) => {
       return false;
     }
     const changed = outcome === "closed";
+    if (command === "showFolder" && openingError.value?.folderError) {
+      openingError.value = { ...openingError.value, folderError: undefined };
+    }
     if (changed && skipPendingSyncFor === id) skipPendingSyncFor = undefined;
     if (changed && command === "create") {
       entryVisible.value = false;
@@ -1078,7 +1106,13 @@ const run: RunAction = async (command, id, name, accent) => {
       skipPendingSyncFor = undefined;
       await invoke("ai_cancel_close", { scope: id }).catch(() => {});
     }
-    if (command === "open" || command === "pick" || command === "regrant") {
+    if (command === "showFolder" && openingError.value) {
+      openingError.value = { ...openingError.value, folderError: e };
+    } else if (
+      command === "open" ||
+      command === "pick" ||
+      command === "regrant"
+    ) {
       const location =
         state.value?.known.find((item) => item.id === id) ??
         state.value?.open.find((item) => item.id === id);
@@ -1487,11 +1521,19 @@ onBeforeUnmount(() => {
   >
     <template #actions>
       <SituateButton
-        v-if="accessTarget"
+        v-if="listedTarget && !state.mobile && !accessTarget"
+        variant="secondary"
         :disabled="busy"
-        @click="grantAccess(accessTarget)"
+        @click="run('showFolder', listedTarget.id)"
       >
-        {{ t("workspace.grantAccess") }}
+        {{ t("workspace.showFolder") }}
+      </SituateButton>
+      <SituateButton
+        v-if="failedOpening"
+        :disabled="busy"
+        @click="retryOpening"
+      >
+        {{ t(accessTarget ? "workspace.grantAccess" : "navigation.retry") }}
       </SituateButton>
     </template>
   </ErrorDialog>
@@ -1810,6 +1852,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .workspace-open-error :deep(p) {
   white-space: pre-line;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .workspace-progress[data-pending] {
   position: fixed;

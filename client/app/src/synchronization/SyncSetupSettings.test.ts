@@ -75,6 +75,15 @@ async function click(label: MessageKey) {
   await flushPromises();
 }
 
+async function chooseAccount(address = email) {
+  const button = Array.from(
+    document.querySelectorAll<HTMLButtonElement>("dialog[open] .sync-choice"),
+  ).find((item) => item.textContent.trim() === address);
+  if (!button) throw new Error("Missing saved account");
+  button.click();
+  await flushPromises();
+}
+
 function preparationId() {
   const args = ipc.mock.calls.find(
     ([command]) => command === "workspace_sync_setup",
@@ -111,6 +120,7 @@ describe("first upload", () => {
     const publish = holdReply();
     const view = setup("localAfterPrevious");
     await click("syncConnection.setUpAgain");
+    await chooseAccount();
     const attemptId = preparationId();
     expect(ipc).toHaveBeenCalledWith("workspace_sync_setup", {
       scope,
@@ -159,13 +169,22 @@ describe("first upload", () => {
     expect(view.find("section button").exists()).toBe(false);
   });
 
-  it("cancels the draft and requires a fresh acknowledgement on retry", async () => {
+  it("asks which account to use and requires a fresh key confirmation after switching", async () => {
     ipc
       .mockResolvedValueOnce(saved)
       .mockResolvedValueOnce(key)
       .mockResolvedValueOnce({ kind: "cancelled" });
     const view = setup();
     await click("syncSetup.begin");
+    expect(view.get("dialog[open]").text()).toContain(
+      t("syncConnection.addAccount"),
+    );
+    expect(ipc).not.toHaveBeenCalledWith(
+      "workspace_sync_setup",
+      expect.anything(),
+    );
+    await chooseAccount();
+    await view.setProps({ status: "pending" });
     await view.get("input").setValue(true);
     await click("workspace.close");
     expect(ipc).toHaveBeenLastCalledWith("workspace_sync_setup", {
@@ -173,10 +192,24 @@ describe("first upload", () => {
       request: { action: "cancel", attemptId: preparationId() },
     });
     expect(document.activeElement).toBe(view.get("section button").element);
+    const other = "second@example.test";
     ipc
-      .mockResolvedValueOnce(saved)
-      .mockResolvedValueOnce({ ...key, key: "replacement" });
-    await click("syncSetup.begin");
+      .mockResolvedValueOnce({ ...saved, emails: [email, other] })
+      .mockResolvedValueOnce({
+        ...key,
+        key: "replacement",
+        confirmationId: "other-review",
+      });
+    await click("syncSetup.continueSetup");
+    await chooseAccount(other);
+    expect(ipc).toHaveBeenLastCalledWith("workspace_sync_setup", {
+      scope,
+      request: {
+        action: "prepare",
+        email: other,
+        attemptId: expect.not.stringMatching(preparationId()),
+      },
+    });
     expect(view.get("code").text()).toBe("replacement");
     expect(
       view.get('button[type="submit"]').attributes("disabled"),
@@ -229,6 +262,7 @@ describe("first upload", () => {
       .mockResolvedValueOnce({ kind: "published" });
     const view = setup();
     await click("syncSetup.begin");
+    await chooseAccount();
     expect(view.emitted("status")).toEqual([["published"]]);
     expect(ipc).not.toHaveBeenCalledWith(
       "workspace_sync_setup",
@@ -245,6 +279,7 @@ describe("first upload", () => {
       .mockResolvedValueOnce(saved)
       .mockRejectedValueOnce("syncSetup.capacity");
     await click("syncSetup.begin");
+    await chooseAccount();
     expect(view.get('[role="alert"]').text()).toBe(t("syncSetup.capacity"));
     expect(view.get("dialog[open]").text()).not.toContain(
       t("errorRecovery.report"),
@@ -254,6 +289,7 @@ describe("first upload", () => {
       .mockResolvedValueOnce(saved)
       .mockResolvedValueOnce({ kind: "cancelled" });
     await click("syncSetup.begin");
+    await chooseAccount();
     expect(recoveryState.active).toMatchObject({
       scope,
       code: "syncSetup.prepareFailed",
