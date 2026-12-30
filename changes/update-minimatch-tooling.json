@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "update-minimatch-tooling",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Updates lint and test dependencies without changing the app."
+}
