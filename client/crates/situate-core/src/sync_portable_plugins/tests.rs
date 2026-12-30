@@ -61,6 +61,160 @@ fn edit_source(root: &Path, text: &str) -> sources::PackageRevision {
     sources::snapshot(root, ID).unwrap()
 }
 
+#[test]
+fn first_receive_installs_only_the_selected_package_and_its_history() {
+    let parent = temp();
+    let location = crate::workspaces::create(parent.path(), "Garden").unwrap();
+    let root = Path::new(&location.handle);
+    let remote = workspace();
+    source(remote.path());
+    drafts::create(remote.path(), DRAFT, "second").unwrap();
+    drafts::write(remote.path(), DRAFT, "notes.md", "Later", None).unwrap();
+    let private = temp();
+    let base = capture_portable(root).unwrap();
+    assert!(!root.join(".situate/plugins").exists());
+    let incoming = capture_portable(remote.path()).unwrap();
+    for (id, complete) in [(ID, false), ("second", true)] {
+        let before = capture_portable(root).unwrap();
+        let stage = reconstruct(&incoming, private.path()).unwrap();
+        let step = stage
+            .plan_portable_step(root, &before, &base)
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.change.id(), id);
+        assert_eq!(step.complete, complete);
+        step.change.install(root).unwrap();
+        assert_eq!(root.join(".situate/plugins/second").exists(), complete);
+        assert_eq!(capture_portable(root).unwrap(), step.postimage);
+    }
+    assert_eq!(capture_portable(root).unwrap(), incoming);
+    assert_eq!(drafts::read(root, DRAFT, "notes.md").unwrap().text, "Later");
+    assert!(
+        !root
+            .join(format!(
+                ".situate/plugins/second/drafts/{DRAFT}/.situate/history.git"
+            ))
+            .exists()
+    );
+}
+
+#[test]
+fn draft_only_conflicts_preserve_both_edits_and_respect_deletion() {
+    let remote = workspace();
+    drafts::create(remote.path(), DRAFT, ID).unwrap();
+    drafts::write(remote.path(), DRAFT, "notes.md", "Before", None).unwrap();
+    let base = capture_portable(remote.path()).unwrap();
+    let previous = drafts::read(remote.path(), DRAFT, "notes.md").unwrap();
+    drafts::write(
+        remote.path(),
+        DRAFT,
+        "notes.md",
+        "Remote",
+        Some(&previous.revision),
+    )
+    .unwrap();
+    let incoming = capture_portable(remote.path()).unwrap();
+    let private = temp();
+    let mut saved = Vec::new();
+    for deleted in [false, true] {
+        let local = workspace();
+        let root = local.path();
+        if !deleted {
+            let copy = reconstruct(&base, private.path()).unwrap();
+            fs::rename(copy.path().join("plugins"), root.join(".situate/plugins")).unwrap();
+            drafts::write(root, DRAFT, "notes.md", "Local", Some(&previous.revision)).unwrap();
+        }
+        let stage = reconstruct(&incoming, private.path()).unwrap();
+        let before = capture_portable(root).unwrap();
+        let step = stage
+            .plan_portable_step(root, &before, &base)
+            .unwrap()
+            .unwrap();
+        let id = step.change.id().to_owned();
+        assert!(id.starts_with("sample-conflict-"));
+        assert!(step.complete);
+        step.change.install(root).unwrap();
+        let after = capture_portable(root).unwrap();
+        assert_eq!(after, step.postimage);
+        assert!(
+            stage
+                .plan_portable_step(root, &after, &base)
+                .unwrap()
+                .is_none()
+        );
+        let drafts = drafts::list(root).unwrap();
+        assert_eq!(drafts.len(), if deleted { 1 } else { 2 });
+        let copy = drafts.iter().find(|d| d.id != DRAFT).unwrap();
+        assert_eq!(copy.info.as_ref().unwrap().plugin_id, id);
+        assert_eq!(
+            drafts::read(root, &copy.id, "notes.md").unwrap().text,
+            "Remote"
+        );
+        assert!(
+            !root
+                .join(".situate/plugins")
+                .join(&id)
+                .join("code")
+                .exists()
+        );
+        assert_eq!(root.join(".situate/plugins/sample").exists(), !deleted);
+        if !deleted {
+            assert_eq!(drafts::read(root, DRAFT, "notes.md").unwrap().text, "Local");
+        }
+        saved.push((id, copy.id.clone()));
+    }
+    assert_eq!(saved[0], saved[1]);
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+#[test]
+fn a_new_publication_advances_a_partially_received_source_without_a_copy() {
+    let (local, remote, _) = fork_sources();
+    let root = local.path();
+    let base = capture_portable(root).unwrap();
+    let private = temp();
+    drafts::create(remote.path(), DRAFT, "second").unwrap();
+    let first = edit_source(remote.path(), "First");
+    let incoming = capture_portable(remote.path()).unwrap();
+    let stage = reconstruct(&incoming, private.path()).unwrap();
+    let step = stage
+        .plan_portable_step(root, &base, &base)
+        .unwrap()
+        .unwrap();
+    assert_eq!(step.change.id(), ID);
+    assert!(!step.complete);
+    step.change.install(root).unwrap();
+    assert_eq!(sources::head(root, ID).unwrap(), first);
+
+    let second = edit_source(remote.path(), "Second");
+    let incoming = capture_portable(remote.path()).unwrap();
+    for complete in [false, true] {
+        let stage = reconstruct(&incoming, private.path()).unwrap();
+        let before = capture_portable(root).unwrap();
+        let step = stage
+            .plan_portable_step(root, &before, &base)
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(step.change.id(), ID | "second"),
+            "unexpected copy: {}",
+            step.change.id()
+        );
+        assert_eq!(step.complete, complete);
+        step.change.install(root).unwrap();
+        assert_eq!(capture_portable(root).unwrap(), step.postimage);
+    }
+    assert_eq!(sources::head(root, ID).unwrap(), second);
+    assert_eq!(capture_portable(root).unwrap(), incoming);
+    // The first publication must not fork or rewind the newer source.
+    assert!(
+        stage
+            .plan_portable_step(root, &incoming, &base)
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn steps_install_independent_packages_and_never_resurrect_a_local_deletion() {

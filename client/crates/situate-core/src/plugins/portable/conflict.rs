@@ -105,15 +105,20 @@ impl Records {
                     if has_copy(&local, id, incoming)? {
                         continue;
                     }
-                    if let (Some(base), Some(current)) = (old, here)
-                        && let Some(merged) = git::merge_package(id, base, current, incoming)?
+                    if let Some(current) = here
+                        && let Some(merged) =
+                            merged_package(id, old.map(Vec::as_slice), current, incoming)?
                     {
                         if merged == *current {
                             continue;
                         }
                         steps.push(Pending {
                             id,
-                            action: Action::Merge,
+                            action: if merged == *incoming {
+                                Action::Receive
+                            } else {
+                                Action::Merge
+                            },
                             source: Some(merged),
                         });
                         continue;
@@ -147,6 +152,48 @@ impl Records {
         });
         Ok(steps)
     }
+}
+
+fn merged_package<'a>(
+    id: &str,
+    base: Option<&[&Entry]>,
+    current: &[&'a Entry],
+    incoming: &[&'a Entry],
+) -> io::Result<Option<Vec<&'a Entry>>> {
+    if let Some(base) = base
+        && let Some(merged) = git::merge_package(id, base, current, incoming)?
+    {
+        return Ok(Some(merged));
+    }
+    // A later publication can advance an installed source while the rest
+    // of the inventory still uses the older base.
+    #[cfg(any(target_vendor = "apple", windows))]
+    {
+        let local = package_entries(current);
+        let remote = package_entries(incoming);
+        let history = format!("plugins/{id}/.situate/history.git");
+        if !local.contains_key(history.as_str()) || !remote.contains_key(history.as_str()) {
+            return Ok(None);
+        }
+        let advances = |from: &Entries<'_>, to: &Entries<'_>| {
+            Records::change_between(from, to, false)
+                .map(|change| matches!(change, Some(ExistingPluginChange::Source { .. })))
+        };
+        if advances(&local, &remote)? {
+            return Ok(Some(incoming.to_vec()));
+        }
+        if advances(&remote, &local)? {
+            return Ok(Some(current.to_vec()));
+        }
+    }
+    Ok(None)
+}
+
+fn package_entries<'a>(package: &[&'a Entry]) -> Entries<'a> {
+    package
+        .iter()
+        .map(|e| (e.path.as_str(), e.bytes.as_deref()))
+        .collect()
 }
 
 fn copy_id(id: &str, package: &[&Entry]) -> String {
@@ -195,10 +242,7 @@ fn preserves_copy(expected: &[Entry], existing: &[&Entry]) -> io::Result<bool> {
         .iter()
         .map(|e| (e.path.as_str(), e.bytes.as_deref()))
         .collect();
-    let current: Entries = existing
-        .iter()
-        .map(|e| (e.path.as_str(), e.bytes.as_deref()))
-        .collect();
+    let current = package_entries(existing);
     let mut budget = MAX_INFLATED;
     let mut covered = Vec::new();
     for &path in seed
@@ -278,19 +322,22 @@ fn copy(id: &str, name: &str, package: &[&Entry]) -> io::Result<Vec<Entry>> {
         }
         entries.push(Entry { path, bytes });
     }
-    let manifest = format!("{target}/code/plugin.json");
-    let original = entries
-        .iter()
-        .find(|e| e.path == manifest)
-        .and_then(|e| e.bytes.as_deref())
-        .ok_or_else(|| invalid("Missing plugin manifest"))?;
-    // Preserve values unknown to this reader, including exact JSON numbers.
-    let mut json: BTreeMap<String, &serde_json::value::RawValue> =
-        serde_json::from_slice(original)?;
-    let identity = serde_json::value::to_raw_value(name)?;
-    json.insert("id".into(), &identity);
-    let rebound = serde_json::to_vec_pretty(&json)?;
-    edit(&mut entries, &target, &manifest, Some(rebound))?;
+    let code = format!("{target}/code");
+    if entries.iter().any(|e| e.path == code) {
+        let manifest = format!("{target}/code/plugin.json");
+        let original = entries
+            .iter()
+            .find(|e| e.path == manifest)
+            .and_then(|e| e.bytes.as_deref())
+            .ok_or_else(|| invalid("Missing plugin manifest"))?;
+        // Preserve values unknown to this reader, including exact JSON numbers.
+        let mut json: BTreeMap<String, &serde_json::value::RawValue> =
+            serde_json::from_slice(original)?;
+        let identity = serde_json::value::to_raw_value(name)?;
+        json.insert("id".into(), &identity);
+        let rebound = serde_json::to_vec_pretty(&json)?;
+        edit(&mut entries, &target, &manifest, Some(rebound))?;
+    }
     let config = format!("{target}/config");
     let selection = format!("{config}/{}", device_setup::SELECTION);
     if entries.iter().any(|e| e.path == selection) {

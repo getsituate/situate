@@ -319,8 +319,18 @@ impl Records {
                 .map(|entry| (entry.path.as_str(), entry.bytes.as_deref()))
                 .collect()
         }
-        let local = map(before);
-        let remote = map(self);
+        Self::change_between(
+            &map(before),
+            &self.checked_entries(Projection::Transport)?,
+            at_verified_base,
+        )
+    }
+
+    fn change_between(
+        local: &Entries<'_>,
+        remote: &Entries<'_>,
+        at_verified_base: bool,
+    ) -> io::Result<Option<ExistingPluginChange>> {
         let changed: BTreeSet<&str> = local
             .keys()
             .chain(remote.keys())
@@ -392,13 +402,12 @@ impl Records {
                     return Ok(Some(ExistingPluginChange::Source { id: id.into() }));
                 }
             }
-            self.source_successor(id, &prefix, &local, &remote, &changed)
+            Self::source_successor(id, &prefix, local, remote, &changed)
         }
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
     fn source_successor(
-        &self,
         id: &str,
         prefix: &str,
         local: &Entries<'_>,
@@ -439,7 +448,7 @@ impl Records {
             .and_then(|value| git2::Oid::from_str(value.trim()).ok())
             .ok_or_else(|| invalid("Missing installed plugin history"))?;
         let mut successor = false;
-        self.validate_with_source_history(|plugin, incarnation, repo, head| {
+        validate_records(remote, &mut |plugin, incarnation, repo, head| {
             if plugin == id && (selected || head != old) {
                 if selected
                     && !remote[selection.as_str()]

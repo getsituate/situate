@@ -536,8 +536,7 @@ impl PluginChange<'_> {
                 crate::plugins::portable::shared::import_staged_package(
                     root, &marker, &packages, &self.id,
                 )?;
-                drop(packages);
-                install_new_package(&marker, &source, &self.id)?;
+                install_new_package(&marker, &source, &packages, &self.id)?;
             }
             #[cfg(any(target_vendor = "apple", windows))]
             PluginInstall::Retire { before } => {
@@ -592,7 +591,7 @@ impl PluginChange<'_> {
     }
 }
 
-fn install_new_package(marker: &Dir, source: &Dir, id: &str) -> io::Result<()> {
+fn install_new_package(marker: &Dir, source: &Dir, packages: &Dir, id: &str) -> io::Result<()> {
     match marker.open_dir_nofollow("plugins") {
         Ok(plugins) => {
             for entry in plugins.entries()? {
@@ -600,12 +599,18 @@ fn install_new_package(marker: &Dir, source: &Dir, id: &str) -> io::Result<()> {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
             }
-            let packages = source.open_dir_nofollow("plugins")?;
-            rename_noreplace(&packages, id, &plugins, id)?;
-            sync_directory(&packages)
+            rename_noreplace(packages, id, &plugins, id)?;
+            sync_directory(packages)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            rename_noreplace(source, "plugins", marker, "plugins")
+            // Publish the first inventory atomically, without the other staged packages.
+            source.create_dir("first")?;
+            let first = source.open_dir_nofollow("first")?;
+            rename_noreplace(packages, id, &first, id)?;
+            sync_directory(packages)?;
+            sync_directory(&first)?;
+            drop(first);
+            rename_noreplace(source, "first", marker, "plugins")
         }
         Err(error) => Err(error),
     }
