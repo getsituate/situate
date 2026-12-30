@@ -26,9 +26,20 @@ fn first_plugin_creates_workspace_history_without_a_file_view() {
     let root = Path::new(&location.handle);
     let initial = source(root);
     let path = root.join(SOURCE);
-    assert_eq!(shared(root, &path).to_string(), initial.revision);
+    assert!(!path.exists());
     let next = edit_source(root, "After");
-    assert_eq!(shared(root, &path).to_string(), next.revision);
+    assert!(!path.exists());
+    let repo = Repository::open_bare(root.join(".situate/history.git")).unwrap();
+    let tip = Oid::from_str(&next.revision).unwrap();
+    assert!(
+        repo.graph_descendant_of(tip, Oid::from_str(&initial.revision).unwrap())
+            .unwrap()
+    );
+    assert!(
+        repo.references_glob("refs/situate/plugins/*")
+            .unwrap()
+            .any(|r| r.unwrap().target() == Some(tip))
+    );
     assert_eq!(
         sources::revision(root, ID, "SKILL.md", &initial.revision).unwrap(),
         b"Before\n"
@@ -36,6 +47,159 @@ fn first_plugin_creates_workspace_history_without_a_file_view() {
     assert_eq!(sources::head(root, ID).unwrap(), next);
     let capture = capture_portable(root).unwrap();
     assert_eq!(git::round_trip(&capture), capture);
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+#[test]
+fn epoch_four_areas_move_to_workspace_refs_and_survive_replacement() {
+    let parent = temp();
+    let location = crate::workspaces::create(parent.path(), "Garden").unwrap();
+    let root = Path::new(&location.handle);
+    let marker = root.join(".situate");
+    let metadata = marker.join("migrations.json");
+    let old = include_bytes!(
+        "../../../../situate-migrations/tests/fixtures/m0005/before/migrations.json"
+    );
+    fs::write(&metadata, old).unwrap();
+    let original = source(root);
+    let next = edit_source(root, "Updated");
+    storage::write(root, ID, storage::Area::Data, "saved", "Peas", None).unwrap();
+    storage::write(root, ID, storage::Area::Config, "color", "Red", None).unwrap();
+    drafts::create(root, DRAFT, ID).unwrap();
+    drafts::write(root, DRAFT, "pending.js", "pending", None).unwrap();
+    let before = capture_portable(root).unwrap();
+    let areas = [
+        "".to_owned(),
+        "config".into(),
+        "data".into(),
+        format!("drafts/{DRAFT}"),
+    ]
+    .map(|area| {
+        marker
+            .join("plugins/sample")
+            .join(area)
+            .join(".situate/history.git")
+    });
+    for path in &areas {
+        assert!(path.join("workspace-objects").exists());
+    }
+    let migrate = crate::workspace_history::migrate;
+    let failed = situate_migrations::prepare_with_history(
+        root,
+        sources::migrate_manifest_revision,
+        |path| {
+            migrate(path)?;
+            assert!(areas.iter().all(|p| !p.exists()));
+            Err(io::Error::other("Interrupted after conversion").into())
+        },
+    );
+    assert!(failed.is_err());
+    assert_eq!(fs::read(&metadata).unwrap(), old);
+    assert_eq!(capture_portable(root).unwrap(), before);
+    for path in &areas {
+        assert!(path.join("workspace-objects").exists());
+    }
+    for _ in 0..2 {
+        let _lease = situate_migrations::prepare_with_history(
+            root,
+            sources::migrate_manifest_revision,
+            migrate,
+        )
+        .unwrap();
+        assert_eq!(capture_portable(root).unwrap(), before);
+        assert!(areas.iter().all(|p| !p.exists()));
+        assert_eq!(sources::head(root, ID).unwrap(), next);
+        assert_eq!(
+            sources::revision(root, ID, "SKILL.md", &original.revision).unwrap(),
+            b"Before\n"
+        );
+        assert_eq!(
+            drafts::read(root, DRAFT, "pending.js").unwrap().text,
+            "pending"
+        );
+        let repo = Repository::open_bare(marker.join("history.git")).unwrap();
+        let checkpoint = crate::workspace_history::local_tip(&repo).unwrap().unwrap();
+        let tips = repo
+            .references_glob("refs/situate/plugins/*")
+            .unwrap()
+            .map(|reference| reference.unwrap().target().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(tips.len(), 4);
+        for id in tips {
+            assert!(repo.graph_descendant_of(checkpoint, id).unwrap());
+        }
+    }
+    let unchanged = capture_portable(root).unwrap();
+    let peer = temp();
+    let staged = reconstruct(&unchanged, peer.path()).unwrap();
+    let other = workspace();
+    fs::rename(
+        staged.path().join("plugins"),
+        other.path().join(".situate/plugins"),
+    )
+    .unwrap();
+    let published = edit_source(other.path(), "Incoming");
+    let incoming = reconstruct(&capture_portable(other.path()).unwrap(), peer.path()).unwrap();
+    let change = incoming
+        .plan_portable_step(root, &unchanged, &unchanged)
+        .unwrap()
+        .unwrap();
+    change.change.install(root).unwrap();
+    assert_eq!(sources::head(root, ID).unwrap(), published);
+    assert!(areas.iter().all(|p| !p.exists()));
+    assert_eq!(
+        capture_portable(root).unwrap(),
+        capture_portable(other.path()).unwrap()
+    );
+    edit_source(root, "After replacement");
+    assert_eq!(
+        sources::revision(root, ID, "SKILL.md", &next.revision).unwrap(),
+        b"Updated"
+    );
+}
+
+#[test]
+fn epoch_four_displaced_generation_keeps_its_own_history() {
+    let parent = temp();
+    let location = crate::workspaces::create(parent.path(), "Garden").unwrap();
+    let root = Path::new(&location.handle);
+    let marker = root.join(".situate");
+    fs::write(
+        marker.join("migrations.json"),
+        include_bytes!(
+            "../../../../situate-migrations/tests/fixtures/m0005/before/migrations.json"
+        ),
+    )
+    .unwrap();
+    source(root);
+    let displaced = edit_source(root, "Displaced");
+    let slots = marker.join("plugin-source-recovery");
+    fs::create_dir(&slots).unwrap();
+    let slot = slots.join(format!("{ID}-{DRAFT}"));
+    let active = marker.join("plugins/sample");
+    fs::rename(&active, &slot).unwrap();
+    source(root);
+    let current = edit_source(root, "Current");
+    let _lease = situate_migrations::prepare_with_history(
+        root,
+        sources::migrate_manifest_revision,
+        crate::workspace_history::migrate,
+    )
+    .unwrap();
+    assert!(!slot.join(".situate/history.git").exists());
+    assert_eq!(sources::head(root, ID).unwrap(), current);
+    let repo = Repository::open_bare(marker.join("history.git")).unwrap();
+    let tips = repo
+        .references_glob("refs/situate/plugins/*")
+        .unwrap()
+        .map(|reference| reference.unwrap().target().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(tips.len(), 2);
+    assert!(tips.contains(&displaced.revision));
+    assert!(tips.contains(&current.revision));
+    fs::rename(&active, marker.join("parked")).unwrap();
+    fs::rename(&slot, &active).unwrap();
+    assert_eq!(sources::head(root, ID).unwrap(), displaced);
 }
 
 #[test]
@@ -167,8 +331,8 @@ fn offline_upgrade_and_reopen_keep_large_source_histories_out_of_transport_bundl
     let lease =
         situate_migrations::prepare_with_history(root, sources::migrate_manifest_revision, migrate)
             .unwrap();
-    let tip = shared(root, &root.join(SOURCE));
-    assert_eq!(tip.to_string(), last.revision);
+    assert!(!root.join(SOURCE).exists());
+    let tip = Oid::from_str(&last.revision).unwrap();
     drop(lease);
 
     let _lease =
@@ -179,7 +343,7 @@ fn offline_upgrade_and_reopen_keep_large_source_histories_out_of_transport_bundl
     let repo = Repository::open_bare(marker.join("history.git")).unwrap();
     let checkpoint = local_tip(&repo).unwrap().unwrap();
     let commit = repo.find_commit(checkpoint).unwrap();
-    assert_eq!(commit.parent_id(0).unwrap(), tip);
+    assert!(commit.parent_ids().any(|parent| parent == tip));
     let private = temp();
     let store = ContentStore::open(root).unwrap();
     let snapshot = WorkspaceSnapshot::capture(root, "sender", private.path()).unwrap();
@@ -209,15 +373,15 @@ fn offline_upgrade_and_reopen_keep_large_source_histories_out_of_transport_bundl
     assert_eq!(local_tip(&repo).unwrap(), Some(checkpoint));
 
     // The local selector can move to another branch of the same installation.
-    let mirror = Repository::open_bare(root.join(SOURCE)).unwrap();
-    plugins::bind_source_history(&mirror, &root.join(SOURCE)).unwrap();
-    mirror
-        .reference(
-            "refs/heads/main",
-            Oid::from_str(&pinned.revision).unwrap(),
-            true,
-            "",
-        )
+    let active = repo
+        .references_glob("refs/situate/plugins/*")
+        .unwrap()
+        .find_map(|r| {
+            let r = r.unwrap();
+            (r.target() == Some(tip)).then(|| r.name().unwrap().to_owned())
+        })
+        .unwrap();
+    repo.reference(&active, Oid::from_str(&pinned.revision).unwrap(), true, "")
         .unwrap();
     assert_eq!(
         sources::revision(root, ID, "SKILL.md", &retained).unwrap(),

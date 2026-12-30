@@ -117,7 +117,7 @@ Rollback adds compensating changes, preserves later independent edits and requir
 Plugins use versioned core writes. External tools declare effects and supply an idempotent, precondition-checked revert operation or declare reversal unavailable.
 External rollback requires preview and confirmation; failed and unsupported reversal remains visible.
 
-A <<adr-0031,workspace checkpoint>> records the file revision and the portable state of conversations, settings, drafts and plugins. Each plugin directory owns its code and revision selectors. The underlying Git objects share the workspace object database.
+A <<adr-0031,workspace checkpoint>> records the file revision and the portable state of conversations, settings, drafts and plugins. Under <<adr-0042>>, one workspace repository holds the histories of plugin code, drafts, portable configuration and data alongside ordinary content. Package selectors identify revisions within an installation. Restoring a retained source branch appends a revision to the current source history. It preserves later data and unfinished drafts without activating the restored code.
 Removing a plugin directory removes the installation, not earlier workspace commits or unrelated content.
 The path-backed core embeds libgit2 through `git2` without a Git CLI or networking dependency, using `.situate/history.git`; external applications edit content, not Git internals.
 Recovery drafts remain readable independently of damaged history. Durability requires more than writing a file or advancing a Git reference, and noncooperating external writers can still race a checked replacement.

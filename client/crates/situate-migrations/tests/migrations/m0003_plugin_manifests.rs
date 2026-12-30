@@ -18,7 +18,17 @@ fn published_manifest_is_rewritten_once_and_keeps_its_exports() {
         include_bytes!("../fixtures/m0003/before/plugin.json.fixture"),
     )
     .unwrap();
-    drop(situate_migrations::prepare(root.path()).unwrap());
+    drop(
+        situate_migrations::prepare_with_history(
+            root.path(),
+            |_, _, _, _| panic!("No pinned revisions"),
+            |path| {
+                fs::create_dir_all(path.join(".situate/history.git"))?;
+                Ok(())
+            },
+        )
+        .unwrap(),
+    );
     let bytes = fs::read(&manifest).unwrap();
     let expected: Value = serde_json::from_slice(include_bytes!(
         "../fixtures/m0003/after/plugin.json.fixture"

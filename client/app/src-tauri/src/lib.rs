@@ -178,7 +178,6 @@ macro_rules! application_handler {
             #[cfg(any(target_vendor = "apple", windows))]
             crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_compare,
             #[cfg(any(target_vendor = "apple", windows))]
-            crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_choose_source,
             crate::workspaces::workspace_snapshot,
             crate::workspace_preparation::workspace_migrating,
             crate::workspaces::workspace_parent,

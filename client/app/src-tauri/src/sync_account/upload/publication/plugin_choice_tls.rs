@@ -37,14 +37,20 @@ async fn accept_update(
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
-async fn incoming_source_choice_publishes_both_branches_for_the_other_device() {
-    exchange_fork(Fork::IncomingSource).await
+async fn plugin_conflict_copy_preserves_both_branches_on_each_device() {
+    exchange_fork(Fork::Source).await
 }
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
-async fn local_source_choice_publishes_a_successor_for_the_other_device() {
-    exchange_fork(Fork::LocalSource).await
+async fn plugin_conflict_copy_and_file_copy_converge_together() {
+    exchange_fork(Fork::Mixed).await
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn plugin_conflict_copy_preserves_an_edit_against_deletion_on_each_device() {
+    exchange_fork(Fork::Deletion).await
 }
 
 #[tokio::test]
@@ -69,12 +75,13 @@ enum Fork {
     Turns,
     Chat,
     Files,
-    LocalSource,
-    IncomingSource,
+    Source,
+    Mixed,
+    Deletion,
 }
 
 async fn exchange_fork(fork: Fork) {
-    let keep_local = matches!(fork, Fork::LocalSource);
+    let deleted = matches!(fork, Fork::Deletion);
     let mut s = Scenario::new(false);
     let source = Source::new();
     let root = source.root.path().canonicalize().unwrap();
@@ -99,6 +106,13 @@ async fn exchange_fork(fork: Fork) {
         storage
             .append_conversation_entries("planning", 0, &[initial], Some("shared"))
             .unwrap();
+        checkpoint_workspace(&source, &root);
+    }
+    if matches!(fork, Fork::Mixed) {
+        let (_, files) = source.authorization.file_context();
+        crate::files::test_editor_store(&files, |store| {
+            store.create_text("Notes.md", "Original").unwrap();
+        });
         checkpoint_workspace(&source, &root);
     }
     let peer = source.copy_with_edits(|_| ());
@@ -191,13 +205,21 @@ async fn exchange_fork(fork: Fork) {
             checkpoint_workspace(&peer, &other);
             let checkpoint = start.elapsed();
             let mut writer = TestPoll::default();
-            let (result, (next, uploaded)) = tokio::join!(run(1, &mut writer, true), async {
-                s.identify(&mut tls).await;
-                s.send_log(&mut tls, (index > 0).then_some(&previous)).await;
-                retained(&mut tls, s.scope, &units, true).await;
-                accept_update(&mut tls, &s, &previous).await
-            });
-            assert!(matches!(result.unwrap(), Exchange::Published));
+            let ((), (next, uploaded)) = tokio::join!(
+                async {
+                    let result = run(1, &mut writer, true).await.unwrap();
+                    assert!(
+                        matches!(result, Exchange::Published),
+                        "chat edit {index} did not publish"
+                    );
+                },
+                async {
+                    s.identify(&mut tls).await;
+                    s.send_log(&mut tls, (index > 0).then_some(&previous)).await;
+                    retained(&mut tls, s.scope, &units, true).await;
+                    accept_update(&mut tls, &s, &previous).await
+                }
+            );
             let published = start.elapsed();
             let wire_bytes: usize = uploaded.iter().map(|(_, bytes)| bytes.len()).sum();
             assert!(
@@ -288,10 +310,29 @@ async fn exchange_fork(fork: Fork) {
         }
         None
     } else {
-        Some((
-            edit(&root, "Local instructions"),
-            edit(&other, "Peer instructions"),
-        ))
+        if matches!(fork, Fork::Mixed) {
+            for (device, text) in [(&source, "My plan"), (&peer, "Other plan")] {
+                let (_, files) = device.authorization.file_context();
+                crate::files::test_editor_store(&files, |store| {
+                    let before = store.read_text("Garden.md").unwrap();
+                    store.save("Garden.md", &before, text).unwrap();
+                    if text == "My plan" {
+                        store.delete_entry("Notes.md").unwrap();
+                    } else {
+                        let previous = store.read_text("Notes.md").unwrap();
+                        store.save("Notes.md", &previous, "Saved edit").unwrap();
+                    }
+                });
+            }
+        }
+        let local = if deleted {
+            fs::remove_dir_all(root.join(".situate/plugins/sample")).unwrap();
+            None
+        } else {
+            Some(edit(&root, "Local instructions"))
+        };
+        checkpoint_workspace(&source, &root);
+        Some((local, edit(&other, "Peer instructions")))
     };
     let mut poll = TestPoll::default();
     let (result, (second, divergent)) = tokio::join!(run(1, &mut poll, true), async {
@@ -310,7 +351,10 @@ async fn exchange_fork(fork: Fork) {
         retained(&mut tls, s.scope, &divergent, true).await;
     });
     if matches!(fork, Fork::Turns) {
-        assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        assert!(matches!(
+            result.unwrap(),
+            Exchange::ConversationForked { .. }
+        ));
         checkpoint_workspace(&source, &root);
         let (result, ()) = tokio::join!(run(0, &mut review, false), async {
             s.identify(&mut tls).await;
@@ -420,33 +464,23 @@ async fn exchange_fork(fork: Fork) {
         }
         return;
     };
-    let Exchange::Reconcile(offer) = result.unwrap() else {
-        panic!("expected source review")
+    let Exchange::PluginCopied { id: copy, name } = result.unwrap() else {
+        panic!("expected an automatic plugin copy")
     };
-    review.choose_source(&offer, keep_local);
-    drop(offer);
-    assert_eq!(sources::head(&root, "sample").unwrap(), local);
+    assert!(copy.starts_with("sample-conflict-"));
+    assert_eq!(name, "Sample");
+    checkpoint_workspace(&source, &root);
     let (result, ()) = tokio::join!(run(0, &mut review, false), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&second)).await;
         retained(&mut tls, s.scope, &divergent, true).await;
     });
-    assert!(matches!(result.unwrap(), Exchange::PluginIntegrated { id } if id == "sample"));
-    let selected = sources::head(&root, "sample").unwrap();
-    if keep_local {
-        assert_ne!(selected, local);
-        assert_ne!(selected, remote);
-        assert_eq!(
-            sources::read(&root, "sample", "SKILL.md").unwrap().text,
-            "Local instructions"
-        );
+    if matches!(fork, Fork::Mixed) {
+        assert!(matches!(result.unwrap(), Exchange::Resolved(copies) if copies.len()==2));
+        checkpoint_workspace(&source, &root);
     } else {
-        assert_eq!(selected, remote);
+        assert!(matches!(result.unwrap(), Exchange::Integrated));
     }
-    assert!(matches!(
-        run(0, &mut review, false).await,
-        Err(ExchangeError::Apply(_))
-    ));
     drop(review);
 
     let mut resumed = TestPoll::default();
@@ -457,31 +491,77 @@ async fn exchange_fork(fork: Fork) {
         accept_update(&mut tls, &s, &second).await
     });
     assert!(matches!(result.unwrap(), Exchange::Published));
+    drop(resumed);
     let mut receiver = TestPoll::default();
-    let (result, ()) = tokio::join!(run(1, &mut receiver, false), async {
-        s.identify(&mut tls).await;
-        send_publication_log(&mut tls, &s, &[&second, &third]).await;
-        let mut missing = divergent[..divergent.len() - 1].to_vec();
-        missing.extend(merge);
-        retained(&mut tls, s.scope, &missing, true).await;
-    });
-    let result = result.unwrap();
-    if keep_local {
-        assert!(matches!(result, Exchange::PluginIntegrated { id } if id == "sample"));
-    } else {
-        assert!(matches!(result, Exchange::Unchanged));
+    for expected in [copy.as_str(), "sample"] {
+        let (result, ()) = tokio::join!(run(1, &mut receiver, false), async {
+            s.identify(&mut tls).await;
+            send_publication_log(&mut tls, &s, &[&second, &third]).await;
+            let mut missing = if expected == copy {
+                divergent[..divergent.len() - 1].to_vec()
+            } else {
+                Vec::new()
+            };
+            missing.extend(merge.clone());
+            retained(&mut tls, s.scope, &missing, true).await;
+        });
+        assert!(
+            matches!(result.unwrap(), Exchange::PluginIntegrated { id } | Exchange::PluginCopied{id,..} if id == expected)
+        );
+        checkpoint_workspace(&peer, &other);
+    }
+    if matches!(fork, Fork::Mixed) {
+        let (result, ()) = tokio::join!(run(1, &mut receiver, false), async {
+            s.identify(&mut tls).await;
+            send_publication_log(&mut tls, &s, &[&second, &third]).await;
+            retained(&mut tls, s.scope, &merge, true).await;
+        });
+        assert!(matches!(
+            result.unwrap(),
+            Exchange::Resolved(_) | Exchange::Integrated
+        ));
+        for path in [&root, &other] {
+            assert!(!path.join("Notes.md").exists());
+            assert_eq!(
+                fs::read_to_string(path.join("Notes (Conflict copy).md")).unwrap(),
+                "Saved edit"
+            );
+            assert_eq!(
+                fs::read_to_string(path.join("Garden.md")).unwrap(),
+                "My plan"
+            );
+            assert_eq!(
+                fs::read_to_string(path.join("Garden (Conflict copy).md")).unwrap(),
+                "Other plan"
+            );
+        }
     }
     tls.stop().await;
     for path in [&root, &other] {
-        assert_eq!(sources::head(path, "sample").unwrap(), selected);
+        if let Some(local) = &local {
+            assert_eq!(sources::head(path, "sample").unwrap(), *local);
+            assert_eq!(
+                sources::read(path, "sample", "SKILL.md").unwrap().text,
+                "Local instructions"
+            );
+        } else {
+            assert!(!path.join(".situate/plugins/sample").exists());
+        }
         assert_eq!(
-            sources::revision(path, "sample", "SKILL.md", &local.revision).unwrap(),
-            b"Local instructions"
+            sources::read(path, &copy, "SKILL.md").unwrap().text,
+            "Peer instructions"
         );
         assert_eq!(
-            sources::revision(path, "sample", "SKILL.md", &remote.revision).unwrap(),
+            sources::revision(path, &copy, "SKILL.md", &remote.revision).unwrap(),
             b"Peer instructions"
         );
-        assert!(!runtime::list(path).unwrap().plugins[0].enabled);
+        let listing = runtime::list(path).unwrap();
+        assert_eq!(listing.plugins.len(), if deleted { 1 } else { 2 });
+        assert!(
+            listing
+                .plugins
+                .iter()
+                .all(|p| !p.enabled && p.error.is_none())
+        );
     }
 }

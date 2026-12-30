@@ -165,6 +165,7 @@ mod signed {
         assert_eq!(log.tip(), (3, valid.hash(&scope())));
         assert_eq!(log.head().unwrap().git_target(), SECOND);
 
+        let first_revision = head(&first).revision();
         for (entry, record) in [
             (first, None),
             (replacement, Some(attachment.record)),
@@ -177,5 +178,10 @@ mod signed {
         assert_eq!(replayed.tip(), log.tip());
         assert_eq!(replayed.head(), log.head());
         assert_eq!(replayed.git_targets(), &[FIRST, SECOND]);
+        assert_eq!(replayed.git_target_for(&first_revision), Some(FIRST));
+        assert_eq!(
+            replayed.git_target_for(&log.head().unwrap().revision()),
+            Some(SECOND)
+        );
     }
 }

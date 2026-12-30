@@ -291,7 +291,7 @@ async function developPlugin(
   ticket: NavigationTicket,
   pluginId?: string,
   assignment?: string,
-  requireModel = false,
+  mode: "draft" | "sendIfReady" | "requireModel" = "sendIfReady",
 ) {
   const owner = ui.value;
   const chats = conversations.value;
@@ -310,6 +310,8 @@ async function developPlugin(
     let modelReady = false;
     if (chat && assignment) {
       chat.state.draft = assignment;
+    }
+    if (chat && assignment && mode !== "draft") {
       // The chat view refreshes on mount and can supersede a pending status read.
       await chat.refresh();
       if (!current()) return;
@@ -327,7 +329,7 @@ async function developPlugin(
           await settings.refresh();
         modelReady = true;
       }
-      if (requireModel && !modelReady)
+      if (mode === "requireModel" && !modelReady)
         throw new Error("native.ai.access.required");
     }
     if (!current()) return;
@@ -1558,7 +1560,10 @@ const sidebarActions = {
                     : undefined
                 "
                 :ticket="ticket"
-                :on-develop="(id?: string) => developPlugin(ticket, id)"
+                :on-develop="
+                  (id?: string, draft?: string) =>
+                    developPlugin(ticket, id, draft, 'draft')
+                "
                 :on-setup="
                   conversations
                     ? (id?: string) =>
@@ -1583,7 +1588,12 @@ const sidebarActions = {
         "
         :develop="
           (assignment) =>
-            developPlugin(ui!.session.capture(), undefined, assignment, true)
+            developPlugin(
+              ui!.session.capture(),
+              undefined,
+              assignment,
+              'requireModel',
+            )
         "
         @close="setupRequest = undefined"
         @error="operationError = $event"

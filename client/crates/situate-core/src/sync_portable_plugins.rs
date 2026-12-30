@@ -9,13 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, io, path::Path};
 
 mod source_ancestry;
-#[cfg(any(target_vendor = "apple", windows))]
-mod source_choice;
 pub use source_ancestry::{
     DetachedSourceAncestry, DetachedSourceRevision, detached_source_ancestry,
 };
-#[cfg(any(target_vendor = "apple", windows))]
-pub use source_choice::{SourceChoice, SourceConflict};
 
 const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -234,6 +230,12 @@ pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedPlu
     })
 }
 
+pub struct PluginStep<'a> {
+    pub change: PluginChange<'a>,
+    pub postimage: Vec<u8>,
+    pub complete: bool,
+}
+
 pub struct PluginChange<'a> {
     stage: &'a StagedPlugins,
     id: String,
@@ -244,10 +246,16 @@ pub struct PluginChange<'a> {
 
 enum PluginInstall {
     Add,
+    Copy(StagedPlugins),
+    #[cfg(any(target_vendor = "apple", windows))]
+    Retire {
+        before: Records,
+    },
     #[cfg(any(target_vendor = "apple", windows))]
     UpdateSource {
         before: Records,
-        checkpoint: Option<crate::plugins::sources::PackageRevision>,
+        verified_update: bool,
+        merged: Option<StagedPlugins>,
     },
     UpdateSchedules {
         previous: Vec<u8>,
@@ -259,7 +267,7 @@ impl StagedPlugins {
     pub fn plan_change<'a>(&'a self, original: &'a [u8]) -> io::Result<Option<PluginChange<'a>>> {
         self.records
             .as_ref()
-            .map(|records| self.plan(original, Cow::Borrowed(records)))
+            .map(|records| self.plan(original, Cow::Borrowed(records), false))
             .transpose()
             .map(Option::flatten)
     }
@@ -272,7 +280,11 @@ impl StagedPlugins {
         let Some(records) = &self.records else {
             return Ok(None);
         };
-        let Some(change) = self.plan(original, Cow::Owned(records.clone().without_activation()))?
+        let Some(change) = self.plan(
+            original,
+            Cow::Owned(records.clone().without_activation()),
+            false,
+        )?
         else {
             return Ok(None);
         };
@@ -282,22 +294,107 @@ impl StagedPlugins {
         Ok(Some(change))
     }
 
+    pub fn plan_portable_step<'a>(
+        &'a self,
+        root: &Path,
+        original: &'a [u8],
+        base: &[u8],
+    ) -> io::Result<Option<PluginStep<'a>>> {
+        let Some(records) = &self.records else {
+            return Ok(None);
+        };
+        let before = decode(original)?.records;
+        let baseline = (base != original).then(|| decode(base)).transpose()?;
+        let baseline = baseline.as_ref().map_or(&before, |b| &b.records);
+        let incoming = records.clone().without_activation();
+        use crate::plugins::portable::conflict::Action;
+        let pending = incoming.pending(&before, baseline)?;
+        let complete = pending.len() == 1;
+        for step in pending {
+            if matches!(step.action, Action::Wait) {
+                continue;
+            }
+            let candidate = step.candidate(&before)?;
+            candidate.validate()?;
+            let postimage = encode(candidate.clone())?;
+            let change = match step.action {
+                Action::Receive | Action::Merge => {
+                    let Some(mut change) = self.plan(original, Cow::Owned(candidate), true)? else {
+                        continue;
+                    };
+                    #[cfg(any(target_vendor = "apple", windows))]
+                    if matches!(step.action, Action::Merge)
+                        && let PluginInstall::UpdateSource { merged, .. } = &mut change.operation
+                    {
+                        *merged = Some(reconstruct(&postimage, self.path())?);
+                    }
+                    change
+                }
+                Action::Copy(id) => {
+                    if candidate.added_inactive_package(&before)?.as_ref() != Some(&id) {
+                        return Err(invalid_bundle());
+                    }
+                    let copy = reconstruct(&postimage, self.path())?;
+                    PluginChange {
+                        stage: self,
+                        original,
+                        id,
+                        operation: PluginInstall::Copy(copy),
+                        target: Cow::Owned(candidate),
+                    }
+                }
+                #[cfg(any(target_vendor = "apple", windows))]
+                Action::Replace | Action::Retire => {
+                    let operation = if matches!(step.action, Action::Retire) {
+                        PluginInstall::Retire {
+                            before: before.clone(),
+                        }
+                    } else {
+                        PluginInstall::UpdateSource {
+                            before: before.clone(),
+                            verified_update: false,
+                            merged: None,
+                        }
+                    };
+                    PluginChange {
+                        stage: self,
+                        original,
+                        id: step.id.to_owned(),
+                        operation,
+                        target: Cow::Owned(candidate),
+                    }
+                }
+                _ => continue,
+            };
+            if !change.blocked_by_activation(root)? && change.can_replace_package(root)? {
+                return Ok(Some(PluginStep {
+                    change,
+                    postimage,
+                    complete,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     fn plan<'a>(
         &'a self,
         original: &'a [u8],
         records: Cow<'a, Records>,
+        at_verified_base: bool,
     ) -> io::Result<Option<PluginChange<'a>>> {
         let before = decode(original)?;
         let (id, operation) = if let Some(id) = records.added_inactive_package(&before.records)? {
             (id, PluginInstall::Add)
         } else {
-            match records.existing_inactive_change(&before.records)? {
+            match records.existing_inactive_change(&before.records, at_verified_base)? {
                 #[cfg(any(target_vendor = "apple", windows))]
                 Some(ExistingPluginChange::Source { id }) => (
                     id,
                     PluginInstall::UpdateSource {
                         before: before.records,
-                        checkpoint: None,
+                        verified_update: at_verified_base,
+                        merged: None,
                     },
                 ),
                 Some(ExistingPluginChange::Schedules { id, previous, next }) => {
@@ -321,15 +418,86 @@ impl PluginChange<'_> {
         &self.id
     }
 
+    pub fn copy_name(&self) -> Option<String> {
+        matches!(self.operation, PluginInstall::Copy(_) | PluginInstall::Add)
+            .then(|| self.target.copy_name(&self.id))
+            .flatten()
+    }
+
+    fn can_replace_package(&self, _root: &Path) -> io::Result<bool> {
+        #[cfg(any(target_vendor = "apple", windows))]
+        if let PluginInstall::UpdateSource { before, .. } | PluginInstall::Retire { before } =
+            &self.operation
+        {
+            let plugins = open_workspace_marker(_root)?.open_dir_nofollow("plugins")?;
+            return before.package_contains_only_portable_entries(
+                &plugins.open_dir_nofollow(&self.id)?,
+                &self.id,
+            );
+        }
+        Ok(true)
+    }
+
     fn includes_activation(&self) -> bool {
         matches!(self.target, Cow::Borrowed(_))
     }
 
     fn blocked_by_activation(&self, root: &Path) -> io::Result<bool> {
-        if self.includes_activation() || matches!(self.operation, PluginInstall::Add) {
+        if matches!(self.operation, PluginInstall::Add | PluginInstall::Copy(_)) {
+            return self.target.has_local_access(root, &self.id);
+        }
+        if self.includes_activation() {
             return Ok(false);
         }
-        crate::plugins::runtime::may_be_active(root, &self.id).map_err(io::Error::other)
+        #[cfg(any(target_vendor = "apple", windows))]
+        if matches!(self.operation, PluginInstall::Retire { .. }) {
+            let listing = crate::plugins::runtime::inspect(root).map_err(io::Error::other)?;
+            if listing.is_none_or(|listing| {
+                listing.plugins.iter().any(|p| {
+                    p.id != self.id
+                        && p.manifest.as_ref().is_none_or(|m| {
+                            m.dependencies.iter().flatten().any(|dep| dep == &self.id)
+                        })
+                })
+            }) {
+                return Ok(true);
+            }
+        }
+        use crate::plugins::runtime::{ReceiveState, receive_state};
+        match receive_state(root, &self.id).map_err(io::Error::other)? {
+            ReceiveState::Inactive => Ok(false),
+            #[cfg(any(target_vendor = "apple", windows))]
+            ReceiveState::Pinned(revision) => {
+                let PluginInstall::UpdateSource {
+                    before,
+                    verified_update: true,
+                    ..
+                } = &self.operation
+                else {
+                    return Ok(true);
+                };
+                // The old executor still reads live configuration and data.
+                // Only advance the source and its checked selection under it.
+                if !matches!(
+                    self.target.existing_inactive_change(before, false)?,
+                    Some(ExistingPluginChange::Source { .. })
+                ) {
+                    return Ok(true);
+                }
+                let mut retained = false;
+                let pin = git2::Oid::from_str(&revision).map_err(io::Error::other)?;
+                self.target
+                    .validate_with_source_history(|id, _, repo, head| {
+                        if id == self.id {
+                            retained =
+                                head == pin || repo.graph_descendant_of(head, pin).unwrap_or(false);
+                        }
+                        Ok(())
+                    })?;
+                Ok(!retained)
+            }
+            _ => Ok(true),
+        }
     }
 
     /// The caller holds the workspace operation lease, including scheduling and plugin writers.
@@ -339,15 +507,6 @@ impl PluginChange<'_> {
         let _lock = storage
             .lock_named("plugin-state.lock")
             .map_err(io::Error::other)?;
-        #[cfg(any(target_vendor = "apple", windows))]
-        if let PluginInstall::UpdateSource {
-            before,
-            checkpoint: Some(local),
-        } = &self.operation
-            && !source_choice::checkpoint_matches(root, before, local)?
-        {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
         let include_activation = self.includes_activation();
         if self.blocked_by_activation(root)?
             || capture_records(root, include_activation)? != self.original
@@ -355,9 +514,18 @@ impl PluginChange<'_> {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let marker = open_workspace_marker(root)?;
-        let source = Dir::open_ambient_dir(self.stage.path(), ambient_authority())?;
+        let stage = match &self.operation {
+            PluginInstall::Copy(copy) => copy,
+            #[cfg(any(target_vendor = "apple", windows))]
+            PluginInstall::UpdateSource {
+                merged: Some(stage),
+                ..
+            } => stage,
+            _ => self.stage,
+        };
+        let source = Dir::open_ambient_dir(stage.path(), ambient_authority())?;
         match self.operation {
-            PluginInstall::Add => {
+            PluginInstall::Add | PluginInstall::Copy(_) => {
                 let packages = source.open_dir_nofollow("plugins")?;
                 if !self
                     .target
@@ -370,6 +538,21 @@ impl PluginChange<'_> {
                 )?;
                 drop(packages);
                 install_new_package(&marker, &source, &self.id)?;
+            }
+            #[cfg(any(target_vendor = "apple", windows))]
+            PluginInstall::Retire { before } => {
+                let plugins = marker.open_dir_nofollow("plugins")?;
+                if !before.package_contains_only_portable_entries(
+                    &plugins.open_dir_nofollow(&self.id)?,
+                    &self.id,
+                )? {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                let recovery = ensure_source_recovery(&marker)?;
+                let slot = format!("{}-{}", self.id, uuid::Uuid::new_v4());
+                rename_noreplace(&plugins, &self.id, &recovery, &slot)?;
+                sync_directory(&recovery)?;
+                sync_directory(&plugins)?;
             }
             #[cfg(any(target_vendor = "apple", windows))]
             PluginInstall::UpdateSource { before, .. } => {
@@ -441,7 +624,7 @@ fn open_source_recovery(marker: &Dir) -> io::Result<Dir> {
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
-fn retain_displaced_package(marker: &Dir, staged: &Dir, active: &Dir, id: &str) -> io::Result<()> {
+fn ensure_source_recovery(marker: &Dir) -> io::Result<Dir> {
     let mut builder = cap_std::fs::DirBuilder::new();
     situate_host::fs::private_dir_builder(&mut builder);
     match marker.create_dir_with(SOURCE_RECOVERY, &builder) {
@@ -449,7 +632,13 @@ fn retain_displaced_package(marker: &Dir, staged: &Dir, active: &Dir, id: &str) 
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error),
     }
-    let recovery = open_source_recovery(marker)?;
+    sync_directory(marker)?;
+    open_source_recovery(marker)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+fn retain_displaced_package(marker: &Dir, staged: &Dir, active: &Dir, id: &str) -> io::Result<()> {
+    let recovery = ensure_source_recovery(marker)?;
     let slot = format!("{id}-{}", uuid::Uuid::new_v4());
     // Move the candidate to durable local storage first: after the swap, open
     // external file handles may still write to the displaced package in this slot.

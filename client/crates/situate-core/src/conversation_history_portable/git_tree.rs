@@ -476,6 +476,14 @@ fn open_attachment(repo: &Repository, id: String, oid: Oid) -> io::Result<Attach
 
 #[cfg(any(target_vendor = "apple", windows))]
 impl VerifiedChats {
+    pub(crate) fn attachments_for(&self, id: &str) -> impl Iterator<Item = (&str, Oid)> {
+        self.chats
+            .get(id)
+            .into_iter()
+            .flat_map(|chat| chat.references.keys())
+            .map(|name| (name.as_str(), self.images[name].oid))
+    }
+
     pub(crate) fn contains(&self, id: &str) -> bool {
         self.chats.contains_key(id)
     }

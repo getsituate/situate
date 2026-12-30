@@ -2,21 +2,13 @@ use situate_core::sync_reconciliation::OwnerStates;
 
 use super::cursor::{Integrated, LocalResolution, ResolutionKind};
 
-pub(super) fn only_plugins_differ(local: OwnerStates, incoming: Integrated) -> bool {
-    local.plugins != incoming.domains.plugins
-        && OwnerStates {
-            plugins: local.plugins,
-            reads: local.reads,
-            ..incoming.domains
-        } == local
-}
-
 pub(super) fn receive_steps(
     mut base: OwnerStates,
     local: OwnerStates,
     incoming: Integrated,
-    merged: OwnerStates,
+    combined: OwnerStates,
 ) -> impl Iterator<Item = LocalResolution> {
+    let merged = base.reconcile(local, combined);
     macro_rules! acknowledge_equal {
         ($field:ident) => {
             if local.$field == incoming.domains.$field {
@@ -31,32 +23,51 @@ pub(super) fn receive_steps(
     acknowledge_equal!(drafts);
 
     macro_rules! step {
-        ($field:ident, $kind:ident) => {{
+        ($field:ident, $kind:ident, $eligible:expr) => {{
             let after = OwnerStates {
-                $field: merged.$field,
+                $field: combined.$field,
                 ..local
             };
-            (after != local).then_some(LocalResolution {
+            (after != local && $eligible).then_some(LocalResolution {
                 predecessor: incoming,
                 before: local,
                 after,
                 kind: ResolutionKind::$kind,
-                partial_base: (after != merged).then_some(OwnerStates {
-                    $field: merged.$field,
+                partial_base: (Some(after) != merged).then_some(OwnerStates {
+                    $field: combined.$field,
                     ..base
                 }),
             })
         }};
     }
     [
-        step!(conversations, ConversationAddition),
-        step!(header, Settings),
-        step!(plugins, PluginAddition),
-        step!(drafts, DraftRecovery),
-        step!(files, FileFastForward),
+        step!(
+            conversations,
+            ConversationAddition,
+            local.conversations == base.conversations
+        ),
+        step!(header, Settings, local.header == base.header),
+        step!(plugins, PluginAddition, combined.plugins != base.plugins),
+        step!(drafts, DraftRecovery, local.drafts == base.drafts),
+        step!(files, FileFastForward, local.files == base.files),
     ]
     .into_iter()
     .flatten()
+}
+
+pub(super) fn plugin_step(
+    mut intent: LocalResolution,
+    base: OwnerStates,
+    plan: &situate_core::sync_portable_plugins::PluginStep<'_>,
+) -> LocalResolution {
+    use sha2::{Digest, Sha256};
+    intent.after.plugins = Sha256::digest(&plan.postimage).into();
+    if !plan.complete {
+        // Keep a verified publication as the three-way base until every
+        // package is accounted for, even if an intermediate result is edited.
+        intent.partial_base.get_or_insert(base).plugins = base.plugins;
+    }
+    intent
 }
 
 pub(super) fn settings_step(mut intent: LocalResolution, postimage: &[u8]) -> LocalResolution {

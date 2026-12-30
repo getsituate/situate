@@ -17,6 +17,7 @@ import {
 import { t } from "@situate/localization";
 import "@situate/localization/plugin-management";
 import { recoveryMode } from "../recovery";
+import { isPluginCopy, pluginDisplayName } from "./management";
 import type { PluginRuntime, RuntimePlugin } from "./runtime";
 import { canSetUp, needsReview, setupKey, setupPlan } from "./device-setup";
 
@@ -83,7 +84,7 @@ const ready = computed(
 const groups = computed(() => {
   const filter = query.value.trim().toLocaleLowerCase();
   const matches = rows.value.filter((p) =>
-    (p.manifest?.name || p.id).toLocaleLowerCase().includes(filter),
+    pluginDisplayName(p).toLocaleLowerCase().includes(filter),
   );
   const ordinary = matches.filter((p) => !unconfirmed(p) && !p.offer?.deferred);
   function group(label: string, plugins: Plugin[], individual = false) {
@@ -225,6 +226,7 @@ watchEffect(() => {
         : p.activationPending &&
           p.offer &&
           !p.offer.deferred &&
+          (!isPluginCopy(p.id) || p.offer.suggested) &&
           ((initial && (props.linked || !p.offer.draft)) ||
             p.offer.suggested) &&
           !seen.has(setupKey(p))),
@@ -357,7 +359,7 @@ function selectionChanged(owner: PluginRuntime, ids: ReadonlySet<string>) {
               @update:model-value="(value) => toggleGroup([plugin], value)"
             />
             <span data-localization-content="user">{{
-              plugin.manifest?.name || plugin.id
+              pluginDisplayName(plugin)
             }}</span>
           </label>
         </div>

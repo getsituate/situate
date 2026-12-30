@@ -145,6 +145,40 @@ pub(super) fn write_manifest(
     Ok(())
 }
 
+pub(in crate::plugins::portable) fn controls(
+    path: &str,
+    tip: Oid,
+    migrations: &BTreeMap<String, String>,
+    mut add: impl FnMut(String, Option<Vec<u8>>) -> io::Result<()>,
+) -> io::Result<()> {
+    for name in ["", "/objects", "/refs", "/refs/heads"] {
+        add(format!("{path}{name}"), None)?;
+    }
+    add(format!("{path}/HEAD"), Some(history::HEAD.to_vec()))?;
+    add(format!("{path}/config"), Some(history::CONFIG.to_vec()))?;
+    add(
+        format!("{path}/refs/heads/main"),
+        Some(format!("{tip}\n").into_bytes()),
+    )?;
+    if !migrations.is_empty() {
+        for name in [
+            "refs/situate",
+            "refs/situate/migrations",
+            "refs/situate/migrations/plugin-manifests",
+        ] {
+            add(format!("{path}/{name}"), None)?;
+        }
+    }
+
+    for (source, target) in migrations {
+        add(
+            format!("{path}/{}{source}", history::MIGRATION_REFS),
+            Some(format!("{target}\n").into_bytes()),
+        )?;
+    }
+    Ok(())
+}
+
 impl Decoder<'_> {
     pub(super) fn restore_history(&mut self, tree: Oid, path: &str) -> io::Result<()> {
         let directory = checked_tree(self.repo, tree, false)?;
@@ -161,34 +195,15 @@ impl Decoder<'_> {
         let tip = oid(&manifest.tip)?;
         let mut roots = vec![tip];
         let start = self.entries.len();
-        for name in ["", "/objects", "/refs", "/refs/heads"] {
-            self.add(format!("{path}{name}"), None)?;
-        }
-        self.add(format!("{path}/HEAD"), Some(history::HEAD.to_vec()))?;
-        self.add(format!("{path}/config"), Some(history::CONFIG.to_vec()))?;
-        self.add(
-            format!("{path}/refs/heads/main"),
-            Some(format!("{tip}\n").into_bytes()),
-        )?;
-        if !manifest.migrations.is_empty() {
-            for name in [
-                "refs/situate",
-                "refs/situate/migrations",
-                "refs/situate/migrations/plugin-manifests",
-            ] {
-                self.add(format!("{path}/{name}"), None)?;
-            }
-        }
+        controls(path, tip, &manifest.migrations, |name, bytes| {
+            self.add(name, bytes)
+        })?;
         let mut retained = Vec::new();
         for (source, target) in manifest.migrations {
             let source = oid(&source)?;
             let target = oid(&target)?;
             roots.push(target);
             let name = format!("{}{source}", history::MIGRATION_REFS);
-            self.add(
-                format!("{path}/{name}"),
-                Some(format!("{target}\n").into_bytes()),
-            )?;
             retained.push((name.into_bytes(), target));
         }
         self.parents.extend(&roots);

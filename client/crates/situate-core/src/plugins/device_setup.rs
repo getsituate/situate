@@ -135,10 +135,22 @@ pub fn set_trusted(root: &Path, trusted: bool) -> Result<(), String> {
 
 // Inventory polling must not traverse an inactive package's entire history.
 pub fn offer(root: &Path, plugin: &runtime::Summary) -> Option<sources::PackageRevision> {
+    let id = &plugin.id;
+    if plugin.enabled && plugin.error.is_none() {
+        let active = plugin.revision.as_deref()?;
+        let next = suggested_revision(root, id).ok()??;
+        if next.incarnation != plugin.incarnation
+            || next.revision == active
+            || sources::workspace::package_tip(root, id).ok()? != next.revision
+            || !sources::workspace::follows(root, id, &next.revision, active).ok()?
+        {
+            return None;
+        }
+        return Some(next);
+    }
     if !plugin.activation_pending {
         return None;
     }
-    let id = &plugin.id;
     let revision = sources::workspace::package_tip(root, id).ok()?;
     let manifest = sources::manifest_at_revision(root, id, &revision).ok()?;
     if plugin.manifest.as_ref() != Some(&manifest) {

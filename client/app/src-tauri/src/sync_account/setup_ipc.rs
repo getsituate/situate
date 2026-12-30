@@ -97,6 +97,7 @@ pub(crate) enum PreviousReason {
     AccountChanged,
     AccessUnknown,
     AccountDeleted,
+    SyncBlocked,
 }
 
 #[cfg(any(target_vendor = "apple", windows))]

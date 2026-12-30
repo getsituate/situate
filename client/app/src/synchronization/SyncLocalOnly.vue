@@ -81,7 +81,13 @@ async function dismissError() {
     size="small"
     @click="confirm = reason"
   >
-    {{ t("syncConnection.keepLocal") }}
+    {{
+      t(
+        reason === "syncBlocked"
+          ? "syncConnection.disconnectFolder"
+          : "syncConnection.keepLocal",
+      )
+    }}
   </SituateButton>
   <SituateDialog
     :open="!!confirm"
@@ -97,6 +103,11 @@ async function dismissError() {
     </p>
     <p v-if="folder" data-localization-content="user">{{ folder }}</p>
     <p :id="`${id}-effect`">{{ t("syncConnection.keepLocalEffect") }}</p>
+    <p v-if="confirm === 'syncBlocked'">
+      {{
+        t("syncConnection.separateCopies", { action: t("syncRestore.bring") })
+      }}
+    </p>
     <p v-if="busy" role="status">{{ t("workspace.working") }}</p>
     <template #actions>
       <SituateButton
@@ -107,7 +118,11 @@ async function dismissError() {
         >{{ t("navigation.cancel") }}</SituateButton
       >
       <SituateButton :disabled="busy" @click="useLocal">{{
-        t("syncConnection.keepLocal")
+        t(
+          confirm === "syncBlocked"
+            ? "syncConnection.disconnectFolder"
+            : "syncConnection.keepLocal",
+        )
       }}</SituateButton>
     </template>
   </SituateDialog>

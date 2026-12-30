@@ -16,7 +16,6 @@ const offer: ConflictOffer = {
   items: [
     { id: "text-1", kind: "text", name: "Notes.md" },
     { id: "binary-1", kind: "binary", name: "Sketch.png" },
-    { id: "plugin-1", kind: "plugin", name: "Example plugin" },
   ],
 };
 const exchange: ExchangeStatus = {
@@ -70,6 +69,39 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it("opens retained changes from the notice without making a sync decision", async () => {
+  const wrapper = view("quiet");
+  await wrapper.setProps({
+    exchange: {
+      ...exchange,
+      phase: "quiet",
+      conflictNoticeId: "notice",
+      preservedFiles: [
+        { kind: "plugin", name: "Garden", copy: "garden-copy" },
+        { kind: "conversation", title: "Plants", copy: "chat-copy" },
+        { kind: "file", primary: "Beds.md", copy: "Beds (Conflict copy).md" },
+        { kind: "savedEdit", copy: "Plans (Conflict copy).md" },
+      ],
+    },
+  });
+  expect(wrapper.get(".conflict-notice").text()).toContain(
+    "Conflict copies saved: 4",
+  );
+  const actions = wrapper.findAll(".conflict-notice li button");
+  expect(actions[0]!.text()).toContain("Garden (conflict copy)");
+  expect(actions[1]!.text()).toContain("Plants");
+  expect(actions[3]!.text()).toBe("Plans (Conflict copy).md");
+  for (const action of actions) await action.trigger("click");
+  expect(wrapper.emitted("navigate")).toEqual([
+    [{ kind: "view", viewId: "plugins", contentId: "garden-copy" }],
+    [{ kind: "conversation", conversationId: "chat-copy" }],
+    [{ kind: "view", viewId: "files", contentId: "Beds (Conflict copy).md" }],
+    [{ kind: "view", viewId: "files", contentId: "Plans (Conflict copy).md" }],
+  ]);
+  expect(wrapper.find(".conflict-notice").exists()).toBe(true);
+  wrapper.unmount();
 });
 
 it("restores the notice when dismissal fails without affecting synchronization", async () => {
@@ -281,11 +313,6 @@ it("shows readable file sizes and leaves revision IDs under technical details", 
       revision: "second-blob",
     },
   );
-  reply(
-    "plugin-1",
-    { kind: "plugin", version: "2.0.0", revision: "left-revision" },
-    { kind: "plugin", version: "2.0.0", revision: "right-revision" },
-  );
   const wrapper = view();
   await flushPromises();
   await wrapper
@@ -304,63 +331,8 @@ it("shows readable file sizes and leaves revision IDs under technical details", 
     .findAll("button")
     .find((button) => button.text() === "Close")
     ?.trigger("click");
-  await wrapper
-    .get('button[aria-label="Compare versions of Example plugin"]')
-    .trigger("click");
-  await flushPromises();
-  const dialog = wrapper.get("dialog[open]");
-  expect(dialog.text()).toContain("Version: 2.0.0");
-  expect(dialog.findAll("details[open]")).toHaveLength(0);
-  expect(dialog.findAll("details").map((entry) => entry.text())).toEqual([
-    "Technical detailsSource revision: left-revision",
-    "Technical detailsSource revision: right-revision",
-  ]);
-  expect(dialog.text()).not.toMatch(/Apply|Activate/);
   wrapper.unmount();
 });
-
-it.each(["local", "incoming"] as const)(
-  "binds the %s source choice to the reviewed offer and reports failed installation",
-  async (side) => {
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(offer)
-      .mockResolvedValueOnce({
-        bindingId: offer.bindingId,
-        itemId: "plugin-1",
-        token: offer.token,
-        local: { kind: "plugin", version: null, revision: "a" },
-        incoming: { kind: "plugin", version: null, revision: "b" },
-        source: { changedCount: 1, changedPaths: ["views/Board.vue"] },
-      })
-      .mockRejectedValueOnce(new Error());
-    const wrapper = view();
-    await flushPromises();
-    await wrapper
-      .get('button[aria-label="Compare versions of Example plugin"]')
-      .trigger("click");
-    await flushPromises();
-    const dialog = wrapper.get("dialog[open]");
-    expect(dialog.text()).toContain("views/Board.vue");
-    expect(dialog.text()).not.toContain("Version: null");
-    const button =
-      side === "local" ? "Use this device’s source" : "Use the synced source";
-    await dialog
-      .findAll("button")
-      .find((b) => b.text() === button)!
-      .trigger("click");
-    await flushPromises();
-    expect(invoke).toHaveBeenLastCalledWith("workspace_sync_choose_source", {
-      scope: "workspace",
-      token: offer.token,
-      itemId: "plugin-1",
-      side,
-    });
-    expect(wrapper.get("dialog[open]").text()).toContain(
-      "could not confirm the selected source",
-    );
-    wrapper.unmount();
-  },
-);
 
 it("does not display a comparison that answers with a different token", async () => {
   vi.mocked(invoke).mockResolvedValueOnce(offer).mockResolvedValueOnce({
@@ -458,6 +430,21 @@ it("discards a displayed comparison when a newer offer replaces it", async () =>
   wrapper.unmount();
 });
 
+it("can reload a failed comparison list without leaving settings", async () => {
+  vi.mocked(invoke)
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValueOnce(offer);
+  const wrapper = view();
+  await flushPromises();
+  expect(wrapper.text()).toContain("The comparison is unavailable");
+  expect(wrapper.text()).not.toContain("Changes need review");
+  offerChanged("workspace");
+  await flushPromises();
+  expect(wrapper.text()).toContain("Compare versions");
+  expect(wrapper.text()).toContain("Changes need review");
+  wrapper.unmount();
+});
+
 it("leaves paused synchronization alone and shows no Compare action without an offer", async () => {
   const paused = view("paused");
   await flushPromises();
@@ -467,5 +454,8 @@ it("leaves paused synchronization alone and shows no Compare action without an o
   const wrapper = view();
   await flushPromises();
   expect(wrapper.text()).not.toContain("Compare versions");
+  expect(wrapper.text()).not.toContain("Changes need review");
+  expect(wrapper.text()).toContain("Check again");
+  expect(wrapper.text()).toContain("Disconnect this folder");
   wrapper.unmount();
 });

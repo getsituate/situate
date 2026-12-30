@@ -716,7 +716,7 @@ impl ContentStore {
         patches: &[ReferencePatch],
         created: Option<(&Image, &str)>,
     ) -> Result<Oid> {
-        let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let parent = self.repo.current()?.peel_to_commit()?;
         let before = super::lineage::tree_image(&self.repo, parent.tree_id())?;
         if let Some((image, root)) = source {
             let selected: Vec<_> = before
@@ -791,7 +791,7 @@ impl ContentStore {
     ) -> OperationOutcome {
         let finish = || -> Result<String> {
             durability?;
-            let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+            let parent = self.repo.current()?.peel_to_commit()?;
             if parent.id() != boundary {
                 return Err(changed());
             }

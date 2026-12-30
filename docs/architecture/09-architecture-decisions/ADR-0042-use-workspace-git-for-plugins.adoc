@@ -1,0 +1,51 @@
+[[adr-0042]]
+= ADR-0042: Use workspace Git for plugin history and reconciliation
+
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+Status:: Accepted
+Date:: 2026-12-30
+Refines:: <<adr-0031>> and <<adr-0034>>. Package revision selection does not require separate repositories.
+
+== Context
+
+A source update can leave every configuration and data file unchanged.
+Replacing the entire plugin directory nevertheless makes that update depend on files kept after an earlier deletion.
+Capturing the package can verify those files against Git while the installer rejects the same directory because those files are absent from the portable inventory.
+Comparing whole packages also makes a source edit on one device conflict with an unrelated setting on another.
+
+A closed workspace must open after an ordinary directory copy without the original installation.
+A transport filter cannot keep device settings out of that copy or out of older commits.
+
+== Decision
+
+Use one repository per workspace for all durable content history, including plugin code, drafts, portable settings and data.
+Compare the relevant paths in verified Git trees. Use Git ancestry, diffs, three-way merges and reachable commits for history, recovery and conflict preservation.
+Do not maintain a second change log, a repository per storage area or a directory archive to answer history queries.
+A plugin revision selects an immutable source tree in its installation lineage. A path reused after uninstallation does not confer that lineage or execution rights.
+
+* Plugins choose portable configuration and data through the versioned stores. Keep ordinary user files outside the plugin directory. Keep device settings, execution choices, caches and credentials outside the workspace and its history, scoped to the local installation. Protect secrets with the OS credential store.
+* Use the authenticated common state and both complete inputs. Compare subtree IDs with their corresponding history selectors. Do not text-merge selectors. Keep incompatible source branches with their matching settings even if Git could merge the text. Preserve independent changes. A clean textual merge alone cannot prove that a manifest, a data migration or a conversation branch is valid. Validate the result without running received code. Treat ordinary and development conversations alike for history; preserve their associations without importing permissions.
+* If changes cannot safely coexist, retain both histories and expose both variants. A plugin conflict copy has its own identity, no grants and no automatic execution. A deletion stays effective when the competing edit survives as a copy. Retrying or receiving that resolution must not produce another copy.
+* A resolution follows the authenticated publication order. Reuse an existing resolution before creating a copy. Verify its origin against history, not just its name or current bytes. If another device publishes first, reconcile with that publication before retrying. Never infer consent from retained local grants on a new installation.
+* Separate receiving from running. Keep the checked local revision and its compatible data stable through running work. If compatibility is unknown, retain the received state and gate affected execution or writes. While an executor can still write the old data, defer its replacement. Retain the verified download separately from the integrated cursor. After the work drains, compare current state again before installation, including on restart. A successful transfer neither activates code nor replays an action.
+
+Git does not make filesystem writes and ref updates one transaction.
+Recheck the observed state before applying changes. Preserve uncommitted edits, interrupted operations and entries still writable through external handles until recovery is proven.
+Do not acknowledge integration until the complete result and its history are durable and verified.
+Missing evidence requires a recoverable stop. A reflog, unreachable object or device-only ref is not a portable backup.
+
+== Alternatives and consequences
+
+Sharing only an object database saves space but still requires translating multiple sets of repository controls and reconciling whole packages.
+Replacing complete folders simplifies one rename at the cost of coupling unrelated state.
+Blindly checking out a merge can overwrite unrecorded edits and expose incompatible data to running code.
+Use Git for the content decision and keep only the checks and installation steps needed for these boundaries.
+
+Reader epoch 5 removes installed Git repositories for source, configuration, data and drafts under the specific exception in link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069].
+Keep the working tips and retained manifest revisions as refs in the workspace repository. Bind each to its storage area and physical generation, not just its path. Staging a replacement must not move refs used by an open package. These refs do not install a plugin, authorize access or become file-history roots.
+Publish the selected revisions as reachable parents of the workspace checkpoint. Keep the existing revision IDs and read historical checkpoints without rewriting them. Private validation of an incoming package may use an isolated repository.
+Under the exclusive upgrade lease, verify the old histories and their workspace objects before retiring the old controls. Verify the resulting checkpoint and preserve the original installation, drafts, unknown fields and device activation. Restore from the migration backup on failure.
+A change of storage does not change the link:{architecture-repository-root}/requirements/data/requirements/REQ-0070-preserve-plugin-api-compatibility.md[plugin API compatibility window].

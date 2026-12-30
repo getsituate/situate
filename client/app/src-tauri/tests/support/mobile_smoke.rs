@@ -482,12 +482,14 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
         .read_conversation_context("compatibility")?
         .ok_or(INVALID)?;
     let record = context.project_record()?;
+    let migration = marker(&root.join(".situate/migrations.json"))?;
     if root
         .join(".situate/native-conversation-compatibility.json")
         .exists()
         || regular(&root.join(".situate/opaque-state.json"), 4096)? != RELEASE_OPAQUE
-        || marker(&root.join(".situate/migrations.json"))?["lastAppliedMigration"] != 4
-        || marker(&root.join(".situate/migrations.json"))?["minimumReaderEpoch"] != 4
+        || migration["lastAppliedMigration"] != 5
+        || migration["minimumReaderEpoch"] != 5
+        || migration["minimumAppVersion"] != "2026.12.71"
         || !context.entries.iter().any(|entry| {
             entry.kind == "legacy"
                 && entry.data["field"] == "nativeFixtureOpaque"
@@ -649,6 +651,11 @@ pub(crate) async fn mobile_smoke_prepare(
                 crate::plugin_scheduling::remember_activation(&app, &root, &selected)?;
                 let before = runtime::list(&root)?;
                 runtime::set_enabled(&root, PLUGIN, true, before.revision.as_deref())?;
+            }
+            if !root.join(".situate/history.git/refs/situate/plugins").is_dir()
+                || root.join(".situate/plugins").join(PLUGIN).join(".situate/history.git").try_exists().map_err(|_| INVALID)?
+            {
+                return Err("Native iOS plugin history is outside the workspace repository".into());
             }
             Ok(())
         })

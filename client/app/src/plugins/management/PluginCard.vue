@@ -3,7 +3,11 @@ import { computed, useId, type DeepReadonly } from "vue";
 import { t } from "@situate/localization";
 import "@situate/localization/plugin-management";
 import type { RuntimePlugin } from "../runtime";
-import { pluginManagementGroup, pluginSettingsId } from "../management";
+import {
+  pluginDisplayName,
+  pluginManagementGroup,
+  pluginSettingsId,
+} from "../management";
 import PluginCardActions from "./PluginCardActions.vue";
 const props = defineProps<{
   plugin: DeepReadonly<RuntimePlugin>;
@@ -40,6 +44,7 @@ const blockedMessage = computed(() => {
 const emit = defineEmits<{
   uninstall: [];
   develop: [];
+  update: [];
   resume: [];
   settings: [];
   inspect: [event: MouseEvent];
@@ -54,7 +59,7 @@ const emit = defineEmits<{
   >
     <div class="plugin-card-top">
       <h3 :id="titleId" data-localization-content="user">
-        {{ plugin.manifest?.name || plugin.id }}
+        {{ pluginDisplayName(plugin) }}
       </h3>
       <span
         class="plugin-availability"
@@ -111,7 +116,7 @@ const emit = defineEmits<{
       </p>
     </div>
     <PluginCardActions
-      :name="plugin.manifest?.name || plugin.id"
+      :name="pluginDisplayName(plugin)"
       @uninstall="emit('uninstall')"
       :enabled="plugin.enabled"
       :can-enable="canEnable"
@@ -123,6 +128,12 @@ const emit = defineEmits<{
       :busy="busy"
       :suspended="plugin.status === 'suppressed' && plugin.enabled"
       @resume="emit('resume')"
+      :update-available="
+        plugin.status === 'loaded' &&
+        plugin.offer?.suggested &&
+        plugin.offer.revision !== plugin.revision
+      "
+      @update="emit('update')"
       @develop="emit('develop')"
       @settings="emit('settings')"
       @inspect="emit('inspect', $event)"

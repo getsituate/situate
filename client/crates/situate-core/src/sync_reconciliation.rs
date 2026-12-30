@@ -32,7 +32,7 @@ impl OwnerStates {
     }
 }
 
-fn choose<T: Copy + Eq>(base: T, local: T, incoming: T) -> Option<T> {
+pub(crate) fn choose<T: Copy + Eq>(base: T, local: T, incoming: T) -> Option<T> {
     if local == incoming || incoming == base {
         Some(local)
     } else if local == base {

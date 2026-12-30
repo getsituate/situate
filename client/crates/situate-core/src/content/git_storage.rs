@@ -27,6 +27,50 @@ pub(super) fn configure(repo: Repository, directory: &Dir) -> Result<Repository>
     Ok(Repository::open_bare(path)?)
 }
 
+pub(crate) struct History {
+    repo: Repository,
+    pub(crate) branch: Option<String>,
+}
+
+impl std::ops::Deref for History {
+    type Target = Repository;
+
+    fn deref(&self) -> &Repository {
+        &self.repo
+    }
+}
+
+impl History {
+    pub(crate) fn ordinary(repo: Repository) -> Self {
+        Self { repo, branch: None }
+    }
+
+    pub(crate) fn area(repo: Repository, branch: String) -> Self {
+        Self {
+            repo,
+            branch: Some(branch),
+        }
+    }
+
+    pub(crate) fn current(&self) -> Result<git2::Reference<'_>> {
+        if let Some(name) = &self.branch {
+            let reference = self.repo.find_reference(name)?;
+            if reference.target().is_none() {
+                return Err(super::history_records::invalid());
+            }
+            return Ok(reference);
+        }
+        file_head(&self.repo)
+    }
+
+    pub(crate) fn migration_ref(&self, parent: Oid) -> String {
+        match &self.branch {
+            Some(name) => format!("{name}-{parent}"),
+            None => format!("refs/situate/migrations/plugin-manifests/{parent}"),
+        }
+    }
+}
+
 /// Before the first checkpoint (and in file-only review repositories)
 /// main itself holds the files. Afterwards writes advance the file cursor
 /// without changing the last completed workspace until every owner is ready.
@@ -124,7 +168,7 @@ fn invalid_object() -> ContentError {
 }
 
 pub(super) fn commit(
-    repo: &Repository,
+    repo: &History,
     directory: &Dir,
     tree: &Tree<'_>,
     parents: &[&git2::Commit<'_>],
@@ -139,7 +183,7 @@ pub(super) fn commit(
 }
 
 pub(super) fn commit_fact(
-    repo: &Repository,
+    repo: &History,
     directory: &Dir,
     tree: &Tree<'_>,
     parents: &[&git2::Commit<'_>],
@@ -150,7 +194,7 @@ pub(super) fn commit_fact(
 }
 
 pub(super) fn commit_to_ref(
-    repo: &Repository,
+    repo: &History,
     directory: &Dir,
     tree: &Tree<'_>,
     parents: &[&git2::Commit<'_>],
@@ -175,6 +219,8 @@ pub(super) fn commit_to_ref(
     crate::plugins::sync_source_objects(repo)?;
     let name = if let Some(destination) = destination {
         destination.to_owned()
+    } else if let Some(branch) = &repo.branch {
+        branch.clone()
     } else {
         if parents.is_empty() {
             repo.find_reference("HEAD")?
@@ -185,7 +231,19 @@ pub(super) fn commit_to_ref(
             file_head(repo)?.name()?.to_owned()
         }
     };
-    repo.reference(&name, oid, destination.is_none(), &message)?;
+    if repo.branch.is_some()
+        && destination.is_none()
+        && let Some(parent) = parents.first()
+    {
+        repo.reference_matching(&name, oid, true, parent.id(), "")?;
+    } else {
+        repo.reference(
+            &name,
+            oid,
+            destination.is_none() && repo.branch.is_none(),
+            &message,
+        )?;
+    }
     sync_published_ref(directory)?;
     Ok(oid)
 }

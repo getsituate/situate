@@ -47,7 +47,7 @@ Close the workspace everywhere before backing it up. Copy the entire folder, inc
 
 The copy retains saved content and history. It does not inherit plugin activation, provider access, model preferences, window layout or authorization to sync. Configure access on the destination when needed.
 
-Before opening an older workspace, back it up and update every installation that will use it. [Migration 4](../docs/architecture/08-cross-cutting-concepts/workspace-migrations.adoc) requires **reader epoch 4** and **app version 2026.12.42 or later**, even when sync is off. There is no downgrade path. A failed migration keeps the workspace closed for recovery.
+Before opening an older workspace, back it up and update every installation that will use it. [Migration 5](../docs/architecture/08-cross-cutting-concepts/workspace-migrations.adoc) moves plugin history into the workspace repository. After migration, every device needs **Situate 2026.12.71 or later with reader epoch 5**, even when sync is off. There is no downgrade path. A failed migration keeps the workspace closed for recovery.
 
 ## Conversation history
 

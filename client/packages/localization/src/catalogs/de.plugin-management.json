@@ -3,6 +3,8 @@
   "pluginManagement.needsSetup": "Einrichtung erforderlich",
   "pluginManagement.enableWithoutAI": "Ohne KI aktivieren",
   "pluginManagement.checkAndEnable": "Prüfen und aktivieren",
+  "pluginManagement.reviewUpdate": "Update im Chat prüfen",
+  "pluginManagement.updateAssignment": "Prüfe das Update für das Plugin {id} auf diesem Gerät. Aktiviere nur die Version {revision} und nur, wenn sie alle Prüfungen besteht. Ändere den Code nicht. Falls inzwischen eine andere Version vorliegt, halte an und sag mir Bescheid.",
   "pluginManagement.setupAction": "Einrichten",
   "pluginManagement.setupTitle": "Plugins auf diesem Gerät",
   "pluginManagement.setupHelp": "Plugins können auf deine Daten zugreifen und Programme ausführen.",

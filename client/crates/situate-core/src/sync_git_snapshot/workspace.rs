@@ -130,6 +130,59 @@ impl WorkspaceHistory {
         Ok(())
     }
 
+    #[cfg(any(target_vendor = "apple", windows))]
+    fn previous_owner<T>(
+        &self,
+        publications: impl Iterator<Item = [u8; 20]>,
+        mut select: impl FnMut(&Repository, [Oid; 4]) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let repo = Repository::open_bare(self.files.path())?;
+        for target in publications {
+            let commit = repo.find_commit(Oid::from_bytes(&target)?)?;
+            let (_, trees) = crate::workspace_history::verify_checkpoint(&repo, &commit)?;
+            if let Some(value) = select(&repo, trees)? {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn previous_chats(
+        &self,
+        publications: impl Iterator<Item = [u8; 20]>,
+        expected: [u8; 32],
+        limit: u64,
+    ) -> Result<Option<Oid>> {
+        let mut verified = self.verified_chats.clone();
+        let mut last = self.owners.trees[0];
+        self.previous_owner(publications, |repo, [tree, ..]| {
+            if tree == last {
+                return Ok(None);
+            }
+            last = tree;
+            check_tree(repo, tree, limit, Projection::VerifyPortable, &mut verified)?;
+            Ok((verified.fingerprint(tree, limit)?.1 == expected).then_some(tree))
+        })
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub fn previous_plugins(
+        &self,
+        publications: impl Iterator<Item = [u8; 20]>,
+        expected: [u8; 32],
+    ) -> Result<Option<Vec<u8>>> {
+        use ring::digest::{SHA256, digest};
+        let mut seen = std::collections::HashSet::from([self.owners.trees[2]]);
+        self.previous_owner(publications, |repo, [_, _, tree, _]| {
+            if !seen.insert(tree) {
+                return Ok(None);
+            }
+            let records = plugins::read_git_tree(repo, tree)?;
+            Ok((digest(&SHA256, &records).as_ref() == expected).then_some(records))
+        })
+    }
+
     pub fn read_other_records(&self) -> Result<RestoredRecords> {
         let repo = Repository::open_bare(self.files.path())?;
         let [_, drafts, packages, header] = self.owners.trees;

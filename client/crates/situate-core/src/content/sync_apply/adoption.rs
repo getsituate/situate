@@ -1,7 +1,11 @@
 use super::{
     Addition, ApplyError, ApplyResult, Changes, FileIntegration, GitHistorySelection, Repository,
-    ValidatedGitHistory, prove_additions, require_retained, retention_input, technical, tree_image,
+    ValidatedGitHistory, prove_changes, require_retained, retention_input, technical, tree_image,
     validate_active_tree_size, validate_additions,
+};
+use crate::content::{
+    history_records::{Envelope, Fact, Operation},
+    lineage::completed_with_budget,
 };
 use crate::{
     content::sync_conflicts::{
@@ -36,12 +40,13 @@ pub fn stage_file_resolution(
     let stage = reviewed_tree(left, &right, incoming, label, parent)?;
     let retained = retain_reviewed_merge(stage, left, &right)?;
     let stage = retained.into_validated(label)?;
-    let proof = stage
-        .resolved_addition(stage.roots().active)
-        .ok_or(ApplyError::Unsupported)?;
     let repo = Repository::open_bare(stage.path())?;
-    merge_delta(&repo, proof, stage.roots().active, true)?;
-    merge_delta(&repo, proof, stage.roots().active, false)?;
+    let (projection, moves) = peel_moves(&repo, stage.roots().active)?;
+    let proof = stage
+        .resolved_addition(projection)
+        .ok_or(ApplyError::Unsupported)?;
+    merge_delta(&repo, proof, stage.roots().active, true, &moves)?;
+    merge_delta(&repo, proof, stage.roots().active, false, &moves)?;
     Ok(stage)
 }
 
@@ -100,17 +105,16 @@ pub fn prepare_workspace_merge<'a>(
     };
     let (repo, directory, roots) = retained.into_parts(label)?;
     let (mut objects, mut proofs) = git_snapshot::validate_closure(&repo, &roots, None)?;
-    let proof = proofs
-        .remove(&roots.active)
-        .ok_or(ApplyError::Unsupported)?;
+    let (projection, moves) = peel_moves(&repo, roots.active)?;
+    let proof = proofs.remove(&projection).ok_or(ApplyError::Unsupported)?;
     if proof.local_predecessor != local.roots().active
         || proof.incoming_source != incoming.roots().active
     {
         return Err(ApplyError::Stale);
     }
     require_retained(local, &roots)?;
-    merge_delta(&repo, &proof, roots.active, true)?;
-    let changes = merge_delta(&repo, &proof, roots.active, false)?;
+    merge_delta(&repo, &proof, roots.active, true, &moves)?;
+    let changes = merge_delta(&repo, &proof, roots.active, false, &moves)?;
     local.exclude_local(&mut objects);
     Ok((
         FileIntegration {
@@ -118,6 +122,7 @@ pub fn prepare_workspace_merge<'a>(
             incoming: roots,
             repo,
             _scratch: Some(directory),
+            saved_edits: changes.saved_edits,
             objects: objects.into_keys().collect(),
             additions: changes.additions,
             moves: changes.moves,
@@ -148,21 +153,25 @@ pub fn prepare_resolved_addition<'stage>(
         cursor = cursor.parent(0)?;
     };
     drop(cursor);
-    if proof.projection != expected.active {
-        prove_additions(&repo, proof.projection, expected.active)?;
-    }
     let (roots, objects) = retention_input(&repo, expected.active)?;
     if &roots != expected {
         return Err(ApplyError::Stale);
     }
     require_retained(local, &roots)?;
-    let changes = merge_delta(&repo, proof, expected.active, true)?;
+    let changes = prove_changes(
+        &repo,
+        local.roots().active,
+        expected.active,
+        false,
+        Some(incoming),
+    )?;
     Ok((
         FileIntegration {
             local,
             incoming: roots,
             repo,
             _scratch: None,
+            saved_edits: changes.saved_edits,
             objects: objects.into_keys().collect(),
             additions: changes.additions,
             moves: changes.moves,
@@ -172,11 +181,31 @@ pub fn prepare_resolved_addition<'stage>(
     ))
 }
 
+pub(super) fn peel_moves(repo: &Repository, tip: Oid) -> ApplyResult<(Oid, Vec<Operation>)> {
+    let mut commit = repo.find_commit(tip)?;
+    let mut moves = Vec::new();
+    let mut budget = 100_000;
+    while matches!(Envelope::read(&commit)?.fact, Fact::Completed { .. }) {
+        let Some(op @ Operation::Move { .. }) = completed_with_budget(repo, &commit, &mut budget)?
+        else {
+            break;
+        };
+        if moves.len() == super::MAX_PINNED_TREE_ENTRIES {
+            return Err(ApplyError::Unsupported);
+        }
+        moves.push(op);
+        commit = commit.parent(0)?.parent(0)?;
+    }
+    moves.reverse();
+    Ok((commit.id(), moves))
+}
+
 pub(super) fn merge_delta(
     repo: &Repository,
     proof: &ResolvedAddition,
     target: Oid,
     peer: bool,
+    moves: &[Operation],
 ) -> ApplyResult<Changes> {
     let from = if peer {
         proof.incoming_source
@@ -224,6 +253,49 @@ pub(super) fn merge_delta(
     // Only the independently verified merge authorizes these transitions.
     // A same-byte replacement still retires the old inode and gates drafts.
     let plan = transitions::plan(repo, proof.local_predecessor, proof.incoming_source)?;
+    if !moves.is_empty() {
+        let merge = repo.find_commit(proof.projection)?;
+        let Fact::Merge { label, .. } = Envelope::read(&merge)?.fact else {
+            return Err(ApplyError::Unsupported);
+        };
+        let expected = crate::content::sync_conflicts::apply::deletion_copies(
+            repo,
+            &plan,
+            merge.tree_id(),
+            &label,
+        )?;
+        if moves != expected {
+            return Err(ApplyError::Unsupported);
+        }
+        for op in moves {
+            let Operation::Move {
+                source,
+                destination,
+            } = op
+            else {
+                return Err(ApplyError::Unsupported);
+            };
+            if after.contains_key(source)
+                || before.contains_key(destination)
+                || source.split('/').any(technical)
+                || destination.split('/').any(technical)
+            {
+                return Err(ApplyError::Unsupported);
+            }
+            changes.saved_edits.push(destination.clone());
+            if let Some(Some((blob, 0o100644))) = before.get(source).copied()
+                && after.get(destination) == Some(&Some((blob, 0o100644)))
+            {
+                before.remove(source);
+                before.insert(destination.clone(), Some((blob, 0o100644)));
+                changes.moves.push(MoveToCopy {
+                    source: source.clone(),
+                    copy: destination.clone(),
+                    blob,
+                });
+            }
+        }
+    }
     let removed = transitions::displaced(&plan, peer);
     for (path, entry) in std::mem::take(&mut before) {
         if after.get(&path) == Some(&entry) && !removed.contains(path.as_str()) {

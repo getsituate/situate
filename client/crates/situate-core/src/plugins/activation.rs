@@ -252,7 +252,7 @@ pub fn publish(root: &Path, draft_id: &str, expected_digest: &str) -> Result<Pub
     let history_path = plugin_path.join(".situate");
     if let Some(marker) = optional_child(&plugin, ".situate")? {
         // Missing history in an existing store is damage, not a fresh installation.
-        child(&marker, "history.git")?;
+        super::portable::area::require(&marker)?;
     } else if old {
         drafts::ensure_child(&plugin, ".situate")?;
     }

@@ -49,7 +49,9 @@ The planned marketplace distributes free versioned templates that become indepen
 The agent adapts them to the user's workflow and existing integrations, consulting the user when additional integrations are needed.
 Templates can convey a presentation and workflow without prescribing the user's external accounts or a core-owned domain interface.
 There are no automatic updates or upstream merges; ongoing development belongs to the user and their local agent.
-The planned marketplace uses Git. In the client, each plugin and development draft has its own Git references. These select source revisions in the <<adr-0031,workspace object database>>. Possession of an object ID alone does not grant access to another package's history.
+The planned marketplace uses Git.
+
+Each plugin and development draft selects its own source revisions in <<adr-0042,workspace Git>>. The core can read a branch outside the current source history if a workspace checkpoint binds it to the same installation. Neither an object ID alone nor reuse of an uninstalled plugin's ID proves that link.
 Plugin activation selects checked code and dependency revisions on this device. Marketplace hosting and provider-interface details remain open; optional dependencies remain deferred.
 The planned catalog offers descriptions, optional previews and autonomous agent search for reusable templates, including combinations of their parts, without download-count ranking.
 

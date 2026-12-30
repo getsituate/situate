@@ -137,65 +137,6 @@ pub(super) fn install_portable(
     })
 }
 
-pub(super) fn choose_source(
-    session: &OpenSession<'_>,
-    binding: &OpenLinkedBinding,
-    checkpoint: Checkpoint<'_>,
-    capture: &WorkspaceCapture,
-    choice: &super::SourceSelection,
-    incoming: &[u8],
-) -> Result<String, ExchangeError> {
-    use sha2::{Digest, Sha256};
-    use situate_core::{sync_portable_plugins, workspace_history::WorkspaceSnapshot};
-    let private = capture.staging.path();
-    let original = &capture.snapshot.records.plugins;
-    let source = session
-        .authorization
-        .sync_capture_root()
-        .map_err(capture_error)?;
-    let stage = sync_portable_plugins::reconstruct(incoming, private)?;
-    let selected = stage.prepare_source_choice(&source, original, &choice.selected, private)?;
-    let mut after = choice.local;
-    after.plugins = Sha256::digest(&selected).into();
-    let intent = LocalResolution {
-        predecessor: choice.incoming,
-        before: choice.local,
-        after,
-        kind: ResolutionKind::PluginChoice,
-        partial_base: None,
-    };
-    let snapshot = WorkspaceSnapshot::capture_with_chats(
-        &source,
-        session.authorization.workspace_id(),
-        private,
-        session.authorization.chat_trees(),
-    )
-    .map_err(PrepareError::Content)
-    .map_err(capture_error)?;
-    with_current(session, binding, &checkpoint, capture, |root, _, store| {
-        store
-            .record_workspace(&snapshot)
-            .map_err(PrepareError::Content)
-            .map_err(capture_error)?;
-        let plan = stage
-            .plan_source_choice(root, original, &selected, private)?
-            .ok_or(ExchangeError::Apply(ApplyError::Stale))?;
-        let id = plan.id().to_owned();
-        if id != choice.selected.plugin_id || after.plugins == choice.local.plugins {
-            return Err(ExchangeError::Apply(ApplyError::Stale));
-        }
-        checkpoint.cursor.save(Cursor {
-            resolution: Some(intent),
-            ..checkpoint.old
-        })?;
-        plan.install(root)?;
-        if sync_portable_plugins::capture_portable(root)? != selected {
-            return Err(ExchangeError::ApplyInterrupted);
-        }
-        Ok(id)
-    })
-}
-
 pub(super) fn install_fast_forward(
     session: &OpenSession<'_>,
     binding: &OpenLinkedBinding,

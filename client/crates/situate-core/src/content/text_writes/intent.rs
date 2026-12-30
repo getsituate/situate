@@ -2,7 +2,7 @@ use super::*;
 use git2::ObjectType;
 use history_records::{direct_write, invalid};
 
-pub(in crate::content) const INTENT: &str = "text-write-v1";
+pub(crate) const INTENT: &str = "text-write-v1";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,7 +25,7 @@ impl Intent {
             tree: tree.to_string(),
             path: path.into(),
         };
-        let dir = &store.history_dir;
+        let dir = store.intent_dir();
         let stage = temporary_file(dir, &intent.bytes()?)?;
         publish_new_file(dir, &stage, INTENT)?;
         #[cfg(test)]
@@ -93,20 +93,26 @@ impl Intent {
         let id = git_storage::write_object(repo, ObjectType::Commit, body.as_bytes())?;
         git_storage::sync_history(dir)?;
         crate::plugins::sync_source_objects(repo)?;
-        self.check(dir)?;
-        let head = crate::content::git_storage::file_head(repo)?;
+        self.check(store.intent_dir())?;
+        let head = repo.current()?;
         repo.reference_matching(head.name()?, id, true, parent.id(), "")?;
         git_storage::sync_published_ref(dir)?;
         #[cfg(test)]
         interrupt(9)?;
-        self.clear(dir)?;
+        self.clear(store.intent_dir())?;
         Ok(id)
     }
 }
 
 // Only the exact first child can acknowledge this save. Never replay the write.
-pub(in crate::content) fn recover_write(repo: &Repository, dir: &Dir) -> Result<()> {
-    let bytes = match read_file_bounded(dir, INTENT, history_records::MAX_RECORD_BYTES as u64) {
+pub(in crate::content) fn recover_write(store: &ContentStore) -> Result<()> {
+    let repo = &store.repo;
+    let dir = &store.history_dir;
+    let bytes = match read_file_bounded(
+        store.intent_dir(),
+        INTENT,
+        history_records::MAX_RECORD_BYTES as u64,
+    ) {
         Ok((bytes, _)) => bytes,
         Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
@@ -119,7 +125,7 @@ pub(in crate::content) fn recover_write(repo: &Repository, dir: &Dir) -> Result<
     history_records::record_path(&intent.path)?;
     let parent = Oid::from_str(&intent.parent)?;
     let tree = Oid::from_str(&intent.tree)?;
-    let head = crate::content::git_storage::file_head(repo)?.peel_to_commit()?;
+    let head = repo.current()?.peel_to_commit()?;
     let mut cursor = head.clone();
     let mut suffix = lineage::ForwardRange::new();
     while cursor.id() != parent {
@@ -135,7 +141,7 @@ pub(in crate::content) fn recover_write(repo: &Repository, dir: &Dir) -> Result<
         {
             lineage::completed_operation(repo, &cursor)?;
             git_storage::sync_history(dir)?;
-            return intent.clear(dir);
+            return intent.clear(store.intent_dir());
         }
         suffix.push(cursor.id())?;
         cursor = cursor.parent(0)?;
@@ -185,5 +191,5 @@ pub(in crate::content) fn recover_write(repo: &Repository, dir: &Dir) -> Result<
         )?;
     }
     git_storage::sync_history(dir)?;
-    intent.clear(dir)
+    intent.clear(store.intent_dir())
 }

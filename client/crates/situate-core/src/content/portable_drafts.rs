@@ -179,7 +179,7 @@ fn read_owner_records(marker: &Dir, name: &str) -> Result<Records<Vec<u8>>> {
     }
 }
 
-fn read_local_records(drafts: &Dir) -> Result<Records<Vec<u8>>> {
+pub(crate) fn read_local_records(drafts: &Dir) -> Result<Records<Vec<u8>>> {
     collect_records(drafts, crate::ignored_files::local_artifact)
 }
 

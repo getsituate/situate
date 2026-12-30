@@ -127,13 +127,8 @@ fn released_016_source_and_revision_reopen_without_activation() {
         .unwrap()
         .unwrap();
     assert!(installed.graph_descendant_of(checkpoint, original).unwrap());
-    assert!(
-        !Repository::open_bare(&history_path)
-            .unwrap()
-            .odb()
-            .unwrap()
-            .exists(original)
-    );
+    assert!(!history_path.exists());
+    assert!(installed.find_commit(original).is_ok());
     let portable = capture_portable(root.path()).unwrap();
     let private = temp();
     let repo = Repository::init_bare(private.path()).unwrap();

@@ -219,7 +219,7 @@ pub struct VerifiedLog {
     replacement_operations: HashSet<(UuidV4, Id)>,
     recovery_record_ids: HashSet<Id>,
     publication_operations: HashSet<(UuidV4, Id)>,
-    revisions: HashSet<Id>,
+    revisions: HashMap<Id, usize>,
     payload_history: HashMap<Id, (UnitRef, Id)>,
     manifests: HashMap<Id, (UnitRef, Id)>,
     #[cfg(feature = "client")]
@@ -284,7 +284,7 @@ impl VerifiedLog {
             replacement_operations: HashSet::new(),
             recovery_record_ids: HashSet::from([record.id]),
             publication_operations: HashSet::new(),
-            revisions: HashSet::new(),
+            revisions: HashMap::new(),
             payload_history: HashMap::new(),
             manifests: HashMap::new(),
             #[cfg(feature = "client")]
@@ -379,7 +379,7 @@ impl VerifiedLog {
             + set(&self.replacement_operations)
             + set(&self.recovery_record_ids)
             + set(&self.publication_operations)
-            + set(&self.revisions)
+            + map(&self.revisions)
             + map(&self.payload_history)
             + map(&self.manifests);
         size_of::<Self>()
@@ -392,7 +392,14 @@ impl VerifiedLog {
     /// Reports membership in the verified publication chain, not whether the data is retained.
     #[cfg(feature = "client")]
     pub fn contains_revision(&self, revision: &Id) -> bool {
-        self.revisions.contains(revision)
+        self.revisions.contains_key(revision)
+    }
+
+    #[cfg(feature = "client")]
+    pub fn git_target_for(&self, revision: &Id) -> Option<[u8; 20]> {
+        self.git_targets
+            .get(*self.revisions.get(revision)?)
+            .copied()
     }
 
     /// Returns no context until a publication has been verified. For a returning
@@ -919,7 +926,7 @@ impl VerifiedLog {
             return Err(Error::DuplicateOperation);
         }
         self.check_successor(*counter, *previous)?;
-        if self.revisions.contains(&head.revision()) {
+        if self.revisions.contains_key(&head.revision()) {
             return Err(Error::DuplicateRevision);
         }
         let manifest_id = &head.manifest().id;
@@ -949,7 +956,7 @@ impl VerifiedLog {
     fn apply_publication(&mut self, entry: &SignedEntry, counter: u64, head: &Head) {
         self.publication_operations
             .insert((entry.body().actor, entry.body().operation));
-        self.revisions.insert(head.revision());
+        self.revisions.insert(head.revision(), self.revisions.len());
         #[cfg(feature = "client")]
         self.git_targets.push(head.git_target());
         self.manifests

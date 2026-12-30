@@ -5,7 +5,8 @@ use super::*;
 mod intent;
 #[cfg(test)]
 mod tests;
-pub(super) use intent::{INTENT, recover_write};
+pub(crate) use intent::INTENT;
+pub(super) use intent::recover_write;
 
 #[cfg(test)]
 thread_local! {
@@ -32,7 +33,7 @@ pub(super) fn pin_stage(dir: &Dir, stage: &str) -> Result<PatchIdentity> {
 
 impl ContentStore {
     fn prepare_text_history(&mut self) -> Result<()> {
-        if self.history_dir.try_exists(INTENT)? {
+        if self.intent_dir().try_exists(INTENT)? {
             self.record_external_changes()?;
         }
         self.sync_observed_history()
@@ -91,7 +92,7 @@ impl ContentStore {
         self.prepare_text_history()?;
         self.admit_lineage()?;
         let needs_snapshot = {
-            let head = git_storage::file_head(&self.repo)?.peel_to_commit()?;
+            let head = self.repo.current()?.peel_to_commit()?;
             lineage::completed_operation(&self.repo, &head)?;
             let tree = head.tree()?;
             let occupied = match tree.get_path(Path::new(path)) {
@@ -144,11 +145,11 @@ impl ContentStore {
         expected: Option<&TextVersion>,
         text: &str,
     ) -> Result<intent::Intent> {
-        if self.history_dir.try_exists(INTENT)? {
-            recover_write(&self.repo, &self.history_dir)?;
+        if self.intent_dir().try_exists(INTENT)? {
+            recover_write(self)?;
             return Err(ContentError::InvalidBase);
         }
-        let head = git_storage::file_head(&self.repo)?;
+        let head = self.repo.current()?;
         if self
             .history_dir
             .try_exists(format!("{}.lock", head.name()?))?
@@ -220,7 +221,7 @@ impl ContentStore {
                     dir.rename(stage, &dir, name)?;
                 }
             }
-            let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+            let parent = self.repo.current()?.peel_to_commit()?;
             let tree = self.repo.find_tree(intent.tree(parent.id(), path)?)?;
             let (dir, name) = self.parent(path)?;
             let actual = snapshot_blob(&self.repo, &dir, &name)?;
@@ -261,7 +262,7 @@ impl ContentStore {
             if bytes != version.text.as_bytes() || &current != identity {
                 return Err(ContentError::InvalidBase);
             }
-            let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+            let parent = self.repo.current()?.peel_to_commit()?;
             if matches!(Envelope::read(&parent)?.fact, Fact::Boundary { .. })
                 || parent.tree()?.get_path(Path::new(path))?.id().to_string() != version.revision
             {

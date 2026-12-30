@@ -72,6 +72,8 @@ Migration 3 took its minimum app version (`2026.11.27`) from its first completed
 
 Migration 4 declares a fixed minimum of `2026.12.42` in Rust. Do not assign it a version from the release manifest. Check that the release supports [reader epoch 4](../architecture/08-cross-cutting-concepts/workspace-migrations.adoc) and that earlier releases refuse a migrated workspace without writing to it.
 
+Migration 5 declares a fixed minimum of `2026.12.71`. The release must include reader epoch 5. Verify the upgrade from an epoch 4 workspace with plugins, including drafts and configuration, and verify that an epoch 4 reader refuses the upgraded folder without writing. Do not assign this migration a version in the release manifest.
+
 ## iOS beta archive
 
 Every [release creation run](../../.github/workflows/release-macos.yml) that creates a GitHub Release also builds and uploads the internal iOS beta. The shared `xcode-27` ARM64 job uses Xcode 27.2 for both builds. The iOS beta reuses the reserved source, version and build number, and still requires iOS 26 or later. Configure these secrets in the protected `macos-release` environment before merging changes to the release workflow:

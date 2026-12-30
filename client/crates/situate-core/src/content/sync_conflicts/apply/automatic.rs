@@ -184,6 +184,53 @@ pub(super) fn automatic_choices(
     Ok(resolutions)
 }
 
+pub(in crate::content) fn deletion_copies(
+    repo: &Repository,
+    plan: &ConflictPlan,
+    tree: Oid,
+    label: &str,
+) -> crate::content::Result<Vec<crate::content::history_records::Operation>> {
+    use crate::content::{
+        history_records::{Operation, invalid},
+        lineage::tree_image,
+    };
+    let mut occupied = None;
+    let mut moves = Vec::new();
+    for row in &plan.entries {
+        if !matches!(row.proposal, Proposal::Review(ReviewReason::Structural)) {
+            continue;
+        }
+        let ((ComparedEntry::Present(file), ComparedEntry::Absent)
+        | (ComparedEntry::Absent, ComparedEntry::Present(file))) = (&row.local, &row.incoming)
+        else {
+            continue;
+        };
+        let Some(base) = &row.base else { continue };
+        if !ordinary_file(file) || base.path != file.path {
+            continue;
+        }
+        if occupied.is_none() {
+            let mut names = occupied_paths(repo, repo, plan.revisions).map_err(|_| invalid())?;
+            names.extend(
+                tree_image(repo, tree)?
+                    .into_keys()
+                    .map(|p| sync_name_key(&p)),
+            );
+            occupied = Some(names);
+        }
+        let source = &file.path;
+        let name = copy_name(source, label, occupied.as_mut().unwrap()).ok_or_else(invalid)?;
+        let destination = source
+            .rsplit_once('/')
+            .map_or_else(|| name.clone(), |(parent, _)| format!("{parent}/{name}"));
+        moves.push(Operation::Move {
+            source: source.clone(),
+            destination,
+        });
+    }
+    Ok(moves)
+}
+
 fn copy_name(path: &str, label: &str, occupied: &mut BTreeSet<String>) -> Option<String> {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
     if portable_name(name).is_err()

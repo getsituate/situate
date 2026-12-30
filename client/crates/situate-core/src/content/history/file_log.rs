@@ -52,7 +52,7 @@ impl ContentStore {
     ) -> Result<Vec<HistoryEntry>> {
         validate_path(path)?;
         self.admit_lineage()?;
-        let mut commit = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let mut commit = self.repo.current()?.peel_to_commit()?;
         // Only a historical selection needs to replay descendants in chronological order.
         let mut descendants = Ancestry::default();
         if let Some(revision) = revision {

@@ -22,6 +22,7 @@ import { canSetUp, needsSetup } from "./device-setup";
 import type { PluginRuntime, RuntimePlugin } from "./runtime";
 import {
   openPluginSettings,
+  pluginDisplayName,
   pluginManagementGroup,
   type PluginManagementUi,
 } from "./management";
@@ -42,7 +43,7 @@ const props = defineProps<{
   selectedPlugin?: string;
   focusSources?: boolean;
   ticket?: NavigationTicket;
-  onDevelop: (pluginId?: string) => Promise<void>;
+  onDevelop: (pluginId?: string, draft?: string) => Promise<void>;
   onSetup?: (pluginId?: string) => void;
 }>();
 const emit = defineEmits<{ opened: [] }>();
@@ -297,6 +298,16 @@ async function perform(key: string, action: () => Promise<unknown>) {
 function develop(id?: string) {
   void perform(`develop:${id ?? ""}`, () => props.onDevelop(id));
 }
+function reviewUpdate(plugin: DeepReadonly<RuntimePlugin>) {
+  const revision = plugin.offer?.revision;
+  if (!revision || !plugin.offer?.suggested || plugin.status !== "loaded")
+    return;
+  const draft = t("pluginManagement.updateAssignment", {
+    id: plugin.id,
+    revision,
+  });
+  void perform(`update:${plugin.id}`, () => props.onDevelop(plugin.id, draft));
+}
 function toggle(plugin: DeepReadonly<RuntimePlugin>, event: MouseEvent) {
   if (busy.value) return;
   if (plugin.requiredAppVersion) {
@@ -438,7 +449,7 @@ async function uninstall() {
   )
     return;
   const current = generation;
-  const name = plugin.manifest?.name || plugin.id;
+  const name = pluginDisplayName(plugin);
   uninstallStatus.value = "pending";
   busy.value = true;
   try {
@@ -516,7 +527,9 @@ function settings(id: string) {
             >
               {{
                 selected
-                  ? inspected?.manifest?.name || selected
+                  ? inspected
+                    ? pluginDisplayName(inspected)
+                    : selected
                   : t("pluginManagement.title")
               }}
             </h1>
@@ -576,7 +589,7 @@ function settings(id: string) {
         v-if="selected"
         :key="selected"
         :workspace-id="scope"
-        :workspace-name="inspected?.manifest?.name || selected"
+        :workspace-name="inspected ? pluginDisplayName(inspected) : selected"
         :plugin-id="selected"
         embedded
         @leave="backToPlugins"
@@ -639,6 +652,7 @@ function settings(id: string) {
                 perform(`resume:${plugin.id}`, () => runtime!.resume(plugin.id))
               "
               @develop="develop(plugin.id)"
+              @update="reviewUpdate(plugin)"
               @inspect="inspect(plugin.id)"
               @settings="settings(plugin.id)"
               @toggle="toggle(plugin, $event)"
@@ -671,7 +685,7 @@ function settings(id: string) {
     />
     <PluginUninstallDialog
       v-if="uninstallTarget"
-      :name="uninstallTarget.manifest?.name || uninstallTarget.id"
+      :name="pluginDisplayName(uninstallTarget)"
       :enabled="uninstallTarget.enabled"
       :affected="uninstallConsumers"
       :running="runningUninstallActions"

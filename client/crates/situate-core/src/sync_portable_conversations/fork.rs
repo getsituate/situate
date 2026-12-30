@@ -17,6 +17,7 @@ pub struct ConversationFork {
     after: [u8; 32],
     limit: u64,
     previous: String,
+    title: String,
     addition: Addition,
 }
 
@@ -55,6 +56,7 @@ impl StagedConversations {
             after,
             limit,
             previous: fork.previous,
+            title: fork.title,
             addition: Addition {
                 id: fork.id,
                 attachments: fork.attachments,
@@ -64,6 +66,10 @@ impl StagedConversations {
 }
 
 impl ConversationFork {
+    pub fn copy_details(&self) -> (&str, &str) {
+        (&self.addition.id, &self.title)
+    }
+
     pub fn git_fingerprint(&self) -> io::Result<[u8; 32]> {
         let storage = open_records(&self.stage, "portable-validation")?;
         let snapshot = ChatTrees::default().git_snapshot(&storage, self.limit)?;
@@ -106,6 +112,10 @@ pub(super) fn publish(
     before_publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let identities = identities::for_directory(target)?;
+    if identities.physical(fork) != fork {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    identities::localize(&source.open_dir_nofollow(fork)?, &identities)?;
     let source_records = records(source)?;
     let staged = source_records.open_dir_nofollow(fork)?;
     write_alias(&staged, identities.physical(wire), wire)?;

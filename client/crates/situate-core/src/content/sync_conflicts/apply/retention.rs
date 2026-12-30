@@ -1,5 +1,5 @@
 use super::{StagedConflictTree, verified_blob};
-use crate::content::history_records::{Envelope, Fact};
+use crate::content::history_records::{Envelope, Fact, Operation};
 use crate::content::{
     Result,
     git_snapshot::{MAX_BLOB_BYTES, invalid, retention_input},
@@ -14,6 +14,60 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
 };
+
+fn append_move(repo: &Repository, parent: Oid, operation: Operation) -> Result<Oid> {
+    let Operation::Move {
+        source,
+        destination,
+    } = &operation
+    else {
+        return Err(invalid());
+    };
+    let parent = repo.find_commit(parent)?;
+    let tree = parent.tree()?;
+    let file = tree.get_path(Path::new(source))?;
+    if file.filemode_raw() != 0o100644 {
+        return Err(invalid());
+    }
+    let next = git2::build::TreeUpdateBuilder::new()
+        .remove(source.as_str())
+        .upsert(destination.as_str(), file.id(), git2::FileMode::Blob)
+        .create_updated(repo, &tree)?;
+    let author = git2::Signature::new("Situate", "content@situate.invalid", &parent.time())?;
+    let commit = |previous: &git2::Commit<'_>, result: Oid, fact| {
+        let message = Envelope {
+            version: 1,
+            parent_tree: Some(previous.tree_id().to_string()),
+            result_tree: result.to_string(),
+            fact,
+        }
+        .message("native.history.moveContent")?;
+        Ok::<_, crate::content::ContentError>(repo.commit(
+            None,
+            &author,
+            &author,
+            &message,
+            &repo.find_tree(result)?,
+            &[previous],
+        )?)
+    };
+    let boundary = commit(
+        &parent,
+        tree.id(),
+        Fact::Boundary {
+            operation,
+            expected_tree: next.to_string(),
+            patches: Vec::new(),
+        },
+    )?;
+    commit(
+        &repo.find_commit(boundary)?,
+        next,
+        Fact::Completed {
+            boundary: boundary.to_string(),
+        },
+    )
+}
 
 pub(in crate::content) mod addition;
 pub(in crate::content) mod transitions;
@@ -55,6 +109,12 @@ impl StagedRetainedMerge {
         let body = addition::commit_body(&record, revisions.local, revisions.incoming)?;
         let active =
             crate::content::git_storage::write_object(repo, ObjectType::Commit, body.as_bytes())?;
+        // Released readers replay the merge at its original path. Append normal
+        // moves in the private graph so only the final tree reaches the workspace.
+        let mut active = active;
+        for operation in super::deletion_copies(repo, &plan, self.stage.tree, label)? {
+            active = append_move(repo, active, operation)?;
+        }
         let roots = GitHistoryRoots {
             active,
             retained: self.retained_refs.into_iter().collect(),

@@ -761,6 +761,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
                   workspaceName || t('syncManagement.thisWorkspace')
                 "
                 :exchange="sync.exchange"
+                @navigate="emit('navigate', $event)"
                 :linked-email="management?.linkedEmail"
                 :workspace-display="workspaceDisplay"
                 @local="useLocal"

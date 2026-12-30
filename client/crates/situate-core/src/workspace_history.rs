@@ -380,6 +380,11 @@ pub fn migrate_local(
     let scope = crate::workspaces::location_at(&root)
         .map_err(io::Error::other)?
         .id;
+    if crate::plugins::portable::area::current(&crate::durable_storage::open_workspace_marker(
+        &root,
+    )?)? {
+        return migrate(&root);
+    }
     let _activation = if known_local {
         DeviceActivation::prepare_upgrade(&root, profile)
     } else {
@@ -408,11 +413,15 @@ fn migrate_checked(root: &Path, known_local: bool) -> Result<()> {
     let store = crate::content::ContentStore::open(&root)?;
     let private = tempfile::tempdir()?;
     let prior = store.migration_files(&root)?;
-    Storage::open(&root, &scope)
-        .and_then(|storage| storage.retire_workspace_credentials())
-        .map_err(io::Error::other)?;
-    crate::conversation_history::device::migrate_for_installation(&root, known_local)
-        .map_err(io::Error::other)?;
+    if !crate::plugins::portable::area::current(&crate::durable_storage::open_workspace_marker(
+        &root,
+    )?)? {
+        Storage::open(&root, &scope)
+            .and_then(|storage| storage.retire_workspace_credentials())
+            .map_err(io::Error::other)?;
+        crate::conversation_history::device::migrate_for_installation(&root, known_local)
+            .map_err(io::Error::other)?;
+    }
     crate::plugins::migrate_workspace_history(&root)?;
     let snapshot = WorkspaceSnapshot::capture(&root, &scope, private.path())?;
     let id = store.record_workspace(&snapshot)?;

@@ -132,7 +132,7 @@ acceptanceCriteria:
     text: "A device lacking compatible plugin or data-format support retains data, blocks affected execution and writes, and explains the missing support without disabling unrelated compatible functions."
     status: open
   - id: AC-34
-    text: "Divergent source revisions under the same declared version require user selection; the other revision remains recoverable in history and any later adoption is checked."
+    text: "Divergent plugin revisions remain available as separate packages with their histories. The copy starts disabled, without device access or scheduled execution. Sync continues without a choice. Later activation requires the normal checks."
     status: open
   - id: AC-35
     text: "Missing account credentials leave source editing and otherwise available synthetic tests usable; account-dependent trials explain the need for renewed authentication."
@@ -328,7 +328,9 @@ Extended agent work and user clarification needed to prepare a migration take pl
 
 When a migration cannot proceed automatically, Situate explains the blocker and can offer development-assisted repair. Displaying the problem does not start an agent; the user selects the repair action. Device-local compatibility blocking follows [REQ-0070](REQ-0070-preserve-plugin-api-compatibility.md): a receiving device retains unsupported plugin data but does not run incompatible plugin code or permit it to write that data. Platform restrictions remain governed by [REQ-0014](REQ-0014-plugin-platform-compatibility.md). Workspace-wide incompatibility and repair follow [REQ-0069](REQ-0069-preserve-workspace-version-compatibility.md); an individual unavailable plugin does not itself block the workspace.
 
-Divergent plugin source revisions with the same declared version require the user to select a revision; no silent winner or automatic combination is chosen. The unselected revision remains in history. A later return to it is a new checked change, not a reset of newer data. Exact source identities and shared history distinguish divergence from an ordinary update or incomplete synchronization.
+Use exact source identities and shared history to distinguish independent changes from an ordinary update or incomplete synchronization. A clean text merge does not establish that two code changes work together, even under the same declared version. Keep both revisions and their histories. Preserve conflicting configuration with the corresponding code rather than applying it to the other variant.
+
+Give the conflict copy its own identity and a recognizable link to the original. Do not copy activation, credentials, device permissions or scheduled execution. Users can leave the copy disabled, uninstall it, or develop it independently. Adopting either variant or a combined result is a new checked change, not a reset of newer data. [Synchronization](REQ-0013-synchronization-service.md) does not wait for that decision.
 
 Missing, expired or device-bound account credentials block only operations depending on that access. They do not discard retained development, prevent source editing or block otherwise available synthetic checks.
 

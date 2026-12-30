@@ -1269,6 +1269,45 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     const APPEARANCE: &str = ".situate/appearance.json";
     let incoming_appearance = br#"{"version":1,"accent":"sky"}"#;
     fs::write(peer.root.path().join(APPEARANCE), incoming_appearance).unwrap();
+    let packages = ["calendar", "garden"];
+    let add_package = |path: &std::path::Path, id: &str| {
+        sources::create(path, id).unwrap();
+        let manifest = serde_json::json!({"id":id,"schemaVersion":3,"name":id,"description":"Sample skill","skills":["SKILL.md"]});
+        sources::write(path, id, "plugin.json", &manifest.to_string(), None).unwrap();
+        sources::write(path, id, "SKILL.md", "Keep a list.", None).unwrap();
+        sources::snapshot(path, id).unwrap()
+    };
+    for id in packages {
+        add_package(&peer_root, id);
+    }
+    let old = sources::read(&peer_root, "sample", "SKILL.md").unwrap();
+    sources::write(
+        &peer_root,
+        "sample",
+        "SKILL.md",
+        "Updated list.",
+        Some(&old.revision),
+    )
+    .unwrap();
+    let update = sources::snapshot(&peer_root, "sample").unwrap();
+    plugins::device_setup::share_selection(&peer_root, &update).unwrap();
+    let append = |path: &std::path::Path, id: &str, parent: Option<&str>| {
+        let storage = Storage::open(path, "writer").unwrap();
+        let chat = storage
+            .read_conversation_metadata("planning")
+            .unwrap()
+            .unwrap();
+        let entry = situate_core::conversation_history::HistoryEntry::new(
+            id,
+            parent.map(str::to_owned),
+            "message",
+            serde_json::json!({"message":{"role":"user","timestamp":chat.revision+1,"content":id}}),
+        );
+        storage
+            .append_conversation_entries("planning", chat.revision, &[entry], Some(id))
+            .unwrap();
+    };
+    append(&peer_root, "first", None);
     let later = peer.copy_with_edits(|store| {
         store
             .create_text("Later.md", "Published during receipt")
@@ -1277,6 +1316,15 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     let mut chain = GitChain::new(&s);
     let (first, original) = chain.capture(&s, &source, 10);
     let (middle, middle_units) = chain.capture(&s, &peer, 20);
+    append(
+        &later.root.path().canonicalize().unwrap(),
+        "second",
+        Some("first"),
+    );
+    Storage::open(&later.root.path().canonicalize().unwrap(), "writer")
+        .unwrap()
+        .create_conversation("another", "New on the peer")
+        .unwrap();
     let (latest, latest_units) = chain.capture(&s, &later, 30);
     let _local_activation = DeviceActivation::prepare_upgrade(&root, source.data.path()).unwrap();
     runtime::check_enabled(&root, "sample").unwrap();
@@ -1319,6 +1367,13 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
         s.send_log(&mut tls, Some(&middle)).await;
         retained(&mut tls, s.scope, &middle_units, true).await;
     });
+    assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+    assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, Some(&middle)).await;
+        retained(&mut tls, s.scope, &middle_units, true).await;
+    });
     assert!(matches!(result.unwrap(), Exchange::SettingsIntegrated));
     assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
     let local = source.root.path();
@@ -1330,12 +1385,64 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
 
     let local_appearance = br#"{"version":1,"accent":"peach"}"#;
     fs::write(local.join(APPEARANCE), local_appearance).unwrap();
+    let local_package = add_package(&root, "local-only");
+    let storage = Storage::open(&root, "reader").unwrap();
+    storage
+        .create_conversation("local-chat", "Local notes")
+        .unwrap();
+    storage.set_conversation_archived("planning", true).unwrap();
+    for _ in 0..2 {
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            send_extended_log(&mut tls, &s, &middle, Some(&latest)).await;
+            retained(&mut tls, s.scope, &latest_units, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+    }
+    assert!(storage.read_conversation("another").unwrap().is_some());
+    assert!(
+        storage
+            .list_conversations_for_navigation()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == "planning" && c.archived)
+    );
+    assert_eq!(
+        storage
+            .read_conversation("planning")
+            .unwrap()
+            .unwrap()
+            .messages[1]["content"],
+        "second"
+    );
+    for expected in packages.into_iter().chain(["sample"]) {
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            send_extended_log(&mut tls, &s, &middle, Some(&latest)).await;
+            retained(&mut tls, s.scope, &latest_units, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::PluginIntegrated { id } if id == expected));
+        assert_eq!(
+            sources::head(&root, expected).unwrap(),
+            sources::head(&peer_root, expected).unwrap()
+        );
+        assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+        assert!(!local.join("Later.md").exists());
+    }
     let (result, ()) = tokio::join!(run(), async {
         s.identify(&mut tls).await;
         send_extended_log(&mut tls, &s, &middle, Some(&latest)).await;
         retained(&mut tls, s.scope, &latest_units, true).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Integrated));
+    assert!(
+        storage
+            .read_conversation_metadata("local-chat")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(sources::head(&root, "local-only").unwrap(), local_package);
     assert_eq!(fs::read(local.join(APPEARANCE)).unwrap(), local_appearance);
     assert_eq!(
         fs::read(local.join("First.md")).unwrap(),
@@ -1345,7 +1452,13 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
         fs::read(local.join("Later.md")).unwrap(),
         b"Published during receipt"
     );
-    assert!(runtime::check_enabled(&root, "sample").is_ok());
+    assert_eq!(
+        runtime::load(&root, "sample").unwrap().skills[0].text,
+        "Keep a list."
+    );
+    let listing = runtime::list(&root).unwrap();
+    let running = listing.plugins.iter().find(|p| p.id == "sample").unwrap();
+    assert_eq!(plugins::device_setup::offer(&root, running), Some(update));
     assert_eq!(
         runtime::check_enabled(&peer_root, "sample").unwrap_err(),
         "native.plugins.disabled"

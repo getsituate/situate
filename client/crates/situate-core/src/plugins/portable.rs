@@ -15,8 +15,8 @@ use super::{
     scheduling::store::{DEVICES_DIR, portable as schedules},
 };
 
-#[cfg(any(target_vendor = "apple", windows))]
-mod choice;
+pub(crate) mod area;
+pub(crate) mod conflict;
 mod git;
 pub(crate) mod shared;
 
@@ -253,6 +253,16 @@ impl Records {
         self
     }
 
+    fn packages(&self) -> BTreeMap<&str, Vec<&Entry>> {
+        let mut packages = BTreeMap::<_, Vec<_>>::new();
+        for entry in &self.0 {
+            if let Some(id) = entry.path.split('/').nth(1) {
+                packages.entry(id).or_default().push(entry);
+            }
+        }
+        packages
+    }
+
     pub(crate) fn added_inactive_package(&self, before: &Records) -> io::Result<Option<String>> {
         let local: BTreeMap<_, _> = before
             .0
@@ -300,6 +310,7 @@ impl Records {
     pub(crate) fn existing_inactive_change(
         &self,
         before: &Records,
+        at_verified_base: bool,
     ) -> io::Result<Option<ExistingPluginChange>> {
         fn map(records: &Records) -> Entries<'_> {
             records
@@ -356,10 +367,33 @@ impl Records {
         }
 
         #[cfg(not(any(target_vendor = "apple", windows)))]
-        return Ok(None);
-
+        {
+            let _ = at_verified_base;
+            Ok(None)
+        }
         #[cfg(any(target_vendor = "apple", windows))]
-        Self::source_successor(self, id, &prefix, &local, &remote, &changed)
+        {
+            let mut changed = changed;
+            if at_verified_base {
+                // The verified comparison covers each imported storage area.
+                // A selection still requires a checked source revision.
+                let selection = format!("{prefix}config/{}", device_setup::SELECTION);
+                changed.retain(|path| {
+                    let mut parts = path.split('/').skip(2);
+                    match (parts.next(), parts.next()) {
+                        (Some("config" | "data" | "drafts"), _) => *path == selection,
+                        (Some(".runtime"), Some("schedule-runs" | "schedule-manual-runs")) => {
+                            !remote.contains_key(*path)
+                        }
+                        _ => true,
+                    }
+                });
+                if changed.is_empty() {
+                    return Ok(Some(ExistingPluginChange::Source { id: id.into() }));
+                }
+            }
+            self.source_successor(id, &prefix, &local, &remote, &changed)
+        }
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
@@ -536,23 +570,38 @@ impl Records {
     }
 
     fn check_package(&self, dir: &Dir, id: &str, local: bool) -> io::Result<bool> {
-        fn check(dir: &Dir, parent: &str, paths: &HashSet<&str>, local: bool) -> io::Result<bool> {
+        fn check(
+            dir: &Dir,
+            parent: &str,
+            paths: &HashSet<&str>,
+            local_marker: Option<&str>,
+            retained: &mut bool,
+        ) -> io::Result<bool> {
             for entry in dir.entries()? {
                 let entry = entry?;
                 // Only an installed package is retained in local recovery.
                 // A staged package must match its verified inventory exactly.
-                if local && crate::ignored_files::git_artifact(&entry)? {
+                if local_marker.is_some() && crate::ignored_files::git_artifact(&entry)? {
                     continue;
                 }
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else {
                     return Ok(false);
                 };
+                if local_marker == Some(parent)
+                    && crate::content::git_snapshot::is_retained_delete_name(name)
+                {
+                    *retained = true;
+                    continue;
+                }
                 let metadata = dir.symlink_metadata(name)?;
                 let path = format!("{parent}/{name}");
                 if metadata.is_file()
                     && metadata.len() == 0
-                    && matches!(classify(&path, false), Ok(Kind::Lock))
+                    && (matches!(classify(&path, false), Ok(Kind::Lock))
+                        || (local_marker.is_some()
+                            && parent.ends_with("/.situate")
+                            && area::is_anchor(name)))
                 {
                     continue;
                 }
@@ -582,7 +631,14 @@ impl Records {
                 {
                     return Ok(false);
                 }
-                if metadata.is_dir() && !check(&dir.open_dir_nofollow(name)?, &path, paths, local)?
+                if metadata.is_dir()
+                    && !check(
+                        &dir.open_dir_nofollow(name)?,
+                        &path,
+                        paths,
+                        local_marker,
+                        retained,
+                    )?
                 {
                     return Ok(false);
                 }
@@ -590,7 +646,18 @@ impl Records {
             Ok(true)
         }
         let paths = self.0.iter().map(|entry| entry.path.as_str()).collect();
-        check(dir, &format!("plugins/{id}"), &paths, local)
+        let prefix = format!("plugins/{id}");
+        let marker = local.then(|| format!("{prefix}/.situate"));
+        let mut retained = false;
+        if !check(dir, &prefix, &paths, marker.as_deref(), &mut retained)? {
+            return Ok(false);
+        }
+        if retained {
+            self.verify_retained_deletes(HashSet::from([id.to_owned()]), |_| {
+                dir.open_dir_nofollow(".situate")
+            })?;
+        }
+        Ok(true)
     }
 
     pub(crate) fn capture(root: &Path, include_activation: bool) -> io::Result<Self> {
@@ -605,29 +672,41 @@ impl Records {
         let workspace = std::path::absolute(root)?;
         let root = storage::workspace(&workspace).map_err(io::Error::other)?;
         let marker = root.open_dir_nofollow(".situate")?;
-        let (mut records, mut deleted) =
+        let (mut records, deleted) =
             Self::scan_workspace(&marker, include_activation, Projection::Transport)?;
         records.normalize_histories(&marker, &workspace.join(".situate"), track)?;
         records.0.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         if !deleted.is_empty() {
             let required = marker.open_dir_nofollow("plugins")?;
-            records.validate_with_source_history(|id, _, repo, head| {
-                if deleted.remove(id) {
-                    let marker = required
-                        .open_dir_nofollow(id)?
-                        .open_dir_nofollow(".situate")?;
-                    crate::content::git_snapshot::verify_plugin_retained_deletes(
-                        repo, head, &marker,
-                    )
-                    .map_err(|_| invalid("Unverified retained plugin deletion"))?;
-                }
-                Ok(())
+            records.verify_retained_deletes(deleted, |id| {
+                required
+                    .open_dir_nofollow(id)?
+                    .open_dir_nofollow(".situate")
             })?;
-            if !deleted.is_empty() {
-                return Err(invalid("Missing history for retained plugin deletion"));
-            }
         }
         Ok(records)
+    }
+
+    fn verify_retained_deletes(
+        &self,
+        mut deleted: HashSet<String>,
+        marker: impl Fn(&str) -> io::Result<Dir>,
+    ) -> io::Result<()> {
+        self.validate_with_source_history(|id, _, repo, head| {
+            if deleted.remove(id) {
+                crate::content::git_snapshot::verify_plugin_retained_deletes(
+                    repo,
+                    head,
+                    &marker(id)?,
+                )
+                .map_err(|_| invalid("Unverified retained plugin deletion"))?;
+            }
+            Ok(())
+        })?;
+        if !deleted.is_empty() {
+            return Err(invalid("Missing history for retained plugin deletion"));
+        }
+        Ok(())
     }
 
     pub(crate) fn has_packages(marker: &Dir) -> io::Result<bool> {
@@ -684,6 +763,9 @@ impl Records {
                 &mut deleted,
                 include_activation,
             )?;
+        }
+        if plugins && area::current(marker)? {
+            area::project(marker, &mut records)?;
         }
         if projection == Projection::Local {
             records.0.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -1086,6 +1168,13 @@ fn scan(
             deleted.insert((*id).into());
             continue;
         }
+        if prefix.ends_with("/.situate")
+            && area::is_anchor(name)
+            && metadata.is_file()
+            && metadata.len() == 0
+        {
+            continue;
+        }
         if name == shared::SHARED && prefix.ends_with("/.situate/history.git") {
             if !metadata.is_file() || metadata.len() != 0 {
                 return Err(invalid("Invalid plugin history binding"));
@@ -1126,6 +1215,13 @@ fn scan(
                 path: path.clone(),
                 bytes: None,
             });
+            // An interrupted save can leave an editor recovery draft. It stays
+            // with its owner; check_package still refuses to displace it.
+            if path.ends_with("/.situate/drafts") {
+                crate::content::portable_drafts::read_local_records(&dir.open_dir_nofollow(name)?)
+                    .map_err(io::Error::other)?;
+                continue;
+            }
             if remaining.is_none() && path.ends_with("/.situate/history.git/objects") {
                 continue;
             }

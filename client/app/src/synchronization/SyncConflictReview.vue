@@ -26,7 +26,6 @@ import {
   type ConflictComparison,
   type ConflictItem,
   type ConflictOffer,
-  type SourceChoice,
 } from "./conflict-review";
 
 const props = defineProps<{
@@ -34,7 +33,9 @@ const props = defineProps<{
   bindingId: string;
   checkId: number | null;
 }>();
-const emit = defineEmits<{ choose: [choice: SourceChoice] }>();
+const emit = defineEmits<{
+  missing: [value: boolean];
+}>();
 const heading = useId();
 const title = useId();
 const offer = shallowRef<ConflictOffer>();
@@ -43,6 +44,7 @@ const review = shallowRef<{
   comparison: ConflictComparison;
 }>();
 const refresh = ref(0);
+const checked = ref(false);
 const loading = ref(false);
 const failed = ref(false);
 const wide = ref(false);
@@ -87,6 +89,8 @@ watch(
     const next = reply?.bindingId === binding ? reply : undefined;
     if (review.value && review.value.comparison.token !== next?.token) close();
     offer.value = next;
+    checked.value = true;
+    emit("missing", !next?.items.length);
   },
   { immediate: true },
 );
@@ -118,8 +122,6 @@ function kindLabel(kind: ConflictItem["kind"]) {
       return t("syncConflict.text");
     case "binary":
       return t("syncConflict.binary");
-    case "plugin":
-      return t("syncConflict.plugin");
   }
 }
 async function compare(item: ConflictItem, event: MouseEvent) {
@@ -160,12 +162,6 @@ async function compare(item: ConflictItem, event: MouseEvent) {
     loading.value = false;
   }
 }
-function choose(side: SourceChoice["side"]) {
-  const match = review.value?.comparison;
-  if (!match?.source || match.token !== offer.value?.token) return;
-  close();
-  emit("choose", { token: match.token, itemId: match.itemId, side });
-}
 async function toggleWide() {
   const restore = comparison.value?.preservePosition();
   wide.value = !wide.value;
@@ -199,6 +195,7 @@ function dismissError() {
 
 <template>
   <div v-if="offer?.items.length" :aria-labelledby="heading" role="group">
+    <p>{{ t("syncExchange.reconciliationHelp") }}</p>
     <h4 :id="heading">{{ t("syncConflict.title") }}</h4>
     <ul class="conflict-items">
       <li v-for="item in offer.items" :key="item.id">
@@ -221,6 +218,11 @@ function dismissError() {
       </li>
     </ul>
   </div>
+  <p v-else role="status">
+    {{
+      t(checked ? "syncExchange.comparisonMissing" : "syncExchange.checking")
+    }}
+  </p>
   <SituateDialog
     v-if="review"
     open
@@ -256,25 +258,6 @@ function dismissError() {
         :incoming="text.incoming"
       />
     </template>
-    <template v-else-if="review.comparison.source">
-      <p data-dialog-help>{{ t("syncConflict.sourceHelp") }}</p>
-      <p>
-        {{
-          t("syncConflict.changedSource", {
-            count: review.comparison.source.changedCount,
-          })
-        }}
-      </p>
-      <ul>
-        <li
-          v-for="path in review.comparison.source.changedPaths"
-          :key="path"
-          data-localization-content="user"
-        >
-          {{ path }}
-        </li>
-      </ul>
-    </template>
     <div v-if="!text" class="comparison-sides">
       <section v-for="side in sides" :key="side.label" :aria-label="side.label">
         <h3>{{ side.label }}</h3>
@@ -292,9 +275,6 @@ function dismissError() {
           </p>
           <p>{{ t("syncConflict.previewUnavailable") }}</p>
         </template>
-        <p v-else-if="side.value.kind === 'plugin' && side.value.version">
-          {{ t("syncConflict.pluginVersion", { version: side.value.version }) }}
-        </p>
         <p v-else-if="side.value.kind === 'absent'">
           {{ t("syncConflict.absent") }}
         </p>
@@ -305,33 +285,18 @@ function dismissError() {
           side.value.text
         }}</pre>
         <SituateDisclosure
-          v-if="side.value.kind === 'binary' || side.value.kind === 'plugin'"
+          v-if="side.value.kind === 'binary'"
           :label="t('syncConflict.details')"
         >
           <p>
             {{
-              t(
-                side.value.kind === "binary"
-                  ? "syncConflict.fileRevision"
-                  : "syncConflict.pluginRevision",
-                {
-                  revision: side.value.revision,
-                },
-              )
+              t("syncConflict.fileRevision", { revision: side.value.revision })
             }}
           </p>
         </SituateDisclosure>
       </section>
     </div>
     <template #actions>
-      <template v-if="review.comparison.source">
-        <SituateButton variant="secondary" @click="choose('local')">{{
-          t("syncConflict.useLocalSource")
-        }}</SituateButton>
-        <SituateButton variant="secondary" @click="choose('incoming')">{{
-          t("syncConflict.useIncomingSource")
-        }}</SituateButton>
-      </template>
       <SituateButton variant="secondary" @click="close">{{
         t("workspace.close")
       }}</SituateButton>

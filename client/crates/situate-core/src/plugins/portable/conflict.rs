@@ -1,0 +1,370 @@
+use super::*;
+use ring::digest::{Context, SHA256};
+
+pub(crate) enum Action {
+    Wait,
+    Receive,
+    Merge,
+    Replace,
+    Copy(String),
+    Retire,
+}
+
+pub(crate) struct Pending<'a> {
+    pub id: &'a str,
+    pub action: Action,
+    source: Option<Vec<&'a Entry>>,
+}
+
+impl Pending<'_> {
+    pub fn candidate(&self, before: &Records) -> io::Result<Records> {
+        let mut entries = before.0.clone();
+        let package = self.source.as_deref().unwrap_or_default();
+        if let Action::Copy(id) = &self.action {
+            entries.extend(copy(self.id, id, package)?);
+        } else {
+            entries.retain(|entry| entry.path.split('/').nth(1) != Some(self.id));
+            entries.extend(package.iter().copied().cloned());
+        }
+        if !entries.iter().any(|entry| entry.path == "plugins") {
+            entries.push(Entry {
+                path: "plugins".into(),
+                bytes: None,
+            });
+        }
+        entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Ok(Records(entries))
+    }
+}
+
+impl Records {
+    pub(crate) fn has_local_access(&self, root: &Path, id: &str) -> io::Result<bool> {
+        let Some(local) = device_activation::local_root(root).map_err(io::Error::other)? else {
+            return Ok(false);
+        };
+        let path = format!("plugins/{id}/.runtime/identity");
+        let incarnation = self
+            .0
+            .iter()
+            .find(|e| e.path == path)
+            .and_then(|e| e.bytes.as_deref())
+            .and_then(|raw| std::str::from_utf8(raw).ok())
+            .ok_or_else(|| invalid("Missing plugin identity"))?;
+        Ok(device_activation::owner(&local, id, incarnation, false)
+            .map_err(io::Error::other)?
+            .is_some())
+    }
+
+    pub(crate) fn copy_name(&self, id: &str) -> Option<String> {
+        let (_, suffix) = id.rsplit_once("-conflict-")?;
+        if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let path = format!("plugins/{id}/code/plugin.json");
+        let bytes = self.0.iter().find(|e| e.path == path)?.bytes.as_deref()?;
+        parse_manifest(id, bytes).ok().map(|m| m.name)
+    }
+
+    pub(crate) fn pending<'a>(
+        &'a self,
+        before: &'a Self,
+        base: &'a Self,
+    ) -> io::Result<Vec<Pending<'a>>> {
+        let local = before.packages();
+        let original = base.packages();
+        let remote = self.packages();
+        let mut steps = Vec::new();
+        for id in original
+            .keys()
+            .chain(remote.keys())
+            .copied()
+            .collect::<BTreeSet<_>>()
+        {
+            let old = original.get(id);
+            let here = local.get(id);
+            let there = remote.get(id);
+            if there == old || there == here {
+                continue;
+            }
+            let (action, source) = if let Some(incoming) = there {
+                if here == old {
+                    // A peer may have already forked our branch. Install its exact
+                    // copy first, before replacing the branch under its old name.
+                    if let Some(current) = here
+                        && has_copy(&remote, id, current)?
+                    {
+                        if !has_copy(&local, id, current)? {
+                            (Action::Wait, None)
+                        } else {
+                            (Action::Replace, there)
+                        }
+                    } else {
+                        (Action::Receive, there)
+                    }
+                } else {
+                    if has_copy(&local, id, incoming)? {
+                        continue;
+                    }
+                    if let (Some(base), Some(current)) = (old, here)
+                        && let Some(merged) = git::merge_package(id, base, current, incoming)?
+                    {
+                        if merged == *current {
+                            continue;
+                        }
+                        steps.push(Pending {
+                            id,
+                            action: Action::Merge,
+                            source: Some(merged),
+                        });
+                        continue;
+                    }
+                    (Action::Copy(copy_id(id, incoming)), there)
+                }
+            } else if let Some(current) = here
+                && here != old
+                && !has_copy(&local, id, current)?
+            {
+                // Retire only on a fresh capture that proves the copy is durable.
+                steps.push(Pending {
+                    id,
+                    action: Action::Wait,
+                    source: None,
+                });
+                (Action::Copy(copy_id(id, current)), here)
+            } else {
+                (Action::Retire, None)
+            };
+            steps.push(Pending {
+                id,
+                action,
+                source: source.cloned(),
+            });
+        }
+        steps.sort_by_key(|step| match step.action {
+            Action::Receive | Action::Merge => 0,
+            Action::Copy(_) => 1,
+            Action::Wait | Action::Replace | Action::Retire => 2,
+        });
+        Ok(steps)
+    }
+}
+
+fn copy_id(id: &str, package: &[&Entry]) -> String {
+    // History refs identify the immutable objects; loose compression is local.
+    let mut hash = Context::new(&SHA256);
+    hash.update(b"situate-plugin-copy-v1");
+    for entry in package {
+        if entry.path.contains("/.situate/history.git/objects/") {
+            continue;
+        }
+        hash.update(&(entry.path.len() as u64).to_be_bytes());
+        hash.update(entry.path.as_bytes());
+        if let Some(bytes) = &entry.bytes {
+            hash.update(&(bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        } else {
+            hash.update(&u64::MAX.to_be_bytes());
+        }
+    }
+    let digest = hash.finish();
+    let suffix = uuid::Uuid::from_slice(&digest.as_ref()[..16]).expect("16 byte digest");
+    let prefix = id[..id.len().min(22)].trim_end_matches('-');
+    format!("{prefix}-conflict-{}", suffix.simple())
+}
+
+fn has_copy(
+    packages: &BTreeMap<&str, Vec<&Entry>>,
+    id: &str,
+    original: &[&Entry],
+) -> io::Result<bool> {
+    let name = copy_id(id, original);
+    let Some(existing) = packages.get(name.as_str()) else {
+        return Ok(false);
+    };
+    let expected = copy(id, &name, original)?;
+    if !existing.iter().copied().eq(&expected) && !preserves_copy(&expected, existing)? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(true)
+}
+
+// After a retry, an edited copy is evidence only if its installation still
+// contains the original Git revisions, including the manifest rebind.
+fn preserves_copy(expected: &[Entry], existing: &[&Entry]) -> io::Result<bool> {
+    let seed: Entries = expected
+        .iter()
+        .map(|e| (e.path.as_str(), e.bytes.as_deref()))
+        .collect();
+    let current: Entries = existing
+        .iter()
+        .map(|e| (e.path.as_str(), e.bytes.as_deref()))
+        .collect();
+    let mut budget = MAX_INFLATED;
+    let mut covered = Vec::new();
+    for &path in seed
+        .keys()
+        .filter(|path| path.ends_with("/.situate/history.git"))
+    {
+        if !current.contains_key(path) {
+            return Ok(false);
+        }
+        let old = history::validate_controls(&seed, path)?;
+        let scope = history::Scope::for_history(path);
+        let (repo, head) = history::validate(&current, path, scope, None, &mut budget)?;
+        if head != old && !repo.graph_descendant_of(head, old).unwrap_or(false) {
+            return Ok(false);
+        }
+        let owner = path.strip_suffix(".situate/history.git").unwrap();
+        let prefix = match scope {
+            history::Scope::Source | history::Scope::Draft => format!("{owner}code/"),
+            history::Scope::Text => owner.to_owned(),
+        };
+        let marker = format!("{owner}.situate");
+        let files = seed
+            .iter()
+            .filter(|(k, _)| {
+                !k.strip_prefix(&marker)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+            })
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        if matches_code_tree(&repo, old, &files, &prefix)? {
+            covered.push(prefix);
+        }
+    }
+    Ok(seed.iter().all(|(path, bytes)| {
+        if let Some((_, control)) = path.rsplit_once("/.situate/history.git/") {
+            return control.starts_with("objects/")
+                || control == "refs/heads/main"
+                || current.get(path) == Some(bytes);
+        }
+        current.get(path) == Some(bytes) || covered.iter().any(|prefix| path.starts_with(prefix))
+    }))
+}
+
+fn incarnation(name: &str, owner: &str) -> String {
+    let mut hash = Context::new(&SHA256);
+    hash.update(name.as_bytes());
+    hash.update(owner.as_bytes());
+    uuid::Builder::from_random_bytes(hash.finish().as_ref()[..16].try_into().unwrap())
+        .into_uuid()
+        .to_string()
+}
+
+fn copy(id: &str, name: &str, package: &[&Entry]) -> io::Result<Vec<Entry>> {
+    let prefix = format!("plugins/{id}");
+    let target = format!("plugins/{name}");
+    let mut entries = Vec::new();
+    for entry in package {
+        let relative = &entry.path[prefix.len()..];
+        if relative.starts_with("/.runtime/") && relative != "/.runtime/identity" {
+            continue;
+        }
+        let mut bytes = entry.bytes.clone();
+        let mut path = format!("{target}{relative}");
+        if relative == "/.runtime/identity" {
+            bytes = Some(incarnation(name, id).into_bytes());
+        } else if let Some(rest) = relative.strip_prefix("/drafts/") {
+            let draft = rest.split('/').next().unwrap();
+            let key = incarnation(name, draft);
+            path = format!("{target}/drafts/{key}{}", &rest[draft.len()..]);
+            if rest.ends_with("/.situate/plugin-draft.json") {
+                bytes = Some(serde_json::to_vec(&drafts::DraftInfo {
+                    id: key,
+                    plugin_id: name.to_owned(),
+                    version: 1,
+                })?);
+            }
+        }
+        entries.push(Entry { path, bytes });
+    }
+    let manifest = format!("{target}/code/plugin.json");
+    let original = entries
+        .iter()
+        .find(|e| e.path == manifest)
+        .and_then(|e| e.bytes.as_deref())
+        .ok_or_else(|| invalid("Missing plugin manifest"))?;
+    // Preserve values unknown to this reader, including exact JSON numbers.
+    let mut json: BTreeMap<String, &serde_json::value::RawValue> =
+        serde_json::from_slice(original)?;
+    let identity = serde_json::value::to_raw_value(name)?;
+    json.insert("id".into(), &identity);
+    let rebound = serde_json::to_vec_pretty(&json)?;
+    edit(&mut entries, &target, &manifest, Some(rebound))?;
+    let config = format!("{target}/config");
+    let selection = format!("{config}/{}", device_setup::SELECTION);
+    if entries.iter().any(|e| e.path == selection) {
+        edit(&mut entries, &config, &selection, None)?;
+    }
+    entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
+}
+
+fn edit(
+    entries: &mut Vec<Entry>,
+    owner: &str,
+    file: &str,
+    replacement: Option<Vec<u8>>,
+) -> io::Result<()> {
+    let path = format!("{owner}/.situate/history.git");
+    let files: Entries = entries
+        .iter()
+        .map(|e| (e.path.as_str(), e.bytes.as_deref()))
+        .collect();
+    let scope = history::Scope::for_history(&path);
+    let mut limit = MAX_INFLATED;
+    let (repo, head) = history::validate(&files, &path, scope, None, &mut limit)?;
+    let parent = repo.find_commit(head).map_err(io::Error::other)?;
+    let tree = parent.tree().map_err(io::Error::other)?;
+    let leaf = file.rsplit('/').next().unwrap();
+    let mut builder = repo.treebuilder(Some(&tree)).map_err(io::Error::other)?;
+    if let Some(bytes) = &replacement {
+        builder
+            .insert(leaf, repo.blob(bytes).map_err(io::Error::other)?, 0o100644)
+            .map_err(io::Error::other)?;
+    } else if tree.get_name(leaf).is_some() {
+        builder.remove(leaf).map_err(io::Error::other)?;
+    }
+    let next = repo
+        .find_tree(builder.write().map_err(io::Error::other)?)
+        .map_err(io::Error::other)?;
+    let tip = crate::content::git_snapshot::plugin_copy_commit(&repo, &parent, &next)
+        .map_err(io::Error::other)?;
+    let mut objects = Vec::new();
+    let mut budget = EntryBudget::new();
+    let mut fanout = HashSet::new();
+    git::revisions::walk(&repo, vec![tip], None, |oid, kind, bytes| {
+        let hex = oid.to_string();
+        let dir = format!("{path}/objects/{}", &hex[..2]);
+        if files.contains_key(dir.as_str()) {
+            fanout.insert(oid.as_bytes()[0]);
+        }
+        if files.contains_key(format!("{dir}/{}", &hex[2..]).as_str()) {
+            return Ok(());
+        }
+        git::revisions::append_object(
+            &mut objects,
+            &mut budget,
+            &mut fanout,
+            &path,
+            oid,
+            kind,
+            bytes,
+        )
+    })?;
+    let main = format!("{path}/refs/heads/main");
+    for e in entries.iter_mut() {
+        if e.path == main {
+            e.bytes = Some(format!("{tip}\n").into_bytes());
+        }
+    }
+    entries.retain(|e| e.path != file);
+    if replacement.is_some() {
+        entries.push(Entry {
+            path: file.into(),
+            bytes: replacement,
+        });
+    }
+    entries.extend(objects);
+    Ok(())
+}

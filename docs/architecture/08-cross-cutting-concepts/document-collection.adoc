@@ -44,8 +44,7 @@ The precise schema, transaction and reconciliation mechanism remains open.
 
 The document area is separate from notes and plugin code.
 A dedicated Git repository for authoritative document metadata is an option for synchronization, not an accepted storage mechanism or a user-facing history commitment.
-The desired separation of note and plugin/connector/source-code histories needs reconciliation with the existing workspace/Git design before implementation.
-Do not infer that nested repositories, independent commit boundaries or cross-repository synchronization already work.
+Notes and plugin code, including connector code, share the <<adr-0042,workspace repository>>.
 Reconstructible indexes and preview caches are not versioned; future embeddings are outside initial delivery.
 Older technical metadata versions may remain, but must not silently repopulate active results after removal.
 

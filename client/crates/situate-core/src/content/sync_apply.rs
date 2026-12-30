@@ -84,6 +84,7 @@ pub struct FileIntegration<'stage> {
     additions: BTreeMap<String, Addition>,
     moves: Vec<MoveToCopy>,
     retirements: BTreeMap<String, Oid>,
+    saved_edits: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -157,6 +158,7 @@ fn plan_extension<'stage>(
         additions: changes.additions,
         moves: changes.moves,
         retirements: changes.previous,
+        saved_edits: changes.saved_edits,
     })
 }
 
@@ -173,16 +175,9 @@ fn require_retained(local: &GitHistorySelection, incoming: &GitHistoryRoots) -> 
     Ok(())
 }
 
-fn prove_additions(
-    repo: &Repository,
-    base: Oid,
-    tip: Oid,
-) -> ApplyResult<BTreeMap<String, Addition>> {
-    Ok(prove_changes(repo, base, tip, false, None)?.additions)
-}
-
 #[derive(Default)]
 struct Changes {
+    saved_edits: Vec<String>,
     additions: BTreeMap<String, Addition>,
     previous: BTreeMap<String, Oid>,
     moves: Vec<MoveToCopy>,
@@ -229,10 +224,23 @@ fn prove_changes(
         let mut budget = 100_000;
         // Any edits after this merge have already passed the ordinary
         // suffix checks. Install against the exact first-parent preimage.
-        if let Some(proof) = history.and_then(|stage| stage.resolved_addition(commit.id()))
-            && proof.local_predecessor == base
+        if let Some(history) = history
+            && (commit.parent_count() == 2
+                || matches!(Envelope::read(&commit)?.fact, Fact::Completed { .. }))
         {
-            return adoption::merge_delta(repo, proof, tip, false);
+            let (projection, moves) = adoption::peel_moves(repo, commit.id())?;
+            if let Some(proof) = history.resolved_addition(projection)
+                && (if writes {
+                    proof.local_predecessor
+                } else {
+                    proof.incoming_source
+                }) == base
+            {
+                return adoption::merge_delta(repo, proof, tip, !writes, &moves);
+            }
+            if !moves.is_empty() {
+                return Err(ApplyError::Unsupported);
+            }
         }
         if commit.parent_count() != 1 {
             return Err(ApplyError::Unsupported);
@@ -430,6 +438,10 @@ fn collect_additions(
 }
 
 impl FileIntegration<'_> {
+    pub fn saved_edits(&self) -> &[String] {
+        &self.saved_edits
+    }
+
     pub fn roots(&self) -> &GitHistoryRoots {
         &self.incoming
     }

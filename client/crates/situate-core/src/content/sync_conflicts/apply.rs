@@ -18,6 +18,7 @@ use std::{
 };
 
 mod automatic;
+pub(in crate::content) use automatic::deletion_copies;
 pub mod retention;
 
 pub use automatic::prepare_automatic_file_resolution;

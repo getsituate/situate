@@ -35,4 +35,6 @@ The package tests cover conversion failure after earlier conversations were writ
 
 The [migration 4 fixtures](m0004/) distinguish three headers. `before` is position 3, reader epoch 3, minimum app version `2026.11.27`. Both `development` and `after` have position and epoch 4. Only the exact development header with minimum version `2026.12.39` needs conversion again. It is not a public release fixture. The final header requires `2026.12.42`.
 
+The [migration 5 fixtures](m0005/) model the published epoch 4 header and the epoch 5 header. The [plugin upgrade tests](../../../situate-core/src/sync_portable_plugins/tests/shared.rs) build source, draft, configuration and data histories in the previous layout, then verify the selected revisions after rollback, migration, reopening and replacement.
+
 The [migration tests](../migrations/m0004_workspace_history.rs) cover conversion without an existing Git repository. The [core tests](../../../situate-core/src/workspace_history/tests.rs) also check that the development workspace retains its previous commit as a parent, reopening does not repeat conversion, and a closed copy opens without the originating device profile.

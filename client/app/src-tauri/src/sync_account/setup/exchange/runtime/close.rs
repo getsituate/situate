@@ -180,7 +180,7 @@ fn matches_confirmed(
 
 fn close_status(mut status: Status, probe: io::Result<LocalState>) -> Status {
     status.phase = match (status.phase, probe) {
-        (phase @ (Phase::SignInRequired | Phase::ReconciliationRequired), _) => phase,
+        (phase, _) if phase == Phase::SignInRequired || phase.needs_resolution() => phase,
         (_, Err(_)) => Phase::Unavailable,
         (Phase::Quiet, _) => Phase::Pending,
         (phase, _) => phase,

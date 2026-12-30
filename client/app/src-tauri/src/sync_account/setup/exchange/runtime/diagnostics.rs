@@ -242,7 +242,7 @@ impl Failure {
                 }
             },
             ExchangeError::ApplyInterrupted => {
-                Self::new("sync_apply", "interrupted").with_phase(Phase::ReconciliationRequired)
+                Self::new("sync_apply", "interrupted").with_phase(Phase::ApplyInterrupted)
             }
             ExchangeError::Apply(ApplyError::Content(ContentError::Io(error))) => {
                 Self::io("sync_apply", error.kind())

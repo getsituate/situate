@@ -299,6 +299,42 @@ describe("first upload", () => {
 });
 
 describe("keeping a local copy", () => {
+  it.each([
+    "pluginsBlocked",
+    "conversationsBlocked",
+    "mixedChangesBlocked",
+    "mergeBlocked",
+    "applyInterrupted",
+  ] as const)(
+    "offers a confirmed local exit for %s without claiming there is a comparison",
+    async (phase) => {
+      const view = exchange({ phase, knownPending: true });
+      expect(view.text()).toContain(t(`syncExchange.${phase}`));
+      expect(view.text()).not.toContain(
+        t("syncExchange.reconciliationRequired"),
+      );
+      expect(view.text().includes(t("syncExchange.checkAgain"))).toBe(
+        phase !== "applyInterrupted",
+      );
+      await click("syncConnection.disconnectFolder");
+      expect(view.get("dialog[open]").text()).toContain(
+        t("syncConnection.separateCopies", { action: t("syncRestore.bring") }),
+      );
+      expect(ipc).not.toHaveBeenCalled();
+      ipc.mockResolvedValueOnce(local);
+      await click("syncConnection.disconnectFolder");
+      expect(ipc).toHaveBeenCalledWith("workspace_sync_setup", {
+        scope,
+        request: {
+          action: "useLocal",
+          bindingId: status.bindingId,
+          reason: "syncBlocked",
+        },
+      });
+      expect(view.emitted("local")).toHaveLength(1);
+    },
+  );
+
   it("keeps the reviewed reason and folder check until the local change is confirmed", async () => {
     const view = mount(SyncLocalOnly, {
       attachTo: document.body,

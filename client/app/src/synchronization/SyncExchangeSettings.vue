@@ -15,8 +15,8 @@ import {
   SituateIconButton,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import type { ViewTarget } from "../layout/navigation";
 import SyncConflictReview from "./SyncConflictReview.vue";
-import { choosePluginSource, type SourceChoice } from "./conflict-review";
 import SyncSignIn from "./SyncSignIn.vue";
 import SyncReconnect from "./SyncReconnect.vue";
 import SyncLinkedAccount from "./SyncLinkedAccount.vue";
@@ -28,6 +28,7 @@ import {
   exchangeLabel,
   exchangeNeedsAttention,
   isFailedCheck,
+  needsResolution,
   problemCode,
   workspaceExchange,
   type ExchangeStatus,
@@ -51,6 +52,7 @@ const emit = defineEmits<{
   local: [previous: PreviousConnection];
   account: [];
   updates: [];
+  navigate: [target: ViewTarget];
 }>();
 const canCheckUpdates = computed(() =>
   ["current", "check-failed", "download-failed"].includes(updates.phase),
@@ -59,9 +61,22 @@ function openUpdates() {
   if (canCheckUpdates.value) void checkUpdates();
   emit("updates");
 }
-const canKeepLocal = computed(
-  () => !!props.exchange.reason && props.exchange.phase === "unavailable",
-);
+const localReason = computed(() => {
+  const { phase, reason } = props.exchange;
+  if (needsResolution(phase)) return "syncBlocked";
+  return phase === "unavailable" ? reason : undefined;
+});
+const missingOffer = ref(false);
+const canRetry = computed(() => {
+  const { phase, reason } = props.exchange;
+  if (reason) return reason === "accessUnknown";
+  return (
+    phase !== "applyInterrupted" &&
+    (isFailedCheck(phase) ||
+      phase === "reconciliationRequired" ||
+      phase === "pending")
+  );
+});
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
 const dismissedNotice = ref<string>();
@@ -69,12 +84,10 @@ const signIn = ref(false);
 const confirmStop = ref(false);
 const busy = ref(false);
 const error = ref<
-  "pause" | "continue" | "dismiss" | "choice" | "accessUnknown" | FailedCheck
+  "pause" | "continue" | "dismiss" | "accessUnknown" | FailedCheck
 >();
 const errorMessage = computed(() => {
   switch (error.value) {
-    case "choice":
-      return t("syncConflict.choiceFailed");
     case "dismiss":
       return t("syncExchange.dismissConflictNoticeFailed");
     case "pause":
@@ -87,21 +100,6 @@ const errorMessage = computed(() => {
       return error.value ? checkMessage(error.value) : "";
   }
 });
-async function chooseSource(choice: SourceChoice) {
-  if (busy.value) return;
-  const { scope } = props;
-  const { bindingId } = props.exchange;
-  busy.value = true;
-  try {
-    await choosePluginSource(scope, choice);
-  } catch {
-    if (props.scope === scope && props.exchange.bindingId === bindingId)
-      error.value = "choice";
-  } finally {
-    if (props.scope === scope && props.exchange.bindingId === bindingId)
-      busy.value = false;
-  }
-}
 let operation = 0;
 let check:
   | {
@@ -242,7 +240,11 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
                 : 'sync-cloud'
           "
         />
-        {{ exchangeLabel(exchange) }}
+        {{
+          exchange.phase === "reconciliationRequired" && missingOffer
+            ? t("syncExchange.blockedTitle")
+            : exchangeLabel(exchange)
+        }}
       </h3>
       <slot name="help" />
     </header>
@@ -259,10 +261,63 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
       class="conflict-notice"
     >
       <div role="status">
-        <p>{{ t("syncExchange.versionsKept") }}</p>
+        <p>
+          {{
+            t("syncExchange.versionsKept", {
+              count: exchange.preservedFiles.length,
+            })
+          }}
+        </p>
         <ul>
-          <li v-for="entry in exchange.preservedFiles" :key="entry.copy">
-            {{ t("syncExchange.preservedPair", entry) }}
+          <li
+            v-for="entry in exchange.preservedFiles"
+            :key="entry.kind + ':' + entry.copy"
+          >
+            <SituateButton
+              v-if="entry.kind === 'plugin'"
+              variant="ghost"
+              @click="
+                emit('navigate', {
+                  kind: 'view',
+                  viewId: 'plugins',
+                  contentId: entry.copy,
+                })
+              "
+            >
+              {{ t("syncExchange.pluginCopy", { name: entry.name }) }}
+            </SituateButton>
+            <SituateButton
+              v-else-if="entry.kind === 'conversation'"
+              variant="ghost"
+              @click="
+                emit('navigate', {
+                  kind: 'conversation',
+                  conversationId: entry.copy,
+                })
+              "
+            >
+              {{ t("syncExchange.chatCopy", { title: entry.title }) }}
+            </SituateButton>
+            <SituateButton
+              v-else
+              variant="ghost"
+              @click="
+                emit('navigate', {
+                  kind: 'view',
+                  viewId: 'files',
+                  contentId: entry.copy,
+                })
+              "
+            >
+              {{
+                entry.kind === "savedEdit"
+                  ? entry.copy
+                  : t("syncExchange.preservedPair", {
+                      primary: entry.primary,
+                      copy: entry.copy,
+                    })
+              }}
+            </SituateButton>
           </li>
         </ul>
       </div>
@@ -272,10 +327,7 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
         @click="dismissConflictNotice"
       />
     </div>
-    <p v-if="exchange.phase === 'reconciliationRequired'">
-      {{ t("syncExchange.reconciliationHelp") }}
-    </p>
-    <p v-else-if="exchange.reason">
+    <p v-if="exchange.reason">
       {{ previousConnectionDescription(exchange.reason, workspaceName) }}
     </p>
     <p v-else-if="isFailedCheck(exchange.phase)">
@@ -287,7 +339,7 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
       :scope="scope"
       :binding-id="exchange.bindingId"
       :check-id="exchange.checkId"
-      @choose="chooseSource"
+      @missing="missingOffer = $event"
     />
     <div class="exchange-actions">
       <SituateButton
@@ -303,14 +355,14 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
         {{ t(canCheckUpdates ? "updates.check" : "updates.title") }}
       </SituateButton>
       <SyncLocalOnly
-        :hide-action="!canKeepLocal"
+        :hide-action="!localReason"
         :primary="!!exchange.reason"
         :key="exchange.bindingId"
         :scope="scope"
         :name="workspaceName"
         :folder="workspaceDisplay"
         :binding-id="exchange.bindingId"
-        :reason="exchange.reason"
+        :reason="localReason"
         @local="emit('local', $event)"
       />
       <SituateButton
@@ -327,10 +379,7 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
         :workspace-name="workspaceName"
       />
       <SituateButton
-        v-else-if="
-          (isFailedCheck(exchange.phase) && !exchange.reason) ||
-          exchange.reason === 'accessUnknown'
-        "
+        v-else-if="canRetry"
         :variant="exchange.reason ? 'secondary' : 'primary'"
         size="small"
         :disabled="busy || exchange.phase === 'checking'"

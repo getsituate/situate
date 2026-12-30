@@ -46,7 +46,7 @@ Non-conflicting file edits merge automatically. If ordinary text or binary versi
 
 If a file changes during integration, Situate rechecks the current versions rather than overwriting the intervening edit. If it cannot safely retain the versions, it reports what prevented integration, keeps local work available and does not report the exchange as complete. Other workspaces remain unaffected.
 
-Genuinely divergent plugin source revisions under the same declared version still require explicit user selection, even when a textual merge would be clean. [Plugin change handling](REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes) retains the unselected revision in history. Keeping two ordinary files does not resolve a plugin source conflict or a conflict in saved conversation state.
+The same rule applies to chats and plugins. Keep independent continuations as separate chats. Keep incompatible plugin changes as [disabled copies](REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes), including conflicting configuration. If one device deletes an item while another changes it, preserve the edit in a copy without undoing the deletion. Retain the histories. Repeated attempts and other devices must recognize the same copy. Let users open the affected items from a dismissible notice; they need not reconcile the copies to continue syncing.
 
 Synchronization performs no additional semantic conflict checking. A rare accidental UUID-generation collision may be reported as an error without special recovery. This is distinct from the user-directed, versioned repair of externally copied IDs when an ambiguous reference is used under [REQ-0035](REQ-0035-preserve-file-and-task-identity.md).
 
@@ -87,7 +87,7 @@ Private synchronization architecture decision, 2026-12-16; not publicly availabl
 - With connectivity and configured synchronization, an open workspace synchronizes changes automatically without a save, commit or manual synchronization action.
 - Opening a workspace makes existing local content immediately usable while background synchronization runs; visible state indicates when remote changes may be pending.
 - Closing the last window with unsynchronized changes first attempts synchronization without prompting. Success within the grace period closes the workspace without a synchronization prompt; otherwise, the user can keep waiting, close now with changes retained for reopening, or cancel closing.
-- Synchronization before closure keeps the workspace open until success; offline, conflict and failure states are not reported as completion.
+- Synchronization before closure keeps the workspace open until success. A pending transfer or failure to preserve changes is not completion. A retained conflict copy does not prevent completion.
 - Closing a workspace's last window stops its synchronization; another open workspace's configured synchronization continues, and reopening the closed workspace resumes its configured synchronization.
 
 - Tasks and documents stored on one connected device become available on another after successful synchronization; changes are also synchronized.
@@ -99,7 +99,7 @@ Private synchronization architecture decision, 2026-12-16; not publicly availabl
 - For the official service, connected devices can decrypt synchronized content, while inspection of service storage, traffic handling and operator-accessible key material demonstrates that the service and its operator cannot decrypt that content.
 - Custom plugins can transport a complete workspace directory, including the managed Git repository and other internal files, or use Git-server-based transfer; versioning, conflicts and file/history recovery remain core responsibilities.
 - Users are informed that uncontrolled directory or Git-internal modifications can corrupt history; directory transfer is not presented as inherently consistent.
-- Non-conflicting offline edits are merged automatically without additional semantic conflict checking; genuinely divergent same-version plugin revisions follow the explicit user-selection rule in REQ-0033.
+- Independent changes merge automatically. Changes that cannot be combined safely remain available as separate files, chats or disabled plugins. Sync continues after durable preservation, even if several kinds of content diverged. Retrying creates no further copies.
 - When ordinary text or binary versions cannot safely merge, both become available under distinct names without confirmation. The local file keeps its path and existing valid live references do not silently switch to the copy. A name already in use is not overwritten.
 - After both versions are durably retained, synchronization continues and a notice identifies the preserved files. Users can reconcile them without AI, and any combined result suggested in chat requires approval before application.
 - An edit made between checking and applying a received file is neither overwritten nor mistaken for the checked version. The next attempt uses the current file state.

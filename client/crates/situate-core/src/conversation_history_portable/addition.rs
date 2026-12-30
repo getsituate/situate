@@ -87,27 +87,34 @@ pub(crate) fn history_extension(
         {
             continue;
         }
-        if result.is_some() || old.archive != next.archive || old.length == next.length {
+        if result.is_some() {
             return Ok(None);
         }
-        let suffix_bytes = next.length - old.length;
-        let before: ConversationMetadata =
-            serde_json::from_str(&old.metadata).map_err(|_| invalid())?;
-        let after: ConversationMetadata =
-            serde_json::from_str(&next.metadata).map_err(|_| invalid())?;
-        if after.revision <= before.revision
-            || before.development.is_some()
-            || after.development.is_some()
-            || before.legacy_draft.is_some()
-            || after.legacy_draft.is_some()
-            || !extends_selected_tip(
-                stream::Lines::new(&mut next.history, suffix_bytes),
-                &before,
-                &after,
-            )?
-            || !preserves_work(base, incoming, &id)?
-        {
-            return Ok(None);
+        if old.length == next.length {
+            // The archive flag is independent of the selected transcript.
+            if old.metadata != next.metadata {
+                return Ok(None);
+            }
+        } else {
+            let suffix_bytes = next.length - old.length;
+            let before: ConversationMetadata =
+                serde_json::from_str(&old.metadata).map_err(|_| invalid())?;
+            let after: ConversationMetadata =
+                serde_json::from_str(&next.metadata).map_err(|_| invalid())?;
+            if after.revision <= before.revision
+                || before.development != after.development
+                || before.active_development() != after.active_development()
+                || before.legacy_draft.is_some()
+                || after.legacy_draft.is_some()
+                || !extends_selected_tip(
+                    stream::Lines::new(&mut next.history, suffix_bytes),
+                    &before,
+                    &after,
+                )?
+                || !preserves_work(base, incoming, &id)?
+            {
+                return Ok(None);
+            }
         }
         let mut attachments = Attachments::new();
         next.validate(&id, &mut attachments)?;

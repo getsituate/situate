@@ -31,7 +31,22 @@ fn check_epoch(root: &Path) {
     );
 }
 
+fn check_current(root: &Path) {
+    let bytes = fs::read(root.join(".situate/migrations.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(include_bytes!(
+            "../fixtures/m0005/after/migrations.json"
+        ))
+        .unwrap()
+    );
+}
+
 fn convert(root: &Path) -> Result<()> {
+    if fs::read(root.join(".situate/history.git/HEAD"))? == b"workspace tip" {
+        check_current(root);
+        return Ok(());
+    }
     check_epoch(root);
     assert_eq!(prepare(root).unwrap_err().kind(), MigrationErrorKind::Busy);
     let marker = root.join(".situate");
@@ -180,7 +195,7 @@ fn interrupted_history_restarts_from_the_pre_epoch_backup() {
         };
         drop(hooks.prepare(root.path()).unwrap());
         assert!(recovering.get());
-        check_epoch(root.path());
+        check_current(root.path());
         assert!(!marker.join(".migrations/backup.tar").exists());
         drop(prepare_with_history(root.path(), plugin, |_| panic!("Already converted")).unwrap());
         assert_eq!(
@@ -273,6 +288,10 @@ fn skipped_conversions_finish_before_capturing_even_without_prior_git_history() 
     .unwrap();
     drop(
         prepare_with_history(root.path(), plugin, |root| {
+            if root.join(".situate/history.git").exists() {
+                check_current(root);
+                return Ok(());
+            }
             check_epoch(root);
             let marker = root.join(".situate");
             assert!(marker.join("conversations/one/history.jsonl").is_file());
@@ -295,7 +314,7 @@ fn fresh_markers_and_portable_restores_use_the_same_reader_floor() {
     fs::create_dir(&marker).unwrap();
     initialize_fresh(&Dir::open_ambient_dir(marker, ambient_authority()).unwrap()).unwrap();
     drop(prepare_with_history(root.path(), plugin, |_| panic!("Already current")).unwrap());
-    check_epoch(root.path());
+    check_current(root.path());
     validate_portable_bootstrap(DEVELOPMENT, None).unwrap();
     validate_portable_bootstrap(DEVELOPMENT, Some("2026.12.42")).unwrap();
     validate_portable_bootstrap(AFTER, Some("2026.12.42")).unwrap();

@@ -39,7 +39,7 @@ pub(super) fn open(root: &Path, id: &str) -> Result<ContentStore, String> {
     let files = drafts::entries(&code).map_err(|e| e.to_string())?;
     drafts::bounded_size(&code, &files).map_err(|e| e.to_string())?;
     if let Some(marker) = optional_child(&plugin, ".situate").map_err(|e| e.to_string())? {
-        child(&marker, "history.git").map_err(|e| e.to_string())?;
+        super::portable::area::require(&marker).map_err(|e| e.to_string())?;
     } else {
         drafts::ensure_child(&plugin, ".situate").map_err(|e| e.to_string())?;
     }
@@ -121,7 +121,7 @@ fn history_path(root: &Path, id: &str) -> Result<std::path::PathBuf, String> {
     let plugin = plugin_dir(root, id)?;
     child(&plugin, "code").map_err(|e| e.to_string())?;
     let marker = child(&plugin, ".situate").map_err(|e| e.to_string())?;
-    child(&marker, "history.git").map_err(|e| e.to_string())?;
+    super::portable::area::require(&marker).map_err(|e| e.to_string())?;
     Ok(root.join(".situate/plugins").join(id))
 }
 

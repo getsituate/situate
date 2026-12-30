@@ -24,16 +24,21 @@ const attention = computed(
     props.sync.transfer?.state === "attention" ||
     (!!props.sync.exchange && exchangeNeedsAttention(props.sync.exchange)),
 );
-const label = computed(() => syncStatusLabel(props.sync));
-watch(attention, (needsAttention) => {
-  if (needsAttention) open.value = false;
+const hasCopies = computed(() => !!props.sync.exchange?.preservedFiles?.length);
+const opensSettings = computed(() => attention.value || hasCopies.value);
+const label = computed(() => {
+  const status = syncStatusLabel(props.sync);
+  return hasCopies.value ? t("syncIndicator.withCopies", { status }) : status;
+});
+watch(opensSettings, (direct) => {
+  if (direct) open.value = false;
 });
 function settings() {
   open.value = false;
   emit("settings");
 }
 function activate() {
-  if (attention.value) settings();
+  if (opensSettings.value) settings();
   else open.value = !open.value;
 }
 </script>
@@ -44,11 +49,14 @@ function activate() {
     :label="t('syncIndicator.label', { status: label })"
     :title="label"
     :show-tooltip="!open"
-    :aria-description="attention ? t('syncIndicator.settings') : undefined"
-    :aria-haspopup="attention ? undefined : 'menu'"
-    :aria-expanded="attention ? undefined : open"
+    :aria-description="opensSettings ? t('syncIndicator.settings') : undefined"
+    :aria-haspopup="opensSettings ? undefined : 'menu'"
+    :aria-expanded="opensSettings ? undefined : open"
     :aria-controls="open ? id : undefined"
-    :class="{ 'sync-attention': attention }"
+    :class="{
+      'sync-attention': attention,
+      'sync-copies': hasCopies && !attention,
+    }"
     @click="activate"
     @keydown.down.prevent="activate"
   >
@@ -96,6 +104,10 @@ function activate() {
 <style scoped>
 .sync-attention {
   color: var(--situate-ink);
+}
+.sync-copies {
+  color: var(--situate-accent-strong, var(--situate-violet-deep));
+  background: var(--situate-accent-soft, var(--situate-lilac));
 }
 .sync-indicator-menu {
   inline-size: min(15rem, calc(100vw - 2 * var(--situate-space-3)));

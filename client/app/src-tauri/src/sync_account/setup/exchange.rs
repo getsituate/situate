@@ -39,7 +39,7 @@ use crate::{
 
 mod apply;
 pub(super) use super::cursor;
-use super::receive::{only_plugins_differ, receive_steps, settings_step};
+use super::receive::{receive_steps, settings_step};
 pub(in crate::sync_account) mod fingerprint;
 pub(crate) mod runtime;
 mod verified;
@@ -156,34 +156,51 @@ pub(crate) enum Exchange {
     Published,
     Integrated,
     ConversationIntegrated,
+    ConversationForked {
+        id: String,
+        title: String,
+    },
+    PluginCopied {
+        id: String,
+        name: String,
+    },
     SettingsIntegrated,
     ReadsIntegrated,
     PluginIntegrated {
         id: String,
     },
-    Resolved(Vec<PreservedFiles>),
+    Resolved(Vec<PreservedChange>),
     PendingMutation,
     RemoteAdvanced,
     Reconcile(Box<Reconciliation>),
 }
 
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PreservedFiles {
-    primary: String,
-    copy: String,
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum PreservedChange {
+    File { primary: String, copy: String },
+    SavedEdit { copy: String },
+    Plugin { name: String, copy: String },
+    Conversation { title: String, copy: String },
 }
 
 fn preserved_files(
+    saved_edits: &[String],
     proof: &situate_core::sync_git_snapshot::ResolvedAddition,
-) -> Vec<PreservedFiles> {
+) -> Vec<PreservedChange> {
     proof
         .copies
         .iter()
-        .map(|copy| PreservedFiles {
+        .map(|copy| PreservedChange::File {
             primary: copy.primary_path.clone(),
             copy: copy.copy_path.clone(),
         })
+        .chain(
+            saved_edits
+                .iter()
+                .cloned()
+                .map(|copy| PreservedChange::SavedEdit { copy }),
+        )
         .collect()
 }
 
@@ -196,7 +213,6 @@ pub(crate) struct Reconciliation {
     pub(crate) local_domains: situate_core::sync_reconciliation::OwnerStates,
     pub(crate) local_history: StagedPack,
     pub(in crate::sync_account) local_capture: WorkspaceCapture,
-    source_conflict: Option<situate_core::sync_portable_plugins::SourceConflict>,
 }
 
 #[derive(Default)]
@@ -207,13 +223,6 @@ struct Caches {
     log: Option<verified::Cache>,
     workspace: Option<workspace::Basis>,
     capture: CaptureBasis,
-}
-
-struct SourceSelection {
-    base: Integrated,
-    local: situate_core::sync_reconciliation::OwnerStates,
-    incoming: Integrated,
-    selected: situate_core::plugins::sources::PackageRevision,
 }
 
 struct Idle {
@@ -233,7 +242,6 @@ pub(in crate::sync_account) enum Scan {
 }
 
 struct Poll<'a> {
-    choice: Option<&'a SourceSelection>,
     cache: &'a mut Caches,
     account_locator: Id,
     scan: Scan,
@@ -287,33 +295,9 @@ fn target(binding: &OpenLinkedBinding) -> RecoveryTarget {
 #[derive(Default)]
 pub(in crate::sync_account) struct TestPoll {
     cache: Caches,
-    choice: Option<SourceSelection>,
     pub account_locator: Id,
     pub scan: Scan,
     pub pending: Arc<std::sync::atomic::AtomicBool>,
-}
-
-#[cfg(test)]
-impl TestPoll {
-    pub(in crate::sync_account) fn choose_source(
-        &mut self,
-        review: &Reconciliation,
-        keep_local: bool,
-    ) {
-        let conflict = review.source_conflict.as_ref().unwrap();
-        assert_eq!(conflict.changed_paths, ["SKILL.md"]);
-        self.choice = Some(SourceSelection {
-            base: review.base.unwrap(),
-            local: review.local_domains,
-            incoming: review.incoming_head,
-            selected: if keep_local {
-                &conflict.local
-            } else {
-                &conflict.incoming
-            }
-            .clone(),
-        });
-    }
 }
 
 #[cfg(test)]
@@ -357,7 +341,6 @@ pub(in crate::sync_account) async fn exchange_with_poll(
         vault,
         signing,
         Poll {
-            choice: tick.choice.as_ref(),
             cache: &mut tick.cache,
             account_locator: tick.account_locator,
             scan: tick.scan,
@@ -387,14 +370,6 @@ async fn exchange_bound(
     let cursor = Arc::new(Store::acquire(data, target.pin_scope())?);
     let mut state = cursor.load()?;
     let pending = MutationJournal::open(data, target.binding)?.pending()?;
-    if poll.choice.is_some()
-        && (pending.is_some()
-            || state.receiving.is_some()
-            || state.resolution.is_some()
-            || state.has_unconfirmed_offer())
-    {
-        return Err(ExchangeError::Apply(ApplyError::Stale));
-    }
     if pending.is_some() {
         (poll.pending_work)();
     }
@@ -414,7 +389,6 @@ async fn exchange_bound(
     // A matching tip can only defer another failed import. It never proves
     // integration, even when the local workspace has not changed.
     if poll.scan == Scan::Blocked
-        && poll.choice.is_none()
         && pending.is_none()
         && let Some(observed) = &poll.cache.observed
         && observed.owner == owner
@@ -437,7 +411,6 @@ async fn exchange_bound(
     let mut captured = None;
     if !matches!(poll.scan, Scan::Full | Scan::Blocked)
         && !poll.manual
-        && poll.choice.is_none()
         && pending.is_none()
         && let Some(idle) = &poll.cache.idle
         && idle.owner == owner
@@ -560,7 +533,7 @@ async fn exchange_bound(
         cache.log = verified::Cache::retain(owner, member);
         Ok(Exchange::Unchanged)
     };
-    if state.is_settled() && poll.choice.is_none() && state.integrated == Some(exact) {
+    if state.is_settled() && state.integrated == Some(exact) {
         return finish(poll.cache, member, state).await;
     }
     poll.cache.observed = Some(Idle {
@@ -612,27 +585,6 @@ async fn exchange_bound(
         pin,
         history: None,
     };
-    if let Some(choice) = poll.choice {
-        if choice.local != local
-            || choice.incoming != incoming
-            || state.integrated != Some(choice.base)
-            || !choice.base.head.precedes(remote, log)
-            || !only_plugins_differ(local, incoming)
-        {
-            return Err(ExchangeError::Apply(ApplyError::Stale));
-        }
-        let stage = git.ok_or(ExchangeError::Apply(ApplyError::Stale))?;
-        let installed = apply::choose_source(
-            &session,
-            binding,
-            checkpoint(),
-            &capture,
-            choice,
-            &stage.git.records.plugins,
-        )?;
-        poll.cache.workspace = stage.retain();
-        return Ok(Exchange::PluginIntegrated { id: installed });
-    }
     let receive_target_known =
         |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
     if let Some(mut intent) = state.resolution.filter(|intent| {
@@ -809,10 +761,20 @@ async fn exchange_bound(
             }
         }
         let recipient_app = recipient_app.to_owned();
-        let same_non_file_state = (situate_core::sync_reconciliation::OwnerStates {
+        let non_files = situate_core::sync_reconciliation::OwnerStates {
             files: local.files,
             ..combined
-        }) == local;
+        };
+        let same_non_file_state = non_files == local;
+        let can_merge_files = !same_history
+            && (same_non_file_state
+                || state.integrated.is_some_and(|integrated| {
+                    let base = state
+                        .receiving
+                        .map_or(integrated.domains, |progress| progress.base);
+                    integrated.head.same_epoch(incoming.head)
+                        && base.reconcile(local, non_files) == Some(local)
+                }));
         let (incoming_workspace, capture) = records
             .prepare_selected(move || {
                 let incoming_workspace = stage
@@ -839,176 +801,224 @@ async fn exchange_bound(
                 .receiving
                 .map_or(base.domains, |progress| progress.base);
             if local.conversations != incoming.domains.conversations
-                && local.conversations != base.conversations
                 && incoming.domains.conversations != base.conversations
             {
                 let conversations = &capture.snapshot.records.conversations;
-                let before = conversations.stage(capture.staging.path())?;
-                let (left, right) = stream_pair(
-                    &before,
-                    &incoming_workspace.conversations,
-                    local.conversations,
-                    incoming.domains.conversations,
-                )?;
-                if let Some(fork) = incoming_workspace.conversations.plan_fork(
-                    before,
-                    left,
-                    right,
-                    MAX_STAGED_BYTES,
-                )? {
-                    let intent = LocalResolution {
+                let mut step = if let Some(chats) = conversations.snapshot() {
+                    chats.plan_independent_change(
+                        &incoming_workspace.git.history,
+                        state.previous_targets(log, |s| s.conversations == base.conversations),
+                        base.conversations,
+                        capture.staging.path(),
+                        MAX_STAGED_BYTES,
+                    )?
+                } else {
+                    None
+                };
+                if step.is_none() && local.conversations != base.conversations {
+                    let before = conversations.stage(capture.staging.path())?;
+                    let (left, right) = stream_pair(
+                        &before,
+                        &incoming_workspace.conversations,
+                        local.conversations,
+                        incoming.domains.conversations,
+                    )?;
+                    if let Some(fork) = incoming_workspace.conversations.plan_fork(
+                        before,
+                        left,
+                        right,
+                        MAX_STAGED_BYTES,
+                    )? {
+                        step = Some(
+                            situate_core::sync_portable_conversations::ChatStep::from_fork(
+                                fork, true,
+                            )?,
+                        );
+                    }
+                }
+                if let Some(change) = step {
+                    let mut progress = base;
+                    if change.complete {
+                        progress.conversations = incoming.domains.conversations;
+                    }
+                    let resolution = LocalResolution {
                         predecessor: incoming,
                         before: local,
                         after: situate_core::sync_reconciliation::OwnerStates {
-                            conversations: fork.git_fingerprint()?,
+                            conversations: change.after,
                             ..local
                         },
                         kind: ResolutionKind::ConversationAddition,
-                        partial_base: Some(situate_core::sync_reconciliation::OwnerStates {
-                            conversations: incoming.domains.conversations,
-                            ..base
-                        }),
+                        partial_base: Some(progress),
                     };
+                    let result = change.copy_details().map_or(
+                        Exchange::ConversationIntegrated,
+                        |(id, title)| Exchange::ConversationForked {
+                            id: id.to_owned(),
+                            title: title.to_owned(),
+                        },
+                    );
                     apply::install_portable(
                         &session,
                         binding,
                         checkpoint(),
                         &capture,
-                        intent,
+                        resolution,
                         |root, id| {
                             let storage = situate_core::ai_storage::Storage::open(root, id)
                                 .map_err(io::Error::other)?;
-                            fork.install(&storage)
+                            change.install(&storage, session.authorization.chat_trees())
                         },
                     )?;
-                    return Ok(Exchange::ConversationIntegrated);
-                }
-            }
-            if let Some(merged) = base.reconcile(local, combined) {
-                if merged == local {
-                    let mut receive = checkpoint();
-                    if !same_history {
-                        receive.history = None;
-                    }
-                    let saved =
-                        apply::integrate(&session, binding, receive, incoming, &capture, None)?;
-                    return finish(poll.cache, member, saved).await;
-                }
-                for intent in receive_steps(base, local, incoming, merged) {
-                    let result = match intent.kind {
-                        ResolutionKind::ConversationAddition => {
-                            let conversations = &capture.snapshot.records.conversations;
-                            let before = conversations.stage(capture.staging.path())?;
-                            let (left, right) = stream_pair(
-                                &before,
-                                &incoming_workspace.conversations,
-                                conversations.digest,
-                                incoming.domains.conversations,
-                            )?;
-                            let Some(plan) = incoming_workspace.conversations.plan_live_change(
-                                &before,
-                                left,
-                                right,
-                                MAX_STAGED_BYTES,
-                            )?
-                            else {
-                                continue;
-                            };
-                            apply::install_portable(
-                                &session,
-                                binding,
-                                checkpoint(),
-                                &capture,
-                                intent,
-                                |root, id| {
-                                    let storage = situate_core::ai_storage::Storage::open(root, id)
-                                        .map_err(io::Error::other)?;
-                                    plan.install(&storage)
-                                },
-                            )?;
-                            Exchange::ConversationIntegrated
-                        }
-                        ResolutionKind::Settings => {
-                            let Some(plan) = incoming_workspace
-                                .header
-                                .plan_settings(&capture.snapshot.records.header)?
-                            else {
-                                continue;
-                            };
-                            let intent = settings_step(intent, plan.postimage());
-                            apply::install_portable(
-                                &session,
-                                binding,
-                                checkpoint(),
-                                &capture,
-                                intent,
-                                |root, _| plan.install(root),
-                            )?;
-                            Exchange::SettingsIntegrated
-                        }
-                        ResolutionKind::PluginAddition => {
-                            let Some(plan) = incoming_workspace
-                                .plugins
-                                .plan_portable_change(&source, &capture.snapshot.records.plugins)?
-                            else {
-                                continue;
-                            };
-                            let id = plan.id().to_owned();
-                            apply::install_portable(
-                                &session,
-                                binding,
-                                checkpoint(),
-                                &capture,
-                                intent,
-                                |root, _| plan.install(root),
-                            )?;
-                            Exchange::PluginIntegrated { id }
-                        }
-                        ResolutionKind::DraftRecovery => {
-                            let Some(plan) = incoming_workspace
-                                .drafts
-                                .plan_change(&capture.snapshot.records.file_drafts)
-                                .map_err(ApplyError::from)
-                                .map_err(apply::apply_error)?
-                            else {
-                                continue;
-                            };
-                            apply::install_portable(
-                                &session,
-                                binding,
-                                checkpoint(),
-                                &capture,
-                                intent,
-                                |root, _| plan.install(root).map_err(io::Error::other),
-                            )?;
-                            Exchange::Integrated
-                        }
-                        ResolutionKind::FileFastForward => {
-                            let plan = match prepare_fast_forward(
-                                &capture.snapshot.git,
-                                incoming_workspace.git.history.files(),
-                            ) {
-                                Ok(plan) => plan,
-                                Err(ApplyError::Unsupported | ApplyError::Stale) => continue,
-                                Err(error) => return Err(apply::apply_error(error)),
-                            };
-                            apply::install_fast_forward(
-                                &session,
-                                binding,
-                                checkpoint(),
-                                &capture,
-                                intent,
-                                plan,
-                            )?;
-                            Exchange::Integrated
-                        }
-                        ResolutionKind::Files | ResolutionKind::PluginChoice => unreachable!(),
-                    };
                     return Ok(result);
                 }
             }
+            if base.reconcile(local, combined) == Some(local) {
+                let mut receive = checkpoint();
+                if !same_history {
+                    receive.history = None;
+                }
+                let saved = apply::integrate(&session, binding, receive, incoming, &capture, None)?;
+                return finish(poll.cache, member, saved).await;
+            }
+            for intent in receive_steps(base, local, incoming, combined) {
+                let result = match intent.kind {
+                    ResolutionKind::ConversationAddition => {
+                        let conversations = &capture.snapshot.records.conversations;
+                        let before = conversations.stage(capture.staging.path())?;
+                        let (left, right) = stream_pair(
+                            &before,
+                            &incoming_workspace.conversations,
+                            conversations.digest,
+                            incoming.domains.conversations,
+                        )?;
+                        let Some(plan) = incoming_workspace.conversations.plan_live_change(
+                            &before,
+                            left,
+                            right,
+                            MAX_STAGED_BYTES,
+                        )?
+                        else {
+                            continue;
+                        };
+                        apply::install_portable(
+                            &session,
+                            binding,
+                            checkpoint(),
+                            &capture,
+                            intent,
+                            |root, id| {
+                                let storage = situate_core::ai_storage::Storage::open(root, id)
+                                    .map_err(io::Error::other)?;
+                                plan.install(&storage)
+                            },
+                        )?;
+                        Exchange::ConversationIntegrated
+                    }
+                    ResolutionKind::Settings => {
+                        let Some(plan) = incoming_workspace
+                            .header
+                            .plan_settings(&capture.snapshot.records.header)?
+                        else {
+                            continue;
+                        };
+                        let intent = settings_step(intent, plan.postimage());
+                        apply::install_portable(
+                            &session,
+                            binding,
+                            checkpoint(),
+                            &capture,
+                            intent,
+                            |root, _| plan.install(root),
+                        )?;
+                        Exchange::SettingsIntegrated
+                    }
+                    ResolutionKind::PluginAddition => {
+                        let original = &capture.snapshot.records.plugins;
+                        let previous;
+                        let baseline = if local.plugins == base.plugins {
+                            original
+                        } else {
+                            previous = incoming_workspace
+                                .git
+                                .history
+                                .previous_plugins(
+                                    state.previous_targets(log, |s| s.plugins == base.plugins),
+                                    base.plugins,
+                                )
+                                .map_err(PrepareError::Content)
+                                .map_err(apply::capture_error)?;
+                            let Some(ref records) = previous else {
+                                continue;
+                            };
+                            records
+                        };
+                        let Some(plan) = incoming_workspace
+                            .plugins
+                            .plan_portable_step(&source, original, baseline)?
+                        else {
+                            continue;
+                        };
+                        let id = plan.change.id().to_owned();
+                        let name = plan.change.copy_name();
+                        let intent = super::receive::plugin_step(intent, base, &plan);
+                        apply::install_portable(
+                            &session,
+                            binding,
+                            checkpoint(),
+                            &capture,
+                            intent,
+                            |root, _| plan.change.install(root),
+                        )?;
+                        match name {
+                            Some(name) => Exchange::PluginCopied { id, name },
+                            None => Exchange::PluginIntegrated { id },
+                        }
+                    }
+                    ResolutionKind::DraftRecovery => {
+                        let Some(plan) = incoming_workspace
+                            .drafts
+                            .plan_change(&capture.snapshot.records.file_drafts)
+                            .map_err(ApplyError::from)
+                            .map_err(apply::apply_error)?
+                        else {
+                            continue;
+                        };
+                        apply::install_portable(
+                            &session,
+                            binding,
+                            checkpoint(),
+                            &capture,
+                            intent,
+                            |root, _| plan.install(root).map_err(io::Error::other),
+                        )?;
+                        Exchange::Integrated
+                    }
+                    ResolutionKind::FileFastForward => {
+                        let plan = match prepare_fast_forward(
+                            &capture.snapshot.git,
+                            incoming_workspace.git.history.files(),
+                        ) {
+                            Ok(plan) => plan,
+                            Err(ApplyError::Unsupported | ApplyError::Stale) => continue,
+                            Err(error) => return Err(apply::apply_error(error)),
+                        };
+                        apply::install_fast_forward(
+                            &session,
+                            binding,
+                            checkpoint(),
+                            &capture,
+                            intent,
+                            plan,
+                        )?;
+                        Exchange::Integrated
+                    }
+                    ResolutionKind::Files | ResolutionKind::PluginChoice => unreachable!(),
+                };
+                return Ok(result);
+            }
         }
-        if same_non_file_state && state.receiving.is_none() {
+        if same_non_file_state {
             if same_history {
                 let saved =
                     apply::integrate(&session, binding, checkpoint(), incoming, &capture, None)?;
@@ -1039,7 +1049,7 @@ async fn exchange_bound(
                 incoming_workspace.git.history.files(),
             ) {
                 Ok((plan, proof)) => {
-                    let files = preserved_files(proof);
+                    let files = preserved_files(plan.saved_edits(), proof);
                     apply::integrate(
                         &session,
                         binding,
@@ -1054,23 +1064,8 @@ async fn exchange_bound(
                 Err(error) => return Err(apply::apply_error(error)),
             }
         }
-        let offer_source = state.receiving.is_none()
-            && state.resolution.is_none()
-            && !state.has_unconfirmed_offer()
-            && state
-                .integrated
-                .is_some_and(|base| base.head.precedes(remote, log))
-            && only_plugins_differ(local, incoming);
         let inputs = records
             .prepare_selected(move || {
-                let source_conflict = if offer_source {
-                    incoming_workspace
-                        .plugins
-                        .source_conflict(&source, &capture.snapshot.records.plugins)
-                        .map_err(PrepareError::Storage)?
-                } else {
-                    None
-                };
                 let local_history = capture
                     .snapshot
                     .git
@@ -1083,7 +1078,6 @@ async fn exchange_bound(
                     local_domains: local,
                     local_history,
                     local_capture: capture,
-                    source_conflict,
                 }))
             })
             .await?
@@ -1091,11 +1085,7 @@ async fn exchange_bound(
         if !check() {
             return Err(ExchangeError::Closed);
         }
-        if same_non_file_state
-            && state.receiving.is_none()
-            && state.integrated.is_some()
-            && state.resolution.is_none()
-        {
+        if can_merge_files && state.integrated.is_some() && state.resolution.is_none() {
             let label = situate_core::messages::text(
                 inputs.incoming.header.language()?,
                 "native.content.conflictCopyName",
@@ -1127,7 +1117,7 @@ async fn exchange_bound(
                         pin,
                         history: None,
                     };
-                    let files = preserved_files(&proof);
+                    let files = preserved_files(plan.saved_edits(), &proof);
                     apply::resolve_locally(
                         &session,
                         binding,

@@ -1,16 +1,40 @@
 use super::*;
 
-/// Keep earlier cursors byte-compatible when a workspace has no receipts.
+// Reader 5 changed the local plugin layout, not the settings domain. Keep
+// pre-upgrade cursor and pending-write fingerprints comparable. The signed
+// Git tree and admission gate still use the actual compatibility record.
+fn previous_bootstrap(record: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(record).ok()?;
+    if value["minimumReaderEpoch"] != 5 {
+        return None;
+    }
+    validate_portable_bootstrap(record.as_bytes(), None).ok()?;
+    value["minimumReaderEpoch"] = 4.into();
+    value["lastAppliedMigration"] = 4.into();
+    value["minimumAppVersion"] = "2026.12.42".into();
+    Some(value.to_string())
+}
+
+fn same_workspace(local: &WorkspaceHeader, remote: &WorkspaceHeader) -> bool {
+    local.identity == remote.identity
+        && (local.compatibility == remote.compatibility
+            || previous_bootstrap(&local.compatibility).as_deref() == Some(&remote.compatibility))
+}
+
 pub fn header_digests(bytes: &[u8]) -> ([u8; 32], Option<[u8; 32]>) {
     use ring::digest::{SHA256, digest};
     let hash = |input: &[u8]| digest(&SHA256, input).as_ref().try_into().unwrap();
-    if let Ok(mut header) = serde_json::from_slice::<WorkspaceHeader>(bytes)
-        && let Some(reads) = header.read_replies.take()
-    {
-        return (
-            hash(&serde_json::to_vec(&header).unwrap()),
-            Some(hash(reads.as_bytes())),
-        );
+    if let Ok(mut header) = serde_json::from_slice::<WorkspaceHeader>(bytes) {
+        let reads = header
+            .read_replies
+            .take()
+            .map(|value| hash(value.as_bytes()));
+        if let Some(previous) = previous_bootstrap(&header.compatibility) {
+            header.compatibility = previous;
+        } else if reads.is_none() {
+            return (hash(bytes), None);
+        }
+        return (hash(&serde_json::to_vec(&header).unwrap()), reads);
     }
     (hash(bytes), None)
 }
@@ -24,7 +48,7 @@ impl ReadMerge {
     pub fn plan(local: &[u8], incoming: &[u8]) -> io::Result<Option<Self>> {
         let mut local: WorkspaceHeader = serde_json::from_slice(local)?;
         let incoming: WorkspaceHeader = serde_json::from_slice(incoming)?;
-        if local.identity != incoming.identity || local.compatibility != incoming.compatibility {
+        if !same_workspace(&local, &incoming) {
             return Err(invalid("Mismatched workspace records"));
         }
         fn keys(record: &Option<String>) -> &[u8] {
@@ -89,10 +113,7 @@ impl StagedWorkspaceHeader {
         local.validate(None)?;
         let remote =
             WorkspaceHeader::read(&open_root(self.path())?.open_dir_nofollow(STAGED_MARKER)?)?;
-        if local.identity != remote.identity
-            || local.compatibility != remote.compatibility
-            || local.onboarding != remote.onboarding
-        {
+        if !same_workspace(&local, &remote) || local.onboarding != remote.onboarding {
             return Ok(None);
         }
         let records = [

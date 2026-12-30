@@ -228,7 +228,7 @@ pub(super) fn existing(root: &Path, id: &str) -> Result<(Dir, DraftInfo)> {
     }
     child(&dir, "code")?;
     // Missing history on an existing draft is damage, never an initialization request.
-    child(&marker, "history.git")?;
+    super::portable::area::require(&marker)?;
     Ok((dir, info))
 }
 
@@ -418,16 +418,9 @@ pub fn validate_trial_tree(dir: &Dir) -> Result<()> {
 }
 
 pub fn inspect(root: &Path, id: &str) -> Result<DraftInfo> {
-    let (dir, info) = existing(root, id)?;
-    let history = child(&child(&dir, ".situate")?, "history.git")?;
-    content::reject_links(&history)?;
-    let path = location(root, id)?.join(".situate/history.git");
-    let repo = git2::Repository::open_bare(&path).map_err(ContentError::from)?;
-    super::bind_source_history(&repo, &path)?;
-    repo.head()
-        .and_then(|head| head.peel_to_commit())
-        .and_then(|commit| commit.tree())
-        .map_err(ContentError::from)?;
+    let (_, info) = existing(root, id)?;
+    let path = location(root, id)?;
+    ContentStore::open_existing_history(&path, &path.join(".situate"))?;
     Ok(info)
 }
 
