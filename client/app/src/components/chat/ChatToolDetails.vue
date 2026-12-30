@@ -1,15 +1,11 @@
 <script setup lang="ts">
 import { t, isMessageKey, localizeError } from "@situate/localization";
 import { computed } from "vue";
-import { gmailRequestError } from "../../plugins/gmail-errors";
 import ChatImage from "./ChatImage.vue";
 import { pretty, type ToolView } from "./transcript";
 const props = defineProps<{ call: ToolView; scope: string }>();
 function presentText(text: string) {
-  if (
-    props.call.result?.isError &&
-    (isMessageKey(text) || gmailRequestError(text))
-  )
+  if (props.call.result?.isError && isMessageKey(text))
     return { text: localizeError(text), structured: false };
   const first = text.trimStart()[0];
   if (first === "[" || first === "{") {

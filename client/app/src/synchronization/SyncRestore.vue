@@ -54,6 +54,12 @@ const initialCopy =
 const step = ref<Step>(initialCopy ? "checkingAccess" : "catalog");
 const busy = ref(false);
 const downloading = ref(false);
+const downloadPercent = ref<number>();
+const downloadLabel = computed(() =>
+  downloadPercent.value === 100
+    ? t("workspace.openingWorkspace")
+    : t("syncRestore.downloading"),
+);
 const error = ref("");
 const invalidKey = ref(false);
 const key = ref("");
@@ -229,20 +235,26 @@ async function download() {
   if (busy.value || !selected.value || !parent.value) return;
   invalidName.value = !!nameError(name.value);
   if (!path.value) return;
+  downloadPercent.value = undefined;
   busy.value = downloading.value = true;
   try {
-    const reply = await syncRestore({
-      action: "download",
-      email: email.value,
-      selected: selected.value,
-      parent: parent.value.id,
-      name: name.value,
-      destination: parent.value.id.startsWith("ios-documents:")
-        ? parent.value.id +
-          (parent.value.id === "ios-documents:" ? "" : "/") +
-          name.value
-        : path.value,
-    });
+    const reply = await syncRestore(
+      {
+        action: "download",
+        email: email.value,
+        selected: selected.value,
+        parent: parent.value.id,
+        name: name.value,
+        destination: parent.value.id.startsWith("ios-documents:")
+          ? parent.value.id +
+            (parent.value.id === "ios-documents:" ? "" : "/") +
+            name.value
+          : path.value,
+      },
+      (percent) => {
+        downloadPercent.value = percent;
+      },
+    );
     if (reply.kind !== "opened") throw new Error();
     emit("opened");
   } catch (cause) {
@@ -475,9 +487,17 @@ defineExpose({ back });
       >
     </form>
     <template v-else>
-      <h2>{{ t("syncRestore.downloading") }}</h2>
+      <h2>{{ downloadLabel }}</h2>
       <p data-localization-content="user">{{ path }}</p>
-      <SituateProgress :label="t('syncRestore.downloading')" />
+      <div class="restore-progress">
+        <SituateProgress
+          :label="t('syncRestore.downloading')"
+          :value="downloadPercent"
+        />
+        <strong v-if="downloadPercent !== undefined">
+          {{ t("syncRestore.percent", { percent: downloadPercent }) }}
+        </strong>
+      </div>
     </template>
     <p v-if="busy && !downloading" role="status">
       {{ t("workspace.working") }}
@@ -516,6 +536,15 @@ defineExpose({ back });
   inline-size: min(100%, 42rem);
   margin-inline: auto;
   overflow-wrap: anywhere;
+}
+.restore-progress {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.restore-progress strong {
+  margin-inline-start: var(--situate-space-3);
 }
 .restore-heading,
 .restore-destination,

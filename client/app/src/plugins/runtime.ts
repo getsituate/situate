@@ -17,7 +17,6 @@ import {
   pluginMayExecute,
   resumePlugins,
 } from "../recovery";
-import { gmailRequestError } from "./gmail-errors";
 import { protocolErrors } from "./check-errors";
 import type { DependencyCall } from "./executor-protocol";
 import { serviceError, type FailureOutcome } from "./protocols/errors";
@@ -104,11 +103,7 @@ function safeError(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : error;
   return typeof message === "string" &&
     (nativeErrors.has(message) ||
-      gmailRequestError(message) ||
-      ((message.startsWith("native.gmail.") ||
-        message.startsWith("native.google.") ||
-        message.startsWith("native.ai.")) &&
-        isMessageKey(message)) ||
+      (message.startsWith("native.ai.") && isMessageKey(message)) ||
       [
         "plugins.invalidContributions",
         "plugins.providerContributions",
@@ -442,13 +437,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
           !plugin.manifest?.platforms ||
           plugin.manifest.platforms.some(
             (allowed) => allowed === currentPlatform,
-          ) ||
-          (currentPlatform === "windows" &&
-            plugin.id === "situate-gmail" &&
-            result.bundledGmailAvailable === true) ||
-          ((currentPlatform === "windows" || currentPlatform === "ios") &&
-            plugin.id === "situate-google" &&
-            result.bundledGoogleAvailable === true);
+          );
         if (!platform)
           plugin.blockedBy = { reason: "platform", pluginId: plugin.id };
         const usable =
@@ -1339,9 +1328,6 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
         fullInventory &&
         state.status === "ready" &&
         state.actionError === null &&
-        // Bundle verification can recover without a change to the inventory revision.
-        inventory?.bundledGmailAvailable !== null &&
-        inventory?.bundledGoogleAvailable !== null &&
         inventory?.plugins.every((plugin) => plugin.revision && !plugin.error)
           ? inventory.revision
           : null;

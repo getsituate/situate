@@ -562,18 +562,6 @@ Call required plugin services.
 
   Invoke an explicitly declared export of a required plugin. A rejected call may include error.dependencyChain, up to eight entries from caller to origin with pluginId, exportName and optional declared code. The last entry marks skipped calls with intermediateCallsOmitted. The host sets error.outcome for the call, not your earlier actions. Never retry a write with unknown or missing outcome.
 
-## `context.gmail`
-
-Reserved for the bundled Gmail and Google connection plugins.
-
-- `context.gmail.invoke`
-
-  ```text
-  (name: string, args: unknown) => Promise<unknown>
-  ```
-
-  Call an operation allowed by the bundled connection plugin's manifest.
-
 ## `context.preview`
 
 Interact with a plugin preview in a check. Calls outside a check reject.

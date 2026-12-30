@@ -16,7 +16,9 @@ use situate_sync_protocol::{
 use uuid::Uuid;
 
 use super::*;
-use crate::sync_account::download::{DownloadError, stage_member_revision};
+use crate::sync_account::download::{
+    DownloadError, stage_member_revision, stage_member_revision_with_progress,
+};
 use crate::sync_account::recovery::{
     RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget, coordinate, reopen_member,
 };
@@ -917,13 +919,15 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
     ));
     assert_eq!(stage_count(), 0);
 
+    let mut progress = Vec::new();
     let (result, ()) = tokio::join!(
-        stage_member_revision(
+        stage_member_revision_with_progress(
             records(),
             vault.clone(),
             data.path(),
             scenario.target,
-            STAGING_LIMIT
+            STAGING_LIMIT,
+            |percent| progress.push(percent),
         ),
         async {
             scenario.identify(&mut tls).await;
@@ -944,14 +948,20 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
     );
     assert!(matches!(result, Err(DownloadError::RevisionChanged)));
     assert_eq!(stage_count(), 0);
+    assert_eq!(progress.len(), 2);
+    assert_eq!(progress[0], 0);
+    let partial = progress[1];
+    assert!((1..100).contains(&partial));
 
+    let mut progress = Vec::new();
     let (result, ()) = tokio::join!(
-        stage_member_revision(
+        stage_member_revision_with_progress(
             records(),
             vault.clone(),
             data.path(),
             scenario.target,
-            STAGING_LIMIT
+            STAGING_LIMIT,
+            |percent| progress.push(percent),
         ),
         async {
             scenario.identify(&mut tls).await;
@@ -963,6 +973,7 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
             }
         },
     );
+    assert_eq!(progress, [0, partial, 100]);
     let mut staged = result.unwrap();
     assert_eq!(staged.scope, scenario.target.scope);
     assert_eq!(

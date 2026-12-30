@@ -35,7 +35,6 @@ import {
   type WorkspaceContextChat,
   type WorkspaceDocument,
 } from "./workspace-context";
-import ExperimentalSettings from "./ExperimentalSettings.vue";
 import DictationSettings from "../dictation/DictationSettings.vue";
 import { dictation } from "../dictation/runtime";
 import { updates, updateReady } from "../updates/runtime";
@@ -65,7 +64,6 @@ import { previousConnectionDescription } from "../synchronization/previous-conne
 import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
 import type { WorkspaceAiSettings } from "../ai/settings";
-import type { PluginRuntime } from "../plugins/runtime";
 import { guideTarget } from "../user-guide/guide";
 import type { ViewTarget } from "../layout/navigation";
 import "./settings.css";
@@ -94,8 +92,6 @@ const SyncRestartSettings = defineAsyncComponent(
 const props = defineProps<{
   mobile?: boolean;
   workspaceScope?: string;
-  plugins?: Promise<PluginRuntime | undefined>;
-  onMigrateGmail?: (assignment: string) => Promise<void>;
   onWorkspaceContextChat?: (request: WorkspaceContextChat) => Promise<void>;
   shortcuts?: WorkspaceShortcuts;
   workspaceName?: string;
@@ -168,7 +164,6 @@ const headings = computed(() => ({
   updates: t("updates.title"),
   analytics: t("settings.privacy.title"),
   incidents: t("diagnostics.title"),
-  experimental: t("settings.experimental.title"),
   about: t("releaseHistory.about"),
 }));
 type SettingsPage = keyof typeof headings.value;
@@ -317,12 +312,6 @@ const incidentCategoryControl = useTemplateRef<
   InstanceType<typeof SituateButton>
 >("incidentCategoryControl");
 const incidentCategory = computed(() => incidentCategoryControl.value?.element);
-const experimentalCategoryControl = useTemplateRef<
-  InstanceType<typeof SituateButton>
->("experimentalCategoryControl");
-const experimentalCategory = computed(
-  () => experimentalCategoryControl.value?.element,
-);
 const aboutCategoryControl = useTemplateRef<InstanceType<typeof SituateButton>>(
   "aboutCategoryControl",
 );
@@ -390,7 +379,6 @@ watch(
       ai: aiCategory,
       dictation: dictationCategory,
       updates: updatesCategory,
-      experimental: experimentalCategory,
       about: aboutCategory,
       analytics: analyticsCategory,
       incidents: incidentCategory,
@@ -627,17 +615,6 @@ function change(field: "language" | keyof Formats, event: Event): void {
         </SituateButton>
         <SituateButton
           variant="plain"
-          ref="experimentalCategoryControl"
-          type="button"
-          :aria-current="page === 'experimental' ? 'page' : undefined"
-          @click="openPage('experimental')"
-        >
-          <SituateIcon name="settings" class="category-symbol" />
-          <span>{{ t("settings.experimental.title") }}</span>
-          <span class="category-arrow" aria-hidden="true">›</span>
-        </SituateButton>
-        <SituateButton
-          variant="plain"
           ref="aboutCategoryControl"
           type="button"
           :aria-current="page === 'about' ? 'page' : undefined"
@@ -867,14 +844,6 @@ function change(field: "language" | keyof Formats, event: Event): void {
             </h3>
             <AnalyticsSettings />
           </section>
-          <ExperimentalSettings
-            v-if="page === 'experimental'"
-            :key="workspaceScope"
-            :workspace-scope="workspaceScope"
-            connection="google"
-            :plugins="plugins"
-            :on-migrate-gmail="onMigrateGmail"
-          />
           <SoundSettings v-if="page === 'sounds'" />
           <DictationSettings v-if="page === 'dictation'" />
           <WorkspaceContextSettings

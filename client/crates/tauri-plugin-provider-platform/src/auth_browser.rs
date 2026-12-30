@@ -7,7 +7,6 @@ use tokio::sync::oneshot;
 
 struct PendingAttempt {
     id: String,
-    callback: bool,
     sender: oneshot::Sender<AuthBrowserExit>,
 }
 
@@ -41,17 +40,6 @@ impl Callbacks {
             if let Some(attempt) = attempt {
                 let outcome = match value.get("kind").and_then(serde_json::Value::as_str) {
                     Some("cancelled") => AuthBrowserExit::Cancelled,
-                    Some("callback") if attempt.callback => value
-                        .get("url")
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|url| {
-                            !url.is_empty()
-                                && url.len() <= 16_384
-                                && !url.chars().any(char::is_control)
-                        })
-                        .map_or(AuthBrowserExit::Failed, |url| {
-                            AuthBrowserExit::Callback(url.to_owned())
-                        }),
                     _ => AuthBrowserExit::Failed,
                 };
                 let _ = attempt.sender.send(outcome);
@@ -61,11 +49,7 @@ impl Callbacks {
         Self { events, pending }
     }
 
-    fn reserve(
-        &self,
-        id: &str,
-        callback: bool,
-    ) -> Result<oneshot::Receiver<AuthBrowserExit>, String> {
+    fn reserve(&self, id: &str) -> Result<oneshot::Receiver<AuthBrowserExit>, String> {
         let mut pending = self
             .pending
             .lock()
@@ -76,7 +60,6 @@ impl Callbacks {
         let (sender, receiver) = oneshot::channel();
         *pending = Some(PendingAttempt {
             id: id.into(),
-            callback,
             sender,
         });
         Ok(receiver)
@@ -98,33 +81,13 @@ impl Platform {
         url: &str,
         attempt_id: &str,
     ) -> Result<oneshot::Receiver<AuthBrowserExit>, String> {
-        self.start_auth_browser(url, attempt_id, None).await
-    }
-
-    #[cfg(target_os = "ios")]
-    pub async fn open_callback_browser(
-        &self,
-        url: &str,
-        attempt_id: &str,
-        scheme: &str,
-    ) -> Result<oneshot::Receiver<AuthBrowserExit>, String> {
-        self.start_auth_browser(url, attempt_id, Some(scheme)).await
-    }
-
-    async fn start_auth_browser(
-        &self,
-        url: &str,
-        attempt_id: &str,
-        callback_scheme: Option<&str>,
-    ) -> Result<oneshot::Receiver<AuthBrowserExit>, String> {
-        let receiver = self.1.reserve(attempt_id, callback_scheme.is_some())?;
+        let receiver = self.1.reserve(attempt_id)?;
         let result = self
             .0
             .run_mobile_plugin_async::<serde_json::Value>(
                 "openAuthBrowser",
                 serde_json::json!({
                     "url": url, "attemptId": attempt_id, "events": &self.1.events,
-                    "callbackScheme": callback_scheme,
                 }),
             )
             .await
@@ -170,9 +133,9 @@ mod tests {
     #[test]
     fn stale_events_and_finish_cannot_cancel_the_current_owner() {
         let callbacks = Callbacks::new();
-        let mut first = callbacks.reserve("first", false).unwrap();
+        let mut first = callbacks.reserve("first").unwrap();
         assert!(
-            matches!(callbacks.reserve("second", true), Err(error) if error == "native.ai.browser.busy")
+            matches!(callbacks.reserve("second"), Err(error) if error == "native.ai.browser.busy")
         );
         callbacks.remove("stale");
         callbacks
@@ -188,7 +151,7 @@ mod tests {
             .send(serde_json::json!({"attemptId":"first","kind":"cancelled"}))
             .unwrap();
         assert_eq!(first.try_recv().unwrap(), AuthBrowserExit::Cancelled);
-        let mut second = callbacks.reserve("second", false).unwrap();
+        let mut second = callbacks.reserve("second").unwrap();
         callbacks.remove("first");
         callbacks
             .events
@@ -208,41 +171,11 @@ mod tests {
     #[test]
     fn native_messages_cannot_report_provider_success() {
         let callbacks = Callbacks::new();
-        let mut result = callbacks.reserve("synthetic", false).unwrap();
+        let mut result = callbacks.reserve("synthetic").unwrap();
         callbacks
             .events
             .send(serde_json::json!({"attemptId":"synthetic","kind":"success"}))
             .unwrap();
         assert_eq!(result.try_recv().unwrap(), AuthBrowserExit::Failed);
-    }
-
-    #[test]
-    fn only_a_callback_attempt_receives_the_matching_callback_url() {
-        let callbacks = Callbacks::new();
-        let url = "com.googleusercontent.apps.synthetic:/oauth2redirect?code=example";
-        let emit = |id| {
-            callbacks
-                .events
-                .send(serde_json::json!({
-                    "attemptId": id, "kind": "callback", "url": url,
-                }))
-                .unwrap()
-        };
-
-        let mut loopback = callbacks.reserve("loopback", false).unwrap();
-        emit("loopback");
-        assert_eq!(loopback.try_recv().unwrap(), AuthBrowserExit::Failed);
-
-        let mut mobile = callbacks.reserve("mobile", true).unwrap();
-        emit("stale");
-        assert!(matches!(
-            mobile.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        emit("mobile");
-        assert_eq!(
-            mobile.try_recv().unwrap(),
-            AuthBrowserExit::Callback(url.into())
-        );
     }
 }

@@ -280,19 +280,7 @@ interface FixtureOptions {
   appearanceSaveThenFail?: boolean;
   localization?: LocalizationSnapshot;
   localizationByScope?: Record<string, LocalizationSnapshot>;
-  gmailUpdateAvailable?: boolean;
-  gmailNeedsActivation?: boolean;
-  googleGrant?: FixtureOptions["gmailGrant"];
-  googleUpdateAvailable?: boolean;
-  googleAccounts?: NonNullable<FixtureOptions["gmailGrant"]>[];
-  gmailGrant?: {
-    id: string;
-    email: string;
-    permissions: string[];
-    missing: string[];
-    partial: boolean;
-    reconnect: boolean;
-  };
+  mailMigration?: "removed" | "missing";
 }
 export async function holdNextWorkspaceAction(page: Page) {
   const release = await page.evaluateHandle(() => {
@@ -1660,14 +1648,6 @@ export async function workspaceFixture(
       let callbackId = 0;
       const pluginUpdates = new Set<number>();
       let requestedHistory = false;
-      const gmailAccounts = new Map<
-        string,
-        NonNullable<FixtureOptions["gmailGrant"]>[]
-      >();
-      const gmailSelections = new Map<string, string | null>();
-      const gmailUpdated = new Set<string>();
-      const googleUpdated = new Set<string>();
-      const gmailActivated = new Set<string>();
       const appearanceChanged = (scope: string) => {
         for (const id of appearanceListeners)
           callbacks.get(id)?.({
@@ -2182,6 +2162,13 @@ export async function workspaceFixture(
               return;
             }
             if (command === "workspace_migrating") return false;
+            if (command === "mail_migration") {
+              const key = `mail-migration:${args.scope}`;
+              if (args.dismiss) localStorage.setItem(key, "dismissed");
+              return localStorage.getItem(key) || !options.mailMigration
+                ? null
+                : { kind: options.mailMigration };
+            }
             if (command === "workspace_snapshot") return structuredClone(state);
             if (command === "onboarding_load")
               return { record: null, revision: null, writable: true };
@@ -2266,75 +2253,6 @@ export async function workspaceFixture(
                 throw "native.appearance.durability";
               appearanceChanged(scope);
               return structuredClone(value);
-            }
-            if (
-              command === "gmail_experiment" ||
-              command === "google_experiment"
-            ) {
-              const key = `${command.split("_")[0]}-experiment-fixture`;
-              if (typeof args.enabled === "boolean")
-                localStorage.setItem(key, String(args.enabled));
-              return localStorage.getItem(key) === "true";
-            }
-            if (command === "gmail_install" || command === "google_install") {
-              const provider = command.split("_")[0];
-              const pluginId = `situate-${provider}`;
-              if (
-                localStorage.getItem(`${provider}-experiment-fixture`) !==
-                "true"
-              )
-                throw `native.${provider}.paused`;
-              const scope = String(args.scope);
-              const state = pluginsFor(scope);
-              if (args.update === true) {
-                const google = provider === "google";
-                const updated = google ? googleUpdated : gmailUpdated;
-                const available =
-                  (google
-                    ? options.googleUpdateAvailable
-                    : options.gmailUpdateAvailable) === true &&
-                  !updated.has(scope) &&
-                  state.plugins.some(
-                    (plugin) => plugin.id === pluginId && plugin.enabled,
-                  );
-                if (args.install !== true) return available;
-                if (!available) throw "native.plugins.stateConflict";
-                updated.add(scope);
-                return true;
-              }
-              const existing = state.plugins.some(
-                (plugin) => plugin.id === pluginId,
-              );
-              if (provider === "gmail") {
-                if (args.install !== true)
-                  return (
-                    existing &&
-                    (!options.gmailNeedsActivation || gmailActivated.has(scope))
-                  );
-                if (!existing) throw "native.gmail.retired";
-                gmailActivated.add(scope);
-                return true;
-              }
-              if (args.install !== true) return existing;
-              const manifest = options.pluginSources?.[pluginId]?.manifest;
-              if (!manifest) throw "native.plugins.unavailable";
-              if (state.plugins.some((plugin) => plugin.id === manifest.id))
-                throw `native.${provider}.packageExists`;
-              state.plugins.push({
-                id: manifest.id,
-                enabled: true,
-                error: null,
-                incarnation: crypto.randomUUID(),
-                manifest,
-              });
-              state.revision = `plugins-${++pluginRevision}`;
-              for (const id of pluginUpdates)
-                callbacks.get(id)?.({
-                  event: "plugin-executor-updated",
-                  id,
-                  payload: { scope, pluginIds: [manifest.id] },
-                });
-              return true;
             }
             if (command === "localization_snapshot")
               return structuredClone(
@@ -2497,72 +2415,6 @@ export async function workspaceFixture(
                 const name = String(request.exportName);
                 if (!target?.exports.includes(name))
                   throw "native.plugins.unavailable";
-                if (
-                  ["situate-gmail", "situate-google"].includes(target.pluginId)
-                ) {
-                  const google = target.pluginId === "situate-google";
-                  const provider = google ? "google" : "gmail";
-                  const accountScope = google ? `google:${scope}` : scope;
-                  const key = `${accountScope}:${plugin.pluginId}`;
-                  const accounts =
-                    gmailAccounts.get(accountScope) ??
-                    (google ? options.googleAccounts : undefined) ??
-                    [];
-                  let value: unknown = null;
-                  switch (name) {
-                    case "listAccounts":
-                      if (
-                        google &&
-                        options.googleUpdateAvailable &&
-                        !googleUpdated.has(scope)
-                      )
-                        throw "native.google.settingsUpdateRequired";
-                      value = structuredClone(accounts);
-                      break;
-                    case "authorize": {
-                      if (
-                        localStorage.getItem(
-                          `${provider}-experiment-fixture`,
-                        ) !== "true"
-                      )
-                        throw `native.${provider}.paused`;
-                      const grant = structuredClone(
-                        google ? options.googleGrant : options.gmailGrant,
-                      );
-                      if (!grant) throw `native.${provider}.denied`;
-                      if (google) {
-                        const picked = request.args?.permissions;
-                        grant.permissions = grant.permissions.filter(
-                          (permission) => picked?.includes(permission),
-                        );
-                        grant.missing = (picked ?? []).filter(
-                          (permission) =>
-                            !grant.permissions.includes(permission),
-                        );
-                        grant.partial = grant.missing.length > 0;
-                      }
-                      gmailAccounts.set(accountScope, [grant]);
-                      value = grant;
-                      break;
-                    }
-                    case "disconnect":
-                      gmailAccounts.set(accountScope, []);
-                      break;
-                    case "selectedAccount":
-                      value =
-                        accounts.find(
-                          (account) => account.id === gmailSelections.get(key),
-                        ) ?? null;
-                      break;
-                    case "selectAccount":
-                      value = request.args?.accountId ?? null;
-                      gmailSelections.set(key, request.args?.accountId ?? null);
-                      break;
-                    default:
-                      throw "native.plugins.unavailable";
-                  }
-                  return { outcome: "completed", value };
-                }
                 const values = options.pluginExportResults?.[target.pluginId];
                 if (!values || !Object.hasOwn(values, name))
                   throw "native.plugins.unavailable";

@@ -77,8 +77,7 @@ export type SettingsPage =
   | "dictation"
   | "updates"
   | "about"
-  | "diagnostics"
-  | "experimental";
+  | "diagnostics";
 export const categories = [
   { id: "appearance", label: appearanceCopy.title, icon: "palette" },
   { id: "formats", label: "Language & formats", icon: "globe" },
@@ -91,7 +90,6 @@ export const categories = [
   { id: "updates", label: updateCopy.title, icon: "update" },
   { id: "diagnostics", label: diagnosticsCopy.title, icon: "issue" },
   { id: "about", label: updateCopy.about, icon: "info" },
-  { id: "experimental", label: "Experimental features", icon: "sparkle" },
 ] as const;
 export const settingsScenarios = [
   {
@@ -113,12 +111,6 @@ export const settingsScenarios = [
     id: "settings-diagnostics-empty",
     label: diagnosticsCopy.workshop.empty,
     page: "diagnostics",
-  },
-  { id: "settings-gmail-off", label: "Experiment off", page: "experimental" },
-  {
-    id: "settings-gmail-accounts",
-    label: "Two connected accounts",
-    page: "experimental",
   },
   {
     id: "settings-appearance",
@@ -275,8 +267,7 @@ export function createSettingsState(
       page === "workspace-context" ||
       scenario.startsWith("settings-appearance") ||
       scenario === "settings-shortcuts" ||
-      scenario === "settings-diagnostics-empty" ||
-      scenario.startsWith("settings-gmail-"),
+      scenario === "settings-diagnostics-empty",
     language: "en",
     formats: initialFormats("en", {
       time: "24",

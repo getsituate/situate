@@ -52,6 +52,7 @@ pub(super) async fn restore(
     app: tauri::AppHandle,
     window: String,
     request: Action,
+    progress: Option<tauri::ipc::Channel<u8>>,
 ) -> Result<Reply, String> {
     let state = app.state::<Service>();
     let client = state
@@ -254,6 +255,11 @@ pub(super) async fn restore(
                 authorized,
                 &key.content_key,
                 MAX_STAGED_BYTES,
+                |percent| {
+                    if let Some(channel) = &progress {
+                        let _ = channel.send(percent);
+                    }
+                },
             )
             .await
             .map_err(download_failure)?;

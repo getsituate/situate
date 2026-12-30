@@ -47,7 +47,7 @@ Inspect and exercise the captured plugin under synthetic fixtures.
 - `host`
 
   ```text
-  InvocationHost
+  PluginInvocationContext
   ```
 
   The invocation host with synthetic resources. See the service SDK reference.

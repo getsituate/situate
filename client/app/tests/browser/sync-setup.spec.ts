@@ -505,7 +505,7 @@ test("the cloud shares the upload state and opens the existing settings page", a
   await cloud.press("Enter");
   await expect(
     menu.getByRole("progressbar", { name: "Upload progress" }),
-  ).toHaveAttribute("aria-valuetext", "12 of 12 MB");
+  ).toHaveAttribute("aria-valuetext", "100% (12 of 12 MB)");
   await syncSettings.click();
   await expect(page.getByRole("heading", { name: "Uploading" })).toBeVisible();
   expect((await actions(page)).filter((action) => action === "status")).toEqual(
@@ -1235,7 +1235,13 @@ test("first upload requires the displayed key, resumes without redisplaying it, 
   ).toBeVisible();
   await expect(page.getByText(key)).toHaveCount(0);
   await button(page, "Resume upload").click();
-  await expect(progress).toHaveAttribute("aria-valuetext", "12 of 12 MB");
+  await expect(progress).toHaveAttribute(
+    "aria-valuetext",
+    "100% (12 of 12 MB)",
+  );
+  await expect(
+    page.getByText("100% (12 of 12 MB)", { exact: true }),
+  ).toBeVisible();
   await button(page, "Appearance").click();
   await expect(progress).toHaveCount(0);
   await finish(page, true);

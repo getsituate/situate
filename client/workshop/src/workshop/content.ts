@@ -74,7 +74,6 @@ export const scenarioBrowser = {
     scheduledActivity: activityCopy.scenario,
     pluginFiles: "Plugin files",
     pluginSettings: "Plugin settings",
-    gmailExperiment: "Gmail experiment",
     development: "Develop a plugin",
     appearance: "Workspace appearance",
     formats: "Language and formats",
