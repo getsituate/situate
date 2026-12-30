@@ -41,6 +41,7 @@ async function copyWebsiteBuilder(directory) {
   for (const file of [
     "site.mjs",
     "meeting-demo.mjs",
+    "hiking-dashboard.mjs",
     "../client/packages/ui/src/icons.ts",
     "components.mjs",
     "sitemap.mjs",
@@ -221,6 +222,7 @@ test("preview serves the landing page at the root and only public assets", async
     "/messages.en.json",
     "/components.mjs",
     "/meeting-demo.mjs",
+    "/hiking-dashboard.mjs",
     "/client/packages/ui/src/icons.ts",
     "/legal/messages.en.json",
     "/legal/pages.json",
@@ -241,6 +243,11 @@ test("preview serves the landing page at the root and only public assets", async
   for (const asset of [
     "meeting-demo.js",
     "meeting-demo.css",
+    "plugin-examples.css",
+    "briefing.js",
+    "travel-story.css",
+    "travel-story.js",
+    "media/illustrations/dolomites.webp",
     "analytics.js",
     "vendor/posthog-1.447.4.min.js",
     "vendor/posthog-web-vitals-1.447.4.min.js",
@@ -451,7 +458,7 @@ test("all pages share navigation and footer in preview and static output", async
   const markdown = await note.text();
   assert.equal(markdown, await readFile(join(destination, notePath), "utf8"));
   assert.equal(markdown, messages["principles.note.markdown"] + "\n");
-  for (const sample of ["website", "workshop", "accountant", "leipzig"]) {
+  for (const sample of ["website", "workshop"]) {
     const path = "/examples/" + sample + ".txt";
     const response = await fetch(origin + path);
     assert.equal(response.status, 200);
@@ -460,7 +467,12 @@ test("all pages share navigation and footer in preview and static output", async
     assert.equal(note, await readFile(join(destination, path), "utf8"));
     assert.match(note, /^# .+\n/);
   }
-  assert.equal((await fetch(origin + "/examples/draft.txt")).status, 404);
+  for (const sample of ["draft", "accountant", "leipzig"]) {
+    assert.equal(
+      (await fetch(origin + "/examples/" + sample + ".txt")).status,
+      404,
+    );
+  }
 
   const navigation = await fetch(origin + "/navigation.js");
   assert.equal(navigation.status, 200);
@@ -858,17 +870,6 @@ test("landing pairs the customizable agent with a native project check-in", asyn
   assert.match(hero, /href="#download"/);
   assert.doesNotMatch(main, /#sample-notes|Try a different example/);
   assert.match(main, /href="\/principles.html"/);
-  assert.match(
-    main,
-    /plugins set up in advance for email, calendar, Paperless and Nextcloud/,
-  );
-  assert.match(main, /18 answers in your Drafts folder/);
-  assert.match(main, /before you send it/);
-  assert.match(main, /two tasks to the to-do list/);
-  assert.equal(
-    messages["story.request"],
-    "“Read my accountant’s email, pull everything together and save a draft reply.”",
-  );
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length);
   for (const id of ["try", "plugins", "story", "questions", "download"])
@@ -918,29 +919,54 @@ test("landing pairs the customizable agent with a native project check-in", asyn
   const plugins = main.split('id="plugins"')[1].split("</section>")[0];
   assert.ok(plugins.includes('href="/product.html#dashboard"'));
   assert.ok(plugins.includes('href="/product.html#briefing"'));
-  assert.ok(plugins.includes('src="/guides/assets/party-dashboard.webp"'));
-  assert.ok(
-    plugins.includes('src="/guides/assets/morning-briefing-in-chat.png"'),
+  assert.match(plugins, /src="\/media\/illustrations\/dolomites\.webp"/);
+  assert.match(plugins, /GPS tracks[\s\S]*Training plan\.md/);
+  assert.equal([...plugins.matchAll(/type="radio"/g)].length, 2);
+  assert.doesNotMatch(plugins, /<(?:form|iframe)\b|(?:href|src)="https?:/);
+  assert.match(plugins, /Activity[\s\S]*Every day at 8:00 AM[\s\S]*Run now/);
+  assert.match(plugins, /Suggested replies[\s\S]*Stocks on your watchlist/);
+});
+
+test("one request turns the accountant’s email into a draft with driving distances", async () => {
+  const messages = JSON.parse(
+    await readFile(new URL("./messages.en.json", import.meta.url), "utf8"),
   );
-  for (const [file, key] of [
-    ["accountant", "email"],
-    ["leipzig", "records"],
-  ]) {
-    assert.ok(main.includes('href="/examples/' + file + '.txt"'));
-    assert.ok(main.includes('download="' + messages["trial." + key] + '"'));
-  }
-  const records = await readFile(
-    new URL("./examples/leipzig.txt", import.meta.url),
-    "utf8",
+  const html = render(
+    await readFile(new URL("./index.html", import.meta.url), "utf8"),
+    messages,
   );
-  for (const date of ["12 March", "18 June", "3 September", "9 October"])
-    assert.ok(records.includes(date));
-  assert.match(records, /18 June: .*video call/);
-  assert.match(records, /March hotel bill: need a copy/);
-  assert.match(records, /October train ticket: still in the rail app/);
+  const story = html.split('id="story"')[1].split("</section>")[0];
+  const requests = [...story.matchAll(/<blockquote>([^<]+)<\/blockquote>/g)];
+  assert.deepEqual(
+    requests.map((match) => match[1]),
+    [
+      "“My accountant just emailed me. Please gather what you need and save a draft reply.”",
+    ],
+  );
   assert.match(
-    main,
-    /three trips, leave out June and mention both missing receipts/,
+    story,
+    /accountant-inbox\.webp[\s\S]*<blockquote>[\s\S]*accountant-chat\.webp[\s\S]*accountant-draft\.webp/,
+  );
+  assert.match(
+    story,
+    /calendar[\s\S]*notes[\s\S]*June’s workshop moved online[\s\S]*meeting in Dresden/,
+  );
+  assert.match(
+    story,
+    /route planner[\s\S]*estimates 122 km[\s\S]*192 km from Berlin[\s\S]*one-way distances in Excel/,
+  );
+  assert.match(
+    story,
+    /March parking receipt in Paperless[\s\S]*September hotel bill in Nextcloud/,
+  );
+  assert.match(story, /in Drafts[\s\S]*Nothing has been sent/);
+  assert.match(
+    story,
+    /download the 9 October invoice from Hotel Linden’s booking portal[\s\S]*next few days/,
+  );
+  assert.doesNotMatch(
+    story,
+    /\bdownload=|\/examples\/|scripted|set up in advance|follow-up|questions\.pdf|20 questions|question 20|19 answers|train ticket/i,
   );
 });
 
@@ -965,6 +991,8 @@ test("landing and product separate the free app from AI provider charges", async
     );
     if (pathname === "/") {
       const faq = html.split('id="questions"')[1].split("</section>")[0];
+      assert.doesNotMatch(faq, /Each workspace is for one person/);
+      assert.match(faq, /Windows 10 \(22H2\) or later/);
       assert.match(faq, /How do you plan to make money\?/);
       assert.match(faq, /The app and our sync service are free today/);
       assert.match(
@@ -1211,7 +1239,7 @@ test("app screenshots match the capture manifest and image budget", async () => 
   );
 });
 
-test("static build removes retired pages and emits the landing page at the root", async () => {
+test("static build removes retired pages and assets from reused output", async () => {
   const destination = await mkdtemp(join(tmpdir(), "situate-website-build-"));
   try {
     for (const name of ["system", "retrieve", "momentum"]) {
@@ -1224,10 +1252,16 @@ test("static build removes retired pages and emits the landing page at the root"
     assert.ok(!content.includes("{{"));
     assert.ok(content.includes("An AI agent that"));
     assert.ok(content.includes('class="hero"'));
+    assert.deepEqual((await readdir(join(destination, "examples"))).sort(), [
+      "website.txt",
+      "weekend-plans.txt",
+      "workshop.txt",
+    ]);
     const files = await readdir(destination);
     for (const absent of [
       "messages.en.json",
       "meeting-demo.mjs",
+      "hiking-dashboard.mjs",
       "hub.css",
       "system",
       "retrieve",
@@ -1279,7 +1313,19 @@ test("static build removes retired pages and emits the landing page at the root"
       ),
       /MIT License/,
     );
+    const retired = [
+      "examples/accountant.txt",
+      "examples/leipzig.txt",
+      "media/accountant-trips.webp",
+      "media/accountant-tasks.webp",
+    ];
+    for (const file of retired)
+      await writeFile(join(destination, file), "old asset");
     await build(destination);
+    for (const file of retired)
+      await assert.rejects(readFile(join(destination, file)), {
+        code: "ENOENT",
+      });
     assert.equal(
       await readFile(join(destination, "index.html"), "utf8"),
       content,
@@ -1320,6 +1366,10 @@ test("built preview serves the generated files and excludes sources and escaping
     "principles.css",
     "meeting-demo.css",
     "meeting-demo.js",
+    "plugin-examples.css",
+    "briefing.js",
+    "travel-story.css",
+    "travel-story.js",
     "examples/weekend-plans.txt",
     "legal-notice.html",
     "privacy.html",
@@ -1487,6 +1537,8 @@ test("build rejects linked output entries before installing files and cleans sta
 
   for (const [name, target, error] of [
     ["legal", unrelated, /requires a real directory/],
+    ["examples", unrelated, /requires a real directory/],
+    ["media", unrelated, /requires a real directory/],
     ["styles.css", sample, /requires a regular file/],
   ]) {
     const entry = join(output, name);

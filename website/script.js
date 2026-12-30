@@ -214,54 +214,6 @@
     setHeroPose();
   }
 
-  const tablist = document.querySelector(".screen-tabs");
-  if (tablist) {
-    const tabs = [...tablist.querySelectorAll("[data-tab]")];
-    const panels = [...document.querySelectorAll("[data-panel]")];
-    function selectTab(tab, focus = false) {
-      for (const candidate of tabs) {
-        const selected = candidate === tab;
-        candidate.setAttribute("aria-selected", String(selected));
-        candidate.tabIndex = selected ? 0 : -1;
-      }
-      for (const panel of panels) {
-        panel.hidden = panel.dataset.panel !== tab.dataset.tab;
-        panel.setAttribute("role", "tabpanel");
-        panel.setAttribute("aria-labelledby", `tab-${panel.dataset.panel}`);
-        panel.tabIndex = 0;
-      }
-      if (focus) tab.focus();
-      dirty = true;
-      requestFrame();
-    }
-    tablist.hidden = false;
-    selectTab(tabs[0]);
-    for (const button of document.querySelectorAll("[data-next]")) {
-      button.hidden = false;
-      button.addEventListener("click", () => {
-        selectTab(document.getElementById(`tab-${button.dataset.next}`), true);
-        tablist.scrollIntoView({ block: "start" });
-      });
-    }
-    tablist.addEventListener("click", (event) => {
-      const tab = event.target.closest("[data-tab]");
-      if (tab) selectTab(tab);
-    });
-    tablist.addEventListener("keydown", (event) => {
-      const index = tabs.indexOf(document.activeElement);
-      if (index === -1) return;
-      let next;
-      if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
-      if (event.key === "ArrowLeft")
-        next = (index + tabs.length - 1) % tabs.length;
-      if (event.key === "Home") next = 0;
-      if (event.key === "End") next = tabs.length - 1;
-      if (next === undefined) return;
-      event.preventDefault();
-      selectTab(tabs[next], true);
-    });
-  }
-
   const viewer = document.querySelector(".screen-viewer");
   const canvas = viewer.querySelector(".viewer-canvas");
   const viewerImage = canvas.querySelector("img");

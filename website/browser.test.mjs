@@ -165,9 +165,111 @@ test("Website layout, navigation and interactions", async () => {
     checks++;
   }
 
+  async function checkHikingDashboard(page) {
+    const hike = page.locator(".hike");
+    const distance = hike.getByRole("radio", { name: "Distance" });
+    const ascent = hike.getByRole("radio", { name: "Ascent" });
+    const summary = hike.locator(".hike-current:visible");
+    const totals = hike.getByRole("list").getByRole("listitem");
+    assert.ok(await distance.isChecked());
+    assert.match(await summary.innerText(), /80%[\s\S]*32 of 40 km/);
+    assert.equal(await totals.count(), 6);
+    assert.match(await totals.last().innerText(), /Jun 8\s+32/);
+    const height = (await hike.boundingBox()).height;
+    await distance.press("ArrowRight");
+    assert.ok(await ascent.isChecked());
+    assert.match(await summary.innerText(), /60%[\s\S]*900 of 1,500 m/);
+    assert.match(await totals.last().innerText(), /Jun 8\s+900/);
+    assert.equal((await hike.boundingBox()).height, height);
+    await ascent.press("ArrowLeft");
+    assert.ok(await distance.isChecked());
+    checks++;
+  }
+
+  async function checkBriefingPlayback(page) {
+    const example = page.locator(".briefing");
+    const press = (name) =>
+      example.getByRole("button", { name, exact: true }).press("Enter");
+    const remaining = () =>
+      page.evaluate(
+        () =>
+          CSS.highlights
+            .get("briefing-tail")
+            ?.values()
+            .next()
+            .value.toString() ?? "",
+      );
+    await press("Run now");
+    await page.clock.runFor(1300);
+    const tail = await remaining();
+    assert.doesNotMatch(tail, /12 new emails/);
+    assert.match(tail, /Sam booked[\s\S]*Peakline Solar/);
+    await press("Show all");
+    assert.equal(await remaining(), "");
+    await press("Replay");
+    assert.ok(await remaining());
+    await page.clock.runFor(5000);
+    assert.equal(await remaining(), "");
+    await press("Replay");
+    await press("Back to Activity");
+    await page.clock.runFor(5000);
+    assert.ok(await example.locator(".briefing-chat").isHidden());
+    assert.equal(await remaining(), "");
+    await page.setViewportSize({ width: 320, height: 568 });
+    await press("Run now");
+    await page.clock.runFor(600);
+    const heading = await example.getByRole("heading").boundingBox();
+    const header = await page.locator(".header").boundingBox();
+    const skip = await example
+      .getByRole("button", { name: "Show all" })
+      .boundingBox();
+    assert.ok(heading.y >= header.y + header.height);
+    assert.ok(skip.y + skip.height <= page.viewportSize().height);
+    assert.ok(await remaining());
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await example
+      .getByRole("button", { name: "Show all" })
+      .waitFor({ state: "hidden" });
+    assert.equal(await remaining(), "");
+    checks++;
+  }
+
+  async function checkMorningBriefing(page, width) {
+    const example = page.locator(".briefing");
+    const run = example.getByRole("button", { name: "Run now" });
+    const response = example.locator(".briefing-chat");
+    const before = await example.boundingBox();
+    assert.match(
+      await example.innerText(),
+      /Activity[\s\S]*Every day at 8:00 AM/,
+    );
+    assert.ok(await response.isHidden());
+    await run.press("Enter");
+    assert.ok(await response.isVisible());
+    assert.equal((await example.boundingBox()).height, before.height);
+    assert.ok(
+      await response
+        .getByRole("heading")
+        .evaluate((el) => el === document.activeElement),
+    );
+    assert.ok(await response.locator(".briefing-play").isHidden());
+    assert.equal(await response.locator("blockquote").count(), 2);
+    assert.match(
+      await response.innerText(),
+      /12 new emails[\s\S]*300 prints[\s\S]*Pinebay Rail/,
+    );
+    await inspect(page, `briefing-${width}`);
+    await page.keyboard.press("Tab");
+    assert.equal(
+      await page.locator(":focus").getAttribute("aria-label"),
+      "Back to Activity",
+    );
+    await page.keyboard.press("Enter");
+    assert.ok(await run.evaluate((el) => el === document.activeElement));
+    checks++;
+  }
+
   async function checkMeetingChats(page) {
-    await page.clock.install();
-    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
     const demo = page.locator(".meeting-demo");
     const press = (name) =>
       demo.getByRole("button", { name, exact: true }).press("Enter");
@@ -430,19 +532,60 @@ test("Website layout, navigation and interactions", async () => {
     );
   }
 
-  async function tryExample(page, width) {
-    const tabs = page.getByRole("tab");
-    assert.equal(await tabs.count(), 3);
-    const current = page.getByRole("tabpanel");
-    const checkScreen = async (id) => {
-      assert.equal(await current.getAttribute("id"), "panel-" + id);
-      const opener = current.locator("a[data-viewer]");
+  async function checkAccountantReply(page, width) {
+    const story = page.locator("#story");
+    const table = story.getByRole("table", { name: "Trips.xlsx · Leipzig" });
+    assert.deepEqual(await table.getByRole("columnheader").allInnerTexts(), [
+      "Trip",
+      "From",
+      "Days",
+      "One way",
+    ]);
+    const scroll = story.getByRole("region", { name: "Trips.xlsx · Leipzig" });
+    assert.ok(
+      await scroll.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      `Trip table overflows at ${width}px`,
+    );
+    const trips = await table
+      .locator("tbody tr")
+      .evaluateAll((rows) =>
+        rows.map((row) =>
+          [...row.cells].map((cell) =>
+            cell.textContent.replace(/\s+/g, " ").trim(),
+          ),
+        ),
+      );
+    assert.deepEqual(trips, [
+      ["12 Mar Site visit", "Berlin", "1", "192 km"],
+      ["3–4 Sep Installation", "Dresden", "2", "122 km"],
+      ["9–10 Oct Handover", "Berlin", "2", "192 km"],
+    ]);
+    const days = trips.reduce((sum, trip) => sum + Number(trip[2]), 0);
+    const km = trips.reduce((sum, trip) => sum + parseInt(trip[3], 10), 0);
+    assert.deepEqual(await table.locator("tfoot tr > *").allInnerTexts(), [
+      trips.length + " trips",
+      String(days),
+      km + " km",
+    ]);
+    const links = story.locator("a[data-viewer]:visible");
+    assert.equal(await links.count(), 3);
+    for (const [index, id] of ["inbox", "chat", "draft"].entries()) {
+      const opener = links.nth(index);
       const src = "/media/accountant-" + id + ".webp";
       assert.equal(await opener.getAttribute("href"), src);
       await opener.press("Enter");
-      const image = page.getByRole("dialog").locator("img");
+      const dialog = page.getByRole("dialog");
+      const image = dialog.locator("img");
       await image.evaluate((img) => img.decode());
       assert.equal(await image.getAttribute("src"), origin + src);
+      assert.equal(
+        await image.getAttribute("alt"),
+        await story.locator(".story-row img").nth(index).getAttribute("alt"),
+      );
+      await dialog.locator(".viewer-zoom").press("Enter");
+      assert.ok(
+        await image.evaluate((img) => img.clientWidth === img.naturalWidth),
+      );
       await page.keyboard.press("Escape");
       await page.waitForFunction(
         () => document.documentElement.style.overflow === "",
@@ -451,25 +594,106 @@ test("Website layout, navigation and interactions", async () => {
         await opener.evaluate((link) => document.activeElement === link),
       );
       await inspect(page, "accountant-" + id + "/" + width);
-    };
-    await checkScreen("trips");
-    await tabs.first().press("ArrowRight");
-    assert.equal(await tabs.nth(1).getAttribute("aria-selected"), "true");
-    await tabs.nth(1).press("Home");
-    for (const id of ["draft", "tasks"]) {
-      await current.locator("[data-next]").press("Enter");
-      assert.equal(
-        await page.locator(":focus").getAttribute("id"),
-        "tab-" + id,
-      );
-      await checkScreen(id);
     }
-    await tabs.last().press("ArrowRight");
-    assert.equal(await current.getAttribute("id"), "panel-trips");
-    await tabs.first().press("End");
-    await current.locator("summary").press("Enter");
-    await inspect(page, "travel-trial/" + width);
-    await downloadSamples(page, current.locator(".samples a"));
+  }
+
+  async function checkScrollingReply(page, width) {
+    const story = page.locator("#story");
+    const stage = story.locator(".story-stage");
+    assert.ok(await stage.isHidden());
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await stage.waitFor();
+    await story.evaluate((el) => el.scrollIntoView());
+    await page.waitForFunction(
+      () => document.querySelector(".story-notice").style.opacity === "1",
+    );
+    assert.match(
+      await stage.locator(".story-notice").innerText(),
+      /Alex Lee[\s\S]*Your 2025 tax return/,
+    );
+    await stage
+      .locator("img")
+      .evaluateAll((images) => Promise.all(images.map((img) => img.decode())));
+
+    const [opening, request, work, table, receipts, draft] =
+      await story.evaluate((el) => {
+        const stage = el.querySelector(".story-stage").getBoundingClientRect();
+        const stacked =
+          el.querySelector("h2").getBoundingClientRect().top >= stage.bottom;
+        const readingLine = stacked
+          ? (stage.bottom + innerHeight) / 2
+          : (stage.top + stage.bottom) / 2;
+        return [
+          ".story-opening .story-copy",
+          ".story-request",
+          ".story-work h3",
+          "table",
+          ".story-work p:last-child",
+          ".story-row:last-child",
+        ].map((selector) => {
+          const rect = el.querySelector(selector).getBoundingClientRect();
+          return scrollY + rect.top + rect.height / 2 - readingLine;
+        });
+      });
+    const readAt = (top) =>
+      page.evaluate(async (y) => {
+        scrollTo(0, y);
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        );
+      }, top);
+    const opacity = (selector) =>
+      stage
+        .locator(selector)
+        .evaluate((el) => Number(getComputedStyle(el).opacity));
+    const typed = stage.locator(".story-typed");
+    const reply = stage.locator(".story-reply");
+    const typing = request + (work - request) / 3;
+    await readAt((opening + request) / 2);
+    assert.equal(await opacity(".mail-in"), 1);
+    assert.equal(await opacity(".story-app"), 0);
+    await readAt(typing);
+    assert.equal(await opacity(".story-app"), 1);
+    assert.ok((await opacity(".mail-in")) > 0);
+    const prefix = await typed.textContent();
+    assert.match(prefix, /^My accountant/);
+    assert.doesNotMatch(prefix, /draft reply/);
+
+    await readAt(table);
+    assert.equal(
+      "“" + (await typed.textContent()) + "”",
+      await story.locator("blockquote").innerText(),
+    );
+    assert.match(
+      await stage.locator(".story-jobs").innerText(),
+      /Alex Lee’s email[\s\S]*calendar[\s\S]*notes[\s\S]*one-way distances[\s\S]*Trips\.xlsx/,
+    );
+    assert.ok(await reply.isHidden());
+    await readAt(receipts + (draft - receipts) / 4);
+    assert.match(await reply.innerText(), /Nothing was sent/);
+    assert.doesNotMatch(await reply.innerText(), /Hotel Linden/);
+    assert.ok(
+      await reply.evaluate((el) => {
+        const frame = el.closest(".story-thread").getBoundingClientRect();
+        const lastLine = el.getBoundingClientRect().bottom;
+        return lastLine > frame.top && lastLine <= frame.bottom;
+      }),
+    );
+    assert.equal(await opacity(".mail-out"), 0);
+    await readAt(draft);
+    assert.equal(await opacity(".mail-out"), 1);
+    assert.match(
+      await reply.innerText(),
+      /Trips\.xlsx[\s\S]*March-parking\.pdf[\s\S]*September-hotel\.pdf[\s\S]*9 October invoice/,
+    );
+    await readAt(typing);
+    assert.equal(await typed.textContent(), prefix);
+    assert.ok(await reply.isHidden());
+    assert.equal(await opacity(".mail-out"), 0);
+    await checkAccountantReply(page, width);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await stage.waitFor({ state: "hidden" });
+    assert.equal(await story.locator(".screen-link:visible").count(), 3);
   }
 
   async function downloadSamples(page, samples) {
@@ -975,7 +1199,12 @@ test("Website layout, navigation and interactions", async () => {
         0,
       );
       await page.screenshot({ path: join(proofs, `landing-settled.png`) });
+      await page.clock.install();
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
       await checkMeetingChats(page);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.locator("html.motion-still").waitFor({ state: "detached" });
+      await checkBriefingPlayback(page);
       assert.deepEqual(errors, [], "landing");
       await context.close();
       checks += 1;
@@ -1036,24 +1265,8 @@ test("Website layout, navigation and interactions", async () => {
       await tryMeetingDemo(page, width);
       await page.locator('.hero-choices a[href="#plugins"]').press("Enter");
       await page.waitForURL(origin + "/#plugins");
-      const examples = page.locator("#plugins a[data-viewer]");
-      assert.equal(await examples.count(), 2);
-      for (const example of await examples.all()) {
-        await example.press("Enter");
-        const dialog = page.locator(".screen-viewer");
-        assert.ok(await dialog.isVisible());
-        assert.equal(
-          await dialog.locator("img").getAttribute("src"),
-          origin + (await example.getAttribute("href")),
-        );
-        await page.keyboard.press("Escape");
-        await page.waitForFunction(
-          () => document.documentElement.style.overflow === "",
-        );
-        assert.ok(
-          await example.evaluate((el) => document.activeElement === el),
-        );
-      }
+      await checkHikingDashboard(page);
+      await checkMorningBriefing(page, width);
       await page.locator('.hero-access a[href="#questions"]').press("Enter");
       await page.waitForURL(origin + "/#questions");
       for (const target of ["#try", "#download"]) {
@@ -1062,9 +1275,9 @@ test("Website layout, navigation and interactions", async () => {
         await page.goBack();
         await page.waitForURL(origin + "/#questions");
       }
-      assert.equal(await page.locator(".step").count(), 3);
-      assert.ok(await page.locator("#story").isVisible());
-      await tryExample(page, width);
+      await checkAccountantReply(page, width);
+      if (width === 1440 || width === 390)
+        await checkScrollingReply(page, width);
       const opener = page.locator(".hero-stage a[data-viewer]");
       await opener.click();
       const dialog = page.getByRole("dialog");
@@ -1238,17 +1451,38 @@ test("Website layout, navigation and interactions", async () => {
       await page.locator(".header .wordmark").click();
       await page.waitForURL(origin + "/");
       assert.equal(await page.locator(".platform-credits").count(), 0);
-      assert.ok(await page.locator(".screen-tabs").isHidden());
-      assert.equal(await page.locator(".step:visible").count(), 3);
-      assert.equal(
-        await page.locator(".step a[data-viewer]:visible").count(),
-        3,
+      const story = page.locator("#story");
+      assert.ok(await story.locator(".story-stage").isHidden());
+      assert.ok(
+        await story
+          .getByRole("table")
+          .getByRole("cell", { name: "506 km" })
+          .isVisible(),
+      );
+      assert.equal(await story.getByRole("blockquote").count(), 1);
+      assert.deepEqual(
+        await story
+          .locator("a[data-viewer]:visible")
+          .evaluateAll((links) =>
+            links.map((link) => link.getAttribute("href")),
+          ),
+        [
+          "/media/accountant-inbox.webp",
+          "/media/accountant-chat.webp",
+          "/media/accountant-draft.webp",
+        ],
       );
       assert.equal(
         await page.locator(".hero-stage a").getAttribute("href"),
         "/media/projects.webp",
       );
-      assert.equal(await page.locator(".step [data-next]:visible").count(), 0);
+      await checkHikingDashboard(page);
+      assert.ok(await page.locator(".briefing-run").isHidden());
+      assert.ok(await page.locator(".briefing-controls").isHidden());
+      assert.match(
+        await page.locator(".briefing").innerText(),
+        /Every day at 8:00 AM[\s\S]*Suggested replies[\s\S]*Peakline Solar/,
+      );
       assert.ok(await page.locator(".meeting-demo").isHidden());
       const example = page.locator(".demo-static");
       assert.match(await example.innerText(), /Website launch/);
@@ -1259,11 +1493,7 @@ test("Website layout, navigation and interactions", async () => {
         assert.ok(await note.locator("p").isVisible());
       }
       assert.equal(await page.locator("#try a[download]").count(), 0);
-      await page.locator(".travel-trial summary").click();
-      assert.equal(
-        await page.locator(".travel-trial a[download]:visible").count(),
-        2,
-      );
+      assert.equal(await story.locator("a[download]").count(), 0);
       await page.locator(".nav-action").click();
       assert.equal(new URL(page.url()).hash, "#download");
       assert.equal(

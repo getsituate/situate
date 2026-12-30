@@ -14,12 +14,16 @@
     <link rel="stylesheet" href="/design/brand/tokens.css" />
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="/meeting-demo.css" />
+    <link rel="stylesheet" href="/plugin-examples.css" />
+    <link rel="stylesheet" href="/travel-story.css" />
     <link rel="stylesheet" href="/components.css" />
     <script src="/design/brand/bend/bend.js" defer></script>
     <script src="/design/brand/bend/performance.js" defer></script>
     <script src="/navigation.js" defer></script>
     <script src="./script.js" defer></script>
     <script src="/meeting-demo.js" defer></script>
+    <script src="/briefing.js" defer></script>
+    <script src="/travel-story.js" defer></script>
     <script src="./platform-waitlist.js" defer></script>
     <script src="./download.js" defer></script>
   </head>
@@ -167,8 +171,6 @@
                 >
               </dt>
               <dd>{{faq.app.body}}</dd>
-              <dt>{{faq.beyond}}</dt>
-              <dd>{{faq.beyond.body}}</dd>
             </dl>
             <a class="overview-link guide-link" href="/principles.html"
               >{{principles.read}} <span aria-hidden="true">↗</span></a
@@ -251,28 +253,13 @@
       <section class="more wrap" id="plugins" aria-labelledby="more-title">
         <p class="eyebrow">{{more.eyebrow}}</p>
         <h2 id="more-title">{{more.title}}</h2>
-        <p>{{more.intro}}</p>
         <div class="plugin-examples">
           <figure>
             <figcaption>
               <h3>{{more.dashboard}}</h3>
               <blockquote>{{more.dashboard.body}}</blockquote>
             </figcaption>
-            <a
-              class="screen-link"
-              data-viewer
-              data-title="{{dashboard.caption}}"
-              href="/guides/assets/party-dashboard.webp"
-            >
-              <img
-                src="/guides/assets/party-dashboard.webp"
-                alt="{{dashboard.alt}}"
-                width="590"
-                height="438"
-                loading="lazy"
-              />
-              <span class="expand">{{screen.expand}} ↗</span>
-            </a>
+            {{site.hikingDashboard}}
             <a class="guide-link" href="/product.html#dashboard"
               >{{more.dashboard.link}} <span aria-hidden="true">↗</span></a
             >
@@ -282,21 +269,86 @@
               <h3>{{more.briefing}}</h3>
               <blockquote>{{more.briefing.body}}</blockquote>
             </figcaption>
-            <a
-              class="screen-link"
-              data-viewer
-              data-title="{{briefing.caption}}"
-              href="/guides/assets/morning-briefing-in-chat.png"
-            >
-              <img
-                src="/guides/assets/morning-briefing-in-chat.png"
-                alt="{{briefing.alt}}"
-                width="700"
-                height="470"
-                loading="lazy"
-              />
-              <span class="expand">{{screen.expand}} ↗</span>
-            </a>
+            <div class="briefing sample-view">
+              <div class="briefing-activity">
+                <div class="activity-title">
+                  <strong>{{brief.activity}}</strong>
+                  <img
+                    src="/design/brand/assets/desk-calendar.svg"
+                    width="72"
+                    height="56"
+                    alt=""
+                    loading="lazy"
+                  />
+                </div>
+                <div class="briefing-schedule">
+                  <div class="briefing-day">
+                    <strong>{{brief.today}}</strong> {{brief.date}}
+                  </div>
+                  <strong class="briefing-name">{{brief.title}}</strong>
+                  <p>{{brief.schedule}}</p>
+                  <button
+                    type="button"
+                    class="briefing-run"
+                    aria-controls="briefing-chat"
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fill="currentColor"
+                        d="M3 2Q3 1 4 1.5L14 7.5Q15 8 14 8.5L4 14.5Q3 15 3 14Z"
+                      />
+                    </svg>
+                    {{brief.run}}
+                  </button>
+                  <div class="briefing-history">
+                    <strong>{{brief.history}}</strong>
+                    <ul>
+                      <li>
+                        {{brief.yesterday}} <span>{{brief.completed}}</span>
+                      </li>
+                      <li>
+                        {{brief.earlier}} <span>{{brief.completed}}</span>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+              <div class="briefing-chat" id="briefing-chat">
+                <h4 tabindex="-1">{{brief.title}}</h4>
+                <div class="briefing-message">
+                  <p>{{brief.summary}}</p>
+                  <strong>{{brief.replies}}</strong>
+                  <p>{{brief.print}}</p>
+                  <blockquote>{{brief.print.reply}}</blockquote>
+                  <p>{{brief.studio}}</p>
+                  <blockquote>{{brief.studio.reply}}</blockquote>
+                  <strong>{{brief.markets}}</strong>
+                  <p>{{brief.news}}</p>
+                </div>
+                <div class="briefing-controls">
+                  <button
+                    type="button"
+                    class="briefing-back"
+                    aria-label="{{brief.back}}"
+                  >
+                    <span aria-hidden="true">‹</span> {{brief.activity}}
+                  </button>
+                  <button
+                    type="button"
+                    class="briefing-play"
+                    data-skip="{{brief.skip}}"
+                    data-replay="{{brief.replay}}"
+                  >
+                    {{brief.replay}}
+                  </button>
+                </div>
+              </div>
+            </div>
             <a class="guide-link" href="/product.html#briefing"
               >{{more.briefing.link}} <span aria-hidden="true">↗</span></a
             >
@@ -308,147 +360,278 @@
         id="story"
         aria-labelledby="story-title"
       >
-        <div class="story-opening">
-          <div>
+        <div class="story-stage" hidden>
+          <div class="story-art" aria-hidden="true">
+            <div class="story-notice">
+              <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
+                <rect
+                  width="48"
+                  height="48"
+                  rx="12"
+                  fill="var(--situate-cobalt)"
+                />
+                <rect
+                  x="10"
+                  y="14"
+                  width="28"
+                  height="21"
+                  rx="3"
+                  fill="white"
+                />
+                <path
+                  d="M10 16 24 27 38 16"
+                  stroke="var(--situate-cobalt)"
+                  stroke-width="2"
+                />
+              </svg>
+              <div>
+                <strong>{{story.notice.from}}</strong>
+                <b>{{story.notice.subject}}</b>
+                <span>{{story.notice.preview}}</span>
+              </div>
+            </div>
+            <div class="story-app">
+              <div class="story-titlebar">
+                <span></span>
+                <img
+                  src="/design/brand/assets/app-icon.svg"
+                  width="17"
+                  height="17"
+                  alt=""
+                />
+                {{demo.window}}
+              </div>
+              <div class="story-menubar">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                >
+                  <path d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+                {{demo.newChat}}
+                <span>•••</span>
+              </div>
+              <div class="story-thread">
+                <div class="story-log">
+                  <div class="story-entry">
+                    <span class="story-typed"></span
+                    ><span class="story-rest"></span>
+                    <div class="story-send">
+                      <svg
+                        width="20"
+                        height="20"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                        stroke-linecap="round"
+                      >
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
+                      <svg width="30" height="30" viewBox="0 0 30 30">
+                        <circle
+                          cx="15"
+                          cy="15"
+                          r="15"
+                          fill="var(--situate-violet)"
+                        />
+                        <path
+                          d="M15 22V8m-6 6 6-6 6 6"
+                          fill="none"
+                          stroke="white"
+                          stroke-width="1.6"
+                          stroke-linecap="round"
+                        />
+                      </svg>
+                    </div>
+                  </div>
+                  <div class="story-jobs">
+                    <div class="story-state" data-complete="{{demo.work}}">
+                      {{demo.working}}
+                    </div>
+                    <div class="story-job">{{story.do.email}}</div>
+                    <div class="story-job">{{story.do.calendar}}</div>
+                    <div class="story-job">{{story.do.notes}}</div>
+                    <div class="story-job">{{story.do.distance}}</div>
+                    <div class="story-job" data-sheet>{{story.do.sheet}}</div>
+                    <div class="story-job">{{story.do.parking}}</div>
+                    <div class="story-job">{{story.do.hotel}}</div>
+                    <div class="story-job">{{story.do.save}}</div>
+                  </div>
+                  <div class="story-reply">
+                    <div>{{story.reply.saved}}</div>
+                    <div>{{story.reply.notes}}</div>
+                    <div>{{story.reply.intro}}</div>
+                    <div class="story-attachment">{{story.reply.file}}</div>
+                    <div class="story-attachment">{{story.reply.parking}}</div>
+                    <div class="story-attachment">{{story.reply.hotel}}</div>
+                    <div>{{story.reply.missing}}</div>
+                  </div>
+                </div>
+              </div>
+              <div class="story-field">{{demo.message}}</div>
+            </div>
+          </div>
+          <div
+            class="story-originals"
+            role="group"
+            aria-label="{{screen.expand}}"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            >
+              <circle cx="10" cy="10" r="7" />
+              <path d="m15 15 6 6M7 10h6m-3-3v6" />
+            </svg>
+          </div>
+        </div>
+        <div class="story-row story-opening">
+          <div class="story-copy">
             <p class="eyebrow">{{story.eyebrow}}</p>
             <h2 id="story-title">{{story.title}}</h2>
-          </div>
-          <div>
-            <blockquote>{{story.request}}</blockquote>
             <p>{{story.intro}}</p>
-          </div>
-        </div>
-        <div
-          class="screen-tabs"
-          role="tablist"
-          aria-label="{{story.tabs}}"
-          hidden
-        >
-          <button
-            role="tab"
-            id="tab-trips"
-            aria-controls="panel-trips"
-            data-tab="trips"
-            type="button"
-          >
-            <span>01</span> {{story.trips.tab}}
-          </button>
-          <button
-            role="tab"
-            id="tab-draft"
-            aria-controls="panel-draft"
-            data-tab="draft"
-            type="button"
-          >
-            <span>02</span> {{story.draft.tab}}
-          </button>
-          <button
-            role="tab"
-            id="tab-tasks"
-            aria-controls="panel-tasks"
-            data-tab="tasks"
-            type="button"
-          >
-            <span>03</span> {{story.tasks.tab}}
-          </button>
-        </div>
-        <div id="panel-trips" class="step" data-panel="trips">
-          <div class="step-copy">
-            <h3>{{story.trips.title}}</h3>
-            <p>{{story.trips.body}}</p>
-            <p>{{story.trips.result}}</p>
-            <button type="button" class="guide-link" data-next="draft" hidden>
-              {{story.trips.next}} <span aria-hidden="true">→</span>
-            </button>
           </div>
           <a
             class="screen-link"
             data-viewer
-            data-title="{{story.trips.title}}"
-            href="/media/accountant-trips.webp"
+            data-title="{{story.inbox.title}}"
+            data-open="{{story.open.email}}"
+            href="/media/accountant-inbox.webp"
           >
             <img
-              src="/media/accountant-trips.webp"
-              width="1380"
-              height="1490"
+              src="/media/accountant-inbox.webp"
+              width="1000"
+              height="820"
               loading="lazy"
-              alt="{{story.trips.alt}}"
+              alt="{{story.inbox.alt}}"
+            />
+            <span class="expand">{{screen.expand}} ↗</span>
+          </a>
+          <div class="story-request">
+            <p>{{story.ask}}</p>
+            <blockquote>{{story.request}}</blockquote>
+          </div>
+        </div>
+        <div class="story-row story-work">
+          <div class="story-copy">
+            <h3>{{story.work.title}}</h3>
+            <p>{{story.work.body}}</p>
+            <p>{{story.work.distance}}</p>
+            <div
+              class="trip-scroll"
+              role="region"
+              aria-labelledby="trips-caption"
+              tabindex="0"
+            >
+              <table class="trip-sheet">
+                <caption id="trips-caption">
+                  {{story.trips.sheet}}
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">{{story.trips.trip}}</th>
+                    <th scope="col">{{story.trips.from}}</th>
+                    <th scope="col">{{story.trips.days}}</th>
+                    <th scope="col">{{story.trips.distance}}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">
+                      {{story.trips.march}}
+                      <span>{{story.trips.visit}}</span>
+                    </th>
+                    <td>{{story.trips.berlin}}</td>
+                    <td>1</td>
+                    <td>192 {{story.trips.km}}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      {{story.trips.september}}
+                      <span>{{story.trips.installation}}</span>
+                    </th>
+                    <td>{{story.trips.dresden}}</td>
+                    <td>2</td>
+                    <td>122 {{story.trips.km}}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      {{story.trips.october}}
+                      <span>{{story.trips.handover}}</span>
+                    </th>
+                    <td>{{story.trips.berlin}}</td>
+                    <td>2</td>
+                    <td>192 {{story.trips.km}}</td>
+                  </tr>
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <th scope="row" colspan="2">{{story.trips.total}}</th>
+                    <td>5</td>
+                    <td>506 {{story.trips.km}}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+            <p>{{story.receipts}}</p>
+          </div>
+          <a
+            class="screen-link"
+            data-viewer
+            data-title="{{story.chat.title}}"
+            data-open="{{story.open.chat}}"
+            href="/media/accountant-chat.webp"
+          >
+            <img
+              src="/media/accountant-chat.webp"
+              width="1082"
+              height="1770"
+              loading="lazy"
+              alt="{{story.chat.alt}}"
             />
             <span class="expand">{{screen.expand}} ↗</span>
           </a>
         </div>
-        <div id="panel-draft" class="step" data-panel="draft">
-          <div class="step-copy">
+        <div class="story-row">
+          <div class="story-copy">
             <h3>{{story.draft.title}}</h3>
             <p>{{story.draft.body}}</p>
-            <p>{{story.draft.result}}</p>
-            <button type="button" class="guide-link" data-next="tasks" hidden>
-              {{story.draft.next}} <span aria-hidden="true">→</span>
-            </button>
+            <p>{{story.draft.missing}}</p>
+            <div class="story-guides">
+              <a
+                class="guide-link"
+                href="/guides/understand-connections-and-sources.html"
+                >{{story.connections}}</a
+              >
+              <a class="guide-link" href="/guides/save-an-email-draft.html"
+                >{{story.mail}}</a
+              >
+            </div>
           </div>
           <a
             class="screen-link"
             data-viewer
-            data-title="{{story.draft.title}}"
+            data-title="{{story.draft.screen}}"
+            data-open="{{story.open.draft}}"
             href="/media/accountant-draft.webp"
           >
             <img
               src="/media/accountant-draft.webp"
-              width="1380"
-              height="1550"
+              width="1010"
+              height="1040"
               loading="lazy"
               alt="{{story.draft.alt}}"
             />
             <span class="expand">{{screen.expand}} ↗</span>
           </a>
-        </div>
-        <div id="panel-tasks" class="step" data-panel="tasks">
-          <div class="step-copy">
-            <h3>{{story.tasks.title}}</h3>
-            <blockquote>{{story.tasks.body}}</blockquote>
-            <p>{{story.tasks.result}}</p>
-            <details class="travel-trial">
-              <summary>{{story.try}}</summary>
-              <p>{{trial.setup}}</p>
-              <div class="samples">
-                <a href="/examples/accountant.txt" download="{{trial.email}}"
-                  >{{trial.email}} <span aria-hidden="true">↓</span></a
-                >
-                <a href="/examples/leipzig.txt" download="{{trial.records}}"
-                  >{{trial.records}} <span aria-hidden="true">↓</span></a
-                >
-              </div>
-              <p>{{trial.instruction}}</p>
-              <blockquote>{{trial.request}}</blockquote>
-              <p>{{trial.check}}</p>
-            </details>
-          </div>
-          <a
-            class="screen-link"
-            data-viewer
-            data-title="{{story.tasks.title}}"
-            href="/media/accountant-tasks.webp"
-          >
-            <img
-              src="/media/accountant-tasks.webp"
-              width="1328"
-              height="1180"
-              loading="lazy"
-              alt="{{story.tasks.alt}}"
-            />
-            <span class="expand">{{screen.expand}} ↗</span>
-          </a>
-        </div>
-        <div class="story-setup">
-          <p>{{story.setup}}</p>
-          <a
-            class="guide-link"
-            href="/guides/understand-connections-and-sources.html"
-            >{{story.connections}}</a
-          >
-          <a class="guide-link" href="/guides/save-an-email-draft.html"
-            >{{story.mail}}</a
-          >
         </div>
       </section>
       <section

@@ -39,6 +39,7 @@ import {
 } from "./components.mjs";
 import { renderLegalPage } from "./legal/render.mjs";
 import { renderMeetingDemo } from "./meeting-demo.mjs";
+import { renderHikingDashboard } from "./hiking-dashboard.mjs";
 export { escapeHtml };
 
 export const landingContentSecurityPolicy =
@@ -102,6 +103,7 @@ export function render(template, messages, { pathname = "/" } = {}) {
     if (key === "site.canonicalUrl") return canonicalUrl(pathname);
     if (key === "site.viewer") return renderViewer(messages);
     if (key === "site.meetingDemo") return renderMeetingDemo(text);
+    if (key === "site.hikingDashboard") return renderHikingDashboard(text);
     return text(key);
   });
 }
@@ -148,8 +150,6 @@ const publicSegment = (part) => /^[a-z\d_-][a-z\d_.-]*$/i.test(part);
 const examples = [
   "examples/website.txt",
   "examples/workshop.txt",
-  "examples/accountant.txt",
-  "examples/leipzig.txt",
   "examples/weekend-plans.txt",
 ];
 
@@ -169,6 +169,10 @@ function location(pathname, parts) {
       "/styles.css",
       "/meeting-demo.css",
       "/meeting-demo.js",
+      "/plugin-examples.css",
+      "/briefing.js",
+      "/travel-story.css",
+      "/travel-story.js",
       "/product.css",
       "/principles.css",
       ...examples.map((file) => "/" + file),
@@ -503,6 +507,13 @@ async function installBuild(staging, destination) {
   }
   for (const legacy of ["system", "retrieve", "momentum", "hub.css"])
     await rm(resolve(destination, legacy), { recursive: true, force: true });
+  for (const file of [
+    "examples/accountant.txt",
+    "examples/leipzig.txt",
+    "media/accountant-trips.webp",
+    "media/accountant-tasks.webp",
+  ])
+    await rm(resolve(destination, file), { force: true });
 }
 
 export async function build(
@@ -552,6 +563,10 @@ async function renderBuild(destination, analyticsToken) {
     "styles.css",
     "meeting-demo.css",
     "meeting-demo.js",
+    "plugin-examples.css",
+    "briefing.js",
+    "travel-story.css",
+    "travel-story.js",
     "product.css",
     "principles.css",
     ...examples,
