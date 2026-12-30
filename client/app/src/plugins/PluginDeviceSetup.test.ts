@@ -194,6 +194,12 @@ it("uses one development assignment for local prerequisites and platform changes
   );
   expect(develop).toHaveBeenCalledTimes(1);
   expect(develop.mock.calls[0][0]).toContain("converter, finder");
+  expect(develop.mock.calls[0][0]).toContain(
+    t("pluginManagement.verifyPlatform", {
+      platform: "windows",
+      plugins: "finder",
+    }),
+  );
   expect(develop.mock.calls[0][0]).not.toContain("Verify the encoder");
   expect(wrapper.find("dialog").exists()).toBe(false);
 });

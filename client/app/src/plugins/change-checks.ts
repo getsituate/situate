@@ -34,7 +34,7 @@ export interface ChangeTest extends CheckArguments {
   pluginId: string;
 }
 export interface ChangeCheckArguments {
-  changes: { pluginId: string; revision?: string }[];
+  changes: { pluginId: string; revision?: string; probePlatform?: boolean }[];
   checks: ChangeTest[];
 }
 export interface ChangeActivationOutcome {
@@ -88,6 +88,11 @@ export function createPluginChanges(options: ChangeCheckOptions) {
       const result = await request<{
         checkId?: string;
         passed: boolean;
+        platform?: string;
+        platformMismatch?: { pluginId: string; platforms: string[] }[];
+        platformProbe?: string;
+        unavailableCapability?: "process";
+        reason?: string;
         needsChecks?: string[];
         requiredChecks?: string[];
         publish?: PackageRevision[];

@@ -3002,14 +3002,6 @@ pub(crate) async fn check_inner(
     let execute = async {
         let mut target_plugin = None;
         for source in sources {
-            if source["manifest"]["platforms"]
-                .as_array()
-                .is_some_and(|platforms| {
-                    !platforms.iter().any(|entry| entry == std::env::consts::OS)
-                })
-            {
-                return Err(UNAVAILABLE.into());
-            }
             let plugin = workspace
                 .load(
                     CapturedSource {

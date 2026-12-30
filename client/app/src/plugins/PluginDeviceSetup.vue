@@ -182,11 +182,22 @@ async function apply(
       );
     if (!current || recoveryMode() !== false) return;
     if (!automatic && development.length) {
+      const assignment = t("pluginManagement.setupAssignment", {
+        platform,
+        plugins: development.join(", "),
+      });
+      const candidates = owner.state.plugins.filter(
+        (p) => development.includes(p.id) && p.blockedBy?.reason === "platform",
+      );
       await props.develop(
-        t("pluginManagement.setupAssignment", {
-          platform,
-          plugins: development.join(", "),
-        }),
+        candidates.length
+          ? assignment +
+              "\n\n" +
+              t("pluginManagement.verifyPlatform", {
+                platform,
+                plugins: candidates.map((p) => p.id).join(", "),
+              })
+          : assignment,
       );
     }
   } catch (error) {

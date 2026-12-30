@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-platform-checks",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-platform-checks",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Check plugins from another platform",
+          "paragraphs": [
+            "When you set up synced plugins, Situate can now test a plugin even if it only lists another platform. If the plugin works here without code changes, Situate can add this platform and check the updated plugin before enabling it."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-platform-checks",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Plugins von einer anderen Plattform prüfen",
+          "paragraphs": [
+            "Beim Einrichten synchronisierter Plugins kann Situate jetzt auch Plugins testen, die bisher nur für eine andere Plattform freigegeben sind. Funktioniert ein Plugin hier ohne Codeänderungen, kann Situate die Plattform ergänzen und das Plugin vor der Aktivierung erneut prüfen."
+          ]
+        }
+      ]
+    }
+  }
+}
