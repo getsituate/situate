@@ -66,22 +66,37 @@ jobs:
                       and (.id | type == "number");
                     def failed_only_at($step):
                       .conclusion == "failure" and [.steps[] | select(.conclusion == "failure") | .name] == [$step];
-                    [.[].jobs[]]
-                    # If a replacement was requested, its outcome supersedes the first allocation failure.
-                    | if any(.[]; .name == "create-retry" and .conclusion != "skipped")
-                      then map(select(.name != "Create GitHub Release")) else . end
-                    | any(.[]; (.name == "Create GitHub Release" or .name == "create-retry") and unassigned) as $no_creator
-                    | .[]
-                    | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")
-                    | if unassigned then .id
-                      # Windows cannot obtain a version until the release Mac reserves it.
-                      elif $workflow == "Release macOS" and $no_creator
-                          and (.name == "Build Windows (x64)" or .name == "Build Windows (arm64)")
-                          and failed_only_at("Run node tools/actions-windows-release.mjs version") then empty
-                      elif $workflow == "Release macOS" and .name == "Integrated verification"
-                          and failed_only_at("Run python3 tools/pipeline-container.py actions aggregate --workflow create") then empty
-                      else "other" end') || return 1
-                [[ -n "$jobs" ]] || return 0
+                    def succeeded($name):
+                      [.[] | select(.name == $name) | .conclusion] == ["success"];
+                    def recovered:
+                      $workflow == "Release macOS"
+                      and succeeded("create-runner-check") and succeeded("create-retry")
+                      # The release notification requires a published release ID, even if the webhook is unset.
+                      and succeeded("publish") and succeeded("notify-release / send")
+                      and ([.[] | select(.conclusion != "success" and .conclusion != "skipped")]
+                        | length == 1 and (.[0] | .name == "Create GitHub Release" and .conclusion == "cancelled" and unassigned));
+                    def failures:
+                      # If a replacement was requested, its outcome supersedes the first allocation failure.
+                      if any(.[]; .name == "create-retry" and .conclusion != "skipped")
+                        then map(select(.name != "Create GitHub Release")) else . end
+                      | any(.[]; (.name == "Create GitHub Release" or .name == "create-retry") and unassigned) as $no_creator
+                      | .[]
+                      | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")
+                      | if unassigned then .id
+                        # Windows cannot obtain a version until the release Mac reserves it.
+                        elif $workflow == "Release macOS" and $no_creator
+                            and (.name == "Build Windows (x64)" or .name == "Build Windows (arm64)")
+                            and failed_only_at("Run node tools/actions-windows-release.mjs version") then empty
+                        elif $workflow == "Release macOS" and .name == "Integrated verification"
+                            and failed_only_at("Run python3 tools/pipeline-container.py actions aggregate --workflow create") then empty
+                        else "other" end;
+                    .[0].total_count as $total
+                    | [.[].jobs[]]
+                    | if length == $total and recovered then "recovered" else failures end') || return 1
+                case "$jobs" in
+                  recovered) printf '%s\n' recovered; return 0 ;;
+                  "") return 0 ;;
+                esac
                 while IFS= read -r job_id; do
                   if [[ "$job_id" =~ ^[1-9][0-9]*$ ]] &&
                     gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/$job_id/annotations?per_page=100" |
@@ -103,6 +118,10 @@ jobs:
               capacity=""
               if [[ "$WORKFLOW_NAME" == 'Release macOS' || "$WORKFLOW_NAME" == 'Publish macOS' ]]; then
                 capacity=$(classify_macos_failure 2>/dev/null) || capacity=""
+                if [[ "$capacity" == recovered ]]; then
+                  echo "recovered=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
               fi
               jq -n --arg workflow "$WORKFLOW_NAME" --arg runTitle "$RUN_TITLE" \
                 --arg attempt "$RUN_ATTEMPT" --arg capacity "$capacity" \
@@ -210,7 +229,7 @@ jobs:
           esac
       - name: Post to Slack
         id: post
-        if: steps.message.outcome == 'success'
+        if: steps.message.outcome == 'success' && steps.message.outputs.recovered != 'true'
         continue-on-error: true
         shell: bash
         env:
