@@ -13,11 +13,8 @@ export function checkPrinciples(browser, origin, inspect) {
       try {
         const page = await context.newPage();
         if (width === 1280) {
-          await page.goto(`${origin}/product.html`);
-          await page
-            .locator("#choices")
-            .getByRole("link", { name: "Read our principles" })
-            .click();
+          await page.goto(origin);
+          await page.locator(".overview-link").click();
           await page.waitForURL(`${origin}/principles.html`);
         } else {
           await page.goto(`${origin}/principles.html`);

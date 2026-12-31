@@ -161,7 +161,7 @@
         id="questions"
         aria-labelledby="questions-title"
       >
-        <div class="wrap faq-layout">
+        <div class="wrap faq-layout" id="choices">
           <div>
             <p class="eyebrow">{{faq.eyebrow}}</p>
             <h2 id="questions-title">{{faq.title}}</h2>
@@ -191,12 +191,19 @@
                 <a href="/guides/connect-an-ai-provider.html">{{faq.start}}</a>
               </p>
             </details>
-            <details>
+            <details id="space">
               <summary>{{faq.one.q}}<span aria-hidden="true">+</span></summary>
               <p>
                 {{faq.one.a}}
                 <a href="/guides/create-a-workspace.html#choose-a-folder"
                   >{{trial.workspace}}</a
+                >
+              </p>
+              <p>
+                <a
+                  id="review"
+                  href="/guides/build-a-weekly-review.html#sample-notes"
+                  >{{faq.review}}</a
                 >
               </p>
             </details>
@@ -210,7 +217,9 @@
               </p>
               <p>
                 {{faq.mail.access}}
-                <a href="/guides/connect-an-email-account-with-imap.html"
+                <a
+                  id="delivery"
+                  href="/guides/connect-an-email-account-with-imap.html"
                   >{{faq.mail.link}}</a
                 >
               </p>
@@ -259,17 +268,17 @@
         <p class="eyebrow">{{more.eyebrow}}</p>
         <h2 id="more-title">{{more.title}}</h2>
         <div class="plugin-examples">
-          <figure>
+          <figure id="dashboard">
             <figcaption>
               <h3>{{more.dashboard}}</h3>
               <blockquote>{{more.dashboard.body}}</blockquote>
             </figcaption>
             {{site.hikingDashboard}}
-            <a class="guide-link" href="/product.html#dashboard"
+            <a class="guide-link" href="/guides/build-a-personal-dashboard.html"
               >{{more.dashboard.link}} <span aria-hidden="true">↗</span></a
             >
           </figure>
-          <figure>
+          <figure id="briefing">
             <figcaption>
               <h3>{{more.briefing}}</h3>
               <blockquote>{{more.briefing.body}}</blockquote>
@@ -354,7 +363,9 @@
                 </div>
               </div>
             </div>
-            <a class="guide-link" href="/product.html#briefing"
+            <a
+              class="guide-link"
+              href="/guides/build-a-morning-email-briefing.html"
               >{{more.briefing.link}} <span aria-hidden="true">↗</span></a
             >
           </figure>

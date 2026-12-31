@@ -204,7 +204,12 @@ test("preview serves the landing page at the root and only public assets", async
       landingContentSecurityPolicy,
     );
   }
-  for (const route of ["/system", "/system/", "/system/index.html"]) {
+  for (const route of [
+    "/product.html",
+    "/system",
+    "/system/",
+    "/system/index.html",
+  ]) {
     const response = await fetch(origin + route, { redirect: "manual" });
     assert.equal(response.status, 308);
     assert.equal(response.headers.get("location"), "/");
@@ -219,6 +224,8 @@ test("preview serves the landing page at the root and only public assets", async
     "/retrieve/script.js",
     "/momentum/styles.css",
     "/hub.css",
+    "/product.css",
+    "/media/delivery-reply.webp",
     "/website/site.mjs",
     "/messages.en.json",
     "/components.mjs",
@@ -282,8 +289,11 @@ test("source preview keeps templates, catalogs and assets in their serving roots
   await mkdir(join(source, "media"));
   await writeFile(join(source, "index.html"), "<h1>{{title}}</h1>");
   await writeFile(join(source, "messages.en.json"), '{"title":"Preview"}');
-  await writeFile(join(directory, "product.html"), "<h1>Sample</h1>");
-  await symlink(join(directory, "product.html"), join(source, "product.html"));
+  await writeFile(join(directory, "principles.html"), "<h1>Sample</h1>");
+  await symlink(
+    join(directory, "principles.html"),
+    join(source, "principles.html"),
+  );
   await writeFile(join(source, "sample.svg"), "<svg/>");
   await symlink(
     join(source, "sample.svg"),
@@ -303,7 +313,7 @@ test("source preview keeps templates, catalogs and assets in their serving roots
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
   assert.equal(await (await fetch(origin)).text(), "<h1>Preview</h1>");
-  for (const file of ["/product.html", "/media/sample.svg"])
+  for (const file of ["/principles.html", "/media/sample.svg"])
     assert.equal((await fetch(origin + file)).status, 404, file);
 
   const outsideMedia = join(directory, "media");
@@ -348,7 +358,6 @@ test("all pages share navigation and footer in preview and static output", async
   const origin = `http://127.0.0.1:${server.address().port}`;
   for (const route of [
     "/",
-    "/product.html",
     "/principles.html",
     ...pages.map((page) => page.path),
   ]) {
@@ -371,7 +380,7 @@ test("all pages share navigation and footer in preview and static output", async
       content.includes(
         renderHeader(messages, {
           home: route === "/",
-          progress: route === "/" || route === "/product.html",
+          progress: route === "/",
           pathname: route,
         }),
       ),
@@ -382,20 +391,15 @@ test("all pages share navigation and footer in preview and static output", async
         "connect-your-calendar",
         "turn-email-into-tasks",
         "connect-an-ai-provider",
+        "build-a-personal-dashboard",
+        "build-a-morning-email-briefing",
+        "connect-an-email-account-with-imap",
+        "connect-openai-compatible-server",
         "understand-connections-and-sources",
         "save-an-email-draft",
       ],
       "/principles.html": [
         "understand-connections-and-sources",
-        "connect-an-ai-provider",
-        "connect-openai-compatible-server",
-      ],
-      "/product.html": [
-        "connect-an-email-account-with-imap",
-        "save-an-email-draft",
-        "build-a-weekly-review",
-        "build-a-morning-email-briefing",
-        "build-a-personal-dashboard",
         "connect-an-ai-provider",
         "connect-openai-compatible-server",
       ],
@@ -433,7 +437,7 @@ test("all pages share navigation and footer in preview and static output", async
     assert.equal(head.status, 200);
     assert.equal(await head.text(), "");
     assert.equal((await fetch(origin + route, { method: "POST" })).status, 405);
-    if (route !== "/" && route !== "/product.html") {
+    if (route !== "/") {
       assert.doesNotMatch(
         content,
         /src="(?:\.\/)?script.js"|class="motion"|class="page-progress"/,
@@ -443,7 +447,6 @@ test("all pages share navigation and footer in preview and static output", async
   }
   for (const path of [
     "/components.css",
-    "/product.css",
     "/principles.css",
     "/legal/styles.css",
   ]) {
@@ -884,7 +887,13 @@ test("landing turns a morning question into a reusable agenda before the plugin 
     /accountant|Usage fees may apply|pilot|internal iOS beta|macOS and Windows|Replay opening|<figcaption>/,
   );
   assert.match(hero, /href="#download"/);
-  assert.doesNotMatch(main, /#sample-notes|Try a different example/);
+  assert.doesNotMatch(
+    main,
+    /(?:href="#|id=")sample-notes|Try a different example/,
+  );
+  assert.ok(
+    main.includes('href="/guides/build-a-weekly-review.html#sample-notes"'),
+  );
   assert.match(main, /href="\/principles.html"/);
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length);
@@ -943,8 +952,10 @@ test("landing turns a morning question into a reusable agenda before the plugin 
   }
   assert.match(trial, /Adapt plugin/);
   const plugins = main.split('id="plugins"')[1].split("</section>")[0];
-  assert.ok(plugins.includes('href="/product.html#dashboard"'));
-  assert.ok(plugins.includes('href="/product.html#briefing"'));
+  assert.ok(plugins.includes('href="/guides/build-a-personal-dashboard.html"'));
+  assert.ok(
+    plugins.includes('href="/guides/build-a-morning-email-briefing.html"'),
+  );
   assert.match(plugins, /src="\/media\/illustrations\/dolomites\.webp"/);
   assert.match(plugins, /GPS tracks[\s\S]*Training plan\.md/);
   assert.equal([...plugins.matchAll(/type="radio"/g)].length, 2);
@@ -996,57 +1007,43 @@ test("one request turns the accountant’s email into a draft with driving dista
   );
 });
 
-test("landing and product separate the free app from AI provider charges", async () => {
+test("landing separates the free app from AI provider charges", async () => {
   const messages = JSON.parse(
     await readFile(new URL("./messages.en.json", import.meta.url), "utf8"),
   );
-  for (const [file, pathname] of [
-    ["index.html", "/"],
-    ["product.html", "/product.html"],
-  ]) {
-    const template = await readFile(new URL(file, import.meta.url), "utf8");
-    const html = render(template, messages, { pathname });
-    const content = html.replace(/<[^>]*>/g, " ");
-    assert.match(content, /The entire app is free\./, file);
-    assert.match(
-      content,
-      pathname === "/"
-        ? /AI pricing depends on the provider you choose/
-        : /Your chosen AI provider may charge/,
-      file,
-    );
-    if (pathname === "/") {
-      const faq = html.split('id="questions"')[1].split("</section>")[0];
-      assert.doesNotMatch(faq, /Each workspace is for one person/);
-      assert.match(faq, /Windows 10 \(22H2\) or later/);
-      assert.match(faq, /How do you plan to make money\?/);
-      assert.match(faq, /The app and our sync service are free today/);
-      assert.match(
-        faq,
-        /plan to keep the app free and charge a fee if you choose to sync/,
-      );
-      assert.match(faq, /A cloud provider can receive your request/);
-      assert.match(faq, /OpenAI, Anthropic and OpenRouter/);
-      assert.match(faq, /OpenAI Chat Completions API/);
-      assert.match(faq, /if your account is eligible/);
-      assert.match(faq, /without buying a plan or entering an API key/);
-      assert.match(faq, /Edit those same files in your usual editor/);
-      assert.ok(
-        faq.includes('href="/guides/create-a-workspace.html#choose-a-folder"'),
-      );
-      assert.match(faq, /direct connection over IMAP/);
-      assert.match(faq, /Outlook/);
-      assert.match(
-        faq,
-        /href="\/guides\/connect-an-email-account-with-imap.html"/,
-      );
-    }
-    assert.doesNotMatch(
-      content,
-      /\b(?:paid app|subscription required|unlimited AI)\b|managed AI|free (?:local use|on (?:one|a single) device)/i,
-      file,
-    );
-  }
+  const template = await readFile(
+    new URL("./index.html", import.meta.url),
+    "utf8",
+  );
+  const html = render(template, messages);
+  const content = html.replace(/<[^>]*>/g, " ");
+  assert.match(content, /The entire app is free\./);
+  assert.match(content, /AI pricing depends on the provider you choose/);
+  const faq = html.split('id="questions"')[1].split("</section>")[0];
+  assert.doesNotMatch(faq, /Each workspace is for one person/);
+  assert.match(faq, /Windows 10 \(22H2\) or later/);
+  assert.match(faq, /How do you plan to make money\?/);
+  assert.match(faq, /The app and our sync service are free today/);
+  assert.match(
+    faq,
+    /plan to keep the app free and charge a fee if you choose to sync/,
+  );
+  assert.match(faq, /A cloud provider can receive your request/);
+  assert.match(faq, /OpenAI, Anthropic and OpenRouter/);
+  assert.match(faq, /OpenAI Chat Completions API/);
+  assert.match(faq, /if your account is eligible/);
+  assert.match(faq, /without buying a plan or entering an API key/);
+  assert.match(faq, /Edit those same files in your usual editor/);
+  assert.ok(
+    faq.includes('href="/guides/create-a-workspace.html#choose-a-folder"'),
+  );
+  assert.match(faq, /direct connection over IMAP/);
+  assert.match(faq, /Outlook/);
+  assert.match(faq, /href="\/guides\/connect-an-email-account-with-imap.html"/);
+  assert.doesNotMatch(
+    content,
+    /\b(?:paid app|subscription required|unlimited AI)\b|managed AI|free (?:local use|on (?:one|a single) device)/i,
+  );
 });
 
 test("header separates page navigation from the download action", async () => {
@@ -1055,13 +1052,12 @@ test("header separates page navigation from the download action", async () => {
   );
   assert.deepEqual(menuLinks, [
     { href: "/", key: "nav.index" },
-    { href: "/product.html", key: "nav.product" },
     { href: "/principles.html", key: "nav.principles" },
     { href: "/guides/", key: "nav.guides" },
   ]);
   for (const pathname of [
     "/",
-    "/product.html",
+    "/guides/",
     "/principles.html",
     "/privacy.html",
   ]) {
@@ -1072,7 +1068,7 @@ test("header separates page navigation from the download action", async () => {
     assert.equal(navs.length, 2);
     for (const nav of navs) {
       assert.match(nav, /<ul class="site-links"><li><a href="\/"/);
-      assert.match(nav, />Home<\/a><\/li><li><a href="\/product.html"/);
+      assert.match(nav, />Home<\/a><\/li><li><a href="\/principles\.html"/);
       assert.match(
         nav,
         /<a href="\/principles\.html"(?: aria-current="page")?>Principles<\/a>/,
@@ -1095,64 +1091,6 @@ test("header separates page navigation from the download action", async () => {
     assert.match(header, /<summary><span class="menu-open-label">Menu<\/span>/);
     assert.match(header, /class="menu-close-label">Close<\/span>/);
   }
-});
-
-test("the product tour links each example to its guide and offers the review files", async () => {
-  const messages = JSON.parse(
-    await readFile(new URL("./messages.en.json", import.meta.url), "utf8"),
-  );
-  const html = render(
-    await readFile(new URL("./product.html", import.meta.url), "utf8"),
-    messages,
-    { pathname: "/product.html" },
-  );
-  assert.match(
-    html,
-    /build a plugin that can read your email and draft replies/,
-  );
-  assert.match(
-    html,
-    /href="\/guides\/connect-an-email-account-with-imap.html"/,
-  );
-  assert.match(html, /src="\/media\/delivery-reply\.webp"/);
-  assert.match(html, /Scripted example, including timing/);
-  assert.match(html, /href="\/guides\/save-an-email-draft.html"/);
-  assert.match(html, /href="\/product.html" aria-current="page"/);
-  assert.match(html, /href="\/#download"/);
-  assert.doesNotMatch(html, /#sample-notes/);
-  assert.match(html, /href="\/principles.html"/);
-  assert.doesNotMatch(html, /platform-waitlist.js|id="download"/);
-  assert.equal([...html.matchAll(/<dialog\b/g)].length, 1);
-  assert.equal([...html.matchAll(/<h1\b/g)].length, 1);
-  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(new Set(ids).size, ids.length);
-  for (const id of ["space", "plugins", "choices", "review"])
-    assert.ok(ids.includes(id));
-  const intro = html.split('id="review"')[1].split("</section>")[0];
-  assert.ok(intro.includes('href="/guides/build-a-weekly-review.html"'));
-  assert.ok(intro.includes(render("{{review.request}}", messages)));
-  for (const sample of ["website", "workshop"]) {
-    const name = messages["trial." + sample];
-    assert.ok(intro.includes(name));
-    assert.ok(
-      html.includes(`href="/examples/${sample}.txt" download="${name}"`),
-    );
-  }
-  for (const [id, guide] of [
-    ["delivery", "connect-an-email-account-with-imap"],
-    ["briefing", "build-a-morning-email-briefing"],
-    ["dashboard", "build-a-personal-dashboard"],
-  ]) {
-    const chapter = html
-      .split('<article id="' + id + '"')[1]
-      .split("</article>")[0];
-    assert.ok(html.includes('href="#' + id + '"'));
-    assert.ok(chapter.includes('href="/guides/' + guide + '.html"'));
-    assert.ok(chapter.includes(render("{{" + id + ".request}}", messages)));
-  }
-  assert.match(html, /Connect the mailbox/);
-  assert.match(html, /Connect your calendar/);
-  assert.match(html, /Cloud providers can receive/);
 });
 
 test("birthday capture agrees with its source material", async () => {
@@ -1217,7 +1155,7 @@ test("app screenshots match the capture manifest and image budget", async () => 
     await readFile(new URL("manifest.json", base), "utf8"),
   );
   assert.equal(manifest.source, "client/app");
-  assert.equal(manifest.images.length, 13);
+  assert.equal(manifest.images.length, 12);
   assert.equal(manifest.syntheticData, true);
   assert.equal(manifest.language, "en");
   assert.equal(manifest.fixture.file, "birthday-fixture.json");
@@ -1340,6 +1278,9 @@ test("static build removes retired pages and assets from reused output", async (
       /MIT License/,
     );
     const retired = [
+      "product.html",
+      "product.css",
+      "media/delivery-reply.webp",
       "examples/accountant.txt",
       "examples/leipzig.txt",
       "media/accountant-trips.webp",
@@ -1368,7 +1309,7 @@ test("built preview serves the generated files and excludes sources and escaping
   await build(output);
   await writeFile(join(directory, "outside.html"), "private");
   await symlink(join(directory, "outside.html"), join(output, "escape.html"));
-  await symlink("product.html", join(output, "tour.html"));
+  await symlink("principles.html", join(output, "tour.html"));
   await link(join(directory, "outside.html"), join(output, "linked.html"));
   await writeFile(join(output, "draft notes.css"), "/* sample */");
   await writeFile(join(output, ".env"), "not public");
@@ -1385,9 +1326,7 @@ test("built preview serves the generated files and excludes sources and escaping
   const origin = `http://127.0.0.1:${server.address().port}`;
   for (const file of [
     "index.html",
-    "product.html",
     "tour.html",
-    "product.css",
     "principles.html",
     "principles.css",
     "hero.js",
@@ -1420,7 +1359,12 @@ test("built preview serves the generated files and excludes sources and escaping
     await (await fetch(origin)).text(),
     await readFile(join(output, "index.html"), "utf8"),
   );
+  const oldPage = await fetch(origin + "/product.html", { redirect: "manual" });
+  assert.equal(oldPage.status, 308);
+  assert.equal(oldPage.headers.get("location"), "/");
   for (const path of [
+    "/product.css",
+    "/media/delivery-reply.webp",
     "/.env",
     "/messages.en.json",
     "/site.mjs",

@@ -7,7 +7,6 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createBuildServer, createPreviewServer } from "./site.mjs";
 import { checkWaitlist } from "./waitlist.browser.test.mjs";
-import { checkProduct } from "./product.browser.test.mjs";
 import { checkPrinciples } from "./principles.browser.test.mjs";
 import { checkDownload } from "./download.browser.test.mjs";
 import { checkAnalytics } from "./analytics.browser.mjs";
@@ -811,6 +810,32 @@ test("Website layout, navigation and interactions", async () => {
     assert.equal(await story.locator(".screen-link:visible").count(), 3);
   }
 
+  async function checkExampleGuides(page) {
+    for (const [section, guide, title] of [
+      ["dashboard", "build-a-personal-dashboard", "Build a personal dashboard"],
+      [
+        "briefing",
+        "build-a-morning-email-briefing",
+        "Build a morning briefing for your inbox",
+      ],
+    ]) {
+      await page.locator(`#${section} .guide-link`).press("Enter");
+      await page.waitForURL(`${origin}/guides/${guide}.html`);
+      assert.equal(await page.locator("h1").innerText(), title);
+      await page.goBack();
+    }
+    await page.locator("#space summary").press("Enter");
+    await page.locator("#review").press("Enter");
+    await page.waitForURL(
+      origin + "/guides/build-a-weekly-review.html#sample-notes",
+    );
+    await inspect(page, "weekly review");
+    assert.ok(await page.locator("#sample-notes").isVisible());
+    await downloadSamples(page, page.locator(".guide-prose a[download]"));
+    await page.locator(".nav-action").press("Enter");
+    await page.waitForURL(origin + "/#download");
+  }
+
   async function downloadSamples(page, samples) {
     assert.equal(await samples.count(), 2);
     for (const link of await samples.all()) {
@@ -909,7 +934,7 @@ test("Website layout, navigation and interactions", async () => {
     const menu = page.locator(".mobile-menu");
     const toggle = menu.locator("summary");
     const links = menu.locator("nav");
-    const labels = ["Home", "Product", "Principles", "Guides"];
+    const labels = ["Home", "Principles", "Guides"];
     assert.deepEqual(
       await page.locator(".desktop-nav a").allTextContents(),
       labels,
@@ -928,14 +953,6 @@ test("Website layout, navigation and interactions", async () => {
     if (size.width > 900) {
       assert.ok(await menu.isHidden());
       assert.ok(await page.locator(".desktop-nav").isVisible());
-      await page.locator('.desktop-nav a[href="/product.html"]').click();
-      await page.waitForURL(origin + "/product.html");
-      assert.equal(
-        await page
-          .locator('.desktop-nav a[href="/product.html"]')
-          .getAttribute("aria-current"),
-        "page",
-      );
       const principles = page.locator(
         '.desktop-nav a[href="/principles.html"]',
       );
@@ -956,7 +973,9 @@ test("Website layout, navigation and interactions", async () => {
     const panel = await links.boundingBox();
     assert.equal(panel.x, 0);
     assert.equal(panel.width, size.width);
-    assert.ok(panel.height >= 176 && panel.height <= 224);
+    assert.ok(
+      panel.height >= 44 * labels.length && panel.height <= 56 * labels.length,
+    );
     assert.ok(panel.y + panel.height <= size.height);
     const typography = await links.locator("a").evaluateAll((anchors) =>
       anchors.map((anchor) => ({
@@ -977,7 +996,7 @@ test("Website layout, navigation and interactions", async () => {
     await page.keyboard.press("Tab");
     assert.equal(
       await page.locator(":focus").getAttribute("href"),
-      "/product.html",
+      "/principles.html",
     );
     await page.screenshot({
       path: join(proofs, `landing-menu-open-${size.width}.png`),
@@ -1009,7 +1028,7 @@ test("Website layout, navigation and interactions", async () => {
         ),
     );
     await toggle.click();
-    await menu.locator('a[href="/product.html"]').focus();
+    await menu.locator('a[href="/principles.html"]').focus();
     await resizeAcrossNavigationBreakpoint(page, { width: 1280, height: 800 });
     await page.waitForFunction(() =>
       document.activeElement.closest(".desktop-nav"),
@@ -1034,7 +1053,6 @@ test("Website layout, navigation and interactions", async () => {
     }
     assert.equal(await page.locator(":focus").getAttribute("href"), "/");
     await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
     const principles = menu.locator('a[href="/principles.html"]');
     assert.ok(
       await principles.evaluate(
@@ -1049,7 +1067,7 @@ test("Website layout, navigation and interactions", async () => {
   }
 
   async function inspectNavigationGrowth() {
-    const labels = ["Home", "Product", "Principles", "Guides", "About"];
+    const labels = ["Home", "Principles", "Guides", "Examples", "About"];
     for (const size of [
       { width: 1440, height: 900 },
       { width: 1024, height: 768 },
@@ -1074,7 +1092,7 @@ test("Website layout, navigation and interactions", async () => {
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
-        await page.goto(origin + "/product.html");
+        await page.goto(origin + "/principles.html");
         await page.evaluate((labels) => {
           for (const list of document.querySelectorAll(".site-links")) {
             for (const label of labels.slice(list.children.length)) {
@@ -1267,7 +1285,6 @@ test("Website layout, navigation and interactions", async () => {
           .count(),
         1,
       );
-      assert.equal(await page.locator(".ending").count(), 0);
       assert.equal(await page.locator("[data-download-platform]").count(), 5);
       assert.equal(
         await page
@@ -1470,11 +1487,7 @@ test("Website layout, navigation and interactions", async () => {
         await page.evaluate(() => document.documentElement.style.overflow),
         "",
       );
-      await page.locator('#plugins a[href="/product.html#dashboard"]').click();
-      await page.waitForURL(origin + "/product.html#dashboard");
-      await downloadSamples(page, page.locator(".ending a[download]"));
-      await page.locator(".ending .button").click();
-      await page.waitForURL(origin + "/#download");
+      await checkExampleGuides(page);
       const funding = page
         .locator(".faq details")
         .filter({ hasText: "How do you plan to make money?" });
@@ -1552,7 +1565,7 @@ test("Website layout, navigation and interactions", async () => {
       assert.equal(await page.locator(":focus").getAttribute("href"), "/");
       await page.keyboard.press("Tab");
       await page.keyboard.press("Enter");
-      await page.waitForURL(origin + "/product.html");
+      await page.waitForURL(origin + "/principles.html");
       await page.locator(".header .wordmark").click();
       await page.waitForURL(origin + "/");
       assert.equal(await page.locator(".platform-credits").count(), 0);
@@ -1618,10 +1631,23 @@ test("Website layout, navigation and interactions", async () => {
           .first()
           .evaluate((element) => element.open),
       );
+      await checkExampleGuides(page);
+      for (const id of [
+        "plugins",
+        "dashboard",
+        "briefing",
+        "space",
+        "choices",
+        "review",
+        "delivery",
+      ]) {
+        await page.goto(`${origin}/product.html#${id}`);
+        await page.waitForURL(`${origin}/#${id}`);
+        await page.locator("#" + id).waitFor({ state: "visible" });
+      }
       await context.close();
     }
     await inspectNavigationGrowth();
-    await checkProduct(browser, origin, proofs, inspect);
     await checkPrinciples(browser, origin, inspect);
     await checkWaitlist(browser, origin, proofs);
     await checkDownload(browser, origin, proofs);

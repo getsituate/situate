@@ -18,7 +18,7 @@
       "build": "Signed direct release",
       "archiveSha256": "e6c1fcd802efa94160285f42f41906b0d675d76a10986b410560909c4f9fcee1",
       "scale": 2,
-      "method": "Native macOS window captures of the Studio workspace. The project review uses Website.md and Workshop.md from the sample downloads. A local server supplies prepared replies with scripted delays: 14 seconds for the review, 137 seconds for the accountant request and 9 seconds for the delivery reply. These times do not measure model or integration performance. The chat illustrates the workflow without accessing external accounts, creating attachments or saving or sending email."
+      "method": "Native macOS window captures of the Studio workspace. The project review uses Website.md and Workshop.md from the sample downloads. A local server supplies prepared replies with scripted delays: 14 seconds for the review and 137 seconds for the accountant request. These times do not measure model or integration performance. The chat illustrates the workflow without accessing external accounts, creating attachments or saving or sending email."
     },
     "mail": {
       "version": "162.0",
@@ -94,16 +94,6 @@
       "height": 1040,
       "bytes": 45462,
       "sha256": "78b57a293338e202c5cbd2b0c0de125e2a28790f5964b5a37b625187920d8381"
-    },
-    {
-      "file": "delivery-reply.webp",
-      "platform": "macOS",
-      "capture": "studio",
-      "view": "The delivery request and suggested reply in a second chat, cropped to the conversation.",
-      "width": 1368,
-      "height": 964,
-      "bytes": 31226,
-      "sha256": "a0a721a4c2f9d2693ce4695d131f0b41f4c00045906fdbe2b7b6227ae1dd33a0"
     },
     {
       "file": "workspace.webp",

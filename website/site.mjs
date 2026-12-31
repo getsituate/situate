@@ -96,7 +96,7 @@ export function render(template, messages, { pathname = "/" } = {}) {
     if (key === "site.header")
       return renderHeader(messages, {
         home: pathname === "/",
-        progress: pathname === "/" || pathname === "/product.html",
+        progress: pathname === "/",
         pathname,
       });
     if (key === "site.footer") return renderFooter(messages, { pathname });
@@ -155,16 +155,19 @@ const examples = [
   "examples/weekend-plans.txt",
 ];
 
+const retiredPages = [
+  "/product.html",
+  "/system",
+  "/system/",
+  "/system/index.html",
+];
+
 function location(pathname, parts) {
   if (pathname === "/")
     return { file: "index.html", base: website, page: true };
-  if (pathname === "/product.html" || pathname === "/principles.html")
+  if (pathname === "/principles.html")
     return { file: parts[0], base: website, page: true };
-  if (
-    ["/system", "/system/", "/system/index.html", "/index.html"].includes(
-      pathname,
-    )
-  )
+  if (pathname === "/index.html" || retiredPages.includes(pathname))
     return { redirect: "/" };
   if (
     [
@@ -177,7 +180,6 @@ function location(pathname, parts) {
       "/briefing.js",
       "/travel-story.css",
       "/travel-story.js",
-      "/product.css",
       "/principles.css",
       ...examples.map((file) => "/" + file),
       "/script.js",
@@ -380,6 +382,10 @@ export function createBuildServer(directory) {
         new URL(request.url, "http://localhost").pathname,
       );
       const parts = pathname.split("/").filter(Boolean);
+      if (retiredPages.includes(pathname)) {
+        response.writeHead(308, { Location: "/" }).end();
+        return;
+      }
       if (
         pathname === "/guides" &&
         (await readPublicFile(root, "guides/index.html"))
@@ -512,6 +518,9 @@ async function installBuild(staging, destination) {
   for (const legacy of ["system", "retrieve", "momentum", "hub.css"])
     await rm(resolve(destination, legacy), { recursive: true, force: true });
   for (const file of [
+    "product.html",
+    "product.css",
+    "media/delivery-reply.webp",
     "examples/accountant.txt",
     "examples/leipzig.txt",
     "media/accountant-trips.webp",
@@ -538,7 +547,7 @@ export async function build(
 
 async function renderBuild(destination, analyticsToken) {
   const { files: guides, paths: guidePaths } = await buildGuides();
-  const sitePages = ["index.html", "product.html", "principles.html"];
+  const sitePages = ["index.html", "principles.html"];
   const analytics = analyticsConfiguration(
     analyticsToken === undefined
       ? await websiteAnalyticsToken()
@@ -573,7 +582,6 @@ async function renderBuild(destination, analyticsToken) {
     "briefing.js",
     "travel-story.css",
     "travel-story.js",
-    "product.css",
     "principles.css",
     ...examples,
     "script.js",

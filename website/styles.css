@@ -95,8 +95,7 @@ p {
   width: min(1320px, calc(100% - 112px));
   margin-inline: auto;
 }
-.hero-layout > *,
-.ending .wrap > * {
+.hero-layout > * {
   min-width: 0;
 }
 .section-space {
@@ -338,34 +337,6 @@ h1 em path {
     0 0 0 1px #30203e1c,
     0 22px 50px -28px #30203e66;
 }
-.screen-frame {
-  border: 1px solid #b9a9c9;
-  background: var(--surface);
-  border-radius: 16px;
-  overflow: hidden;
-  box-shadow: 0 22px 50px -32px #30203e66;
-}
-.screen-frame > figcaption {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 11px 16px;
-  font-size: 11px;
-  line-height: 1.4;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-}
-
-.frame-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--purple);
-}
-.screen-frame:focus-within {
-  outline: 3px solid var(--situate-cobalt);
-  outline-offset: 5px;
-}
 .screen-link {
   display: block;
   position: relative;
@@ -561,24 +532,6 @@ h1 em path {
 .setup-options dt + dd + dt {
   margin-top: 12px;
 }
-.samples {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-block: 22px;
-}
-.samples a {
-  display: inline-flex;
-  background: var(--surface);
-  padding: 12px 16px;
-  border-radius: 12px;
-  font-size: 15px;
-  font-weight: 600;
-  gap: 12px;
-}
-.samples a:hover {
-  color: var(--purple);
-}
 .faq {
   padding-block: clamp(48px, 6vw, 88px);
   border-bottom: 1px solid var(--line);
@@ -630,56 +583,6 @@ h1 em path {
 .faq details > p a {
   display: inline-block;
   max-width: 100%;
-}
-.ending {
-  background: var(--situate-tangerine);
-  margin: 0 20px;
-  border-radius: 32px;
-  padding-block: 90px;
-  overflow: clip;
-}
-.ending .wrap {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: center;
-  gap: 40px;
-}
-.ending h2 {
-  font-size: clamp(80px, 10vw, 146px);
-  letter-spacing: -0.075em;
-  line-height: 0.94;
-  margin-bottom: 30px;
-}
-.ending p:not(.eyebrow) {
-  font-size: 18px;
-  margin-bottom: 27px;
-}
-.ending-art {
-  position: relative;
-  min-height: 430px;
-}
-.ending-fan {
-  position: absolute;
-  right: -10px;
-  top: -8%;
-  width: 390px;
-  transform: rotate(18deg);
-}
-.ending-bend {
-  position: relative;
-  width: 390px;
-  margin: 15px auto 0;
-  transform: rotate(-5deg);
-}
-.ending-bend svg {
-  display: block;
-}
-.ending-book {
-  position: absolute;
-  right: -10px;
-  bottom: -15px;
-  transform: rotate(12deg);
-  width: 150px;
 }
 .downloads {
   padding-top: 0;
@@ -1200,27 +1103,6 @@ h1 em path {
     grid-template-columns: 1fr;
     gap: 35px;
   }
-  .ending {
-    padding-block: 70px;
-  }
-  .ending .wrap {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .ending h2 {
-    font-size: clamp(80px, 13vw, 115px);
-  }
-  .ending-art {
-    width: 460px;
-    min-height: 380px;
-    max-width: 100%;
-    margin: auto;
-  }
-  .ending-bend {
-    width: 330px;
-  }
-  .ending-fan {
-    width: 350px;
-  }
 }
 @media (max-width: 650px) {
   .download-welcome {
@@ -1372,9 +1254,6 @@ h1 em path {
     margin: 10px 0 0 auto;
     font-size: 12px;
   }
-  .screen-frame .expand {
-    margin: 6px 8px 8px auto;
-  }
   .expand {
     opacity: 1;
     transform: none;
@@ -1384,11 +1263,6 @@ h1 em path {
     padding: 6px 10px;
     min-height: 32px;
     gap: 12px;
-  }
-
-  .screen-frame > figcaption {
-    font-size: 9px;
-    padding: 8px 10px;
   }
 
   .faq h2 {
@@ -1402,41 +1276,6 @@ h1 em path {
   .faq details > p {
     font-size: 14px;
     padding-right: 15px;
-  }
-  .ending {
-    margin-inline: 8px;
-    border-radius: 22px;
-    padding-block: 55px 25px;
-  }
-  .ending .wrap {
-    width: calc(100% - 40px);
-    gap: 25px;
-  }
-  .ending h2 {
-    font-size: clamp(80px, 23vw, 120px);
-  }
-  .ending .eyebrow {
-    max-width: 230px;
-  }
-  .ending p:not(.eyebrow) {
-    font-size: 16px;
-  }
-  .ending-art {
-    min-height: 310px;
-  }
-  .ending-bend {
-    width: 270px;
-    max-width: 95%;
-  }
-  .ending-fan {
-    width: 270px;
-    right: -5px;
-    top: 0;
-  }
-  .ending-book {
-    width: 100px;
-    right: -5px;
-    bottom: -5px;
   }
   .screen-viewer {
     width: calc(100vw - 16px);
@@ -1491,11 +1330,6 @@ h1 em path {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
-  }
-}
-@media (prefers-contrast: more) {
-  .screen-frame {
-    border-color: var(--ink);
   }
 }
 @media print {

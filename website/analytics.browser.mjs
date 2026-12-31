@@ -477,7 +477,7 @@ export async function checkAnalytics(browser, origin, proofs) {
       assert.equal(f.events[4].properties.distinct_id, first.distinct_id);
       assert.equal(f.events[4].properties.$session_id, first.$session_id);
       const other = await f.context.newPage();
-      await other.goto(`${production}/product.html`);
+      await other.goto(`${production}/principles.html`);
       await eventually(() => f.events.length === 6);
       await f.decline();
       await other.waitForFunction(
