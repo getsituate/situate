@@ -422,10 +422,10 @@ async fn run(
         })
         .await,
         diagnostic,
-    )
-    .map_err(|_| KEY_ERROR)??;
+    );
+    notify_models_changed(app, window, scope);
+    let status = status.map_err(|_| KEY_ERROR)??;
     oauth::checkpoint(diagnostic, "connection_ready");
-    let _ = app.emit_to(window, "ai-models-changed", scope);
     if let Some(response) = browser_response {
         response
             .complete(

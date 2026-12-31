@@ -657,10 +657,12 @@ pub async fn ai_settings_save(
     chat_edit: Option<ChatEdit>,
 ) -> Result<WorkspaceAiSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        mutate_preferences(&app, window.label(), &scope, |storage| {
+        let result = mutate_preferences(&app, window.label(), &scope, |storage| {
             let connection = load_connection_id(storage, &app, connection_id.as_deref())?;
             save_current_settings(storage, &connection, settings, chat_edit)
-        })
+        });
+        notify_models_changed(&app, window.label(), &scope);
+        result
     })
     .await
     .map_err(|_| MODEL_ERROR.to_owned())?

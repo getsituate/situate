@@ -1578,10 +1578,13 @@ fn with_connection_mutation<T>(
         .lock()
         .map_err(|_| NETWORK_ERROR)?
         .remove(&RunKey::credential_mutation(scope));
-    if result.is_ok() {
-        let _ = app.emit_to(window, "ai-models-changed", scope);
-    }
+    // A manifest can be published before key cleanup reports a failure.
+    notify_models_changed(app, window, scope);
     result
+}
+
+fn notify_models_changed(app: &tauri::AppHandle, window: &str, scope: &str) {
+    let _ = app.emit_to(window, "ai-models-changed", scope);
 }
 
 #[path = "ai_connections.rs"]
@@ -1658,7 +1661,7 @@ pub async fn ai_select_model(
     model: String,
 ) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        mutate_preferences(&app, window.label(), &scope, |storage| {
+        let result = mutate_preferences(&app, window.label(), &scope, |storage| {
             let connection = load(storage, &app)?;
             if model != "recommended" {
                 discovery::catalog(&connection).admits(&model)?;
@@ -1672,7 +1675,9 @@ pub async fn ai_select_model(
             let state = app.state::<Ai>();
             state.model_changed(&scope, connection.config.connection_id.as_deref())?;
             state.connection_status(storage, &scope, &connection)
-        })
+        });
+        notify_models_changed(&app, window.label(), &scope);
+        result
     })
     .await
     .map_err(|_| "native.ai.model.saveFailed".to_owned())?

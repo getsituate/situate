@@ -1396,7 +1396,7 @@ fn an_uncertain_response_stays_blocked_when_settings_reload_after_unlock() {
     native_model::publish_renewal(
         lock,
         || (),
-        || {
+        |_| {
             let reopened = workspace.storage();
             let _lease = reopened.lock_credentials().unwrap();
             let mut retained = workspace.load(&id);
@@ -1447,13 +1447,57 @@ fn manual_renewal_notifies_settings_after_the_catalog_is_current() {
                 Catalog::default(),
             )
         },
-        || {
+        |_| {
             let _lock = storage.lock_credentials().unwrap();
             scheduled = Some(due(&catalog(&workspace.load(&id)), unix_seconds()));
         },
     )
     .unwrap();
     assert_eq!(scheduled, Some(false));
+}
+
+#[test]
+fn failed_preference_initialization_still_publishes_the_new_catalog_after_unlock() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    workspace.save(&connection, false);
+    let record = capture_record(&storage, &connection).unwrap();
+    storage.save_connection_settings(&record.id, b"{").unwrap();
+    let mut notified = false;
+    let result = native_model::publish_renewal(
+        lock,
+        || {
+            let _lock = storage.lock_credentials().unwrap();
+            persist_refresh(
+                &storage,
+                &workspace.keys,
+                &record,
+                &mut connection,
+                Catalog {
+                    source: Source::Account,
+                    models: vec!["gpt-4o-mini".into()],
+                    ..Catalog::default()
+                },
+            )
+        },
+        |result| {
+            assert!(result.is_err());
+            let _lock = storage.lock_credentials().unwrap();
+            assert_eq!(catalog(&workspace.load(&record.id)).models, ["gpt-4o-mini"]);
+            notified = true;
+        },
+    );
+    assert!(result.is_err());
+    assert!(notified);
+    assert_eq!(
+        storage
+            .read_connection_settings(&record.id)
+            .unwrap()
+            .unwrap(),
+        b"{"
+    );
 }
 
 #[test]

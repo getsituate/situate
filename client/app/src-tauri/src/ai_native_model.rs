@@ -173,7 +173,7 @@ async fn execute_admitted(
     let connection = match rotation {
         Some((lock, storage)) => {
             let result = refresh(context, storage, connection, token.clone(), diagnostic).await;
-            let renewed = publish_renewal(lock, || result, || access_changed(context))?;
+            let renewed = publish_renewal(lock, || result, |_| access_changed(context))?;
             discovery::check_after_renewal(context, &renewed);
             renewed
         }
@@ -353,20 +353,18 @@ impl StreamTiming {
 }
 
 fn access_changed(context: &Context) {
-    let _ = context
-        .app
-        .emit_to(&context.window, "ai-models-changed", &context.scope);
+    notify_models_changed(&context.app, &context.window, &context.scope);
 }
 
 pub(super) fn publish_renewal<T>(
     lock: situate_core::ai_storage::StorageLock,
     finish: impl FnOnce() -> T,
-    notify: impl FnOnce(),
+    notify: impl FnOnce(&T),
 ) -> T {
     // A status read may need the lock for journal recovery.
     drop(lock);
     let result = finish();
-    notify();
+    notify(&result);
     result
 }
 

@@ -337,7 +337,8 @@ async function save(
   const scope = props.workspaceScope;
   if (scope) {
     await refresh("saved");
-    if (alive && active === service.value) await refreshWorkspaceChats(scope);
+    if (!stopCatalogListener && alive && active === service.value)
+      await refreshWorkspaceChats(scope);
   }
   if (alive && active === service.value) emit("saved", active.state.settings!);
 }

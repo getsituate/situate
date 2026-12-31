@@ -2816,6 +2816,7 @@ export async function workspaceFixture(
                 else selectedModels.delete(scope);
               }
               modelErrors.delete(scope);
+              conversationEvent("ai-models-changed", scope);
               return structuredClone(settings);
             }
             if (command === "ai_check_model_catalog") return;
@@ -2970,6 +2971,7 @@ export async function workspaceFixture(
                 catalogRevision: null,
               };
               modelErrors.delete(scope);
+              conversationEvent("ai-models-changed", scope);
               return status(scope);
             }
             if (command === "ai_openai_start") {

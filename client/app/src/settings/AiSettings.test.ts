@@ -584,6 +584,58 @@ test("a catalog change during save reloads thinking for the new recommended mode
   expect(workspaceAiSettings(scope).state.settings).toEqual(updated);
 });
 
+test("a model saved from a closed pane updates the resolved recommendation in the remaining pane", async () => {
+  const scope = "shared-preferences";
+  const initial: Status = {
+    config: { provider: "openai", endpoint: null },
+    available: true,
+    reason: null,
+    selectedModel: "gpt-4o-mini",
+    modelError: null,
+    catalog: { source: "account", models: ["gpt-6.1-sol", "gpt-4o-mini"] },
+  };
+  vi.mocked(getStatus).mockResolvedValue(initial);
+  let current = {
+    ...defaultAiSettings(),
+    chat: {
+      model: "gpt-4o-mini",
+      thinking: "recommended" as const,
+      catalogRevision: null,
+    },
+  };
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "ai_settings_save")
+      return new Promise((resolve) => {
+        finish = () => {
+          current = (args as { settings: typeof current }).settings;
+          vi.mocked(getStatus).mockResolvedValue({
+            ...initial,
+            selectedModel: "gpt-6.1-sol",
+          });
+          modelsChanged(scope);
+          resolve(current);
+        };
+      });
+    return current;
+  });
+  const firstPane = mount(AiSettings, { props: { workspaceScope: scope } });
+  const other = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  const thinking = "[id^='settings-thinking-'] + select option[value='high']";
+  expect(other.find(thinking).exists()).toBe(false);
+  await chooseSelect(firstPane, "[id^='settings-chat-model-']", "recommended");
+  firstPane.unmount();
+  finish();
+  await flushPromises();
+  expect(
+    other.get("[id^='settings-chat-model-']").attributes("data-value"),
+  ).toBe("recommended");
+  expect(other.find(thinking).exists()).toBe(true);
+  expect(getStatus).toHaveBeenCalledTimes(3);
+  expect(refreshChat).not.toHaveBeenCalled();
+});
+
 test("a renewal notification during save preserves the confirmed edit and updates access", async () => {
   const scope = "saving-renewal";
   let finish!: () => void;
@@ -859,6 +911,23 @@ test("manual discovery uses the native notification to update other views once",
   expect(getStatus).toHaveBeenCalledTimes(4);
   expect(listConnections).toHaveBeenCalledTimes(4);
   expect(refreshChat).not.toHaveBeenCalled();
+});
+
+test("an uncertain connection change refreshes the list without hiding the action error", async () => {
+  const scope = "uncertain-connection";
+  const { first, second } = twoConnections();
+  const pane = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  vi.mocked(selectConnection).mockImplementationOnce(async () => {
+    vi.mocked(getStatus).mockResolvedValue(second);
+    vi.mocked(listConnections).mockResolvedValue([first, second]);
+    modelsChanged(scope);
+    throw "native.ai.access.durability";
+  });
+  await pane.get(".connections select").setValue("work");
+  await flushPromises();
+  expect(pane.getComponent(AiConnections).props("selected")).toBe("work");
+  expect(pane.text()).toContain("⟦native.ai.access.durability⟧");
 });
 
 test("partial reload failures never leave a stale connection marked as ready", async () => {
@@ -1500,7 +1569,7 @@ test("recommendations show the current models and thinking without replacing sav
     "ai_settings_save",
     expect.objectContaining({ chatEdit: { thinkingFor: "gpt-6.1-sol" } }),
   );
-  expect(refreshWorkspaceChats).toHaveBeenCalledWith("recommended-thinking");
+  expect(refreshWorkspaceChats).not.toHaveBeenCalled();
 });
 test("a rejected thinking change remains visible after a catalog notification", async () => {
   const scope = "stale-thinking";

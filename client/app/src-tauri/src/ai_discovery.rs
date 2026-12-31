@@ -342,11 +342,7 @@ fn schedule_check(
     connection_id: String,
 ) {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(Some((_, true))) =
-            refresh_catalog(&app, &window, &session, &scope, Some(&connection_id), false)
-        {
-            let _ = app.emit_to(&window, "ai-models-changed", &scope);
-        }
+        let _ = refresh_catalog(&app, &window, &session, &scope, Some(&connection_id), false);
     });
 }
 
@@ -425,7 +421,7 @@ fn refresh_catalog(
     scope: &str,
     connection_id: Option<&str>,
     manual: bool,
-) -> Result<Option<(Status, bool)>, String> {
+) -> Result<Option<Status>, String> {
     let state = app.state::<Ai>();
     let selected;
     let id = match connection_id {
@@ -535,13 +531,18 @@ fn refresh_catalog(
                 if manual && result == RefreshResult::Failed {
                     return Err("ai.models.lookupFailed".into());
                 }
-                let status = state.connection_status(&storage, scope, &connection)?;
-                Ok(Some((status, result == RefreshResult::Changed)))
+                if !manual && result != RefreshResult::Changed {
+                    return Ok(None);
+                }
+                state
+                    .connection_status(&storage, scope, &connection)
+                    .map(Some)
             })
         },
-        || {
-            if manual {
-                let _ = app.emit_to(window, "ai-models-changed", scope);
+        |result| {
+            // Preference initialization can fail after the catalog has been published.
+            if !matches!(result, Ok(None)) {
+                notify_models_changed(app, window, scope);
             }
         },
     )
@@ -564,7 +565,6 @@ pub async fn ai_refresh_models(
             connection_id.as_deref(),
             true,
         )?
-        .map(|(status, _)| status)
         .ok_or_else(|| ERROR.into())
     })
     .await
