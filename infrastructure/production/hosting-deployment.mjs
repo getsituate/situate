@@ -1,4 +1,8 @@
-import { hostingDigest, revisionPattern } from "./hosting-inputs.mjs";
+import {
+  blueGreenDigest,
+  hostingDigest,
+  revisionPattern,
+} from "./hosting-inputs.mjs";
 
 const repo = "getsituate/situate";
 const environment = "hosting-production-operation";
@@ -132,7 +136,13 @@ async function latest(request) {
   return { deployment: previous, status: statuses[0] };
 }
 
-function readiness(record, revision, digest = hostingDigest) {
+const blueGreenTask = "deploy:blue-green";
+
+function readiness(record, revision, digest, topology = "") {
+  if (topology !== "" && topology !== "blue-green")
+    throw new Error("Unknown hosting topology.");
+  const blueGreen = topology === "blue-green";
+  digest ??= blueGreen ? blueGreenDigest : hostingDigest;
   if (!record || record.status?.state === "inactive")
     return { ready: false, reason: "No verified active hosting deployment." };
   const { deployment, status } = record;
@@ -148,6 +158,8 @@ function readiness(record, revision, digest = hostingDigest) {
     !revisionPattern.test(deployment.sha ?? "")
   )
     throw new Error("The hosting deployment has no trusted success record.");
+  if ((deployment.task === blueGreenTask) !== blueGreen)
+    return { ready: false, reason: "Hosting topology changed." };
   if (digest(deployment.sha) !== digest(revision))
     return {
       ready: false,
@@ -161,10 +173,11 @@ export async function hostingReadiness({
   revision,
   fetchImpl = fetch,
   digest,
+  topology,
 }) {
   const request = deploymentsApi(token, fetchImpl);
   const record = await latest(request);
-  const result = readiness(record, revision, digest);
+  const result = readiness(record, revision, digest, topology);
   if (!result.ready) return result;
   // Do not accept the predecessor if a new operation opened during the read.
   const confirmed = await latest(request);
@@ -182,6 +195,7 @@ export async function hostingReadiness({
 }
 
 export async function observeHostingProducer({
+  topology,
   token,
   revision,
   fetchImpl = fetch,
@@ -192,8 +206,10 @@ export async function observeHostingProducer({
     !revisionPattern.test(revision ?? "")
   )
     throw new Error("Missing GitHub hosting producer identity.");
+  const workflow =
+    topology === "blue-green" ? "deploy-backend" : "deploy-hosting";
   const url = new URL(
-    `https://api.github.com/repos/${repo}/actions/workflows/deploy-hosting.yml/runs`,
+    `https://api.github.com/repos/${repo}/actions/workflows/${workflow}.yml/runs`,
   );
   url.search = new URLSearchParams({
     branch: "main",
@@ -270,7 +286,8 @@ export function deploymentGate({
   revision,
   runId,
   fetchImpl = fetch,
-  digest = hostingDigest,
+  digest,
+  topology = "",
 }) {
   if (
     typeof token !== "string" ||
@@ -291,7 +308,19 @@ export function deploymentGate({
       throw new Error(
         `Deployment ${record.deployment.id} is unresolved. Inspect Hetzner, the serving hosts and DNS before clearing it manually.`,
       );
-    return readiness(record, revision, digest);
+    const result = readiness(record, revision, digest, topology);
+    if (
+      topology === "blue-green" &&
+      record?.status?.state === "success" &&
+      record.deployment.task === blueGreenTask
+    ) {
+      return { ...result, previous: record.deployment.sha };
+    }
+    if (!topology && record?.deployment.task === blueGreenTask)
+      throw new Error(
+        "Cannot replace a blue-green deployment with the legacy workflow.",
+      );
+    return result;
   }
   function status(state) {
     return request({
@@ -306,6 +335,7 @@ export function deploymentGate({
       const deployment = await request({
         body: {
           ref: revision,
+          ...(topology === "blue-green" ? { task: blueGreenTask } : {}),
           environment,
           auto_merge: false,
           required_contexts: [],
@@ -315,6 +345,7 @@ export function deploymentGate({
       if (
         !validDeploymentId(deployment?.id) ||
         deployment.sha !== revision ||
+        (topology === "blue-green" && deployment.task !== blueGreenTask) ||
         deployment.environment !== environment
       )
         throw new Error("GitHub did not confirm the deployment identity.");

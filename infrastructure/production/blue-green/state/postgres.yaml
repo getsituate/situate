@@ -1,0 +1,29 @@
+name: situate-backend
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    pull_policy: never
+    # Bypass the image's initdb path, including on an empty or damaged mount.
+    entrypoint: ["postgres", "-D", "/var/lib/postgresql/data"]
+    user: postgres
+    ports: ["127.0.0.1:15432:5432"]
+    networks: [database]
+    volumes:
+      - type: bind
+        source: /srv/situate-backend/postgres
+        target: /var/lib/postgresql/data
+        bind: { create_host_path: false }
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, situate, -d, situate]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    stop_grace_period: 60s
+    mem_limit: 768m
+    shm_size: 128m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  database:

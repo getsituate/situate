@@ -293,6 +293,90 @@ fn v1_reservation_expires_while_waiting_for_the_deployment_row() {
 }
 
 #[test]
+fn overlap_requires_a_compatible_pair_and_transfers_maintenance_on_exit() {
+    let db = TestDatabase::new();
+    let join = || Store::open_for_overlap(db.url(), [1; 32]);
+    assert!(matches!(join(), Err(Error::UninitializedStore)));
+    let exclusive = Store::open_for_service(db.url(), true).unwrap();
+    assert!(matches!(join(), Err(Error::StoreLocked)));
+    drop(exclusive);
+    let mut first = join().unwrap();
+    assert!(first.owns_maintenance().unwrap());
+    assert!(matches!(
+        Store::open_for_service(db.url(), false),
+        Err(Error::StoreLocked)
+    ));
+    assert!(matches!(
+        Store::open_for_service(db.url(), true),
+        Err(Error::StoreLocked)
+    ));
+    assert!(matches!(
+        Store::open_for_overlap(db.url(), [2; 32]),
+        Err(Error::IncompatibleStore)
+    ));
+    let mut pg = connect(db.url());
+    pg.batch_execute("UPDATE admission.contract SET version = 2")
+        .unwrap();
+    assert!(matches!(join(), Err(Error::IncompatibleStore)));
+    pg.batch_execute("UPDATE admission.contract SET version = 1")
+        .unwrap();
+    pg.batch_execute("UPDATE service_state SET account_bytes = account_bytes + 1")
+        .unwrap();
+    assert!(matches!(join(), Err(Error::IncompatibleStore)));
+    pg.batch_execute("UPDATE service_state SET account_bytes = account_bytes - 1")
+        .unwrap();
+    let mut second = join().unwrap();
+    assert!(!second.owns_maintenance().unwrap());
+    assert!(matches!(join(), Err(Error::StoreLocked)));
+    drop(first);
+    assert!(second.owns_maintenance().unwrap());
+    let mut replacement = join().unwrap();
+    assert!(!replacement.owns_maintenance().unwrap());
+    drop(second);
+    drop(replacement);
+    pg.batch_execute("ALTER TABLE admission.sources DROP COLUMN attempts")
+        .unwrap();
+    assert!(matches!(join(), Err(Error::IncompatibleStore)));
+    Store::open_for_service(db.url(), false).unwrap();
+}
+
+#[test]
+fn overlap_shares_source_recipient_and_global_rolling_limits() {
+    use situate_backend::RollingBudget;
+    let db = TestDatabase::new();
+    drop(Store::open(db.url(), true).unwrap());
+    let mut first = Store::open_for_overlap(db.url(), [1; 32]).unwrap();
+    let mut second = Store::open_for_overlap(db.url(), [1; 32]).unwrap();
+    let budget = RollingBudget {
+        kind: "staff_requests",
+        window: Duration::from_secs(3600),
+        total: 2,
+        per_source: 1,
+        per_recipient: 2,
+        cooldown: Duration::from_secs(60),
+    };
+    let spend = |store: &mut Store, source, recipient| {
+        store
+            .spend_rolling(
+                budget,
+                Some(std::net::Ipv4Addr::new(192, 0, 2, source).into()),
+                Some([recipient; 32]),
+            )
+            .unwrap()
+    };
+    assert_eq!(spend(&mut first, 1, 1), None);
+    assert!(matches!(spend(&mut second, 2, 1), Some(1..=60)));
+    assert!(spend(&mut second, 1, 2).unwrap() > 60);
+    assert_eq!(spend(&mut second, 2, 2), None);
+    assert!(spend(&mut first, 3, 3).unwrap() > 60);
+    connect(db.url())
+        .batch_execute("UPDATE admission.attempts SET expires = now()")
+        .unwrap();
+    first.expire_admission().unwrap();
+    assert_eq!(spend(&mut second, 1, 1), None);
+}
+
+#[test]
 fn competing_v1_reservations_share_a_receipt_and_cannot_overbook() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
@@ -305,7 +389,7 @@ fn competing_v1_reservations_share_a_receipt_and_cannot_overbook() {
                 .map(|op| {
                     let (url, barrier, creator) = (db.url(), &barrier, &creator);
                     scope.spawn(move || {
-                        let store = Store::open(url, false);
+                        let store = Store::open_for_overlap(url, [42; 32]);
                         barrier.wait();
                         store.unwrap().reserve_v1_copy(creator, account, op)
                     })

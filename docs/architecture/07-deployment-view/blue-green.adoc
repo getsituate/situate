@@ -1,0 +1,44 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../diagrams
+endif::[]
+
+[[blue-green-deployment]]
+=== Blue-green application delivery
+
+.Target placement during an application update
+image::{architecture-diagrams-root}/blue-green.svg["A stable load balancer routes public traffic to the current and candidate application hosts. Both read from the same private publication origin and use the same PostgreSQL store on a persistent state host."]
+
+<<adr-0043>> separates public traffic from ownership of the two protected volumes.
+Blue and green describe roles. Start with two prequalified application VMs and alternate their roles. Retire the old application stack, not its VM, so a return can use the same verified host keys. Both VMs incur charges while allocated. The <<immutable-production-host,volume handoff>> remains the legacy path until an operator migrates the deployment.
+The target addresses planned application changes, not loss of the database host.
+The link:{architecture-repository-root}/infrastructure/production/blue-green/README.md[blue-green operations guide] describes setup, activation and the evidence required before resuming publication.
+
+==== Migration order
+
+. Separate Nginx rules from image selection. Test the candidate against the installed image and both old and new site content. Reload without interrupting downloads and retain the prior configuration for recovery.
+. Rehearse restoration on an isolated network. Verify store identity, grants, publication heads, website and release digests, TLS and backup ownership. Keep the publication and database volumes separate on the state host. Route publishers to that host, not to the load balancer.
+. Qualify the pair of backend images against one database under <<adr-0044>>. Keep the old exclusive deployment isolated until the bridge version and its compatible successor have passed the overlap tests.
+. Establish the private application paths and verify the candidate through its intended ingress. Check source address handling, certificate trust, public route restrictions and private probes. Switch DNS to the stable ingress only during the approved migration. Keep the previous endpoint safe for clients with cached addresses.
+
+==== Promotion and recovery
+
+[cols="1,3",options="header"]
+|===
+|Boundary |Condition for proceeding
+|Before admission
+|Prove the revision, image digest, network, exact current target, data identity and publication digests. A failed candidate must not displace the serving host.
+|During overlap
+|Observe the candidate healthy behind the balancer before withdrawing the predecessor. Check both IPv4 and IPv6, including a download in progress and an authenticated exchange. A disconnected event stream must not block synchronization or retirement.
+|Before retirement
+|Confirm that no ordinary requests remain on the predecessor, that the candidate is the only healthy target and that public checks still pass. Keep the predecessor available for a verified return until these checks finish.
+|Uncertain result
+|Stop further changes. Compare the operation record with actual target membership, health and host identities. Never retry a write just because its response was lost.
+|Return to the predecessor
+|Verify the prior binary against the current database and publication state. Admit it and confirm health before withdrawing the candidate. Keep all newer writes, revocations and releases.
+|===
+
+Continuously exercise the public paths during an isolated rehearsal. Count failed requests, timeouts, truncated transfers and duplicate operations separately from expected SSE reconnects. A successful deployment job alone does not demonstrate uninterrupted service.

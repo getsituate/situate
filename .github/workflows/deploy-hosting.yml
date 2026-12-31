@@ -18,7 +18,7 @@ jobs:
     if: >-
       github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      vars.HOSTING_PRODUCTION_ENABLED == 'true'
+      vars.HOSTING_PRODUCTION_ENABLED == 'true' && vars.HOSTING_TOPOLOGY == ''
     runs-on: ubuntu-24.04
     environment: hosting-production
     permissions:

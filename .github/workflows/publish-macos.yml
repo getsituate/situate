@@ -15,6 +15,9 @@ on:
 permissions:
   contents: read
 
+env:
+  HOSTING_TOPOLOGY: ${{ vars.HOSTING_TOPOLOGY }}
+
 jobs:
   publish:
     concurrency:

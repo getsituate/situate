@@ -676,9 +676,9 @@ fn competing_member_publications_preserve_receipts_and_signed_material() {
     let barrier = Barrier::new(2);
     let url = db.url();
     let run = |entry| {
-        let mut store = Store::open(url, false).unwrap();
+        let store = Store::open_for_overlap(url, [42; 32]);
         barrier.wait();
-        store.publish_v1(&member, scope, entry).unwrap()
+        store.unwrap().publish_v1(&member, scope, entry).unwrap()
     };
     let outcomes = thread::scope(|threads| {
         let left = threads.spawn(|| run(&attempts[0].0));

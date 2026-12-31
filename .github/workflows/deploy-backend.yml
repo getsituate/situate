@@ -25,7 +25,7 @@ env:
 jobs:
   inventory:
     if: >-
-      inputs.operation != 'prepare-package' &&
+      inputs.operation != 'prepare-package' && vars.HOSTING_TOPOLOGY == '' &&
       github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.workflow_sha == github.sha &&
       github.run_attempt == 1 && vars.HOSTING_PRODUCTION_ENABLED == 'true' &&
@@ -92,10 +92,48 @@ jobs:
           BACKEND_VOLUME_ID: ${{ vars.BACKEND_VOLUME_ID }}
           BACKEND_SERVER_HASH: ${{ steps.plan.outputs.server }}
 
+  slots:
+    if: >-
+      (github.event_name == 'push' || inputs.operation == 'rollout') &&
+      github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.workflow_sha == github.sha &&
+      github.run_attempt == 1 && vars.HOSTING_PRODUCTION_ENABLED == 'true' &&
+      vars.HOSTING_TOPOLOGY == 'blue-green' && vars.BACKEND_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: hosting-production
+    permissions:
+      contents: read
+      deployments: read
+    outputs:
+      needed: ${{ steps.slots.outputs.needed }}
+      replace: ${{ steps.slots.outputs.replace }}
+      image: ${{ steps.slots.outputs.image }}
+      base: ${{ steps.slots.outputs.base }}
+      binding: ${{ steps.slots.outputs.binding }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/pipeline-bootstrap.py
+      - id: slots
+        run: node infrastructure/production/blue-green/deliver.mjs plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOSTING_TOPOLOGY: ${{ vars.HOSTING_TOPOLOGY }}
+          BLUE_GREEN_MIGRATION_REVISION: ${{ vars.BLUE_GREEN_MIGRATION_REVISION }}
+          BACKEND_VOLUME_ID: ${{ vars.BACKEND_VOLUME_ID }}
+          BLUE_GREEN_TARGET: ${{ secrets.BLUE_GREEN_TARGET }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+          HOSTING_OPERATOR_KEY: ${{ secrets.HOSTING_OPERATOR_KEY }}
+
   verify:
-    needs: plan
+    needs: [plan, slots]
     if: >-
       !cancelled() && (
+        (needs.slots.result == 'success' && needs.slots.outputs.replace == 'true') ||
         (needs.plan.result == 'success' && needs.plan.outputs.needed == 'true') ||
         (needs.plan.result == 'skipped' && github.event_name == 'workflow_dispatch' &&
          inputs.operation == 'prepare-package' && github.repository == 'getsituate/situate' &&
@@ -191,11 +229,11 @@ jobs:
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
       - name: Fetch the installed backend by digest
-        if: needs.plan.outputs.image != ''
+        if: needs.plan.outputs.image != '' || needs.slots.outputs.image != ''
         id: previous
         env:
           GH_TOKEN: ${{ github.token }}
-          PREVIOUS: ${{ needs.plan.outputs.image }}
+          PREVIOUS: ${{ needs.plan.outputs.image || needs.slots.outputs.image }}
         shell: bash
         run: |
           [[ "$PREVIOUS" == "$IMAGE@"* && "${PREVIOUS#*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -212,6 +250,7 @@ jobs:
         id: image
         env:
           PREVIOUS_ID: ${{ steps.previous.outputs.image_id }}
+          VERIFY_OVERLAP: ${{ needs.slots.outputs.replace }}
         shell: bash
         run: |
           tag="situate-backend-verified:$GITHUB_SHA"
@@ -374,6 +413,51 @@ jobs:
           name: backend-image-provenance-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/backend-image-provenance.json
           if-no-files-found: error
+
+  promote:
+    needs: [slots, verify, publish]
+    if: >-
+      !cancelled() && needs.slots.result == 'success' && needs.slots.outputs.needed == 'true' &&
+      ((needs.slots.outputs.replace == 'true' && needs.verify.result == 'success' && needs.publish.result == 'success') ||
+       (needs.slots.outputs.replace == 'false' && needs.verify.result == 'skipped' && needs.publish.result == 'skipped')) &&
+      github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.workflow_sha == github.sha &&
+      github.run_attempt == 1 && vars.HOSTING_PRODUCTION_ENABLED == 'true' &&
+      vars.HOSTING_TOPOLOGY == 'blue-green' && vars.BACKEND_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: hosting-production
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+      deployments: write
+    concurrency:
+      group: hosting-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/pipeline-bootstrap.py
+      - run: node infrastructure/production/blue-green/deliver.mjs promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOSTING_TOPOLOGY: ${{ vars.HOSTING_TOPOLOGY }}
+          BLUE_GREEN_MIGRATION_REVISION: ${{ vars.BLUE_GREEN_MIGRATION_REVISION }}
+          BACKEND_VOLUME_ID: ${{ vars.BACKEND_VOLUME_ID }}
+          BLUE_GREEN_TARGET: ${{ secrets.BLUE_GREEN_TARGET }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+          HOSTING_OPERATOR_KEY: ${{ secrets.HOSTING_OPERATOR_KEY }}
+          SELECTED_BINDING: ${{ needs.slots.outputs.binding }}
+          SELECTED_BASE: ${{ needs.slots.outputs.base }}
+          REPLACE_APP: ${{ needs.slots.outputs.replace }}
+          BACKEND_IMAGE: ${{ needs.publish.outputs.image_ref }}
+          BACKEND_RECEIPT_SHA256: ${{ needs.publish.outputs.receipt }}
+          BACKEND_IMAGE_ID: ${{ needs.verify.outputs.image_id }}
+          BACKEND_FORMAT: ${{ needs.verify.outputs.format }}
 
   deploy:
     needs: [inventory, plan, verify, publish]

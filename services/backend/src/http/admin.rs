@@ -74,8 +74,9 @@ pub(super) fn routes<M: MailDelivery + Send + 'static>(
         rights: &[Right::Reports, Right::Accounts],
     };
     let (admin, receiver) = Admin::new(staff, config.key);
+    let shared = account.overlap.then(|| account.clone());
     tokio::spawn(dispatch(account, config.mail, admin.auth.clone(), receiver));
-    secure(admin, config.portal.router, local_token)
+    secure_with(admin, config.portal.router, local_token, shared)
 }
 
 // Keep the receiver independent of request cancellation. Only budget reservation needs the writer.
@@ -124,10 +125,21 @@ async fn dispatch<M: Send + 'static>(
     }
 }
 
+#[cfg(test)]
 fn secure(admin: Admin, portal: Router, local_token: Option<Arc<str>>) -> Router {
+    secure_with::<()>(admin, portal, local_token, None)
+}
+
+fn secure_with<M: Send + 'static>(
+    admin: Admin,
+    portal: Router,
+    local_token: Option<Arc<str>>,
+    shared: Option<AccountState<M>>,
+) -> Router {
     Router::new()
-        .route("/api/code", post(code))
-        .route("/api/verify", post(verify))
+        .route("/api/code", post(code::<M>))
+        .route("/api/verify", post(verify::<M>))
+        .layer(Extension(shared))
         .route("/api/session", post(session))
         .route("/api/logout", post(logout))
         .with_state(admin.clone())
@@ -257,12 +269,33 @@ struct CodeRequest {
     email: String,
 }
 
-async fn code(
+async fn charge<M: Send + 'static>(
+    shared: AccountState<M>,
+    limits: situate_backend::RollingBudget,
+    ip: IpAddr,
+    recipient: Option<situate_backend::Digest>,
+) -> Result<(), Failure> {
+    let retry = blocking(shared, move |account| {
+        Ok(account.store.spend_rolling(limits, Some(ip), recipient)?)
+    })
+    .await
+    .map_err(|_| Failure::Unavailable)?;
+    match retry {
+        Some(seconds) => Err(Failure::Throttled(seconds)),
+        None => Ok(()),
+    }
+}
+
+async fn code<M: Send + 'static>(
+    Extension(shared): Extension<Option<AccountState<M>>>,
     State(admin): State<Admin>,
     Extension(ip): Extension<IpAddr>,
     body: Result<Json<CodeRequest>, JsonRejection>,
 ) -> Result<Json<EmailCodeResponse>, Failure> {
     let email = admin_address(&input(body)?.email).ok_or(Failure::Invalid)?;
+    if let Some(state) = shared {
+        charge(state, auth::REQUESTS, ip, Some(auth::recipient(&email))).await?;
+    }
     let delivery = admin.lock()?.request(ip, email)?;
     let challenge_id = delivery.id.clone();
     // Backpressure and relay failure must not reveal whether the address matched.
@@ -280,12 +313,17 @@ struct VerifyRequest {
     code: String,
 }
 
-async fn verify(
+async fn verify<M: Send + 'static>(
+    Extension(shared): Extension<Option<AccountState<M>>>,
     State(admin): State<Admin>,
     Extension(ip): Extension<IpAddr>,
     body: Result<Json<VerifyRequest>, JsonRejection>,
 ) -> Result<Response, Failure> {
     let request = input(body)?;
+    if let Some(state) = shared {
+        let recipient = admin.lock()?.guess_recipient(&request.challenge_id);
+        charge(state, auth::GUESSES, ip, recipient).await?;
+    }
     let token = admin.lock()?.verify(
         ip,
         &request.challenge_id,

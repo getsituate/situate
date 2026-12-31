@@ -15,6 +15,8 @@ include::07-deployment-view/synchronization-service.adoc[]
 
 include::07-deployment-view/delivery-and-operations.adoc[]
 
+include::07-deployment-view/blue-green.adoc[]
+
 include::07-deployment-view/release-workflow.adoc[]
 
 include::07-deployment-view/development-environment.adoc[]

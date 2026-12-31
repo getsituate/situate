@@ -59,7 +59,7 @@ Logs use route templates and bounded categories rather than raw paths, addresses
 
 After a publication commits, `GET /v1/sync/events` can wake other authorized devices through server-sent events (SSE). The client sends its bearer token in the authorization header, never in the URL. The stream carries no workspace IDs or content. Clients still use `POST /v1/sync/records` to check for changes and transfer data. If the stream is unavailable, the client polls instead.
 
-The [listener registry](src/events.rs) and [HTTP handler](src/http/events.rs) set these limits per backend process:
+The [listener registry](src/events.rs) and [HTTP handler](src/http/events.rs) set these limits per backend process by default. In [overlap mode](#replacing-a-hosted-instance), authentication attempts and replacement limits apply across both processes:
 
 | Resource                | Limit                                   |
 | ----------------------- | --------------------------------------- |
@@ -155,6 +155,14 @@ Terminate HTTPS at Caddy and keep the backend’s plain HTTP listener private. C
 Each source gets 60 attempts per 60-second window across sign-in, session and account deletion routes and verification requests for copy deletion and sync restart. The backend tracks up to 4,096 sources per window and returns HTTP 429 when the budget is exhausted. Ordinary record transfers, streams and probes do not spend this budget.
 
 After changing `allowed_emails`, stop the old process completely before starting the replacement. This closes existing streams. Removed addresses cannot use outstanding codes, creation tickets or existing sessions, including for records or stream reconnects. Removal does not delete accounts or revoke stored sessions; adding an address back can restore access through a still-valid session.
+
+### Replacing a hosted instance
+
+Without `SITUATE_SYNC_OVERLAP`, the service takes an exclusive PostgreSQL session lock. For a qualified pair of hosted images, set `SITUATE_SYNC_OVERLAP=v1` on **both** instances. Stop any exclusive instance first. Do not pass `--initialize`. Both instances need the same initialized database, code key, normalized email policy and staff mailbox setting. Each needs its own trusted ingress peer. Use a session-preserving database connection and an authenticated, encrypted tunnel between hosts.
+
+The first instance needs permission to create the separate `admission` schema. The service checks the store and diagnostics formats before joining. A third process, a different overlap version or incompatible settings prevent startup. PostgreSQL serializes writes and elects one cleanup worker. Unlogged tables share source, staff and listener attempt limits using keyed tags instead of raw addresses. A PostgreSQL crash can clear these temporary counters. Staff challenges, staff sessions and event streams stay local; staff may need to sign in again after a switch.
+
+Remove the retiring host from new traffic. In overlap mode on Linux, `SIGUSR1` closes event streams while the backend still accepts requests from draining proxies. Use it only with a qualified overlap image. Once the proxies have exited, send the backend `SIGTERM`. It stops accepting connections, closes any remaining event streams and waits for ordinary requests and running workers. Wait for successful process exit before retiring the host. A timeout or forced stop does not confirm whether a pending write committed.
 
 ### Support portal
 

@@ -15,7 +15,7 @@ const websiteDeliveryCommands = [
   "node website/site.mjs --build",
   "python3 tools/pipeline-container.py website prepared website/dist",
   "node tools/wait-for-hosting.mjs --check",
-  'python3 infrastructure/production/immutable/website_content.py deploy website/dist "$WEBSITE_SOURCE_REVISION"',
+  'python3 infrastructure/production/publish_website.py deploy website/dist "$WEBSITE_SOURCE_REVISION"',
 ];
 
 test("all npm projects inherit the root Volta pins", () => {
@@ -293,6 +293,10 @@ function checkWorkflowBootstrap(name, workflow) {
                   /^node tools\/qualification-launch-check\.mjs$/,
                 "verify-hosting.yml: offline":
                   /^node tools\/hosting-checks\.mjs$/,
+                "deploy-backend.yml: slots":
+                  /^node infrastructure\/production\/blue-green\/deliver\.mjs plan$/,
+                "deploy-backend.yml: promote":
+                  /^node infrastructure\/production\/blue-green\/deliver\.mjs promote$/,
                 "deploy-backend.yml: inventory":
                   /^node (?:tools\/wait-for-hosting\.mjs|infrastructure\/backend\/verify-target\.mjs --inventory)$/,
                 "deploy-backend.yml: plan":

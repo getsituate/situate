@@ -6,7 +6,7 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 use situate_backend::{
-    Digest,
+    Digest, RollingBudget,
     account::{AdminCode, Secret},
 };
 use tokio::time::Instant;
@@ -15,6 +15,26 @@ use super::Failure;
 
 pub(super) const SESSION_SECONDS: u64 = 30 * 60;
 pub(super) const MAX_REQUESTS: usize = 256;
+pub(super) const REQUESTS: RollingBudget = RollingBudget {
+    kind: "staff_requests",
+    window: AdminCode::WINDOW,
+    total: MAX_REQUESTS,
+    per_source: 20,
+    per_recipient: AdminCode::ADDRESS_LIMIT,
+    cooldown: AdminCode::COOLDOWN,
+};
+pub(super) const GUESSES: RollingBudget = RollingBudget {
+    kind: "staff_guesses",
+    window: AdminCode::LIFETIME,
+    total: 300,
+    per_source: 30,
+    per_recipient: 15,
+    cooldown: Duration::ZERO,
+};
+
+pub(super) fn recipient(email: &str) -> Digest {
+    Sha256::digest(email.as_bytes()).into()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Right {
@@ -60,14 +80,8 @@ impl Auth {
         Self {
             staff,
             key,
-            requests: Budget::new(
-                AdminCode::WINDOW,
-                MAX_REQUESTS,
-                20,
-                AdminCode::ADDRESS_LIMIT,
-                AdminCode::COOLDOWN,
-            ),
-            guesses: Budget::new(AdminCode::LIFETIME, 300, 30, 15, Duration::ZERO),
+            requests: Budget::new(REQUESTS),
+            guesses: Budget::new(GUESSES),
             challenges: HashMap::new(),
             session: None,
         }
@@ -75,7 +89,7 @@ impl Auth {
 
     pub fn request(&mut self, source: IpAddr, email: String) -> Result<Delivery, Failure> {
         let now = Instant::now();
-        let recipient = Sha256::digest(email.as_bytes()).into();
+        let recipient = recipient(&email);
         self.requests.spend(now, source, Some(recipient))?;
         let (code, secret) =
             AdminCode::issue(&self.key, &email).map_err(|_| Failure::Unavailable)?;
@@ -121,6 +135,13 @@ impl Auth {
                 challenge.delivered = key == id;
             }
         }
+    }
+
+    pub fn guess_recipient(&self, id: &str) -> Option<Digest> {
+        self.challenges
+            .get(id)
+            .filter(|c| c.expires > Instant::now())
+            .map(|c| c.recipient)
     }
 
     pub fn verify(
@@ -202,28 +223,14 @@ struct Attempt {
 // The global limit also bounds memory, even with a different source and address on every request.
 struct Budget {
     attempts: VecDeque<Attempt>,
-    window: Duration,
-    total: usize,
-    per_source: usize,
-    per_recipient: usize,
-    cooldown: Duration,
+    limits: RollingBudget,
 }
 
 impl Budget {
-    fn new(
-        window: Duration,
-        total: usize,
-        per_source: usize,
-        per_recipient: usize,
-        cooldown: Duration,
-    ) -> Self {
+    fn new(limits: RollingBudget) -> Self {
         Self {
             attempts: VecDeque::new(),
-            window,
-            total,
-            per_source,
-            per_recipient,
-            cooldown,
+            limits,
         }
     }
 
@@ -233,32 +240,33 @@ impl Budget {
         source: IpAddr,
         recipient: Option<Digest>,
     ) -> Result<(), Failure> {
+        let limits = self.limits;
         while self
             .attempts
             .front()
-            .is_some_and(|a| a.at + self.window <= now)
+            .is_some_and(|a| a.at + limits.window <= now)
         {
             self.attempts.pop_front();
         }
         let mut next = now;
-        if self.attempts.len() >= self.total {
-            next = self.attempts[0].at + self.window;
+        if self.attempts.len() >= limits.total {
+            next = self.attempts[0].at + limits.window;
         }
         let latest = self.attempts.iter().rev();
         if let Some(a) = latest
             .clone()
             .filter(|a| a.source == source)
-            .nth(self.per_source - 1)
+            .nth(limits.per_source - 1)
         {
-            next = next.max(a.at + self.window);
+            next = next.max(a.at + limits.window);
         }
         if recipient.is_some() {
             let mut same = latest.filter(|a| a.recipient == recipient);
             if let Some(a) = same.clone().next() {
-                next = next.max(a.at + self.cooldown);
+                next = next.max(a.at + limits.cooldown);
             }
-            if let Some(a) = same.nth(self.per_recipient - 1) {
-                next = next.max(a.at + self.window);
+            if let Some(a) = same.nth(limits.per_recipient - 1) {
+                next = next.max(a.at + limits.window);
             }
         }
         if next > now {

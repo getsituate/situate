@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-stream-recovery",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Adds regression coverage for synchronization while the event stream is disconnected."
+}

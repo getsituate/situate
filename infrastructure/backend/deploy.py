@@ -165,6 +165,15 @@ def deploy(env, status):
     if env.get("BACKEND_POSTHOG_ENABLED") == "true":
         token = env.get("SITUATE_POSTHOG_TOKEN")
         pf.require(pf.matches(token, pf.POSTHOG_TOKEN), "Expected a public PostHog project token.")
+    review, receipt, manifest = verified_image(env)
+    authenticate(env)
+    send(dict(action=action, review=review, target=status["target"], expected=status, posthog_token=token,
+              revision=env["GITHUB_SHA"], receipt=base64.b64encode(receipt).decode(),
+              manifest=base64.b64encode(manifest).decode()),
+         env["BACKEND_HOST_CA"].strip(), env["BACKEND_DEPLOY_KEY"])
+
+
+def verified_image(env):
     review, receipt = evidence(env)
     with tempfile.TemporaryDirectory() as directory:
         auth = base64.b64encode(f"{env['GITHUB_ACTOR']}:{env['GH_TOKEN']}".encode()).decode()
@@ -173,11 +182,7 @@ def deploy(env, status):
                            docker_config=directory)
     image_id = pf.publication_matches_review(receipt, manifest, review)
     pf.require(image_id == review["qualification"]["image_id"], "Unexpected qualification image.")
-    authenticate(env)
-    send(dict(action=action, review=review, target=status["target"], expected=status, posthog_token=token,
-              revision=env["GITHUB_SHA"], receipt=base64.b64encode(receipt).decode(),
-              manifest=base64.b64encode(manifest).decode()),
-         env["BACKEND_HOST_CA"].strip(), env["BACKEND_DEPLOY_KEY"])
+    return review, receipt, manifest
 
 
 def main(args, env):

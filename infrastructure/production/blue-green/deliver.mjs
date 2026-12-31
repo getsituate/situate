@@ -1,0 +1,172 @@
+import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { deploymentGate } from "../hosting-deployment.mjs";
+import { blueGreenDigest, revisionPattern } from "../hosting-inputs.mjs";
+
+const repo = "getsituate/situate";
+
+function verify(env, git) {
+  const sha = env.GITHUB_SHA;
+  if (
+    env.GITHUB_ACTIONS !== "true" ||
+    env.GITHUB_REPOSITORY !== repo ||
+    env.GITHUB_REF !== "refs/heads/main" ||
+    env.GITHUB_REF_PROTECTED !== "true" ||
+    env.GITHUB_WORKFLOW_REF !==
+      `${repo}/.github/workflows/deploy-backend.yml@refs/heads/main` ||
+    env.GITHUB_WORKFLOW_SHA !== sha ||
+    env.GITHUB_SERVER_URL !== "https://github.com" ||
+    env.GITHUB_RUN_ATTEMPT !== "1" ||
+    !["push", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME) ||
+    env.HOSTING_TOPOLOGY !== "blue-green" ||
+    env.BACKEND_ACTION !== "rollout" ||
+    !revisionPattern.test(sha ?? "") ||
+    git(["rev-parse", "HEAD"]) !== sha ||
+    git([
+      "ls-remote",
+      `https://github.com/${repo}.git`,
+      "refs/heads/main",
+    ]).split(/\s+/)[0] !== sha
+  )
+    throw new Error(
+      "Blue-green delivery requires the latest protected main revision.",
+    );
+}
+
+export function selection(env, record, digest = blueGreenDigest) {
+  const revision = env.GITHUB_SHA;
+  if (record.ready) return { needed: false };
+  if (!record.previous && env.BLUE_GREEN_MIGRATION_REVISION !== revision)
+    throw new Error(
+      "The first blue-green deployment requires an approved migration revision.",
+    );
+  const replace =
+    !record.previous ||
+    digest(record.previous, undefined, true) !==
+      digest(revision, undefined, true);
+  return { needed: true, replace, base: record.previous ?? "migration" };
+}
+
+function run(action, env) {
+  const common = [
+    "PATH",
+    "HOME",
+    "HOSTING_TOPOLOGY",
+    "BACKEND_ACTION",
+    "HCLOUD_TOKEN",
+    "BLUE_GREEN_TARGET",
+    "HOSTING_OPERATOR_KEY",
+    "BACKEND_VOLUME_ID",
+  ];
+  const promote = [
+    "GH_TOKEN",
+    "GITHUB_ACTOR",
+    "GITHUB_SHA",
+    "GITHUB_RUN_ID",
+    "BACKEND_IMAGE",
+    "BACKEND_RECEIPT_SHA256",
+    "BACKEND_FORMAT",
+    "BACKEND_IMAGE_ID",
+    "SELECTED_BINDING",
+    "REPLACE_APP",
+    "RELOAD_ORIGIN",
+  ];
+  return execFileSync(
+    "python3",
+    ["-B", fileURLToPath(new URL("delivery.py", import.meta.url)), action],
+    {
+      env: Object.fromEntries(
+        [...common, ...(action === "promote" ? promote : [])].map((k) => [
+          k,
+          env[k],
+        ]),
+      ),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+      timeout: action === "plan" ? 600_000 : 3000_000,
+    },
+  );
+}
+
+export async function deliver(
+  action,
+  env,
+  {
+    git = (args) =>
+      execFileSync("/usr/bin/git", args, {
+        encoding: "utf8",
+        timeout: 30000,
+        env: { PATH: "/usr/bin:/bin", GIT_TERMINAL_PROMPT: "0" },
+      }).trim(),
+    gate = deploymentGate({
+      token: env.GH_TOKEN,
+      revision: env.GITHUB_SHA,
+      runId: env.GITHUB_RUN_ID,
+      topology: env.HOSTING_TOPOLOGY,
+    }),
+    execute = run,
+    digest,
+    output = (line) => appendFileSync(env.GITHUB_OUTPUT, line + "\n"),
+  } = {},
+) {
+  verify(env, git);
+  const plan = selection(env, await gate.check(), digest);
+  if (action === "plan") {
+    output(`needed=${plan.needed}`);
+    if (!plan.needed) return;
+    const { image, binding } = JSON.parse(execute("plan", env));
+    if (
+      !/^ghcr\.io\/getsituate\/situate-backend@sha256:[0-9a-f]{64}$/.test(
+        image,
+      ) ||
+      !/^[0-9a-f]{64}$/.test(binding)
+    )
+      throw new Error("Invalid serving image or binding.");
+    output(`replace=${plan.replace}`);
+    output(`image=${image}`);
+    output(`binding=${binding}`);
+    output(`base=${plan.base}`);
+    return;
+  }
+  if (
+    action !== "promote" ||
+    !plan.needed ||
+    env.SELECTED_BASE !== plan.base ||
+    env.REPLACE_APP !== String(plan.replace) ||
+    !/^[0-9a-f]{64}$/.test(env.SELECTED_BINDING ?? "")
+  )
+    throw new Error(
+      "Deployment selection changed. Inspect the active deployment.",
+    );
+  const reload =
+    plan.base === "migration" ||
+    !plan.replace ||
+    git([
+      "diff",
+      "--name-only",
+      plan.base,
+      env.GITHUB_SHA,
+      "--",
+      "infrastructure/production/docker/nginx.conf",
+    ]) !== "";
+  await gate.begin();
+  execute("promote", { ...env, RELOAD_ORIGIN: String(reload) });
+  await gate.succeed();
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  try {
+    await deliver(process.argv[2], process.env);
+  } catch (error) {
+    console.error(
+      error.status === undefined
+        ? error.message
+        : "Blue-green operation failed. Reconcile the hosts and load balancer before retrying.",
+    );
+    process.exitCode = 1;
+  }
+}

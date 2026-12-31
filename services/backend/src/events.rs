@@ -7,7 +7,7 @@ use std::{
 use situate_sync_protocol::VerifiedLog;
 use tokio::sync::watch;
 
-use crate::{Result, Session, Store, read_digest};
+use crate::{Result, RollingBudget, Session, Store, read_digest};
 
 const CAPACITY: usize = 128;
 const MAX_REPLACEMENTS: usize = 4;
@@ -103,18 +103,44 @@ impl Registry {
 }
 
 impl Store {
-    /// Register on the service writer so authentication cannot race session replacement.
+    fn listener_budget(&mut self, kind: &'static str, total: usize) -> Result<bool> {
+        let budget = RollingBudget {
+            kind,
+            total,
+            window: RETRY_DELAY,
+            per_source: total,
+            per_recipient: total,
+            cooldown: Duration::ZERO,
+        };
+        Ok(self.spend_rolling(budget, None, None)?.is_none())
+    }
+
+    /// Register on the service writer after authenticating the current session.
     pub fn listen(&mut self, bearer: &str) -> Result<Option<Subscription>> {
         // Also bound authentication work when clients disconnect before each retry.
-        if !admit(
-            &mut self.events.attempts,
-            CAPACITY + MAX_REPLACEMENTS,
-            Instant::now(),
-        ) {
+        let limit = CAPACITY + MAX_REPLACEMENTS;
+        let admitted = if self.overlaps() {
+            self.listener_budget("listener_attempts", limit)?
+        } else {
+            admit(&mut self.events.attempts, limit, Instant::now())
+        };
+        if !admitted {
             tracing::info!(event = "sync_listener_attempts_limited");
             return Ok(None);
         }
         let session = self.authenticate(bearer)?;
+        if self.overlaps() {
+            let replacing = {
+                let queue = self.events.queue.lock().unwrap();
+                queue.len() == CAPACITY
+                    || queue.iter().any(|(old, _)| {
+                        old.account == session.account && old.device == session.device
+                    })
+            };
+            if replacing && !self.listener_budget("listener_replacements", MAX_REPLACEMENTS)? {
+                return Ok(None);
+            }
+        }
         Ok(self.events.register(session, Instant::now()))
     }
 

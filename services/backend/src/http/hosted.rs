@@ -82,6 +82,19 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn policy(&self, key: &[u8; 32]) -> [u8; 32] {
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).expect("fixed key");
+        mac.update(b"situate-sync/overlap/v1\0");
+        let allowed = self.allowed_emails.as_ref().map(|emails| {
+            let mut list = emails.iter().collect::<Vec<_>>();
+            list.sort_unstable();
+            list
+        });
+        mac.update(&serde_json::to_vec(&(allowed, &self.admin_email)).expect("email strings"));
+        mac.finalize().into_bytes().into()
+    }
+
     pub(super) fn load(path: &Path) -> Result<Self, &'static str> {
         const ERROR: &str = "invalid SITUATE_SYNC_HOSTED_FILE";
         const MAX_BYTES: u64 = 64 * 1024;
@@ -178,13 +191,23 @@ impl Ingress {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn protect(self, router: Router) -> Router {
-        router.layer(middleware::from_fn_with_state(self, check))
+        self.protect_with::<()>(router, None)
+    }
+
+    pub(super) fn protect_with<M: Send + 'static>(
+        self,
+        router: Router,
+        shared: Option<super::AccountState<M>>,
+    ) -> Router {
+        router.layer(middleware::from_fn_with_state((self, shared), check::<M>))
     }
 }
 
 #[derive(Clone)]
 pub(super) struct Source {
+    kind: &'static str,
     budget: Arc<Mutex<IngressAdmission>>,
     peer: SocketAddr,
     pub(super) ip: IpAddr,
@@ -197,7 +220,20 @@ impl Source {
             .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))
     }
 
-    pub(super) fn spend(&self) -> HttpResult<()> {
+    pub(super) fn spend(&self, store: &mut situate_backend::Store) -> HttpResult<()> {
+        if !store.overlaps() {
+            return self.spend_local();
+        }
+        let admission = self.admission()?.clone();
+        match admission.admit_shared(store, self.kind, self.peer, self.ip) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(HttpError(StatusCode::TOO_MANY_REQUESTS)),
+            Err(situate_backend::Error::Denied) => Err(HttpError(StatusCode::FORBIDDEN)),
+            Err(_) => Err(HttpError(StatusCode::SERVICE_UNAVAILABLE)),
+        }
+    }
+
+    fn spend_local(&self) -> HttpResult<()> {
         self.admission()?
             .admit(Some(self.peer), Some(self.ip))
             .map_err(|error| {
@@ -214,8 +250,8 @@ pub(super) fn single_header(headers: &axum::http::HeaderMap, name: &str, expecte
     values.next().is_some_and(|value| value == expected) && values.next().is_none()
 }
 
-async fn check(
-    State(ingress): State<Ingress>,
+async fn check<M: Send + 'static>(
+    State((ingress, shared)): State<(Ingress, Option<super::AccountState<M>>)>,
     mut request: Request,
     next: Next,
 ) -> HttpResult<Response> {
@@ -256,22 +292,33 @@ async fn check(
     {
         return Err(HttpError(StatusCode::NOT_FOUND));
     }
+    let (kind, budget) = if path == super::REPORT_PATH {
+        ("reports", ingress.reports)
+    } else {
+        ("accounts", ingress.accounts)
+    };
     let source = Source {
-        budget: if path == super::REPORT_PATH {
-            ingress.reports
-        } else {
-            ingress.accounts
-        },
+        kind,
+        budget,
         peer,
         ip: ip.ok_or(forbidden)?.to_canonical(),
     };
+    source
+        .admission()?
+        .verify_source(Some(peer), Some(source.ip))
+        .map_err(|_| HttpError(StatusCode::FORBIDDEN))?;
     if path.starts_with("/v1/account/") {
-        source.spend()?;
+        if let Some(state) = shared {
+            tokio::time::timeout(
+                super::REQUEST_TIMEOUT,
+                super::blocking(state, move |account| source.spend(&mut account.store)),
+            )
+            .await
+            .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))??;
+        } else {
+            source.spend_local()?;
+        }
     } else {
-        source
-            .admission()?
-            .verify_source(Some(peer), Some(source.ip))
-            .map_err(|_| HttpError(StatusCode::FORBIDDEN))?;
         if admin_route {
             request.extensions_mut().insert(source.ip);
         }

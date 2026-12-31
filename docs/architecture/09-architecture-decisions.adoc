@@ -43,7 +43,7 @@
 |Accepted; CI validates declarations and release assembly collects them.
 |link:09-architecture-decisions/ADR-0019-replace-production-hosts-from-versioned-images.adoc[ADR-0019]
 |Replace the production VM from versioned images while keeping website deployments and app publication independent.
-|Accepted; recovery revised by ADR-0020 and provider ownership revised by ADR-0027
+|Accepted; recovery revised by ADR-0020 and provider ownership revised by ADR-0027. Volume and traffic handoff replaced by <<adr-0043>> after migration.
 |link:09-architecture-decisions/ADR-0020-stop-failed-hosting-deployments.adoc[ADR-0020]
 |GitHub-hosted production deployments stop on failure and block further runs until operator recovery.
 |Accepted; recovery boundary refined by ADR-0023
@@ -67,7 +67,7 @@
 |Accepted; AES writes and desktop migration implemented; native qualification remains
 |link:09-architecture-decisions/ADR-0027-discover-production-hosting-in-hetzner.adoc[ADR-0027]
 |Discover production resources in Hetzner and automatically delete the predecessor after public verification.
-|Accepted
+|Accepted. Target selection and retirement amended by <<adr-0043>> for blue-green delivery.
 |link:09-architecture-decisions/ADR-0028-bound-live-plugin-resources.adoc[ADR-0028]
 |Bound live buffers, handles and outstanding requests instead of limiting total plugin work.
 |Accepted
@@ -82,7 +82,7 @@
 |Accepted; plugin history refined by <<adr-0042>>. See <<encrypted-git-synchronization,transition from the pilot>>.
 |link:09-architecture-decisions/ADR-0032-host-rust-synchronization-service-on-hetzner.adoc[ADR-0032]
 |Package the official Rust synchronization service as a Docker image and run it independently of the website and direct releases in the existing EU Hetzner environment.
-|Accepted; backup policy replaced by <<adr-0037>>
+|Accepted; backup policy replaced by <<adr-0037>>. Temporary overlap governed by <<adr-0044>>.
 |link:09-architecture-decisions/ADR-0033-use-hpke-for-sync-device-grants.adoc[ADR-0033]
 |Use authenticated HPKE for workspace device grants and separate workspace recovery wrapping.
 |<<authorizing-a-synchronization-device,Device authorization>>
@@ -91,7 +91,7 @@
 |Accepted; <<workspace-migrations,Workspace migrations>>
 |link:09-architecture-decisions/ADR-0035-wake-sync-with-server-sent-events.adoc[ADR-0035]
 |Wake open workspaces through one server-sent events stream per device session and retain periodic checks.
-|Accepted; <<synchronization-service-deployment,Deployment and state>>
+|Accepted; <<synchronization-service-deployment,Deployment and state>>. See <<adr-0044>> for transient overlap.
 |link:09-architecture-decisions/ADR-0036-support-transactional-email-clients.adoc[ADR-0036]
 |Support transactional email across mail clients with three tiers and a plain text alternative.
 |Accepted; <<synchronization-service-deployment,Deployment and state>>
@@ -100,19 +100,25 @@
 |Accepted; amends <<adr-0032>>
 |link:09-architecture-decisions/ADR-0038-isolate-the-internal-backend-on-the-hosting-vm.adoc[ADR-0038]
 |Run the private backend on the hosting VM and transfer its protected volume with the publication volume.
-|Accepted; extends <<adr-0027>>. Access amended by <<adr-0039>>.
+|Accepted; extends <<adr-0027>>. Access amended by <<adr-0039>>. Placement and admission amended by <<adr-0043>> and <<adr-0044>> after migration.
 |link:09-architecture-decisions/ADR-0039-publish-the-sync-api-through-caddy.adoc[ADR-0039]
 |Serve the synchronization API over public HTTPS without exposing the application or database ports.
-|Accepted; amends <<adr-0038>>. Public routes amended by <<adr-0041>>.
+|Accepted; amends <<adr-0038>>. Public routes amended by <<adr-0041>>. Update admission amended by <<adr-0044>> for blue-green delivery.
 |link:09-architecture-decisions/ADR-0040-resume-the-serving-host-after-reboot.adoc[ADR-0040]
 |Resume hosting on the same VM and volumes after a reboot.
-|Accepted; extends <<adr-0027>> and <<adr-0038>>.
+|Accepted; extends <<adr-0027>> and <<adr-0038>>. Restart authority amended by <<adr-0043>> after migration.
 |link:09-architecture-decisions/ADR-0041-isolate-the-support-portal.adoc[ADR-0041]
 |Serve a read-only support portal on a separate HTTPS origin with its own staff sessions.
 |Accepted; amends <<adr-0039>>.
 |link:09-architecture-decisions/ADR-0042-use-workspace-git-for-plugins.adoc[ADR-0042]
 |Use workspace Git for plugin history and reconciliation.
 |Accepted; refines <<adr-0031>> and <<adr-0034>>.
+|link:09-architecture-decisions/ADR-0043-route-traffic-between-application-hosts.adoc[ADR-0043]
+|Route traffic between replaceable application hosts while retaining one publication origin and database.
+|Accepted for the <<blue-green-deployment,target topology>>.
+|link:09-architecture-decisions/ADR-0044-overlap-compatible-backends.adoc[ADR-0044]
+|Overlap compatible backends and let clients recover interrupted streams.
+|Accepted for blue-green delivery.
 |===
 
 :architecture-repository-root: ../..
@@ -191,6 +197,10 @@ include::09-architecture-decisions/ADR-0040-resume-the-serving-host-after-reboot
 include::09-architecture-decisions/ADR-0041-isolate-the-support-portal.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0042-use-workspace-git-for-plugins.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0043-route-traffic-between-application-hosts.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0044-overlap-compatible-backends.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

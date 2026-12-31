@@ -48,6 +48,7 @@ export async function main(
       "The checkout does not match the hosting readiness revision.",
     );
   const input = { token: env.GH_TOKEN, revision };
+  if (env.HOSTING_TOPOLOGY) input.topology = env.HOSTING_TOPOLOGY;
   if (!mode || mode === "--release") {
     return waitForHosting(input, {
       observe,
@@ -111,7 +112,7 @@ async function waitForHosting(input, { observe, producer, wait, verifyMain }) {
               reason = final.reason;
             } else {
               throw new HostingProducerFailed(
-                `Deploy hosting run ${run.runId} (attempt ${run.attempt}) concluded ${run.conclusion} without a verified deployment for this revision. Inspect the run before retrying delivery.`,
+                `Hosting producer run ${run.runId} (attempt ${run.attempt}) concluded ${run.conclusion} without a verified deployment for this revision. Inspect the run before retrying delivery.`,
               );
             }
           }

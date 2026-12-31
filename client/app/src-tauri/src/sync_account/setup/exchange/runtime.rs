@@ -44,6 +44,8 @@ mod account;
 pub(crate) mod close;
 pub(crate) mod conflict;
 mod diagnostics;
+#[cfg(test)]
+mod stream_recovery;
 pub(in crate::sync_account) use account::read as saved_account_locator;
 pub(crate) use account::remember_account;
 use conflict::Offer;

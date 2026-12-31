@@ -2,6 +2,8 @@
 
 [Deploy backend](../../.github/workflows/deploy-backend.yml) builds, tests and installs the backend on the existing hosting VM when its image inputs change on protected `main`. The public sync API uses `https://sync.getsituate.com`. Once the route opens, anyone can request a sign-in code, even when released apps do not offer synchronization. Use synthetic workspaces for qualification.
 
+For installations behind a load balancer, use the [blue-green operations guide](../production/blue-green/README.md). The single-host bootstrap, recovery and rollout commands below must not run on the state host.
+
 ## Create the public package before the first installation
 
 GitHub creates container packages as private. If `ghcr.io/getsituate/situate-backend` does not exist, create it before attaching storage so the host can pull it without registry credentials.

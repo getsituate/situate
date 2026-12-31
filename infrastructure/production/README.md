@@ -8,7 +8,7 @@ The registrar, DNS zone, firewall, publisher public key and publication volume a
 
 ## DNS records
 
-The hosting workflow updates only the A and AAAA records at `getsituate.com` when it replaces the server. Hetzner maintains NS and SOA. Manage the following records manually in the Hetzner zone for `getsituate.com`. Names are relative to the zone; `@` denotes the zone itself.
+The single-host workflow updates only the A and AAAA records at `getsituate.com` when it replaces the server. After [blue-green migration](blue-green/README.md), the apex points to the load balancer and `state.getsituate.com` identifies the publication host for SSH. Application rollouts change neither record. Hetzner maintains NS and SOA. Manage the following records manually in the Hetzner zone for `getsituate.com`. Names are relative to the zone; `@` denotes the zone itself.
 
 | Name                  | Type  | Target or purpose                                               | TTL (seconds) |
 | --------------------- | ----- | --------------------------------------------------------------- | ------------: |
@@ -29,16 +29,17 @@ After restoring an alias, query the authoritative nameservers and confirm that t
 
 ## Production services and traffic activation
 
-- [Host replacement and recovery](immutable/README.md#github-actions) use the existing protected GitHub environment and the Hetzner API.
+- Use [host replacement and recovery](immutable/README.md#github-actions) for single-host installations only.
+- After migration, use [blue-green delivery and recovery](blue-green/README.md) to change targets or reload the publication origin.
 - [Website publication](immutable/README.md#enable-automatic-website-publication) updates the static site without changing the app feed or replacing the host.
 - [App publication](../releases/README.md) manages signed downloads and feed metadata independently.
 
 ## Verification
 
-Run the offline hosting checks from the repository root:
+Run the hosting checks from the repository root with Docker, Compose and the [pinned test images](blue-green/README.md#local-verification) available:
 
 ```sh
-node tools/hosting-checks.mjs
+node tools/run-coordinated.mjs -- node tools/hosting-checks.mjs
 ```
 
 These checks do not contact Hetzner or qualify a production deployment.

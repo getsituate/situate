@@ -46,16 +46,22 @@ async fn events<M: Send + 'static>(
     let Ok(slot) = handshakes.try_acquire_owned() else {
         return Ok(deferred());
     };
+    let mut drain = state.drain.subscribe();
     let listener = blocking(state, move |account| {
         let _slot = slot;
         account.store.listen(&bearer).map_err(auth_error)
     })
     .await?;
     Ok(match listener {
-        Some(listener) => response(stream::unfold(listener, |mut listener| async move {
-            let hint = listener.next().await?;
-            Some((hint, listener))
-        })),
+        Some(listener) => response(
+            stream::unfold(listener, |mut listener| async move {
+                let hint = listener.next().await?;
+                Some((hint, listener))
+            })
+            .take_until(async move {
+                let _ = drain.wait_for(|done| *done).await;
+            }),
+        ),
         None => deferred(),
     })
 }

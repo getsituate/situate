@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 const hosting = "infrastructure/production";
 const immutable = `${hosting}/immutable`;
@@ -7,6 +8,7 @@ const scripts = ["bake", "state", "verify-boot", "website-ssh"].map(
 );
 const tests = [
   "infrastructure/backend/verify-target.test.mjs",
+  `${hosting}/blue-green/deliver.test.mjs`,
   ...["continuous-rollout", "hosting-deployment"].map(
     (name) => `${hosting}/${name}.test.mjs`,
   ),
@@ -14,9 +16,31 @@ const tests = [
     (name) => `${immutable}/${name}.test.mjs`,
   ),
 ];
+const blueGreen = `${hosting}/blue-green`;
+const images = ["compose", "postgres"].flatMap((name) =>
+  [
+    ...readFileSync(`${blueGreen}/state/${name}.yaml`, "utf8").matchAll(
+      /^ {4}image: ((?:nginx|caddy|postgres:17-alpine)@sha256:[0-9a-f]{64})$/gm,
+    ),
+  ].map((match) => match[1]),
+);
+if (images.length !== 3) throw new Error("Missing pinned hosting test images.");
 const commands = [
   [process.execPath, "--test", ...tests],
-  ["python3", "-B", "-m", "unittest", "discover", "-s", immutable],
+  ...(process.env.GITHUB_ACTIONS === "true"
+    ? images.map((image) => ["docker", "pull", image])
+    : []),
+  ...[immutable, blueGreen, `${blueGreen}/app`, `${blueGreen}/state`].map(
+    (directory) => [
+      "python3",
+      "-B",
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      directory,
+    ],
+  ),
   [
     "docker",
     "compose",
