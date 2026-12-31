@@ -221,18 +221,25 @@ fn due(catalog: &Catalog, now: u64) -> bool {
 }
 
 pub(super) fn attach(connection: &mut Connection, observed: Catalog) -> Result<(), String> {
-    let mut next = if observed.source == Source::Unknown {
-        connection.catalog.clone().unwrap_or(observed)
-    } else {
-        observed
+    let checked = Some(unix_seconds());
+    let fits = |connection: &Connection| -> Result<bool, String> {
+        Ok(serde_json::to_vec(connection).map_err(|_| KEY_ERROR)?.len()
+            <= situate_core::ai_storage::connections::CONNECTION_BYTES)
     };
-    next.checked_at = Some(unix_seconds());
-    let previous = connection.catalog.replace(next);
-    if serde_json::to_vec(&connection)
-        .map_err(|_| KEY_ERROR)?
-        .len()
-        > situate_core::ai_storage::connections::CONNECTION_BYTES
-    {
+    if observed.source != Source::Unknown {
+        let previous = connection.catalog.replace(Catalog {
+            checked_at: checked,
+            ..observed
+        });
+        if fits(connection)? {
+            return Ok(());
+        }
+        connection.catalog = previous;
+    }
+    // Throttle failed and oversized observations without discarding the last usable models.
+    let previous = connection.catalog.clone();
+    connection.catalog.get_or_insert_default().checked_at = checked;
+    if !fits(connection)? {
         connection.catalog = previous;
     }
     Ok(())
@@ -381,12 +388,18 @@ fn persist_refresh(
     fingerprint: [u8; 32],
     connection: &mut Connection,
     observed: Catalog,
-) -> Result<Status, String> {
+) -> Result<(Status, bool), String> {
     ensure_unchanged(storage, record)?;
     if catalog_fingerprint(storage, keys, &record.id)? != fingerprint {
         return Err("native.ai.catalog.connectionChanged".into());
     }
-    store_observation(storage, keys, record, connection, observed)
+    let previous = self::observed(connection);
+    let status = store_observation(storage, keys, record, connection, observed)?;
+    let saved = self::observed(connection);
+    let changed = saved.source != previous.source
+        || saved.models != previous.models
+        || saved.selectable != previous.selectable;
+    Ok((status, changed))
 }
 
 fn refresh_catalog(
@@ -464,17 +477,12 @@ fn refresh_catalog(
             drop(permit);
             let (record, fingerprint, mut connection) = snapshot?;
             let observed = fetch_for_app(app, &connection);
-            let previous = self::observed(&connection);
-            let changed = observed.source != Source::Unknown
-                && (observed.source != previous.source
-                    || observed.models != previous.models
-                    || observed.selectable != previous.selectable);
             let _gate = gate()?;
             with_authorization_session(app, window, session, |location| {
                 let storage = storage(app, location)?;
                 let _lock = storage.lock_credentials()?;
                 let _preferences = storage.lock_preferences()?;
-                let mut status = persist_refresh(
+                let (mut status, changed) = persist_refresh(
                     &storage,
                     &keys,
                     &record,

@@ -404,6 +404,7 @@ async fn only_an_unsupported_custom_model_endpoint_enables_manual_selection() {
 struct Keys {
     values: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     fail_write: Arc<std::sync::atomic::AtomicBool>,
+    fail_next_delete: Arc<std::sync::atomic::AtomicBool>,
 }
 impl KeyStore for Keys {
     fn get(&self, account: &str) -> Result<Vec<u8>, String> {
@@ -425,6 +426,12 @@ impl KeyStore for Keys {
         Ok(())
     }
     fn delete(&self, account: &str) -> Result<(), String> {
+        if self
+            .fail_next_delete
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("synthetic cleanup failure".into());
+        }
         self.values.lock().unwrap().remove(account);
         Ok(())
     }
@@ -905,6 +912,38 @@ async fn failed_preparation_never_reports_a_successful_renewal() {
 }
 
 #[test]
+fn cleanup_failure_before_dispatch_allows_retry_after_reopen() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    workspace
+        .keys
+        .fail_next_delete
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let result = native_model::begin_rotation(&storage, &workspace.keys, &mut connection);
+    assert_eq!(result.err().as_deref(), Some("synthetic cleanup failure"));
+    drop(lock);
+
+    let reopened = workspace.storage();
+    recover_storage(&reopened, &workspace.keys).unwrap();
+    let _lock = reopened.lock_credentials().unwrap();
+    let mut retry = workspace.load(&id);
+    assert_eq!(retry.oauth.as_ref().unwrap().refresh, "synthetic-refresh");
+    assert_eq!(
+        status(&reopened, &retry, false).reason.as_deref(),
+        Some(REFRESH_FAILED)
+    );
+    native_model::begin_rotation(&reopened, &workspace.keys, &mut retry).unwrap();
+    assert_eq!(
+        workspace.load(&id).check_renewal().err().as_deref(),
+        Some(REFRESH_UNCONFIRMED)
+    );
+}
+
+#[test]
 fn an_uncertain_response_stays_blocked_when_settings_reload_after_unlock() {
     let workspace = Workspace::new();
     let storage = workspace.storage();
@@ -986,6 +1025,51 @@ fn manual_renewal_notifies_settings_after_the_catalog_is_current() {
     )
     .unwrap();
     assert_eq!(scheduled, Some(false));
+}
+
+#[test]
+fn oversized_observations_throttle_discovery_without_replacing_cached_models() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    connection.oauth.as_mut().unwrap().expires = u64::MAX;
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let oversized = Catalog {
+        source: Source::Account,
+        models: (0..1900)
+            .map(|i| format!("synthetic-model-{i:020}"))
+            .collect(),
+        ..Catalog::default()
+    };
+    let small = Catalog {
+        source: Source::Account,
+        models: vec!["gpt-4o-mini".into()],
+        ..Catalog::default()
+    };
+    let models = small.models.clone();
+    for (observed, expected, notify) in [
+        (oversized.clone(), vec![], false),
+        (small, models.clone(), true),
+        (oversized, models, false),
+    ] {
+        let record = capture_record(&storage, &connection).unwrap();
+        let fingerprint = catalog_fingerprint(&storage, &workspace.keys, &id).unwrap();
+        let (_, changed) = persist_refresh(
+            &storage,
+            &workspace.keys,
+            &record,
+            fingerprint,
+            &mut connection,
+            observed,
+        )
+        .unwrap();
+        assert_eq!(changed, notify);
+        let stored = catalog(&workspace.load(&id));
+        assert_eq!(stored.models, expected);
+        assert!(!due(&stored, unix_seconds()));
+    }
 }
 
 #[test]

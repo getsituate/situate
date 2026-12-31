@@ -435,7 +435,28 @@ pub(super) fn begin_rotation(
         .replace(crate::openai_oauth::RefreshBlock::Unconfirmed);
     let bytes = rotation_bytes(connection);
     connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block = previous;
-    save_rotated_credentials(storage, keys, snapshot.as_ref(), &bytes?)?;
+    let marker = bytes?;
+    if let Err(error) = save_rotated_credentials(storage, keys, snapshot.as_ref(), &marker) {
+        // Cleanup can fail after publishing the marker. Only undo our own write, before dispatch.
+        if let Some(expected) = &snapshot {
+            storage.recover_connection_publication(keys)?;
+            discovery::ensure_unchanged(storage, &expected.record)?;
+            let saved = storage
+                .load_connection(keys, &expected.record.id)?
+                .ok_or(KEY_ERROR)?;
+            if saved.as_slice() == marker {
+                connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block =
+                    Some(crate::openai_oauth::RefreshBlock::Retryable);
+                save_rotated_credentials(
+                    storage,
+                    keys,
+                    Some(expected),
+                    &rotation_bytes(connection)?,
+                )?;
+            }
+        }
+        return Err(error);
+    }
     Ok(snapshot)
 }
 
