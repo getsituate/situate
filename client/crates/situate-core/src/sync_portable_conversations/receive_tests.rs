@@ -1294,6 +1294,83 @@ fn receive_title_fork(change: TitleChange) {
 }
 
 #[test]
+fn a_skipped_publication_of_a_copy_still_delivers_its_deletion() {
+    for (edited, advanced) in [(false, false), (true, false), (false, true), (true, true)] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let c = Fixture::new();
+        let local = a.storage();
+        let publisher = b.storage();
+        let writer = c.storage();
+        let peer = ChatTrees::default();
+        let base = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        rename(&writer, "retained", "Preserved");
+        let edit = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        for store in [&local, &publisher] {
+            store.delete_conversation("retained").unwrap();
+            step(&capture(store), &base, &edit)
+                .unwrap()
+                .install(store, &ChatTrees::default())
+                .unwrap();
+        }
+        let copy = local.list_conversations_for_navigation().unwrap()[0]
+            .id
+            .clone();
+        let published = capture(&publisher);
+        assert_eq!(capture(&local).digest(), published.digest());
+        if advanced {
+            rename(&publisher, &copy, "Later title");
+        }
+        let latest = capture(&publisher);
+        publisher.delete_conversation(&copy).unwrap();
+        let removed = capture(&publisher);
+        let repo = removed.open().unwrap();
+        for tree in [&base, &edit, &published, &latest] {
+            tree.install(&repo).unwrap();
+        }
+        if edited {
+            rename(&local, &copy, "Offline edit");
+        }
+        let receive = |here: &ChatSnapshot| {
+            here.plan_batch(
+                repo.path(),
+                (
+                    edit.tree,
+                    [latest.tree, published.tree, edit.tree, base.tree].into_iter(),
+                ),
+                (removed.tree, &removed.verified),
+                &std::env::temp_dir(),
+                STREAM_LIMIT,
+                &[],
+            )
+            .unwrap()
+        };
+        let change = receive(&capture(&local)).unwrap();
+        assert_eq!(change.copy_details().is_some(), edited);
+        change.install(&local, &ChatTrees::default()).unwrap();
+        let saved = capture(&local);
+        if edited {
+            assert_eq!(
+                local
+                    .read_conversation_metadata(&copy)
+                    .unwrap()
+                    .unwrap()
+                    .title,
+                "Offline edit"
+            );
+            assert!(!saved.verified.contains(&copy));
+        } else {
+            assert_eq!(saved.digest(), removed.digest());
+            assert!(local.read_conversation(&copy).unwrap().is_none());
+        }
+        if let Some(replay) = receive(&saved) {
+            assert_eq!(replay.after, saved.digest());
+            assert!(replay.copy_details().is_none());
+        }
+    }
+}
+
+#[test]
 fn deleting_a_preserved_copy_survives_publication_by_another_receiver() {
     receive_deleted_copy(false, false, false);
 }

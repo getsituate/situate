@@ -947,15 +947,23 @@ async fn exchange_bound(
                     if change.complete {
                         progress.conversations = chat_target.domains.conversations;
                     }
+                    let after = situate_core::sync_reconciliation::OwnerStates {
+                        conversations: change.after,
+                        ..local
+                    };
+                    // A copy may need signed ancestry even when it is the only
+                    // addition. Finish that exact receive like a fast-forward.
+                    let exact = state.is_settled()
+                        && change.complete
+                        && local.conversations == base.conversations
+                        && after == combined
+                        && base.reconcile(local, combined) == Some(after);
                     let resolution = LocalResolution {
                         predecessor: chat_target,
                         before: local,
-                        after: situate_core::sync_reconciliation::OwnerStates {
-                            conversations: change.after,
-                            ..local
-                        },
+                        after,
                         kind: ResolutionKind::conversation(change.copy_details().map(|(id, _)| id)),
-                        partial_base: Some(progress),
+                        partial_base: (!exact).then_some(progress),
                         received_chat: change.received_chat,
                         chat_receipt: change.receipt()?,
                     };
@@ -978,6 +986,9 @@ async fn exchange_bound(
                             change.install(&storage, session.authorization.chat_trees())
                         },
                     )?;
+                    if exact {
+                        poll.cache.workspace = incoming_workspace.retain();
+                    }
                     return Ok(result);
                 }
             }

@@ -115,6 +115,57 @@ fn published_chat(repo: &Repository, root: Oid, id: &str) -> io::Result<Option<O
     Ok(chats.get_name(id).map(|entry| entry.id()))
 }
 
+// A locally preserved copy can be published and deleted between the two
+// endpoints. Only publications after the signed base prove such a deletion.
+pub(super) fn skipped_deletions(
+    repo: &Repository,
+    base: Oid,
+    prior: Option<&git2::Tree<'_>>,
+    local: Option<&git2::Tree<'_>>,
+    target: Option<&git2::Tree<'_>>,
+    publications: impl Iterator<Item = Oid>,
+) -> io::Result<std::collections::BTreeMap<String, Oid>> {
+    let mut skipped = std::collections::BTreeMap::new();
+    let Some(local) = local else {
+        return Ok(skipped);
+    };
+    let mut candidates = std::collections::BTreeMap::new();
+    for entry in local.iter() {
+        let id = entry.name().map_err(|_| invalid_bundle())?;
+        if is_copy_id(id)
+            && prior.is_none_or(|tree| tree.get_name(id).is_none())
+            && target.is_none_or(|tree| tree.get_name(id).is_none())
+        {
+            candidates.insert(id.to_owned(), entry.id());
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(skipped);
+    }
+    for root in publications {
+        if root == base {
+            return Ok(skipped);
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+        let root = repo.find_tree(root).map_err(io::Error::other)?;
+        if let Some(chats) = root.get_name("chats") {
+            let tree = repo.find_tree(chats.id()).map_err(io::Error::other)?;
+            candidates.retain(|id, current| {
+                let Some(chat) = tree.get_name(id) else {
+                    return true;
+                };
+                // Any signed version equal to ours proves the deletion
+                // superseded it, even if the publisher edited it again.
+                skipped.insert(id.clone(), chat.id());
+                chat.id() != *current
+            });
+        }
+    }
+    Ok(Default::default())
+}
+
 // An intervening publication can remove the original before either receiver
 // publishes its copy. Start each comparison at the last signed version that
 // still contained the original, never at an unrelated local checkpoint.

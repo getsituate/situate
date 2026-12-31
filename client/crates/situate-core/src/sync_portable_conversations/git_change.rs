@@ -718,7 +718,18 @@ fn next_chat(
             copy_bases.insert(copy.as_str(), tree);
         }
     }
-    let mut seen = std::collections::BTreeSet::new();
+    let skipped = deletion::skipped_deletions(
+        repo,
+        base,
+        prior.as_ref(),
+        left.as_ref(),
+        right.as_ref(),
+        publications.clone(),
+    )?;
+    let mut changed = skipped
+        .keys()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
     let mut confirm = false;
     let mut pending = std::collections::BTreeMap::new();
     let mut title_forks = std::collections::BTreeSet::new();
@@ -736,14 +747,16 @@ fn next_chat(
         let Some((id, _)) = path.split_once('/') else {
             return Ok(None);
         };
-        if !seen.insert(id.to_owned()) {
-            continue;
-        }
+        changed.insert(id.to_owned());
+    }
+    for id in &changed {
+        let id = id.as_str();
         let mut current = left.as_ref().and_then(|tree| entry(tree, id));
         let mut old = prior
             .as_ref()
             .and_then(|tree| entry(tree, id))
-            .or_else(|| copy_bases.get(id).copied());
+            .or_else(|| copy_bases.get(id).copied())
+            .or_else(|| skipped.get(id).copied());
         let previous = snapshot.identities.physical(id);
         let mut installed = None;
         if old.is_none()
