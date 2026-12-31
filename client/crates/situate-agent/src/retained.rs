@@ -123,7 +123,7 @@ impl<H: Host> Owner<H> {
         state: &mut State,
         input: &Input,
     ) -> Result<bool, String> {
-        let draft = json!(input);
+        let draft = persistence::updated_draft(&state.metadata, input)?;
         if state.metadata.legacy_draft.as_ref() == Some(&draft) {
             state.snapshot.draft_too_large = false;
             return Ok(false);
@@ -195,7 +195,12 @@ impl<H: Host> Owner<H> {
                             {
                                 // Adopting this revision would let a later local edit
                                 // replace an incoming draft the editor never saw.
-                                self.host.preserve_draft(json!(incoming)).await?;
+                                self.host
+                                    .preserve_draft(persistence::updated_draft(
+                                        &fresh.metadata,
+                                        &incoming,
+                                    )?)
+                                    .await?;
                                 self.save_retained_input(&mut fresh, &draft).await?;
                             }
                             actions::set_draft(&mut fresh.snapshot.record, draft);

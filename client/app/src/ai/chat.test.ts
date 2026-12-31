@@ -2091,6 +2091,54 @@ test("cancelling a shared file picker leaves the saved draft unchanged", async (
   expect(chat.state.attachmentBusy).toBe(false);
 });
 
+test("draft recovery includes images queued while the first paste is pending", async () => {
+  const chat = await ready();
+  const first = deferred<unknown>();
+  const second = deferred<unknown>();
+  const pending = [first, second];
+  mock.invoke.mockImplementation((command, args) => {
+    if (command === "ai_attachment_put") return pending.shift()!.promise;
+    if (command === "ai_conversation_action")
+      return Promise.reject("native.ai.conversation.notFound");
+    return native(command, args);
+  });
+  const image = (id: string) => ({
+    id,
+    name: id + ".png",
+    mimeType: "image/png",
+    size: 4,
+  });
+  const paste = (id: string) =>
+    chat.attachPastedImages([
+      new File([new Uint8Array([137, 80, 78, 71])], image(id).name, {
+        type: "image/png",
+      }),
+    ]);
+  const one = paste("first");
+  await flushPromises();
+  snapshots.delete(key("scope", "chat"));
+  const recovery = workspaceConversations("scope").recoverMissingDraft(
+    "chat",
+    () => true,
+  );
+  const two = paste("second");
+  first.resolve(image("first"));
+  await one;
+  await flushPromises();
+  second.resolve(image("second"));
+  await two;
+  const id = await recovery;
+  expect(id).toBeTruthy();
+  await saveChatDrafts("scope");
+  closeChats([]);
+  const reopened = await ready("scope", id);
+  expect(reopened.state.draftAttachments).toEqual([
+    image("first"),
+    image("second"),
+  ]);
+  expect(actionCalls("submit")).toHaveLength(0);
+});
+
 test("an image pasted while the file picker is open joins the saved draft without sending", async () => {
   const chat = await ready();
   chat.state.draft = "Keep this draft";

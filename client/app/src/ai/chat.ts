@@ -575,16 +575,25 @@ export function workspaceConversations(scope: string) {
       if (!session || session.state.ephemeral || session.deletion) return;
       // A deletion can arrive while a draft is still waiting for its save
       // timer. Let an interrupted send restore its input before moving it.
-      await Promise.allSettled([
-        pendingDictation(scope, id),
-        session.inputCompletion,
-        session.attachmentWrites,
-        session.draftWrites,
-      ]);
+      for (;;) {
+        const dictation = pendingDictation(scope, id);
+        const { inputCompletion, attachmentWrites, draftWrites } = session;
+        await Promise.allSettled([
+          dictation,
+          inputCompletion,
+          attachmentWrites,
+          draftWrites,
+        ]);
+        if (session.disposed || session.deletion || !current()) return;
+        if (
+          pendingDictation(scope, id) === dictation &&
+          session.inputCompletion === inputCompletion &&
+          session.attachmentWrites === attachmentWrites &&
+          session.draftWrites === draftWrites
+        )
+          break;
+      }
       if (
-        !current() ||
-        session.disposed ||
-        session.deletion ||
         owner.sessions.get(id) !== session ||
         owner.state.conversations.some((item) => item.id === id)
       )

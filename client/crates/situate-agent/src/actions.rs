@@ -299,7 +299,9 @@ impl<H: Host> Owner<H> {
                     return Err("native.ai.conversation.conflict".into());
                 }
                 if preserve_expected && expected != Input::default() && expected != input {
-                    self.host.preserve_draft(json!(expected)).await?;
+                    self.host
+                        .preserve_draft(persistence::updated_draft(&state.metadata, &expected)?)
+                        .await?;
                 }
                 if retain || state.metadata.legacy_draft.is_some() || state.snapshot.draft_too_large
                 {

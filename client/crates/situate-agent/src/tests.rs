@@ -2232,6 +2232,43 @@ async fn an_incoming_draft_survives_shortening_an_oversized_local_edit() {
 }
 
 #[tokio::test]
+async fn editing_a_version_three_draft_preserves_unrecognized_fields_on_reopen() {
+    let host = Fixture::new();
+    let mut metadata = host
+        .storage
+        .read_conversation_metadata("chat")
+        .unwrap()
+        .unwrap();
+    assert_eq!(metadata.version, 3);
+    let additional = json!({"selected":["one","two"],"version":2});
+    metadata.legacy_draft = Some(json!({
+        "text":"Before", "attachments":[], "references":[], "otherClient": additional
+    }));
+    host.storage
+        .update_conversation_metadata(&metadata, metadata.revision)
+        .unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .apply(
+            "edit".into(),
+            json!({
+                "version":1,"type":"draft","expected":{"text":"Before"},"input":{"text":"After"}
+            }),
+        )
+        .await
+        .unwrap();
+    drop(owner);
+    let reopened = Owner::open(host.clone()).await.unwrap();
+    assert_eq!(reopened.snapshot().await.unwrap().record.draft, "After");
+    let stored = host
+        .storage
+        .read_conversation_metadata("chat")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.legacy_draft.unwrap()["otherClient"], additional);
+}
+
+#[tokio::test]
 async fn a_retained_draft_stays_edited_or_empty_after_reopening() {
     for value in ["Revised", ""] {
         let host = Fixture::new();

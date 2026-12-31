@@ -81,6 +81,37 @@ pub(crate) fn stored_draft(metadata: &ConversationMetadata) -> Result<Input, Str
     Ok(input)
 }
 
+pub(super) fn updated_draft(
+    metadata: &ConversationMetadata,
+    input: &Input,
+) -> Result<Value, String> {
+    let Some(mut draft) = metadata.legacy_draft.clone() else {
+        return Ok(json!(input));
+    };
+    let stored = stored_draft(metadata)?;
+    let fields = draft
+        .as_object_mut()
+        .ok_or("native.ai.conversation.versionInvalid")?;
+    let mut update = |key: &str, previous: &str, value: Value| {
+        if fields.contains_key(previous) {
+            fields.insert(previous.to_owned(), value.clone());
+        }
+        if fields.contains_key(key) || !fields.contains_key(previous) {
+            fields.insert(key.to_owned(), value);
+        }
+    };
+    if stored.text != input.text {
+        update("text", "draft", json!(input.text));
+    }
+    if stored.attachments != input.attachments {
+        update("attachments", "draftAttachments", json!(input.attachments));
+    }
+    if stored.references != input.references {
+        update("references", "draftReferences", json!(input.references));
+    }
+    Ok(draft)
+}
+
 pub(crate) fn project(
     context: &ConversationContext,
 ) -> Result<(ConversationRecord, Vec<String>), String> {
