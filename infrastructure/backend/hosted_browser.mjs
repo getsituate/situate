@@ -103,6 +103,21 @@ async function run() {
   await page.keyboard.press("Escape");
   await expect(entry).toBeFocused();
 
+  stage = "tokens";
+  const tokens = page.getByRole("button", { name: "Report tokens" });
+  await tokens.click();
+  await dialog.getByRole("button", { name: "Create token" }).click();
+  await expect(dialog.locator("code")).toHaveText(/^sreport_[0-9a-f]{64}$/);
+  await checkStorage(page);
+  await page.keyboard.press("Escape");
+  await expect(tokens).toBeFocused();
+  await tokens.click();
+  await expect(dialog).not.toContainText("sreport_");
+  await dialog.getByRole("button", { name: "Revoke" }).click();
+  await dialog.getByRole("button", { name: "Revoke" }).click();
+  await expect(dialog).toContainText("No active tokens.");
+  await page.keyboard.press("Escape");
+
   stage = "accounts";
   await page.getByRole("button", { name: "Sync accounts" }).click();
   const search = page.getByRole("searchbox");

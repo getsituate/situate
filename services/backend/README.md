@@ -1,6 +1,6 @@
 # Situate Backend
 
-The backend serves the synchronization API, accepts diagnostic reports and can host a read-only support portal. The deferred plugin marketplace is planned for the same deployment, with separate authorization and data access.
+The backend serves the synchronization API, accepts diagnostic reports and can host a support portal. The deferred plugin marketplace is planned for the same deployment, with separate authorization and data access.
 
 ## Local development
 
@@ -162,9 +162,13 @@ In hosted mode, the optional private setting `"admin_email": "staff@example.test
 
 The service loads the Vite bundle from `/usr/share/situate-admin`. Only the portal origin at `https://admin.getsituate.com` serves the sign-in page and its assets. The browser posts JSON to the same origin. A code request returns a challenge even for an unlisted address; only the configured mailbox can receive a support code. The six-digit code expires after ten minutes or five failed attempts. Wait at least 60 seconds before requesting another. If the service cannot send a replacement, you can still enter the previous code in the same form until it expires. The portal can send at most two codes per rolling hour, including failed deliveries. Changing the mailbox or restarting the process does not reset that limit. See [mail capacity](../../infrastructure/backend/README.md#grant-or-revoke-access) before selecting a domain.
 
-A successful sign-in replaces the previous session. The host-only cookie is inaccessible to JavaScript. The session expires after 30 minutes even if the portal stays open. Signing out or restarting the process invalidates it. To revoke access, stop the service, remove `admin_email` and restart. Remove the setting before returning to an older binary that rejects it.
+A successful sign-in replaces the previous session. The host-only cookie is inaccessible to JavaScript. The session expires after 30 minutes even if the portal stays open. Signing out or restarting the process invalidates it. To revoke all support access, stop the service, remove `admin_email` and restart. Remove unsupported settings before returning to an older binary.
 
-The service checks the session and the required permission on every read. A separate read-only connection returns up to 25 reports or accounts per page. Reports older than 30 days are hidden even before cleanup. There is no account link. Account lists mask addresses. Search by full address or account ID for device, session and active copy counts and storage usage. Sessions do not indicate whether a device is online. Staged bytes are part of the total. The portal cannot change accounts, retrieve workspace content or display recovery keys.
+The service checks the session and the required permission on every browser read. A separate read-only connection returns up to 25 reports or accounts per page. Reports older than 30 days are hidden even before cleanup. There is no account link. Account lists mask addresses. Search by full address or account ID for device, session and active copy counts and storage usage. Sessions do not indicate whether a device is online. Staged bytes are part of the total. The portal cannot change accounts, retrieve workspace content or display recovery keys.
+
+Signed-in staff with report access manage their own credentials through `POST /api/session`. An empty object checks the session. The `action` values `listTokens`, `createToken` and `revokeToken` return current token metadata; `revokeToken` requires the token `id`. Only `createToken` also returns a `secret`. The server binds the owner to the authenticated staff identity, never to a request field. It stores only the token digest, an opaque owner identifier, ID and timestamps in the independent `support` schema. Initialization and service startup create the schema if absent and reject unexpected layouts.
+
+The [support CLI](../../infrastructure/backend/README.md#read-bug-reports-from-the-command-line) can use a separate bearer token for `POST /api/reports` (optional `after` cursor) and `POST /api/report` (required `id`). It sends JSON to the portal origin with the same origin and CSRF headers as the browser, without cookies. Tokens cannot access accounts or create a session. Both clients use the same report queries and visibility window.
 
 ### Diagnostic reports
 

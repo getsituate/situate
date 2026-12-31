@@ -2,6 +2,17 @@ export interface Session {
   expiresIn: number;
 }
 
+export interface ReportToken {
+  id: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export type TokenAction =
+  | { action: "listTokens" }
+  | { action: "createToken" }
+  | { action: "revokeToken"; id: string };
+
 export interface Page<T> {
   items: T[];
   next: string | null;
@@ -125,6 +136,8 @@ export const api = {
       throw new TypeError("Invalid session lifetime");
     return session;
   },
+  tokens: (action: TokenAction) =>
+    post<{ tokens: ReportToken[]; secret?: string }>("session", action),
   async logout() {
     await request("logout", {});
   },
