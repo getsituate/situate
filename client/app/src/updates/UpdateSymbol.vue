@@ -1,3 +1,7 @@
+<script setup lang="ts">
+import { icons } from "@situate/ui/icons";
+</script>
+
 <template>
   <svg
     viewBox="0 0 24 24"
@@ -11,8 +15,6 @@
     aria-hidden="true"
     focusable="false"
   >
-    <path
-      d="M20 10a8 8 0 0 0-13-4L4 9m0-5v5h5M4 14a8 8 0 0 0 13 4l3-3m-5 0h5v5"
-    />
+    <path :d="icons.updates" />
   </svg>
 </template>

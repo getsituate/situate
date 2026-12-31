@@ -47,12 +47,6 @@
     "screenshots:design": "node scripts/screenshot-workspaces.mjs --all",
     "screenshot:native": "node scripts/screenshot-native.mjs"
   },
-  "overrides": {
-    "js-beautify": {
-      "glob": "14.0.6",
-      "minimatch@10": "^11.0.25"
-    }
-  },
   "devDependencies": {
     "@asciidoctor/core": "4.3.0",
     "@playwright/test": "1.64.1",

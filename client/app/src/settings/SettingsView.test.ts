@@ -6,6 +6,7 @@ import {
   setPreferences,
   type LocalizationSnapshot,
 } from "@situate/localization";
+import { SituateIcon } from "@situate/ui";
 import SettingsView from "./SettingsView.vue";
 import AppearanceSettings from "./AppearanceSettings.vue";
 import WorkspaceContextSettings from "../onboarding/WorkspaceContextSettings.vue";
@@ -253,11 +254,20 @@ it("opens AI settings from its decorated category and manages connections inline
   const wrapper = mount(SettingsView, {
     props: { ...props, workspaceScope: "garden" },
   });
-  const symbols = wrapper.findAll(".settings-categories .category-symbol");
-  const aiCategory = wrapper
-    .findAll(".settings-categories button")
-    .find((button) => button.text().includes("AI & models"))!;
-  expect(aiCategory.get(".category-symbol").text()).toBe("✦");
+  const categories = wrapper.findAll(".settings-categories button");
+  const symbols = categories.map((button) => button.getComponent(SituateIcon));
+  const names = symbols.map((symbol) => symbol.props("name"));
+  expect(new Set(names).size).toBe(categories.length);
+  expect(
+    categories
+      .find((button) => button.text().includes("Diagnostics"))!
+      .getComponent(SituateIcon)
+      .props("name"),
+  ).toBe("activity");
+  const aiCategory = categories.find((button) =>
+    button.text().includes("AI & models"),
+  )!;
+  expect(aiCategory.getComponent(SituateIcon).props("name")).toBe("sparkle");
   expect(
     wrapper
       .findAll(".settings-categories button")

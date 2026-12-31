@@ -154,7 +154,6 @@
   "sounds.saveFailed": "Die Toneinstellung konnte auf diesem Gerät nicht gespeichert werden.",
   "sounds.playFailed": "Der Ton konnte nicht abgespielt werden. Prüfe deine Audioausgabe.",
   "settings.appearance.title": "Erscheinungsbild",
-  "settings.appearance.symbol": "◐",
   "settings.appearance.accentColor": "Akzentfarbe",
   "settings.appearance.theme": "Theme",
   "settings.appearance.themeInfo": "Über Plugin-Themes",

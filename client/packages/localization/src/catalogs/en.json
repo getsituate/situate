@@ -107,8 +107,6 @@
   "localization.readOnly": "This workspace is read-only. Its settings cannot be changed here.",
   "localization.saved": "Settings saved.",
   "localization.retry": "Retry",
-  "settings.formats.symbol": "Aa",
-  "settings.aiAccess.symbol": "✦",
   "settings.title": "Settings",
   "userGuide.title": "User guide",
   "userGuide.allGuides": "All guides",
